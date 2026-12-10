@@ -8,9 +8,11 @@ repository.workspace = true
 [dependencies]
 chrono.workspace = true
 iced.workspace = true
+ignore.workspace = true
 orbit-core.workspace = true
 orbit-pty.workspace = true
 orbit-term.workspace = true
+rfd.workspace = true
 uuid.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]

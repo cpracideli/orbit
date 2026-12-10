@@ -1572,13 +1572,16 @@ impl OrbitApp {
     }
 
     fn view_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
+        let Some((panes, focused_pane, _)) = tab.terminal_parts() else {
+            return self.view_empty_state();
+        };
         let tokens = self.active_tokens;
         let multi_pane = tab.pane_count() > 1;
         let overlay_open = self.input_overlay_active();
         let appearance = self.appearance;
 
-        let grid = pane_grid::PaneGrid::new(&tab.panes, |pane, &session_id, _is_maximized| {
-            let is_focused = pane == tab.focused_pane;
+        let grid = pane_grid::PaneGrid::new(panes, |pane, &session_id, _is_maximized| {
+            let is_focused = pane == focused_pane;
             let accepts_keyboard = is_focused && !overlay_open;
             let blocks_enabled = self.session_blocks_enabled(session_id);
 
@@ -3141,7 +3144,10 @@ impl OrbitApp {
 
             if let Some(tab_mgr) = self.workspace_tabs.get(&ws.id) {
                 for tab in tab_mgr.tabs() {
-                    let (ordered_sids, active_session_index, layout) = tab.export_layout();
+                    let Some((ordered_sids, active_session_index, layout)) = tab.export_layout()
+                    else {
+                        continue;
+                    };
                     let mut persisted_sessions = Vec::with_capacity(ordered_sids.len());
 
                     for sid in ordered_sids {
@@ -3852,9 +3858,9 @@ impl OrbitApp {
 
     fn tab_display_title(&self, tab: &TerminalTab) -> String {
         if let Some(sid) = tab.focused_session() {
-            return self.session_display_title(sid, &tab.fallback_title);
+            return self.session_display_title(sid, tab.fallback_title());
         }
-        tab.fallback_title.clone()
+        tab.fallback_title().to_string()
     }
 
     fn session_display_title(&self, session_id: SessionId, fallback: &str) -> String {

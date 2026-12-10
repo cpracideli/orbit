@@ -1,0 +1,1336 @@
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use iced::alignment;
+use iced::highlighter;
+use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path as CanvasPath, Text as CanvasText};
+use iced::widget::text::{LineHeight, Shaping};
+use iced::widget::{scrollable, text_editor, text_input};
+use iced::{Color, Element, Font, Length, Point, Rectangle, Renderer, Size, Theme};
+use ignore::WalkBuilder;
+use uuid::Uuid;
+
+use crate::palette::fuzzy_score;
+use crate::tabs::FileId;
+use crate::theme::ThemeTokens;
+
+/// Maximum file size opened in the built-in editor (5 MiB) to keep UI responsive.
+pub const MAX_EDITOR_FILE_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Maximum number of files indexed by the workspace fuzzy finder (`Ctrl+P`).
+pub const MAX_INDEXED_FILES: usize = 15_000;
+
+/// Upper bound on step-by-step cursor motion in Iced 0.13 `text_editor::Content`
+/// (which lacks a direct absolute offset jump API). Scrolling still jumps to any line.
+pub const MAX_CURSOR_JUMP_LINES: usize = 4_000;
+
+/// Line ending style detected when loading a file so saves preserve original formatting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEnding {
+    Lf,
+    Crlf,
+}
+
+impl LineEnding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::Crlf => "\r\n",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lf => "LF",
+            Self::Crlf => "CRLF",
+        }
+    }
+}
+
+/// Single occurrence returned by in-file search (`Ctrl+F`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchMatch {
+    /// 0-based line index.
+    pub line: usize,
+    /// 0-based character column within `line`.
+    pub col_char: usize,
+    /// Match length in Unicode scalar values.
+    pub len_chars: usize,
+}
+
+/// State of an open text file tab in Orbit's built-in editor.
+pub struct EditorDocument {
+    pub id: FileId,
+    pub path: PathBuf,
+    pub content: text_editor::Content,
+    saved_text: String,
+    pub line_ending: LineEnding,
+    pub trailing_newline: bool,
+    pub syntax_token: String,
+    pub language_label: &'static str,
+    pub scroll_id: scrollable::Id,
+    pub find_open: bool,
+    pub find_query: String,
+    pub find_case_sensitive: bool,
+    pub find_matches: Vec<SearchMatch>,
+    pub find_current: Option<usize>,
+    pub find_input_id: text_input::Id,
+    pub highlight_line: Option<usize>,
+    pub status_notice: Option<String>,
+    dirty: bool,
+}
+
+impl EditorDocument {
+    /// Read a UTF-8 text file from disk into an [`EditorDocument`].
+    pub fn from_file(path: PathBuf) -> Result<Self, String> {
+        let meta = fs::metadata(&path)
+            .map_err(|err| format!("Não foi possível abrir {}: {err}", path.display()))?;
+        if meta.is_dir() {
+            return Err(format!("{} é um diretório", path.display()));
+        }
+        if meta.len() > MAX_EDITOR_FILE_BYTES {
+            let mb = meta.len() as f64 / (1024.0 * 1024.0);
+            return Err(format!(
+                "Arquivo muito grande ({mb:.1} MiB; limite de {} MiB)",
+                MAX_EDITOR_FILE_BYTES / (1024 * 1024)
+            ));
+        }
+
+        let bytes =
+            fs::read(&path).map_err(|err| format!("Erro ao ler {}: {err}", path.display()))?;
+
+        // Reject obvious binary files (NUL byte in first 8 KiB).
+        let probe_len = bytes.len().min(8192);
+        if bytes[..probe_len].contains(&0) {
+            return Err(format!(
+                "Arquivo binário não suportado no editor: {}",
+                path.display()
+            ));
+        }
+
+        let raw = String::from_utf8(bytes)
+            .map_err(|_| format!("Arquivo não é UTF-8 válido: {}", path.display()))?;
+
+        Ok(Self::from_raw(path, &raw))
+    }
+
+    /// Construct an [`EditorDocument`] directly from an in-memory string.
+    pub fn from_raw(path: PathBuf, raw: &str) -> Self {
+        let line_ending = if raw.contains("\r\n") {
+            LineEnding::Crlf
+        } else {
+            LineEnding::Lf
+        };
+        let trailing_newline = raw.ends_with('\n');
+        let normalized = if line_ending == LineEnding::Crlf {
+            raw.replace("\r\n", "\n")
+        } else {
+            raw.to_string()
+        };
+        let stripped = normalized.strip_suffix('\n').unwrap_or(&normalized);
+
+        let content = text_editor::Content::with_text(stripped);
+        let (syntax_token, language_label) = detect_syntax(&path);
+
+        let mut doc = Self {
+            id: Uuid::new_v4(),
+            path,
+            content,
+            saved_text: String::new(),
+            line_ending,
+            trailing_newline,
+            syntax_token: syntax_token.to_string(),
+            language_label,
+            scroll_id: scrollable::Id::unique(),
+            find_open: false,
+            find_query: String::new(),
+            find_case_sensitive: false,
+            find_matches: Vec::new(),
+            find_current: None,
+            find_input_id: text_input::Id::unique(),
+            highlight_line: None,
+            status_notice: None,
+            dirty: false,
+        };
+        doc.saved_text = doc.serialize_text();
+        doc
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn file_name(&self) -> String {
+        self.path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("arquivo")
+            .to_string()
+    }
+
+    pub fn display_path(&self, workspace_root: Option<&Path>) -> String {
+        if let Some(root) = workspace_root {
+            if let Ok(rel) = self.path.strip_prefix(root) {
+                let s = rel.display().to_string();
+                if !s.is_empty() {
+                    return s;
+                }
+            }
+        }
+        self.path.display().to_string()
+    }
+
+    pub fn cursor_position(&self) -> (usize, usize) {
+        self.content.cursor_position()
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.content.line_count().max(1)
+    }
+
+    /// Serialize the current editor buffer preserving the file's detected line endings
+    /// and trailing newline convention.
+    pub fn serialize_text(&self) -> String {
+        let sep = self.line_ending.as_str();
+        let mut out = String::new();
+        let mut count = 0usize;
+        for (idx, line) in self.content.lines().enumerate() {
+            if idx > 0 {
+                out.push_str(sep);
+            }
+            out.push_str(&line);
+            count += 1;
+        }
+        if self.trailing_newline && (count > 1 || !out.is_empty()) && !out.ends_with('\n') {
+            out.push_str(sep);
+        }
+        out
+    }
+
+    /// Apply a `text_editor::Action`, keeping dirty state and search matches synchronized.
+    pub fn perform(&mut self, action: text_editor::Action) {
+        let is_edit = action.is_edit();
+        self.content.perform(action);
+        if is_edit {
+            self.dirty = self.serialize_text() != self.saved_text;
+            self.status_notice = None;
+            if self.find_open && !self.find_query.is_empty() {
+                self.recompute_matches();
+            }
+        }
+    }
+
+    /// Write current buffer contents to disk and clear the dirty indicator.
+    pub fn save(&mut self) -> Result<(), String> {
+        let serialized = self.serialize_text();
+        fs::write(&self.path, serialized.as_bytes())
+            .map_err(|err| format!("Erro ao salvar {}: {err}", self.path.display()))?;
+        self.saved_text = serialized;
+        self.dirty = false;
+        self.status_notice = Some("Salvo".to_string());
+        Ok(())
+    }
+
+    pub fn open_find(&mut self) {
+        self.find_open = true;
+        self.recompute_matches();
+    }
+
+    pub fn close_find(&mut self) {
+        self.find_open = false;
+        self.highlight_line = None;
+    }
+
+    pub fn set_find_query(&mut self, query: String) {
+        self.find_query = query;
+        self.find_current = None;
+        self.recompute_matches();
+    }
+
+    pub fn toggle_find_case_sensitive(&mut self) {
+        self.find_case_sensitive = !self.find_case_sensitive;
+        self.find_current = None;
+        self.recompute_matches();
+    }
+
+    pub fn recompute_matches(&mut self) {
+        let owned_lines: Vec<String> = self.content.lines().map(|l| l.to_string()).collect();
+        let line_refs: Vec<&str> = owned_lines.iter().map(String::as_str).collect();
+        self.find_matches =
+            find_text_matches(&line_refs, &self.find_query, self.find_case_sensitive);
+
+        if self.find_matches.is_empty() {
+            self.find_current = None;
+            self.highlight_line = None;
+        } else {
+            let idx = self
+                .find_current
+                .map(|i| i.min(self.find_matches.len() - 1))
+                .unwrap_or(0);
+            self.find_current = Some(idx);
+            self.highlight_line = Some(self.find_matches[idx].line);
+        }
+    }
+
+    /// Navigate to a 1-based line (and optional 1-based column), optionally selecting
+    /// `select_chars` characters, and return the vertical scroll offset to bring the line into view.
+    pub fn goto_line_and_col(
+        &mut self,
+        line_1based: usize,
+        col_1based: Option<usize>,
+        select_chars: usize,
+        line_height_px: f32,
+    ) -> scrollable::AbsoluteOffset {
+        let max_line = self.line_count().saturating_sub(1);
+        let target_line = line_1based.saturating_sub(1).min(max_line);
+        let target_col = col_1based.unwrap_or(1).saturating_sub(1);
+
+        self.highlight_line = Some(target_line);
+
+        // Iced 0.13 `text_editor::Content` does not expose a direct absolute cursor setter,
+        // so we step deterministically from DocumentStart (bounded for huge files).
+        if target_line <= MAX_CURSOR_JUMP_LINES {
+            self.content.perform(text_editor::Action::Move(
+                text_editor::Motion::DocumentStart,
+            ));
+            for _ in 0..target_line {
+                self.content
+                    .perform(text_editor::Action::Move(text_editor::Motion::Down));
+            }
+            self.content
+                .perform(text_editor::Action::Move(text_editor::Motion::Home));
+            for _ in 0..target_col {
+                self.content
+                    .perform(text_editor::Action::Move(text_editor::Motion::Right));
+            }
+            for _ in 0..select_chars {
+                self.content
+                    .perform(text_editor::Action::Select(text_editor::Motion::Right));
+            }
+        }
+
+        scroll_offset_for_line(target_line, line_height_px)
+    }
+
+    /// Focus the current match (if any) without advancing the index.
+    pub fn focus_current_match(
+        &mut self,
+        line_height_px: f32,
+    ) -> Option<scrollable::AbsoluteOffset> {
+        let idx = self.find_current?;
+        let m = *self.find_matches.get(idx)?;
+        Some(self.goto_line_and_col(
+            m.line + 1,
+            Some(m.col_char + 1),
+            m.len_chars,
+            line_height_px,
+        ))
+    }
+
+    /// Advance to the next search match (wrapping around).
+    pub fn select_next_match(&mut self, line_height_px: f32) -> Option<scrollable::AbsoluteOffset> {
+        let len = self.find_matches.len();
+        if len == 0 {
+            return None;
+        }
+        let next = match self.find_current {
+            Some(idx) => (idx + 1) % len,
+            None => 0,
+        };
+        self.find_current = Some(next);
+        self.focus_current_match(line_height_px)
+    }
+
+    /// Move to the previous search match (wrapping around).
+    pub fn select_prev_match(&mut self, line_height_px: f32) -> Option<scrollable::AbsoluteOffset> {
+        let len = self.find_matches.len();
+        if len == 0 {
+            return None;
+        }
+        let prev = match self.find_current {
+            Some(idx) => (idx + len - 1) % len,
+            None => len - 1,
+        };
+        self.find_current = Some(prev);
+        self.focus_current_match(line_height_px)
+    }
+
+    /// Unique sorted 0-based line indices that contain at least one search match.
+    pub fn match_lines(&self) -> Vec<usize> {
+        let mut lines = Vec::new();
+        for m in &self.find_matches {
+            if lines.last().copied() != Some(m.line) {
+                lines.push(m.line);
+            }
+        }
+        lines
+    }
+}
+
+/// Compute a comfortable scroll offset showing ~4 lines of context above `target_line`.
+pub fn scroll_offset_for_line(
+    target_line: usize,
+    line_height_px: f32,
+) -> scrollable::AbsoluteOffset {
+    let context_line = target_line.saturating_sub(4);
+    let y = (context_line as f32) * line_height_px.max(12.0);
+    scrollable::AbsoluteOffset { x: 0.0, y }
+}
+
+/// Pure text search across lines returning all non-overlapping occurrences.
+pub fn find_text_matches(lines: &[&str], query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+
+    let mut matches = Vec::new();
+    if case_sensitive {
+        let len_chars = query.chars().count();
+        for (line_idx, line) in lines.iter().enumerate() {
+            let mut search_from = 0usize;
+            while search_from <= line.len() {
+                let Some(rel_byte) = line[search_from..].find(query) else {
+                    break;
+                };
+                let abs_byte = search_from + rel_byte;
+                let col_char = line[..abs_byte].chars().count();
+                matches.push(SearchMatch {
+                    line: line_idx,
+                    col_char,
+                    len_chars,
+                });
+                search_from = abs_byte + query.len().max(1);
+            }
+        }
+    } else {
+        let query_lower: Vec<char> = query.chars().flat_map(|c| c.to_lowercase()).collect();
+        let q_len = query_lower.len();
+        if q_len == 0 {
+            return Vec::new();
+        }
+        for (line_idx, line) in lines.iter().enumerate() {
+            let line_chars: Vec<char> = line.chars().collect();
+            let line_lower: Vec<char> = line_chars
+                .iter()
+                .map(|c| c.to_lowercase().next().unwrap_or(*c))
+                .collect();
+            if line_lower.len() < q_len {
+                continue;
+            }
+            let mut pos = 0usize;
+            while pos + q_len <= line_lower.len() {
+                if line_lower[pos..pos + q_len] == query_lower[..] {
+                    matches.push(SearchMatch {
+                        line: line_idx,
+                        col_char: pos,
+                        len_chars: q_len,
+                    });
+                    pos += q_len;
+                } else {
+                    pos += 1;
+                }
+            }
+        }
+    }
+    matches
+}
+
+/// Detect `(syntect_token, human_language_label)` from a file's extension or basename.
+pub fn detect_syntax(path: &Path) -> (&'static str, &'static str) {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let lower_name = name.to_ascii_lowercase();
+        match lower_name.as_str() {
+            "dockerfile" => return ("Dockerfile", "Dockerfile"),
+            "makefile" | "gnumakefile" => return ("Makefile", "Makefile"),
+            "cargo.lock" => return ("toml", "TOML"),
+            ".gitignore" | ".ignore" | ".dockerignore" => return ("sh", "Ignore"),
+            ".bashrc" | ".zshrc" | ".profile" | ".bash_profile" => return ("sh", "Shell"),
+            _ => {}
+        }
+    }
+
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+
+    match ext.as_deref() {
+        Some("rs") => ("rs", "Rust"),
+        Some("toml") => ("toml", "TOML"),
+        Some("json" | "jsonc") => ("json", "JSON"),
+        Some("md" | "markdown") => ("md", "Markdown"),
+        Some("js" | "mjs" | "cjs") => ("js", "JavaScript"),
+        Some("jsx") => ("jsx", "JSX"),
+        Some("ts" | "mts" | "cts") => ("ts", "TypeScript"),
+        Some("tsx") => ("tsx", "TSX"),
+        Some("py" | "pyi") => ("py", "Python"),
+        Some("sh" | "bash" | "zsh") => ("sh", "Shell"),
+        Some("ps1" | "psm1") => ("ps1", "PowerShell"),
+        Some("yml" | "yaml") => ("yaml", "YAML"),
+        Some("html" | "htm") => ("html", "HTML"),
+        Some("css") => ("css", "CSS"),
+        Some("scss" | "sass") => ("scss", "SCSS"),
+        Some("xml" | "svg") => ("xml", "XML"),
+        Some("c") => ("c", "C"),
+        Some("h") => ("h", "C/C++ Header"),
+        Some("cpp" | "cc" | "cxx" | "hpp" | "hh") => ("cpp", "C++"),
+        Some("go") => ("go", "Go"),
+        Some("java") => ("java", "Java"),
+        Some("rb") => ("rb", "Ruby"),
+        Some("php") => ("php", "PHP"),
+        Some("sql") => ("sql", "SQL"),
+        Some("lua") => ("lua", "Lua"),
+        Some("ini" | "cfg" | "conf") => ("ini", "INI"),
+        Some("diff" | "patch") => ("diff", "Diff"),
+        Some("bat" | "cmd") => ("bat", "Batch"),
+        _ => ("txt", "Plain Text"),
+    }
+}
+
+/// Select the best built-in `iced::highlighter::Theme` matching the active Orbit theme tone.
+pub fn syntax_theme_for_tokens(tokens: &ThemeTokens) -> highlighter::Theme {
+    if tokens.is_light {
+        highlighter::Theme::InspiredGitHub
+    } else {
+        highlighter::Theme::Base16Ocean
+    }
+}
+
+/// Compute the pixel width needed for the line-number gutter given `line_count` and `font_size`.
+pub fn gutter_width(line_count: usize, font_size: f32) -> f32 {
+    let digits = line_count.max(1).ilog10() as usize + 1;
+    let shown_digits = digits.max(3) as f32;
+    let char_w = (font_size * 0.62).max(6.0);
+    (shown_digits * char_w + 22.0).ceil()
+}
+
+/// Monochrome vector canvas rendering synchronized line numbers, current-line highlight,
+/// and search-match indicators alongside the Iced `text_editor`.
+pub struct LineNumberGutter {
+    pub line_count: usize,
+    pub cursor_line: usize,
+    pub highlight_line: Option<usize>,
+    pub match_lines: Vec<usize>,
+    pub font: Font,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub padding_top: f32,
+    pub padding_bottom: f32,
+    pub tokens: ThemeTokens,
+}
+
+impl LineNumberGutter {
+    pub fn into_element<'a, Message: 'a>(self) -> Element<'a, Message> {
+        let width = gutter_width(self.line_count, self.font_size);
+        let height = (self.line_count.max(1) as f32 * self.line_height)
+            + self.padding_top
+            + self.padding_bottom;
+        Canvas::new(self)
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height))
+            .into()
+    }
+}
+
+impl<Message> canvas::Program<Message> for LineNumberGutter {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let t = self.tokens;
+
+        // Subtle gutter background + 1px right separator
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), t.bg_sidebar);
+        frame.fill_rectangle(
+            Point::new((bounds.width - 1.0).max(0.0), 0.0),
+            Size::new(1.0, bounds.height),
+            t.border_subtle,
+        );
+
+        let lines = self.line_count.max(1);
+        for line_idx in 0..lines {
+            let y = self.padding_top + (line_idx as f32) * self.line_height;
+            if y > bounds.height {
+                break;
+            }
+
+            let is_cursor = line_idx == self.cursor_line;
+            let is_highlight = self.highlight_line == Some(line_idx);
+            let has_match = self.match_lines.binary_search(&line_idx).is_ok();
+
+            if is_highlight {
+                frame.fill_rectangle(
+                    Point::new(0.0, y),
+                    Size::new(bounds.width - 1.0, self.line_height),
+                    Color::from_rgba(t.accent.r, t.accent.g, t.accent.b, 0.22),
+                );
+                frame.fill_rectangle(
+                    Point::new(0.0, y),
+                    Size::new(2.5, self.line_height),
+                    t.accent,
+                );
+            } else if is_cursor {
+                frame.fill_rectangle(
+                    Point::new(0.0, y),
+                    Size::new(bounds.width - 1.0, self.line_height),
+                    Color::from_rgba(t.accent.r, t.accent.g, t.accent.b, 0.10),
+                );
+            }
+
+            if has_match && !is_highlight {
+                let dot_y = y + self.line_height * 0.5;
+                frame.fill(&CanvasPath::circle(Point::new(5.5, dot_y), 2.3), t.warning);
+            }
+
+            let num_color = if is_highlight || is_cursor {
+                t.text_primary
+            } else {
+                t.text_muted
+            };
+
+            frame.fill_text(CanvasText {
+                content: (line_idx + 1).to_string(),
+                position: Point::new(bounds.width - 9.0, y + self.line_height * 0.5),
+                color: num_color,
+                size: iced::Pixels((self.font_size - 1.0).max(10.0)),
+                line_height: LineHeight::Absolute(iced::Pixels(self.line_height)),
+                font: self.font,
+                horizontal_alignment: alignment::Horizontal::Right,
+                vertical_alignment: alignment::Vertical::Center,
+                shaping: Shaping::Basic,
+            });
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Entry indexed in the workspace fuzzy file finder (`Ctrl+P`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceFileEntry {
+    pub rel_path: String,
+    pub file_name: String,
+    pub abs_path: PathBuf,
+}
+
+/// Walk `root` respecting `.gitignore` (via `ignore::WalkBuilder`) and explicitly skipping
+/// `.git`, `target`, and `node_modules` directories even when unignored.
+pub fn scan_workspace_files(root: &Path) -> Vec<WorkspaceFileEntry> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .parents(true)
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                if let Some(name) = entry.file_name().to_str() {
+                    if matches!(name, ".git" | "target" | "node_modules") {
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+
+    let mut files = Vec::new();
+    for result in builder.build() {
+        let Ok(entry) = result else {
+            continue;
+        };
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let abs_path = entry.into_path();
+        let Ok(rel) = abs_path.strip_prefix(root) else {
+            continue;
+        };
+        let rel_path = rel.to_string_lossy().replace('\\', "/");
+        if rel_path.is_empty() {
+            continue;
+        }
+        let file_name = abs_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&rel_path)
+            .to_string();
+        files.push(WorkspaceFileEntry {
+            rel_path,
+            file_name,
+            abs_path,
+        });
+        if files.len() >= MAX_INDEXED_FILES {
+            break;
+        }
+    }
+
+    files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    files
+}
+
+/// Split an optional `:line` suffix from a quick-open query (e.g. `app.rs:42` -> `("app.rs", Some(42))`).
+pub fn split_query_line_suffix(query: &str) -> (&str, Option<usize>) {
+    let trimmed = query.trim();
+    if let Some((before, after)) = trimmed.rsplit_once(':') {
+        if !before.is_empty() && !after.is_empty() && after.chars().all(|c| c.is_ascii_digit()) {
+            if let Ok(line) = after.parse::<usize>() {
+                if line > 0 {
+                    return (before, Some(line));
+                }
+            }
+        }
+    }
+    (trimmed, None)
+}
+
+/// Score a workspace file entry against a fuzzy query, favoring direct filename matches.
+pub fn score_workspace_file(query: &str, entry: &WorkspaceFileEntry) -> Option<i32> {
+    let (path_query, _) = split_query_line_suffix(query);
+    if path_query.is_empty() {
+        return Some(0);
+    }
+
+    let name_score = fuzzy_score(path_query, &entry.file_name).map(|s| s + 140);
+    let path_score = fuzzy_score(path_query, &entry.rel_path);
+
+    match (name_score, path_score) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// Interactive state for the `Ctrl+P` Workspace Quick-Open file modal.
+pub struct FileFinder {
+    open: bool,
+    loading: bool,
+    root: Option<PathBuf>,
+    query: String,
+    selected_index: usize,
+    input_id: text_input::Id,
+    files: Vec<WorkspaceFileEntry>,
+}
+
+impl Default for FileFinder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FileFinder {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            loading: false,
+            root: None,
+            query: String::new(),
+            selected_index: 0,
+            input_id: text_input::Id::unique(),
+            files: Vec::new(),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    pub fn input_id(&self) -> text_input::Id {
+        self.input_id.clone()
+    }
+
+    pub fn total_files(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn open_for_root(&mut self, root: PathBuf) {
+        self.open = true;
+        self.query.clear();
+        self.selected_index = 0;
+        self.loading = true;
+        if self.root.as_deref() != Some(root.as_path()) {
+            self.files.clear();
+            self.root = Some(root);
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.loading = false;
+        self.query.clear();
+        self.selected_index = 0;
+    }
+
+    pub fn set_indexed_files(&mut self, root: &Path, files: Vec<WorkspaceFileEntry>) {
+        if self.root.as_deref() == Some(root) {
+            self.files = files;
+            self.loading = false;
+            self.clamp_selection();
+        }
+    }
+
+    pub fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.selected_index = 0;
+    }
+
+    pub fn filtered_entries(&self) -> Vec<&WorkspaceFileEntry> {
+        let (path_query, _) = split_query_line_suffix(&self.query);
+        if path_query.is_empty() {
+            return self.files.iter().take(60).collect();
+        }
+
+        let mut scored: Vec<(i32, usize, &WorkspaceFileEntry)> = self
+            .files
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                score_workspace_file(&self.query, entry).map(|s| (s, idx, entry))
+            })
+            .collect();
+
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored
+            .into_iter()
+            .take(60)
+            .map(|(_, _, entry)| entry)
+            .collect()
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.filtered_entries().len();
+        if len == 0 {
+            self.selected_index = 0;
+            return;
+        }
+        let current = self.selected_index.min(len - 1) as isize;
+        self.selected_index = (current + delta).rem_euclid(len as isize) as usize;
+    }
+
+    pub fn selected_target(&self) -> Option<(PathBuf, Option<usize>)> {
+        let items = self.filtered_entries();
+        let entry = items.get(self.selected_index).or_else(|| items.first())?;
+        let (_, line) = split_query_line_suffix(&self.query);
+        Some((entry.abs_path.clone(), line))
+    }
+
+    fn clamp_selection(&mut self) {
+        let len = self.filtered_entries().len();
+        if len == 0 {
+            self.selected_index = 0;
+        } else if self.selected_index >= len {
+            self.selected_index = len - 1;
+        }
+    }
+}
+
+/// Parsed file path reference extracted from terminal output (`path:line[:col]`, `path(line,col)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedPathLink {
+    pub raw_path: String,
+    pub line: Option<usize>,
+    pub col: Option<usize>,
+}
+
+/// Extract a file path token under character column `col_char` of a terminal line.
+pub fn extract_path_link_at_col(line: &str, col_char: usize) -> Option<ParsedPathLink> {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let idx = col_char.min(chars.len().saturating_sub(1));
+    if is_token_delimiter(chars[idx]) {
+        return None;
+    }
+
+    let mut start = idx;
+    while start > 0 && !is_token_delimiter(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < chars.len() && !is_token_delimiter(chars[end]) {
+        end += 1;
+    }
+
+    let token: String = chars[start..end].iter().collect();
+    parse_path_link_token(&token)
+}
+
+fn is_token_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\'' | '`' | '<' | '>' | '[' | ']' | '{' | '}' | ';'
+        )
+}
+
+/// Parse a standalone token such as `src/main.rs:42:10`, `apps/orbit/src/app.rs(42,5)`,
+/// `C:\work\main.rs:12`, or `Cargo.toml` into a [`ParsedPathLink`].
+pub fn parse_path_link_token(raw_token: &str) -> Option<ParsedPathLink> {
+    let trimmed = raw_token.trim_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '!'
+            )
+    });
+    // Also strip trailing bare colon (e.g. `src/main.rs:` in grep/compiler output)
+    let trimmed = trimmed.trim_end_matches(':');
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Ignore URLs like https://... or http://...
+    if trimmed.contains("://") {
+        return None;
+    }
+
+    // Handle `path(line)` or `path(line,col)` (MSVC / TypeScript / C#)
+    if let Some(open_paren) = trimmed.rfind('(') {
+        let suffix = &trimmed[open_paren + 1..];
+        let path_part = &trimmed[..open_paren];
+        if !path_part.is_empty() && !suffix.is_empty() {
+            let nums: Vec<&str> = suffix.split(',').collect();
+            if (1..=2).contains(&nums.len())
+                && nums
+                    .iter()
+                    .all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            {
+                let line = nums[0].parse::<usize>().ok().filter(|&n| n > 0);
+                let col = nums
+                    .get(1)
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .filter(|&n| n > 0);
+                if line.is_some() && looks_like_file_path(path_part) {
+                    return Some(ParsedPathLink {
+                        raw_path: path_part.to_string(),
+                        line,
+                        col,
+                    });
+                }
+            }
+        }
+    }
+
+    // Split trailing `:line` and optional `:col` without breaking Windows drive letters (`C:\...`).
+    let mut base = trimmed;
+    let mut trailing_nums: Vec<usize> = Vec::new();
+    for _ in 0..2 {
+        let Some((left, right)) = base.rsplit_once(':') else {
+            break;
+        };
+        if !right.is_empty() && right.chars().all(|c| c.is_ascii_digit()) {
+            // Avoid stripping when `left` is a single Windows drive letter like `C`
+            if left.len() == 1 && left.chars().all(|c| c.is_ascii_alphabetic()) {
+                break;
+            }
+            if let Ok(num) = right.parse::<usize>() {
+                if num > 0 {
+                    trailing_nums.push(num);
+                    base = left;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+
+    let (line, col) = match trailing_nums.as_slice() {
+        [l] => (Some(*l), None),
+        [c, l] => (Some(*l), Some(*c)),
+        _ => (None, None),
+    };
+
+    if !looks_like_file_path(base) {
+        return None;
+    }
+
+    Some(ParsedPathLink {
+        raw_path: base.to_string(),
+        line,
+        col,
+    })
+}
+
+fn looks_like_file_path(s: &str) -> bool {
+    if s.is_empty() || s.len() > 512 {
+        return false;
+    }
+    if s.starts_with("http://") || s.starts_with("https://") {
+        return false;
+    }
+    // Reject pure numbers or punctuation
+    if !s.chars().any(|c| c.is_alphanumeric()) {
+        return false;
+    }
+    // Path separators, relative prefixes, or file extension dot
+    s.contains('/')
+        || s.contains('\\')
+        || s.starts_with("~/")
+        || s.contains('.')
+        || matches!(s, "Makefile" | "Dockerfile" | "LICENSE" | "README")
+}
+
+/// Resolve a [`ParsedPathLink`] against `terminal_cwd` (falling back to `workspace_root`)
+/// and return the concrete path if it points to an existing regular file.
+pub fn resolve_path_link(
+    link: &ParsedPathLink,
+    terminal_cwd: &Path,
+    workspace_root: Option<&Path>,
+) -> Option<PathBuf> {
+    let raw = link.raw_path.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    let expanded = if let Some(rest) = raw.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|h| PathBuf::from(h).join(rest))
+            .unwrap_or_else(|| PathBuf::from(raw))
+    } else {
+        PathBuf::from(raw)
+    };
+
+    if expanded.is_absolute() {
+        return expanded.is_file().then_some(expanded);
+    }
+
+    let from_cwd = terminal_cwd.join(&expanded);
+    if from_cwd.is_file() {
+        return Some(from_cwd);
+    }
+
+    if let Some(root) = workspace_root {
+        let from_root = root.join(&expanded);
+        if from_root.is_file() {
+            return Some(from_root);
+        }
+    }
+
+    None
+}
+
+/// Resolve a Command Palette (`Ctrl+K`) query as a workspace-relative file path
+/// (supporting optional `:line` suffix and optional `open ` / `abrir ` prefix).
+pub fn resolve_workspace_file_query(
+    query: &str,
+    workspace_root: &Path,
+) -> Option<(PathBuf, String, Option<usize>)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let candidate = trimmed
+        .strip_prefix("open ")
+        .or_else(|| trimmed.strip_prefix("abrir "))
+        .or_else(|| trimmed.strip_prefix("edit "))
+        .unwrap_or(trimmed)
+        .trim();
+
+    let link = parse_path_link_token(candidate)?;
+    let resolved = resolve_path_link(&link, workspace_root, Some(workspace_root))?;
+    let rel_display = resolved
+        .strip_prefix(workspace_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| resolved.display().to_string());
+    Some((resolved, rel_display, link.line))
+}
+
+/// Open a native OS file picker dialog asynchronously using `rfd`.
+pub async fn pick_open_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Abrir arquivo no Orbit");
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .pick_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-editor-test-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn detects_syntax_tokens_for_common_extensions_and_special_filenames() {
+        assert_eq!(detect_syntax(Path::new("src/main.rs")), ("rs", "Rust"));
+        assert_eq!(detect_syntax(Path::new("Cargo.toml")), ("toml", "TOML"));
+        assert_eq!(detect_syntax(Path::new("package.json")), ("json", "JSON"));
+        assert_eq!(detect_syntax(Path::new("README.md")), ("md", "Markdown"));
+        assert_eq!(detect_syntax(Path::new("web/app.tsx")), ("tsx", "TSX"));
+        assert_eq!(
+            detect_syntax(Path::new("scripts/deploy.sh")),
+            ("sh", "Shell")
+        );
+        assert_eq!(
+            detect_syntax(Path::new("Dockerfile")),
+            ("Dockerfile", "Dockerfile")
+        );
+        assert_eq!(
+            detect_syntax(Path::new("Makefile")),
+            ("Makefile", "Makefile")
+        );
+        assert_eq!(
+            detect_syntax(Path::new("notes.unknown")),
+            ("txt", "Plain Text")
+        );
+    }
+
+    #[test]
+    fn loads_edits_tracks_dirty_and_saves_preserving_line_endings() {
+        let dir = temp_dir("save-roundtrip");
+        let file_lf = dir.join("sample.rs");
+        fs::write(&file_lf, "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+
+        let mut doc = EditorDocument::from_file(file_lf.clone()).expect("load LF file");
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.line_ending, LineEnding::Lf);
+        assert!(doc.trailing_newline);
+        assert_eq!(doc.syntax_token, "rs");
+        assert_eq!(doc.line_count(), 3);
+
+        // Edit inserts a character -> becomes dirty
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('/')));
+        assert!(doc.is_dirty());
+
+        // Saving writes updated buffer and clears dirty flag
+        doc.save().expect("save file");
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.status_notice.as_deref(), Some("Salvo"));
+        let on_disk = fs::read_to_string(&file_lf).unwrap();
+        assert!(on_disk.starts_with("/fn main()"));
+        assert!(on_disk.ends_with('\n'));
+        assert!(!on_disk.contains("\r\n"));
+
+        // CRLF file preserves CRLF on save
+        let file_crlf = dir.join("win.txt");
+        fs::write(&file_crlf, "line1\r\nline2\r\n").unwrap();
+        let mut doc_crlf = EditorDocument::from_file(file_crlf.clone()).expect("load CRLF file");
+        assert_eq!(doc_crlf.line_ending, LineEnding::Crlf);
+        doc_crlf.save().expect("save CRLF");
+        assert_eq!(
+            fs::read_to_string(&file_crlf).unwrap(),
+            "line1\r\nline2\r\n"
+        );
+
+        // Binary file is rejected cleanly
+        let bin = dir.join("blob.bin");
+        fs::write(&bin, [0x7f, b'E', b'L', b'F', 0x00, 0x01]).unwrap();
+        assert!(EditorDocument::from_file(bin).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_case_insensitive_and_sensitive_matches_and_wraps_navigation() {
+        let lines = vec!["Alpha beta alpha", "ALPHA gamma", "delta"];
+        let ci = find_text_matches(&lines, "alpha", false);
+        assert_eq!(
+            ci,
+            vec![
+                SearchMatch {
+                    line: 0,
+                    col_char: 0,
+                    len_chars: 5,
+                },
+                SearchMatch {
+                    line: 0,
+                    col_char: 11,
+                    len_chars: 5,
+                },
+                SearchMatch {
+                    line: 1,
+                    col_char: 0,
+                    len_chars: 5,
+                },
+            ]
+        );
+
+        let cs = find_text_matches(&lines, "alpha", true);
+        assert_eq!(
+            cs,
+            vec![SearchMatch {
+                line: 0,
+                col_char: 11,
+                len_chars: 5,
+            }]
+        );
+
+        let mut doc =
+            EditorDocument::from_raw(PathBuf::from("test.rs"), "alpha one\nbeta\nalpha two\n");
+        doc.open_find();
+        doc.set_find_query("alpha".to_string());
+        assert_eq!(doc.find_matches.len(), 2);
+        assert_eq!(doc.find_current, Some(0));
+        assert_eq!(doc.match_lines(), vec![0, 2]);
+
+        let off1 = doc.select_next_match(18.0).expect("second match");
+        assert_eq!(doc.find_current, Some(1));
+        assert_eq!(doc.highlight_line, Some(2));
+        assert_eq!(doc.content.selection().as_deref(), Some("alpha"));
+        assert_eq!(off1.y, 0.0);
+
+        // Wrap around to index 0
+        doc.select_next_match(18.0).expect("wrap forward");
+        assert_eq!(doc.find_current, Some(0));
+        assert_eq!(doc.highlight_line, Some(0));
+
+        // Wrap backward to index 1
+        doc.select_prev_match(18.0).expect("wrap backward");
+        assert_eq!(doc.find_current, Some(1));
+    }
+
+    #[test]
+    fn parses_terminal_path_line_col_tokens_across_compiler_formats() {
+        // rustc / cargo format
+        let rustc_line = "  --> apps/orbit/src/app.rs:142:9";
+        let col = rustc_line.find("orbit").unwrap();
+        assert_eq!(
+            extract_path_link_at_col(rustc_line, col),
+            Some(ParsedPathLink {
+                raw_path: "apps/orbit/src/app.rs".to_string(),
+                line: Some(142),
+                col: Some(9),
+            })
+        );
+
+        // Simple path:line
+        assert_eq!(
+            parse_path_link_token("src/main.rs:42"),
+            Some(ParsedPathLink {
+                raw_path: "src/main.rs".to_string(),
+                line: Some(42),
+                col: None,
+            })
+        );
+
+        // Quoted path with trailing punctuation
+        assert_eq!(
+            parse_path_link_token("(\"crates/orbit-core/src/lib.rs:10:3\",)"),
+            Some(ParsedPathLink {
+                raw_path: "crates/orbit-core/src/lib.rs".to_string(),
+                line: Some(10),
+                col: Some(3),
+            })
+        );
+
+        // MSVC / TypeScript parenthesis format
+        assert_eq!(
+            parse_path_link_token("src/index.ts(88,12)"),
+            Some(ParsedPathLink {
+                raw_path: "src/index.ts".to_string(),
+                line: Some(88),
+                col: Some(12),
+            })
+        );
+
+        // Windows drive letter path with line number
+        assert_eq!(
+            parse_path_link_token(r"C:\dev\orbit\main.rs:25:4"),
+            Some(ParsedPathLink {
+                raw_path: r"C:\dev\orbit\main.rs".to_string(),
+                line: Some(25),
+                col: Some(4),
+            })
+        );
+
+        // URLs and whitespace are ignored
+        assert_eq!(parse_path_link_token("https://example.com:8080/a"), None);
+        assert_eq!(extract_path_link_at_col("   ", 1), None);
+    }
+
+    #[test]
+    fn scans_workspace_respecting_gitignore_and_filters_fuzzy_with_line_suffix() {
+        let dir = temp_dir("workspace-scan");
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::create_dir_all(dir.join("target/debug")).unwrap();
+        fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+
+        fs::write(dir.join(".gitignore"), "ignored.log\n").unwrap();
+        fs::write(dir.join("ignored.log"), "secret").unwrap();
+        fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        fs::write(dir.join("target/debug/orbit"), "bin").unwrap();
+        fs::write(dir.join("node_modules/pkg/index.js"), "js").unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let files = scan_workspace_files(&dir);
+        let rels: Vec<&str> = files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert!(rels.contains(&"Cargo.toml"));
+        assert!(rels.contains(&"src/main.rs"));
+        assert!(
+            !rels.contains(&"ignored.log"),
+            "gitignore must be respected"
+        );
+        assert!(!rels.iter().any(|p| p.starts_with(".git/")));
+        assert!(!rels.iter().any(|p| p.starts_with("target/")));
+        assert!(!rels.iter().any(|p| p.starts_with("node_modules/")));
+
+        let mut finder = FileFinder::new();
+        finder.open_for_root(dir.clone());
+        finder.set_indexed_files(&dir, files);
+        finder.set_query("main.rs:12".to_string());
+        let (target_path, target_line) = finder.selected_target().expect("matched main.rs");
+        assert_eq!(target_path, dir.join("src/main.rs"));
+        assert_eq!(target_line, Some(12));
+
+        // Direct workspace-relative resolution (used by Ctrl+K palette)
+        let (resolved, display, line) =
+            resolve_workspace_file_query("src/main.rs:7", &dir).expect("resolve relative");
+        assert_eq!(resolved, dir.join("src/main.rs"));
+        assert_eq!(display, "src/main.rs");
+        assert_eq!(line, Some(7));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

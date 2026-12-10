@@ -27,6 +27,16 @@ pub enum Icon {
     Blocks,
     Alert,
     Keyboard,
+    #[allow(dead_code)]
+    File,
+    #[allow(dead_code)]
+    Save,
+    #[allow(dead_code)]
+    Search,
+    #[allow(dead_code)]
+    ChevronUp,
+    #[allow(dead_code)]
+    ChevronDown,
 }
 
 #[cfg(test)]
@@ -52,6 +62,11 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Blocks,
     Icon::Alert,
     Icon::Keyboard,
+    Icon::File,
+    Icon::Save,
+    Icon::Search,
+    Icon::ChevronUp,
+    Icon::ChevronDown,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -358,6 +373,75 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&keys, stroke);
             }
+            Icon::File => {
+                // Clean document outline with folded corner and two text lines
+                let doc = Path::new(|b| {
+                    b.move_to(p(3.4, 2.0));
+                    b.line_to(p(9.6, 2.0));
+                    b.line_to(p(12.8, 5.2));
+                    b.line_to(p(12.8, 14.0));
+                    b.line_to(p(3.4, 14.0));
+                    b.close();
+                    b.move_to(p(9.4, 2.0));
+                    b.line_to(p(9.4, 5.4));
+                    b.line_to(p(12.8, 5.4));
+                });
+                frame.stroke(&doc, stroke);
+                let lines = Path::new(|b| {
+                    b.move_to(p(5.4, 8.4));
+                    b.line_to(p(10.6, 8.4));
+                    b.move_to(p(5.4, 11.2));
+                    b.line_to(p(9.2, 11.2));
+                });
+                frame.stroke(&lines, stroke);
+            }
+            Icon::Save => {
+                // Minimalist floppy/diskette glyph
+                let body = Path::new(|b| {
+                    b.move_to(p(2.6, 2.4));
+                    b.line_to(p(11.0, 2.4));
+                    b.line_to(p(13.4, 4.8));
+                    b.line_to(p(13.4, 13.6));
+                    b.line_to(p(2.6, 13.6));
+                    b.close();
+                });
+                frame.stroke(&body, stroke);
+                let inner = Path::new(|b| {
+                    b.move_to(p(5.0, 2.4));
+                    b.line_to(p(5.0, 6.0));
+                    b.line_to(p(10.4, 6.0));
+                    b.line_to(p(10.4, 2.4));
+                    b.move_to(p(4.8, 13.6));
+                    b.line_to(p(4.8, 9.2));
+                    b.line_to(p(11.2, 9.2));
+                    b.line_to(p(11.2, 13.6));
+                });
+                frame.stroke(&inner, stroke);
+            }
+            Icon::Search => {
+                frame.stroke(&Path::circle(p(7.1, 7.1), 4.3 * scale), stroke);
+                let handle = Path::new(|b| {
+                    b.move_to(p(10.3, 10.3));
+                    b.line_to(p(13.6, 13.6));
+                });
+                frame.stroke(&handle, stroke);
+            }
+            Icon::ChevronUp => {
+                let ch = Path::new(|b| {
+                    b.move_to(p(3.6, 10.0));
+                    b.line_to(p(8.0, 5.6));
+                    b.line_to(p(12.4, 10.0));
+                });
+                frame.stroke(&ch, stroke);
+            }
+            Icon::ChevronDown => {
+                let ch = Path::new(|b| {
+                    b.move_to(p(3.6, 6.0));
+                    b.line_to(p(8.0, 10.4));
+                    b.line_to(p(12.4, 6.0));
+                });
+                frame.stroke(&ch, stroke);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -439,7 +523,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 21);
+        assert_eq!(ALL_ICONS.len(), 26);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

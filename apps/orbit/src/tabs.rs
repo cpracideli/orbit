@@ -6,24 +6,35 @@ use orbit_core::{PersistedPaneNode, PersistedSplitAxis, SessionId};
 use uuid::Uuid;
 
 pub type TabId = Uuid;
+pub type FileId = Uuid;
 
 /// Outcome returned when closing a pane, tab, or exited session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloseOutcome {
     /// All terminal sessions that were removed and must have their PTYs terminated.
     pub closed_sessions: Vec<SessionId>,
+    /// All file buffers that were closed with the removed tab.
+    pub closed_files: Vec<FileId>,
     /// Whether an entire tab was closed as a result of this operation.
     pub closed_tab: bool,
-    /// The session that should receive focus next, or `None` if no tabs remain.
+    /// The session that should receive focus next, or `None` if no terminal is focused.
     pub next_focused_session: Option<SessionId>,
 }
 
-/// A single tab in the main area, hosting one or more terminal panes arranged in a `pane_grid`.
+/// Content hosted inside a workspace tab: either a terminal `pane_grid` or an open text file.
+pub enum TabContent {
+    Terminal {
+        panes: pane_grid::State<SessionId>,
+        focused_pane: pane_grid::Pane,
+        fallback_title: String,
+    },
+    File(FileId),
+}
+
+/// A single tab in the main area, hosting either one or more terminal panes or a text editor file.
 pub struct TerminalTab {
     pub id: TabId,
-    pub panes: pane_grid::State<SessionId>,
-    pub focused_pane: pane_grid::Pane,
-    pub fallback_title: String,
+    pub content: TabContent,
 }
 
 impl TerminalTab {
@@ -31,46 +42,109 @@ impl TerminalTab {
         let (panes, initial_pane) = pane_grid::State::new(session_id);
         Self {
             id: Uuid::new_v4(),
-            panes,
-            focused_pane: initial_pane,
-            fallback_title: fallback_title.into(),
+            content: TabContent::Terminal {
+                panes,
+                focused_pane: initial_pane,
+                fallback_title: fallback_title.into(),
+            },
+        }
+    }
+
+    pub fn new_file(file_id: FileId) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            content: TabContent::File(file_id),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_terminal(&self) -> bool {
+        matches!(self.content, TabContent::Terminal { .. })
+    }
+
+    #[allow(dead_code)]
+    pub fn is_file(&self) -> bool {
+        matches!(self.content, TabContent::File(_))
+    }
+
+    pub fn file_id(&self) -> Option<FileId> {
+        match self.content {
+            TabContent::File(id) => Some(id),
+            TabContent::Terminal { .. } => None,
+        }
+    }
+
+    pub fn terminal_parts(&self) -> Option<(&pane_grid::State<SessionId>, pane_grid::Pane, &str)> {
+        match &self.content {
+            TabContent::Terminal {
+                panes,
+                focused_pane,
+                fallback_title,
+            } => Some((panes, *focused_pane, fallback_title.as_str())),
+            TabContent::File(_) => None,
+        }
+    }
+
+    pub fn fallback_title(&self) -> &str {
+        match &self.content {
+            TabContent::Terminal { fallback_title, .. } => fallback_title.as_str(),
+            TabContent::File(_) => "Arquivo",
         }
     }
 
     pub fn focused_session(&self) -> Option<SessionId> {
-        self.panes.get(self.focused_pane).copied()
+        match &self.content {
+            TabContent::Terminal {
+                panes,
+                focused_pane,
+                ..
+            } => panes.get(*focused_pane).copied(),
+            TabContent::File(_) => None,
+        }
     }
 
     pub fn pane_count(&self) -> usize {
-        self.panes.len()
+        match &self.content {
+            TabContent::Terminal { panes, .. } => panes.len(),
+            TabContent::File(_) => 0,
+        }
     }
 
     pub fn contains_session(&self, session_id: SessionId) -> Option<pane_grid::Pane> {
-        self.panes
-            .iter()
-            .find_map(|(&pane, &sid)| (sid == session_id).then_some(pane))
+        match &self.content {
+            TabContent::Terminal { panes, .. } => panes
+                .iter()
+                .find_map(|(&pane, &sid)| (sid == session_id).then_some(pane)),
+            TabContent::File(_) => None,
+        }
     }
 
     pub fn session_ids(&self) -> Vec<SessionId> {
-        self.panes.iter().map(|(_, &sid)| sid).collect()
+        match &self.content {
+            TabContent::Terminal { panes, .. } => panes.iter().map(|(_, &sid)| sid).collect(),
+            TabContent::File(_) => Vec::new(),
+        }
     }
 
     /// Export this tab's sessions in deterministic layout order along with its split tree
-    /// and the index of the focused session.
-    pub fn export_layout(&self) -> (Vec<SessionId>, usize, PersistedPaneNode) {
+    /// and the index of the focused session. Returns `None` for file tabs.
+    pub fn export_layout(&self) -> Option<(Vec<SessionId>, usize, PersistedPaneNode)> {
+        let TabContent::Terminal {
+            panes,
+            focused_pane,
+            ..
+        } = &self.content
+        else {
+            return None;
+        };
         let mut sessions = Vec::new();
         let mut index_by_pane = HashMap::new();
-        let tree = export_pane_node(
-            self.panes.layout(),
-            &self.panes,
-            &mut sessions,
-            &mut index_by_pane,
-        );
-        let active_idx = index_by_pane.get(&self.focused_pane).copied().unwrap_or(0);
-        (sessions, active_idx, tree)
+        let tree = export_pane_node(panes.layout(), panes, &mut sessions, &mut index_by_pane);
+        let active_idx = index_by_pane.get(focused_pane).copied().unwrap_or(0);
+        Some((sessions, active_idx, tree))
     }
 
-    /// Reconstruct a tab from a persisted list of session IDs, optional split layout tree,
+    /// Reconstruct a terminal tab from a persisted list of session IDs, optional split layout tree,
     /// and focused session index. Falls back to sequential vertical splits if the tree is
     /// absent or does not match `session_ids`.
     pub fn from_persisted(
@@ -97,26 +171,37 @@ impl TerminalTab {
                         .or_else(|| panes.iter().next().map(|(&pane, _)| pane))?;
                     return Some(Self {
                         id: Uuid::new_v4(),
-                        panes,
-                        focused_pane,
-                        fallback_title,
+                        content: TabContent::Terminal {
+                            panes,
+                            focused_pane,
+                            fallback_title,
+                        },
                     });
                 }
             }
         }
 
         let mut tab = Self::new(first, fallback_title);
-        for &sid in &session_ids[1..] {
-            if let Some((new_pane, _)) =
-                tab.panes
-                    .split(pane_grid::Axis::Vertical, tab.focused_pane, sid)
-            {
-                tab.focused_pane = new_pane;
+        if let TabContent::Terminal {
+            panes,
+            focused_pane,
+            ..
+        } = &mut tab.content
+        {
+            for &sid in &session_ids[1..] {
+                if let Some((new_pane, _)) =
+                    panes.split(pane_grid::Axis::Vertical, *focused_pane, sid)
+                {
+                    *focused_pane = new_pane;
+                }
             }
-        }
-        if let Some(&target_sid) = session_ids.get(active_session_index) {
-            if let Some(pane) = tab.contains_session(target_sid) {
-                tab.focused_pane = pane;
+            if let Some(&target_sid) = session_ids.get(active_session_index) {
+                if let Some(pane) = panes
+                    .iter()
+                    .find_map(|(&p, &sid)| (sid == target_sid).then_some(p))
+                {
+                    *focused_pane = pane;
+                }
             }
         }
         Some(tab)
@@ -245,12 +330,57 @@ impl TabManager {
         self.active_tab().and_then(TerminalTab::focused_session)
     }
 
+    #[allow(dead_code)]
+    pub fn active_file(&self) -> Option<FileId> {
+        self.active_tab().and_then(TerminalTab::file_id)
+    }
+
+    #[allow(dead_code)]
+    pub fn tab_by_id(&self, tab_id: TabId) -> Option<&TerminalTab> {
+        self.tabs.iter().find(|t| t.id == tab_id)
+    }
+
+    #[allow(dead_code)]
+    pub fn file_ids(&self) -> Vec<FileId> {
+        self.tabs.iter().filter_map(TerminalTab::file_id).collect()
+    }
+
     pub fn open_tab(&mut self, session_id: SessionId, fallback_title: impl Into<String>) -> TabId {
         let tab = TerminalTab::new(session_id, fallback_title);
         let id = tab.id;
         self.tabs.push(tab);
         self.active_index = Some(self.tabs.len() - 1);
         id
+    }
+
+    #[allow(dead_code)]
+    pub fn open_file_tab(&mut self, file_id: FileId) -> TabId {
+        let tab = TerminalTab::new_file(file_id);
+        let id = tab.id;
+        self.tabs.push(tab);
+        self.active_index = Some(self.tabs.len() - 1);
+        id
+    }
+
+    #[allow(dead_code)]
+    pub fn push_restored_file_tab(&mut self, file_id: FileId) -> TabId {
+        let tab = TerminalTab::new_file(file_id);
+        let id = tab.id;
+        self.tabs.push(tab);
+        if self.active_index.is_none() {
+            self.active_index = Some(0);
+        }
+        id
+    }
+
+    #[allow(dead_code)]
+    pub fn focus_file(&mut self, file_id: FileId) -> bool {
+        if let Some(idx) = self.tabs.iter().position(|t| t.file_id() == Some(file_id)) {
+            self.active_index = Some(idx);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn push_restored_tab(&mut self, tab: TerminalTab) -> TabId {
@@ -302,37 +432,60 @@ impl TabManager {
         self.active_session()
     }
 
-    /// Split the focused pane of the active tab along `axis` and focus the new pane.
+    /// Split the focused pane of the active terminal tab along `axis` and focus the new pane.
+    /// Returns `None` if there is no active tab or if the active tab is a file tab.
     pub fn split_focused(
         &mut self,
         axis: pane_grid::Axis,
         new_session_id: SessionId,
     ) -> Option<pane_grid::Pane> {
         let tab = self.active_tab_mut()?;
-        let (new_pane, _) = tab.panes.split(axis, tab.focused_pane, new_session_id)?;
-        tab.focused_pane = new_pane;
+        let TabContent::Terminal {
+            panes,
+            focused_pane,
+            ..
+        } = &mut tab.content
+        else {
+            return None;
+        };
+        let (new_pane, _) = panes.split(axis, *focused_pane, new_session_id)?;
+        *focused_pane = new_pane;
         Some(new_pane)
     }
 
     pub fn focus_pane(&mut self, pane: pane_grid::Pane) -> Option<SessionId> {
         let tab = self.active_tab_mut()?;
-        let session_id = tab.panes.get(pane).copied()?;
-        tab.focused_pane = pane;
+        let TabContent::Terminal {
+            panes,
+            focused_pane,
+            ..
+        } = &mut tab.content
+        else {
+            return None;
+        };
+        let session_id = panes.get(pane).copied()?;
+        *focused_pane = pane;
         Some(session_id)
     }
 
-    /// Cycle focus to the next pane within the active tab.
+    /// Cycle focus to the next pane within the active terminal tab.
     pub fn focus_next_pane(&mut self) -> Option<SessionId> {
         let tab = self.active_tab_mut()?;
+        let TabContent::Terminal {
+            panes: grid,
+            focused_pane,
+            ..
+        } = &mut tab.content
+        else {
+            return None;
+        };
         let mut panes: Vec<(pane_grid::Pane, SessionId)> =
-            tab.panes.iter().map(|(&p, &s)| (p, s)).collect();
+            grid.iter().map(|(&p, &s)| (p, s)).collect();
         if panes.len() <= 1 {
-            return tab.focused_session();
+            return grid.get(*focused_pane).copied();
         }
-        // Stable deterministic ordering using debug representation isn't needed;
-        // sort by pane's layout order via pane_regions so cycling feels spatial (left-to-right, top-to-bottom).
-        let regions = tab
-            .panes
+        // Sort by pane's layout order via pane_regions so cycling feels spatial (left-to-right, top-to-bottom).
+        let regions = grid
             .layout()
             .pane_regions(0.0, iced::Size::new(1000.0, 1000.0));
         panes.sort_by(|(a, _), (b, _)| {
@@ -346,10 +499,10 @@ impl TabManager {
 
         let pos = panes
             .iter()
-            .position(|(p, _)| *p == tab.focused_pane)
+            .position(|(p, _)| *p == *focused_pane)
             .unwrap_or(0);
         let (next_pane, next_session) = panes[(pos + 1) % panes.len()];
-        tab.focused_pane = next_pane;
+        *focused_pane = next_pane;
         Some(next_session)
     }
 
@@ -357,7 +510,9 @@ impl TabManager {
     pub fn focus_session(&mut self, session_id: SessionId) -> bool {
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
             if let Some(pane) = tab.contains_session(session_id) {
-                tab.focused_pane = pane;
+                if let TabContent::Terminal { focused_pane, .. } = &mut tab.content {
+                    *focused_pane = pane;
+                }
                 self.active_index = Some(idx);
                 return true;
             }
@@ -367,33 +522,45 @@ impl TabManager {
 
     pub fn resize_pane(&mut self, event: pane_grid::ResizeEvent) {
         if let Some(tab) = self.active_tab_mut() {
-            tab.panes.resize(event.split, event.ratio);
+            if let TabContent::Terminal { panes, .. } = &mut tab.content {
+                panes.resize(event.split, event.ratio);
+            }
         }
     }
 
-    /// Close the currently focused pane in the active tab.
-    /// If it is the last pane in the tab, closes the tab itself.
+    /// Close the currently focused pane in the active terminal tab, or close the active file tab.
+    /// If it is the last pane in a terminal tab, closes the tab itself.
     pub fn close_focused_pane(&mut self) -> Option<CloseOutcome> {
         let active_idx = self.active_index?;
-        let focused_pane = self.tabs.get(active_idx)?.focused_pane;
-        self.close_pane_in_tab_index(active_idx, focused_pane)
+        match &self.tabs.get(active_idx)?.content {
+            TabContent::Terminal { focused_pane, .. } => {
+                let pane = *focused_pane;
+                self.close_pane_in_tab_index(active_idx, pane)
+            }
+            TabContent::File(_) => {
+                let id = self.tabs.get(active_idx)?.id;
+                self.close_tab(id)
+            }
+        }
     }
 
-    /// Close a specific pane in the active tab.
+    /// Close a specific pane in the active terminal tab.
     pub fn close_pane_in_active_tab(&mut self, pane: pane_grid::Pane) -> Option<CloseOutcome> {
         let active_idx = self.active_index?;
         self.close_pane_in_tab_index(active_idx, pane)
     }
 
-    /// Close an entire tab (and return all of its pane sessions for PTY cleanup).
+    /// Close an entire tab (returning all removed sessions and/or file IDs for cleanup).
     pub fn close_tab(&mut self, tab_id: TabId) -> Option<CloseOutcome> {
         let idx = self.tabs.iter().position(|t| t.id == tab_id)?;
         let removed = self.tabs.remove(idx);
         let closed_sessions = removed.session_ids();
+        let closed_files = removed.file_id().into_iter().collect();
         self.adjust_active_after_tab_removal(idx);
 
         Some(CloseOutcome {
             closed_sessions,
+            closed_files,
             closed_tab: true,
             next_focused_session: self.active_session(),
         })
@@ -419,22 +586,33 @@ impl TabManager {
         if pane_count <= 1 {
             let removed = self.tabs.remove(tab_idx);
             let closed_sessions = removed.session_ids();
+            let closed_files = removed.file_id().into_iter().collect();
             self.adjust_active_after_tab_removal(tab_idx);
             return Some(CloseOutcome {
                 closed_sessions,
+                closed_files,
                 closed_tab: true,
                 next_focused_session: self.active_session(),
             });
         }
 
         let tab = self.tabs.get_mut(tab_idx)?;
-        let (closed_session, sibling) = tab.panes.close(pane)?;
-        if tab.focused_pane == pane {
-            tab.focused_pane = sibling;
+        let TabContent::Terminal {
+            panes,
+            focused_pane,
+            ..
+        } = &mut tab.content
+        else {
+            return None;
+        };
+        let (closed_session, sibling) = panes.close(pane)?;
+        if *focused_pane == pane {
+            *focused_pane = sibling;
         }
 
         Some(CloseOutcome {
             closed_sessions: vec![closed_session],
+            closed_files: Vec::new(),
             closed_tab: false,
             next_focused_session: self.active_session(),
         })
@@ -698,7 +876,7 @@ mod tests {
         mgr.focus_pane(p2);
 
         let orig = mgr.active_tab().unwrap();
-        let (ordered, active_idx, tree) = orig.export_layout();
+        let (ordered, active_idx, tree) = orig.export_layout().expect("terminal layout");
         assert_eq!(ordered.len(), 3);
         assert_eq!(ordered[active_idx], s2);
 
@@ -754,6 +932,53 @@ mod tests {
         let _t1 = mgr.open_tab(s1, "Shell 1");
         assert_eq!(mgr.select_tab_index(5), None);
         assert_eq!(mgr.select_tab_index(0), Some(s1));
+        assert_eq!(mgr.active_session(), Some(s1));
+    }
+
+    #[test]
+    fn manages_mixed_terminal_and_file_tabs_seamlessly() {
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        let f1 = Uuid::new_v4();
+        let f2 = Uuid::new_v4();
+
+        let (mut mgr, t_term) = TabManager::with_initial_tab(s1, "Shell 1");
+        let t_file1 = mgr.open_file_tab(f1);
+        let t_file2 = mgr.open_file_tab(f2);
+
+        assert_eq!(mgr.len(), 3);
+        assert_eq!(mgr.active_file(), Some(f2));
+        assert_eq!(mgr.active_session(), None);
+        assert!(mgr.active_tab().unwrap().is_file());
+        assert!(!mgr.active_tab().unwrap().is_terminal());
+        assert!(mgr.active_tab().unwrap().export_layout().is_none());
+
+        // Splitting a file tab is a safe no-op
+        assert!(mgr.split_focused(pane_grid::Axis::Vertical, s2).is_none());
+
+        // Cycling tabs moves smoothly across File -> Terminal -> File
+        mgr.next_tab();
+        assert_eq!(mgr.active_tab().unwrap().id, t_term);
+        assert_eq!(mgr.active_session(), Some(s1));
+        assert_eq!(mgr.active_file(), None);
+
+        // Focusing a file directly selects its tab
+        assert!(mgr.focus_file(f1));
+        assert_eq!(mgr.active_tab().unwrap().id, t_file1);
+        assert_eq!(mgr.active_file(), Some(f1));
+        assert_eq!(mgr.file_ids(), vec![f1, f2]);
+
+        // Closing focused pane on a file tab closes the file tab cleanly
+        let out = mgr.close_focused_pane().expect("close active file tab");
+        assert!(out.closed_tab);
+        assert!(out.closed_sessions.is_empty());
+        assert_eq!(out.closed_files, vec![f1]);
+        assert_eq!(mgr.active_tab().unwrap().id, t_file2);
+
+        // Closing remaining file tab returns focus to terminal tab
+        let out2 = mgr.close_tab(t_file2).expect("close second file tab");
+        assert_eq!(out2.closed_files, vec![f2]);
+        assert_eq!(out2.next_focused_session, Some(s1));
         assert_eq!(mgr.active_session(), Some(s1));
     }
 }
