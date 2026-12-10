@@ -12,7 +12,8 @@ use iced::keyboard::{self, Key};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, markdown, mouse_area, pane_grid,
-    row, scrollable, stack, text, text_editor, text_input, vertical_rule, Space,
+    row, scrollable, stack, text, text_editor, text_input, tooltip, vertical_rule, vertical_space,
+    Space,
 };
 use iced::{
     window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription, Task, Theme,
@@ -233,6 +234,9 @@ pub enum Message {
     BrowserSelectHistory(usize),
     BrowserEventsTick,
 
+    // Activity Bar & Layout
+    ActivitySelect(ActivityItem),
+
     // Terminal & PTY
     Terminal(SessionId, TerminalEvent),
     ClipboardPaste(SessionId, Option<String>),
@@ -240,6 +244,15 @@ pub enum Message {
     ClearTerminal,
     PtyWakeupReady(mpsc::UnboundedSender<()>),
     PollPty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityItem {
+    Sessions,
+    Files,
+    Notes,
+    Orchestrator,
+    Browser,
 }
 
 #[derive(Debug, Clone)]
@@ -275,6 +288,8 @@ pub struct OrbitApp {
     notes: NotesPanel,
     browser: BrowserState,
     native_browser: NativeBrowser,
+    active_activity: ActivityItem,
+    sidebar_visible: bool,
     pending_dirty_close: Option<DirtyCloseAction>,
     modifiers: keyboard::Modifiers,
     ptys: HashMap<SessionId, LocalPtySession>,
@@ -509,6 +524,8 @@ impl OrbitApp {
             notes,
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
+            active_activity: ActivityItem::Sessions,
+            sidebar_visible: true,
             pending_dirty_close: None,
             modifiers: keyboard::Modifiers::empty(),
             ptys: HashMap::new(),
@@ -1524,6 +1541,9 @@ impl OrbitApp {
                     self.browser.apply_event(ev);
                 }
             }
+            Message::ActivitySelect(item) => {
+                return self.handle_activity_select(item);
+            }
             Message::Terminal(session_id, term_event) => {
                 return self.handle_terminal_event(session_id, term_event);
             }
@@ -1566,9 +1586,65 @@ impl OrbitApp {
         Task::none()
     }
 
+    fn handle_activity_select(&mut self, item: ActivityItem) -> Task<Message> {
+        let same = self.active_activity == item;
+        self.active_activity = item;
+
+        match item {
+            ActivityItem::Sessions => {
+                if same {
+                    self.sidebar_visible = !self.sidebar_visible;
+                } else {
+                    self.sidebar_visible = true;
+                }
+            }
+            ActivityItem::Files => {
+                if same {
+                    self.sidebar_visible = !self.sidebar_visible;
+                } else {
+                    if !self.explorer.is_open() {
+                        self.explorer.toggle();
+                    }
+                    self.persist_state();
+                }
+            }
+            ActivityItem::Notes => {
+                if same {
+                    self.sidebar_visible = !self.sidebar_visible;
+                } else {
+                    if !self.notes.is_open() {
+                        self.notes.set_open(true);
+                        self.notes.rescan(&self.config.vaults);
+                    }
+                    self.persist_state();
+                }
+            }
+            ActivityItem::Orchestrator => {
+                if same {
+                    self.sidebar_visible = !self.sidebar_visible;
+                } else {
+                    self.sidebar_visible = true;
+                    self.open_agent_picker();
+                }
+            }
+            ActivityItem::Browser => {
+                if same {
+                    self.sidebar_visible = !self.sidebar_visible;
+                } else if !self.browser.is_open() {
+                    self.browser.toggle_open();
+                    return text_input::focus(text_input::Id::new("orbit-browser-address-input"));
+                }
+            }
+        }
+
+        Task::none()
+    }
+
     fn panel_widths(&self) -> PanelWidths {
-        compute_panel_widths(
-            self.window_size.width,
+        let content_width = (self.window_size.width - ACTIVITY_BAR_WIDTH - 1.0).max(0.0);
+        compute_panel_widths_with_sidebar(
+            content_width,
+            self.sidebar_visible,
             self.explorer.is_open(),
             self.notes.is_open(),
             self.browser.is_open(),
@@ -1576,12 +1652,18 @@ impl OrbitApp {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let sidebar = self.view_sidebar();
+        let activity_bar = self.view_activity_bar();
         let main_pane = self.view_main_pane();
 
-        let mut base_row = row![sidebar, vertical_rule(1).style(theme::subtle_rule)]
+        let mut base_row = row![activity_bar, vertical_rule(1).style(theme::subtle_rule)]
             .height(Length::Fill)
             .width(Length::Fill);
+
+        if self.sidebar_visible {
+            base_row = base_row
+                .push(self.view_sidebar())
+                .push(vertical_rule(1).style(theme::subtle_rule));
+        }
 
         if self.explorer.is_open() {
             base_row = base_row
@@ -1765,6 +1847,142 @@ impl OrbitApp {
         } else {
             base
         }
+    }
+
+    fn view_activity_bar(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+
+        let brand_logo = container(icons::orbit_mark(
+            20.0,
+            tokens.accent,
+            tokens.text_primary,
+            tokens.accent_hover,
+        ))
+        .width(Length::Fixed(32.0))
+        .height(Length::Fixed(32.0))
+        .center_x(Length::Fixed(32.0))
+        .center_y(Length::Fixed(32.0));
+
+        let activity_slot = |icon_kind: Icon, label: &'static str, active: bool, msg: Message| {
+            let icon_color = if active {
+                tokens.text_primary
+            } else {
+                tokens.text_muted
+            };
+
+            let indicator = container(Space::new(Length::Fixed(2.0), Length::Fixed(20.0)))
+                .width(Length::Fixed(2.0))
+                .height(Length::Fixed(20.0))
+                .style(theme::activity_bar_indicator(active));
+
+            let btn = button(
+                container(icons::icon(icon_kind, 18.0, icon_color))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(36.0))
+            .padding(0)
+            .style(theme::activity_bar_button(active))
+            .on_press(msg);
+
+            let slot_row = row![
+                indicator,
+                Space::new(Length::Fixed(4.0), Length::Shrink),
+                btn,
+                Space::new(Length::Fixed(6.0), Length::Shrink),
+            ]
+            .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
+            .align_y(Alignment::Center);
+
+            tooltip(
+                slot_row,
+                container(
+                    text(label)
+                        .size(11)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_primary),
+                )
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+                tooltip::Position::Right,
+            )
+            .gap(6)
+        };
+
+        let settings_active = self.settings_open;
+        let is_active = |item: ActivityItem| !settings_active && self.active_activity == item;
+
+        let top_group = column![
+            container(brand_logo)
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 6.0,
+                    left: 0.0,
+                }),
+            activity_slot(
+                Icon::Terminal,
+                "Sessões e Workspaces",
+                is_active(ActivityItem::Sessions),
+                Message::ActivitySelect(ActivityItem::Sessions),
+            ),
+            activity_slot(
+                Icon::FolderTree,
+                "Arquivos do projeto",
+                is_active(ActivityItem::Files),
+                Message::ActivitySelect(ActivityItem::Files),
+            ),
+            activity_slot(
+                Icon::FileText,
+                "Notas (Vault)",
+                is_active(ActivityItem::Notes),
+                Message::ActivitySelect(ActivityItem::Notes),
+            ),
+            activity_slot(
+                Icon::GitFork,
+                "Orquestrador e Agentes",
+                is_active(ActivityItem::Orchestrator),
+                Message::ActivitySelect(ActivityItem::Orchestrator),
+            ),
+            activity_slot(
+                Icon::Globe,
+                "Navegador integrado",
+                is_active(ActivityItem::Browser),
+                Message::ActivitySelect(ActivityItem::Browser),
+            ),
+        ]
+        .spacing(6)
+        .align_x(Alignment::Center);
+
+        let settings_msg = if self.settings_open {
+            Message::CloseSettings
+        } else {
+            Message::OpenSettings
+        };
+        let bottom_group = column![activity_slot(
+            Icon::Settings,
+            "Configurações e Temas",
+            settings_active,
+            settings_msg,
+        )]
+        .align_x(Alignment::Center);
+
+        let bar = column![top_group, vertical_space(), bottom_group]
+            .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
+            .height(Length::Fill)
+            .padding([10, 0])
+            .align_x(Alignment::Center);
+
+        container(bar)
+            .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
+            .height(Length::Fill)
+            .style(theme::activity_bar_container)
+            .into()
     }
 
     fn view_sidebar(&self) -> Element<'_, Message> {
@@ -9412,6 +9630,7 @@ fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {
     }
 }
 
+const ACTIVITY_BAR_WIDTH: f32 = 48.0;
 const SIDEBAR_PREFERRED_WIDTH: f32 = 244.0;
 const SIDEBAR_MIN_WIDTH: f32 = 196.0;
 const EXPLORER_PREFERRED_WIDTH: f32 = 236.0;
@@ -9432,23 +9651,38 @@ struct PanelWidths {
     main_pane: f32,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn compute_panel_widths(
     window_width: f32,
     explorer_open: bool,
     notes_open: bool,
     browser_open: bool,
 ) -> PanelWidths {
+    compute_panel_widths_with_sidebar(window_width, true, explorer_open, notes_open, browser_open)
+}
+
+fn compute_panel_widths_with_sidebar(
+    window_width: f32,
+    sidebar_open: bool,
+    explorer_open: bool,
+    notes_open: bool,
+    browser_open: bool,
+) -> PanelWidths {
     let aux_count =
         usize::from(explorer_open) + usize::from(notes_open) + usize::from(browser_open);
-    let dividers = (1 + aux_count) as f32;
+    let dividers = (usize::from(sidebar_open) + aux_count) as f32;
     let min_main = if aux_count >= 3 {
         MAIN_PANE_MIN_WIDTH_CROWDED
     } else {
         MAIN_PANE_MIN_WIDTH
     };
 
-    let sb_pref = SIDEBAR_PREFERRED_WIDTH;
-    let sb_min = SIDEBAR_MIN_WIDTH;
+    let sb_pref = if sidebar_open {
+        SIDEBAR_PREFERRED_WIDTH
+    } else {
+        0.0
+    };
+    let sb_min = if sidebar_open { SIDEBAR_MIN_WIDTH } else { 0.0 };
     let ex_pref = if explorer_open {
         EXPLORER_PREFERRED_WIDTH
     } else {
@@ -9733,5 +9967,14 @@ mod tests {
         assert!(adaptive_title_chars(560.0) < adaptive_title_chars(960.0));
         assert!(adaptive_cwd_chars(560.0) < adaptive_cwd_chars(960.0));
         assert!(adaptive_cmd_chars(560.0) < adaptive_cmd_chars(960.0));
+    }
+
+    #[test]
+    fn collapsed_sidebar_returns_full_width_to_main_pane() {
+        let content_width = 1280.0 - ACTIVITY_BAR_WIDTH - 1.0;
+        let collapsed =
+            compute_panel_widths_with_sidebar(content_width, false, false, false, false);
+        assert_eq!(collapsed.sidebar, 0.0);
+        assert_eq!(collapsed.main_pane, content_width);
     }
 }

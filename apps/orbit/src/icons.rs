@@ -47,6 +47,9 @@ pub enum Icon {
     Import,
     Export,
     Image,
+    FolderTree,
+    FileText,
+    GitFork,
 }
 
 #[cfg(test)]
@@ -92,6 +95,9 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Import,
     Icon::Export,
     Icon::Image,
+    Icon::FolderTree,
+    Icon::FileText,
+    Icon::GitFork,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -727,6 +733,65 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&mountain, stroke);
                 frame.fill(&Path::circle(p(10.6, 5.6), 1.15 * scale), self.color);
             }
+            Icon::FolderTree => {
+                // Lucide-style folder-tree: vertical trunk + two child folder nodes
+                let trunk = Path::new(|b| {
+                    b.move_to(p(2.4, 2.2));
+                    b.line_to(p(2.4, 11.8));
+                    b.move_to(p(2.4, 5.2));
+                    b.line_to(p(6.2, 5.2));
+                    b.move_to(p(2.4, 11.8));
+                    b.line_to(p(6.2, 11.8));
+                });
+                frame.stroke(&trunk, stroke);
+
+                let top_folder =
+                    Path::rounded_rectangle(p(6.5, 2.4), sz(7.2, 4.6), (1.2 * scale).into());
+                let bottom_folder =
+                    Path::rounded_rectangle(p(6.5, 9.2), sz(7.2, 4.6), (1.2 * scale).into());
+                frame.stroke(&top_folder, stroke);
+                frame.stroke(&bottom_folder, stroke);
+            }
+            Icon::FileText => {
+                // Lucide-style file-text: page outline with folded corner and text lines
+                let page = Path::new(|b| {
+                    b.move_to(p(3.2, 2.0));
+                    b.line_to(p(9.6, 2.0));
+                    b.line_to(p(12.8, 5.2));
+                    b.line_to(p(12.8, 14.0));
+                    b.line_to(p(3.2, 14.0));
+                    b.close();
+                    b.move_to(p(9.6, 2.0));
+                    b.line_to(p(9.6, 5.2));
+                    b.line_to(p(12.8, 5.2));
+                });
+                frame.stroke(&page, stroke);
+
+                let lines = Path::new(|b| {
+                    b.move_to(p(5.4, 8.2));
+                    b.line_to(p(10.6, 8.2));
+                    b.move_to(p(5.4, 11.0));
+                    b.line_to(p(10.6, 11.0));
+                });
+                frame.stroke(&lines, stroke);
+            }
+            Icon::GitFork => {
+                // Lucide-style git-fork: two top nodes merging into one bottom node
+                let r = 1.75 * scale;
+                frame.stroke(&Path::circle(p(4.4, 3.8), r), stroke);
+                frame.stroke(&Path::circle(p(11.6, 3.8), r), stroke);
+                frame.stroke(&Path::circle(p(8.0, 12.2), r), stroke);
+
+                let stems = Path::new(|b| {
+                    b.move_to(p(4.4, 5.6));
+                    b.quadratic_curve_to(p(4.4, 8.4), p(8.0, 8.4));
+                    b.move_to(p(11.6, 5.6));
+                    b.quadratic_curve_to(p(11.6, 8.4), p(8.0, 8.4));
+                    b.move_to(p(8.0, 8.4));
+                    b.line_to(p(8.0, 10.4));
+                });
+                frame.stroke(&stems, stroke);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -808,7 +873,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 41);
+        assert_eq!(ALL_ICONS.len(), 44);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

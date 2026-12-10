@@ -462,6 +462,86 @@ pub fn sidebar_container(theme: &Theme) -> container::Style {
     }
 }
 
+pub fn activity_bar_container(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(with_alpha(
+            t.bg_chrome,
+            t.panel_surface_alpha,
+        ))),
+        text_color: Some(t.text_primary),
+        ..Default::default()
+    }
+}
+
+pub fn activity_bar_indicator(active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = tokens_from_theme(theme);
+        container::Style {
+            background: if active {
+                Some(Background::Color(t.accent))
+            } else {
+                None
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 2.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn activity_bar_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let (bg, text_color) = if active {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => {
+                    (t.bg_surface_pressed, t.text_primary)
+                }
+                _ => (t.bg_surface_pressed, t.text_primary),
+            }
+        } else {
+            match status {
+                button::Status::Hovered => (t.bg_surface_alt, t.text_primary),
+                button::Status::Pressed => (t.bg_surface_pressed, t.text_primary),
+                _ => (Color::TRANSPARENT, t.text_muted),
+            }
+        };
+
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: t.radius_sm().into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn tooltip_box(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.bg_surface)),
+        border: Border {
+            color: t.border_strong,
+            width: 1.0,
+            radius: t.radius_xs().into(),
+        },
+        text_color: Some(t.text_primary),
+        shadow: Shadow {
+            color: t.shadow,
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 12.0,
+        },
+    }
+}
+
 pub fn topbar_container(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
