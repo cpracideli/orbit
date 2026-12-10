@@ -285,6 +285,7 @@ pub struct OrbitApp {
     session_display_modes: HashMap<SessionId, DisplayMode>,
     session_inner_bounds: HashMap<SessionId, (f32, f32)>,
     last_grid_size: GridSize,
+    window_size: Size,
     window_focused: bool,
     workspace_counter: usize,
     session_counter: usize,
@@ -518,6 +519,7 @@ impl OrbitApp {
             session_display_modes,
             session_inner_bounds: HashMap::new(),
             last_grid_size: GridSize::new(115, 36),
+            window_size: Size::new(1280.0, 800.0),
             window_focused: true,
             workspace_counter,
             session_counter,
@@ -781,6 +783,7 @@ impl OrbitApp {
                 self.sync_terminal_focus();
             }
             Message::WindowResized(size) => {
+                self.window_size = size;
                 if self
                     .background_image
                     .record_window_resize(size, &self.config.background)
@@ -1561,6 +1564,15 @@ impl OrbitApp {
         }
 
         Task::none()
+    }
+
+    fn panel_widths(&self) -> PanelWidths {
+        compute_panel_widths(
+            self.window_size.width,
+            self.explorer.is_open(),
+            self.notes.is_open(),
+            self.browser.is_open(),
+        )
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -2367,7 +2379,7 @@ impl OrbitApp {
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(254.0))
+            .width(Length::Fixed(self.panel_widths().sidebar))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -2622,7 +2634,7 @@ impl OrbitApp {
         }
 
         container(panel_col.padding(12))
-            .width(Length::Fixed(248.0))
+            .width(Length::Fixed(self.panel_widths().explorer))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -2662,6 +2674,8 @@ impl OrbitApp {
 
     fn view_tab_bar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
+        let main_pane = self.panel_widths().main_pane;
+        let compact_splits = main_pane < 680.0;
         let mut tabs_row = row![].spacing(6).align_y(Alignment::Center);
 
         if let Some(manager) = self.active_tabs() {
@@ -2689,11 +2703,16 @@ impl OrbitApp {
                             tokens.text_muted
                         },
                     ));
-                    label_row = label_row.push(text(title).size(12).font(if is_active {
-                        tokens.font_medium()
-                    } else {
-                        tokens.font_regular()
-                    }));
+                    label_row = label_row.push(
+                        text(title)
+                            .size(12)
+                            .font(if is_active {
+                                tokens.font_medium()
+                            } else {
+                                tokens.font_regular()
+                            })
+                            .wrapping(Wrapping::None),
+                    );
                     if is_dirty {
                         label_row = label_row.push(status_dot(tokens.accent, 6.0));
                     }
@@ -2707,11 +2726,16 @@ impl OrbitApp {
                     label_row = label_row
                         .push(status_dot(dot_color, 6.0))
                         .push(icons::icon(Icon::Agent, 13.0, color))
-                        .push(text(title).size(12).font(if is_active {
-                            tokens.font_medium()
-                        } else {
-                            tokens.font_regular()
-                        }));
+                        .push(
+                            text(title)
+                                .size(12)
+                                .font(if is_active {
+                                    tokens.font_medium()
+                                } else {
+                                    tokens.font_regular()
+                                })
+                                .wrapping(Wrapping::None),
+                        );
                 } else {
                     label_row = label_row
                         .push(icons::icon(
@@ -2723,18 +2747,27 @@ impl OrbitApp {
                                 tokens.text_muted
                             },
                         ))
-                        .push(text(title).size(12).font(if is_active {
-                            tokens.font_medium()
-                        } else {
-                            tokens.font_regular()
-                        }));
+                        .push(
+                            text(title)
+                                .size(12)
+                                .font(if is_active {
+                                    tokens.font_medium()
+                                } else {
+                                    tokens.font_regular()
+                                })
+                                .wrapping(Wrapping::None),
+                        );
                 }
 
                 if pane_count > 1 {
                     label_row = label_row.push(
-                        container(ui_text(format!("{pane_count}"), tokens).size(10))
-                            .padding([1, 5])
-                            .style(theme::count_pill(is_active)),
+                        container(
+                            ui_text(format!("{pane_count}"), tokens)
+                                .size(10)
+                                .wrapping(Wrapping::None),
+                        )
+                        .padding([1, 5])
+                        .style(theme::count_pill(is_active)),
                     );
                 }
 
@@ -2781,7 +2814,10 @@ impl OrbitApp {
         let open_file_btn = button(
             row![
                 icons::icon(Icon::File, 13.0, tokens.text_secondary),
-                text("Arquivo").size(11).font(tokens.font_medium()),
+                text("Arquivo")
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .wrapping(Wrapping::None),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -2793,7 +2829,10 @@ impl OrbitApp {
         let new_agent_btn = button(
             row![
                 icons::icon(Icon::Agent, 13.0, tokens.accent_soft),
-                text("Agente").size(11).font(tokens.font_medium()),
+                text("Agente")
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .wrapping(Wrapping::None),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -2802,34 +2841,45 @@ impl OrbitApp {
         .style(theme::secondary_button)
         .on_press(Message::OpenAgentPicker);
 
-        let split_v_btn = button(
+        let split_v_content: Element<'_, Message> = if compact_splits {
+            icons::icon(Icon::SplitVertical, 13.0, tokens.text_secondary)
+        } else {
             row![
                 icons::icon(Icon::SplitVertical, 13.0, tokens.text_secondary),
-                ui_text("Split V", tokens).size(11),
+                ui_text("Split V", tokens).size(11).wrapping(Wrapping::None),
             ]
             .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([5, 8])
-        .style(theme::secondary_button)
-        .on_press(Message::SplitVertical);
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let split_v_btn = button(split_v_content)
+            .padding(if compact_splits { [5, 7] } else { [5, 8] })
+            .style(theme::secondary_button)
+            .on_press(Message::SplitVertical);
 
-        let split_h_btn = button(
+        let split_h_content: Element<'_, Message> = if compact_splits {
+            icons::icon(Icon::SplitHorizontal, 13.0, tokens.text_secondary)
+        } else {
             row![
                 icons::icon(Icon::SplitHorizontal, 13.0, tokens.text_secondary),
-                ui_text("Split H", tokens).size(11),
+                ui_text("Split H", tokens).size(11).wrapping(Wrapping::None),
             ]
             .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([5, 8])
-        .style(theme::secondary_button)
-        .on_press(Message::SplitHorizontal);
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let split_h_btn = button(split_h_content)
+            .padding(if compact_splits { [5, 7] } else { [5, 8] })
+            .style(theme::secondary_button)
+            .on_press(Message::SplitHorizontal);
 
         let palette_btn = button(
             row![
                 icons::icon(Icon::Command, 13.0, tokens.text_secondary),
-                text("Ctrl+K").size(11).font(tokens.font_medium()),
+                text("Ctrl+K")
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .wrapping(Wrapping::None),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -2859,6 +2909,10 @@ impl OrbitApp {
     fn view_status_bar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let ws = self.active_workspace();
+        let main_pane = self.panel_widths().main_pane;
+        let compact_actions = main_pane < 700.0;
+        let bar_spacing = if compact_actions { 6 } else { 10 };
+        let bar_padding = if compact_actions { [7, 10] } else { [7, 14] };
 
         if let Some(doc) = self.active_editor() {
             let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
@@ -2866,59 +2920,97 @@ impl OrbitApp {
             let rel_path = doc.display_path(ws_root);
             let (line0, col0) = doc.cursor_position();
             let dirty = doc.is_dirty();
+            let show_line_ending = main_pane >= 720.0;
+            let show_cursor_pos = main_pane >= 620.0;
+            let title_text = truncate_single_line(
+                &format!("{ws_name} / {}", doc.file_name()),
+                adaptive_title_chars(main_pane),
+            );
+            let path_text =
+                truncate_single_line(&shorten_cwd(&rel_path), adaptive_cwd_chars(main_pane));
 
-            let mut bar_row = row![
-                icons::icon(Icon::File, 15.0, tokens.accent),
+            let title_col = container(
                 column![
-                    text(format!("{ws_name} / {}", doc.file_name()))
+                    text(title_text)
                         .size(13)
                         .font(tokens.font_medium())
-                        .color(tokens.text_primary),
-                    text(shorten_cwd(&rel_path))
+                        .color(tokens.text_primary)
+                        .wrapping(Wrapping::None),
+                    text(path_text)
                         .size(11)
                         .font(FONT_REGULAR)
-                        .color(tokens.text_muted),
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
                 ]
                 .spacing(1),
-                horizontal_space(),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center);
+            )
+            .width(Length::Fill)
+            .clip(true);
+
+            let mut bar_row = row![icons::icon(Icon::File, 15.0, tokens.accent), title_col]
+                .spacing(bar_spacing)
+                .align_y(Alignment::Center);
 
             if let Some(ref notice) = doc.status_notice {
                 bar_row = bar_row.push(
-                    container(text(notice.as_str()).size(10).font(tokens.font_medium()))
-                        .padding([3, 8])
-                        .style(theme::status_badge(tokens.success)),
+                    container(
+                        text(notice.as_str())
+                            .size(10)
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.success)),
                 );
             } else if let Some(ref notice) = self.block_notice {
                 bar_row = bar_row.push(
-                    container(text(notice.as_str()).size(10).font(tokens.font_medium()))
-                        .padding([3, 8])
-                        .style(theme::status_badge(tokens.warning)),
+                    container(
+                        text(notice.as_str())
+                            .size(10)
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.warning)),
                 );
             }
 
-            bar_row = bar_row
-                .push(
-                    container(text(doc.language_label).size(10).font(tokens.font_medium()))
-                        .padding([3, 8])
-                        .style(theme::status_badge(tokens.accent)),
+            bar_row = bar_row.push(
+                container(
+                    text(doc.language_label)
+                        .size(10)
+                        .font(tokens.font_medium())
+                        .wrapping(Wrapping::None),
                 )
-                .push(
+                .padding([3, 8])
+                .style(theme::status_badge(tokens.accent)),
+            );
+
+            if show_cursor_pos {
+                bar_row = bar_row.push(
                     container(
                         text(format!("Ln {}, Col {}", line0 + 1, col0 + 1))
                             .size(10)
-                            .font(FONT_REGULAR),
+                            .font(FONT_REGULAR)
+                            .wrapping(Wrapping::None),
                     )
                     .padding([3, 8])
                     .style(theme::status_badge(tokens.text_muted)),
-                )
-                .push(
-                    container(text(doc.line_ending.label()).size(10).font(FONT_REGULAR))
-                        .padding([3, 8])
-                        .style(theme::status_badge(tokens.text_muted)),
                 );
+            }
+
+            if show_line_ending {
+                bar_row = bar_row.push(
+                    container(
+                        text(doc.line_ending.label())
+                            .size(10)
+                            .font(FONT_REGULAR)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.text_muted)),
+                );
+            }
 
             let (state_label, state_color) = if dirty {
                 ("Modificado", tokens.warning)
@@ -2929,7 +3021,10 @@ impl OrbitApp {
                 container(
                     row![
                         status_dot(state_color, 6.0),
-                        text(state_label).size(11).font(tokens.font_medium()),
+                        text(state_label)
+                            .size(11)
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -2938,17 +3033,20 @@ impl OrbitApp {
                 .style(theme::status_badge(state_color)),
             );
 
+            let find_pad = if compact_actions { [4, 7] } else { [4, 9] };
+            let save_pad = if compact_actions { [4, 8] } else { [4, 10] };
+
             bar_row = bar_row
                 .push(
                     button(
                         row![
                             icons::icon(Icon::Search, 12.0, tokens.text_secondary),
-                            ui_text("Buscar", tokens).size(11),
+                            ui_text("Buscar", tokens).size(11).wrapping(Wrapping::None),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
                     )
-                    .padding([4, 9])
+                    .padding(find_pad)
                     .style(theme::secondary_button)
                     .on_press(Message::EditorToggleFind),
                 )
@@ -2964,12 +3062,15 @@ impl OrbitApp {
                                     tokens.text_secondary
                                 },
                             ),
-                            text("Salvar").size(11).font(tokens.font_medium()),
+                            text("Salvar")
+                                .size(11)
+                                .font(tokens.font_medium())
+                                .wrapping(Wrapping::None),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
                     )
-                    .padding([4, 10])
+                    .padding(save_pad)
                     .style(if dirty {
                         theme::primary_button
                     } else {
@@ -2979,7 +3080,7 @@ impl OrbitApp {
                 );
 
             return container(bar_row)
-                .padding([7, 14])
+                .padding(bar_padding)
                 .width(Length::Fill)
                 .style(theme::topbar_container)
                 .into();
@@ -2988,14 +3089,17 @@ impl OrbitApp {
         let active_session_id = self.active_session_id();
         let session = active_session_id.and_then(|id| self.session_ref(id));
         let active_term = active_session_id.and_then(|id| self.terminals.get(&id));
+        let compact_status = main_pane < 780.0;
+        let show_grid_size = main_pane >= 700.0;
 
         let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
-        let cwd_text = session
+        let cwd_raw = session
             .map(|s| shorten_cwd(&s.cwd.display().to_string()))
             .or_else(|| ws.map(|w| shorten_cwd(&w.cwd.display().to_string())))
             .unwrap_or_else(|| ".".to_string());
+        let cwd_text = truncate_single_line(&cwd_raw, adaptive_cwd_chars(main_pane));
 
-        let (session_icon, header_title) = match (active_session_id, session) {
+        let (session_icon, header_title_raw) = match (active_session_id, session) {
             (Some(sid), Some(s)) => {
                 let title = self.session_display_title(sid, &s.title);
                 let kind_icon = match s.kind {
@@ -3006,18 +3110,20 @@ impl OrbitApp {
             }
             _ => (Icon::Folder, format!("{ws_name} / Sem aba ativa")),
         };
+        let header_title = truncate_single_line(&header_title_raw, adaptive_title_chars(main_pane));
 
         let active_agent_status = active_session_id
             .filter(|&id| self.is_agent_session(id))
             .map(|id| self.agent_status(id));
 
-        let status_text = if let Some(agent_status) = active_agent_status {
+        let status_text_raw = if let Some(agent_status) = active_agent_status {
             agent_status.description().to_string()
         } else {
             active_session_id
                 .and_then(|id| self.session_status.get(&id).cloned())
                 .unwrap_or_else(|| "Pronto".to_string())
         };
+        let status_text = compact_status_text(&status_text_raw, compact_status);
         let is_online = active_session_id
             .map(|id| self.ptys.contains_key(&id))
             .unwrap_or(false);
@@ -3031,6 +3137,24 @@ impl OrbitApp {
             tokens.text_muted
         };
 
+        let title_col = container(
+            column![
+                text(header_title)
+                    .size(13)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_primary)
+                    .wrapping(Wrapping::None),
+                text(cwd_text)
+                    .size(11)
+                    .font(FONT_REGULAR)
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(1),
+        )
+        .width(Length::Fill)
+        .clip(true);
+
         let mut bar_row = row![
             icons::icon(
                 session_icon,
@@ -3041,20 +3165,9 @@ impl OrbitApp {
                     tokens.text_muted
                 },
             ),
-            column![
-                text(header_title)
-                    .size(13)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_primary),
-                text(cwd_text)
-                    .size(11)
-                    .font(FONT_REGULAR)
-                    .color(tokens.text_muted),
-            ]
-            .spacing(1),
-            horizontal_space(),
+            title_col,
         ]
-        .spacing(10)
+        .spacing(bar_spacing)
         .align_y(Alignment::Center);
 
         if let (Some(sid), Some(term)) = (active_session_id, active_term) {
@@ -3064,7 +3177,8 @@ impl OrbitApp {
                     container(
                         text(format!("SCROLL -{offset}"))
                             .size(10)
-                            .font(tokens.font_medium()),
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
                     )
                     .padding([3, 8])
                     .style(theme::status_badge(tokens.warning)),
@@ -3072,23 +3186,38 @@ impl OrbitApp {
             }
             if let Some(ref notice) = self.block_notice {
                 bar_row = bar_row.push(
-                    container(text(notice.as_str()).size(10).font(tokens.font_medium()))
-                        .padding([3, 8])
-                        .style(theme::status_badge(tokens.success)),
+                    container(
+                        text(notice.as_str())
+                            .size(10)
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.success)),
                 );
             }
             let session_blocks_on = self.session_blocks_enabled(sid);
             if active_agent_status.is_some() {
                 bar_row = bar_row.push(
-                    container(text("RAW · AGENT").size(10).font(tokens.font_medium()))
-                        .padding([3, 8])
-                        .style(theme::status_badge(tokens.text_muted)),
+                    container(
+                        text("RAW · AGENT")
+                            .size(10)
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.text_muted)),
                 );
             } else if session_blocks_on && term.is_alt_screen() {
                 bar_row = bar_row.push(
-                    container(text("RAW · ALT").size(10).font(tokens.font_medium()))
-                        .padding([3, 8])
-                        .style(theme::status_badge(tokens.warning)),
+                    container(
+                        text("RAW · ALT")
+                            .size(10)
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.warning)),
                 );
             } else {
                 let (mode_label, mode_color) = if session_blocks_on {
@@ -3100,31 +3229,40 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Blocks, 11.0, mode_color),
-                            text(mode_label).size(10).font(tokens.font_medium()),
+                            text(mode_label)
+                                .size(10)
+                                .font(tokens.font_medium())
+                                .wrapping(Wrapping::None),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
                     )
-                    .padding([3, 8])
+                    .padding(if compact_actions { [3, 6] } else { [3, 8] })
                     .style(theme::mode_badge_button(mode_color))
                     .on_press(Message::ToggleBlocksMode),
                 );
             }
-            let size = term.size();
-            bar_row = bar_row.push(
-                container(
-                    text(format!("{}x{}", size.cols, size.rows))
-                        .size(10)
-                        .font(FONT_REGULAR),
-                )
-                .padding([3, 8])
-                .style(theme::status_badge(tokens.text_muted)),
-            );
+            if show_grid_size {
+                let size = term.size();
+                bar_row = bar_row.push(
+                    container(
+                        text(format!("{}x{}", size.cols, size.rows))
+                            .size(10)
+                            .font(FONT_REGULAR)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.text_muted)),
+                );
+            }
         }
 
         let status_badge_content: Element<'_, Message> = row![
             status_dot(status_color, 6.0),
-            text(status_text).size(11).font(tokens.font_medium()),
+            text(status_text)
+                .size(11)
+                .font(tokens.font_medium())
+                .wrapping(Wrapping::None),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -3132,22 +3270,23 @@ impl OrbitApp {
 
         bar_row = bar_row.push(
             container(status_badge_content)
-                .padding([3, 8])
+                .padding(if compact_actions { [3, 7] } else { [3, 8] })
                 .style(theme::status_badge(status_color)),
         );
 
         if active_session_id.is_some() {
+            let action_pad = if compact_actions { [4, 7] } else { [4, 9] };
             bar_row = bar_row
                 .push(
                     button(
                         row![
                             icons::icon(Icon::Interrupt, 12.0, tokens.text_secondary),
-                            ui_text("Ctrl+C", tokens).size(11),
+                            ui_text("Ctrl+C", tokens).size(11).wrapping(Wrapping::None),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
                     )
-                    .padding([4, 9])
+                    .padding(action_pad)
                     .style(theme::secondary_button)
                     .on_press(Message::SendInterrupt),
                 )
@@ -3155,19 +3294,19 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Clear, 12.0, tokens.text_secondary),
-                            ui_text("Limpar", tokens).size(11),
+                            ui_text("Limpar", tokens).size(11).wrapping(Wrapping::None),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
                     )
-                    .padding([4, 9])
+                    .padding(action_pad)
                     .style(theme::secondary_button)
                     .on_press(Message::ClearTerminal),
                 );
         }
 
         container(bar_row)
-            .padding([7, 14])
+            .padding(bar_padding)
             .width(Length::Fill)
             .style(theme::topbar_container)
             .into()
@@ -5030,6 +5169,8 @@ impl OrbitApp {
         block: &'a CommandBlock,
     ) -> Element<'a, Message> {
         let tokens = self.active_tokens;
+        let main_pane = self.panel_widths().main_pane;
+        let show_cwd = main_pane >= 760.0;
         let total = term.blocks().blocks().len();
         let idx = term.blocks().selected_index().unwrap_or(0);
         let status_color = match block.status {
@@ -5039,7 +5180,7 @@ impl OrbitApp {
         };
         let status_label = block.status.label();
         let duration_label = block.format_duration(Utc::now());
-        let cmd_preview = truncate_single_line(&block.command, 56);
+        let cmd_preview = truncate_single_line(&block.command, adaptive_cmd_chars(main_pane));
 
         let prev_btn = button(icons::icon(Icon::ChevronLeft, 12.0, tokens.text_secondary))
             .padding([3, 5])
@@ -5051,34 +5192,49 @@ impl OrbitApp {
             .style(theme::block_action_button)
             .on_press(Message::SelectNextBlock(session_id));
 
+        let cmd_container = container(
+            text(cmd_preview)
+                .size(12)
+                .font(FONT_REGULAR)
+                .color(tokens.text_primary)
+                .wrapping(Wrapping::None),
+        )
+        .width(Length::Fill)
+        .clip(true);
+
         let mut bar = row![
             prev_btn,
             next_btn,
             text(format!("{}/{total}", idx + 1))
                 .size(11)
                 .font(FONT_REGULAR)
-                .color(tokens.text_muted),
-            container(text(status_label).size(10).font(tokens.font_medium()))
-                .padding([2, 6])
-                .style(theme::status_badge(status_color)),
-            text(cmd_preview)
-                .size(12)
-                .font(FONT_REGULAR)
-                .color(tokens.text_primary),
-            horizontal_space(),
+                .color(tokens.text_muted)
+                .wrapping(Wrapping::None),
+            container(
+                text(status_label)
+                    .size(10)
+                    .font(tokens.font_medium())
+                    .wrapping(Wrapping::None),
+            )
+            .padding([2, 6])
+            .style(theme::status_badge(status_color)),
+            cmd_container,
         ]
         .spacing(6)
         .align_y(Alignment::Center);
 
-        if let Some(ref cwd) = block.cwd {
-            let short = shorten_cwd(cwd);
-            if !short.is_empty() {
-                bar = bar.push(
-                    text(short)
-                        .size(11)
-                        .font(FONT_REGULAR)
-                        .color(tokens.text_muted),
-                );
+        if show_cwd {
+            if let Some(ref cwd) = block.cwd {
+                let short = shorten_cwd(cwd);
+                if !short.is_empty() {
+                    bar = bar.push(
+                        text(short)
+                            .size(11)
+                            .font(FONT_REGULAR)
+                            .color(tokens.text_muted)
+                            .wrapping(Wrapping::None),
+                    );
+                }
             }
         }
 
@@ -5087,13 +5243,14 @@ impl OrbitApp {
                 text(duration_label)
                     .size(11)
                     .font(FONT_REGULAR)
-                    .color(tokens.text_muted),
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
             )
             .push(
                 button(
                     row![
                         icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
-                        ui_text("Cmd", tokens).size(11),
+                        ui_text("Cmd", tokens).size(11).wrapping(Wrapping::None),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -5106,7 +5263,7 @@ impl OrbitApp {
                 button(
                     row![
                         icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
-                        ui_text("Saída", tokens).size(11),
+                        ui_text("Saída", tokens).size(11).wrapping(Wrapping::None),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -5119,7 +5276,7 @@ impl OrbitApp {
                 button(
                     row![
                         icons::icon(Icon::Rerun, 11.0, tokens.accent_soft),
-                        ui_text("Rerun", tokens).size(11),
+                        ui_text("Rerun", tokens).size(11).wrapping(Wrapping::None),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -8015,7 +8172,7 @@ impl OrbitApp {
             .height(Length::Fill);
 
             return container(empty_state)
-                .width(Length::Fixed(390.0))
+                .width(Length::Fixed(self.panel_widths().notes))
                 .height(Length::Fill)
                 .style(theme::sidebar_container)
                 .into();
@@ -8385,7 +8542,7 @@ impl OrbitApp {
         }
 
         container(panel_col.padding(12).height(Length::Fill))
-            .width(Length::Fixed(390.0))
+            .width(Length::Fixed(self.panel_widths().notes))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -8705,7 +8862,7 @@ impl OrbitApp {
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(340.0))
+            .width(Length::Fixed(self.panel_widths().browser))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -9255,6 +9412,133 @@ fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {
     }
 }
 
+const SIDEBAR_PREFERRED_WIDTH: f32 = 244.0;
+const SIDEBAR_MIN_WIDTH: f32 = 196.0;
+const EXPLORER_PREFERRED_WIDTH: f32 = 236.0;
+const EXPLORER_MIN_WIDTH: f32 = 186.0;
+const NOTES_PREFERRED_WIDTH: f32 = 360.0;
+const NOTES_MIN_WIDTH: f32 = 260.0;
+const BROWSER_PREFERRED_WIDTH: f32 = 320.0;
+const BROWSER_MIN_WIDTH: f32 = 250.0;
+const MAIN_PANE_MIN_WIDTH: f32 = 560.0;
+const MAIN_PANE_MIN_WIDTH_CROWDED: f32 = 520.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PanelWidths {
+    sidebar: f32,
+    explorer: f32,
+    notes: f32,
+    browser: f32,
+    main_pane: f32,
+}
+
+fn compute_panel_widths(
+    window_width: f32,
+    explorer_open: bool,
+    notes_open: bool,
+    browser_open: bool,
+) -> PanelWidths {
+    let aux_count =
+        usize::from(explorer_open) + usize::from(notes_open) + usize::from(browser_open);
+    let dividers = (1 + aux_count) as f32;
+    let min_main = if aux_count >= 3 {
+        MAIN_PANE_MIN_WIDTH_CROWDED
+    } else {
+        MAIN_PANE_MIN_WIDTH
+    };
+
+    let sb_pref = SIDEBAR_PREFERRED_WIDTH;
+    let sb_min = SIDEBAR_MIN_WIDTH;
+    let ex_pref = if explorer_open {
+        EXPLORER_PREFERRED_WIDTH
+    } else {
+        0.0
+    };
+    let ex_min = if explorer_open {
+        EXPLORER_MIN_WIDTH
+    } else {
+        0.0
+    };
+    let nt_pref = if notes_open {
+        NOTES_PREFERRED_WIDTH
+    } else {
+        0.0
+    };
+    let nt_min = if notes_open { NOTES_MIN_WIDTH } else { 0.0 };
+    let br_pref = if browser_open {
+        BROWSER_PREFERRED_WIDTH
+    } else {
+        0.0
+    };
+    let br_min = if browser_open { BROWSER_MIN_WIDTH } else { 0.0 };
+
+    let preferred_sum = sb_pref + ex_pref + nt_pref + br_pref;
+    let available_for_panels = window_width - dividers - min_main;
+
+    let (sidebar, explorer, notes, browser) = if preferred_sum <= available_for_panels {
+        (sb_pref, ex_pref, nt_pref, br_pref)
+    } else {
+        let deficit = preferred_sum - available_for_panels;
+        let shrink_cap =
+            (sb_pref - sb_min) + (ex_pref - ex_min) + (nt_pref - nt_min) + (br_pref - br_min);
+        let ratio = if shrink_cap > 0.0 {
+            (deficit / shrink_cap).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        let shrink = |pref: f32, min: f32| -> f32 {
+            if pref <= 0.0 {
+                0.0
+            } else {
+                (pref - (pref - min) * ratio).floor().clamp(min, pref)
+            }
+        };
+
+        (
+            shrink(sb_pref, sb_min),
+            shrink(ex_pref, ex_min),
+            shrink(nt_pref, nt_min),
+            shrink(br_pref, br_min),
+        )
+    };
+
+    let main_pane = (window_width - dividers - sidebar - explorer - notes - browser).max(0.0);
+
+    PanelWidths {
+        sidebar,
+        explorer,
+        notes,
+        browser,
+        main_pane,
+    }
+}
+
+fn compact_status_text(raw: &str, compact: bool) -> String {
+    if !compact {
+        return raw.to_string();
+    }
+    if let Some((head, _)) = raw.split_once(" (") {
+        let trimmed = head.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    raw.to_string()
+}
+
+fn adaptive_title_chars(main_pane_width: f32) -> usize {
+    ((main_pane_width - 360.0) / 8.0).clamp(18.0, 64.0) as usize
+}
+
+fn adaptive_cwd_chars(main_pane_width: f32) -> usize {
+    ((main_pane_width - 360.0) / 7.0).clamp(20.0, 68.0) as usize
+}
+
+fn adaptive_cmd_chars(main_pane_width: f32) -> usize {
+    ((main_pane_width - 340.0) / 7.5).clamp(16.0, 64.0) as usize
+}
+
 fn truncate_single_line(raw: &str, max_chars: usize) -> String {
     let single: String = raw
         .lines()
@@ -9370,5 +9654,84 @@ mod tests {
         assert_eq!(session.blocks[0].output, "all green\n");
         assert_eq!(session.blocks[0].status, BlockStatus::Succeeded);
         assert_eq!(session.cwd, PathBuf::from("/home/dev/orbit"));
+    }
+
+    #[test]
+    fn computes_responsive_panel_widths_at_1280x800() {
+        // Explorer + Editor/Terminal + Notes open simultaneously
+        let both = compute_panel_widths(1280.0, true, true, false);
+        assert!(
+            both.main_pane >= MAIN_PANE_MIN_WIDTH,
+            "expected main_pane >= 560, got {}",
+            both.main_pane
+        );
+        assert!((SIDEBAR_MIN_WIDTH..=SIDEBAR_PREFERRED_WIDTH).contains(&both.sidebar));
+        assert!((EXPLORER_MIN_WIDTH..=EXPLORER_PREFERRED_WIDTH).contains(&both.explorer));
+        assert!((NOTES_MIN_WIDTH..=NOTES_PREFERRED_WIDTH).contains(&both.notes));
+        assert_eq!(both.browser, 0.0);
+
+        // Only Notes open
+        let only_notes = compute_panel_widths(1280.0, false, true, false);
+        assert_eq!(only_notes.sidebar, SIDEBAR_PREFERRED_WIDTH);
+        assert_eq!(only_notes.explorer, 0.0);
+        assert_eq!(only_notes.notes, NOTES_PREFERRED_WIDTH);
+        assert_eq!(only_notes.browser, 0.0);
+        assert!(only_notes.main_pane >= MAIN_PANE_MIN_WIDTH);
+
+        // Only Explorer open
+        let only_explorer = compute_panel_widths(1280.0, true, false, false);
+        assert_eq!(only_explorer.sidebar, SIDEBAR_PREFERRED_WIDTH);
+        assert_eq!(only_explorer.explorer, EXPLORER_PREFERRED_WIDTH);
+        assert_eq!(only_explorer.notes, 0.0);
+        assert!(only_explorer.main_pane >= MAIN_PANE_MIN_WIDTH);
+
+        // Nothing open (sidebar + main only)
+        let minimal = compute_panel_widths(1280.0, false, false, false);
+        assert_eq!(minimal.sidebar, SIDEBAR_PREFERRED_WIDTH);
+        assert_eq!(minimal.explorer, 0.0);
+        assert_eq!(minimal.notes, 0.0);
+        assert_eq!(minimal.browser, 0.0);
+        assert_eq!(minimal.main_pane, 1280.0 - 1.0 - SIDEBAR_PREFERRED_WIDTH);
+    }
+
+    #[test]
+    fn computes_responsive_panel_widths_at_1024x768_and_1920x1080() {
+        // 1024x768 with only Notes shrinks proportionally to preserve >= 560px main pane
+        let narrow_notes = compute_panel_widths(1024.0, false, true, false);
+        assert!(narrow_notes.main_pane >= MAIN_PANE_MIN_WIDTH);
+        assert!((SIDEBAR_MIN_WIDTH..=SIDEBAR_PREFERRED_WIDTH).contains(&narrow_notes.sidebar));
+        assert!((NOTES_MIN_WIDTH..=NOTES_PREFERRED_WIDTH).contains(&narrow_notes.notes));
+
+        // 1024x768 with Explorer + Notes clamps panels to their minimums without going below
+        let narrow_both = compute_panel_widths(1024.0, true, true, false);
+        assert_eq!(narrow_both.sidebar, SIDEBAR_MIN_WIDTH);
+        assert_eq!(narrow_both.explorer, EXPLORER_MIN_WIDTH);
+        assert_eq!(narrow_both.notes, NOTES_MIN_WIDTH);
+        assert!(narrow_both.main_pane > 0.0);
+
+        // 1920x1080 keeps all panels at preferred width even with all 3 auxiliary panels open
+        let wide_all = compute_panel_widths(1920.0, true, true, true);
+        assert_eq!(wide_all.sidebar, SIDEBAR_PREFERRED_WIDTH);
+        assert_eq!(wide_all.explorer, EXPLORER_PREFERRED_WIDTH);
+        assert_eq!(wide_all.notes, NOTES_PREFERRED_WIDTH);
+        assert_eq!(wide_all.browser, BROWSER_PREFERRED_WIDTH);
+        assert!(wide_all.main_pane >= MAIN_PANE_MIN_WIDTH_CROWDED);
+    }
+
+    #[test]
+    fn compacts_status_label_and_scales_adaptive_truncation() {
+        assert_eq!(
+            compact_status_text("Connected (/bin/bash)", false),
+            "Connected (/bin/bash)"
+        );
+        assert_eq!(
+            compact_status_text("Connected (/bin/bash)", true),
+            "Connected"
+        );
+        assert_eq!(compact_status_text("Pronto", true), "Pronto");
+
+        assert!(adaptive_title_chars(560.0) < adaptive_title_chars(960.0));
+        assert!(adaptive_cwd_chars(560.0) < adaptive_cwd_chars(960.0));
+        assert!(adaptive_cmd_chars(560.0) < adaptive_cmd_chars(960.0));
     }
 }
