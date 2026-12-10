@@ -14,7 +14,7 @@ use iced::widget::canvas::{Frame, Path, Stroke, Text as CanvasText};
 use iced::widget::text::{LineHeight, Shaping};
 use iced::window;
 use iced::{Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
-use orbit_core::{BlockStatus, SessionId};
+use orbit_core::{BlockStatus, LinkDetector, SessionId, WorkspaceLinkContext};
 use orbit_term::{
     block_visual_span, encode_mouse_wheel_alt_scroll, point_to_viewport, AnsiColor, CellFlags,
     CursorShape, GridSize, NamedColor, Rgb, Scroll, SelectionType, Side, TermMode,
@@ -77,6 +77,8 @@ pub struct TerminalWidget<'a, Message> {
     appearance: TerminalAppearance,
     focused: bool,
     blocks_mode: bool,
+    link_detector: &'a LinkDetector,
+    link_context: &'a WorkspaceLinkContext,
     on_event: fn(SessionId, TerminalEvent) -> Message,
 }
 
@@ -86,6 +88,8 @@ impl<'a, Message> TerminalWidget<'a, Message> {
         appearance: TerminalAppearance,
         focused: bool,
         blocks_mode: bool,
+        link_detector: &'a LinkDetector,
+        link_context: &'a WorkspaceLinkContext,
         on_event: fn(SessionId, TerminalEvent) -> Message,
     ) -> Self {
         Self {
@@ -93,6 +97,8 @@ impl<'a, Message> TerminalWidget<'a, Message> {
             appearance,
             focused,
             blocks_mode,
+            link_detector,
+            link_context,
             on_event,
         }
     }
@@ -423,6 +429,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
 
         let effective_blocks = self.effective_blocks_mode();
         let appearance = self.appearance;
+        let link_detector = self.link_detector;
+        let link_context = self.link_context;
         let geometry = self.session.cache().draw(renderer, bounds.size(), |frame| {
             draw_terminal(
                 frame,
@@ -430,6 +438,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 bounds.size(),
                 effective_blocks,
                 appearance,
+                link_detector,
+                link_context,
             );
         });
 
@@ -515,6 +525,8 @@ fn draw_terminal(
     size: Size,
     blocks_mode: bool,
     appearance: TerminalAppearance,
+    link_detector: &LinkDetector,
+    link_context: &WorkspaceLinkContext,
 ) {
     let palette = appearance.palette();
     let default_bg_color = rgb_to_color(palette.default_bg);
@@ -541,6 +553,11 @@ fn draw_terminal(
     let mut bg_run: Option<BgRun> = None;
     let mut text_run: Option<TextRun> = None;
     let mut cursor_cell_char: Option<(char, bool, bool)> = None;
+
+    // Track visible viewport rows for smart-link detection & underlining.
+    let grid_rows = usize::from(emu.size().rows);
+    let mut visible_rows: Vec<(String, Vec<(usize, usize)>)> =
+        vec![(String::new(), Vec::new()); grid_rows];
 
     for indexed in content.display_iter {
         let Some(vp) = point_to_viewport(display_offset, indexed.point) else {
@@ -608,6 +625,22 @@ fn draw_terminal(
         let has_zerowidth = cell.zerowidth().is_some_and(|zw| !zw.is_empty());
         let is_wide = flags.contains(CellFlags::WIDE_CHAR);
         let cell_span = if is_wide { 2.0 } else { 1.0 };
+
+        if let Some((row_text, col_map)) = visible_rows.get_mut(row) {
+            let next_col = col_map
+                .last()
+                .map(|&(c_start, c_span)| c_start + c_span)
+                .unwrap_or(0);
+            if col > next_col {
+                for gap_col in next_col..col {
+                    row_text.push(' ');
+                    col_map.push((gap_col, 1));
+                }
+            }
+            let ch = if c == '\0' { ' ' } else { c };
+            row_text.push(ch);
+            col_map.push((col, if is_wide { 2 } else { 1 }));
+        }
 
         // Draw cell text: batch printable ASCII runs; draw non-ASCII/wide/combining cells individually.
         if c != ' ' || has_zerowidth {
@@ -711,6 +744,38 @@ fn draw_terminal(
     }
     if let Some(mut prev) = text_run.take() {
         prev.flush(frame, appearance);
+    }
+
+    // Underline detected smart links (URLs, AB#1234, #123, owner/repo#123, path:line, [[note]]).
+    let link_underline_color = Color::from_rgba(
+        appearance.tokens.accent.r,
+        appearance.tokens.accent.g,
+        appearance.tokens.accent.b,
+        0.72,
+    );
+    for (row, (row_text, col_map)) in visible_rows.iter().enumerate() {
+        if row_text.trim().is_empty() {
+            continue;
+        }
+        let detected = link_detector.detect_in_line(row_text, link_context);
+        for link in detected {
+            if link.char_range.is_empty() || link.char_range.end > col_map.len() {
+                continue;
+            }
+            let start_col = col_map[link.char_range.start].0;
+            let (end_col, end_span) = col_map[link.char_range.end - 1];
+            let span_cols = (end_col + end_span).saturating_sub(start_col);
+            if span_cols == 0 {
+                continue;
+            }
+            let x = TERMINAL_LEFT_PADDING + start_col as f32 * cell_w;
+            let y = TERMINAL_PADDING + row as f32 * cell_h;
+            frame.fill_rectangle(
+                Point::new(x, y + cell_h - 1.5),
+                Size::new(span_cols as f32 * cell_w, 1.0),
+                link_underline_color,
+            );
+        }
     }
 
     // Draw terminal cursor.

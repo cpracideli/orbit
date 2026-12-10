@@ -4,6 +4,7 @@ mod app;
 mod editor;
 mod explorer;
 mod icons;
+mod links;
 mod palette;
 mod shortcuts;
 mod tabs;

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Smart Links & Project Links (M12)**:
+  - Configurable regex rules in `links.toml` (auto-seeded with commented examples in Orbit's config directory) supporting `{0}`/`{1}`.. capture groups and `{org}`, `{project}`, `{owner}`, `{repo}` placeholders, plus live reload via Command Palette (`Ctrl+K`).
+  - Built-in link detection for HTTP(S) URLs, Azure DevOps work items (`AB#1234`, with per-workspace `org`/`project`), GitHub issues/PRs (`#123` and `owner/repo#123`, auto-detecting `git remote get-url origin` over HTTPS and SSH), file paths with `:line[:col]` / `(line,col)`, and `[[note]]` wiki-links (fallback `.md` lookup ready for M11 vault integration).
+  - Automatic link underlining in the terminal viewport and `Ctrl+click` opening in both terminal and editor, routed through a centralized `open_url(url, external)` helper prepared for M13's integrated browser.
+  - Per-workspace **Links do projeto** sidebar section and management modal (editable name+URL list, automatic GitHub remote suggestions, Azure DevOps `org`/`project` settings, persisted in `state.json`, and searchable in `Ctrl+K`).
+- **Smart Links limitations**: Iced 0.13's `text_editor` widget does not support arbitrary inline underlines alongside its built-in syntax highlighter, so smart links are underlined in the terminal but not underlined inside the editor (where `Ctrl+click` on a link at the cursor position still opens it). `[[note]]` currently falls back to matching `<note>.md` in the workspace (`./`, `notes/`, `docs/`, `vault/`) until M11 adds full vault resolution.
 - **Native file editor**: mixed file and terminal tabs; Iced `text_editor` with syntax highlighting and line numbers; `Ctrl+S`, `Ctrl+F`, save/close confirmation, `.gitignore`-aware fuzzy workspace search (`Ctrl+P`), native file picker (`Ctrl+O`), Command Palette path opening (`Ctrl+K`), and Ctrl+click terminal path links. Open file tabs are persisted with workspace state.
 - **Editor navigation limitation**: Iced 0.13 does not expose absolute cursor positioning, so navigation scrolls to any line but only positions/selects the cursor within the first 4,000 lines. Above that limit, the target line is indicated in the gutter while the cursor remains where it was. Ctrl+click only opens a recognized path token under the clicked terminal cell when it resolves to an existing file.
 

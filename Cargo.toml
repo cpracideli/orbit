@@ -23,7 +23,9 @@ directories = "6"
 iced = { version = "0.13", features = ["tokio", "canvas", "advanced", "highlighter"] }
 dunce = "1"
 ignore = "0.4"
+open = "5"
 portable-pty = "0.8"
+regex = "1"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

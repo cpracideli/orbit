@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use iced::widget::text_input;
-use orbit_core::{AgentKind, DetectedAgent, ResolvedTheme};
+use orbit_core::{AgentKind, DetectedAgent, ProjectLink, ResolvedTheme};
 
 use crate::editor::resolve_workspace_file_query;
 
@@ -38,6 +38,9 @@ pub enum Command {
     SaveFile,
     FindInFile,
     ToggleExplorer,
+    OpenProjectLinks,
+    ReloadLinkRules,
+    OpenProjectLink { name: String, url: String },
     OpenWorkspaceFile { path: PathBuf, line: Option<usize> },
 }
 
@@ -239,6 +242,20 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         shortcut: Some("Ctrl+B"),
         keywords: "explorer explorador arquivos sidebar arvore tree files painel lateral",
     },
+    StaticCommand {
+        command: Command::OpenProjectLinks,
+        title: "Links do projeto...",
+        category: "Links",
+        shortcut: None,
+        keywords: "links projeto repo pipeline board devops docs bookmarks url azure github",
+    },
+    StaticCommand {
+        command: Command::ReloadLinkRules,
+        title: "Recarregar regras de links (links.toml)",
+        category: "Links",
+        shortcut: None,
+        keywords: "reload recarregar links.toml regex regras smart links",
+    },
 ];
 
 pub fn static_commands() -> Vec<CommandDescriptor> {
@@ -319,19 +336,43 @@ pub fn theme_command_descriptor(entry: &ThemePaletteEntry) -> CommandDescriptor 
     }
 }
 
+/// Build the command descriptor for opening a workspace project link (`Link: <nome>`).
+pub fn project_link_command_descriptor(link: &ProjectLink) -> CommandDescriptor {
+    CommandDescriptor {
+        command: Command::OpenProjectLink {
+            name: link.name.clone(),
+            url: link.url.clone(),
+        },
+        title: Cow::Owned(format!("Link: {}", link.name)),
+        category: Cow::Borrowed("Links"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "link projeto url abrir browser {} {}",
+            link.name, link.url
+        )),
+    }
+}
+
 /// Build the full command list combining built-in commands, direct launchers for detected
-/// local agents, and `Tema: <nome>` entries for every loaded theme.
+/// local agents, workspace project links, and `Tema: <nome>` entries for every loaded theme.
 pub fn build_commands(
     detected_agents: &[DetectedAgent],
     themes: &[ThemePaletteEntry],
+    project_links: &[ProjectLink],
 ) -> Vec<CommandDescriptor> {
-    let mut commands =
-        Vec::with_capacity(STATIC_COMMANDS.len() + detected_agents.len() + themes.len());
+    let mut commands = Vec::with_capacity(
+        STATIC_COMMANDS.len() + detected_agents.len() + themes.len() + project_links.len(),
+    );
     for desc in STATIC_COMMANDS {
         commands.push(desc.to_descriptor());
         if desc.command == Command::OpenAgentPicker {
             for agent in detected_agents.iter().filter(|a| a.is_available()) {
                 commands.push(agent_launch_descriptor(agent.kind));
+            }
+        }
+        if desc.command == Command::OpenProjectLinks {
+            for link in project_links.iter().filter(|l| l.is_valid()) {
+                commands.push(project_link_command_descriptor(link));
             }
         }
     }
@@ -539,6 +580,7 @@ pub struct CommandPalette {
     input_id: text_input::Id,
     detected_agents: Vec<DetectedAgent>,
     themes: Vec<ThemePaletteEntry>,
+    project_links: Vec<ProjectLink>,
     workspace_root: Option<PathBuf>,
     commands: Vec<CommandDescriptor>,
 }
@@ -558,13 +600,14 @@ impl CommandPalette {
             input_id: text_input::Id::unique(),
             detected_agents: Vec::new(),
             themes: Vec::new(),
+            project_links: Vec::new(),
             workspace_root: None,
             commands: static_commands(),
         }
     }
 
     fn rebuild_commands(&mut self) {
-        self.commands = build_commands(&self.detected_agents, &self.themes);
+        self.commands = build_commands(&self.detected_agents, &self.themes, &self.project_links);
         let len = self.filtered_commands().len();
         if len == 0 {
             self.selected_index = 0;
@@ -580,6 +623,11 @@ impl CommandPalette {
 
     pub fn set_themes(&mut self, themes: &[ResolvedTheme]) {
         self.themes = themes.iter().map(ThemePaletteEntry::from).collect();
+        self.rebuild_commands();
+    }
+
+    pub fn set_project_links(&mut self, links: &[ProjectLink]) {
+        self.project_links = links.to_vec();
         self.rebuild_commands();
     }
 
@@ -913,5 +961,30 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn palette_exposes_project_links_and_links_modal_command() {
+        let mut palette = CommandPalette::new();
+        palette.set_project_links(&[
+            ProjectLink::new("Repositório", "https://github.com/cpracideli/orbit"),
+            ProjectLink::new("Board DevOps", "https://dev.azure.com/org/proj/_boards"),
+        ]);
+        palette.open();
+
+        palette.set_query("Board DevOps".to_string());
+        let matches = palette.filtered_commands();
+        assert!(!matches.is_empty());
+        assert_eq!(matches[0].title, "Link: Board DevOps");
+        assert_eq!(
+            matches[0].command,
+            Command::OpenProjectLink {
+                name: "Board DevOps".to_string(),
+                url: "https://dev.azure.com/org/proj/_boards".to_string(),
+            }
+        );
+
+        palette.set_query("Links do projeto".to_string());
+        assert_eq!(palette.selected_command(), Some(Command::OpenProjectLinks));
     }
 }

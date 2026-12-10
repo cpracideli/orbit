@@ -41,6 +41,8 @@ pub enum Icon {
     Edit,
     Trash,
     Sidebar,
+    Link,
+    ExternalLink,
 }
 
 #[cfg(test)]
@@ -80,6 +82,8 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Edit,
     Icon::Trash,
     Icon::Sidebar,
+    Icon::Link,
+    Icon::ExternalLink,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -605,6 +609,45 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&divider, stroke);
             }
+            Icon::Link => {
+                let left = Path::new(|b| {
+                    b.move_to(p(6.8, 10.2));
+                    b.line_to(p(4.8, 12.2));
+                    b.line_to(p(3.2, 10.6));
+                    b.line_to(p(5.2, 8.6));
+                });
+                let right = Path::new(|b| {
+                    b.move_to(p(9.2, 5.8));
+                    b.line_to(p(11.2, 3.8));
+                    b.line_to(p(12.8, 5.4));
+                    b.line_to(p(10.8, 7.4));
+                });
+                let bridge = Path::new(|b| {
+                    b.move_to(p(6.2, 9.8));
+                    b.line_to(p(9.8, 6.2));
+                });
+                frame.stroke(&left, stroke);
+                frame.stroke(&right, stroke);
+                frame.stroke(&bridge, stroke);
+            }
+            Icon::ExternalLink => {
+                let box_path = Path::new(|b| {
+                    b.move_to(p(9.0, 3.0));
+                    b.line_to(p(3.0, 3.0));
+                    b.line_to(p(3.0, 13.0));
+                    b.line_to(p(13.0, 13.0));
+                    b.line_to(p(13.0, 7.0));
+                });
+                let arrow = Path::new(|b| {
+                    b.move_to(p(7.5, 8.5));
+                    b.line_to(p(13.0, 3.0));
+                    b.move_to(p(9.5, 3.0));
+                    b.line_to(p(13.0, 3.0));
+                    b.line_to(p(13.0, 6.5));
+                });
+                frame.stroke(&box_path, stroke);
+                frame.stroke(&arrow, stroke);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -686,7 +729,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 35);
+        assert_eq!(ALL_ICONS.len(), 37);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

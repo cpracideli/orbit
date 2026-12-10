@@ -8,8 +8,8 @@ use directories::{BaseDirs, ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentKind, BlockId, BlockStatus, CommandBlock, SessionId, SessionKind, ThemeSelection,
-    WorkspaceId,
+    AgentKind, AzureDevOpsConfig, BlockId, BlockStatus, CommandBlock, ProjectLink, SessionId,
+    SessionKind, ThemeSelection, WorkspaceId, LINKS_FILE_NAME,
 };
 
 /// Optional environment variable overriding Orbit's configuration and state directory.
@@ -390,7 +390,7 @@ impl PersistedTab {
     }
 }
 
-/// Persisted workspace with its open tabs.
+/// Persisted workspace with its open tabs and project links.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersistedWorkspace {
@@ -399,6 +399,10 @@ pub struct PersistedWorkspace {
     pub root_path: PathBuf,
     pub active_tab_index: Option<usize>,
     pub tabs: Vec<PersistedTab>,
+    #[serde(default)]
+    pub project_links: Vec<ProjectLink>,
+    #[serde(default)]
+    pub azure_devops: AzureDevOpsConfig,
 }
 
 impl Default for PersistedWorkspace {
@@ -409,6 +413,8 @@ impl Default for PersistedWorkspace {
             root_path: PathBuf::from("."),
             active_tab_index: None,
             tabs: Vec::new(),
+            project_links: Vec::new(),
+            azure_devops: AzureDevOpsConfig::default(),
         }
     }
 }
@@ -424,6 +430,13 @@ impl PersistedWorkspace {
             .map(PersistedTab::sanitized)
             .filter(PersistedTab::is_valid)
             .collect();
+        self.project_links = self
+            .project_links
+            .into_iter()
+            .map(ProjectLink::sanitized)
+            .filter(ProjectLink::is_valid)
+            .collect();
+        self.azure_devops = self.azure_devops.sanitized();
         self.active_tab_index = if self.tabs.is_empty() {
             None
         } else {
@@ -586,6 +599,10 @@ impl OrbitStorage {
 
     pub fn themes_dir(&self) -> PathBuf {
         self.config_dir.join(THEMES_DIR_NAME)
+    }
+
+    pub fn links_path(&self) -> PathBuf {
+        self.config_dir.join(LINKS_FILE_NAME)
     }
 
     /// Load `config.toml`, gracefully falling back to [`AppConfig::default`] if missing or corrupt.
@@ -853,6 +870,14 @@ mod tests {
                         ],
                         file_path: None,
                     }],
+                    project_links: vec![ProjectLink::new(
+                        "Repo",
+                        "https://github.com/cpracideli/orbit",
+                    )],
+                    azure_devops: AzureDevOpsConfig {
+                        org: "andritz".to_string(),
+                        project: "platform".to_string(),
+                    },
                 },
                 PersistedWorkspace {
                     id: ws2_id,
@@ -875,6 +900,8 @@ mod tests {
                         }],
                         file_path: None,
                     }],
+                    project_links: Vec::new(),
+                    azure_devops: AzureDevOpsConfig::default(),
                 },
             ],
         };
@@ -1058,6 +1085,8 @@ mod tests {
                         file_path: None,
                     },
                 ],
+                project_links: Vec::new(),
+                azure_devops: AzureDevOpsConfig::default(),
             }],
         };
 

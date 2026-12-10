@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod links;
 pub mod storage;
 pub mod theme;
 
@@ -6,6 +7,13 @@ pub use agent::{
     detect_agents, detect_agents_from_env, detect_agents_in_dirs, is_meaningful_agent_output,
     parse_windows_pathext, split_path_entries, AgentKind, AgentStateMachine, AgentStatus,
     DetectedAgent, DEFAULT_WAITING_INPUT_MS,
+};
+pub use links::{
+    default_links_toml_template, detect_git_remote_in_dir, extract_path_link_at_col,
+    load_links_config, parse_git_remote_url, parse_path_link_token, seed_links_config_if_missing,
+    suggested_github_links, AzureDevOpsConfig, CompiledLinkRule, DetectedLink, GitRemoteInfo,
+    LinkDetector, LinkRuleConfig, LinkTarget, LinksConfigFile, ParsedPathLink, ProjectLink,
+    WorkspaceLinkContext, LINKS_FILE_NAME,
 };
 pub use storage::{
     atomic_write, persist_blocks, resolve_config_dir, resolve_config_dir_with,
@@ -349,6 +357,10 @@ pub struct Workspace {
     pub name: String,
     pub cwd: PathBuf,
     pub sessions: Vec<Session>,
+    #[serde(default)]
+    pub project_links: Vec<ProjectLink>,
+    #[serde(default)]
+    pub azure_devops: AzureDevOpsConfig,
     pub created_at: DateTime<Utc>,
 }
 
@@ -359,6 +371,8 @@ impl Workspace {
             name: name.into(),
             cwd: cwd.into(),
             sessions: Vec::new(),
+            project_links: Vec::new(),
+            azure_devops: AzureDevOpsConfig::default(),
             created_at: Utc::now(),
         }
     }

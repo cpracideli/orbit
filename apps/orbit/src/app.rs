@@ -16,12 +16,13 @@ use iced::widget::{
 };
 use iced::{window, Alignment, Color, Element, Length, Padding, Pixels, Subscription, Task, Theme};
 use orbit_core::{
-    detect_agents, persist_blocks, resolve_existing_dir, AgentKind, AgentStateMachine, AgentStatus,
-    AppConfig, BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, OrbitStorage,
-    PersistedSession, PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace,
-    ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog, ThemeSelection, ThemeWatcher,
-    Workspace, WorkspaceId, DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE,
-    STATE_SCHEMA_VERSION,
+    detect_agents, detect_git_remote_in_dir, persist_blocks, resolve_existing_dir,
+    suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig, BlockId,
+    BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, LinkDetector, LinkTarget,
+    OrbitStorage, ParsedPathLink, PersistedSession, PersistedState, PersistedTab, PersistedTabKind,
+    PersistedWorkspace, ProjectLink, ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog,
+    ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID,
+    LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, STATE_SCHEMA_VERSION,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -33,6 +34,7 @@ use crate::editor::{
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::icons::{self, Icon};
+use crate::links::{normalize_web_url, open_url, resolve_note_markdown_fallback};
 use crate::palette::{Command, CommandPalette};
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab};
@@ -158,6 +160,22 @@ pub enum Message {
     ExplorerDelete(PathBuf),
     ExplorerOpenTerminalAt(PathBuf),
 
+    // Smart Links & Project Links
+    OpenProjectLinksModal,
+    CloseProjectLinksModal,
+    OpenProjectLinkUrl(String),
+    ProjectLinkNameChanged(String),
+    ProjectLinkUrlChanged(String),
+    ProjectLinkStartEdit(uuid::Uuid),
+    ProjectLinkCancelEdit,
+    ProjectLinkSave,
+    ProjectLinkRemove(uuid::Uuid),
+    ProjectLinkApplyGitHubSuggestions,
+    ProjectLinkAzureOrgChanged(String),
+    ProjectLinkAzureProjectChanged(String),
+    ProjectLinkSaveAzureConfig,
+    ReloadLinkRules,
+
     // Terminal & PTY
     Terminal(SessionId, TerminalEvent),
     ClipboardPaste(SessionId, Option<String>),
@@ -224,6 +242,16 @@ pub struct OrbitApp {
     new_workspace_path_input: String,
     new_workspace_error: Option<String>,
     new_workspace_name_input_id: text_input::Id,
+    link_detector: LinkDetector,
+    workspace_remotes: HashMap<WorkspaceId, Option<GitRemoteInfo>>,
+    active_link_context: WorkspaceLinkContext,
+    project_links_open: bool,
+    project_link_name_input: String,
+    project_link_url_input: String,
+    project_link_editing_id: Option<uuid::Uuid>,
+    project_link_error: Option<String>,
+    azure_org_input: String,
+    azure_project_input: String,
     pty_wakeup_tx: Arc<Mutex<Option<mpsc::UnboundedSender<()>>>>,
 }
 
@@ -242,6 +270,7 @@ impl OrbitApp {
         let themes_dir = storage.themes_dir();
         let theme_catalog = ThemeCatalog::load_or_seed(&themes_dir);
         let theme_watcher = ThemeWatcher::new(&themes_dir);
+        let (link_detector, _link_warnings) = LinkDetector::load_or_seed(&storage.links_path());
         let initial_theme = theme_catalog.resolve_or_default(config.theme.as_str());
         let active_theme_id = initial_theme.id.clone();
         let active_theme_name = initial_theme.name.clone();
@@ -276,6 +305,8 @@ impl OrbitApp {
                     name: pws.name,
                     cwd: ws_cwd.clone(),
                     sessions: Vec::new(),
+                    project_links: pws.project_links,
+                    azure_devops: pws.azure_devops,
                     created_at: Utc::now(),
                 };
                 let mut tab_mgr = TabManager::new();
@@ -433,8 +464,20 @@ impl OrbitApp {
             new_workspace_path_input: String::new(),
             new_workspace_error: None,
             new_workspace_name_input_id: text_input::Id::unique(),
+            link_detector,
+            workspace_remotes: HashMap::new(),
+            active_link_context: WorkspaceLinkContext::default(),
+            project_links_open: false,
+            project_link_name_input: String::new(),
+            project_link_url_input: String::new(),
+            project_link_editing_id: None,
+            project_link_error: None,
+            azure_org_input: String::new(),
+            azure_project_input: String::new(),
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
         };
+
+        app.refresh_active_workspace_links_state();
 
         for item in pending_restores {
             match item.kind {
@@ -485,6 +528,8 @@ impl OrbitApp {
             event::listen_with(listen_dirty_close_events)
         } else if self.settings_open {
             event::listen_with(listen_settings_events)
+        } else if self.project_links_open {
+            event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
             event::listen_with(listen_agent_picker_events)
         } else if self.file_finder.is_open() {
@@ -522,6 +567,7 @@ impl OrbitApp {
                     self.active_workspace = workspace_id;
                     self.palette.set_workspace_root(cwd.clone());
                     self.explorer.set_root(cwd);
+                    self.refresh_active_workspace_links_state();
                     self.acknowledge_focused_agent();
                     self.sync_terminal_focus();
                     self.persist_state();
@@ -884,7 +930,15 @@ impl OrbitApp {
                                 },
                             );
                         }
-                        text_editor::Action::Click(_) | text_editor::Action::Drag(_) => {
+                        text_editor::Action::Click(_) => {
+                            doc.perform(action);
+                            if (self.modifiers.control() || self.modifiers.command())
+                                && !self.modifiers.alt()
+                            {
+                                return self.open_link_from_editor(file_id);
+                            }
+                        }
+                        text_editor::Action::Drag(_) => {
                             doc.perform(action);
                         }
                         other => {
@@ -1052,6 +1106,82 @@ impl OrbitApp {
                 };
                 self.open_new_tab_in_dir(SessionKind::Shell, target);
             }
+            Message::OpenProjectLinksModal => {
+                self.open_project_links_modal();
+            }
+            Message::CloseProjectLinksModal => {
+                self.project_links_open = false;
+                self.project_link_error = None;
+                self.sync_terminal_focus();
+            }
+            Message::OpenProjectLinkUrl(url) => {
+                self.open_web_url(&url, false);
+            }
+            Message::ProjectLinkNameChanged(name) => {
+                self.project_link_name_input = name;
+                self.project_link_error = None;
+            }
+            Message::ProjectLinkUrlChanged(url) => {
+                self.project_link_url_input = url;
+                self.project_link_error = None;
+            }
+            Message::ProjectLinkStartEdit(link_id) => {
+                if let Some(link) = self
+                    .active_workspace()
+                    .and_then(|ws| ws.project_links.iter().find(|l| l.id == link_id))
+                    .cloned()
+                {
+                    self.project_link_editing_id = Some(link.id);
+                    self.project_link_name_input = link.name;
+                    self.project_link_url_input = link.url;
+                    self.project_link_error = None;
+                }
+            }
+            Message::ProjectLinkCancelEdit => {
+                self.project_link_editing_id = None;
+                self.project_link_name_input.clear();
+                self.project_link_url_input.clear();
+                self.project_link_error = None;
+            }
+            Message::ProjectLinkSave => {
+                self.save_project_link_form();
+            }
+            Message::ProjectLinkRemove(link_id) => {
+                if let Some(ws) = self.active_workspace_mut() {
+                    ws.project_links.retain(|l| l.id != link_id);
+                }
+                if self.project_link_editing_id == Some(link_id) {
+                    self.project_link_editing_id = None;
+                    self.project_link_name_input.clear();
+                    self.project_link_url_input.clear();
+                }
+                self.refresh_active_workspace_links_state();
+                self.persist_state();
+            }
+            Message::ProjectLinkApplyGitHubSuggestions => {
+                self.apply_github_suggested_links();
+            }
+            Message::ProjectLinkAzureOrgChanged(org) => {
+                self.azure_org_input = org;
+            }
+            Message::ProjectLinkAzureProjectChanged(project) => {
+                self.azure_project_input = project;
+            }
+            Message::ProjectLinkSaveAzureConfig => {
+                let org = self.azure_org_input.trim().to_string();
+                let project = self.azure_project_input.trim().to_string();
+                if let Some(ws) = self.active_workspace_mut() {
+                    ws.azure_devops.org = org;
+                    ws.azure_devops.project = project;
+                }
+                self.refresh_active_workspace_links_state();
+                self.mark_all_terminals_dirty();
+                self.persist_state();
+                self.block_notice = Some("Configuração Azure DevOps salva".to_string());
+            }
+            Message::ReloadLinkRules => {
+                self.reload_link_rules_from_disk();
+            }
             Message::Terminal(session_id, term_event) => {
                 return self.handle_terminal_event(session_id, term_event);
             }
@@ -1159,6 +1289,30 @@ impl OrbitApp {
                 .align_x(Alignment::Center)
                 .padding(Padding {
                     top: 44.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.project_links_open {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::CloseProjectLinksModal);
+
+            let overlay = container(self.view_project_links_modal())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 48.0,
                     right: 24.0,
                     bottom: 24.0,
                     left: 24.0,
@@ -1621,6 +1775,98 @@ impl OrbitApp {
                 )
                 .push(files_col);
         }
+
+        // Project links section for the active workspace
+        let ws_project_links: Vec<ProjectLink> = self
+            .active_workspace()
+            .map(|w| w.project_links.clone())
+            .unwrap_or_default();
+        let active_remote = self
+            .workspace_remotes
+            .get(&self.active_workspace)
+            .and_then(|r| r.as_ref());
+
+        let mut links_col = column![].spacing(4);
+        if ws_project_links.is_empty() {
+            if let Some(remote) = active_remote {
+                let label = if remote.is_github() {
+                    format!("Sugerir links ({}/{})", remote.owner, remote.repo)
+                } else {
+                    format!("Adicionar repo ({})", remote.repo)
+                };
+                links_col = links_col.push(
+                    button(
+                        row![
+                            icons::icon(Icon::Plus, 12.0, tokens.accent),
+                            ui_text(label, tokens).size(11).color(tokens.text_secondary),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 8])
+                    .style(theme::secondary_button)
+                    .on_press(Message::ProjectLinkApplyGitHubSuggestions),
+                );
+            } else {
+                links_col = links_col.push(
+                    button(
+                        row![
+                            icons::icon(Icon::Plus, 12.0, tokens.text_muted),
+                            ui_text("Adicionar link do projeto", tokens)
+                                .size(11)
+                                .color(tokens.text_muted),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 8])
+                    .style(theme::nav_item_button(false))
+                    .on_press(Message::OpenProjectLinksModal),
+                );
+            }
+        } else {
+            for link in &ws_project_links {
+                let link_row = row![
+                    icons::icon(Icon::Link, 12.0, tokens.accent),
+                    text(link.name.clone())
+                        .size(12)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_secondary),
+                    horizontal_space(),
+                    icons::icon(Icon::ExternalLink, 11.0, tokens.text_muted),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center);
+
+                links_col = links_col.push(
+                    button(link_row)
+                        .width(Length::Fill)
+                        .padding([5, 10])
+                        .style(theme::nav_item_button(false))
+                        .on_press(Message::OpenProjectLinkUrl(link.url.clone())),
+                );
+            }
+        }
+
+        session_list = session_list
+            .push(Space::new(Length::Fixed(1.0), Length::Fixed(10.0)))
+            .push(
+                row![
+                    text("LINKS DO PROJETO")
+                        .size(10)
+                        .font(tokens.font_semibold())
+                        .color(tokens.text_muted),
+                    horizontal_space(),
+                    button(icons::icon(Icon::Edit, 12.0, tokens.text_muted))
+                        .padding([2, 4])
+                        .style(theme::icon_ghost_button)
+                        .on_press(Message::OpenProjectLinksModal),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .push(links_col);
 
         let sessions_header = row![
             text("SESSÕES")
@@ -2532,6 +2778,8 @@ impl OrbitApp {
                     appearance,
                     accepts_keyboard,
                     blocks_enabled,
+                    &self.link_detector,
+                    &self.active_link_context,
                     Message::Terminal,
                 )
                 .into();
@@ -4384,6 +4632,15 @@ impl OrbitApp {
                 self.explorer.toggle();
                 self.persist_state();
             }
+            Command::OpenProjectLinks => {
+                self.open_project_links_modal();
+            }
+            Command::ReloadLinkRules => {
+                self.reload_link_rules_from_disk();
+            }
+            Command::OpenProjectLink { url, .. } => {
+                self.open_web_url(&url, false);
+            }
             Command::OpenWorkspaceFile { path, line } => {
                 task = self.open_file_in_active_workspace(path, line, None);
             }
@@ -4400,6 +4657,7 @@ impl OrbitApp {
             || self.pending_dirty_close.is_some()
             || self.agent_picker_open
             || self.settings_open
+            || self.project_links_open
             || self.new_workspace_form_open
     }
 
@@ -4599,6 +4857,8 @@ impl OrbitApp {
                 root_path: ws.cwd.clone(),
                 active_tab_index,
                 tabs: persisted_tabs,
+                project_links: ws.project_links.clone(),
+                azure_devops: ws.azure_devops.clone(),
             });
         }
 
@@ -4791,6 +5051,7 @@ impl OrbitApp {
         self.active_workspace = ws_id;
         self.palette.set_workspace_root(cwd.clone());
         self.explorer.set_root(cwd.clone());
+        self.refresh_active_workspace_links_state();
 
         self.init_session_runtime(session_id, cwd);
         self.sync_terminal_focus();
@@ -4812,6 +5073,7 @@ impl OrbitApp {
         }
         self.cleanup_sessions(&session_ids);
         self.workspaces.remove(idx);
+        self.workspace_remotes.remove(&workspace_id);
 
         if self.active_workspace == workspace_id {
             let next_idx = idx.min(self.workspaces.len().saturating_sub(1));
@@ -4819,6 +5081,7 @@ impl OrbitApp {
             let next_cwd = self.workspaces[next_idx].cwd.clone();
             self.palette.set_workspace_root(next_cwd.clone());
             self.explorer.set_root(next_cwd);
+            self.refresh_active_workspace_links_state();
         }
         self.acknowledge_focused_agent();
         self.sync_terminal_focus();
@@ -5814,7 +6077,8 @@ impl OrbitApp {
         focus_code_editor()
     }
 
-    /// Ctrl+click in a terminal: open the `path:line[:col]` token under the mouse.
+    /// Ctrl+click in a terminal: open any detected smart link (URL, AB#1234, #123,
+    /// owner/repo#123, `path:line[:col]`, `[[note]]`, or custom `links.toml` rule) under the mouse.
     fn open_path_link_from_terminal(
         &mut self,
         session_id: SessionId,
@@ -5828,23 +6092,542 @@ impl OrbitApp {
         else {
             return Task::none();
         };
-        let Some(link) = extract_path_link_at_col(&line_text, char_col) else {
-            self.block_notice = Some("Nenhum caminho de arquivo sob o cursor".to_string());
-            return Task::none();
-        };
         let base = self
             .session_ref(session_id)
             .map(|s| s.cwd.clone())
             .or_else(|| self.active_workspace_root())
             .unwrap_or_else(|| PathBuf::from("."));
-        let ws_root = self.active_workspace_root();
-        match resolve_path_link(&link, &base, ws_root.as_deref()) {
-            Some(path) => self.open_file_in_active_workspace(path, link.line, link.col),
-            None => {
-                self.block_notice = Some(format!("Arquivo não encontrado: {}", link.raw_path));
+
+        if let Some(detected) =
+            self.link_detector
+                .detect_at_char_col(&line_text, char_col, &self.active_link_context)
+        {
+            return self.open_detected_link(detected.target, &base);
+        }
+
+        // Fallback: allow opening arbitrary existing filenames under the cursor even without
+        // a known file extension or `:line` suffix.
+        if let Some(link) = extract_path_link_at_col(&line_text, char_col) {
+            let ws_root = self.active_workspace_root();
+            if let Some(path) = resolve_path_link(&link, &base, ws_root.as_deref()) {
+                return self.open_file_in_active_workspace(path, link.line, link.col);
+            }
+            self.block_notice = Some(format!("Arquivo não encontrado: {}", link.raw_path));
+            return Task::none();
+        }
+
+        self.block_notice = Some("Nenhum link ou arquivo sob o cursor".to_string());
+        Task::none()
+    }
+
+    /// Ctrl+click inside the text editor: open any smart link under the cursor on the clicked line.
+    fn open_link_from_editor(&mut self, file_id: FileId) -> Task<Message> {
+        let Some((line_text, col_idx, file_dir)) = self.editors.get(&file_id).map(|doc| {
+            let (line_idx, col_idx) = doc.cursor_position();
+            let text = doc
+                .content
+                .line(line_idx)
+                .map(|l| l.to_string())
+                .unwrap_or_default();
+            let dir = doc
+                .path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            (text, col_idx, dir)
+        }) else {
+            return Task::none();
+        };
+
+        let detected = self
+            .link_detector
+            .detect_at_char_col(&line_text, col_idx, &self.active_link_context)
+            .or_else(|| {
+                col_idx.checked_sub(1).and_then(|prev| {
+                    self.link_detector.detect_at_char_col(
+                        &line_text,
+                        prev,
+                        &self.active_link_context,
+                    )
+                })
+            });
+
+        if let Some(link) = detected {
+            return self.open_detected_link(link.target, &file_dir);
+        }
+        Task::none()
+    }
+
+    fn open_detected_link(
+        &mut self,
+        target: LinkTarget,
+        base_dir: &std::path::Path,
+    ) -> Task<Message> {
+        match target {
+            LinkTarget::Url(url) => {
+                self.open_web_url(&url, true);
                 Task::none()
             }
+            LinkTarget::File {
+                raw_path,
+                line,
+                col,
+            } => {
+                let parsed = ParsedPathLink {
+                    raw_path: raw_path.clone(),
+                    line,
+                    col,
+                };
+                let ws_root = self.active_workspace_root();
+                match resolve_path_link(&parsed, base_dir, ws_root.as_deref()) {
+                    Some(path) => self.open_file_in_active_workspace(path, line, col),
+                    None => {
+                        self.block_notice = Some(format!("Arquivo não encontrado: {raw_path}"));
+                        Task::none()
+                    }
+                }
+            }
+            LinkTarget::Note(note) => {
+                let ws_root = self.active_workspace_root();
+                match resolve_note_markdown_fallback(&note, ws_root.as_deref()) {
+                    Some(path) => self.open_file_in_active_workspace(path, None, None),
+                    None => {
+                        self.block_notice = Some(format!(
+                            "Nota [[{note}]] não encontrada no workspace (vault completo no M11)"
+                        ));
+                        Task::none()
+                    }
+                }
+            }
         }
+    }
+
+    fn open_web_url(&mut self, url: &str, external: bool) {
+        match open_url(url, external) {
+            Ok(()) => {
+                self.block_notice = Some(format!("Abrindo link: {url}"));
+            }
+            Err(err) => {
+                self.block_notice = Some(err);
+            }
+        }
+    }
+
+    fn refresh_active_workspace_links_state(&mut self) {
+        let Some((ws_id, ws_cwd, azure_cfg, project_links)) = self.active_workspace().map(|w| {
+            (
+                w.id,
+                w.cwd.clone(),
+                w.azure_devops.clone(),
+                w.project_links.clone(),
+            )
+        }) else {
+            self.active_link_context = WorkspaceLinkContext::default();
+            self.palette.set_project_links(&[]);
+            return;
+        };
+
+        let remote = self
+            .workspace_remotes
+            .entry(ws_id)
+            .or_insert_with(|| detect_git_remote_in_dir(&ws_cwd))
+            .clone();
+
+        self.active_link_context =
+            WorkspaceLinkContext::from_workspace(&azure_cfg, remote.as_ref());
+
+        // Populate Command Palette with saved workspace links, or automatic GitHub suggestions
+        // when the workspace has no saved links yet.
+        if project_links.is_empty() {
+            if let Some(ref info) = remote {
+                self.palette
+                    .set_project_links(&suggested_github_links(info));
+            } else {
+                self.palette.set_project_links(&[]);
+            }
+        } else {
+            self.palette.set_project_links(&project_links);
+        }
+    }
+
+    fn mark_all_terminals_dirty(&mut self) {
+        for term in self.terminals.values_mut() {
+            term.invalidate_cache();
+        }
+    }
+
+    fn open_project_links_modal(&mut self) {
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        self.clear_theme_preview();
+        self.settings_open = false;
+        self.agent_picker_open = false;
+        self.new_workspace_form_open = false;
+        self.file_finder.close();
+
+        self.project_links_open = true;
+        self.project_link_editing_id = None;
+        self.project_link_name_input.clear();
+        self.project_link_url_input.clear();
+        self.project_link_error = None;
+
+        let (azure_org, azure_project) = self
+            .active_workspace()
+            .map(|ws| (ws.azure_devops.org.clone(), ws.azure_devops.project.clone()))
+            .unwrap_or_default();
+        self.azure_org_input = azure_org;
+        self.azure_project_input = azure_project;
+        self.refresh_active_workspace_links_state();
+        self.sync_terminal_focus();
+    }
+
+    fn save_project_link_form(&mut self) {
+        let name = self.project_link_name_input.trim().to_string();
+        if name.is_empty() {
+            self.project_link_error = Some("Informe um nome para o link".to_string());
+            return;
+        }
+        let url = match normalize_web_url(&self.project_link_url_input) {
+            Ok(u) => u,
+            Err(err) => {
+                self.project_link_error = Some(err);
+                return;
+            }
+        };
+
+        let editing_id = self.project_link_editing_id.take();
+        if let Some(ws) = self.active_workspace_mut() {
+            if let Some(id) = editing_id {
+                if let Some(existing) = ws.project_links.iter_mut().find(|l| l.id == id) {
+                    existing.name = name;
+                    existing.url = url;
+                } else {
+                    ws.project_links.push(ProjectLink::new(name, url));
+                }
+            } else {
+                ws.project_links.push(ProjectLink::new(name, url));
+            }
+        }
+
+        self.project_link_name_input.clear();
+        self.project_link_url_input.clear();
+        self.project_link_error = None;
+        self.refresh_active_workspace_links_state();
+        self.persist_state();
+    }
+
+    fn apply_github_suggested_links(&mut self) {
+        let Some(remote) = self
+            .workspace_remotes
+            .get(&self.active_workspace)
+            .and_then(|r| r.clone())
+        else {
+            self.block_notice =
+                Some("Nenhum remote git 'origin' detectado neste workspace".to_string());
+            return;
+        };
+
+        let suggestions = suggested_github_links(&remote);
+        let mut added = 0usize;
+        if let Some(ws) = self.active_workspace_mut() {
+            for sug in suggestions {
+                let exists = ws
+                    .project_links
+                    .iter()
+                    .any(|existing| existing.url.eq_ignore_ascii_case(&sug.url));
+                if !exists {
+                    ws.project_links.push(sug);
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            self.refresh_active_workspace_links_state();
+            self.persist_state();
+            self.block_notice = Some(format!(
+                "{added} link(s) sugeridos adicionados ao workspace"
+            ));
+        } else {
+            self.block_notice =
+                Some("Os links sugeridos já estão salvos neste workspace".to_string());
+        }
+    }
+
+    fn reload_link_rules_from_disk(&mut self) {
+        let path = self.storage.links_path();
+        let (detector, warnings) = LinkDetector::load_or_seed(&path);
+        let custom_count = detector.custom_rules().len();
+        self.link_detector = detector;
+        self.mark_all_terminals_dirty();
+        if let Some(first_warn) = warnings.first() {
+            self.block_notice = Some(first_warn.clone());
+        } else {
+            self.block_notice = Some(format!(
+                "links.toml recarregado ({custom_count} regra(s) customizada(s))"
+            ));
+        }
+    }
+
+    fn view_project_links_modal(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let ws_name = self
+            .active_workspace()
+            .map(|w| w.name.as_str())
+            .unwrap_or("Workspace");
+        let saved_links: &[ProjectLink] = self
+            .active_workspace()
+            .map(|w| w.project_links.as_slice())
+            .unwrap_or(&[]);
+        let remote = self
+            .workspace_remotes
+            .get(&self.active_workspace)
+            .and_then(|r| r.as_ref());
+
+        let header = row![
+            icons::icon(Icon::Link, 16.0, tokens.accent),
+            column![
+                text(format!("Links do projeto — {ws_name}"))
+                    .size(15)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_primary),
+                ui_text(
+                    "Repositório, pipeline, board DevOps, docs e regras de links inteligentes",
+                    tokens
+                )
+                .size(11)
+                .color(tokens.text_muted),
+            ]
+            .spacing(2),
+            horizontal_space(),
+            button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
+                .padding([6, 6])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::CloseProjectLinksModal),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let mut links_list = column![].spacing(6);
+        if saved_links.is_empty() {
+            links_list = links_list.push(
+                ui_text(
+                    "Nenhum link salvo neste workspace. Adicione abaixo ou importe as sugestões do remote git.",
+                    tokens,
+                )
+                .size(12)
+                .color(tokens.text_muted),
+            );
+        } else {
+            for link in saved_links {
+                let is_editing = self.project_link_editing_id == Some(link.id);
+                let row_content = row![
+                    button(
+                        column![
+                            row![
+                                icons::icon(Icon::Link, 12.0, tokens.accent),
+                                text(&link.name)
+                                    .size(12)
+                                    .font(tokens.font_medium())
+                                    .color(tokens.text_primary),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            ui_text(&link.url, tokens).size(11).color(tokens.text_muted),
+                        ]
+                        .spacing(2),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 8])
+                    .style(theme::nav_item_button(is_editing))
+                    .on_press(Message::OpenProjectLinkUrl(link.url.clone())),
+                    button(icons::icon(Icon::Edit, 13.0, tokens.text_secondary))
+                        .padding([6, 6])
+                        .style(theme::icon_ghost_button)
+                        .on_press(Message::ProjectLinkStartEdit(link.id)),
+                    button(icons::icon(Icon::Trash, 13.0, tokens.text_muted))
+                        .padding([6, 6])
+                        .style(theme::danger_ghost_button)
+                        .on_press(Message::ProjectLinkRemove(link.id)),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center);
+                links_list = links_list.push(row_content);
+            }
+        }
+
+        let form_title = if self.project_link_editing_id.is_some() {
+            "Editar link"
+        } else {
+            "Adicionar link"
+        };
+        let save_label = if self.project_link_editing_id.is_some() {
+            "Atualizar"
+        } else {
+            "Adicionar"
+        };
+
+        let name_input = text_input(
+            "Nome (ex.: Pipeline, Board DevOps, Docs)",
+            &self.project_link_name_input,
+        )
+        .id(text_input::Id::new("orbit-project-link-name"))
+        .on_input(Message::ProjectLinkNameChanged)
+        .on_submit(Message::ProjectLinkSave)
+        .font(tokens.font_regular())
+        .padding([7, 10])
+        .size(12)
+        .style(theme::command_input_style);
+
+        let url_input = text_input(
+            "URL (ex.: https://github.com/owner/repo)",
+            &self.project_link_url_input,
+        )
+        .id(text_input::Id::new("orbit-project-link-url"))
+        .on_input(Message::ProjectLinkUrlChanged)
+        .on_submit(Message::ProjectLinkSave)
+        .font(tokens.font_regular())
+        .padding([7, 10])
+        .size(12)
+        .style(theme::command_input_style);
+
+        let mut form_actions = row![button(text(save_label).size(12).font(tokens.font_medium()))
+            .padding([6, 12])
+            .style(theme::primary_button)
+            .on_press(Message::ProjectLinkSave),]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if self.project_link_editing_id.is_some() {
+            form_actions = form_actions.push(
+                button(ui_text("Cancelar", tokens).size(12))
+                    .padding([6, 10])
+                    .style(theme::secondary_button)
+                    .on_press(Message::ProjectLinkCancelEdit),
+            );
+        }
+
+        if let Some(info) = remote {
+            let sug_label = if info.is_github() {
+                format!("Sugerir do GitHub ({}/{})", info.owner, info.repo)
+            } else {
+                format!("Importar remote ({})", info.repo)
+            };
+            form_actions = form_actions.push(horizontal_space()).push(
+                button(
+                    row![
+                        icons::icon(Icon::Plus, 12.0, tokens.accent),
+                        ui_text(sug_label, tokens)
+                            .size(11)
+                            .color(tokens.text_secondary),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 10])
+                .style(theme::secondary_button)
+                .on_press(Message::ProjectLinkApplyGitHubSuggestions),
+            );
+        }
+
+        let mut form_section = column![
+            text(form_title)
+                .size(12)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            name_input,
+            url_input,
+        ]
+        .spacing(6);
+
+        if let Some(ref err) = self.project_link_error {
+            form_section =
+                form_section.push(ui_text(err.as_str(), tokens).size(11).color(tokens.danger));
+        }
+        form_section = form_section.push(form_actions);
+
+        let org_input = text_input("Organização ({org})", &self.azure_org_input)
+            .id(text_input::Id::new("orbit-azure-org"))
+            .on_input(Message::ProjectLinkAzureOrgChanged)
+            .on_submit(Message::ProjectLinkSaveAzureConfig)
+            .font(tokens.font_regular())
+            .padding([7, 10])
+            .size(12)
+            .style(theme::command_input_style);
+
+        let project_input = text_input("Projeto ({project})", &self.azure_project_input)
+            .id(text_input::Id::new("orbit-azure-project"))
+            .on_input(Message::ProjectLinkAzureProjectChanged)
+            .on_submit(Message::ProjectLinkSaveAzureConfig)
+            .font(tokens.font_regular())
+            .padding([7, 10])
+            .size(12)
+            .style(theme::command_input_style);
+
+        let azure_section = container(
+            column![
+                text("Azure DevOps (AB#1234)")
+                    .size(12)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_primary),
+                ui_text(
+                    "Usado para expandir AB#1234 e placeholders {org}/{project} nas regras do links.toml.",
+                    tokens,
+                )
+                .size(11)
+                .color(tokens.text_muted),
+                row![org_input, project_input].spacing(8),
+                row![
+                    button(text("Salvar Azure DevOps").size(11).font(tokens.font_medium()))
+                        .padding([6, 12])
+                        .style(theme::secondary_button)
+                        .on_press(Message::ProjectLinkSaveAzureConfig),
+                    horizontal_space(),
+                    button(
+                        row![
+                            icons::icon(Icon::Refresh, 12.0, tokens.text_secondary),
+                            ui_text("Recarregar links.toml", tokens).size(11),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 10])
+                    .style(theme::secondary_button)
+                    .on_press(Message::ReloadLinkRules),
+                ]
+                .align_y(Alignment::Center),
+            ]
+            .spacing(8),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::settings_section_card);
+
+        let links_toml_path = self.storage.links_path().display().to_string();
+        let footer = ui_text(format!("Regras customizadas: {links_toml_path}"), tokens)
+            .size(10)
+            .color(tokens.text_muted);
+
+        let body = column![
+            header,
+            horizontal_rule(1).style(theme::subtle_rule),
+            scrollable(links_list)
+                .height(Length::Fixed(165.0))
+                .style(theme::subtle_scrollbar),
+            container(form_section)
+                .padding(12)
+                .width(Length::Fill)
+                .style(theme::settings_section_card),
+            azure_section,
+            footer,
+        ]
+        .spacing(12);
+
+        container(body)
+            .width(Length::Fixed(580.0))
+            .padding(18)
+            .style(theme::palette_card)
+            .into()
     }
 
     fn active_workspace(&self) -> Option<&Workspace> {
@@ -5898,12 +6681,35 @@ fn listen_app_events(event: Event, _status: event::Status, window: window::Id) -
         Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
         Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
         Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modified_key,
             modifiers,
             ..
         }) => match_shortcut(&key, &modified_key, modifiers).map(Message::Shortcut),
+        _ => None,
+    }
+}
+
+fn listen_project_links_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::CloseProjectLinksModal),
         _ => None,
     }
 }

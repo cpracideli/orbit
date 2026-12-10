@@ -10,6 +10,7 @@ chrono.workspace = true
 iced.workspace = true
 dunce.workspace = true
 ignore.workspace = true
+open.workspace = true
 orbit-core.workspace = true
 orbit-pty.workspace = true
 orbit-term.workspace = true
