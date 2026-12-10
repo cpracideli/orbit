@@ -1,0 +1,28 @@
+[package]
+name = "orbit-remote-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["client"]
+client = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util"]
+
+[dependencies]
+orbit-core.workspace = true
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+chrono.workspace = true
+futures-util = { version = "0.3", optional = true }
+hkdf = "0.12"
+rand = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+subtle = "2"
+thiserror.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"], optional = true }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"], optional = true }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zeroize = "1"

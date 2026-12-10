@@ -4,6 +4,8 @@ members = [
     "crates/orbit-core",
     "crates/orbit-pty",
     "crates/orbit-term",
+    "crates/orbit-remote-client",
+    "crates/orbit-relay",
     "apps/orbit",
 ]
 
@@ -17,6 +19,7 @@ repository = "https://github.com/cpracideli/orbit"
 orbit-core = { path = "crates/orbit-core" }
 orbit-pty = { path = "crates/orbit-pty" }
 orbit-term = { path = "crates/orbit-term" }
+orbit-remote-client = { path = "crates/orbit-remote-client", default-features = false }
 alacritty_terminal = "0.26"
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
