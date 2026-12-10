@@ -23,6 +23,7 @@ pub enum AppShortcut {
     SaveFile,
     FindInFile,
     ToggleExplorer,
+    ToggleNotes,
 }
 
 impl AppShortcut {
@@ -80,6 +81,9 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
         }
         if is_char_key(key, modified_key, 'b') {
             return Some(AppShortcut::ToggleBlocksMode);
+        }
+        if is_char_key(key, modified_key, 'n') {
+            return Some(AppShortcut::ToggleNotes);
         }
         return None;
     }
@@ -212,6 +216,10 @@ mod tests {
         assert_eq!(
             match_shortcut(&char_key("b"), &char_key("B"), ctrl_shift),
             Some(AppShortcut::ToggleBlocksMode)
+        );
+        assert_eq!(
+            match_shortcut(&char_key("n"), &char_key("N"), ctrl_shift),
+            Some(AppShortcut::ToggleNotes)
         );
         assert_eq!(
             match_shortcut(&char_key("a"), &char_key("A"), ctrl_shift),

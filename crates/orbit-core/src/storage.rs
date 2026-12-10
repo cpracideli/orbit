@@ -68,6 +68,8 @@ pub struct AppConfig {
     pub font_size: f32,
     pub theme: ThemeSelection,
     pub default_shell: Option<String>,
+    #[serde(default)]
+    pub vaults: Vec<PathBuf>,
 }
 
 impl Default for AppConfig {
@@ -77,6 +79,7 @@ impl Default for AppConfig {
             font_size: DEFAULT_FONT_SIZE,
             theme: ThemeSelection::dark(),
             default_shell: None,
+            vaults: Vec::new(),
         }
     }
 }
@@ -110,6 +113,31 @@ impl AppConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
+
+        let mut deduped_vaults = Vec::with_capacity(self.vaults.len());
+        for vault in self.vaults {
+            let trimmed = vault.to_string_lossy().trim().to_string();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let candidate = PathBuf::from(trimmed);
+            let already_present = deduped_vaults.iter().any(|existing: &PathBuf| {
+                #[cfg(windows)]
+                {
+                    existing
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&candidate.to_string_lossy())
+                }
+                #[cfg(not(windows))]
+                {
+                    existing == &candidate
+                }
+            });
+            if !already_present {
+                deduped_vaults.push(candidate);
+            }
+        }
+        self.vaults = deduped_vaults;
 
         self
     }
@@ -459,6 +487,8 @@ pub struct PersistedState {
     pub workspaces: Vec<PersistedWorkspace>,
     #[serde(default)]
     pub explorer_open: bool,
+    #[serde(default)]
+    pub notes_open: bool,
 }
 
 impl Default for PersistedState {
@@ -468,6 +498,7 @@ impl Default for PersistedState {
             active_workspace_id: None,
             workspaces: Vec::new(),
             explorer_open: false,
+            notes_open: false,
         }
     }
 }
@@ -757,6 +788,7 @@ mod tests {
             font_size: 16.0,
             theme: ThemeSelection::new("nordic-frost"),
             default_shell: Some("/bin/zsh".to_string()),
+            vaults: vec![PathBuf::from("/notes/main"), PathBuf::from("/notes/work")],
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -770,12 +802,18 @@ mod tests {
             font_size: 4.0,
             theme: ThemeSelection::new("   "),
             default_shell: Some("   ".to_string()),
+            vaults: vec![
+                PathBuf::from("   "),
+                PathBuf::from(" /vault/a "),
+                PathBuf::from("/vault/a"),
+            ],
         }
         .sanitized();
         assert_eq!(extreme_low.font_family, DEFAULT_FONT_FAMILY);
         assert_eq!(extreme_low.font_size, MIN_FONT_SIZE);
         assert_eq!(extreme_low.theme, ThemeSelection::dark());
         assert_eq!(extreme_low.default_shell, None);
+        assert_eq!(extreme_low.vaults, vec![PathBuf::from("/vault/a")]);
 
         let extreme_high = AppConfig {
             font_size: 99.0,
@@ -832,6 +870,7 @@ mod tests {
             version: STATE_SCHEMA_VERSION,
             active_workspace_id: Some(ws2_id),
             explorer_open: false,
+            notes_open: false,
             workspaces: vec![
                 PersistedWorkspace {
                     id: ws1_id,
@@ -1024,6 +1063,7 @@ mod tests {
             active_workspace_id: Some(Uuid::new_v4()),
             workspaces: Vec::new(),
             explorer_open: false,
+            notes_open: false,
         };
         store.save_state(&empty_state).expect("save empty state");
 
@@ -1045,6 +1085,7 @@ mod tests {
             version: STATE_SCHEMA_VERSION,
             active_workspace_id: Some(ws_id),
             explorer_open: true,
+            notes_open: true,
             workspaces: vec![PersistedWorkspace {
                 id: ws_id,
                 name: "Orbit".to_string(),

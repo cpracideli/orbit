@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod links;
+pub mod notes;
 pub mod storage;
 pub mod theme;
 
@@ -14,6 +15,12 @@ pub use links::{
     suggested_github_links, AzureDevOpsConfig, CompiledLinkRule, DetectedLink, GitRemoteInfo,
     LinkDetector, LinkRuleConfig, LinkTarget, LinksConfigFile, ParsedPathLink, ProjectLink,
     WorkspaceLinkContext, LINKS_FILE_NAME,
+};
+pub use notes::{
+    create_note_in_vault, decode_orbit_note_url, ensure_daily_note, ensure_project_note,
+    extract_frontmatter_and_body, extract_tags, extract_wikilinks, parse_wikilink_inner,
+    preprocess_markdown_for_render, split_wikilink_target_and_heading, Backlink, NoteMeta,
+    VaultIndex, WikiLink, ORBIT_NOTE_SCHEME,
 };
 pub use storage::{
     atomic_write, persist_blocks, resolve_config_dir, resolve_config_dir_with,

@@ -1,5 +1,3 @@
-use std::path::{Path, PathBuf};
-
 /// Normalize a user-entered project URL so schemes are explicit (`https://` default)
 /// and only safe web schemes (`http://`, `https://`) are accepted.
 pub fn normalize_web_url(raw: &str) -> Result<String, String> {
@@ -40,41 +38,9 @@ pub fn open_url(url: &str, external: bool) -> Result<(), String> {
         .map_err(|err| format!("Não foi possível abrir {normalized}: {err}"))
 }
 
-/// Fallback resolver for `[[Note]]` wiki-links until Milestone M11 (Obsidian vault) lands.
-///
-/// Looks for `<note>.md` (or `<note>` if already ending in `.md`) in the workspace root
-/// and common note folders (`notes`, `docs`, `vault`).
-pub fn resolve_note_markdown_fallback(
-    note: &str,
-    workspace_root: Option<&Path>,
-) -> Option<PathBuf> {
-    let root = workspace_root?;
-    let trimmed = note.trim();
-    if trimmed.is_empty() || trimmed.contains("..") {
-        return None;
-    }
-
-    let file_name = if trimmed.to_ascii_lowercase().ends_with(".md") {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}.md")
-    };
-
-    let candidates = [
-        root.join(&file_name),
-        root.join("notes").join(&file_name),
-        root.join("docs").join(&file_name),
-        root.join("vault").join(&file_name),
-    ];
-
-    candidates.into_iter().find(|p| p.is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use uuid::Uuid;
 
     #[test]
     fn normalizes_and_validates_web_urls() {
@@ -98,20 +64,5 @@ mod tests {
         assert!(normalize_web_url("javascript:alert(1)").is_err());
         assert!(normalize_web_url("file:///etc/passwd").is_err());
         assert!(normalize_web_url("https://example.com/has space").is_err());
-    }
-
-    #[test]
-    fn resolves_note_markdown_in_workspace_or_docs() {
-        let dir = std::env::temp_dir().join(format!("orbit-note-test-{}", Uuid::new_v4()));
-        fs::create_dir_all(dir.join("docs")).unwrap();
-        let note_file = dir.join("docs").join("Arquitetura.md");
-        fs::write(&note_file, "# Arquitetura\n").unwrap();
-
-        let found = resolve_note_markdown_fallback("Arquitetura", Some(&dir));
-        assert_eq!(found, Some(note_file));
-        assert!(resolve_note_markdown_fallback("Inexistente", Some(&dir)).is_none());
-        assert!(resolve_note_markdown_fallback("../segredo", Some(&dir)).is_none());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

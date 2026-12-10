@@ -11,18 +11,19 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, mouse_area, pane_grid, row,
-    scrollable, stack, text, text_editor, text_input, vertical_rule, Space,
+    button, column, container, horizontal_rule, horizontal_space, markdown, mouse_area, pane_grid,
+    row, scrollable, stack, text, text_editor, text_input, vertical_rule, Space,
 };
 use iced::{window, Alignment, Color, Element, Length, Padding, Pixels, Subscription, Task, Theme};
 use orbit_core::{
-    detect_agents, detect_git_remote_in_dir, persist_blocks, resolve_existing_dir,
-    suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig, BlockId,
-    BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, LinkDetector, LinkTarget,
-    OrbitStorage, ParsedPathLink, PersistedSession, PersistedState, PersistedTab, PersistedTabKind,
-    PersistedWorkspace, ProjectLink, ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog,
-    ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID,
-    LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, STATE_SCHEMA_VERSION,
+    decode_orbit_note_url, detect_agents, detect_git_remote_in_dir, persist_blocks,
+    resolve_existing_dir, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus,
+    AppConfig, BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo,
+    LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession, PersistedState,
+    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, ResolvedTheme, Session,
+    SessionId, SessionKind, ThemeCatalog, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId,
+    WorkspaceLinkContext, DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE,
+    ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -34,7 +35,8 @@ use crate::editor::{
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::icons::{self, Icon};
-use crate::links::{normalize_web_url, open_url, resolve_note_markdown_fallback};
+use crate::links::{normalize_web_url, open_url};
+use crate::notes_panel::NotesPanel;
 use crate::palette::{Command, CommandPalette};
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab};
@@ -176,6 +178,32 @@ pub enum Message {
     ProjectLinkSaveAzureConfig,
     ReloadLinkRules,
 
+    // Notes / Obsidian Vaults
+    SettingsVaultInputChanged(String),
+    SettingsAddVault,
+    SettingsPickVaultFolder,
+    SettingsVaultFolderPicked(Option<PathBuf>),
+    SettingsRemoveVault(usize),
+    SettingsSetPrimaryVault(usize),
+    ToggleNotes,
+    NotesSearchChanged(String),
+    NotesToggleTag(String),
+    NotesClearTagFilter,
+    NotesSelectNote(PathBuf),
+    NotesCloseActiveNote,
+    NotesToggleEdit(bool),
+    NotesEditorAction(text_editor::Action),
+    NotesSaveActive,
+    NotesOpenInEditorTab(PathBuf),
+    NotesMarkdownLinkClicked(markdown::Url),
+    NotesOpenProjectNote,
+    NotesOpenDailyNote,
+    NotesBeginCreate,
+    NotesNewInputChanged(String),
+    NotesSubmitCreate,
+    NotesCancelCreate,
+    NotesRescan,
+
     // Terminal & PTY
     Terminal(SessionId, TerminalEvent),
     ClipboardPaste(SessionId, Option<String>),
@@ -213,6 +241,7 @@ pub struct OrbitApp {
     editors: HashMap<FileId, EditorDocument>,
     file_finder: FileFinder,
     explorer: FileExplorer,
+    notes: NotesPanel,
     pending_dirty_close: Option<DirtyCloseAction>,
     modifiers: keyboard::Modifiers,
     ptys: HashMap<SessionId, LocalPtySession>,
@@ -237,6 +266,8 @@ pub struct OrbitApp {
     settings_open: bool,
     settings_font_input: String,
     settings_shell_input: String,
+    settings_vault_input: String,
+    settings_vault_error: Option<String>,
     new_workspace_form_open: bool,
     new_workspace_name_input: String,
     new_workspace_path_input: String,
@@ -295,9 +326,11 @@ impl OrbitApp {
         let mut active_workspace = None;
         let mut total_sessions = 0usize;
         let mut explorer_open = false;
+        let mut notes_open = false;
 
         if let Some(persisted) = storage.load_state() {
             explorer_open = persisted.explorer_open;
+            notes_open = persisted.notes_open;
             for pws in persisted.workspaces {
                 let ws_cwd = resolve_existing_dir(&pws.root_path, &fallback_cwd);
                 let mut ws = Workspace {
@@ -416,6 +449,7 @@ impl OrbitApp {
             .unwrap_or_else(|| PathBuf::from("."));
         palette.set_workspace_root(active_ws_cwd.clone());
         let explorer = FileExplorer::new(active_ws_cwd, explorer_open);
+        let notes = NotesPanel::new(&config.vaults, notes_open);
         let workspace_counter = workspaces.len().max(1);
         let session_counter = total_sessions.max(1);
 
@@ -435,6 +469,7 @@ impl OrbitApp {
             editors,
             file_finder: FileFinder::new(),
             explorer,
+            notes,
             pending_dirty_close: None,
             modifiers: keyboard::Modifiers::empty(),
             ptys: HashMap::new(),
@@ -459,6 +494,8 @@ impl OrbitApp {
             settings_open: false,
             settings_font_input,
             settings_shell_input,
+            settings_vault_input: String::new(),
+            settings_vault_error: None,
             new_workspace_form_open: false,
             new_workspace_name_input: String::new(),
             new_workspace_path_input: String::new(),
@@ -810,6 +847,9 @@ impl OrbitApp {
                 self.preview_theme_id = None;
                 self.settings_font_input = self.config.font_family.clone();
                 self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
+                self.settings_vault_input.clear();
+                self.settings_vault_error = None;
+                self.notes.rescan(&self.config.vaults);
                 self.apply_config_live(size_changed);
                 self.persist_config();
             }
@@ -1182,6 +1222,141 @@ impl OrbitApp {
             Message::ReloadLinkRules => {
                 self.reload_link_rules_from_disk();
             }
+            Message::SettingsVaultInputChanged(val) => {
+                self.settings_vault_input = val;
+                self.settings_vault_error = None;
+            }
+            Message::SettingsAddVault => {
+                let raw = self.settings_vault_input.trim().to_string();
+                if raw.is_empty() {
+                    self.settings_vault_error =
+                        Some("Informe o caminho da pasta do vault".to_string());
+                } else {
+                    self.add_vault_path(PathBuf::from(raw));
+                }
+            }
+            Message::SettingsPickVaultFolder => {
+                let start_dir = self
+                    .config
+                    .vaults
+                    .first()
+                    .cloned()
+                    .or_else(|| self.active_workspace_root());
+                return Task::perform(
+                    pick_vault_folder(start_dir),
+                    Message::SettingsVaultFolderPicked,
+                );
+            }
+            Message::SettingsVaultFolderPicked(Some(path)) => {
+                self.add_vault_path(path);
+            }
+            Message::SettingsVaultFolderPicked(None) => {}
+            Message::SettingsRemoveVault(idx) => {
+                if idx < self.config.vaults.len() {
+                    self.config.vaults.remove(idx);
+                    self.settings_vault_error = None;
+                    self.persist_config();
+                    self.notes.rescan(&self.config.vaults);
+                }
+            }
+            Message::SettingsSetPrimaryVault(idx) => {
+                if idx > 0 && idx < self.config.vaults.len() {
+                    let vault = self.config.vaults.remove(idx);
+                    self.config.vaults.insert(0, vault);
+                    self.persist_config();
+                    self.notes.rescan(&self.config.vaults);
+                }
+            }
+            Message::ToggleNotes => {
+                self.notes.toggle_open();
+                if self.notes.is_open() {
+                    self.notes.rescan(&self.config.vaults);
+                }
+                self.sync_terminal_focus();
+                self.persist_state();
+            }
+            Message::NotesSearchChanged(query) => {
+                self.notes.search_query = query;
+            }
+            Message::NotesToggleTag(tag) => {
+                self.notes.toggle_tag_filter(&tag);
+            }
+            Message::NotesClearTagFilter => {
+                self.notes.selected_tag = None;
+            }
+            Message::NotesSelectNote(path) => {
+                if let Err(err) = self.notes.open_note(path, None) {
+                    self.notes.error = Some(err);
+                }
+                self.sync_terminal_focus();
+            }
+            Message::NotesCloseActiveNote => {
+                self.notes.clear_active_note();
+                self.sync_terminal_focus();
+            }
+            Message::NotesToggleEdit(editing) => {
+                self.notes.set_editing(editing);
+                self.sync_terminal_focus();
+            }
+            Message::NotesEditorAction(action) => {
+                self.notes.apply_editor_action(action);
+            }
+            Message::NotesSaveActive => {
+                if let Err(err) = self.notes.save_active_note(&self.config.vaults) {
+                    self.notes.error = Some(err);
+                }
+            }
+            Message::NotesOpenInEditorTab(path) => {
+                return self.open_file_in_active_workspace(path, None, None);
+            }
+            Message::NotesMarkdownLinkClicked(url) => {
+                if url.scheme() == ORBIT_NOTE_SCHEME {
+                    if let Some((target, heading)) = decode_orbit_note_url(url.as_str()) {
+                        let raw = match heading {
+                            Some(ref h) if !h.is_empty() => format!("{target}#{h}"),
+                            _ => target,
+                        };
+                        if let Err(err) = self.notes.open_wikilink(&raw) {
+                            self.notes.error = Some(err);
+                        }
+                    }
+                } else {
+                    self.open_web_url(url.as_str(), false);
+                }
+            }
+            Message::NotesOpenProjectNote => {
+                self.open_project_note_in_panel();
+            }
+            Message::NotesOpenDailyNote => {
+                self.open_daily_note_in_panel();
+            }
+            Message::NotesBeginCreate => {
+                self.notes.set_open(true);
+                self.notes.begin_create_note();
+                self.sync_terminal_focus();
+                return text_input::focus(text_input::Id::new("orbit-notes-new-input"));
+            }
+            Message::NotesNewInputChanged(val) => {
+                self.notes.new_note_input = val;
+                self.notes.error = None;
+            }
+            Message::NotesSubmitCreate => {
+                if let Err(err) = self.notes.submit_create_note(&self.config.vaults) {
+                    self.notes.error = Some(err);
+                }
+                self.sync_terminal_focus();
+            }
+            Message::NotesCancelCreate => {
+                self.notes.cancel_create_note();
+                self.sync_terminal_focus();
+            }
+            Message::NotesRescan => {
+                self.notes.rescan(&self.config.vaults);
+                self.notes.notice = Some(format!(
+                    "{} nota(s) indexada(s)",
+                    self.notes.index().notes().len()
+                ));
+            }
             Message::Terminal(session_id, term_event) => {
                 return self.handle_terminal_event(session_id, term_event);
             }
@@ -1228,27 +1403,25 @@ impl OrbitApp {
         let sidebar = self.view_sidebar();
         let main_pane = self.view_main_pane();
 
-        let base: Element<'_, Message> = if self.explorer.is_open() {
-            row![
-                sidebar,
-                vertical_rule(1).style(theme::subtle_rule),
-                self.view_explorer_panel(),
-                vertical_rule(1).style(theme::subtle_rule),
-                main_pane
-            ]
+        let mut base_row = row![sidebar, vertical_rule(1).style(theme::subtle_rule)]
             .height(Length::Fill)
-            .width(Length::Fill)
-            .into()
-        } else {
-            row![
-                sidebar,
-                vertical_rule(1).style(theme::subtle_rule),
-                main_pane
-            ]
-            .height(Length::Fill)
-            .width(Length::Fill)
-            .into()
-        };
+            .width(Length::Fill);
+
+        if self.explorer.is_open() {
+            base_row = base_row
+                .push(self.view_explorer_panel())
+                .push(vertical_rule(1).style(theme::subtle_rule));
+        }
+
+        base_row = base_row.push(main_pane);
+
+        if self.notes.is_open() {
+            base_row = base_row
+                .push(vertical_rule(1).style(theme::subtle_rule))
+                .push(self.view_notes_panel());
+        }
+
+        let base: Element<'_, Message> = base_row.into();
 
         if let Some(ref dirty_action) = self.pending_dirty_close {
             let backdrop = mouse_area(
@@ -1908,6 +2081,35 @@ impl OrbitApp {
         ]
         .spacing(6);
 
+        let notes_btn = button(
+            row![
+                icons::icon(
+                    Icon::FileMarkdown,
+                    14.0,
+                    if self.notes.is_open() {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    },
+                ),
+                text("Notas").size(12).font(tokens.font_medium()),
+                horizontal_space(),
+                container(
+                    ui_text("Ctrl+Shift+N", tokens)
+                        .size(10)
+                        .color(tokens.text_muted),
+                )
+                .padding([1, 5])
+                .style(theme::shortcut_badge),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .style(theme::nav_item_button(self.notes.is_open()))
+        .on_press(Message::ToggleNotes);
+
         let settings_btn = button(
             row![
                 icons::icon(
@@ -1944,6 +2146,7 @@ impl OrbitApp {
                 .style(theme::subtle_scrollbar),
             new_session_row,
             horizontal_rule(1).style(theme::subtle_rule),
+            notes_btn,
             settings_btn,
         ]
         .spacing(10)
@@ -3977,8 +4180,143 @@ impl OrbitApp {
         .width(Length::Fill)
         .style(theme::settings_section_card);
 
+        // Obsidian vaults section
+        let mut vaults_list = column![].spacing(6);
+        if self.config.vaults.is_empty() {
+            vaults_list = vaults_list.push(
+                ui_text(
+                    "Nenhum vault configurado. Adicione uma pasta com arquivos .md.",
+                    tokens,
+                )
+                .size(11)
+                .color(tokens.text_muted),
+            );
+        } else {
+            for (idx, vault_path) in self.config.vaults.iter().enumerate() {
+                let exists = vault_path.is_dir();
+                let mut entry_row = row![
+                    icons::icon(
+                        Icon::Folder,
+                        13.0,
+                        if exists {
+                            tokens.accent
+                        } else {
+                            tokens.warning
+                        },
+                    ),
+                    text(vault_path.display().to_string())
+                        .size(11)
+                        .font(FONT_REGULAR)
+                        .color(if exists {
+                            tokens.text_primary
+                        } else {
+                            tokens.warning
+                        })
+                        .width(Length::Fill),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+
+                if idx == 0 {
+                    entry_row = entry_row.push(
+                        container(text("Principal").size(10).font(tokens.font_medium()))
+                            .padding([2, 6])
+                            .style(theme::status_badge(tokens.accent)),
+                    );
+                } else {
+                    entry_row = entry_row.push(
+                        button(ui_text("Principal", tokens).size(10))
+                            .padding([2, 6])
+                            .style(theme::secondary_button)
+                            .on_press(Message::SettingsSetPrimaryVault(idx)),
+                    );
+                }
+
+                entry_row = entry_row.push(
+                    button(icons::icon(Icon::Trash, 12.0, tokens.text_muted))
+                        .padding([4, 6])
+                        .style(theme::icon_ghost_button)
+                        .on_press(Message::SettingsRemoveVault(idx)),
+                );
+
+                vaults_list = vaults_list.push(
+                    container(entry_row)
+                        .padding([6, 8])
+                        .width(Length::Fill)
+                        .style(theme::shortcut_badge),
+                );
+            }
+        }
+
+        let vault_input = text_input(
+            "Caminho da pasta do vault Obsidian...",
+            &self.settings_vault_input,
+        )
+        .id(text_input::Id::new("orbit-settings-vault"))
+        .on_input(Message::SettingsVaultInputChanged)
+        .on_submit(Message::SettingsAddVault)
+        .font(tokens.font_regular())
+        .padding([7, 10])
+        .size(12)
+        .width(Length::Fill)
+        .style(theme::command_input_style);
+
+        let vault_controls = row![
+            vault_input,
+            button(ui_text("Adicionar", tokens).size(11))
+                .padding([6, 10])
+                .style(theme::secondary_button)
+                .on_press(Message::SettingsAddVault),
+            button(
+                row![
+                    icons::icon(Icon::FolderPlus, 12.0, tokens.text_secondary),
+                    ui_text("Pasta...", tokens).size(11),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 10])
+            .style(theme::secondary_button)
+            .on_press(Message::SettingsPickVaultFolder),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let mut vaults_col = column![
+            text("VAULTS DE NOTAS (OBSIDIAN)")
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
+            vaults_list,
+            vault_controls,
+            ui_text(
+                "O primeiro vault é usado para Notas do Projeto (Projects/) e Daily Notes (Daily/).",
+                tokens,
+            )
+            .size(11)
+            .color(tokens.text_muted),
+        ]
+        .spacing(8);
+
+        if let Some(ref err) = self.settings_vault_error {
+            vaults_col =
+                vaults_col.push(ui_text(err.clone(), tokens).size(11).color(tokens.warning));
+        }
+
+        let vaults_section = container(vaults_col)
+            .padding(12)
+            .width(Length::Fill)
+            .style(theme::settings_section_card);
+
         let body = scrollable(
-            column![theme_section, font_section, shell_section, storage_section].spacing(10),
+            column![
+                theme_section,
+                font_section,
+                shell_section,
+                vaults_section,
+                storage_section
+            ]
+            .spacing(10),
         )
         .height(Length::Shrink)
         .width(Length::Fill)
@@ -4530,11 +4868,18 @@ impl OrbitApp {
             AppShortcut::QuickOpenFile => self.toggle_file_finder(),
             AppShortcut::OpenFileDialog => self.trigger_open_file_dialog(),
             AppShortcut::SaveFile => {
-                self.save_active_editor();
+                if self.notes.is_open() && self.notes.is_editing() {
+                    if let Err(err) = self.notes.save_active_note(&self.config.vaults) {
+                        self.notes.error = Some(err);
+                    }
+                } else {
+                    self.save_active_editor();
+                }
                 Task::none()
             }
             AppShortcut::FindInFile => self.open_find_in_active_editor(),
             AppShortcut::ToggleExplorer => self.execute_command(Command::ToggleExplorer),
+            AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::SelectTab(index) => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.select_tab_index(index);
@@ -4632,6 +4977,24 @@ impl OrbitApp {
                 self.explorer.toggle();
                 self.persist_state();
             }
+            Command::ToggleNotes => {
+                self.notes.toggle_open();
+                if self.notes.is_open() {
+                    self.notes.rescan(&self.config.vaults);
+                }
+                self.persist_state();
+            }
+            Command::OpenProjectNote => {
+                self.open_project_note_in_panel();
+            }
+            Command::OpenDailyNote => {
+                self.open_daily_note_in_panel();
+            }
+            Command::CreateNote => {
+                self.notes.set_open(true);
+                self.notes.begin_create_note();
+                task = text_input::focus(text_input::Id::new("orbit-notes-new-input"));
+            }
             Command::OpenProjectLinks => {
                 self.open_project_links_modal();
             }
@@ -4654,6 +5017,8 @@ impl OrbitApp {
         self.palette.is_open()
             || self.file_finder.is_open()
             || self.explorer.has_inline_action()
+            || self.notes.creating_note
+            || (self.notes.is_open() && self.notes.is_editing())
             || self.pending_dirty_close.is_some()
             || self.agent_picker_open
             || self.settings_open
@@ -4671,6 +5036,8 @@ impl OrbitApp {
         self.reload_themes_from_disk();
         self.settings_font_input = self.config.font_family.clone();
         self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
+        self.settings_vault_input.clear();
+        self.settings_vault_error = None;
         self.settings_open = true;
         self.sync_terminal_focus();
     }
@@ -4867,6 +5234,7 @@ impl OrbitApp {
             active_workspace_id: Some(self.active_workspace),
             workspaces: persisted_workspaces,
             explorer_open: self.explorer.is_open(),
+            notes_open: self.notes.is_open(),
         }
     }
 
@@ -6188,16 +6556,20 @@ impl OrbitApp {
                 }
             }
             LinkTarget::Note(note) => {
-                let ws_root = self.active_workspace_root();
-                match resolve_note_markdown_fallback(&note, ws_root.as_deref()) {
-                    Some(path) => self.open_file_in_active_workspace(path, None, None),
-                    None => {
-                        self.block_notice = Some(format!(
-                            "Nota [[{note}]] não encontrada no workspace (vault completo no M11)"
-                        ));
-                        Task::none()
+                if self.notes.index().notes().is_empty() && !self.config.vaults.is_empty() {
+                    self.notes.rescan(&self.config.vaults);
+                }
+                match self.notes.open_wikilink(&note) {
+                    Ok(_) => {
+                        self.notes.set_open(true);
+                        self.persist_state();
+                        self.block_notice = Some(format!("Abrindo nota [[{note}]]"));
+                    }
+                    Err(err) => {
+                        self.block_notice = Some(err);
                     }
                 }
+                Task::none()
             }
         }
     }
@@ -6630,6 +7002,523 @@ impl OrbitApp {
             .into()
     }
 
+    fn add_vault_path(&mut self, path: PathBuf) {
+        let canonical = dunce::canonicalize(&path).unwrap_or(path);
+        if !canonical.is_dir() {
+            self.settings_vault_error =
+                Some(format!("Pasta não encontrada: {}", canonical.display()));
+            return;
+        }
+        let exists = self.config.vaults.iter().any(|existing| {
+            #[cfg(windows)]
+            {
+                existing
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&canonical.to_string_lossy())
+            }
+            #[cfg(not(windows))]
+            {
+                existing == &canonical
+            }
+        });
+        if exists {
+            self.settings_vault_error = Some("Este vault já está configurado".to_string());
+            return;
+        }
+        self.config.vaults.push(canonical);
+        self.settings_vault_input.clear();
+        self.settings_vault_error = None;
+        self.persist_config();
+        self.notes.rescan(&self.config.vaults);
+    }
+
+    fn open_project_note_in_panel(&mut self) {
+        let ws_name = self
+            .active_workspace()
+            .map(|w| w.name.clone())
+            .unwrap_or_else(|| "Projeto".to_string());
+        self.notes.set_open(true);
+        match self.notes.open_project_note(&ws_name, &self.config.vaults) {
+            Ok(_) => {
+                self.persist_state();
+            }
+            Err(err) => {
+                self.notes.error = Some(err.clone());
+                self.block_notice = Some(err);
+            }
+        }
+        self.sync_terminal_focus();
+    }
+
+    fn open_daily_note_in_panel(&mut self) {
+        self.notes.set_open(true);
+        match self.notes.open_daily_note(&self.config.vaults) {
+            Ok(_) => {
+                self.persist_state();
+            }
+            Err(err) => {
+                self.notes.error = Some(err.clone());
+                self.block_notice = Some(err);
+            }
+        }
+        self.sync_terminal_focus();
+    }
+
+    fn view_notes_panel(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+
+        let header = row![
+            icons::icon(Icon::FileMarkdown, 14.0, tokens.accent),
+            text("NOTAS")
+                .size(11)
+                .font(tokens.font_semibold())
+                .color(tokens.text_secondary),
+            horizontal_space(),
+            button(ui_text("Projeto", tokens).size(10))
+                .padding([3, 7])
+                .style(theme::secondary_button)
+                .on_press(Message::NotesOpenProjectNote),
+            button(ui_text("Hoje", tokens).size(10))
+                .padding([3, 7])
+                .style(theme::secondary_button)
+                .on_press(Message::NotesOpenDailyNote),
+            button(icons::icon(Icon::Plus, 12.0, tokens.text_secondary))
+                .padding([4, 5])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::NotesBeginCreate),
+            button(icons::icon(Icon::Refresh, 12.0, tokens.text_muted))
+                .padding([4, 5])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::NotesRescan),
+            button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                .padding([4, 5])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::ToggleNotes),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+
+        if self.config.vaults.is_empty() {
+            let empty_state = column![
+                header,
+                horizontal_rule(1).style(theme::subtle_rule),
+                container(
+                    column![
+                        icons::icon(Icon::FileMarkdown, 24.0, tokens.text_muted),
+                        text("Nenhum vault configurado")
+                            .size(13)
+                            .font(tokens.font_semibold())
+                            .color(tokens.text_primary),
+                        ui_text(
+                            "Adicione uma ou mais pastas de vault Obsidian nas Configurações para navegar notas, [[wikilinks]], tags e backlinks.",
+                            tokens,
+                        )
+                        .size(11)
+                        .color(tokens.text_muted),
+                        button(
+                            row![
+                                icons::icon(Icon::Settings, 12.0, tokens.text_primary),
+                                text("Abrir Configurações")
+                                    .size(11)
+                                    .font(tokens.font_medium()),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([6, 12])
+                        .style(theme::primary_button)
+                        .on_press(Message::OpenSettings),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
+                )
+                .padding(20)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+            ]
+            .spacing(8)
+            .padding(12)
+            .height(Length::Fill);
+
+            return container(empty_state)
+                .width(Length::Fixed(390.0))
+                .height(Length::Fill)
+                .style(theme::sidebar_container)
+                .into();
+        }
+
+        let mut panel_col =
+            column![header, horizontal_rule(1).style(theme::subtle_rule)].spacing(8);
+
+        if self.notes.creating_note {
+            let create_row = row![
+                text_input(
+                    "Nome da nota (ex: Ideias/Roadmap)...",
+                    &self.notes.new_note_input,
+                )
+                .id(text_input::Id::new("orbit-notes-new-input"))
+                .on_input(Message::NotesNewInputChanged)
+                .on_submit(Message::NotesSubmitCreate)
+                .font(tokens.font_regular())
+                .padding([6, 8])
+                .size(12)
+                .width(Length::Fill)
+                .style(theme::command_input_style),
+                button(ui_text("Criar", tokens).size(11))
+                    .padding([5, 9])
+                    .style(theme::primary_button)
+                    .on_press(Message::NotesSubmitCreate),
+                button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
+                    .padding([5, 6])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::NotesCancelCreate),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center);
+            panel_col = panel_col.push(create_row);
+        }
+
+        let search_input = text_input(
+            "Buscar notas (nome ou conteúdo)...",
+            &self.notes.search_query,
+        )
+        .id(text_input::Id::new("orbit-notes-search"))
+        .on_input(Message::NotesSearchChanged)
+        .font(tokens.font_regular())
+        .padding([6, 8])
+        .size(12)
+        .width(Length::Fill)
+        .style(theme::command_input_style);
+        panel_col = panel_col.push(search_input);
+
+        // Tags filter bar
+        let all_tags = self.notes.index().tags();
+        if !all_tags.is_empty() {
+            let mut tags_row = row![].spacing(4).align_y(Alignment::Center);
+            if let Some(ref active_tag) = self.notes.selected_tag {
+                tags_row = tags_row.push(
+                    button(
+                        row![
+                            ui_text(format!("#{active_tag}"), tokens).size(10),
+                            icons::icon(Icon::Close, 9.0, tokens.text_primary),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([2, 6])
+                    .style(theme::choice_button(true))
+                    .on_press(Message::NotesClearTagFilter),
+                );
+            }
+            for (tag, count) in all_tags.iter().take(18) {
+                if self.notes.selected_tag.as_deref() == Some(tag.as_str()) {
+                    continue;
+                }
+                tags_row = tags_row.push(
+                    button(ui_text(format!("#{tag} ({count})"), tokens).size(10))
+                        .padding([2, 6])
+                        .style(theme::choice_button(false))
+                        .on_press(Message::NotesToggleTag(tag.clone())),
+                );
+            }
+            panel_col = panel_col.push(
+                scrollable(tags_row)
+                    .direction(scrollable::Direction::Horizontal(
+                        scrollable::Scrollbar::new().width(3).scroller_width(3),
+                    ))
+                    .width(Length::Fill)
+                    .style(theme::subtle_scrollbar),
+            );
+        }
+
+        if let Some(ref err) = self.notes.error {
+            panel_col = panel_col.push(
+                container(ui_text(err.as_str(), tokens).size(11).color(tokens.warning))
+                    .padding([5, 8])
+                    .width(Length::Fill)
+                    .style(theme::status_badge(tokens.warning)),
+            );
+        } else if let Some(ref notice) = self.notes.notice {
+            panel_col = panel_col.push(
+                ui_text(notice.as_str(), tokens)
+                    .size(11)
+                    .color(tokens.text_muted),
+            );
+        }
+
+        // Filtered notes list
+        let filtered = self.notes.filtered_notes();
+        let active_path = self.notes.active_note_path();
+        let mut notes_list_col = column![].spacing(3);
+        if filtered.is_empty() {
+            notes_list_col = notes_list_col.push(
+                ui_text("Nenhuma nota encontrada.", tokens)
+                    .size(11)
+                    .color(tokens.text_muted),
+            );
+        } else {
+            for note in filtered.iter().take(120) {
+                let is_active = active_path.is_some_and(|p| p == note.path.as_path());
+                let sub_label = if note.tags.is_empty() {
+                    note.relative_path.clone()
+                } else {
+                    let tags_preview: Vec<String> =
+                        note.tags.iter().take(3).map(|t| format!("#{t}")).collect();
+                    format!("{}  {}", note.relative_path, tags_preview.join(" "))
+                };
+                let item = button(
+                    column![
+                        text(note.title.clone())
+                            .size(12)
+                            .font(if is_active {
+                                tokens.font_semibold()
+                            } else {
+                                tokens.font_medium()
+                            })
+                            .color(if is_active {
+                                tokens.accent
+                            } else {
+                                tokens.text_primary
+                            }),
+                        ui_text(sub_label, tokens).size(10).color(tokens.text_muted),
+                    ]
+                    .spacing(1),
+                )
+                .width(Length::Fill)
+                .padding([5, 8])
+                .style(theme::nav_item_button(is_active))
+                .on_press(Message::NotesSelectNote(note.path.clone()));
+                notes_list_col = notes_list_col.push(item);
+            }
+        }
+
+        let list_height = if active_path.is_some() {
+            Length::Fixed(148.0)
+        } else {
+            Length::Fill
+        };
+        panel_col = panel_col.push(
+            scrollable(notes_list_col)
+                .height(list_height)
+                .width(Length::Fill)
+                .style(theme::subtle_scrollbar),
+        );
+
+        // Active note viewer / editor
+        if let Some(note_path) = active_path {
+            panel_col = panel_col.push(horizontal_rule(1).style(theme::subtle_rule));
+
+            let note_meta = self.notes.active_note_meta();
+            let note_title = note_meta
+                .map(|m| m.title.clone())
+                .or_else(|| {
+                    note_path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| "Nota".to_string());
+            let note_rel = note_meta
+                .map(|m| m.relative_path.clone())
+                .unwrap_or_else(|| note_path.display().to_string());
+
+            let dirty_marker = if self.notes.is_editor_dirty() {
+                " *"
+            } else {
+                ""
+            };
+            let mut note_header = row![column![
+                text(format!("{note_title}{dirty_marker}"))
+                    .size(13)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_primary),
+                ui_text(note_rel, tokens).size(10).color(tokens.text_muted),
+            ]
+            .spacing(1)
+            .width(Length::Fill),]
+            .spacing(4)
+            .align_y(Alignment::Center);
+
+            if self.notes.is_editing() {
+                note_header = note_header
+                    .push(
+                        button(
+                            row![
+                                icons::icon(Icon::Save, 11.0, tokens.text_primary),
+                                ui_text("Salvar", tokens).size(10),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([4, 8])
+                        .style(theme::primary_button)
+                        .on_press(Message::NotesSaveActive),
+                    )
+                    .push(
+                        button(ui_text("Ver", tokens).size(10))
+                            .padding([4, 8])
+                            .style(theme::secondary_button)
+                            .on_press(Message::NotesToggleEdit(false)),
+                    );
+            } else {
+                note_header = note_header.push(
+                    button(
+                        row![
+                            icons::icon(Icon::Edit, 11.0, tokens.text_secondary),
+                            ui_text("Editar", tokens).size(10),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 8])
+                    .style(theme::secondary_button)
+                    .on_press(Message::NotesToggleEdit(true)),
+                );
+            }
+
+            note_header = note_header
+                .push(
+                    button(icons::icon(Icon::ExternalLink, 11.0, tokens.text_muted))
+                        .padding([4, 5])
+                        .style(theme::icon_ghost_button)
+                        .on_press(Message::NotesOpenInEditorTab(note_path.to_path_buf())),
+                )
+                .push(
+                    button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
+                        .padding([4, 5])
+                        .style(theme::icon_ghost_button)
+                        .on_press(Message::NotesCloseActiveNote),
+                );
+
+            panel_col = panel_col.push(note_header);
+
+            if let Some(heading) = self.notes.active_heading() {
+                panel_col = panel_col.push(
+                    container(
+                        ui_text(format!("Seção: #{heading}"), tokens)
+                            .size(10)
+                            .color(tokens.accent),
+                    )
+                    .padding([2, 7])
+                    .style(theme::status_badge(tokens.accent)),
+                );
+            }
+
+            if self.notes.is_editing() {
+                let syntax_theme = syntax_theme_for_tokens(&tokens);
+                let note_editor = text_editor(&self.notes.editor_content)
+                    .placeholder("Escreva sua nota em Markdown...")
+                    .font(FONT_REGULAR)
+                    .size(Pixels(12.5))
+                    .padding(10)
+                    .height(Length::Fill)
+                    .highlight("md", syntax_theme)
+                    .on_action(Message::NotesEditorAction)
+                    .style(theme::code_editor_style);
+
+                panel_col = panel_col.push(note_editor);
+            } else {
+                let mut reader_col = column![].spacing(10);
+
+                if let Some(meta) = note_meta {
+                    if !meta.tags.is_empty() {
+                        let mut note_tags_row = row![].spacing(4);
+                        for tag in &meta.tags {
+                            note_tags_row = note_tags_row.push(
+                                button(ui_text(format!("#{tag}"), tokens).size(10))
+                                    .padding([2, 6])
+                                    .style(theme::choice_button(
+                                        self.notes.selected_tag.as_deref() == Some(tag.as_str()),
+                                    ))
+                                    .on_press(Message::NotesToggleTag(tag.clone())),
+                            );
+                        }
+                        reader_col = reader_col.push(note_tags_row);
+                    }
+                }
+
+                let md_style = markdown::Style {
+                    inline_code_highlight: markdown::Highlight {
+                        background: tokens.bg_surface_alt.into(),
+                        border: iced::border::rounded(3),
+                    },
+                    inline_code_padding: Padding::from([1, 4]),
+                    inline_code_color: tokens.text_primary,
+                    link_color: tokens.accent,
+                };
+                let md_view = markdown::view(
+                    self.notes.markdown_items(),
+                    markdown::Settings::with_text_size(13),
+                    md_style,
+                )
+                .map(Message::NotesMarkdownLinkClicked);
+
+                reader_col = reader_col.push(container(md_view).width(Length::Fill));
+
+                let backlinks = self.notes.active_backlinks();
+                reader_col = reader_col.push(horizontal_rule(1).style(theme::subtle_rule));
+                let mut bl_col = column![text(format!("BACKLINKS ({})", backlinks.len()))
+                    .size(10)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_muted)]
+                .spacing(4);
+
+                if backlinks.is_empty() {
+                    bl_col = bl_col.push(
+                        ui_text("Nenhuma outra nota aponta para esta.", tokens)
+                            .size(11)
+                            .color(tokens.text_muted),
+                    );
+                } else {
+                    for bl in backlinks {
+                        let target_label = match bl.heading.as_deref() {
+                            Some(h) => format!("{} (#{h})", bl.source_title),
+                            None => bl.source_title.clone(),
+                        };
+                        bl_col = bl_col.push(
+                            button(
+                                column![
+                                    row![
+                                        icons::icon(Icon::Link, 10.0, tokens.accent),
+                                        text(target_label)
+                                            .size(11)
+                                            .font(tokens.font_medium())
+                                            .color(tokens.text_primary),
+                                    ]
+                                    .spacing(5)
+                                    .align_y(Alignment::Center),
+                                    ui_text(bl.context.clone(), tokens)
+                                        .size(10)
+                                        .color(tokens.text_muted),
+                                ]
+                                .spacing(2),
+                            )
+                            .width(Length::Fill)
+                            .padding([5, 7])
+                            .style(theme::nav_item_button(false))
+                            .on_press(Message::NotesSelectNote(bl.source_path.clone())),
+                        );
+                    }
+                }
+                reader_col = reader_col.push(bl_col);
+
+                panel_col = panel_col.push(
+                    scrollable(container(reader_col).padding([4, 6]).width(Length::Fill))
+                        .height(Length::Fill)
+                        .width(Length::Fill)
+                        .style(theme::subtle_scrollbar),
+                );
+            }
+        }
+
+        container(panel_col.padding(12).height(Length::Fill))
+            .width(Length::Fixed(390.0))
+            .height(Length::Fill)
+            .style(theme::sidebar_container)
+            .into()
+    }
+
     fn active_workspace(&self) -> Option<&Workspace> {
         self.workspaces
             .iter()
@@ -6665,6 +7554,19 @@ impl OrbitApp {
     fn session_mut(&mut self, id: SessionId) -> Option<&mut Session> {
         self.workspaces.iter_mut().find_map(|w| w.session_mut(id))
     }
+}
+
+async fn pick_vault_folder(start_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Selecionar pasta do vault Obsidian");
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .pick_folder()
+        .await
+        .map(|handle| handle.path().to_path_buf())
 }
 
 impl Drop for OrbitApp {

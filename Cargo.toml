@@ -20,7 +20,7 @@ orbit-term = { path = "crates/orbit-term" }
 alacritty_terminal = "0.26"
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
-iced = { version = "0.13", features = ["tokio", "canvas", "advanced", "highlighter"] }
+iced = { version = "0.13", features = ["tokio", "canvas", "advanced", "highlighter", "markdown"] }
 dunce = "1"
 ignore = "0.4"
 open = "5"

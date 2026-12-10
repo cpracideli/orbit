@@ -5,6 +5,7 @@ mod editor;
 mod explorer;
 mod icons;
 mod links;
+mod notes_panel;
 mod palette;
 mod shortcuts;
 mod tabs;
