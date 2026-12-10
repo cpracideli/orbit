@@ -32,6 +32,15 @@ pub enum Icon {
     Search,
     ChevronUp,
     ChevronDown,
+    FolderOpen,
+    FileCode,
+    FileMarkdown,
+    FileConfig,
+    FilePlus,
+    FolderPlus,
+    Edit,
+    Trash,
+    Sidebar,
 }
 
 #[cfg(test)]
@@ -62,6 +71,15 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Search,
     Icon::ChevronUp,
     Icon::ChevronDown,
+    Icon::FolderOpen,
+    Icon::FileCode,
+    Icon::FileMarkdown,
+    Icon::FileConfig,
+    Icon::FilePlus,
+    Icon::FolderPlus,
+    Icon::Edit,
+    Icon::Trash,
+    Icon::Sidebar,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -437,6 +455,156 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&ch, stroke);
             }
+            Icon::FolderOpen => {
+                let back = Path::new(|b| {
+                    b.move_to(p(2.0, 12.6));
+                    b.line_to(p(2.0, 4.4));
+                    b.line_to(p(6.1, 4.4));
+                    b.line_to(p(7.5, 6.0));
+                    b.line_to(p(13.0, 6.0));
+                    b.line_to(p(13.0, 7.6));
+                });
+                frame.stroke(&back, stroke);
+                let front = Path::new(|b| {
+                    b.move_to(p(2.0, 12.6));
+                    b.line_to(p(3.8, 7.8));
+                    b.line_to(p(14.4, 7.8));
+                    b.line_to(p(12.6, 12.6));
+                    b.close();
+                });
+                frame.stroke(&front, stroke);
+            }
+            Icon::FileCode => {
+                let doc = Path::new(|b| {
+                    b.move_to(p(3.4, 2.0));
+                    b.line_to(p(9.6, 2.0));
+                    b.line_to(p(12.8, 5.2));
+                    b.line_to(p(12.8, 14.0));
+                    b.line_to(p(3.4, 14.0));
+                    b.close();
+                });
+                frame.stroke(&doc, stroke);
+                let code = Path::new(|b| {
+                    b.move_to(p(6.6, 7.6));
+                    b.line_to(p(4.9, 9.5));
+                    b.line_to(p(6.6, 11.4));
+                    b.move_to(p(9.4, 7.6));
+                    b.line_to(p(11.1, 9.5));
+                    b.line_to(p(9.4, 11.4));
+                });
+                frame.stroke(&code, stroke);
+            }
+            Icon::FileMarkdown => {
+                let doc = Path::new(|b| {
+                    b.move_to(p(3.4, 2.0));
+                    b.line_to(p(9.6, 2.0));
+                    b.line_to(p(12.8, 5.2));
+                    b.line_to(p(12.8, 14.0));
+                    b.line_to(p(3.4, 14.0));
+                    b.close();
+                });
+                frame.stroke(&doc, stroke);
+                let m = Path::new(|b| {
+                    b.move_to(p(5.2, 11.6));
+                    b.line_to(p(5.2, 7.6));
+                    b.line_to(p(8.0, 10.2));
+                    b.line_to(p(10.8, 7.6));
+                    b.line_to(p(10.8, 11.6));
+                });
+                frame.stroke(&m, stroke);
+            }
+            Icon::FileConfig => {
+                let doc = Path::new(|b| {
+                    b.move_to(p(3.4, 2.0));
+                    b.line_to(p(9.6, 2.0));
+                    b.line_to(p(12.8, 5.2));
+                    b.line_to(p(12.8, 14.0));
+                    b.line_to(p(3.4, 14.0));
+                    b.close();
+                });
+                frame.stroke(&doc, stroke);
+                frame.stroke(&Path::circle(p(8.1, 9.6), 2.0 * scale), stroke);
+            }
+            Icon::FilePlus => {
+                let doc = Path::new(|b| {
+                    b.move_to(p(3.4, 2.0));
+                    b.line_to(p(9.4, 2.0));
+                    b.line_to(p(12.6, 5.2));
+                    b.line_to(p(12.6, 14.0));
+                    b.line_to(p(3.4, 14.0));
+                    b.close();
+                });
+                frame.stroke(&doc, stroke);
+                let plus = Path::new(|b| {
+                    b.move_to(p(8.0, 7.4));
+                    b.line_to(p(8.0, 11.8));
+                    b.move_to(p(5.8, 9.6));
+                    b.line_to(p(10.2, 9.6));
+                });
+                frame.stroke(&plus, stroke);
+            }
+            Icon::FolderPlus => {
+                let folder = Path::new(|b| {
+                    b.move_to(p(2.0, 4.4));
+                    b.line_to(p(6.1, 4.4));
+                    b.line_to(p(7.5, 6.0));
+                    b.line_to(p(13.8, 6.0));
+                    b.line_to(p(13.8, 12.6));
+                    b.line_to(p(2.0, 12.6));
+                    b.close();
+                });
+                frame.stroke(&folder, stroke);
+                let plus = Path::new(|b| {
+                    b.move_to(p(8.0, 7.7));
+                    b.line_to(p(8.0, 11.1));
+                    b.move_to(p(6.3, 9.4));
+                    b.line_to(p(9.7, 9.4));
+                });
+                frame.stroke(&plus, stroke);
+            }
+            Icon::Edit => {
+                let pen = Path::new(|b| {
+                    b.move_to(p(3.0, 13.0));
+                    b.line_to(p(4.0, 9.8));
+                    b.line_to(p(10.8, 3.0));
+                    b.line_to(p(13.0, 5.2));
+                    b.line_to(p(6.2, 12.0));
+                    b.close();
+                });
+                frame.stroke(&pen, stroke);
+            }
+            Icon::Trash => {
+                let lid = Path::new(|b| {
+                    b.move_to(p(2.8, 4.4));
+                    b.line_to(p(13.2, 4.4));
+                    b.move_to(p(6.0, 4.4));
+                    b.line_to(p(6.0, 2.8));
+                    b.line_to(p(10.0, 2.8));
+                    b.line_to(p(10.0, 4.4));
+                });
+                frame.stroke(&lid, stroke);
+                let bin = Path::new(|b| {
+                    b.move_to(p(4.2, 4.4));
+                    b.line_to(p(4.8, 13.2));
+                    b.line_to(p(11.2, 13.2));
+                    b.line_to(p(11.8, 4.4));
+                    b.move_to(p(6.8, 7.0));
+                    b.line_to(p(6.8, 10.8));
+                    b.move_to(p(9.2, 7.0));
+                    b.line_to(p(9.2, 10.8));
+                });
+                frame.stroke(&bin, stroke);
+            }
+            Icon::Sidebar => {
+                let frame_path =
+                    Path::rounded_rectangle(p(2.0, 2.6), sz(12.0, 10.8), (2.0 * scale).into());
+                frame.stroke(&frame_path, stroke);
+                let divider = Path::new(|b| {
+                    b.move_to(p(6.0, 2.6));
+                    b.line_to(p(6.0, 13.4));
+                });
+                frame.stroke(&divider, stroke);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -518,7 +686,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 26);
+        assert_eq!(ALL_ICONS.len(), 35);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

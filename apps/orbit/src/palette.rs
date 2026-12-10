@@ -37,6 +37,7 @@ pub enum Command {
     OpenFileDialog,
     SaveFile,
     FindInFile,
+    ToggleExplorer,
     OpenWorkspaceFile { path: PathBuf, line: Option<usize> },
 }
 
@@ -230,6 +231,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Editor",
         shortcut: Some("Ctrl+F"),
         keywords: "find search buscar procurar texto arquivo editor",
+    },
+    StaticCommand {
+        command: Command::ToggleExplorer,
+        title: "Alternar explorador de arquivos",
+        category: "Files",
+        shortcut: Some("Ctrl+B"),
+        keywords: "explorer explorador arquivos sidebar arvore tree files painel lateral",
     },
 ];
 

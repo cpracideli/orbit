@@ -2,6 +2,7 @@
 
 mod app;
 mod editor;
+mod explorer;
 mod icons;
 mod palette;
 mod shortcuts;

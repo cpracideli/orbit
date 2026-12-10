@@ -22,6 +22,7 @@ pub enum AppShortcut {
     OpenFileDialog,
     SaveFile,
     FindInFile,
+    ToggleExplorer,
 }
 
 impl AppShortcut {
@@ -112,6 +113,9 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
     }
     if is_char_key(key, modified_key, 'f') {
         return Some(AppShortcut::FindInFile);
+    }
+    if is_char_key(key, modified_key, 'b') {
+        return Some(AppShortcut::ToggleExplorer);
     }
     if is_char_key(key, modified_key, ',') {
         return Some(AppShortcut::ToggleSettings);
@@ -250,10 +254,15 @@ mod tests {
             match_shortcut(&char_key("f"), &char_key("f"), ctrl),
             Some(AppShortcut::FindInFile)
         );
+        assert_eq!(
+            match_shortcut(&char_key("b"), &char_key("b"), ctrl),
+            Some(AppShortcut::ToggleExplorer)
+        );
         assert!(AppShortcut::SaveFile.is_editor_only());
         assert!(AppShortcut::FindInFile.is_editor_only());
         assert!(!AppShortcut::QuickOpenFile.is_editor_only());
         assert!(!AppShortcut::OpenFileDialog.is_editor_only());
+        assert!(!AppShortcut::ToggleExplorer.is_editor_only());
     }
 
     #[test]

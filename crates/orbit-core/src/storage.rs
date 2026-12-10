@@ -444,6 +444,8 @@ pub struct PersistedState {
     pub version: u32,
     pub active_workspace_id: Option<WorkspaceId>,
     pub workspaces: Vec<PersistedWorkspace>,
+    #[serde(default)]
+    pub explorer_open: bool,
 }
 
 impl Default for PersistedState {
@@ -452,6 +454,7 @@ impl Default for PersistedState {
             version: STATE_SCHEMA_VERSION,
             active_workspace_id: None,
             workspaces: Vec::new(),
+            explorer_open: false,
         }
     }
 }
@@ -811,6 +814,7 @@ mod tests {
         let state = PersistedState {
             version: STATE_SCHEMA_VERSION,
             active_workspace_id: Some(ws2_id),
+            explorer_open: false,
             workspaces: vec![
                 PersistedWorkspace {
                     id: ws1_id,
@@ -992,6 +996,7 @@ mod tests {
             version: 0,
             active_workspace_id: Some(Uuid::new_v4()),
             workspaces: Vec::new(),
+            explorer_open: false,
         };
         store.save_state(&empty_state).expect("save empty state");
 
@@ -1012,6 +1017,7 @@ mod tests {
         let state = PersistedState {
             version: STATE_SCHEMA_VERSION,
             active_workspace_id: Some(ws_id),
+            explorer_open: true,
             workspaces: vec![PersistedWorkspace {
                 id: ws_id,
                 name: "Orbit".to_string(),

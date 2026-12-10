@@ -13,6 +13,7 @@ orbit-core.workspace = true
 orbit-pty.workspace = true
 orbit-term.workspace = true
 rfd.workspace = true
+trash.workspace = true
 uuid.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
