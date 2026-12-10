@@ -942,62 +942,64 @@ fn draw_block_underlay(
         let is_selected = selected_idx == Some(idx);
         let status_color = block_status_color(block.status, tokens);
 
-        // Subtle card backdrop (stronger tint when selected)
-        let bg_tint = if is_selected {
-            Color::from_rgba(
-                status_color.r,
-                status_color.g,
-                status_color.b,
-                if tokens.is_light { 0.10 } else { 0.08 },
-            )
-        } else if tokens.is_light {
-            if idx % 2 == 1 {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.032)
+        // Calm card backdrop: a barely-there neutral surface; status is signalled by the
+        // 2px left bar and the EXIT pill, not by flooding the block with colour.
+        let neutral = |alpha: f32| {
+            if tokens.is_light {
+                Color::from_rgba(0.0, 0.0, 0.0, alpha)
             } else {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.012)
+                Color::from_rgba(1.0, 1.0, 1.0, alpha)
             }
-        } else if idx % 2 == 1 {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.022)
-        } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.008)
         };
+        let is_failed = matches!(block.status, BlockStatus::Failed(_));
+        let bg_tint = if is_failed {
+            Color::from_rgba(
+                tokens.danger.r,
+                tokens.danger.g,
+                tokens.danger.b,
+                if is_selected { 0.06 } else { 0.045 },
+            )
+        } else if is_selected {
+            neutral(0.05)
+        } else {
+            neutral(if tokens.is_light { 0.02 } else { 0.03 })
+        };
+        // 2px vertical inset so adjacent blocks read as distinct cards, not glued bands.
+        let inset = 2.0_f32;
+        let card_top = y_top + inset;
+        let card_height = (height - inset * 2.0).max(2.0);
         if card_width > 0.0 {
             frame.fill_rectangle(
-                Point::new(card_left, y_top),
-                Size::new(card_width, height),
+                Point::new(card_left, card_top),
+                Size::new(card_width, card_height),
                 bg_tint,
             );
         }
 
-        // Crisp 1px top separator between blocks
-        if start_abs >= vp_top && (idx > 0 || is_selected) && card_width > 0.0 {
-            let line_color = if is_selected {
-                Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.55)
-            } else {
+        // Hairline separator between blocks
+        if start_abs >= vp_top && idx > 0 && card_width > 0.0 {
+            frame.fill_rectangle(
+                Point::new(card_left, y_top.max(0.0)),
+                Size::new(card_width, 1.0),
                 Color::from_rgba(
                     tokens.border_subtle.r,
                     tokens.border_subtle.g,
                     tokens.border_subtle.b,
-                    0.85,
-                )
-            };
-            frame.fill_rectangle(
-                Point::new(card_left, (y_top - 1.0).max(0.0)),
-                Size::new(card_width, 1.0),
-                line_color,
+                    0.7,
+                ),
             );
         }
 
-        // Colored left status gutter bar (green ok, red error, blue running)
-        let (gutter_x, gutter_w, gutter_alpha) = if is_selected {
-            (2.5, 4.0, 1.0)
-        } else {
-            (3.5, 3.0, 0.72)
-        };
+        // 2px left status bar in the status colour
         frame.fill_rectangle(
-            Point::new(gutter_x, y_top + 1.0),
-            Size::new(gutter_w, (height - 2.0).max(4.0)),
-            Color::from_rgba(status_color.r, status_color.g, status_color.b, gutter_alpha),
+            Point::new(card_left, card_top),
+            Size::new(2.0, card_height),
+            Color::from_rgba(
+                status_color.r,
+                status_color.g,
+                status_color.b,
+                if is_selected { 1.0 } else { 0.75 },
+            ),
         );
     }
 }

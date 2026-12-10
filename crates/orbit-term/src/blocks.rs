@@ -578,4 +578,28 @@ mod tests {
         assert_eq!(tracker.select_prev().unwrap().command, "git status");
         assert_eq!(tracker.select_next().unwrap().command, "cargo check");
     }
+
+    #[test]
+    fn one_second_command_never_reports_zero_ms() {
+        let mut emu = TerminalEmulator::new(60, 8, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+
+        tracker.feed_at(
+            &mut emu,
+            concat!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07sleep 1\r\n",
+                "\x1b]133;E;sleep 1\x07\x1b]133;C\x07",
+            )
+            .as_bytes(),
+            t0,
+        );
+        // D arrives 1.2s later, immediately followed by the next prompt (A) in the same chunk.
+        let t1 = t0 + Duration::milliseconds(1_200);
+        tracker.feed_at(&mut emu, b"\x1b]133;D;0\x07\x1b]133;A\x07$ ", t1);
+
+        let block = &tracker.blocks()[0];
+        assert_eq!(block.finished_at, Some(t1));
+        assert_eq!(block.format_duration(t1 + Duration::seconds(30)), "1.2s");
+    }
 }

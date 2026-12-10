@@ -1088,24 +1088,6 @@ pub fn shortcut_badge(theme: &Theme) -> container::Style {
     }
 }
 
-pub fn empty_state_card(theme: &Theme) -> container::Style {
-    let t = tokens_from_theme(theme);
-    container::Style {
-        background: Some(Background::Color(t.bg_sidebar)),
-        border: Border {
-            color: t.border_subtle,
-            width: 1.0,
-            radius: t.radius_lg().into(),
-        },
-        shadow: Shadow {
-            color: with_alpha(t.shadow, if t.is_light { 0.10 } else { 0.35 }),
-            offset: Vector::new(0.0, 10.0),
-            blur_radius: 26.0,
-        },
-        text_color: Some(t.text_primary),
-    }
-}
-
 pub fn sidebar_empty_card(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
@@ -1327,7 +1309,7 @@ pub fn tab_pill_container_with_alert(
     move |theme| {
         let t = tokens_from_theme(theme);
         let bg = if active {
-            t.bg_surface
+            t.bg_surface_pressed
         } else if alert {
             let alpha = if pulse { 0.18 } else { 0.10 };
             with_alpha(t.warning, alpha)
@@ -1338,8 +1320,6 @@ pub fn tab_pill_container_with_alert(
         let border_color = if alert {
             let alpha = if pulse { 0.92 } else { 0.52 };
             with_alpha(t.warning, alpha)
-        } else if active {
-            with_alpha(t.border_active, if t.is_light { 0.78 } else { 0.85 })
         } else {
             t.border_subtle
         };
@@ -1590,6 +1570,41 @@ pub fn warning_action_button(theme: &Theme, status: button::Status) -> button::S
             color: Color::TRANSPARENT,
             width: 0.0,
             radius: t.radius_xs().into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Calm card: `bg.surface` + `border.subtle`, 8px radius.
+pub fn surface_card(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.bg_surface)),
+        border: Border {
+            color: t.border_subtle,
+            width: 1.0,
+            radius: t.radius_md().into(),
+        },
+        text_color: Some(t.text_primary),
+        ..Default::default()
+    }
+}
+
+/// Clickable variant of [`surface_card`].
+pub fn surface_card_button(theme: &Theme, status: button::Status) -> button::Style {
+    let t = tokens_from_theme(theme);
+    let (bg, border) = match status {
+        button::Status::Hovered => (t.bg_surface_pressed, t.border_strong),
+        button::Status::Pressed => (t.bg_surface_pressed, t.border_strong),
+        _ => (t.bg_surface, t.border_subtle),
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: t.text_primary,
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: t.radius_md().into(),
         },
         ..Default::default()
     }

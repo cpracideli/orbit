@@ -2243,40 +2243,16 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let active_session = self.active_session_id();
         let can_remove_ws = self.workspaces.len() > 1;
-        let logo_badge = container(icons::orbit_mark(
-            22.0,
-            tokens.accent,
-            tokens.text_primary,
-            tokens.accent_soft,
-        ))
-        .padding(4)
-        .style(theme::brand_badge);
-
         let header = row![
-            logo_badge,
-            column![
-                text("Orbit")
-                    .size(16)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_primary),
-                ui_text("Local Terminal", tokens)
-                    .size(10)
-                    .color(tokens.text_muted),
-            ]
-            .spacing(1),
+            text("WORKSPACES")
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
             horizontal_space(),
-            button(icons::icon(
-                Icon::Sidebar,
-                14.0,
-                if self.explorer.is_open() {
-                    tokens.accent
-                } else {
-                    tokens.text_muted
-                },
-            ))
-            .padding([6, 6])
-            .style(theme::icon_ghost_button)
-            .on_press(Message::Shortcut(AppShortcut::ToggleSidebar)),
+            button(icons::icon(Icon::Sidebar, 14.0, tokens.text_muted))
+                .padding([4, 6])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::Shortcut(AppShortcut::ToggleSidebar)),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -2894,14 +2870,10 @@ impl OrbitApp {
                     Space::with_width(Length::Fixed(11.0)).into()
                 };
 
-                let icon_color = if item.entry.is_dir {
-                    if is_selected {
-                        tokens.accent
-                    } else {
-                        tokens.text_secondary
-                    }
-                } else if is_selected {
-                    tokens.accent
+                let icon_color = if is_selected {
+                    tokens.text_primary
+                } else if item.entry.is_dir {
+                    tokens.text_secondary
                 } else {
                     tokens.text_muted
                 };
@@ -2966,9 +2938,12 @@ impl OrbitApp {
         }
 
         panel_col = panel_col.push(
-            scrollable(tree_col)
-                .height(Length::Fill)
-                .style(theme::subtle_scrollbar),
+            scrollable(container(tree_col).padding(Padding {
+                right: 10.0,
+                ..Padding::ZERO
+            }))
+            .height(Length::Fill)
+            .style(theme::subtle_scrollbar),
         );
 
         // Contextual action footer for the currently selected item (or workspace root)
@@ -2995,7 +2970,7 @@ impl OrbitApp {
                     .padding([5, 6])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::ExplorerStartRename(sel.clone())),
-                button(icons::icon(Icon::Trash, 12.0, tokens.danger))
+                button(icons::icon(Icon::Trash, 12.0, tokens.text_muted))
                     .padding([5, 6])
                     .style(theme::danger_ghost_button)
                     .on_press(Message::ExplorerDelete(sel)),
@@ -3356,7 +3331,42 @@ impl OrbitApp {
             .style(theme::subtle_scrollbar)
             .width(Length::Fill);
 
-        let bar = row![tabs_scroll].align_y(Alignment::Center);
+        let mut bar = row![tabs_scroll].spacing(8).align_y(Alignment::Center);
+
+        let on_terminal_tab = self
+            .active_tab()
+            .is_some_and(|tab| tab.tool_kind().is_none() && tab.file_id().is_none());
+        if on_terminal_tab {
+            bar = bar.push(
+                button(ui_text("Dividir", tokens).size(11).wrapping(Wrapping::None))
+                    .padding([4, 8])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::Shortcut(AppShortcut::SplitVertical)),
+            );
+        }
+        bar = bar.push(
+            button(
+                row![
+                    ui_text("Comandos", tokens)
+                        .size(11)
+                        .wrapping(Wrapping::None),
+                    container(
+                        text("Ctrl+K")
+                            .size(10)
+                            .font(FONT_REGULAR)
+                            .color(tokens.text_muted)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([1, 6])
+                    .style(theme::status_bar_kbd_badge),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 8])
+            .style(theme::icon_ghost_button)
+            .on_press(Message::PaletteOpen),
+        );
 
         container(bar)
             .padding([2, 8])
@@ -3438,7 +3448,7 @@ impl OrbitApp {
             .width(Length::Fill)
             .clip(true);
 
-            let mut bar_row = row![icons::icon(Icon::File, 15.0, tokens.accent), title_col]
+            let mut bar_row = row![icons::icon(Icon::File, 15.0, tokens.text_muted), title_col]
                 .spacing(bar_spacing)
                 .align_y(Alignment::Center);
 
@@ -3466,41 +3476,21 @@ impl OrbitApp {
                 );
             }
 
-            bar_row = bar_row.push(
-                container(
-                    text(doc.language_label)
-                        .size(10)
-                        .font(tokens.font_medium())
-                        .wrapping(Wrapping::None),
-                )
-                .padding([3, 8])
-                .style(theme::status_badge(tokens.accent)),
-            );
+            let meta_text = |label: String| {
+                text(label)
+                    .size(10)
+                    .font(FONT_REGULAR)
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None)
+            };
+            bar_row = bar_row.push(meta_text(doc.language_label.to_string()));
 
             if show_cursor_pos {
-                bar_row = bar_row.push(
-                    container(
-                        text(format!("Ln {}, Col {}", line0 + 1, col0 + 1))
-                            .size(10)
-                            .font(FONT_REGULAR)
-                            .wrapping(Wrapping::None),
-                    )
-                    .padding([3, 8])
-                    .style(theme::status_badge(tokens.text_muted)),
-                );
+                bar_row = bar_row.push(meta_text(format!("Ln {}, Col {}", line0 + 1, col0 + 1)));
             }
 
             if show_line_ending {
-                bar_row = bar_row.push(
-                    container(
-                        text(doc.line_ending.label())
-                            .size(10)
-                            .font(FONT_REGULAR)
-                            .wrapping(Wrapping::None),
-                    )
-                    .padding([3, 8])
-                    .style(theme::status_badge(tokens.text_muted)),
-                );
+                bar_row = bar_row.push(meta_text(doc.line_ending.label().to_string()));
             }
 
             bar_row = bar_row.push_maybe(
@@ -3508,26 +3498,26 @@ impl OrbitApp {
                     .map(|e| e.map(Message::Remote)),
             );
 
-            let (state_label, state_color) = if dirty {
-                ("Modificado", tokens.warning)
-            } else {
-                ("Salvo", tokens.success)
-            };
-            bar_row = bar_row.push(
-                container(
-                    row![
-                        status_dot(state_color, 6.0),
-                        text(state_label)
+            if dirty {
+                bar_row = bar_row.push(
+                    container(
+                        text("• Modificado")
                             .size(11)
                             .font(tokens.font_medium())
                             .wrapping(Wrapping::None),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([3, 8])
-                .style(theme::status_badge(state_color)),
-            );
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.warning)),
+                );
+            } else {
+                bar_row = bar_row.push(
+                    text("Salvo")
+                        .size(11)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
+                );
+            }
 
             let find_pad = if compact_actions { [4, 7] } else { [4, 9] };
             let save_pad = if compact_actions { [4, 8] } else { [4, 10] };
@@ -4407,144 +4397,164 @@ impl OrbitApp {
 
     fn view_empty_state(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let brand_hero = column![
+        let brand_hero = row![
             container(icons::orbit_mark(
-                40.0,
+                32.0,
                 tokens.accent,
                 tokens.text_primary,
                 tokens.accent_soft,
             ))
-            .padding(10)
+            .padding(8)
             .style(theme::brand_badge),
-            text("Bem-vindo ao Orbit")
-                .size(22)
-                .font(tokens.font_semibold())
-                .color(tokens.text_primary),
-            ui_text(
-                "Terminal, arquivos, notas e agentes de IA em um só lugar.",
-                tokens,
-            )
-            .size(13)
-            .color(tokens.text_secondary),
+            column![
+                text("Bem-vindo ao Orbit")
+                    .size(22)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_primary),
+                ui_text(
+                    "Terminal, arquivos, notas e agentes de IA em um só lugar.",
+                    tokens,
+                )
+                .size(13)
+                .color(tokens.text_secondary),
+            ]
+            .spacing(3),
         ]
-        .spacing(7)
-        .align_x(Alignment::Center);
+        .spacing(14)
+        .align_y(Alignment::Center);
 
         let project_card = |icon, title: &'static str, description: &'static str, message| {
             button(
-                container(
-                    column![
-                        icons::icon(icon, 20.0, tokens.accent),
-                        text(title)
-                            .size(12)
-                            .font(tokens.font_medium())
-                            .color(tokens.text_primary),
-                        ui_text(description, tokens)
-                            .size(11)
-                            .color(tokens.text_muted),
-                    ]
-                    .spacing(8)
-                    .align_x(Alignment::Start),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(12),
+                column![
+                    icons::icon(icon, 20.0, tokens.accent),
+                    text(title)
+                        .size(13)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_primary),
+                    ui_text(description, tokens)
+                        .size(11)
+                        .color(tokens.text_muted),
+                ]
+                .spacing(6)
+                .width(Length::Fill),
             )
             .width(Length::Fill)
-            .height(Length::Fixed(116.0))
-            .style(theme::secondary_button)
+            .height(Length::Fixed(124.0))
+            .padding(14)
+            .style(theme::surface_card_button)
             .on_press(message)
         };
         let actions = row![
             project_card(
                 Icon::FolderOpen,
                 "Abrir pasta do projeto",
-                "Criar um workspace local",
+                "Cria um workspace local a partir de uma pasta do disco.",
                 Message::ToggleNewWorkspaceForm,
             ),
             project_card(
                 Icon::Terminal,
                 "Novo terminal rápido",
-                "Abrir um shell imediatamente",
+                "Abre um shell imediatamente na pasta atual.",
                 Message::NewTab,
             ),
             project_card(
                 Icon::GitFork,
                 "Orquestrar tarefa com IA",
-                "Escolher um agente para começar",
+                "Escolhe um agente e acompanha a execução.",
                 Message::OpenAgentPicker,
             ),
         ]
-        .spacing(12)
+        .spacing(10)
         .width(Length::Fill);
 
-        let mut recent = column![].spacing(4);
-        for workspace in self.workspaces.iter().rev().take(4) {
-            let path = shorten_cwd(&workspace.cwd.display().to_string());
-            recent = recent.push(
-                button(
-                    row![
-                        icons::icon(Icon::Folder, 14.0, tokens.text_muted),
-                        column![
-                            text(workspace.name.clone())
-                                .size(12)
-                                .font(tokens.font_medium())
-                                .color(tokens.text_primary),
-                            ui_text(path, tokens).size(10).color(tokens.text_muted),
-                        ]
-                        .spacing(2),
-                        horizontal_space(),
-                        icons::icon(Icon::ChevronRight, 12.0, tokens.text_muted),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([6, 8])
-                .style(theme::nav_item_button(
-                    workspace.id == self.active_workspace,
-                ))
-                .on_press(Message::SelectWorkspace(workspace.id)),
-            );
-        }
-
-        let mut welcome = column![brand_hero, actions]
-            .spacing(22)
-            .align_x(Alignment::Center);
+        let mut welcome = column![brand_hero, actions].spacing(24);
         if !self.workspaces.is_empty() {
+            let recent_items: Vec<_> = self.workspaces.iter().rev().take(4).collect();
+            let last = recent_items.len().saturating_sub(1);
+            let mut recent = column![];
+            for (i, workspace) in recent_items.into_iter().enumerate() {
+                let path = shorten_cwd(&workspace.cwd.display().to_string());
+                recent = recent.push(
+                    button(
+                        row![
+                            icons::icon(Icon::Folder, 14.0, tokens.text_muted),
+                            column![
+                                text(workspace.name.clone())
+                                    .size(12)
+                                    .font(tokens.font_medium())
+                                    .color(tokens.text_primary),
+                                text(path)
+                                    .size(10)
+                                    .font(FONT_REGULAR)
+                                    .color(tokens.text_muted),
+                            ]
+                            .spacing(2),
+                            horizontal_space(),
+                            icons::icon(Icon::ChevronRight, 12.0, tokens.text_muted),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([8, 12])
+                    .style(theme::nav_item_button(false))
+                    .on_press(Message::SelectWorkspace(workspace.id)),
+                );
+                if i != last {
+                    recent = recent.push(horizontal_rule(1).style(theme::subtle_rule));
+                }
+            }
             welcome = welcome.push(
                 column![
                     text("PROJETOS RECENTES")
                         .size(10)
                         .font(tokens.font_semibold())
                         .color(tokens.text_muted),
-                    recent,
+                    container(recent)
+                        .width(Length::Fill)
+                        .style(theme::surface_card),
                 ]
                 .spacing(8)
                 .width(Length::Fill),
             );
         }
         welcome = welcome.push(
-            ui_text(
-                "Pressione Ctrl+K a qualquer momento para buscar comandos, arquivos ou ações.",
-                tokens,
-            )
-            .size(11)
-            .color(tokens.text_muted),
+            row![
+                ui_text("Pressione", tokens)
+                    .size(11)
+                    .color(tokens.text_muted),
+                container(
+                    text("Ctrl+K")
+                        .size(10)
+                        .font(FONT_REGULAR)
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
+                )
+                .padding([1, 6])
+                .style(theme::status_bar_kbd_badge),
+                ui_text(
+                    "a qualquer momento para buscar comandos, arquivos ou ações.",
+                    tokens,
+                )
+                .size(11)
+                .color(tokens.text_muted),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
         );
 
-        let card = container(welcome.spacing(20).align_x(Alignment::Center))
-            .padding(32)
-            .width(Length::Fixed(680.0))
-            .style(theme::empty_state_card);
-
-        container(card)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .padding(24)
-            .into()
+        container(
+            container(welcome.width(Length::Fill))
+                .max_width(680.0)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .padding(32)
+        .style(theme::editor_root_container)
+        .into()
     }
 
     fn view_command_palette(&self) -> Element<'_, Message> {
