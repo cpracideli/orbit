@@ -26,6 +26,7 @@ use crate::theme;
 
 const DOUBLE_CLICK_MS: u64 = 400;
 const WHEEL_LINES_PER_NOTCH: f32 = 3.0;
+const BLOCK_GAP_PX: f32 = 12.0;
 
 /// Events emitted by [`TerminalWidget`] back to [`crate::app::OrbitApp`].
 #[derive(Debug, Clone)]
@@ -133,10 +134,15 @@ impl<'a, Message> TerminalWidget<'a, Message> {
         let local_y = (pos.y - bounds.y - TERMINAL_PADDING).max(0.0);
 
         let col_f = local_x / self.appearance.cell_width;
-        let row_f = local_y / self.appearance.cell_height;
+        let row = if self.effective_blocks_mode() {
+            BlockRowLayout::for_session(self.session, self.appearance.cell_height)
+                .row_for_y(local_y)
+        } else {
+            (local_y / self.appearance.cell_height).floor() as usize
+        };
 
         let col = (col_f.floor() as usize).min(max_col);
-        let row = (row_f.floor() as usize).min(max_row);
+        let row = row.min(max_row);
         let side = if col_f.fract() < 0.5 {
             Side::Left
         } else {
@@ -474,6 +480,7 @@ struct RunStyle {
 
 struct TextRun {
     row: usize,
+    y: f32,
     start_col: usize,
     style: RunStyle,
     text: String,
@@ -485,7 +492,7 @@ impl TextRun {
             return;
         }
         let x = TERMINAL_LEFT_PADDING + self.start_col as f32 * appearance.cell_width;
-        let y = TERMINAL_PADDING + self.row as f32 * appearance.cell_height;
+        let y = TERMINAL_PADDING + self.y;
         frame.fill_text(CanvasText {
             content: std::mem::take(&mut self.text),
             position: Point::new(x, y),
@@ -502,6 +509,7 @@ impl TextRun {
 
 struct BgRun {
     row: usize,
+    y: f32,
     start_col: usize,
     col_span: usize,
     color: Rgb,
@@ -513,7 +521,7 @@ impl BgRun {
             return;
         }
         let x = TERMINAL_LEFT_PADDING + self.start_col as f32 * appearance.cell_width;
-        let y = TERMINAL_PADDING + self.row as f32 * appearance.cell_height;
+        let y = TERMINAL_PADDING + self.y;
         let width = self.col_span as f32 * appearance.cell_width;
         frame.fill_rectangle(
             Point::new(x, y),
@@ -541,12 +549,17 @@ fn draw_terminal(
     }
 
     let emu = session.emulator();
+    let row_layout = if blocks_mode {
+        BlockRowLayout::for_session(session, appearance.cell_height)
+    } else {
+        BlockRowLayout::linear(session, appearance.cell_height)
+    };
     let cell_w = appearance.cell_width;
     let cell_h = appearance.cell_height;
 
     // Draw Warp-style block backgrounds, dividers, and colored left gutters behind terminal text.
     if blocks_mode {
-        draw_block_underlay(frame, session, size, appearance);
+        draw_block_underlay(frame, session, size, appearance, &row_layout);
     }
 
     let content = emu.renderable_content();
@@ -613,6 +626,7 @@ fn draw_terminal(
                     }
                     bg_run = Some(BgRun {
                         row,
+                        y: row_layout.row_y(row),
                         start_col: col,
                         col_span: 1,
                         color: bg,
@@ -683,6 +697,7 @@ fn draw_terminal(
                         s.push(c);
                         text_run = Some(TextRun {
                             row,
+                            y: row_layout.row_y(row),
                             start_col: col,
                             style,
                             text: s,
@@ -701,7 +716,7 @@ fn draw_terminal(
                     }
                 }
                 let x = TERMINAL_LEFT_PADDING + col as f32 * cell_w;
-                let y = TERMINAL_PADDING + row as f32 * cell_h;
+                let y = TERMINAL_PADDING + row_layout.row_y(row);
                 frame.fill_text(CanvasText {
                     content: glyph,
                     position: Point::new(x, y),
@@ -721,7 +736,7 @@ fn draw_terminal(
         // Underlines and strikeout decorations.
         if flags.intersects(CellFlags::ALL_UNDERLINES | CellFlags::STRIKEOUT) {
             let x = TERMINAL_LEFT_PADDING + col as f32 * cell_w;
-            let y = TERMINAL_PADDING + row as f32 * cell_h;
+            let y = TERMINAL_PADDING + row_layout.row_y(row);
             let width = cell_span * cell_w;
             let deco_rgb = cell
                 .underline_color()
@@ -788,7 +803,7 @@ fn draw_terminal(
                 continue;
             }
             let x = TERMINAL_LEFT_PADDING + start_col as f32 * cell_w;
-            let y = TERMINAL_PADDING + row as f32 * cell_h;
+            let y = TERMINAL_PADDING + row_layout.row_y(row);
             frame.fill_rectangle(
                 Point::new(x, y + cell_h - 1.5),
                 Size::new(span_cols as f32 * cell_w, 1.0),
@@ -801,7 +816,7 @@ fn draw_terminal(
     if cursor.shape != CursorShape::Hidden {
         if let Some(vp) = cursor_vp {
             let x = TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w;
-            let y = TERMINAL_PADDING + vp.line as f32 * cell_h;
+            let y = TERMINAL_PADDING + row_layout.row_y(vp.line);
             let cursor_rgb = palette.resolve_color(AnsiColor::Named(NamedColor::Cursor), colors);
             let cursor_color = rgb_to_color(cursor_rgb);
 
@@ -861,7 +876,7 @@ fn draw_terminal(
 
     // Draw compact inline status/duration pills at top-right of each visible block header.
     if blocks_mode {
-        draw_block_badges(frame, session, size, appearance);
+        draw_block_badges(frame, session, size, appearance, &row_layout);
     }
 
     // Draw subtle scrollback indicator bar when viewing scrollback history.
@@ -893,6 +908,123 @@ fn block_has_grid_anchor(block: &orbit_core::CommandBlock) -> bool {
         || block.output_start_line.is_some()
 }
 
+#[derive(Debug, Clone)]
+struct BlockRowLayout {
+    viewport_top: i64,
+    cell_height: f32,
+    row_ys: Vec<f32>,
+    gap_boundaries: Vec<i64>,
+    total_gaps: usize,
+}
+
+impl BlockRowLayout {
+    fn linear(session: &TerminalSession, cell_height: f32) -> Self {
+        let emu = session.emulator();
+        let (viewport_top, viewport_bottom) = emu.viewport_abs_line_range();
+        Self::from_viewport(
+            viewport_top,
+            viewport_bottom,
+            usize::from(emu.size().rows),
+            Vec::new(),
+            cell_height,
+        )
+    }
+
+    fn for_session(session: &TerminalSession, cell_height: f32) -> Self {
+        let emu = session.emulator();
+        let (viewport_top, viewport_bottom) = emu.viewport_abs_line_range();
+        let cursor_abs = emu.cursor_abs_line();
+        let mut spans = session
+            .blocks()
+            .blocks()
+            .iter()
+            .filter(|block| block_has_grid_anchor(block))
+            .map(|block| block_visual_span(block, cursor_abs))
+            .collect::<Vec<_>>();
+        spans.sort_unstable_by_key(|span| span.0);
+
+        let gap_boundaries = spans
+            .windows(2)
+            .filter_map(|pair| {
+                let (_, previous_end) = pair[0];
+                let (next_start, _) = pair[1];
+                (previous_end <= next_start).then_some(next_start)
+            })
+            .collect::<Vec<_>>();
+        // Keep emulator row coordinates and scrollback unchanged; only the canvas mapping moves.
+        Self::from_viewport(
+            viewport_top,
+            viewport_bottom,
+            usize::from(emu.size().rows),
+            gap_boundaries,
+            cell_height,
+        )
+    }
+
+    fn from_viewport(
+        viewport_top: i64,
+        viewport_bottom: i64,
+        rows: usize,
+        mut gap_boundaries: Vec<i64>,
+        cell_height: f32,
+    ) -> Self {
+        gap_boundaries.sort_unstable();
+        gap_boundaries.dedup();
+        let total_gaps = gap_boundaries
+            .iter()
+            .filter(|&&boundary| boundary > viewport_top && boundary < viewport_bottom)
+            .count();
+        let row_ys = (0..rows)
+            .map(|row| {
+                let abs_line = viewport_top + row as i64;
+                let gaps_before = gap_boundaries
+                    .iter()
+                    .filter(|&&boundary| boundary > viewport_top && boundary <= abs_line)
+                    .count();
+                row as f32 * cell_height + (gaps_before as f32 - total_gaps as f32) * BLOCK_GAP_PX
+            })
+            .collect();
+
+        Self {
+            viewport_top,
+            cell_height,
+            row_ys,
+            gap_boundaries,
+            total_gaps,
+        }
+    }
+
+    fn row_y(&self, row: usize) -> f32 {
+        self.row_ys.get(row).copied().unwrap_or_else(|| {
+            self.row_ys.last().copied().unwrap_or(0.0)
+                + row.saturating_sub(self.row_ys.len().saturating_sub(1)) as f32 * self.cell_height
+        })
+    }
+
+    fn line_end_y(&self, abs_line: i64) -> f32 {
+        let row = (abs_line - self.viewport_top).max(0) as f32;
+        let gaps_before = self
+            .gap_boundaries
+            .iter()
+            .filter(|&&boundary| boundary > self.viewport_top && boundary < abs_line)
+            .count();
+        row * self.cell_height + (gaps_before as f32 - self.total_gaps as f32) * BLOCK_GAP_PX
+    }
+
+    fn row_for_y(&self, y: f32) -> usize {
+        self.row_ys
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (*a + self.cell_height / 2.0 - y)
+                    .abs()
+                    .total_cmp(&(*b + self.cell_height / 2.0 - y).abs())
+            })
+            .map(|(row, _)| row)
+            .unwrap_or(0)
+    }
+}
+
 fn block_status_color(status: BlockStatus, tokens: &theme::ThemeTokens) -> Color {
     match status {
         BlockStatus::Succeeded => tokens.success,
@@ -906,6 +1038,7 @@ fn draw_block_underlay(
     session: &TerminalSession,
     size: Size,
     appearance: TerminalAppearance,
+    row_layout: &BlockRowLayout,
 ) {
     let emu = session.emulator();
     let tracker = session.blocks();
@@ -915,7 +1048,6 @@ fn draw_block_underlay(
     }
 
     let tokens = &appearance.tokens;
-    let cell_h = appearance.cell_height;
     let (vp_top, vp_bot) = emu.viewport_abs_line_range();
     let cursor_abs = emu.cursor_abs_line();
     let selected_idx = tracker.selected_index();
@@ -937,8 +1069,10 @@ fn draw_block_underlay(
             continue;
         }
 
-        let y_top = TERMINAL_PADDING + vis_start as f32 * cell_h;
-        let height = (vis_end - vis_start) as f32 * cell_h;
+        let y_top = TERMINAL_PADDING + row_layout.row_y(vis_start);
+        let end_abs = vp_top + vis_end as i64;
+        let y_bottom = TERMINAL_PADDING + row_layout.line_end_y(end_abs);
+        let height = y_bottom - y_top;
         let is_selected = selected_idx == Some(idx);
         let status_color = block_status_color(block.status, tokens);
 
@@ -964,11 +1098,8 @@ fn draw_block_underlay(
         } else {
             neutral(if tokens.is_light { 0.02 } else { 0.03 })
         };
-        // Vertical inset leaves a visible gap between adjacent blocks, so each one reads as a
-        // rounded surface card (radius 8) instead of a band glued to its neighbours.
-        let inset = 4.0_f32;
-        let card_top = y_top + inset;
-        let card_height = (height - inset * 2.0).max(8.0);
+        let card_top = y_top;
+        let card_height = height.max(8.0);
         let radius = 8.0_f32.min(card_height / 2.0);
         if card_width > 0.0 {
             let card = Path::rounded_rectangle(
@@ -1010,6 +1141,7 @@ fn draw_block_badges(
     session: &TerminalSession,
     size: Size,
     appearance: TerminalAppearance,
+    row_layout: &BlockRowLayout,
 ) {
     if size.width < 260.0 {
         return;
@@ -1039,7 +1171,7 @@ fn draw_block_badges(
         }
 
         let vis_row = (start_abs - vp_top) as usize;
-        let y_top = TERMINAL_PADDING + vis_row as f32 * cell_h;
+        let y_top = TERMINAL_PADDING + row_layout.row_y(vis_row);
         let status_color = block_status_color(block.status, tokens);
         let is_selected = selected_idx == Some(idx);
 
@@ -1155,5 +1287,17 @@ mod tests {
         let large_grid = TerminalWidget::<()>::grid_size_for_bounds(bounds, &large);
         assert!(small_grid.cols > large_grid.cols);
         assert!(small_grid.rows > large_grid.rows);
+    }
+
+    #[test]
+    fn block_layout_inserts_twelve_pixel_gap_without_changing_one_line_card_height() {
+        let layout = BlockRowLayout::from_viewport(10, 14, 4, vec![12], 20.0);
+        let linear = BlockRowLayout::from_viewport(10, 14, 4, Vec::new(), 20.0);
+
+        assert_eq!(linear.row_y(2), 40.0);
+        assert_eq!(layout.row_y(1), 8.0);
+        assert_eq!(layout.row_y(2) - (layout.row_y(1) + 20.0), BLOCK_GAP_PX);
+        assert_eq!(layout.row_y(3) - layout.row_y(2), 20.0);
+        assert_eq!(layout.row_for_y(35.0), 2);
     }
 }

@@ -630,7 +630,13 @@ mod tests {
         while std::time::Instant::now() < deadline {
             for ev in session.drain_events() {
                 if let PtyEvent::Osc133(osc) = ev {
-                    if matches!(osc, Osc133Event::CommandFinished { exit_code: Some(0) }) {
+                    if matches!(
+                        osc,
+                        Osc133Event::CommandFinished {
+                            exit_code: Some(0),
+                            duration_us: Some(_)
+                        }
+                    ) {
                         saw_ok_finish = true;
                     }
                     osc_events.push(osc);
@@ -653,7 +659,8 @@ mod tests {
                     if matches!(
                         osc,
                         Osc133Event::CommandFinished {
-                            exit_code: Some(42)
+                            exit_code: Some(42),
+                            duration_us: Some(_)
                         }
                     ) {
                         saw_fail_finish = true;

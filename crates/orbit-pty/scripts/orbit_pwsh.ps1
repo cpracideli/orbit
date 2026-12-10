@@ -7,6 +7,7 @@ if ($global:__OrbitShellIntegrationLoaded) {
 $global:__OrbitShellIntegrationLoaded = $true
 $global:__OrbitInCommand = $false
 $global:__OrbitPrevLastExitCode = $null
+$global:__OrbitStartTicks = $null
 
 function global:__OrbitEscapeOsc {
     param([string]$Value)
@@ -32,6 +33,7 @@ try {
                     $bel = [char]0x07
                     $encoded = __OrbitEscapeOsc $line
                     $global:__OrbitInCommand = $true
+                    $global:__OrbitStartTicks = [System.Diagnostics.Stopwatch]::GetTimestamp()
                     [Console]::Write("$esc]133;E;$encoded$bel$esc]133;C$bel")
                 }
                 if ($null -ne $global:__OrbitOrigAddToHistory) {
@@ -52,6 +54,7 @@ try {
                     $bel = [char]0x07
                     $encoded = __OrbitEscapeOsc $line
                     $global:__OrbitInCommand = $true
+                    $global:__OrbitStartTicks = [System.Diagnostics.Stopwatch]::GetTimestamp()
                     [Console]::Write("$esc]133;E;$encoded$bel$esc]133;C$bel")
                 }
             }
@@ -84,8 +87,19 @@ function global:prompt {
         } else {
             $ec = 0
         }
-        $prefix += "$esc]133;D;$ec$bel"
+        if ($null -ne $global:__OrbitStartTicks) {
+            $elapsedTicks = [System.Diagnostics.Stopwatch]::GetTimestamp() - $global:__OrbitStartTicks
+            if ($elapsedTicks -ge 0) {
+                $durationUs = [long](([decimal]$elapsedTicks * 1000000) / [decimal][System.Diagnostics.Stopwatch]::Frequency)
+                $prefix += "$esc]133;D;$ec;dur_us=$durationUs$bel"
+            } else {
+                $prefix += "$esc]133;D;$ec$bel"
+            }
+        } else {
+            $prefix += "$esc]133;D;$ec$bel"
+        }
         $global:__OrbitInCommand = $false
+        $global:__OrbitStartTicks = $null
     }
     $global:__OrbitPrevLastExitCode = $origLastExitCode
 

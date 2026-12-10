@@ -10267,8 +10267,11 @@ fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {
                 session.start_block(cmd);
             }
         }
-        Osc133Event::CommandFinished { exit_code } => {
-            session.finish_active_block(exit_code);
+        Osc133Event::CommandFinished {
+            exit_code,
+            duration_us,
+        } => {
+            session.finish_active_block_with_duration(exit_code, duration_us);
         }
         Osc133Event::CwdChanged(cwd) => {
             session.cwd = PathBuf::from(cwd);
@@ -10597,7 +10600,13 @@ mod tests {
             },
         );
         apply_osc133_to_session(session, Osc133Event::Text("all green\n".to_string()));
-        apply_osc133_to_session(session, Osc133Event::CommandFinished { exit_code: Some(0) });
+        apply_osc133_to_session(
+            session,
+            Osc133Event::CommandFinished {
+                exit_code: Some(0),
+                duration_us: Some(37),
+            },
+        );
         apply_osc133_to_session(
             session,
             Osc133Event::CwdChanged("/home/dev/orbit".to_string()),
@@ -10607,6 +10616,7 @@ mod tests {
         assert_eq!(session.blocks[0].command, "cargo test");
         assert_eq!(session.blocks[0].output, "all green\n");
         assert_eq!(session.blocks[0].status, BlockStatus::Succeeded);
+        assert_eq!(session.blocks[0].duration_us, Some(37));
         assert_eq!(session.cwd, PathBuf::from("/home/dev/orbit"));
     }
 

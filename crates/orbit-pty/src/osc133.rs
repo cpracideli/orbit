@@ -11,8 +11,11 @@ pub enum Osc133Event {
     CommandLine(String),
     /// `OSC 133 ; C [; <cmd>]` / `OSC 633 ; C` - Command submitted / start of command output.
     CommandExecuted { command: Option<String> },
-    /// `OSC 133 ; D [; exit_code]` / `OSC 633 ; D [; exit_code]` - End of command output.
-    CommandFinished { exit_code: Option<i32> },
+    /// `OSC 133 ; D [; exit_code] [; dur_us=<micros>]` - End of command output.
+    CommandFinished {
+        exit_code: Option<i32>,
+        duration_us: Option<u64>,
+    },
     /// `OSC 7 ; file://host/path` or `OSC 633 ; P ; Cwd=<path>` - Current working directory update.
     CwdChanged(String),
     /// Plain text output stripped of ANSI CSI escape codes.
@@ -196,9 +199,18 @@ fn parse_semantic_osc(code: &[u8], rest: &[&[u8]]) -> Option<Osc133Event> {
             let exit_code = rest
                 .get(1)
                 .and_then(|raw| std::str::from_utf8(raw).ok())
-                .and_then(|s| s.split(';').next())
                 .and_then(|s| s.trim().parse::<i32>().ok());
-            Some(Osc133Event::CommandFinished { exit_code })
+            let duration_us = rest.iter().find_map(|raw| {
+                std::str::from_utf8(raw)
+                    .ok()?
+                    .strip_prefix("dur_us=")?
+                    .parse::<u64>()
+                    .ok()
+            });
+            Some(Osc133Event::CommandFinished {
+                exit_code,
+                duration_us,
+            })
         }
         b"P" => {
             for prop in &rest[1..] {
@@ -342,7 +354,10 @@ mod tests {
                 Osc133Event::CommandLine("echo orbit".to_string()),
                 Osc133Event::CommandExecuted { command: None },
                 Osc133Event::Text("orbit\n".to_string()),
-                Osc133Event::CommandFinished { exit_code: Some(0) },
+                Osc133Event::CommandFinished {
+                    exit_code: Some(0),
+                    duration_us: None,
+                },
             ]
         );
     }
@@ -361,7 +376,8 @@ mod tests {
                 },
                 Osc133Event::Text("error: missing file\n".to_string()),
                 Osc133Event::CommandFinished {
-                    exit_code: Some(127)
+                    exit_code: Some(127),
+                    duration_us: None,
                 },
             ]
         );
@@ -412,7 +428,10 @@ mod tests {
 
         assert_eq!(
             events,
-            vec![Osc133Event::CommandFinished { exit_code: None }]
+            vec![Osc133Event::CommandFinished {
+                exit_code: None,
+                duration_us: None,
+            }]
         );
     }
 
@@ -438,9 +457,53 @@ mod tests {
         assert_eq!(raw[located[0].byte_offset], 0x07);
         assert_eq!(
             located[1].event,
-            Osc133Event::CommandFinished { exit_code: Some(2) }
+            Osc133Event::CommandFinished {
+                exit_code: Some(2),
+                duration_us: None,
+            }
         );
         assert_eq!(raw[located[1].byte_offset], 0x07);
         assert!(located[0].byte_offset < located[1].byte_offset);
+    }
+
+    #[test]
+    fn parses_shell_measured_duration_and_preserves_legacy_markers() {
+        let mut parser = Osc133Parser::new();
+        let events = parser
+            .feed(b"\x1b]133;D;0;dur_us=845\x07\x1b]133;D;7\x07\x1b]133;D;0;dur_us=invalid\x07");
+
+        assert_eq!(
+            events,
+            vec![
+                Osc133Event::CommandFinished {
+                    exit_code: Some(0),
+                    duration_us: Some(845),
+                },
+                Osc133Event::CommandFinished {
+                    exit_code: Some(7),
+                    duration_us: None,
+                },
+                Osc133Event::CommandFinished {
+                    exit_code: Some(0),
+                    duration_us: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_high_resolution_duration_when_start_and_finish_markers_share_one_chunk() {
+        let mut parser = Osc133Parser::new();
+        let events = parser.feed_markers_with_offsets(b"\x1b]133;C\x07\x1b]133;D;0;dur_us=73\x07");
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[1].event,
+            Osc133Event::CommandFinished {
+                exit_code: Some(0),
+                duration_us: Some(73),
+            }
+        );
+        assert!(events[0].byte_offset < events[1].byte_offset);
     }
 }

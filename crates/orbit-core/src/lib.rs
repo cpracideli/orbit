@@ -138,6 +138,10 @@ pub struct CommandBlock {
     pub output_end_line: Option<i64>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// High-resolution command duration in microseconds measured by shell integration
+    /// (e.g. `OSC 133;D;<exit>;dur_us=<micros>`), when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_us: Option<u64>,
 }
 
 impl CommandBlock {
@@ -160,6 +164,7 @@ impl CommandBlock {
             output_end_line: None,
             started_at,
             finished_at: None,
+            duration_us: None,
         }
     }
 
@@ -182,16 +187,30 @@ impl CommandBlock {
     }
 
     pub fn finish_at(&mut self, exit_code: Option<i32>, finished_at: DateTime<Utc>) {
+        self.finish_at_with_duration(exit_code, finished_at, None);
+    }
+
+    pub fn finish_at_with_duration(
+        &mut self,
+        exit_code: Option<i32>,
+        finished_at: DateTime<Utc>,
+        duration_us: Option<u64>,
+    ) {
         self.exit_code = exit_code;
         self.status = match exit_code {
             Some(0) | None => BlockStatus::Succeeded,
             Some(code) => BlockStatus::Failed(code),
         };
         self.finished_at = Some(finished_at);
+        self.duration_us = duration_us;
     }
 
-    /// Elapsed duration between `started_at` and `finished_at` (or `now` if still running).
+    /// Elapsed duration between `started_at` and `finished_at` (or `now` if still running),
+    /// preferring high-resolution shell-measured `duration_us` when present.
     pub fn duration_at(&self, now: DateTime<Utc>) -> Duration {
+        if let Some(us) = self.duration_us {
+            return Duration::microseconds(us.min(i64::MAX as u64) as i64);
+        }
         let end = self.finished_at.unwrap_or(now);
         let delta = end.signed_duration_since(self.started_at);
         if delta < Duration::zero() {
@@ -201,9 +220,30 @@ impl CommandBlock {
         }
     }
 
-    /// Human-readable compact duration string (e.g. `12ms`, `1.4s`, `2m 05s`).
+    /// Human-readable compact duration string (e.g. `<1ms`, `12ms`, `1.4s`, `2m 05s`).
+    ///
+    /// Displays `<1ms` when a real sub-millisecond duration was measured (either via shell
+    /// integration `duration_us` or sub-millisecond wall/monotonic delta > 0), while keeping
+    /// `0ms` when no duration could be distinguished (e.g. legacy markers without timestamps
+    /// arriving in the exact same read, or a freshly started running block).
     pub fn format_duration(&self, now: DateTime<Utc>) -> String {
-        format_duration_ms(self.duration_at(now).num_milliseconds())
+        if let Some(us) = self.duration_us {
+            return format_duration_us(us);
+        }
+        let delta = self.duration_at(now);
+        if delta > Duration::zero() && delta < Duration::milliseconds(1) {
+            return "<1ms".to_string();
+        }
+        format_duration_ms(delta.num_milliseconds())
+    }
+}
+
+/// Format a measured duration in microseconds. Real sub-millisecond durations format as `<1ms`.
+pub fn format_duration_us(us: u64) -> String {
+    if us < 1_000 {
+        "<1ms".to_string()
+    } else {
+        format_duration_ms((us / 1_000).min(i64::MAX as u64) as i64)
     }
 }
 
@@ -311,8 +351,16 @@ impl Session {
     }
 
     pub fn finish_active_block(&mut self, exit_code: Option<i32>) {
+        self.finish_active_block_with_duration(exit_code, None);
+    }
+
+    pub fn finish_active_block_with_duration(
+        &mut self,
+        exit_code: Option<i32>,
+        duration_us: Option<u64>,
+    ) {
         if let Some(block) = self.active_block_mut() {
-            block.finish(exit_code);
+            block.finish_at_with_duration(exit_code, Utc::now(), duration_us);
         }
         self.active_block_id = None;
     }
@@ -590,6 +638,10 @@ mod tests {
             block.format_duration(start + Duration::seconds(999)),
             "2m 05s"
         );
+        block.finish_at_with_duration(Some(0), start, Some(999));
+        assert_eq!(block.format_duration(start), "<1ms");
+        block.finish_at_with_duration(Some(0), start, Some(1_000));
+        assert_eq!(block.format_duration(start), "1ms");
         assert_eq!(format_duration_ms(3_720_000), "1h 02m");
     }
 }

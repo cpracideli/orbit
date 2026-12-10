@@ -146,7 +146,7 @@ impl BlockTracker {
                 let mut changed = false;
                 let mut finished = false;
                 if self.active_block_idx.is_some() {
-                    self.finish_active_block(emulator, None, now);
+                    self.finish_active_block(emulator, None, None, now);
                     changed = true;
                     finished = true;
                 }
@@ -197,7 +197,7 @@ impl BlockTracker {
 
                 let mut finished = false;
                 if self.active_block_idx.is_some() {
-                    self.finish_active_block(emulator, None, now);
+                    self.finish_active_block(emulator, None, None, now);
                     finished = true;
                 }
 
@@ -215,12 +215,15 @@ impl BlockTracker {
                 self.push_block(block);
                 (true, finished, None)
             }
-            Osc133Event::CommandFinished { exit_code } => {
+            Osc133Event::CommandFinished {
+                exit_code,
+                duration_us,
+            } => {
                 if emulator.is_alt_screen() {
                     return (false, false, None);
                 }
                 if self.active_block_idx.is_some() {
-                    self.finish_active_block(emulator, exit_code, now);
+                    self.finish_active_block(emulator, exit_code, duration_us, now);
                     (true, true, None)
                 } else {
                     (false, false, None)
@@ -246,6 +249,7 @@ impl BlockTracker {
         &mut self,
         emulator: &TerminalEmulator,
         exit_code: Option<i32>,
+        duration_us: Option<u64>,
         now: DateTime<Utc>,
     ) {
         let Some(idx) = self.active_block_idx.take() else {
@@ -278,7 +282,7 @@ impl BlockTracker {
         if let Some(extracted) = extract_block_output_from_grid(emulator, block) {
             block.output = extracted;
         }
-        block.finish_at(exit_code, now);
+        block.finish_at_with_duration(exit_code, now, duration_us);
     }
 
     /// Extract the output text of `block` directly from the `alacritty_terminal` grid/scrollback,
@@ -646,5 +650,16 @@ mod tests {
         );
         let block = &tracker.blocks()[0];
         assert_eq!(block.format_duration(t0 + Duration::hours(1)), "0ms");
+
+        tracker.clear();
+        tracker.feed_at(
+            &mut emu,
+            "\x1b]133;A\x07$ \x1b]133;B\x07:\r\n\x1b]133;E;:\x07\x1b]133;C\x07\x1b]133;D;0;dur_us=450\x07\x1b]133;A\x07$ "
+                .as_bytes(),
+            t0,
+        );
+        let measured = &tracker.blocks()[0];
+        assert_eq!(measured.duration_us, Some(450));
+        assert_eq!(measured.format_duration(t0 + Duration::hours(1)), "<1ms");
     }
 }

@@ -259,6 +259,8 @@ pub struct PersistedBlock {
     pub cwd: Option<String>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_us: Option<u64>,
 }
 
 impl PersistedBlock {
@@ -278,6 +280,7 @@ impl PersistedBlock {
             cwd: block.cwd.clone(),
             started_at: block.started_at,
             finished_at: block.finished_at,
+            duration_us: block.duration_us,
         })
     }
 
@@ -297,6 +300,7 @@ impl PersistedBlock {
             output_end_line: None,
             started_at: self.started_at,
             finished_at: self.finished_at,
+            duration_us: self.duration_us,
         }
     }
 
@@ -1026,7 +1030,7 @@ theme = "dark"
         let mut block_ok = CommandBlock::new_at("cargo test", t0);
         block_ok.cwd = Some("/home/dev/orbit".to_string());
         block_ok.output = "test result: ok. 42 passed".to_string();
-        block_ok.finish_at(Some(0), t0 + Duration::milliseconds(850));
+        block_ok.finish_at_with_duration(Some(0), t0 + Duration::milliseconds(850), Some(850_000));
 
         let mut block_err = CommandBlock::new_at("false", t0 + Duration::seconds(5));
         block_err.finish_at(Some(1), t0 + Duration::seconds(6));
@@ -1127,6 +1131,7 @@ theme = "dark"
         assert_eq!(restored_block.output, "test result: ok. 42 passed");
         assert_eq!(restored_block.exit_code, Some(0));
         assert_eq!(restored_block.status, BlockStatus::Succeeded);
+        assert_eq!(restored_block.duration_us, Some(850_000));
         assert_eq!(restored_block.output_start_line, None);
 
         let _ = fs::remove_dir_all(&dir);

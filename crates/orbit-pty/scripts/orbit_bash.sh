@@ -14,6 +14,7 @@ __ORBIT_SHELL_INTEGRATION_LOADED=1
 __orbit_in_command=0
 __orbit_at_prompt=0
 __orbit_last_hist_num=""
+__orbit_start_us=""
 
 __orbit_escape() {
     local s="$1"
@@ -72,8 +73,21 @@ __orbit_precmd_start() {
     __orbit_at_prompt=0
 
     if [ "$__orbit_in_command" = "1" ]; then
-        printf '\033]133;D;%d\007' "$__orbit_exit"
+        local __orbit_start_us="${__orbit_start_us//./}"
+        local __orbit_end_us="${EPOCHREALTIME:-}"
+        __orbit_end_us="${__orbit_end_us//./}"
+        if [[ "$__orbit_start_us" =~ ^[0-9]+$ && "$__orbit_end_us" =~ ^[0-9]+$ ]]; then
+            local __orbit_duration_us=$((__orbit_end_us - __orbit_start_us))
+            if (( __orbit_duration_us >= 0 )); then
+                printf '\033]133;D;%d;dur_us=%s\007' "$__orbit_exit" "$__orbit_duration_us"
+            else
+                printf '\033]133;D;%d\007' "$__orbit_exit"
+            fi
+        else
+            printf '\033]133;D;%d\007' "$__orbit_exit"
+        fi
         __orbit_in_command=0
+        __orbit_start_us=""
     fi
 
     return "$__orbit_exit"
@@ -117,7 +131,11 @@ fi
 # Prefer PS0 on Bash 4.4+ (handles subshells like `(exit 42)` and avoids DEBUG trap conflicts);
 # fall back to chained DEBUG trap on older Bash (e.g. Bash 3.2).
 if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )) && shopt -q promptvars; then
-    PS0="${PS0:-}"'${__orbit_in_command:$((__orbit_in_command=1)):0}$(__orbit_ps0_emit)'
+    if [ -n "${EPOCHREALTIME:-}" ]; then
+        PS0="${PS0:-}"'${__orbit_in_command:$((__orbit_in_command=1, __orbit_start_us=${EPOCHREALTIME/./})):0}$(__orbit_ps0_emit)'
+    else
+        PS0="${PS0:-}"'${__orbit_in_command:$((__orbit_in_command=1)):0}$(__orbit_ps0_emit)'
+    fi
 else
     __orbit_orig_debug_trap=""
     __orbit_raw_debug_trap="$(trap -p DEBUG 2>/dev/null || true)"
@@ -141,6 +159,7 @@ else
             esac
             __orbit_at_prompt=0
             __orbit_in_command=1
+            __orbit_start_us="${EPOCHREALTIME:-}"
             __orbit_capture_command
             __orbit_escape "$__orbit_captured_cmd"
             printf '\033]133;E;%s\007\033]133;C\007' "$__orbit_escaped"

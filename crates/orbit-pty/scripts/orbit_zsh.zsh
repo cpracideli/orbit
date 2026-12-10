@@ -9,6 +9,8 @@ fi
 
 __ORBIT_SHELL_INTEGRATION_LOADED=1
 __orbit_in_command=0
+__orbit_start_us=""
+zmodload zsh/datetime 2>/dev/null || true
 
 autoload -Uz add-zsh-hook
 
@@ -24,8 +26,21 @@ __orbit_escape() {
 __orbit_precmd_start() {
     local __orbit_exit=$?
     if (( __orbit_in_command )); then
-        printf '\033]133;D;%d\007' "$__orbit_exit"
+        local __orbit_start="${__orbit_start_us//./}"
+        local __orbit_end="${EPOCHREALTIME:-}"
+        __orbit_end="${__orbit_end//./}"
+        if [[ "$__orbit_start" =~ '^[0-9]+$' && "$__orbit_end" =~ '^[0-9]+$' ]]; then
+            local __orbit_duration_us=$((__orbit_end - __orbit_start))
+            if (( __orbit_duration_us >= 0 )); then
+                printf '\033]133;D;%d;dur_us=%s\007' "$__orbit_exit" "$__orbit_duration_us"
+            else
+                printf '\033]133;D;%d\007' "$__orbit_exit"
+            fi
+        else
+            printf '\033]133;D;%d\007' "$__orbit_exit"
+        fi
         __orbit_in_command=0
+        __orbit_start_us=""
     fi
     return "$__orbit_exit"
 }
@@ -46,6 +61,7 @@ __orbit_precmd_end() {
 
 __orbit_preexec() {
     __orbit_in_command=1
+    __orbit_start_us="${EPOCHREALTIME:-}"
     __orbit_escape "$1"
     printf '\033]133;E;%s\007\033]133;C\007' "$REPLY"
 }

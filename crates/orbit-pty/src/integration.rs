@@ -551,6 +551,8 @@ mod tests {
         assert!(BASH_INTEGRATION_SCRIPT.contains("133;C"));
         assert!(BASH_INTEGRATION_SCRIPT.contains("133;D;"));
         assert!(BASH_INTEGRATION_SCRIPT.contains("133;E;"));
+        assert!(BASH_INTEGRATION_SCRIPT.contains("dur_us="));
+        assert!(BASH_INTEGRATION_SCRIPT.contains("EPOCHREALTIME"));
         assert!(BASH_INTEGRATION_SCRIPT.contains("PROMPT_COMMAND"));
 
         assert!(ZSH_INTEGRATION_SCRIPT.contains("133;A"));
@@ -558,6 +560,8 @@ mod tests {
         assert!(ZSH_INTEGRATION_SCRIPT.contains("133;C"));
         assert!(ZSH_INTEGRATION_SCRIPT.contains("133;D;"));
         assert!(ZSH_INTEGRATION_SCRIPT.contains("133;E;"));
+        assert!(ZSH_INTEGRATION_SCRIPT.contains("dur_us="));
+        assert!(ZSH_INTEGRATION_SCRIPT.contains("EPOCHREALTIME"));
         assert!(ZSH_INTEGRATION_SCRIPT.contains("precmd"));
         assert!(ZSH_INTEGRATION_SCRIPT.contains("preexec"));
 
@@ -569,6 +573,8 @@ mod tests {
         assert!(PWSH_INTEGRATION_SCRIPT.contains("133;C"));
         assert!(PWSH_INTEGRATION_SCRIPT.contains("133;D;"));
         assert!(PWSH_INTEGRATION_SCRIPT.contains("133;E;"));
+        assert!(PWSH_INTEGRATION_SCRIPT.contains("dur_us="));
+        assert!(PWSH_INTEGRATION_SCRIPT.contains("Stopwatch"));
         assert!(PWSH_INTEGRATION_SCRIPT.contains("__OrbitOrigPrompt"));
         assert!(PWSH_INTEGRATION_SCRIPT.contains("AddToHistoryHandler"));
     }
