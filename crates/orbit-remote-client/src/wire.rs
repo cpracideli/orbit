@@ -55,6 +55,76 @@ pub enum DesktopToRelay {
     RevokeDevice { device_id: String },
     /// Forwards an end-to-end encrypted envelope to a connected device.
     Envelope(RelayEnvelope),
+    /// Asks the relay to send a content-free Web Push wake-up to the given
+    /// authorized devices. Nothing is forwarded to the devices over the relay.
+    NotifyPush {
+        device_ids: Vec<String>,
+        reason: PushReason,
+    },
+}
+
+/// Why a Web Push wake-up is being requested. Only used for relay-side logs;
+/// the push itself carries no payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushReason {
+    AwaitingInput,
+    Done,
+}
+
+/// Browser Web Push subscription (`PushSubscription.toJSON()` fields).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushSubscription {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+}
+
+/// Why a [`PushSubscription`] was rejected.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PushSubscriptionError {
+    #[error("push endpoint must be a valid https URL")]
+    InvalidEndpoint,
+    #[error("push key `{0}` is not valid base64url")]
+    InvalidKey(&'static str),
+}
+
+const MAX_PUSH_ENDPOINT_LEN: usize = 2048;
+
+impl PushSubscription {
+    /// Validates the subscription shape. `allow_insecure` additionally accepts
+    /// plain `http://` endpoints (tests / local push stubs only).
+    pub fn validate(&self, allow_insecure: bool) -> Result<(), PushSubscriptionError> {
+        let ep = self.endpoint.as_str();
+        let rest = if let Some(r) = ep.strip_prefix("https://") {
+            r
+        } else if let (true, Some(r)) = (allow_insecure, ep.strip_prefix("http://")) {
+            r
+        } else {
+            return Err(PushSubscriptionError::InvalidEndpoint);
+        };
+        let host_part = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if ep.len() > MAX_PUSH_ENDPOINT_LEN
+            || host_part.is_empty()
+            || host_part.contains('@')
+            || ep.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(PushSubscriptionError::InvalidEndpoint);
+        }
+        if !is_b64url(&self.p256dh, 65, 128) {
+            return Err(PushSubscriptionError::InvalidKey("p256dh"));
+        }
+        if !is_b64url(&self.auth, 8, 64) {
+            return Err(PushSubscriptionError::InvalidKey("auth"));
+        }
+        Ok(())
+    }
+}
+
+fn is_b64url(s: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'=')
 }
 
 /// Messages sent from the relay to the Orbit desktop client (`/ws/desktop`).
@@ -96,6 +166,9 @@ pub enum RelayToDesktop {
     DeviceDisconnected { device_id: String },
     /// End-to-end encrypted envelope forwarded from a connected device.
     Envelope(RelayEnvelope),
+    /// Outcome of a [`DesktopToRelay::NotifyPush`]: how many push services
+    /// accepted the wake-up.
+    NotifyPushResult { delivered: u32 },
     /// Relay-level error notification.
     Error { code: String, message: String },
 }
@@ -125,6 +198,11 @@ pub enum DeviceToRelay {
     AuthProof { proof: String },
     /// End-to-end encrypted envelope addressed to the desktop.
     Envelope(RelayEnvelope),
+    /// Registers (or replaces) this device's Web Push subscription. Only the
+    /// authenticated device itself can register for its own `device_id`.
+    RegisterPush { subscription: PushSubscription },
+    /// Removes this device's Web Push subscription.
+    UnregisterPush,
 }
 
 /// Messages sent from the relay to a mobile device (`/ws/device`).
@@ -154,6 +232,8 @@ pub enum RelayToDevice {
     DesktopDisconnected,
     /// End-to-end encrypted envelope forwarded from the desktop.
     Envelope(RelayEnvelope),
+    /// Web Push subscription stored by the relay (in memory).
+    PushRegistered,
     /// Relay-level error notification.
     Error { code: String, message: String },
 }
@@ -361,6 +441,67 @@ mod tests {
             "ws://127.0.0.1:8787/ws/desktop"
         );
         assert!(to_ws_endpoint("ftp://example.com", "/ws/desktop").is_err());
+    }
+
+    fn sample_sub(endpoint: &str) -> PushSubscription {
+        PushSubscription {
+            endpoint: endpoint.to_string(),
+            p256dh: "B".repeat(87),
+            auth: "a-_".repeat(7),
+        }
+    }
+
+    #[test]
+    fn push_subscription_validation() {
+        assert!(sample_sub("https://push.example.com/send/abc")
+            .validate(false)
+            .is_ok());
+        assert_eq!(
+            sample_sub("http://push.example.com/x").validate(false),
+            Err(PushSubscriptionError::InvalidEndpoint)
+        );
+        assert!(sample_sub("http://127.0.0.1:9/x").validate(true).is_ok());
+        for bad in [
+            "https://",
+            "https://u@h/x",
+            "https:///x",
+            "ftp://a/b",
+            "https://a b/c",
+        ] {
+            assert!(sample_sub(bad).validate(false).is_err(), "{bad}");
+        }
+        let mut s = sample_sub("https://p.example.com/x");
+        s.auth = "not base64!".into();
+        assert_eq!(
+            s.validate(false),
+            Err(PushSubscriptionError::InvalidKey("auth"))
+        );
+        let mut s = sample_sub("https://p.example.com/x");
+        s.p256dh = "short".into();
+        assert_eq!(
+            s.validate(false),
+            Err(PushSubscriptionError::InvalidKey("p256dh"))
+        );
+        let mut s = sample_sub("https://p.example.com/");
+        s.endpoint.push_str(&"a".repeat(3000));
+        assert!(s.validate(false).is_err());
+    }
+
+    #[test]
+    fn push_frames_roundtrip() {
+        let m = DeviceToRelay::RegisterPush {
+            subscription: sample_sub("https://p.example.com/x"),
+        };
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["type"], "register_push");
+        assert_eq!(serde_json::from_value::<DeviceToRelay>(v).unwrap(), m);
+        let n = DesktopToRelay::NotifyPush {
+            device_ids: vec!["d1".into()],
+            reason: PushReason::AwaitingInput,
+        };
+        let v = serde_json::to_value(&n).unwrap();
+        assert_eq!(v["reason"], "awaiting_input");
+        assert_eq!(serde_json::from_value::<DesktopToRelay>(v).unwrap(), n);
     }
 
     #[test]

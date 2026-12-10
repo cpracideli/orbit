@@ -25,6 +25,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tracing::{debug, info, warn};
 
 use crate::config::RelayConfig;
+use crate::push::{self, PushOutcome};
 use crate::rate_limit::TokenBucket;
 use crate::state::{OutboundSignal, RawFrameTap, RelayState};
 
@@ -45,6 +46,7 @@ pub fn build_router(state: Arc<RelayState>) -> Router {
 
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/push/public-key", get(push_public_key))
         .route("/ws/desktop", get(ws_desktop_upgrade))
         .route("/ws/device", get(ws_device_upgrade))
         .fallback_service(static_service)
@@ -102,6 +104,51 @@ async fn healthz() -> Json<HealthResponse> {
         version: env!("CARGO_PKG_VERSION"),
         protocol_version: PROTOCOL_VERSION,
     })
+}
+
+#[derive(Serialize)]
+struct PushKeyResponse {
+    public_key: String,
+}
+
+/// Public VAPID key the PWA passes to `pushManager.subscribe`.
+async fn push_public_key(State(state): State<Arc<RelayState>>) -> impl IntoResponse {
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(PushKeyResponse {
+            public_key: state.vapid.public_key_b64().to_string(),
+        }),
+    )
+}
+
+/// Sends the content-free pushes for a desktop `NotifyPush` and reports the
+/// number accepted by push services back to the desktop.
+fn spawn_notify_push(
+    state: Arc<RelayState>,
+    desktop_id: String,
+    targets: Vec<(String, orbit_remote_client::wire::PushSubscription)>,
+    reply: mpsc::UnboundedSender<OutboundSignal>,
+) {
+    tokio::spawn(async move {
+        let now = chrono::Utc::now().timestamp();
+        let sends = targets
+            .iter()
+            .map(|(_, sub)| push::send_push(&state.push_http, &state.vapid, &sub.endpoint, now));
+        let outcomes = futures_util::future::join_all(sends).await;
+        let mut delivered = 0u32;
+        for ((device_id, sub), outcome) in targets.iter().zip(outcomes) {
+            match outcome {
+                PushOutcome::Delivered => delivered += 1,
+                PushOutcome::Gone => {
+                    state.drop_push_if_endpoint(&desktop_id, device_id, &sub.endpoint)
+                }
+                PushOutcome::Failed => {}
+            }
+        }
+        if let Ok(txt) = serde_json::to_string(&RelayToDesktop::NotifyPushResult { delivered }) {
+            let _ = reply.send(OutboundSignal::Text(txt));
+        }
+    });
 }
 
 async fn ws_desktop_upgrade(
@@ -348,6 +395,20 @@ async fn handle_desktop_socket(mut socket: WebSocket, state: Arc<RelayState>) {
                             }
                             DesktopToRelay::RevokeDevice { device_id } => {
                                 state.revoke_device(&desktop_id, conn_id, &device_id);
+                            }
+                            DesktopToRelay::NotifyPush { device_ids, reason } => {
+                                match state.prepare_notify_push(&desktop_id, conn_id, &device_ids) {
+                                    Ok(targets) => {
+                                        debug!(desktop_id = %desktop_id, ?reason, targets = targets.len(), "notify push");
+                                        spawn_notify_push(state.clone(), desktop_id.clone(), targets, out_tx.clone());
+                                    }
+                                    Err((code, message)) => {
+                                        let _ = send_sink_json(&mut ws_sink, &RelayToDesktop::Error {
+                                            code: code.to_string(),
+                                            message,
+                                        }).await;
+                                    }
+                                }
                             }
                             DesktopToRelay::Envelope(env) => {
                                 if let Err((code, message)) = state.route_desktop_to_device(&desktop_id, conn_id, env) {
@@ -709,6 +770,29 @@ async fn handle_device_socket(mut socket: WebSocket, state: Arc<RelayState>) {
                                         message,
                                     }).await;
                                 }
+                            }
+                            DeviceToRelay::RegisterPush { subscription } => {
+                                let allow_insecure = state.config.push_allow_insecure_endpoints;
+                                let result = subscription
+                                    .validate(allow_insecure)
+                                    .map_err(|e| (relay_error_codes::INVALID_MESSAGE, e.to_string()))
+                                    .and_then(|()| {
+                                        if !allow_insecure && push::is_internal_host(&subscription.endpoint) {
+                                            Err((relay_error_codes::INVALID_MESSAGE, "push endpoint host not allowed".to_string()))
+                                        } else {
+                                            state.register_push(&desktop_id, &device_id, conn_id, subscription)
+                                        }
+                                    });
+                                let _ = match result {
+                                    Ok(()) => send_sink_json(&mut ws_sink, &RelayToDevice::PushRegistered).await,
+                                    Err((code, message)) => send_sink_json(&mut ws_sink, &RelayToDevice::Error {
+                                        code: code.to_string(),
+                                        message,
+                                    }).await,
+                                };
+                            }
+                            DeviceToRelay::UnregisterPush => {
+                                state.unregister_push(&desktop_id, &device_id);
                             }
                             DeviceToRelay::Pair { .. }
                             | DeviceToRelay::Reconnect { .. }

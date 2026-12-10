@@ -10,17 +10,22 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use orbit_remote_client::wire::{
-    build_pairing_url, relay_error_codes, RelayEnvelope, RelayToDesktop, RelayToDevice,
+    build_pairing_url, relay_error_codes, PushSubscription, RelayEnvelope, RelayToDesktop,
+    RelayToDevice,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
 use tokio::sync::mpsc;
 
 use crate::config::RelayConfig;
+use crate::push::{self, PushRateLimiter, Vapid};
 
 const PAIR_CODE_ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const PAIR_CODE_LEN: usize = 8;
 const MAX_STORED_PAIR_CODES: usize = 1024;
+const MAX_PUSH_SUBSCRIPTIONS: usize = 4096;
+/// Maximum devices addressed by one `NotifyPush`.
+pub const MAX_NOTIFY_DEVICES: usize = 32;
 
 /// Optional debug tap called with every serialized envelope frame forwarded by
 /// the relay (used in integration tests to verify zero plaintext visibility).
@@ -59,6 +64,9 @@ struct PairingRecord {
 struct InnerState {
     desktops: HashMap<String, DesktopEntry>,
     pairing_codes: HashMap<String, PairingRecord>,
+    /// Web Push subscriptions by (desktop_id, device_id). In memory only.
+    push_subs: HashMap<(String, String), PushSubscription>,
+    push_limiter: PushRateLimiter,
 }
 
 /// Shared in-memory relay state.
@@ -66,13 +74,21 @@ pub struct RelayState {
     pub config: RelayConfig,
     next_conn_id: AtomicU64,
     inner: Mutex<InnerState>,
+    pub vapid: Vapid,
+    pub push_http: reqwest::Client,
     raw_frame_tap: Option<RawFrameTap>,
 }
 
 impl RelayState {
     pub fn new(config: RelayConfig, raw_frame_tap: Option<RawFrameTap>) -> Arc<Self> {
+        let vapid = Vapid::from_config(
+            config.vapid_private_key.as_ref().map(|k| k.expose()),
+            config.vapid_subject.as_deref(),
+        );
         Arc::new(Self {
             config,
+            vapid,
+            push_http: push::build_http_client(),
             next_conn_id: AtomicU64::new(1),
             inner: Mutex::new(InnerState::default()),
             raw_frame_tap,
@@ -484,7 +500,13 @@ impl RelayState {
             .filter(|id| !next.contains(*id))
             .cloned()
             .collect();
-        desktop.authorized_devices = next;
+        desktop.authorized_devices = next.clone();
+        guard
+            .push_subs
+            .retain(|(d, dev), _| d != desktop_id || next.contains(dev));
+        let Some(desktop) = guard.desktops.get_mut(desktop_id) else {
+            return;
+        };
         for id in revoked_ids {
             if let Some(dev) = desktop.connected_devices.remove(&id) {
                 send_device_msg(
@@ -508,6 +530,12 @@ impl RelayState {
             return;
         }
         desktop.authorized_devices.remove(device_id);
+        guard
+            .push_subs
+            .remove(&(desktop_id.to_string(), device_id.to_string()));
+        let Some(desktop) = guard.desktops.get_mut(desktop_id) else {
+            return;
+        };
 
         if let Some(dev) = desktop.connected_devices.remove(device_id) {
             send_device_msg(
@@ -558,6 +586,127 @@ impl RelayState {
                 },
             );
         }
+    }
+
+    /// Stores the Web Push subscription of an authorized, connected device.
+    pub fn register_push(
+        &self,
+        desktop_id: &str,
+        device_id: &str,
+        conn_id: u64,
+        sub: PushSubscription,
+    ) -> Result<(), (&'static str, String)> {
+        let mut guard = self.inner.lock().expect("relay state lock poisoned");
+        let desktop = guard.desktops.get(desktop_id).ok_or((
+            relay_error_codes::DESKTOP_OFFLINE,
+            "desktop is offline".to_string(),
+        ))?;
+        let live = desktop
+            .connected_devices
+            .get(device_id)
+            .is_some_and(|d| d.conn_id == conn_id);
+        if !live || !desktop.authorized_devices.contains(device_id) {
+            return Err((
+                relay_error_codes::UNAUTHORIZED,
+                "device is not authorized".to_string(),
+            ));
+        }
+        let key = (desktop_id.to_string(), device_id.to_string());
+        if !guard.push_subs.contains_key(&key) && guard.push_subs.len() >= MAX_PUSH_SUBSCRIPTIONS {
+            return Err((
+                relay_error_codes::RATE_LIMITED,
+                "too many push subscriptions".to_string(),
+            ));
+        }
+        guard.push_subs.insert(key, sub);
+        Ok(())
+    }
+
+    /// Removes a device's Web Push subscription.
+    pub fn unregister_push(&self, desktop_id: &str, device_id: &str) {
+        let mut guard = self.inner.lock().expect("relay state lock poisoned");
+        guard
+            .push_subs
+            .remove(&(desktop_id.to_string(), device_id.to_string()));
+        guard.push_limiter.forget(desktop_id, device_id);
+    }
+
+    /// Drops a subscription the push service reported as gone (only if it is
+    /// still the same endpoint, so a fresh re-subscription is not lost).
+    pub fn drop_push_if_endpoint(&self, desktop_id: &str, device_id: &str, endpoint: &str) {
+        let mut guard = self.inner.lock().expect("relay state lock poisoned");
+        let key = (desktop_id.to_string(), device_id.to_string());
+        if guard
+            .push_subs
+            .get(&key)
+            .is_some_and(|s| s.endpoint == endpoint)
+        {
+            guard.push_subs.remove(&key);
+        }
+    }
+
+    /// Validates a desktop's `NotifyPush` request and returns the
+    /// subscriptions to hit now (devices without a subscription or inside the
+    /// per-device rate-limit window are silently skipped).
+    pub fn prepare_notify_push(
+        &self,
+        desktop_id: &str,
+        conn_id: u64,
+        device_ids: &[String],
+    ) -> Result<Vec<(String, PushSubscription)>, (&'static str, String)> {
+        if device_ids.len() > MAX_NOTIFY_DEVICES {
+            return Err((
+                relay_error_codes::INVALID_MESSAGE,
+                "too many device_ids".to_string(),
+            ));
+        }
+        let mut guard = self.inner.lock().expect("relay state lock poisoned");
+        let desktop = guard
+            .desktops
+            .get(desktop_id)
+            .filter(|d| d.conn_id == conn_id)
+            .ok_or((
+                relay_error_codes::DESKTOP_OFFLINE,
+                "desktop is offline".to_string(),
+            ))?;
+        if let Some(bad) = device_ids
+            .iter()
+            .find(|id| !desktop.authorized_devices.contains(*id))
+        {
+            let _ = bad;
+            return Err((
+                relay_error_codes::UNAUTHORIZED,
+                "device is not authorized for this desktop".to_string(),
+            ));
+        }
+        let now = std::time::Instant::now();
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for id in device_ids {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
+            let Some(sub) = guard
+                .push_subs
+                .get(&(desktop_id.to_string(), id.clone()))
+                .cloned()
+            else {
+                continue;
+            };
+            if guard.push_limiter.allow(desktop_id, id, now) {
+                out.push((id.clone(), sub));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Number of stored push subscriptions (diagnostics/tests).
+    pub fn push_subscription_count(&self) -> usize {
+        self.inner
+            .lock()
+            .expect("relay state lock poisoned")
+            .push_subs
+            .len()
     }
 
     /// Routes an opaque encrypted envelope from desktop to a connected device.

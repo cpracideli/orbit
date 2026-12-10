@@ -23,8 +23,8 @@ use crate::crypto::{
     PeerRole,
 };
 use crate::wire::{
-    append_pairing_secret, parse_pairing_url, to_ws_endpoint, DesktopToRelay, RelayEnvelope,
-    RelayToDesktop,
+    append_pairing_secret, parse_pairing_url, to_ws_endpoint, DesktopToRelay, PushReason,
+    RelayEnvelope, RelayToDesktop,
 };
 use crate::ClientError;
 
@@ -91,6 +91,11 @@ enum DesktopCommand {
     },
     ListPairedDevices {
         reply: oneshot::Sender<Vec<PairedDevice>>,
+    },
+    NotifyPush {
+        device_ids: Vec<String>,
+        reason: PushReason,
+        reply: oneshot::Sender<Result<(), ClientError>>,
     },
     Close {
         reply: oneshot::Sender<Result<(), ClientError>>,
@@ -237,6 +242,26 @@ impl DesktopHandle {
         rx.await.map_err(|_| ClientError::Closed)?
     }
 
+    /// Asks the relay to send a content-free Web Push wake-up to `device_ids`.
+    /// Resolves once the request was written to the relay; the relay applies
+    /// its own per-device rate limit and silently skips devices without a
+    /// push subscription.
+    pub async fn notify_push(
+        &self,
+        device_ids: Vec<String>,
+        reason: PushReason,
+    ) -> Result<(), ClientError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(DesktopCommand::NotifyPush {
+                device_ids,
+                reason,
+                reply,
+            })
+            .map_err(|_| ClientError::Closed)?;
+        rx.await.map_err(|_| ClientError::Closed)?
+    }
+
     /// Returns a snapshot of the currently authorized paired devices suitable
     /// for persisting to disk via `serde`.
     pub async fn paired_devices(&self) -> Vec<PairedDevice> {
@@ -362,6 +387,13 @@ async fn desktop_loop(
                         let mut list: Vec<PairedDevice> = paired_devices.values().cloned().collect();
                         list.sort_by(|a, b| a.paired_at.cmp(&b.paired_at).then_with(|| a.device_id.cmp(&b.device_id)));
                         let _ = reply.send(list);
+                    }
+                    DesktopCommand::NotifyPush { device_ids, reason, reply } => {
+                        let res = send_desktop_msg(
+                            &mut ws,
+                            &DesktopToRelay::NotifyPush { device_ids, reason },
+                        ).await;
+                        let _ = reply.send(res);
                     }
                     DesktopCommand::Close { reply } => {
                         let res = ws.close(None).await.map_err(ClientError::from);
@@ -526,7 +558,9 @@ async fn desktop_loop(
                                 }
                                 let _ = event_tx.send(DesktopEvent::Error(format!("{code}: {message}")));
                             }
-                            RelayToDesktop::Challenge { .. } | RelayToDesktop::Registered { .. } => {}
+                            RelayToDesktop::Challenge { .. }
+                            | RelayToDesktop::Registered { .. }
+                            | RelayToDesktop::NotifyPushResult { .. } => {}
                         }
                     }
                     Some(Ok(WsMessage::Ping(payload))) => {

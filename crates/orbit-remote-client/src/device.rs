@@ -18,7 +18,10 @@ use crate::crypto::{
     compute_pairing_proof, decode_key_b64, derive_identity_id, encode_key_b64, DeviceIdentity,
     E2eeSession, EphemeralKeypair, PeerRole,
 };
-use crate::wire::{parse_pairing_url, to_ws_endpoint, DeviceToRelay, RelayEnvelope, RelayToDevice};
+use crate::wire::{
+    parse_pairing_url, to_ws_endpoint, DeviceToRelay, PushSubscription, RelayEnvelope,
+    RelayToDevice,
+};
 use crate::ClientError;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,6 +35,8 @@ pub enum DeviceEvent {
     Revoked { reason: String },
     /// The desktop disconnected from the relay.
     DesktopDisconnected,
+    /// The relay stored this device's Web Push subscription.
+    PushRegistered,
     /// Non-fatal relay or cryptographic error notification.
     Error(String),
     /// The WebSocket connection to the relay closed.
@@ -41,6 +46,13 @@ pub enum DeviceEvent {
 enum DeviceCommand {
     Send {
         message: RemoteMessage,
+        reply: oneshot::Sender<Result<(), ClientError>>,
+    },
+    RegisterPush {
+        subscription: PushSubscription,
+        reply: oneshot::Sender<Result<(), ClientError>>,
+    },
+    UnregisterPush {
         reply: oneshot::Sender<Result<(), ClientError>>,
     },
     Close {
@@ -309,6 +321,28 @@ impl DeviceHandle {
         rx.await.map_err(|_| ClientError::Closed)?
     }
 
+    /// Registers this device's Web Push subscription with the relay. The relay
+    /// confirms with [`DeviceEvent::PushRegistered`].
+    pub async fn register_push(&self, subscription: PushSubscription) -> Result<(), ClientError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(DeviceCommand::RegisterPush {
+                subscription,
+                reply,
+            })
+            .map_err(|_| ClientError::Closed)?;
+        rx.await.map_err(|_| ClientError::Closed)?
+    }
+
+    /// Removes this device's Web Push subscription from the relay.
+    pub async fn unregister_push(&self) -> Result<(), ClientError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(DeviceCommand::UnregisterPush { reply })
+            .map_err(|_| ClientError::Closed)?;
+        rx.await.map_err(|_| ClientError::Closed)?
+    }
+
     /// Gracefully closes the WebSocket connection to the relay.
     pub async fn close(&self) -> Result<(), ClientError> {
         let (reply, rx) = oneshot::channel();
@@ -422,6 +456,14 @@ async fn device_loop(
                         };
                         let _ = reply.send(res);
                     }
+                    DeviceCommand::RegisterPush { subscription, reply } => {
+                        let res = send_device_msg(&mut ws, &DeviceToRelay::RegisterPush { subscription }).await;
+                        let _ = reply.send(res);
+                    }
+                    DeviceCommand::UnregisterPush { reply } => {
+                        let res = send_device_msg(&mut ws, &DeviceToRelay::UnregisterPush).await;
+                        let _ = reply.send(res);
+                    }
                     DeviceCommand::Close { reply } => {
                         let res = ws.close(None).await.map_err(ClientError::from);
                         let _ = reply.send(res);
@@ -471,7 +513,11 @@ async fn device_loop(
                             }
                             RelayToDevice::Challenge { .. }
                             | RelayToDevice::Paired { .. }
-                            | RelayToDevice::Ready { .. } => {}
+                            | RelayToDevice::Ready { .. }
+                            => {}
+                            RelayToDevice::PushRegistered => {
+                                let _ = event_tx.send(DeviceEvent::PushRegistered);
+                            }
                         }
                     }
                     Some(Ok(WsMessage::Ping(payload))) => {

@@ -20,6 +20,26 @@ pub const DEFAULT_MAX_PAIR_ATTEMPTS: u32 = 5;
 pub const DEFAULT_PING_INTERVAL_SECS: u64 = 30;
 pub const DEFAULT_PING_TIMEOUT_SECS: u64 = 60;
 
+/// String whose `Debug` output never reveals the value (keeps secrets out of logs).
+#[derive(Clone)]
+pub struct SecretString(String);
+
+impl SecretString {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretString(<redacted>)")
+    }
+}
+
 /// Runtime configuration for [`crate::RelayServer`].
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
@@ -49,6 +69,14 @@ pub struct RelayConfig {
     pub ping_interval: Duration,
     /// Maximum silence before a non-responsive WebSocket is closed.
     pub ping_timeout: Duration,
+    /// Base64url P-256 private scalar for VAPID (env: `ORBIT_VAPID_PRIVATE_KEY`).
+    /// When absent an ephemeral key is generated at startup.
+    pub vapid_private_key: Option<SecretString>,
+    /// VAPID `sub` claim (env: `ORBIT_VAPID_SUBJECT`, e.g. `mailto:you@example.com`).
+    pub vapid_subject: Option<String>,
+    /// Accept plain-http / loopback push endpoints. Never enabled from the
+    /// environment: only integration tests set it.
+    pub push_allow_insecure_endpoints: bool,
 }
 
 impl Default for RelayConfig {
@@ -64,6 +92,9 @@ impl Default for RelayConfig {
             max_pair_attempts: DEFAULT_MAX_PAIR_ATTEMPTS,
             ping_interval: Duration::from_secs(DEFAULT_PING_INTERVAL_SECS),
             ping_timeout: Duration::from_secs(DEFAULT_PING_TIMEOUT_SECS),
+            vapid_private_key: None,
+            vapid_subject: None,
+            push_allow_insecure_endpoints: false,
         }
     }
 }
@@ -98,6 +129,8 @@ impl RelayConfig {
             max_frame_bytes,
             rate_per_sec,
             max_devices_per_desktop,
+            vapid_private_key: env_string("ORBIT_VAPID_PRIVATE_KEY").map(SecretString::new),
+            vapid_subject: env_string("ORBIT_VAPID_SUBJECT"),
             ..Self::default()
         }
     }

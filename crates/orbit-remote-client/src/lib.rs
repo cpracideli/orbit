@@ -20,8 +20,8 @@ pub use crypto::{
 };
 pub use wire::{
     append_pairing_secret, build_pairing_url, parse_pairing_url, relay_error_codes, to_ws_endpoint,
-    DesktopToRelay, DeviceToRelay, PairingUrlError, ParsedPairingUrl, RelayEnvelope,
-    RelayToDesktop, RelayToDevice, PAIRING_URL_VERSION,
+    DesktopToRelay, DeviceToRelay, PairingUrlError, ParsedPairingUrl, PushReason, PushSubscription,
+    PushSubscriptionError, RelayEnvelope, RelayToDesktop, RelayToDevice, PAIRING_URL_VERSION,
 };
 
 #[cfg(feature = "client")]
