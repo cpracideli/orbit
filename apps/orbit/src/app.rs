@@ -63,6 +63,34 @@ use orbit_remote_client::DesktopEvent;
 /// Top padding (px) inside the editor widget; the line-number gutter mirrors it.
 const EDITOR_PADDING_TOP: f32 = 10.0;
 
+/// Sections of the settings modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    #[default]
+    Appearance,
+    Terminal,
+    Notes,
+    Remote,
+}
+
+impl SettingsSection {
+    const ALL: [SettingsSection; 4] = [
+        SettingsSection::Appearance,
+        SettingsSection::Terminal,
+        SettingsSection::Notes,
+        SettingsSection::Remote,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Aparência",
+            SettingsSection::Terminal => "Terminal",
+            SettingsSection::Notes => "Notas",
+            SettingsSection::Remote => "Remoto",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     SelectWorkspace(WorkspaceId),
@@ -98,6 +126,8 @@ pub enum Message {
 
     // Settings & Themes
     OpenSettings,
+    OpenSettingsNotes,
+    SettingsSelectSection(SettingsSection),
     CloseSettings,
     SettingsEscape,
     SelectTheme(String),
@@ -313,6 +343,7 @@ pub struct OrbitApp {
     agent_picker_selected: usize,
     pulse_phase: bool,
     settings_open: bool,
+    settings_section: SettingsSection,
     settings_font_input: String,
     settings_shell_input: String,
     settings_vault_input: String,
@@ -551,6 +582,7 @@ impl OrbitApp {
             agent_picker_selected: initial_agent_sel,
             pulse_phase: false,
             settings_open: false,
+            settings_section: SettingsSection::default(),
             settings_font_input,
             settings_shell_input,
             settings_vault_input: String::new(),
@@ -832,6 +864,13 @@ impl OrbitApp {
             Message::OpenSettings => {
                 self.open_settings();
             }
+            Message::OpenSettingsNotes => {
+                self.open_settings();
+                self.settings_section = SettingsSection::Notes;
+            }
+            Message::SettingsSelectSection(section) => {
+                self.settings_section = section;
+            }
             Message::CloseSettings => {
                 self.close_settings();
             }
@@ -869,6 +908,7 @@ impl OrbitApp {
             Message::Remote(msg) => {
                 if matches!(msg, RemoteMsg::OpenSettings) {
                     self.settings_open = true;
+                    self.settings_section = SettingsSection::Remote;
                     self.sync_terminal_focus();
                     return Task::none();
                 }
@@ -1425,6 +1465,7 @@ impl OrbitApp {
                 if let Err(err) = self.notes.open_note(path, None) {
                     self.notes.error = Some(err);
                 }
+                self.open_tool_tab(ToolTabKind::Notes);
                 self.sync_terminal_focus();
             }
             Message::NotesCloseActiveNote => {
@@ -1700,7 +1741,7 @@ impl OrbitApp {
         match self.active_activity {
             ActivityItem::Sessions => self.view_sidebar(),
             ActivityItem::Files => self.view_explorer_panel(),
-            ActivityItem::Notes => container(self.view_notes_panel())
+            ActivityItem::Notes => container(self.view_notes_sidebar())
                 .width(Length::Fixed(248.0))
                 .height(Length::Fill)
                 .style(theme::sidebar_container)
@@ -3120,7 +3161,7 @@ impl OrbitApp {
         let body: Element<'_, Message> = if let Some(tab) = self.active_tab() {
             if let Some(kind) = tab.tool_kind() {
                 match kind {
-                    ToolTabKind::Notes => self.view_notes_panel(),
+                    ToolTabKind::Notes => self.view_notes_stage(),
                     ToolTabKind::Browser => self.view_browser_panel(),
                     ToolTabKind::Orchestrator => self.view_orchestrator_tab(),
                 }
@@ -4784,13 +4825,13 @@ impl OrbitApp {
 
         let import_open = self.theme_editor.io_panel() == ThemeIoPanel::Import;
         let export_open = self.theme_editor.io_panel() == ThemeIoPanel::Export;
+        let theme_hint = ui_text(
+            "Passe o cursor para pré-visualizar ao vivo. Edite arquivos .toml em themes/ para hot-reload.",
+            tokens,
+        )
+        .size(10)
+        .color(tokens.text_muted);
         let theme_io_bar = row![
-            ui_text(
-                "Passe o cursor para pré-visualizar ao vivo. Edite arquivos .toml em themes/ para hot-reload.",
-                tokens,
-            )
-            .size(10)
-            .color(tokens.text_muted),
             horizontal_space(),
             button(
                 row![
@@ -4803,7 +4844,9 @@ impl OrbitApp {
                             tokens.text_secondary
                         },
                     ),
-                    ui_text("Importar...", tokens).size(11),
+                    ui_text("Importar...", tokens)
+                        .size(11)
+                        .wrapping(Wrapping::None),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -4822,7 +4865,9 @@ impl OrbitApp {
                             tokens.text_secondary
                         },
                     ),
-                    ui_text("Exportar...", tokens).size(11),
+                    ui_text("Exportar...", tokens)
+                        .size(11)
+                        .wrapping(Wrapping::None),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -4834,7 +4879,7 @@ impl OrbitApp {
         .spacing(6)
         .align_y(Alignment::Center);
 
-        let mut theme_col = column![theme_header, theme_grid, theme_io_bar].spacing(8);
+        let mut theme_col = column![theme_header, theme_grid, theme_hint, theme_io_bar].spacing(8);
 
         if let Some(io_panel) = self.theme_editor.view_io_panel(tokens) {
             theme_col = theme_col.push(io_panel.map(Message::ThemeEditor));
@@ -5156,7 +5201,7 @@ impl OrbitApp {
         .on_submit(Message::SettingsAddVault)
         .font(tokens.font_regular())
         .padding([7, 10])
-        .size(12)
+        .size(13)
         .width(Length::Fill)
         .style(theme::command_input_style);
 
@@ -5207,16 +5252,52 @@ impl OrbitApp {
             .width(Length::Fill)
             .style(theme::settings_section_card);
 
+        let section_content: Element<'_, Message> = match self.settings_section {
+            SettingsSection::Appearance => column![theme_section].spacing(10).into(),
+            SettingsSection::Terminal => column![font_section, shell_section, storage_section]
+                .spacing(10)
+                .into(),
+            SettingsSection::Notes => column![vaults_section].spacing(10).into(),
+            SettingsSection::Remote => column![container(
+                crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .style(theme::settings_section_card)]
+            .spacing(10)
+            .into(),
+        };
+
+        let mut section_tabs = row![].spacing(4);
+        for section in SettingsSection::ALL {
+            let selected = self.settings_section == section;
+            section_tabs = section_tabs.push(
+                button(
+                    ui_text(section.label(), tokens)
+                        .size(12)
+                        .font(if selected {
+                            tokens.font_medium()
+                        } else {
+                            tokens.font_regular()
+                        })
+                        .wrapping(Wrapping::None),
+                )
+                .padding([5, 14])
+                .style(theme::nav_item_button(selected))
+                .on_press(Message::SettingsSelectSection(section)),
+            );
+        }
+        let section_bar = container(section_tabs)
+            .padding(3)
+            .style(theme::shortcut_badge);
+
         let body = scrollable(
-            column![
-                theme_section,
-                font_section,
-                shell_section,
-                vaults_section,
-                crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote),
-                storage_section
-            ]
-            .spacing(10),
+            container(section_content)
+                .padding(Padding {
+                    right: 14.0,
+                    ..Padding::ZERO
+                })
+                .width(Length::Fill),
         )
         .height(Length::Shrink)
         .width(Length::Fill)
@@ -5242,7 +5323,7 @@ impl OrbitApp {
         let card = container(
             column![
                 header,
-                horizontal_rule(1).style(theme::subtle_rule),
+                section_bar,
                 body,
                 horizontal_rule(1).style(theme::subtle_rule),
                 footer,
@@ -5251,7 +5332,7 @@ impl OrbitApp {
         )
         .padding(16)
         .width(Length::Fixed(640.0))
-        .max_height(680.0)
+        .max_height(640.0)
         .style(theme::palette_card);
 
         mouse_area(card).on_press(Message::Noop).into()
@@ -5976,6 +6057,7 @@ impl OrbitApp {
     }
 
     fn open_settings(&mut self) {
+        self.settings_section = SettingsSection::Appearance;
         if self.palette.is_open() {
             self.palette.close();
         }
@@ -8820,7 +8902,7 @@ impl OrbitApp {
         self.sync_terminal_focus();
     }
 
-    fn view_notes_panel(&self) -> Element<'_, Message> {
+    fn view_notes_sidebar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
 
         let header = row![
@@ -8870,7 +8952,7 @@ impl OrbitApp {
                         button(
                             row![
                                 icons::icon(Icon::Settings, 12.0, tokens.text_primary),
-                                text("Abrir Configurações")
+                                text("Configurar vault")
                                     .size(11)
                                     .font(tokens.font_medium()),
                             ]
@@ -8879,7 +8961,7 @@ impl OrbitApp {
                         )
                         .padding([6, 12])
                         .style(theme::primary_button)
-                        .on_press(Message::OpenSettings),
+                        .on_press(Message::OpenSettingsNotes),
                     ]
                     .spacing(10)
                     .align_x(Alignment::Center),
@@ -9003,7 +9085,7 @@ impl OrbitApp {
         // Filtered notes list
         let filtered = self.notes.filtered_notes();
         let active_path = self.notes.active_note_path();
-        let mut notes_list_col = column![].spacing(3);
+        let mut notes_list_col = column![].spacing(2);
         if filtered.is_empty() {
             notes_list_col = notes_list_col.push(
                 ui_text("Nenhuma nota encontrada.", tokens)
@@ -9029,11 +9111,7 @@ impl OrbitApp {
                             } else {
                                 tokens.font_medium()
                             })
-                            .color(if is_active {
-                                tokens.accent
-                            } else {
-                                tokens.text_primary
-                            }),
+                            .color(tokens.text_primary),
                         ui_text(sub_label, tokens).size(10).color(tokens.text_muted),
                     ]
                     .spacing(1),
@@ -9046,11 +9124,7 @@ impl OrbitApp {
             }
         }
 
-        let list_height = if active_path.is_some() {
-            Length::Fixed(148.0)
-        } else {
-            Length::Fill
-        };
+        let list_height = Length::Fill;
         panel_col = panel_col.push(
             scrollable(notes_list_col)
                 .height(list_height)
@@ -9058,10 +9132,52 @@ impl OrbitApp {
                 .style(theme::subtle_scrollbar),
         );
 
-        // Active note viewer / editor
-        if let Some(note_path) = active_path {
-            panel_col = panel_col.push(horizontal_rule(1).style(theme::subtle_rule));
+        container(panel_col.padding(12).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::sidebar_container)
+            .into()
+    }
 
+    fn view_notes_stage(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let active_path = self.notes.active_note_path();
+        let mut panel_col = column![].spacing(8);
+
+        let Some(note_path) = active_path.filter(|_| !self.config.vaults.is_empty()) else {
+            let (message, label, msg) = if self.config.vaults.is_empty() {
+                (
+                    "Configure um vault Obsidian para abrir notas.",
+                    "Configurar vault",
+                    Message::OpenSettingsNotes,
+                )
+            } else {
+                (
+                    "Selecione uma nota na lista ao lado.",
+                    "Nota de hoje",
+                    Message::NotesOpenDailyNote,
+                )
+            };
+            return container(
+                column![
+                    icons::icon(Icon::FileMarkdown, 24.0, tokens.text_muted),
+                    ui_text(message, tokens).size(12).color(tokens.text_muted),
+                    button(ui_text(label, tokens).size(11))
+                        .padding([6, 12])
+                        .style(theme::secondary_button)
+                        .on_press(msg),
+                ]
+                .spacing(10)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(theme::editor_root_container)
+            .into();
+        };
+        {
             let note_meta = self.notes.active_note_meta();
             let note_title = note_meta
                 .map(|m| m.title.clone())
@@ -9201,7 +9317,14 @@ impl OrbitApp {
                 };
                 let md_view = markdown::view(
                     self.notes.markdown_items(),
-                    markdown::Settings::with_text_size(13),
+                    markdown::Settings {
+                        h1_size: Pixels(22.0),
+                        h2_size: Pixels(19.0),
+                        h3_size: Pixels(16.0),
+                        h4_size: Pixels(14.0),
+                        code_size: Pixels(12.0),
+                        ..markdown::Settings::with_text_size(13)
+                    },
                     md_style,
                 )
                 .map(Message::NotesMarkdownLinkClicked);
@@ -9264,10 +9387,10 @@ impl OrbitApp {
             }
         }
 
-        container(panel_col.padding(12).height(Length::Fill))
+        container(panel_col.padding([12, 16]).height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(theme::sidebar_container)
+            .style(theme::editor_root_container)
             .into()
     }
 

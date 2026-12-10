@@ -679,14 +679,9 @@ pub fn nav_item_button(active: bool) -> impl Fn(&Theme, button::Status) -> butto
         let (bg, border_color, border_width, text_color) = if active {
             let active_bg = match status {
                 button::Status::Pressed => t.bg_surface_pressed,
-                _ => with_alpha(t.accent, if t.is_light { 0.11 } else { 0.14 }),
+                _ => t.bg_surface_pressed,
             };
-            (
-                active_bg,
-                with_alpha(t.border_active, if t.is_light { 0.48 } else { 0.52 }),
-                1.0,
-                t.text_primary,
-            )
+            (active_bg, Color::TRANSPARENT, 1.0, t.text_primary)
         } else {
             match status {
                 button::Status::Hovered => (t.bg_surface, t.border_subtle, 1.0, t.text_primary),

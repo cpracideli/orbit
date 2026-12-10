@@ -147,18 +147,36 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
     .spacing(6)
     .align_y(Alignment::Center);
 
-    let mut col = column![
-        header,
+    let intro: Element<'a, RemoteMsg> = if state.is_enabled() {
         label(
             "Acesse este Orbit pelo celular. O desktop conecta por saída ao relay, \
              que só repassa mensagens cifradas ponta a ponta. Deixe vazio para desligar.",
             tokens,
         )
         .size(11)
-        .color(tokens.text_muted),
-        url_row,
-    ]
-    .spacing(8);
+        .color(tokens.text_muted)
+        .into()
+    } else {
+        container(
+            column![
+                icons::icon(Icon::Globe, 24.0, tokens.text_muted),
+                label(
+                    "Acesso remoto desligado. Informe a URL do relay para parear o celular.",
+                    tokens,
+                )
+                .size(12)
+                .color(tokens.text_muted),
+            ]
+            .spacing(8)
+            .align_x(Alignment::Center),
+        )
+        .padding([10, 0])
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .into()
+    };
+
+    let mut col = column![header, intro, url_row,].spacing(8);
 
     if let Some(err) = &state.url_error {
         col = col.push(label(err.as_str(), tokens).size(11).color(tokens.warning));
