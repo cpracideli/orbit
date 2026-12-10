@@ -8,6 +8,23 @@ use uuid::Uuid;
 pub type TabId = Uuid;
 pub type FileId = Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolTabKind {
+    Notes,
+    Browser,
+    Orchestrator,
+}
+
+impl ToolTabKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Notes => "Notas",
+            Self::Browser => "Navegador",
+            Self::Orchestrator => "Orquestrador",
+        }
+    }
+}
+
 /// Outcome returned when closing a pane, tab, or exited session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloseOutcome {
@@ -21,7 +38,7 @@ pub struct CloseOutcome {
     pub next_focused_session: Option<SessionId>,
 }
 
-/// Content hosted inside a workspace tab: either a terminal `pane_grid` or an open text file.
+/// Content hosted inside a workspace tab.
 pub enum TabContent {
     Terminal {
         panes: pane_grid::State<SessionId>,
@@ -29,6 +46,7 @@ pub enum TabContent {
         fallback_title: String,
     },
     File(FileId),
+    Tool(ToolTabKind),
 }
 
 /// A single tab in the main area, hosting either one or more terminal panes or a text editor file.
@@ -57,6 +75,13 @@ impl TerminalTab {
         }
     }
 
+    pub fn new_tool(kind: ToolTabKind) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            content: TabContent::Tool(kind),
+        }
+    }
+
     #[allow(dead_code)]
     pub fn is_terminal(&self) -> bool {
         matches!(self.content, TabContent::Terminal { .. })
@@ -70,7 +95,14 @@ impl TerminalTab {
     pub fn file_id(&self) -> Option<FileId> {
         match self.content {
             TabContent::File(id) => Some(id),
-            TabContent::Terminal { .. } => None,
+            TabContent::Terminal { .. } | TabContent::Tool(_) => None,
+        }
+    }
+
+    pub fn tool_kind(&self) -> Option<ToolTabKind> {
+        match self.content {
+            TabContent::Tool(kind) => Some(kind),
+            TabContent::Terminal { .. } | TabContent::File(_) => None,
         }
     }
 
@@ -81,7 +113,7 @@ impl TerminalTab {
                 focused_pane,
                 fallback_title,
             } => Some((panes, *focused_pane, fallback_title.as_str())),
-            TabContent::File(_) => None,
+            TabContent::File(_) | TabContent::Tool(_) => None,
         }
     }
 
@@ -89,6 +121,7 @@ impl TerminalTab {
         match &self.content {
             TabContent::Terminal { fallback_title, .. } => fallback_title.as_str(),
             TabContent::File(_) => "Arquivo",
+            TabContent::Tool(kind) => kind.title(),
         }
     }
 
@@ -99,14 +132,14 @@ impl TerminalTab {
                 focused_pane,
                 ..
             } => panes.get(*focused_pane).copied(),
-            TabContent::File(_) => None,
+            TabContent::File(_) | TabContent::Tool(_) => None,
         }
     }
 
     pub fn pane_count(&self) -> usize {
         match &self.content {
             TabContent::Terminal { panes, .. } => panes.len(),
-            TabContent::File(_) => 0,
+            TabContent::File(_) | TabContent::Tool(_) => 0,
         }
     }
 
@@ -115,14 +148,14 @@ impl TerminalTab {
             TabContent::Terminal { panes, .. } => panes
                 .iter()
                 .find_map(|(&pane, &sid)| (sid == session_id).then_some(pane)),
-            TabContent::File(_) => None,
+            TabContent::File(_) | TabContent::Tool(_) => None,
         }
     }
 
     pub fn session_ids(&self) -> Vec<SessionId> {
         match &self.content {
             TabContent::Terminal { panes, .. } => panes.iter().map(|(_, &sid)| sid).collect(),
-            TabContent::File(_) => Vec::new(),
+            TabContent::File(_) | TabContent::Tool(_) => Vec::new(),
         }
     }
 
@@ -362,6 +395,23 @@ impl TabManager {
         id
     }
 
+    pub fn open_tool_tab(&mut self, kind: ToolTabKind) -> TabId {
+        if let Some(idx) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.tool_kind() == Some(kind))
+        {
+            self.active_index = Some(idx);
+            return self.tabs[idx].id;
+        }
+
+        let tab = TerminalTab::new_tool(kind);
+        let id = tab.id;
+        self.tabs.push(tab);
+        self.active_index = Some(self.tabs.len() - 1);
+        id
+    }
+
     #[allow(dead_code)]
     pub fn push_restored_file_tab(&mut self, file_id: FileId) -> TabId {
         let tab = TerminalTab::new_file(file_id);
@@ -538,6 +588,10 @@ impl TabManager {
                 self.close_pane_in_tab_index(active_idx, pane)
             }
             TabContent::File(_) => {
+                let id = self.tabs.get(active_idx)?.id;
+                self.close_tab(id)
+            }
+            TabContent::Tool(_) => {
                 let id = self.tabs.get(active_idx)?.id;
                 self.close_tab(id)
             }
@@ -729,6 +783,33 @@ mod tests {
         assert_eq!(mgr.active_tab().unwrap().id, t2);
         assert_eq!(mgr.select_tab_index(8), None);
         assert_eq!(mgr.active_session(), Some(s2));
+    }
+
+    #[test]
+    fn tool_views_are_sibling_tabs_and_each_tool_is_singleton() {
+        let session = Uuid::new_v4();
+        let (mut mgr, terminal_id) = TabManager::with_initial_tab(session, "Shell");
+
+        let notes_id = mgr.open_tool_tab(ToolTabKind::Notes);
+        assert_eq!(
+            mgr.active_tab().unwrap().tool_kind(),
+            Some(ToolTabKind::Notes)
+        );
+        assert_eq!(mgr.open_tool_tab(ToolTabKind::Notes), notes_id);
+        assert_eq!(
+            mgr.open_tool_tab(ToolTabKind::Browser),
+            mgr.active_tab().unwrap().id
+        );
+        assert_eq!(mgr.len(), 3);
+
+        mgr.select_tab(terminal_id);
+        assert_eq!(mgr.active_session(), Some(session));
+        mgr.select_tab(notes_id);
+        let closed = mgr.close_focused_pane().expect("close tool tab");
+        assert!(closed.closed_sessions.is_empty());
+        assert!(closed.closed_files.is_empty());
+        assert!(closed.closed_tab);
+        assert_eq!(mgr.len(), 2);
     }
 
     #[test]
