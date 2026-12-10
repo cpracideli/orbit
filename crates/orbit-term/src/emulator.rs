@@ -553,6 +553,102 @@ impl TerminalEmulator {
         }
         s.trim_end().to_string()
     }
+
+    /// Reconstruct the complete logical line containing viewport cell `(row, col)`,
+    /// joining contiguous soft-wrapped rows (`CellFlags::WRAPLINE`), and return
+    /// `(logical_line_text, char_offset_at_col)`.
+    pub fn viewport_logical_line_with_col(
+        &self,
+        row: usize,
+        col: usize,
+    ) -> Option<(String, usize)> {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let screen_lines = grid.screen_lines();
+        if cols == 0 || row >= screen_lines {
+            return None;
+        }
+
+        let target_abs = self.viewport_row_to_abs_line(row);
+        self.abs_line_to_grid_line(target_abs)?;
+
+        // Walk backward across soft-wrapped predecessor rows (bounded to avoid pathological loops).
+        let mut start_abs = target_abs;
+        let mut steps_back = 0usize;
+        while steps_back < 16 {
+            let prev_abs = start_abs - 1;
+            let Some(prev_grid) = self.abs_line_to_grid_line(prev_abs) else {
+                break;
+            };
+            let prev_wrapped = grid[Point::new(prev_grid, Column(cols - 1))]
+                .flags
+                .contains(CellFlags::WRAPLINE);
+            if prev_wrapped {
+                start_abs = prev_abs;
+                steps_back += 1;
+            } else {
+                break;
+            }
+        }
+
+        // Walk forward across soft-wrapped continuation rows.
+        let mut end_abs = target_abs;
+        let mut steps_fwd = 0usize;
+        while steps_fwd < 16 {
+            let Some(curr_grid) = self.abs_line_to_grid_line(end_abs) else {
+                break;
+            };
+            let curr_wrapped = grid[Point::new(curr_grid, Column(cols - 1))]
+                .flags
+                .contains(CellFlags::WRAPLINE);
+            if curr_wrapped {
+                let next_abs = end_abs + 1;
+                if self.abs_line_to_grid_line(next_abs).is_some() {
+                    end_abs = next_abs;
+                    steps_fwd += 1;
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        let target_col = col.min(cols.saturating_sub(1));
+        let mut out = String::new();
+        let mut char_count = 0usize;
+        let mut click_char_offset = 0usize;
+
+        for abs_line in start_abs..=end_abs {
+            let Some(grid_line) = self.abs_line_to_grid_line(abs_line) else {
+                continue;
+            };
+            for c_idx in 0..cols {
+                if abs_line == target_abs && c_idx == target_col {
+                    click_char_offset = char_count;
+                }
+                let cell = &grid[Point::new(grid_line, Column(c_idx))];
+                if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                out.push(cell.c);
+                char_count += 1;
+                if let Some(zw) = cell.zerowidth() {
+                    for &extra in zw {
+                        out.push(extra);
+                        char_count += 1;
+                    }
+                }
+            }
+        }
+
+        let trimmed = out.trim_end().to_string();
+        let trimmed_chars = trimmed.chars().count();
+        let clamped_offset = click_char_offset.min(trimmed_chars.saturating_sub(1));
+        Some((trimmed, clamped_offset))
+    }
 }
 
 #[cfg(test)]
@@ -637,5 +733,30 @@ mod tests {
         assert_eq!(emu.selection_text().as_deref(), Some("orbit"));
         assert!(emu.clear_selection());
         assert_eq!(emu.selection_text(), None);
+    }
+
+    #[test]
+    fn reads_viewport_logical_line_across_soft_wraps_and_scrollback() {
+        let mut emu = TerminalEmulator::new(20, 4, 100);
+        // Line 0 wraps across 2 rows (20 cols + remainder)
+        emu.feed(b"err: apps/orbit/src/app.rs:42:5\r\n");
+        emu.feed(b"second\r\nthird\r\nfourth\r\nfifth");
+
+        // Scroll back to see the wrapped path at viewport row 0 & 1
+        assert!(emu.scroll_display(Scroll::Delta(2)));
+        let (line_from_first, col_first) = emu
+            .viewport_logical_line_with_col(0, 6)
+            .expect("first wrapped row");
+        assert_eq!(line_from_first, "err: apps/orbit/src/app.rs:42:5");
+        assert_eq!(col_first, 6);
+
+        let (line_from_second, col_second) = emu
+            .viewport_logical_line_with_col(1, 3)
+            .expect("second wrapped row");
+        assert_eq!(line_from_second, "err: apps/orbit/src/app.rs:42:5");
+        assert_eq!(col_second, 23);
+
+        // Out-of-range viewport row returns None
+        assert!(emu.viewport_logical_line_with_col(99, 0).is_none());
     }
 }

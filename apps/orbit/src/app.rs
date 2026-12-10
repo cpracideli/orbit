@@ -3167,10 +3167,12 @@ impl OrbitApp {
 
                     if !persisted_sessions.is_empty() {
                         persisted_tabs.push(PersistedTab {
+                            kind: orbit_core::PersistedTabKind::Terminal,
                             title: self.tab_display_title(tab),
                             active_session_index,
                             layout: Some(layout),
                             sessions: persisted_sessions,
+                            file_path: None,
                         });
                     }
                 }

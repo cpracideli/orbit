@@ -330,29 +330,63 @@ impl PersistedSession {
     }
 }
 
-/// Persisted tab containing one or more split sessions.
+/// Kind of persisted workspace tab (`terminal` with split panes vs `file` text editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PersistedTabKind {
+    #[default]
+    Terminal,
+    File,
+}
+
+/// Persisted tab containing either one or more split terminal sessions or an open file editor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct PersistedTab {
+    pub kind: PersistedTabKind,
     pub title: String,
     pub active_session_index: usize,
     pub layout: Option<PersistedPaneNode>,
     pub sessions: Vec<PersistedSession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<PathBuf>,
 }
 
 impl PersistedTab {
     pub fn sanitized(mut self) -> Self {
-        self.sessions = self
-            .sessions
-            .into_iter()
-            .map(PersistedSession::sanitized)
-            .collect();
-        if !self.sessions.is_empty() {
-            self.active_session_index = self.active_session_index.min(self.sessions.len() - 1);
-        } else {
-            self.active_session_index = 0;
+        match self.kind {
+            PersistedTabKind::Terminal => {
+                self.file_path = None;
+                self.sessions = self
+                    .sessions
+                    .into_iter()
+                    .map(PersistedSession::sanitized)
+                    .collect();
+                if !self.sessions.is_empty() {
+                    self.active_session_index =
+                        self.active_session_index.min(self.sessions.len() - 1);
+                } else {
+                    self.active_session_index = 0;
+                }
+            }
+            PersistedTabKind::File => {
+                self.sessions.clear();
+                self.layout = None;
+                self.active_session_index = 0;
+                self.file_path = self.file_path.filter(|p| !p.as_os_str().is_empty());
+            }
         }
         self
+    }
+
+    pub fn is_valid(&self) -> bool {
+        match self.kind {
+            PersistedTabKind::Terminal => !self.sessions.is_empty(),
+            PersistedTabKind::File => self
+                .file_path
+                .as_ref()
+                .is_some_and(|p| !p.as_os_str().is_empty()),
+        }
     }
 }
 
@@ -388,7 +422,7 @@ impl PersistedWorkspace {
             .tabs
             .into_iter()
             .map(PersistedTab::sanitized)
-            .filter(|tab| !tab.sessions.is_empty())
+            .filter(PersistedTab::is_valid)
             .collect();
         self.active_tab_index = if self.tabs.is_empty() {
             None
@@ -784,6 +818,7 @@ mod tests {
                     root_path: PathBuf::from("/home/dev/orbit"),
                     active_tab_index: Some(0),
                     tabs: vec![PersistedTab {
+                        kind: PersistedTabKind::Terminal,
                         title: "bash: orbit".to_string(),
                         active_session_index: 1,
                         layout: Some(PersistedPaneNode::Split {
@@ -812,6 +847,7 @@ mod tests {
                                 blocks: Vec::new(),
                             },
                         ],
+                        file_path: None,
                     }],
                 },
                 PersistedWorkspace {
@@ -820,6 +856,7 @@ mod tests {
                     root_path: PathBuf::from("/home/dev/docs"),
                     active_tab_index: Some(0),
                     tabs: vec![PersistedTab {
+                        kind: PersistedTabKind::Terminal,
                         title: "Shell 2".to_string(),
                         active_session_index: 0,
                         layout: Some(PersistedPaneNode::Pane { session_index: 0 }),
@@ -832,6 +869,7 @@ mod tests {
                             display_mode: DisplayMode::Raw,
                             blocks: Vec::new(),
                         }],
+                        file_path: None,
                     }],
                 },
             ],
@@ -960,6 +998,106 @@ mod tests {
         let loaded = store.load_state().expect("load sanitized state");
         assert_eq!(loaded.version, STATE_SCHEMA_VERSION);
         assert!(loaded.workspaces.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round_trips_mixed_terminal_and_file_tabs_and_loads_legacy_state_json() {
+        let dir = temp_test_dir("mixed-file-tabs");
+        let store = OrbitStorage::new(&dir);
+
+        let ws_id = Uuid::new_v4();
+        let sess_id = Uuid::new_v4();
+        let state = PersistedState {
+            version: STATE_SCHEMA_VERSION,
+            active_workspace_id: Some(ws_id),
+            workspaces: vec![PersistedWorkspace {
+                id: ws_id,
+                name: "Orbit".to_string(),
+                root_path: PathBuf::from("/home/dev/orbit"),
+                active_tab_index: Some(1),
+                tabs: vec![
+                    PersistedTab {
+                        kind: PersistedTabKind::Terminal,
+                        title: "Shell 1".to_string(),
+                        active_session_index: 0,
+                        layout: Some(PersistedPaneNode::Pane { session_index: 0 }),
+                        sessions: vec![PersistedSession {
+                            id: sess_id,
+                            title: "Shell 1".to_string(),
+                            kind: SessionKind::Shell,
+                            agent_kind: None,
+                            cwd: PathBuf::from("/home/dev/orbit"),
+                            display_mode: DisplayMode::Blocks,
+                            blocks: Vec::new(),
+                        }],
+                        file_path: None,
+                    },
+                    PersistedTab {
+                        kind: PersistedTabKind::File,
+                        title: "Cargo.toml".to_string(),
+                        active_session_index: 0,
+                        layout: None,
+                        sessions: Vec::new(),
+                        file_path: Some(PathBuf::from("/home/dev/orbit/Cargo.toml")),
+                    },
+                    // Invalid file tab without path must be dropped during sanitization
+                    PersistedTab {
+                        kind: PersistedTabKind::File,
+                        title: "Broken".to_string(),
+                        active_session_index: 0,
+                        layout: None,
+                        sessions: Vec::new(),
+                        file_path: None,
+                    },
+                ],
+            }],
+        };
+
+        store.save_state(&state).expect("save mixed state");
+        let loaded = store.load_state().expect("load mixed state");
+        assert_eq!(loaded.workspaces.len(), 1);
+        let tabs = &loaded.workspaces[0].tabs;
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].kind, PersistedTabKind::Terminal);
+        assert_eq!(tabs[1].kind, PersistedTabKind::File);
+        assert_eq!(
+            tabs[1].file_path,
+            Some(PathBuf::from("/home/dev/orbit/Cargo.toml"))
+        );
+        assert_eq!(loaded.workspaces[0].active_tab_index, Some(1));
+
+        // Legacy v0.2.0 state JSON without `kind` or `file_path` loads as Terminal tab
+        let legacy_json = format!(
+            r#"{{
+                "version": 1,
+                "active_workspace_id": "{ws_id}",
+                "workspaces": [{{
+                    "id": "{ws_id}",
+                    "name": "Legacy",
+                    "root_path": "/tmp",
+                    "active_tab_index": 0,
+                    "tabs": [{{
+                        "title": "Shell 1",
+                        "active_session_index": 0,
+                        "sessions": [{{
+                            "id": "{sess_id}",
+                            "title": "Shell 1",
+                            "kind": "Shell",
+                            "cwd": "/tmp"
+                        }}]
+                    }}]
+                }}]
+            }}"#
+        );
+        fs::write(store.state_path(), legacy_json).expect("write legacy json");
+        let legacy_loaded = store.load_state().expect("load legacy state");
+        assert_eq!(
+            legacy_loaded.workspaces[0].tabs[0].kind,
+            PersistedTabKind::Terminal
+        );
+        assert_eq!(legacy_loaded.workspaces[0].tabs[0].file_path, None);
 
         let _ = fs::remove_dir_all(&dir);
     }
