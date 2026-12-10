@@ -51,6 +51,8 @@ Native desktop client built with **Iced 0.13**:
 
 ## Preparing for Future Remote Support
 
+> Orbit Remote (phone access) is now implemented in `crates/orbit-remote-client`, `crates/orbit-relay` and `apps/orbit/src/remote.rs`: the desktop connects outbound to a relay that only forwards end-to-end encrypted envelopes. See [REMOTE.md](REMOTE.md) for the design, threat model and deployment.
+
 Because `orbit-core` is completely decoupled from `orbit-pty` and `apps/orbit`, adding remote workspaces later does not require rewriting the UI or domain model:
 
 1. **Event-driven state**: `OrbitEvent` already derives `Serialize` and `Deserialize`, so the same event stream can travel over local channels, SSH tunnels, QUIC, or WebSockets.

@@ -1,0 +1,238 @@
+# Orbit Remote
+
+Orbit Remote permite acompanhar e (na Fase B) controlar o Orbit do desktop pelo
+celular, sem abrir portas no computador e sem que o servidor intermediário consiga
+ler o conteúdo das mensagens.
+
+Status: **Fase A** (transporte, pareamento e configuração no desktop). A interface
+mobile e a integração com terminais/agentes ficam para a Fase B (ver no final).
+
+## Arquitetura
+
+```text
+ Orbit desktop ──(WSS, saída)──►  orbit-relay  ◄──(WSS)── celular (navegador/app)
+      │                              │                        │
+      └──────── E2EE: X25519 + HKDF-SHA256 + ChaCha20-Poly1305 ┘
+```
+
+- **O desktop só faz conexões de saída** (`/ws/desktop`). Nada é exposto no
+  computador; funciona atrás de NAT/firewall corporativo que permita HTTPS.
+- **O relay (`crates/orbit-relay`) só repassa envelopes cifrados.** Ele autentica
+  as pontas por prova de posse da chave estática X25519, controla códigos de
+  pareamento de uso único, limites e rate limit, mas nunca recebe chaves de sessão
+  nem texto claro. Estado 100% em memória.
+- **Biblioteca cliente (`crates/orbit-remote-client`)**: criptografia, protocolo de
+  fio e os handles assíncronos `DesktopHandle` (usado pelo app) e `DeviceHandle`
+  (usado pelos testes e pela futura UI mobile).
+- **Protocolo de aplicação (`orbit_core::remote::RemoteMessage`)**: JSON versionado
+  (`Hello`, `Ping/Pong`, `ListWorkspaces/Workspaces`, `Subscribe/Ack/TerminalOutput`
+  com janela de crédito, `Input`, aprovações, `StartAgent`, `Error`).
+- **App (`apps/orbit/src/remote.rs` e `remote_settings.rs`)**: configuração,
+  reconexão automática, pareamento por QR, revogação e indicador na barra de status.
+
+## Modelo de segurança
+
+Identidades:
+
+- Desktop e celular têm cada um uma chave estática X25519. O `id` público é um hash
+  da chave pública. A identidade do desktop é gerada na primeira vez que um relay é
+  configurado e fica em `remote.json` (permissão `0600` no Linux/macOS).
+
+Pareamento (QR):
+
+1. O desktop pede um código ao relay (`RequestPairing`). O relay devolve um código
+   de 8 caracteres (uso único, expira em `ORBIT_RELAY_PAIR_TTL_SECS`) e a URL base
+   `https://relay/pair#v=1&code=XXXX-XXXX&dpk=<chave pública do desktop>`.
+2. O desktop confere se a URL contém a **sua** chave pública e o mesmo código, gera
+   localmente um `pairing_secret` aleatório de 32 bytes e acrescenta
+   `&ps=<base64url>` ao fragmento. **O segredo nunca é enviado ao relay**; ele só
+   existe na memória do desktop e no QR exibido na tela.
+3. O celular escaneia o QR, prova ao relay que possui sua chave estática e envia
+   `pair_proof = HMAC-SHA256(pairing_secret, "orbit-pair-v1" || desktop_pub ||
+   device_pub || device_ephemeral_pub || código normalizado)`.
+4. O relay repassa o `pair_proof` opaco ao desktop. O desktop só aprova se o código
+   corresponder a uma oferta pendente **dele**, ainda válida, e se a prova bater
+   (comparação em tempo constante). A oferta é consumida a cada tentativa, expira
+   junto com o código e é descartada ao cancelar ou ao desconectar.
+5. As duas pontas derivam a sessão E2EE a partir de DH estático+efêmero; o celular
+   valida o `desktop_id` contra a `dpk` recebida fora de banda (QR).
+
+Sessão: ChaCha20-Poly1305 com chaves por direção (HKDF), AAD ligada à sessão e
+contador monotônico (proteção contra replay e reordenação).
+
+### Ameaças consideradas
+
+- **Relay malicioso ou comprometido**: não lê conteúdo (E2EE) e **não consegue
+  parear um dispositivo próprio**, porque não conhece o `pairing_secret` (corrigido
+  na Fase A; antes o desktop aprovava qualquer `PairRequest`). Pode negar serviço,
+  ver metadados (IPs, horários, tamanhos, ids públicos) e derrubar conexões.
+- **Alguém que só vê o código de 8 caracteres** (por cima do ombro, log de proxy):
+  sem o segredo do QR o pareamento é rejeitado pelo desktop.
+- **Vazamento do QR**: quem fotografar o QR enquanto ele está na tela pode parear
+  antes de você. Mitigações: uso único, expiração curta, botão *Cancelar*, a lista
+  de dispositivos pareados mostra nome e data, e *Revogar* remove o acesso na hora.
+  Não compartilhe a imagem do QR.
+- **Fragmento da URL**: `#...` não é enviado pelo navegador em requisições HTTP,
+  então `code`, `dpk` e `ps` não aparecem em logs de acesso do proxy/relay ao abrir
+  a página `/pair`. Evite colar a URL completa em chats ou encurtadores.
+- **Arquivo `remote.json`**: contém a chave privada do desktop. Quem ler esse
+  arquivo pode se passar pelo desktop perante dispositivos já pareados. Proteja a
+  conta do sistema; para "resetar", apague o arquivo (todos precisarão parear de
+  novo).
+- **Força bruta de códigos**: alfabeto de 32 símbolos x 8 caracteres, limite de
+  tentativas por código, rate limit por conexão e, agora, prova HMAC obrigatória.
+
+## Implantação (ambiente do Caio)
+
+Recomendação: rodar o relay em container, escutando só em `127.0.0.1:8787`, atrás
+de um proxy reverso com HTTPS e suporte a WebSocket. Os exemplos abaixo são
+**documentação**: nada foi implantado.
+
+### Imagem Docker
+
+```bash
+# na raiz do repositório
+docker build -f crates/orbit-relay/Dockerfile -t orbit-relay:local .
+docker run --rm -p 127.0.0.1:8787:8787 \
+  -e ORBIT_RELAY_PUBLIC_URL=https://orbit-relay.example.com orbit-relay:local
+```
+
+Imagem final: `gcr.io/distroless/cc-debian12:nonroot` (usuário não-root, sem
+shell), com `HEALTHCHECK` embutido (`orbit-relay --healthcheck`, que consulta
+`/healthz`). Há um exemplo em `crates/orbit-relay/docker-compose.example.yml`.
+
+Sem Docker: `cargo build --release -p orbit-relay` e rode o binário com
+`ORBIT_RELAY_WEB_DIR` apontando para `crates/orbit-relay/web`. O CI também gera
+binários estáticos `orbit-relay-linux-x86_64` e `orbit-relay-linux-arm64` (musl)
+nos releases.
+
+### Caddy
+
+```caddyfile
+orbit-relay.example.com {
+    encode gzip
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+Caddy emite o certificado e faz o upgrade de WebSocket automaticamente.
+
+### nginx
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name orbit-relay.example.com;
+    ssl_certificate     /etc/letsencrypt/live/orbit-relay.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/orbit-relay.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_read_timeout 120s;   # > ping do relay (30s)
+        proxy_send_timeout 120s;
+    }
+}
+```
+
+### Painéis tipo Coolify / Traefik
+
+Crie uma aplicação a partir do repositório usando o Dockerfile
+`crates/orbit-relay/Dockerfile` com **contexto na raiz**, porta interna `8787`,
+domínio HTTPS apontando para ela e as variáveis abaixo (principalmente
+`ORBIT_RELAY_PUBLIC_URL` igual ao domínio público). Traefik encaminha WebSocket
+sem configuração extra; confira apenas timeouts de conexões ociosas acima de 60s.
+O healthcheck da imagem já cobre `/healthz`. Uma única réplica (estado em
+memória).
+
+### Variáveis de ambiente
+
+| Variável | Padrão | Descrição |
+| --- | --- | --- |
+| `ORBIT_RELAY_BIND` | `0.0.0.0:8787` | Endereço/porta de escuta (HTTP + WebSocket). |
+| `ORBIT_RELAY_PUBLIC_URL` | `http://localhost:<porta>` | URL pública HTTPS usada para montar o link do QR. **Defina em produção.** |
+| `ORBIT_RELAY_WEB_DIR` | `./web` (`/app/web` na imagem) | Arquivos estáticos servidos em `/` (UI mobile). |
+| `ORBIT_RELAY_PAIR_TTL_SECS` | `300` | Validade do código de pareamento. |
+| `ORBIT_RELAY_MAX_FRAME` | `262144` | Tamanho máximo de frame WebSocket (bytes, mínimo 1024). |
+| `ORBIT_RELAY_RATE_PER_SEC` | `60` | Mensagens por segundo por conexão (token bucket). |
+| `ORBIT_RELAY_MAX_DEVICES` | `8` | Dispositivos conectados simultaneamente por desktop. |
+| `RUST_LOG` | `orbit_relay=info` | Nível de log (`tracing`). |
+
+Fixos no código: 5 tentativas por código, ping a cada 30s, timeout de 60s sem
+resposta, handshake de 15s, até 1024 códigos pendentes no relay.
+
+## Configurar no Orbit
+
+1. Abra **Configurações** (`Ctrl+,`) e vá até a seção **Remoto**.
+2. Informe a URL do relay (ex.: `https://orbit-relay.example.com`) e clique
+   **Aplicar** (ou Enter). Vazio = desligado (padrão).
+3. O estado aparece ao lado do título: *Desligado*, *Conectando*, *Conectado* ou
+   *Erro* (com mensagem curta). A reconexão é automática com espera exponencial
+   (1s, 2s, 4s ... até 30s).
+4. Com um relay configurado, a barra de status mostra um indicador discreto
+   **Remoto** com o número de dispositivos conectados (neutro quando conectado,
+   cor de aviso em erro).
+
+### Parear
+
+1. Em **Remoto**, clique **Parear dispositivo** (habilitado quando conectado).
+2. Escaneie o QR com o celular. Abaixo dele ficam o código legível e a contagem
+   regressiva. **Cancelar** descarta o segredo localmente.
+3. Quando o celular conclui, ele aparece em **Dispositivos pareados** com nome e
+   data.
+
+### Revogar
+
+Clique **Revogar** ao lado do dispositivo. Ele sai da lista e do `remote.json` na
+hora; se o desktop estiver conectado, o relay derruba a conexão do aparelho
+imediatamente. Offline, o relay recebe a lista atualizada na próxima conexão.
+
+### Arquivos
+
+`remote.json` no diretório de configuração do Orbit (o mesmo de `config.toml`):
+`relay_url`, identidade do desktop (chave privada) e dispositivos pareados.
+
+## Limites e o que não é persistido
+
+- O relay guarda tudo só em memória: códigos pendentes, conexões e a lista de
+  dispositivos autorizados que o desktop envia ao conectar. Reiniciar o relay não
+  perde pareamentos (o desktop reenvia a lista), apenas derruba conexões.
+- Ofertas de pareamento e seus segredos vivem só na memória do processo do
+  desktop; fechar o Orbit ou perder a conexão invalida o QR exibido.
+- Sessões E2EE são efêmeras (novas chaves a cada conexão). Nenhuma mensagem é
+  armazenada para entrega posterior.
+- Uma instância de relay por domínio (sem cluster/estado compartilhado).
+
+## Troubleshooting
+
+- **Fica em "Conectando"/"Erro: Relay inacessível"**: teste
+  `curl https://SEU-RELAY/healthz`; confira DNS, certificado e se o proxy repassa
+  `Upgrade`/`Connection` (nginx acima).
+- **Conecta e cai a cada ~60s**: timeout de proxy menor que o ping do relay;
+  aumente `proxy_read_timeout`/idle timeout.
+- **QR abre `http://localhost:8787`**: `ORBIT_RELAY_PUBLIC_URL` não foi definido.
+- **Celular recebe `pair_rejected`**: QR expirado/cancelado, escaneado duas vezes,
+  ou URL sem o parâmetro `ps` (copiada parcialmente). Gere um novo QR.
+- **`pair_code_expired` / `pair_too_many_attempts`**: gere um novo código.
+- **`max_devices_reached`**: aumente `ORBIT_RELAY_MAX_DEVICES` ou revogue aparelhos.
+- **Perdi o computador / suspeita de vazamento**: revogue todos os dispositivos e
+  apague `remote.json` (gera nova identidade; pareie de novo).
+
+## Fase B (pendente)
+
+- UI mobile (PWA) servida pelo relay em `/pair` e `/`, com leitura do fragmento e
+  armazenamento da identidade do celular.
+- Ligar `Subscribe/Ack/TerminalOutput/Input` aos PTYs reais com a janela de
+  crédito, `AgentStatus` em tempo real, `ApprovalRequest/Decision` e `StartAgent`.
+  Hoje o desktop só responde `Hello`, `Ping` e `ListWorkspaces`; o resto é
+  registrado e ignorado (`TODO(Fase B)` em `apps/orbit/src/remote.rs`).
+- Exibir o *safety number* para verificação manual e permitir renomear aparelhos.
+- TLS nativo opcional no relay e métricas.

@@ -52,11 +52,14 @@ orbit/
 ├── crates/
 │   ├── orbit-core/             # Domain model, themes, links, Obsidian notes index, TOML/JSON storage
 │   ├── orbit-pty/              # Local PTY manager, shell integration scripts, OSC 133 parser
-│   └── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks
+│   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks
+│   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol, desktop/device clients
+│   └── orbit-relay/            # Orbit Remote WebSocket relay server (+ Dockerfile)
 ├── apps/
 │   └── orbit/                  # Native Iced 0.13 desktop app + optional Windows WebView2 browser
 ├── docs/
 │   ├── ARCHITECTURE.md         # Architecture overview and remote-ready design
+│   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing (pt-BR)
 │   ├── THEMES.md               # Custom TOML theme format and hot-reload guide
 │   └── screenshots/            # Application screenshots (v0.3.0)
 └── .github/workflows/ci.yml    # Format/Clippy/Test checks, Linux/Windows builds, tag releases
@@ -106,5 +109,6 @@ The compiled executable is placed at `target/release/orbit` (Linux/macOS) or `ta
 ## Architecture & Changelog
 
 - See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for crate boundaries and the remote-ready design.
+- See [docs/REMOTE.md](docs/REMOTE.md) for Orbit Remote (phone access through an end-to-end encrypted relay): security model, relay deployment and pairing.
 - See [docs/THEMES.md](docs/THEMES.md) for the custom TOML theme specification and hot-reload workflow.
 - See [CHANGELOG.md](CHANGELOG.md) for full release notes.
