@@ -1,4 +1,7 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
+mod icons;
 mod palette;
 mod shortcuts;
 mod tabs;
@@ -6,16 +9,56 @@ mod terminal;
 mod theme;
 
 use app::OrbitApp;
+use iced::{window, Size};
+
+const APP_ICON_RGBA: &[u8] = include_bytes!("../../../assets/icons/orbit-64.rgba");
+const APP_ICON_DIM: u32 = 64;
+
+fn load_window_icon() -> Option<window::Icon> {
+    window::icon::from_rgba(APP_ICON_RGBA.to_vec(), APP_ICON_DIM, APP_ICON_DIM).ok()
+}
 
 fn main() -> iced::Result {
-    iced::application("Orbit", OrbitApp::update, OrbitApp::view)
+    iced::application(OrbitApp::title, OrbitApp::update, OrbitApp::view)
         .theme(OrbitApp::theme)
         .subscription(OrbitApp::subscription)
-        .exit_on_close_request(false)
+        .antialiasing(true)
+        .default_font(theme::UI_FONT_REGULAR)
+        .font(theme::INTER_REGULAR)
+        .font(theme::INTER_MEDIUM)
+        .font(theme::INTER_SEMIBOLD)
+        .font(theme::INTER_BOLD)
         .font(terminal::JETBRAINS_MONO_REGULAR)
         .font(terminal::JETBRAINS_MONO_BOLD)
         .font(terminal::JETBRAINS_MONO_ITALIC)
         .font(terminal::JETBRAINS_MONO_BOLD_ITALIC)
-        .window_size((1240.0, 780.0))
+        .window(window::Settings {
+            size: Size::new(1280.0, 800.0),
+            min_size: Some(Size::new(840.0, 520.0)),
+            icon: load_window_icon(),
+            exit_on_close_request: false,
+            ..Default::default()
+        })
         .run_with(OrbitApp::new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_embedded_window_icon_and_valid_windows_ico() {
+        assert_eq!(
+            APP_ICON_RGBA.len(),
+            (APP_ICON_DIM * APP_ICON_DIM * 4) as usize
+        );
+        assert!(load_window_icon().is_some());
+
+        let ico: &[u8] = include_bytes!("../../../assets/icons/orbit.ico");
+        assert!(ico.len() > 22);
+        // ICO header: reserved=0, type=1 (icon), count>=1
+        assert_eq!(&ico[0..4], &[0x00, 0x00, 0x01, 0x00]);
+        let count = u16::from_le_bytes([ico[4], ico[5]]);
+        assert!(count >= 4, "expected multi-resolution ICO, got {count}");
+    }
 }

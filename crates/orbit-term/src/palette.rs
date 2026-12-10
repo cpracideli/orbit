@@ -2,32 +2,32 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
-/// Default Orbit Dark terminal background (`#0e1117`).
+/// Default Orbit Dark terminal background (`#0d0e13` — deep graphite).
 pub const DEFAULT_BG: Rgb = Rgb {
-    r: 14,
-    g: 17,
-    b: 23,
+    r: 13,
+    g: 14,
+    b: 19,
 };
 
-/// Default Orbit Dark terminal foreground (`#e6edf3`).
+/// Default Orbit Dark terminal foreground (`#eceef4`).
 pub const DEFAULT_FG: Rgb = Rgb {
-    r: 230,
-    g: 237,
-    b: 243,
+    r: 236,
+    g: 238,
+    b: 244,
 };
 
-/// Default Orbit Dark cursor color (`#4c9aff`).
+/// Default Orbit Dark cursor color (`#8e81f7` — Orbit violet/indigo).
 pub const DEFAULT_CURSOR: Rgb = Rgb {
-    r: 76,
-    g: 154,
-    b: 255,
+    r: 142,
+    g: 129,
+    b: 247,
 };
 
-/// Default Orbit Dark selection highlight RGB (`#264f78`).
+/// Default Orbit Dark selection highlight RGB (`#2f2a57`).
 pub const SELECTION_BG: Rgb = Rgb {
-    r: 38,
-    g: 79,
-    b: 120,
+    r: 47,
+    g: 42,
+    b: 87,
 };
 
 /// 16-color ANSI palette tailored for Orbit Dark (high contrast for shells, vim, htop, claude CLI).
@@ -123,24 +123,24 @@ pub const LIGHT_BG: Rgb = Rgb {
     b: 255,
 };
 
-/// Default Orbit Light terminal foreground (`#1f2328`).
+/// Default Orbit Light terminal foreground (`#161822` — deep graphite ink).
 pub const LIGHT_FG: Rgb = Rgb {
-    r: 31,
-    g: 35,
-    b: 40,
+    r: 22,
+    g: 24,
+    b: 34,
 };
 
-/// Default Orbit Light cursor color (`#0969da`).
+/// Default Orbit Light cursor color (`#5b4ce0` — Orbit indigo).
 pub const LIGHT_CURSOR: Rgb = Rgb {
-    r: 9,
-    g: 105,
-    b: 218,
+    r: 91,
+    g: 76,
+    b: 224,
 };
 
-/// Default Orbit Light selection highlight RGB (`#b6d7ff`).
+/// Default Orbit Light selection highlight RGB (`#dcd8ff`).
 pub const LIGHT_SELECTION_BG: Rgb = Rgb {
-    r: 182,
-    g: 215,
+    r: 220,
+    g: 216,
     b: 255,
 };
 

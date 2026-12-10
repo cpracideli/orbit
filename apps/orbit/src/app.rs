@@ -24,13 +24,14 @@ use orbit_core::{
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use crate::icons::{self, Icon};
 use crate::palette::{Command, CommandPalette};
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, TabId, TabManager, TerminalTab};
 use crate::terminal::{
     TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
 };
-use crate::theme;
+use crate::theme::{self, UI_FONT_MEDIUM, UI_FONT_SEMIBOLD};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -328,6 +329,15 @@ impl OrbitApp {
 
         app.sync_terminal_focus();
         (app, Task::none())
+    }
+
+    pub fn title(&self) -> String {
+        let ws_name = self.active_workspace().map(|w| w.name.as_str());
+        let session_title = self.active_session_id().and_then(|sid| {
+            self.session_ref(sid)
+                .map(|s| self.session_display_title(sid, &s.title))
+        });
+        format_window_title(ws_name, session_title.as_deref())
     }
 
     pub fn theme(&self) -> Theme {
@@ -659,10 +669,14 @@ impl OrbitApp {
         let sidebar = self.view_sidebar();
         let main_pane = self.view_main_pane();
 
-        let base: Element<'_, Message> = row![sidebar, vertical_rule(1), main_pane]
-            .height(Length::Fill)
-            .width(Length::Fill)
-            .into();
+        let base: Element<'_, Message> = row![
+            sidebar,
+            vertical_rule(1).style(theme::subtle_rule),
+            main_pane
+        ]
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into();
 
         if self.settings_open {
             let backdrop = mouse_area(
@@ -745,12 +759,42 @@ impl OrbitApp {
         let tokens = theme::tokens(self.config.theme);
         let active_session = self.active_session_id();
         let can_remove_ws = self.workspaces.len() > 1;
+        let next_theme = match self.config.theme {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        };
+        let theme_icon = match self.config.theme {
+            ThemeMode::Dark => Icon::Sun,
+            ThemeMode::Light => Icon::Moon,
+        };
 
-        let header = column![
-            text("ORBIT").size(18).color(tokens.text_primary),
-            text("LOCAL TERMINAL").size(11).color(tokens.text_muted),
+        let logo_badge = container(icons::orbit_mark(
+            22.0,
+            tokens.accent,
+            tokens.text_primary,
+            tokens.accent_soft,
+        ))
+        .padding(4)
+        .style(theme::brand_badge);
+
+        let header = row![
+            logo_badge,
+            column![
+                text("Orbit")
+                    .size(16)
+                    .font(UI_FONT_SEMIBOLD)
+                    .color(tokens.text_primary),
+                text("Local Terminal").size(10).color(tokens.text_muted),
+            ]
+            .spacing(1),
+            horizontal_space(),
+            button(icons::icon(theme_icon, 14.0, tokens.text_muted))
+                .padding([6, 6])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::SetTheme(next_theme)),
         ]
-        .spacing(2);
+        .spacing(10)
+        .align_y(Alignment::Center);
 
         let mut ws_list = column![].spacing(4);
         for ws in &self.workspaces {
@@ -760,16 +804,46 @@ impl OrbitApp {
                 .get(&ws.id)
                 .map(TabManager::len)
                 .unwrap_or(0);
-            let label = format!("> {} ({tab_count})", ws.name);
-            let select_btn = button(text(label).size(13))
+
+            let ws_row = row![
+                icons::icon(
+                    Icon::Folder,
+                    14.0,
+                    if active {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    },
+                ),
+                text(&ws.name)
+                    .size(13)
+                    .font(if active {
+                        UI_FONT_MEDIUM
+                    } else {
+                        theme::UI_FONT_REGULAR
+                    })
+                    .color(if active {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    }),
+                horizontal_space(),
+                container(text(format!("{tab_count}")).size(10))
+                    .padding([1, 6])
+                    .style(theme::count_pill(active)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            let select_btn = button(ws_row)
                 .width(Length::Fill)
                 .padding([7, 10])
                 .style(theme::nav_item_button(active))
                 .on_press(Message::SelectWorkspace(ws.id));
 
             if can_remove_ws {
-                let remove_btn = button(text("x").size(11))
-                    .padding([5, 7])
+                let remove_btn = button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                    .padding([6, 6])
                     .style(theme::danger_ghost_button)
                     .on_press(Message::RemoveWorkspace(ws.id));
                 ws_list = ws_list.push(
@@ -782,25 +856,28 @@ impl OrbitApp {
             }
         }
 
-        let add_ws_btn = button(
-            text(if self.new_workspace_form_open {
-                "Cancelar workspace"
-            } else {
-                "+ Workspace"
-            })
-            .size(12),
-        )
-        .width(Length::Fill)
-        .padding([6, 10])
-        .style(theme::secondary_button)
-        .on_press(Message::ToggleNewWorkspaceForm);
-
-        let mut workspace_section = column![
-            text("WORKSPACES").size(11).color(tokens.text_muted),
-            ws_list,
-            add_ws_btn,
+        let ws_header = row![
+            text("WORKSPACES")
+                .size(10)
+                .font(UI_FONT_SEMIBOLD)
+                .color(tokens.text_muted),
+            horizontal_space(),
+            button(icons::icon(
+                if self.new_workspace_form_open {
+                    Icon::Close
+                } else {
+                    Icon::Plus
+                },
+                13.0,
+                tokens.text_muted,
+            ))
+            .padding([3, 4])
+            .style(theme::icon_ghost_button)
+            .on_press(Message::ToggleNewWorkspaceForm),
         ]
-        .spacing(8);
+        .align_y(Alignment::Center);
+
+        let mut workspace_section = column![ws_header, ws_list].spacing(8);
 
         if self.new_workspace_form_open {
             let name_input = text_input("Nome (opcional)", &self.new_workspace_name_input)
@@ -819,7 +896,10 @@ impl OrbitApp {
                 .style(theme::command_input_style);
 
             let mut form_col = column![
-                text("Novo workspace").size(11).color(tokens.text_primary),
+                text("Novo workspace")
+                    .size(11)
+                    .font(UI_FONT_MEDIUM)
+                    .color(tokens.text_primary),
                 name_input,
                 path_input,
             ]
@@ -831,13 +911,13 @@ impl OrbitApp {
 
             form_col = form_col.push(
                 row![
-                    button(text("Criar").size(11))
+                    button(text("Criar").size(11).font(UI_FONT_MEDIUM))
                         .width(Length::Fill)
-                        .padding([5, 8])
+                        .padding([6, 8])
                         .style(theme::primary_button)
                         .on_press(Message::ConfirmNewWorkspace),
                     button(text("Cancelar").size(11))
-                        .padding([5, 8])
+                        .padding([6, 8])
                         .style(theme::secondary_button)
                         .on_press(Message::CancelNewWorkspaceForm),
                 ]
@@ -846,92 +926,185 @@ impl OrbitApp {
 
             workspace_section = workspace_section.push(
                 container(form_col)
-                    .padding(8)
+                    .padding(10)
                     .width(Length::Fill)
                     .style(theme::settings_section_card),
             );
         }
 
         let mut session_list = column![].spacing(4);
+        let session_count = self
+            .active_workspace()
+            .map(|w| w.sessions.len())
+            .unwrap_or(0);
         if let Some(ws) = self.active_workspace() {
-            for session in &ws.sessions {
-                let active = Some(session.id) == active_session;
-                let title = self.session_display_title(session.id, &session.title);
+            if ws.sessions.is_empty() {
+                session_list = session_list.push(
+                    container(
+                        column![
+                            text("Nenhuma sessão aberta")
+                                .size(12)
+                                .font(UI_FONT_MEDIUM)
+                                .color(tokens.text_secondary),
+                            text("Use Ctrl+T ou os botões abaixo para começar.")
+                                .size(11)
+                                .color(tokens.text_muted),
+                        ]
+                        .spacing(3),
+                    )
+                    .padding([10, 10])
+                    .width(Length::Fill)
+                    .style(theme::sidebar_empty_card),
+                );
+            } else {
+                for session in &ws.sessions {
+                    let active = Some(session.id) == active_session;
+                    let title = self.session_display_title(session.id, &session.title);
 
-                if session.kind == SessionKind::Agent {
-                    let status = self.agent_status(session.id);
-                    let status_color = agent_status_color(status, tokens);
-                    let is_waiting = status.is_waiting_input();
-                    let dot_color = if is_waiting && !self.pulse_phase {
-                        Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.40)
-                    } else {
-                        status_color
-                    };
-
-                    let top_row = row![
-                        container(text(session.kind.badge()).size(10))
-                            .padding([1, 5])
-                            .style(theme::status_badge(status_color)),
-                        text(title).size(13).color(if active || is_waiting {
-                            tokens.text_primary
+                    if session.kind == SessionKind::Agent {
+                        let status = self.agent_status(session.id);
+                        let status_color = agent_status_color(status, tokens);
+                        let is_waiting = status.is_waiting_input();
+                        let dot_color = if is_waiting && !self.pulse_phase {
+                            Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.40)
                         } else {
-                            tokens.text_muted
-                        }),
-                        horizontal_space(),
-                        status_dot(dot_color, 8.0),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center);
+                            status_color
+                        };
 
-                    let status_row = row![
-                        status_dot(status_color, 6.0),
-                        text(status.label()).size(11).color(status_color),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center);
+                        let top_row = row![
+                            icons::icon(Icon::Agent, 14.0, status_color),
+                            text(title)
+                                .size(13)
+                                .font(if active || is_waiting {
+                                    UI_FONT_MEDIUM
+                                } else {
+                                    theme::UI_FONT_REGULAR
+                                })
+                                .color(if active || is_waiting {
+                                    tokens.text_primary
+                                } else {
+                                    tokens.text_secondary
+                                }),
+                            horizontal_space(),
+                            status_dot(dot_color, 7.0),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center);
 
-                    let btn = button(column![top_row, status_row].spacing(4))
-                        .width(Length::Fill)
-                        .padding([7, 10])
-                        .style(theme::nav_item_button_with_alert(
-                            active,
-                            is_waiting,
-                            self.pulse_phase,
-                        ))
-                        .on_press(Message::SelectSession(session.id));
-                    session_list = session_list.push(btn);
-                } else {
-                    let label = format!("[{}] {}", session.kind.badge(), title);
-                    let btn = button(text(label).size(13))
-                        .width(Length::Fill)
-                        .padding([8, 10])
-                        .style(theme::nav_item_button(active))
-                        .on_press(Message::SelectSession(session.id));
-                    session_list = session_list.push(btn);
+                        let status_row = row![
+                            Space::new(Length::Fixed(22.0), Length::Fixed(1.0)),
+                            status_dot(status_color, 5.0),
+                            text(status.label()).size(11).color(status_color),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center);
+
+                        let btn = button(column![top_row, status_row].spacing(3))
+                            .width(Length::Fill)
+                            .padding([7, 10])
+                            .style(theme::nav_item_button_with_alert(
+                                active,
+                                is_waiting,
+                                self.pulse_phase,
+                            ))
+                            .on_press(Message::SelectSession(session.id));
+                        session_list = session_list.push(btn);
+                    } else {
+                        let shell_row = row![
+                            icons::icon(
+                                Icon::Terminal,
+                                14.0,
+                                if active {
+                                    tokens.accent
+                                } else {
+                                    tokens.text_muted
+                                },
+                            ),
+                            text(title)
+                                .size(13)
+                                .font(if active {
+                                    UI_FONT_MEDIUM
+                                } else {
+                                    theme::UI_FONT_REGULAR
+                                })
+                                .color(if active {
+                                    tokens.text_primary
+                                } else {
+                                    tokens.text_secondary
+                                }),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center);
+
+                        let btn = button(shell_row)
+                            .width(Length::Fill)
+                            .padding([7, 10])
+                            .style(theme::nav_item_button(active))
+                            .on_press(Message::SelectSession(session.id));
+                        session_list = session_list.push(btn);
+                    }
                 }
             }
         }
 
+        let sessions_header = row![
+            text("SESSÕES")
+                .size(10)
+                .font(UI_FONT_SEMIBOLD)
+                .color(tokens.text_muted),
+            horizontal_space(),
+            text(format!("{session_count}"))
+                .size(10)
+                .color(tokens.text_muted),
+        ]
+        .align_y(Alignment::Center);
+
         let new_session_row = row![
-            button(text("+ Shell").size(12))
-                .width(Length::Fill)
-                .padding([6, 8])
-                .style(theme::secondary_button)
-                .on_press(Message::NewSession(SessionKind::Shell)),
-            button(text("+ Novo agente").size(12))
-                .width(Length::Fill)
-                .padding([6, 8])
-                .style(theme::secondary_button)
-                .on_press(Message::OpenAgentPicker),
+            button(
+                row![
+                    icons::icon(Icon::Terminal, 13.0, tokens.text_secondary),
+                    text("Shell").size(12).font(UI_FONT_MEDIUM),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(theme::secondary_button)
+            .on_press(Message::NewSession(SessionKind::Shell)),
+            button(
+                row![
+                    icons::icon(Icon::Agent, 13.0, tokens.accent_soft),
+                    text("Agente").size(12).font(UI_FONT_MEDIUM),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(theme::secondary_button)
+            .on_press(Message::OpenAgentPicker),
         ]
         .spacing(6);
 
         let settings_btn = button(
             row![
-                text("Configurações").size(12),
+                icons::icon(
+                    Icon::Settings,
+                    14.0,
+                    if self.settings_open {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    },
+                ),
+                text("Configurações").size(12).font(UI_FONT_MEDIUM),
                 horizontal_space(),
-                text("Ctrl+,").size(10).color(tokens.text_muted),
+                container(text("Ctrl+,").size(10).color(tokens.text_muted))
+                    .padding([1, 5])
+                    .style(theme::shortcut_badge),
             ]
+            .spacing(8)
             .align_y(Alignment::Center),
         )
         .width(Length::Fill)
@@ -941,13 +1114,15 @@ impl OrbitApp {
 
         let content = column![
             header,
-            horizontal_rule(1),
+            horizontal_rule(1).style(theme::subtle_rule),
             workspace_section,
-            horizontal_rule(1),
-            text("SESSIONS").size(11).color(tokens.text_muted),
-            scrollable(session_list).height(Length::Fill),
+            horizontal_rule(1).style(theme::subtle_rule),
+            sessions_header,
+            scrollable(session_list)
+                .height(Length::Fill)
+                .style(theme::subtle_scrollbar),
             new_session_row,
-            horizontal_rule(1),
+            horizontal_rule(1).style(theme::subtle_rule),
             settings_btn,
         ]
         .spacing(10)
@@ -955,7 +1130,7 @@ impl OrbitApp {
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(248.0))
+            .width(Length::Fixed(254.0))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -971,9 +1146,14 @@ impl OrbitApp {
             self.view_empty_state()
         };
 
-        let mut pane_col = column![tab_bar, horizontal_rule(1), status_bar, horizontal_rule(1),]
-            .height(Length::Fill)
-            .width(Length::Fill);
+        let mut pane_col = column![
+            tab_bar,
+            horizontal_rule(1).style(theme::subtle_rule),
+            status_bar,
+            horizontal_rule(1).style(theme::subtle_rule),
+        ]
+        .height(Length::Fill)
+        .width(Length::Fill);
 
         if let Some(notifications) = self.view_agent_notifications() {
             pane_col = pane_col.push(notifications);
@@ -1006,20 +1186,34 @@ impl OrbitApp {
                     } else {
                         color
                     };
-                    label_row = label_row.push(status_dot(dot_color, 7.0)).push(
-                        container(text("AG").size(9))
-                            .padding([1, 4])
-                            .style(theme::status_badge(color)),
-                    );
+                    label_row = label_row.push(status_dot(dot_color, 6.0)).push(icons::icon(
+                        Icon::Agent,
+                        13.0,
+                        color,
+                    ));
+                } else {
+                    label_row = label_row.push(icons::icon(
+                        Icon::Terminal,
+                        13.0,
+                        if is_active {
+                            tokens.accent
+                        } else {
+                            tokens.text_muted
+                        },
+                    ));
                 }
 
-                label_row = label_row.push(text(title).size(12));
+                label_row = label_row.push(text(title).size(12).font(if is_active {
+                    UI_FONT_MEDIUM
+                } else {
+                    theme::UI_FONT_REGULAR
+                }));
 
                 if pane_count > 1 {
                     label_row = label_row.push(
-                        text(format!("[{pane_count}]"))
-                            .size(11)
-                            .color(tokens.text_muted),
+                        container(text(format!("{pane_count}")).size(10))
+                            .padding([1, 5])
+                            .style(theme::count_pill(is_active)),
                     );
                 }
 
@@ -1028,8 +1222,8 @@ impl OrbitApp {
                     .style(theme::tab_select_button(is_active))
                     .on_press(Message::SelectTab(tab.id));
 
-                let close_btn = button(text("x").size(11))
-                    .padding([3, 6])
+                let close_btn = button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
+                    .padding([4, 5])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::CloseTab(tab.id));
 
@@ -1049,8 +1243,8 @@ impl OrbitApp {
             }
         }
 
-        let add_tab_btn = button(text("+").size(14))
-            .padding([4, 10])
+        let add_tab_btn = button(icons::icon(Icon::Plus, 13.0, tokens.text_secondary))
+            .padding([6, 8])
             .style(theme::secondary_button)
             .on_press(Message::NewTab);
 
@@ -1060,27 +1254,56 @@ impl OrbitApp {
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(4).scroller_width(4),
             ))
+            .style(theme::subtle_scrollbar)
             .width(Length::Fill);
 
-        let new_agent_btn = button(text("+ Novo agente").size(11))
-            .padding([5, 9])
-            .style(theme::secondary_button)
-            .on_press(Message::OpenAgentPicker);
+        let new_agent_btn = button(
+            row![
+                icons::icon(Icon::Agent, 13.0, tokens.accent_soft),
+                text("Agente").size(11).font(UI_FONT_MEDIUM),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 9])
+        .style(theme::secondary_button)
+        .on_press(Message::OpenAgentPicker);
 
-        let split_v_btn = button(text("Split V").size(11))
-            .padding([5, 8])
-            .style(theme::secondary_button)
-            .on_press(Message::SplitVertical);
+        let split_v_btn = button(
+            row![
+                icons::icon(Icon::SplitVertical, 13.0, tokens.text_secondary),
+                text("Split V").size(11),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 8])
+        .style(theme::secondary_button)
+        .on_press(Message::SplitVertical);
 
-        let split_h_btn = button(text("Split H").size(11))
-            .padding([5, 8])
-            .style(theme::secondary_button)
-            .on_press(Message::SplitHorizontal);
+        let split_h_btn = button(
+            row![
+                icons::icon(Icon::SplitHorizontal, 13.0, tokens.text_secondary),
+                text("Split H").size(11),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 8])
+        .style(theme::secondary_button)
+        .on_press(Message::SplitHorizontal);
 
-        let palette_btn = button(text("Ctrl+K").size(11))
-            .padding([5, 8])
-            .style(theme::secondary_button)
-            .on_press(Message::PaletteOpen);
+        let palette_btn = button(
+            row![
+                icons::icon(Icon::Command, 13.0, tokens.text_secondary),
+                text("Ctrl+K").size(11).font(UI_FONT_MEDIUM),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 9])
+        .style(theme::secondary_button)
+        .on_press(Message::PaletteOpen);
 
         let bar = row![
             tabs_scroll,
@@ -1108,16 +1331,20 @@ impl OrbitApp {
 
         let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
         let cwd_text = session
-            .map(|s| s.cwd.display().to_string())
-            .or_else(|| ws.map(|w| w.cwd.display().to_string()))
+            .map(|s| shorten_cwd(&s.cwd.display().to_string()))
+            .or_else(|| ws.map(|w| shorten_cwd(&w.cwd.display().to_string())))
             .unwrap_or_else(|| ".".to_string());
 
-        let header_title = match (active_session_id, session) {
+        let (session_icon, header_title) = match (active_session_id, session) {
             (Some(sid), Some(s)) => {
                 let title = self.session_display_title(sid, &s.title);
-                format!("{ws_name} / [{}] {title}", s.kind.badge())
+                let kind_icon = match s.kind {
+                    SessionKind::Agent => Icon::Agent,
+                    SessionKind::Shell => Icon::Terminal,
+                };
+                (kind_icon, format!("{ws_name} / {title}"))
             }
-            _ => format!("{ws_name} / No active tab"),
+            _ => (Icon::Folder, format!("{ws_name} / Sem aba ativa")),
         };
 
         let active_agent_status = active_session_id
@@ -1129,7 +1356,7 @@ impl OrbitApp {
         } else {
             active_session_id
                 .and_then(|id| self.session_status.get(&id).cloned())
-                .unwrap_or_else(|| "Idle".to_string())
+                .unwrap_or_else(|| "Pronto".to_string())
         };
         let is_online = active_session_id
             .map(|id| self.ptys.contains_key(&id))
@@ -1145,28 +1372,47 @@ impl OrbitApp {
         };
 
         let mut bar_row = row![
+            icons::icon(
+                session_icon,
+                15.0,
+                if active_session_id.is_some() {
+                    tokens.accent
+                } else {
+                    tokens.text_muted
+                },
+            ),
             column![
-                text(header_title).size(13).color(tokens.text_primary),
-                text(cwd_text).size(11).color(tokens.text_muted),
+                text(header_title)
+                    .size(13)
+                    .font(UI_FONT_MEDIUM)
+                    .color(tokens.text_primary),
+                text(cwd_text)
+                    .size(11)
+                    .font(FONT_REGULAR)
+                    .color(tokens.text_muted),
             ]
             .spacing(1),
             horizontal_space(),
         ]
-        .spacing(8)
+        .spacing(10)
         .align_y(Alignment::Center);
 
         if let (Some(sid), Some(term)) = (active_session_id, active_term) {
             let offset = term.emulator().display_offset();
             if offset > 0 {
                 bar_row = bar_row.push(
-                    container(text(format!("SCROLL -{offset}")).size(11))
-                        .padding([3, 8])
-                        .style(theme::status_badge(tokens.warning)),
+                    container(
+                        text(format!("SCROLL -{offset}"))
+                            .size(10)
+                            .font(UI_FONT_MEDIUM),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.warning)),
                 );
             }
             if let Some(ref notice) = self.block_notice {
                 bar_row = bar_row.push(
-                    container(text(notice.as_str()).size(11))
+                    container(text(notice.as_str()).size(10).font(UI_FONT_MEDIUM))
                         .padding([3, 8])
                         .style(theme::status_badge(tokens.success)),
                 );
@@ -1174,13 +1420,13 @@ impl OrbitApp {
             let session_blocks_on = self.session_blocks_enabled(sid);
             if active_agent_status.is_some() {
                 bar_row = bar_row.push(
-                    container(text("RAW (AGENT)").size(11))
+                    container(text("RAW · AGENT").size(10).font(UI_FONT_MEDIUM))
                         .padding([3, 8])
                         .style(theme::status_badge(tokens.text_muted)),
                 );
             } else if session_blocks_on && term.is_alt_screen() {
                 bar_row = bar_row.push(
-                    container(text("RAW (ALT)").size(11))
+                    container(text("RAW · ALT").size(10).font(UI_FONT_MEDIUM))
                         .padding([3, 8])
                         .style(theme::status_badge(tokens.warning)),
                 );
@@ -1191,28 +1437,38 @@ impl OrbitApp {
                     ("RAW", tokens.text_muted)
                 };
                 bar_row = bar_row.push(
-                    button(text(mode_label).size(11))
-                        .padding([3, 8])
-                        .style(theme::mode_badge_button(mode_color))
-                        .on_press(Message::ToggleBlocksMode),
+                    button(
+                        row![
+                            icons::icon(Icon::Blocks, 11.0, mode_color),
+                            text(mode_label).size(10).font(UI_FONT_MEDIUM),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([3, 8])
+                    .style(theme::mode_badge_button(mode_color))
+                    .on_press(Message::ToggleBlocksMode),
                 );
             }
             let size = term.size();
             bar_row = bar_row.push(
-                container(text(format!("{}x{}", size.cols, size.rows)).size(11))
-                    .padding([3, 8])
-                    .style(theme::status_badge(tokens.text_muted)),
+                container(
+                    text(format!("{}x{}", size.cols, size.rows))
+                        .size(10)
+                        .font(FONT_REGULAR),
+                )
+                .padding([3, 8])
+                .style(theme::status_badge(tokens.text_muted)),
             );
         }
 
-        let status_badge_content: Element<'_, Message> = if active_agent_status.is_some() {
-            row![status_dot(status_color, 7.0), text(status_text).size(11)]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .into()
-        } else {
-            text(status_text).size(11).into()
-        };
+        let status_badge_content: Element<'_, Message> = row![
+            status_dot(status_color, 6.0),
+            text(status_text).size(11).font(UI_FONT_MEDIUM),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into();
 
         bar_row = bar_row.push(
             container(status_badge_content)
@@ -1223,16 +1479,30 @@ impl OrbitApp {
         if active_session_id.is_some() {
             bar_row = bar_row
                 .push(
-                    button(text("Ctrl+C").size(11))
-                        .padding([4, 9])
-                        .style(theme::secondary_button)
-                        .on_press(Message::SendInterrupt),
+                    button(
+                        row![
+                            icons::icon(Icon::Interrupt, 12.0, tokens.text_secondary),
+                            text("Ctrl+C").size(11),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 9])
+                    .style(theme::secondary_button)
+                    .on_press(Message::SendInterrupt),
                 )
                 .push(
-                    button(text("Clear").size(11))
-                        .padding([4, 9])
-                        .style(theme::secondary_button)
-                        .on_press(Message::ClearTerminal),
+                    button(
+                        row![
+                            icons::icon(Icon::Clear, 12.0, tokens.text_secondary),
+                            text("Limpar").size(11),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 9])
+                    .style(theme::secondary_button)
+                    .on_press(Message::ClearTerminal),
                 );
         }
 
@@ -1278,33 +1548,68 @@ impl OrbitApp {
                     term_widget
                 }
             } else {
-                container(text("Session closed").size(13).color(tokens.text_muted))
-                    .padding(16)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into()
+                container(
+                    column![
+                        icons::icon(Icon::Terminal, 22.0, tokens.text_muted),
+                        text("Sessão encerrada")
+                            .size(13)
+                            .font(UI_FONT_MEDIUM)
+                            .color(tokens.text_secondary),
+                        text("Feche este painel com Ctrl+W ou abra uma nova aba com Ctrl+T.")
+                            .size(11)
+                            .color(tokens.text_muted),
+                    ]
+                    .spacing(6)
+                    .align_x(Alignment::Center),
+                )
+                .padding(20)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into()
             };
 
             let mut content = pane_grid::Content::new(body)
                 .style(theme::pane_content_style(is_focused, multi_pane));
 
             if multi_pane {
-                let fallback = self
-                    .session_ref(session_id)
-                    .map(|s| s.title.as_str())
-                    .unwrap_or("Terminal");
+                let session_ref = self.session_ref(session_id);
+                let fallback = session_ref.map(|s| s.title.as_str()).unwrap_or("Terminal");
                 let title = self.session_display_title(session_id, fallback);
-                let marker = if is_focused { "[ACTIVE]" } else { "" };
+                let kind_icon = match session_ref.map(|s| s.kind) {
+                    Some(SessionKind::Agent) => Icon::Agent,
+                    _ => Icon::Terminal,
+                };
 
                 let mut title_row = row![].spacing(6).align_y(Alignment::Center);
-                if !marker.is_empty() {
-                    title_row = title_row.push(text(marker).size(10).color(tokens.accent));
+                if is_focused {
+                    title_row = title_row.push(status_dot(tokens.accent, 6.0));
                 }
-                title_row = title_row.push(text(title).size(11).color(if is_focused {
-                    tokens.text_primary
-                } else {
-                    tokens.text_muted
-                }));
+                title_row = title_row
+                    .push(icons::icon(
+                        kind_icon,
+                        12.0,
+                        if is_focused {
+                            tokens.accent
+                        } else {
+                            tokens.text_muted
+                        },
+                    ))
+                    .push(
+                        text(title)
+                            .size(11)
+                            .font(if is_focused {
+                                UI_FONT_MEDIUM
+                            } else {
+                                theme::UI_FONT_REGULAR
+                            })
+                            .color(if is_focused {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_muted
+                            }),
+                    );
 
                 let mut controls_row = row![].spacing(6).align_y(Alignment::Center);
                 if let Some(term) = self.terminals.get(&session_id) {
@@ -1312,12 +1617,13 @@ impl OrbitApp {
                     controls_row = controls_row.push(
                         text(format!("{}x{}", sz.cols, sz.rows))
                             .size(10)
+                            .font(FONT_REGULAR)
                             .color(tokens.text_muted),
                     );
                 }
                 controls_row = controls_row.push(
-                    button(text("x").size(11))
-                        .padding([1, 6])
+                    button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
+                        .padding([3, 5])
                         .style(theme::icon_ghost_button)
                         .on_press(Message::ClosePane(pane)),
                 );
@@ -1348,34 +1654,154 @@ impl OrbitApp {
 
     fn view_empty_state(&self) -> Element<'_, Message> {
         let tokens = theme::tokens(self.config.theme);
-        let card = container(
-            column![
-                text("No open terminal tabs")
-                    .size(16)
-                    .color(tokens.text_primary),
-                text("Press Ctrl+T to open a new shell tab or Ctrl+K for commands.")
+        let ws = self.active_workspace();
+        let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
+        let ws_cwd = ws
+            .map(|w| shorten_cwd(&w.cwd.display().to_string()))
+            .unwrap_or_else(|| ".".to_string());
+
+        let brand_hero = column![
+            container(icons::orbit_mark(
+                42.0,
+                tokens.accent,
+                tokens.text_primary,
+                tokens.accent_soft,
+            ))
+            .padding(10)
+            .style(theme::brand_badge),
+            text("Bem-vindo ao Orbit")
+                .size(20)
+                .font(UI_FONT_SEMIBOLD)
+                .color(tokens.text_primary),
+            row![
+                icons::icon(Icon::Folder, 13.0, tokens.text_muted),
+                text(ws_name)
                     .size(12)
+                    .font(UI_FONT_MEDIUM)
+                    .color(tokens.text_secondary),
+                text("·").size(12).color(tokens.text_muted),
+                text(ws_cwd)
+                    .size(12)
+                    .font(FONT_REGULAR)
                     .color(tokens.text_muted),
-                row![
-                    button(text("+ New Tab (Ctrl+T)").size(13))
-                        .padding([8, 14])
-                        .style(theme::primary_button)
-                        .on_press(Message::NewTab),
-                    button(text("+ Novo agente (Ctrl+Shift+A)").size(13))
-                        .padding([8, 14])
-                        .style(theme::secondary_button)
-                        .on_press(Message::OpenAgentPicker),
-                    button(text("Commands (Ctrl+K)").size(13))
-                        .padding([8, 14])
-                        .style(theme::secondary_button)
-                        .on_press(Message::PaletteOpen),
-                ]
-                .spacing(10),
             ]
-            .spacing(14)
-            .align_x(Alignment::Center),
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center);
+
+        let action_buttons = row![
+            button(
+                row![
+                    icons::icon(Icon::Terminal, 14.0, tokens.on_accent),
+                    text("Nova aba").size(13).font(UI_FONT_MEDIUM),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([9, 16])
+            .style(theme::primary_button)
+            .on_press(Message::NewTab),
+            button(
+                row![
+                    icons::icon(Icon::Agent, 14.0, tokens.accent_soft),
+                    text("Novo agente").size(13).font(UI_FONT_MEDIUM),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::OpenAgentPicker),
+            button(
+                row![
+                    icons::icon(Icon::Command, 14.0, tokens.text_secondary),
+                    text("Comandos").size(13).font(UI_FONT_MEDIUM),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::PaletteOpen),
+            button(
+                row![
+                    icons::icon(Icon::Settings, 14.0, tokens.text_secondary),
+                    text("Configurações").size(13),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([9, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::OpenSettings),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let shortcut_row = |keys: &'static str, label: &'static str| {
+            row![
+                text(label).size(12).color(tokens.text_secondary),
+                horizontal_space(),
+                container(
+                    text(keys)
+                        .size(10)
+                        .font(FONT_REGULAR)
+                        .color(tokens.text_secondary),
+                )
+                .padding([2, 7])
+                .style(theme::shortcut_badge),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+        };
+
+        let left_shortcuts = column![
+            shortcut_row("Ctrl+T", "Nova aba de shell"),
+            shortcut_row("Ctrl+Shift+D", "Split vertical"),
+            shortcut_row("Ctrl+Shift+E", "Split horizontal"),
+            shortcut_row("Ctrl+W", "Fechar painel / aba"),
+        ]
+        .spacing(8)
+        .width(Length::Fill);
+
+        let right_shortcuts = column![
+            shortcut_row("Ctrl+Shift+A", "Abrir agente local"),
+            shortcut_row("Ctrl+Shift+B", "Alternar modo blocos"),
+            shortcut_row("Ctrl+K", "Paleta de comandos"),
+            shortcut_row("Ctrl+,", "Configurações"),
+        ]
+        .spacing(8)
+        .width(Length::Fill);
+
+        let shortcuts_panel = container(
+            column![
+                row![
+                    icons::icon(Icon::Keyboard, 13.0, tokens.text_muted),
+                    text("ATALHOS ESSENCIAIS")
+                        .size(10)
+                        .font(UI_FONT_SEMIBOLD)
+                        .color(tokens.text_muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                horizontal_rule(1).style(theme::subtle_rule),
+                row![left_shortcuts, right_shortcuts].spacing(24),
+            ]
+            .spacing(10),
+        )
+        .padding(14)
+        .width(Length::Fill)
+        .style(theme::welcome_shortcuts_panel);
+
+        let card = container(
+            column![brand_hero, action_buttons, shortcuts_panel]
+                .spacing(18)
+                .align_x(Alignment::Center),
         )
         .padding(28)
+        .width(Length::Fixed(580.0))
         .style(theme::empty_state_card);
 
         container(card)
@@ -1383,6 +1809,7 @@ impl OrbitApp {
             .height(Length::Fill)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
+            .padding(24)
             .into()
     }
 
@@ -1391,31 +1818,59 @@ impl OrbitApp {
         let items = self.palette.filtered_commands();
         let selected = self.palette.selected_index();
 
-        let input = text_input("Search commands...", self.palette.query())
-            .id(self.palette.input_id())
-            .on_input(Message::PaletteQueryChanged)
-            .on_submit(Message::PaletteExecuteSelected)
-            .padding([10, 12])
-            .size(14)
-            .style(theme::command_input_style);
+        let search_row = row![
+            icons::icon(Icon::Command, 15.0, tokens.accent),
+            text_input("Buscar comandos, ações ou atalhos...", self.palette.query())
+                .id(self.palette.input_id())
+                .on_input(Message::PaletteQueryChanged)
+                .on_submit(Message::PaletteExecuteSelected)
+                .padding([9, 12])
+                .size(14)
+                .style(theme::command_input_style),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
 
         let mut list = column![].spacing(4);
         if items.is_empty() {
             list = list.push(
                 container(
-                    text("No matching commands")
-                        .size(13)
-                        .color(tokens.text_muted),
+                    column![
+                        icons::icon(Icon::Command, 18.0, tokens.text_muted),
+                        text("Nenhum comando encontrado")
+                            .size(13)
+                            .font(UI_FONT_MEDIUM)
+                            .color(tokens.text_secondary),
+                        text("Tente outro termo como \"split\", \"agente\", \"blocos\" ou \"config\".")
+                            .size(11)
+                            .color(tokens.text_muted),
+                    ]
+                    .spacing(5)
+                    .align_x(Alignment::Center),
                 )
-                .padding([16, 12])
-                .width(Length::Fill),
+                .padding([22, 16])
+                .width(Length::Fill)
+                .center_x(Length::Fill),
             );
         } else {
             for (idx, desc) in items.iter().enumerate() {
                 let is_selected = idx == selected;
                 let mut item_row = row![
-                    text(desc.category).size(11).color(tokens.text_muted),
-                    text(desc.title).size(13).color(tokens.text_primary),
+                    container(text(desc.category).size(10).color(if is_selected {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    }))
+                    .padding([1, 6])
+                    .style(theme::count_pill(is_selected)),
+                    text(desc.title)
+                        .size(13)
+                        .font(if is_selected {
+                            UI_FONT_MEDIUM
+                        } else {
+                            theme::UI_FONT_REGULAR
+                        })
+                        .color(tokens.text_primary),
                     horizontal_space(),
                 ]
                 .spacing(10)
@@ -1423,9 +1878,14 @@ impl OrbitApp {
 
                 if let Some(shortcut) = desc.shortcut {
                     item_row = item_row.push(
-                        container(text(shortcut).size(11).color(tokens.text_muted))
-                            .padding([2, 6])
-                            .style(theme::shortcut_badge),
+                        container(
+                            text(shortcut)
+                                .size(10)
+                                .font(FONT_REGULAR)
+                                .color(tokens.text_secondary),
+                        )
+                        .padding([2, 6])
+                        .style(theme::shortcut_badge),
                     );
                 }
 
@@ -1440,11 +1900,11 @@ impl OrbitApp {
         }
 
         let footer = row![
-            text("Up/Down: Navigate").size(11).color(tokens.text_muted),
-            text("Enter: Run").size(11).color(tokens.text_muted),
-            text("Esc: Close").size(11).color(tokens.text_muted),
+            text("Setas: Navegar").size(11).color(tokens.text_muted),
+            text("Enter: Executar").size(11).color(tokens.text_muted),
+            text("Esc: Fechar").size(11).color(tokens.text_muted),
             horizontal_space(),
-            text(format!("{} commands", items.len()))
+            text(format!("{} comandos", items.len()))
                 .size(11)
                 .color(tokens.text_muted),
         ]
@@ -1453,17 +1913,20 @@ impl OrbitApp {
 
         let card = container(
             column![
-                input,
-                horizontal_rule(1),
-                scrollable(list).height(Length::Shrink).width(Length::Fill),
-                horizontal_rule(1),
+                search_row,
+                horizontal_rule(1).style(theme::subtle_rule),
+                scrollable(list)
+                    .height(Length::Shrink)
+                    .width(Length::Fill)
+                    .style(theme::subtle_scrollbar),
+                horizontal_rule(1).style(theme::subtle_rule),
                 footer,
             ]
             .spacing(10),
         )
         .padding(14)
-        .width(Length::Fixed(540.0))
-        .max_height(430.0)
+        .width(Length::Fixed(560.0))
+        .max_height(440.0)
         .style(theme::palette_card);
 
         // Absorb clicks on empty card padding so they don't hit the close backdrop behind it.
@@ -1475,37 +1938,78 @@ impl OrbitApp {
         let preview_font = self.appearance.font_for_style(false, false);
 
         let header = row![
+            container(icons::icon(Icon::Settings, 16.0, tokens.accent))
+                .padding(6)
+                .style(theme::brand_badge),
             column![
-                text("Configurações").size(17).color(tokens.text_primary),
+                text("Configurações")
+                    .size(17)
+                    .font(UI_FONT_SEMIBOLD)
+                    .color(tokens.text_primary),
                 text("Alterações aplicadas ao vivo e salvas em config.toml")
                     .size(11)
                     .color(tokens.text_muted),
             ]
             .spacing(2),
             horizontal_space(),
-            button(text("x").size(12))
-                .padding([4, 8])
+            button(icons::icon(Icon::Close, 13.0, tokens.text_muted))
+                .padding([6, 6])
                 .style(theme::icon_ghost_button)
                 .on_press(Message::CloseSettings),
         ]
-        .spacing(8)
+        .spacing(10)
         .align_y(Alignment::Center);
 
         // Theme section
+        let dark_selected = self.config.theme == ThemeMode::Dark;
+        let light_selected = self.config.theme == ThemeMode::Light;
         let theme_section = container(
             column![
-                text("TEMA").size(11).color(tokens.text_muted),
+                text("TEMA")
+                    .size(10)
+                    .font(UI_FONT_SEMIBOLD)
+                    .color(tokens.text_muted),
                 row![
-                    button(text(ThemeMode::Dark.label()).size(13))
-                        .width(Length::Fill)
-                        .padding([8, 12])
-                        .style(theme::choice_button(self.config.theme == ThemeMode::Dark))
-                        .on_press(Message::SetTheme(ThemeMode::Dark)),
-                    button(text(ThemeMode::Light.label()).size(13))
-                        .width(Length::Fill)
-                        .padding([8, 12])
-                        .style(theme::choice_button(self.config.theme == ThemeMode::Light))
-                        .on_press(Message::SetTheme(ThemeMode::Light)),
+                    button(
+                        row![
+                            icons::icon(
+                                Icon::Moon,
+                                14.0,
+                                if dark_selected {
+                                    tokens.accent
+                                } else {
+                                    tokens.text_muted
+                                },
+                            ),
+                            text(ThemeMode::Dark.label()).size(13).font(UI_FONT_MEDIUM),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([9, 12])
+                    .style(theme::choice_button(dark_selected))
+                    .on_press(Message::SetTheme(ThemeMode::Dark)),
+                    button(
+                        row![
+                            icons::icon(
+                                Icon::Sun,
+                                14.0,
+                                if light_selected {
+                                    tokens.accent
+                                } else {
+                                    tokens.text_muted
+                                },
+                            ),
+                            text(ThemeMode::Light.label()).size(13).font(UI_FONT_MEDIUM),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([9, 12])
+                    .style(theme::choice_button(light_selected))
+                    .on_press(Message::SetTheme(ThemeMode::Light)),
                 ]
                 .spacing(8),
             ]
@@ -1540,14 +2044,14 @@ impl OrbitApp {
         let can_decrease = self.config.font_size > MIN_FONT_SIZE + 0.01;
         let can_increase = self.config.font_size < MAX_FONT_SIZE - 0.01;
 
-        let mut dec_btn = button(text("-").size(14))
+        let mut dec_btn = button(text("-").size(14).font(UI_FONT_MEDIUM))
             .padding([5, 12])
             .style(theme::secondary_button);
         if can_decrease {
             dec_btn = dec_btn.on_press(Message::DecreaseFontSize);
         }
 
-        let mut inc_btn = button(text("+").size(14))
+        let mut inc_btn = button(text("+").size(14).font(UI_FONT_MEDIUM))
             .padding([5, 12])
             .style(theme::secondary_button);
         if can_increase {
@@ -1555,7 +2059,10 @@ impl OrbitApp {
         }
 
         let size_controls = row![
-            text("Tamanho da fonte").size(12).color(tokens.text_primary),
+            text("Tamanho da fonte")
+                .size(12)
+                .font(UI_FONT_MEDIUM)
+                .color(tokens.text_primary),
             horizontal_space(),
             dec_btn,
             container(
@@ -1593,11 +2100,14 @@ impl OrbitApp {
 
         let font_section = container(
             column![
-                text("FONTE DO TERMINAL").size(11).color(tokens.text_muted),
+                text("FONTE DO TERMINAL")
+                    .size(10)
+                    .font(UI_FONT_SEMIBOLD)
+                    .color(tokens.text_muted),
                 font_input,
                 font_preset_row_1,
                 font_preset_row_2,
-                horizontal_rule(1),
+                horizontal_rule(1).style(theme::subtle_rule),
                 size_controls,
                 font_preview,
             ]
@@ -1633,7 +2143,10 @@ impl OrbitApp {
 
         let shell_section = container(
             column![
-                text("SHELL PADRÃO").size(11).color(tokens.text_muted),
+                text("SHELL PADRÃO")
+                    .size(10)
+                    .font(UI_FONT_SEMIBOLD)
+                    .color(tokens.text_muted),
                 shell_input,
                 shell_presets_row,
                 text("Aplicado ao abrir novas abas, splits e workspaces.")
@@ -1651,7 +2164,8 @@ impl OrbitApp {
         let storage_section = container(
             column![
                 text("DIRETÓRIO DE CONFIGURAÇÃO E DADOS")
-                    .size(11)
+                    .size(10)
+                    .font(UI_FONT_SEMIBOLD)
                     .color(tokens.text_muted),
                 container(
                     text(config_dir_str)
@@ -1676,7 +2190,8 @@ impl OrbitApp {
             column![theme_section, font_section, shell_section, storage_section].spacing(10),
         )
         .height(Length::Shrink)
-        .width(Length::Fill);
+        .width(Length::Fill)
+        .style(theme::subtle_scrollbar);
 
         let footer = row![
             button(text("Restaurar padrões").size(12))
@@ -1687,7 +2202,7 @@ impl OrbitApp {
             text("Esc / Ctrl+,: Fechar")
                 .size(11)
                 .color(tokens.text_muted),
-            button(text("Fechar").size(12))
+            button(text("Fechar").size(12).font(UI_FONT_MEDIUM))
                 .padding([7, 16])
                 .style(theme::primary_button)
                 .on_press(Message::CloseSettings),
@@ -1696,7 +2211,14 @@ impl OrbitApp {
         .align_y(Alignment::Center);
 
         let card = container(
-            column![header, horizontal_rule(1), body, horizontal_rule(1), footer].spacing(12),
+            column![
+                header,
+                horizontal_rule(1).style(theme::subtle_rule),
+                body,
+                horizontal_rule(1).style(theme::subtle_rule),
+                footer,
+            ]
+            .spacing(12),
         )
         .padding(16)
         .width(Length::Fixed(620.0))
@@ -1720,20 +2242,34 @@ impl OrbitApp {
             .count();
 
         let header = row![
+            container(icons::icon(Icon::Agent, 16.0, tokens.accent))
+                .padding(6)
+                .style(theme::brand_badge),
             column![
-                text("Novo agente").size(16).color(tokens.text_primary),
+                text("Novo agente")
+                    .size(16)
+                    .font(UI_FONT_SEMIBOLD)
+                    .color(tokens.text_primary),
                 text(format!("Diretório de trabalho: {active_cwd}"))
                     .size(11)
+                    .font(FONT_REGULAR)
                     .color(tokens.text_muted),
             ]
             .spacing(2),
             horizontal_space(),
-            button(text("Reescanear PATH").size(11))
-                .padding([5, 10])
-                .style(theme::secondary_button)
-                .on_press(Message::RescanAgents),
-            button(text("x").size(12))
-                .padding([4, 8])
+            button(
+                row![
+                    icons::icon(Icon::Refresh, 12.0, tokens.text_secondary),
+                    text("Reescanear").size(11),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 10])
+            .style(theme::secondary_button)
+            .on_press(Message::RescanAgents),
+            button(icons::icon(Icon::Close, 13.0, tokens.text_muted))
+                .padding([6, 6])
                 .style(theme::icon_ghost_button)
                 .on_press(Message::CloseAgentPicker),
         ]
@@ -1741,6 +2277,24 @@ impl OrbitApp {
         .align_y(Alignment::Center);
 
         let mut list = column![].spacing(6);
+        if available_count == 0 {
+            list = list.push(
+                container(
+                    row![
+                        icons::icon(Icon::Alert, 15.0, tokens.warning),
+                        text("Nenhum CLI de agente foi encontrado no PATH. Instale claude, codex, gemini ou agy e clique em Reescanear.")
+                            .size(11)
+                            .color(tokens.text_secondary),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 10])
+                .width(Length::Fill)
+                .style(theme::settings_section_card),
+            );
+        }
+
         for (idx, agent) in self.detected_agents.iter().enumerate() {
             let available = agent.is_available();
             let is_selected = available && idx == self.agent_picker_selected;
@@ -1754,7 +2308,7 @@ impl OrbitApp {
                 .short_path()
                 .unwrap_or_else(|| "Não encontrado no PATH".to_string());
             let availability_badge = if available {
-                container(text("Disponível").size(10))
+                container(text("Disponível").size(10).font(UI_FONT_MEDIUM))
                     .padding([2, 7])
                     .style(theme::status_badge(tokens.success))
             } else {
@@ -1764,12 +2318,19 @@ impl OrbitApp {
             };
 
             let title_line = row![
-                status_dot(dot_color, 8.0),
-                text(&agent.name).size(13).color(if available {
-                    tokens.text_primary
-                } else {
-                    tokens.text_muted
-                }),
+                status_dot(dot_color, 7.0),
+                text(&agent.name)
+                    .size(13)
+                    .font(if available {
+                        UI_FONT_MEDIUM
+                    } else {
+                        theme::UI_FONT_REGULAR
+                    })
+                    .color(if available {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_muted
+                    }),
                 container(text(&agent.binary).size(10).font(FONT_REGULAR))
                     .padding([1, 6])
                     .style(theme::shortcut_badge),
@@ -1797,7 +2358,7 @@ impl OrbitApp {
         }
 
         let footer = row![
-            text("Up/Down: Navegar").size(11).color(tokens.text_muted),
+            text("Setas: Navegar").size(11).color(tokens.text_muted),
             text("Enter: Abrir").size(11).color(tokens.text_muted),
             text("R: Reescanear").size(11).color(tokens.text_muted),
             text("Esc: Fechar").size(11).color(tokens.text_muted),
@@ -1813,7 +2374,14 @@ impl OrbitApp {
         .align_y(Alignment::Center);
 
         let card = container(
-            column![header, horizontal_rule(1), list, horizontal_rule(1), footer,].spacing(10),
+            column![
+                header,
+                horizontal_rule(1).style(theme::subtle_rule),
+                list,
+                horizontal_rule(1).style(theme::subtle_rule),
+                footer,
+            ]
+            .spacing(10),
         )
         .padding(16)
         .width(Length::Fixed(560.0))
@@ -1860,18 +2428,19 @@ impl OrbitApp {
             };
 
             let banner_row = row![
-                status_dot(dot_color, 9.0),
-                container(text("AG").size(10))
-                    .padding([1, 5])
-                    .style(theme::status_badge(tokens.warning)),
-                text(summary).size(12).color(tokens.text_primary),
+                status_dot(dot_color, 8.0),
+                icons::icon(Icon::Alert, 14.0, tokens.warning),
+                text(summary)
+                    .size(12)
+                    .font(UI_FONT_MEDIUM)
+                    .color(tokens.text_primary),
                 horizontal_space(),
-                button(text("Ir para sessão").size(11))
+                button(text("Ir para sessão").size(11).font(UI_FONT_MEDIUM))
                     .padding([4, 10])
                     .style(theme::warning_action_button)
                     .on_press(Message::FocusAgentNotification(session_id)),
-                button(text("x").size(11))
-                    .padding([3, 7])
+                button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                    .padding([4, 5])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::DismissAgentNotification(session_id)),
             ]
@@ -1921,13 +2490,13 @@ impl OrbitApp {
         let duration_label = block.format_duration(Utc::now());
         let cmd_preview = truncate_single_line(&block.command, 56);
 
-        let prev_btn = button(text("<").size(11))
-            .padding([2, 6])
+        let prev_btn = button(icons::icon(Icon::ChevronLeft, 12.0, tokens.text_secondary))
+            .padding([3, 5])
             .style(theme::block_action_button)
             .on_press(Message::SelectPrevBlock(session_id));
 
-        let next_btn = button(text(">").size(11))
-            .padding([2, 6])
+        let next_btn = button(icons::icon(Icon::ChevronRight, 12.0, tokens.text_secondary))
+            .padding([3, 5])
             .style(theme::block_action_button)
             .on_press(Message::SelectNextBlock(session_id));
 
@@ -1936,8 +2505,9 @@ impl OrbitApp {
             next_btn,
             text(format!("{}/{total}", idx + 1))
                 .size(11)
+                .font(FONT_REGULAR)
                 .color(tokens.text_muted),
-            container(text(status_label).size(10))
+            container(text(status_label).size(10).font(UI_FONT_MEDIUM))
                 .padding([2, 6])
                 .style(theme::status_badge(status_color)),
             text(cmd_preview)
@@ -1952,29 +2522,60 @@ impl OrbitApp {
         if let Some(ref cwd) = block.cwd {
             let short = shorten_cwd(cwd);
             if !short.is_empty() {
-                bar = bar.push(text(short).size(11).color(tokens.text_muted));
+                bar = bar.push(
+                    text(short)
+                        .size(11)
+                        .font(FONT_REGULAR)
+                        .color(tokens.text_muted),
+                );
             }
         }
 
         bar = bar
-            .push(text(duration_label).size(11).color(tokens.text_muted))
             .push(
-                button(text("Copy Cmd").size(11))
-                    .padding([3, 7])
-                    .style(theme::block_action_button)
-                    .on_press(Message::CopyBlockCommand(session_id, block.id)),
+                text(duration_label)
+                    .size(11)
+                    .font(FONT_REGULAR)
+                    .color(tokens.text_muted),
             )
             .push(
-                button(text("Copy Out").size(11))
-                    .padding([3, 7])
-                    .style(theme::block_action_button)
-                    .on_press(Message::CopyBlockOutput(session_id, block.id)),
+                button(
+                    row![
+                        icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
+                        text("Cmd").size(11),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 7])
+                .style(theme::block_action_button)
+                .on_press(Message::CopyBlockCommand(session_id, block.id)),
             )
             .push(
-                button(text("Rerun").size(11))
-                    .padding([3, 7])
-                    .style(theme::block_action_button)
-                    .on_press(Message::RerunBlock(session_id, block.id)),
+                button(
+                    row![
+                        icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
+                        text("Saída").size(11),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 7])
+                .style(theme::block_action_button)
+                .on_press(Message::CopyBlockOutput(session_id, block.id)),
+            )
+            .push(
+                button(
+                    row![
+                        icons::icon(Icon::Rerun, 11.0, tokens.accent_soft),
+                        text("Rerun").size(11),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 7])
+                .style(theme::block_action_button)
+                .on_press(Message::RerunBlock(session_id, block.id)),
             );
 
         container(bar)
@@ -3450,6 +4051,17 @@ fn shorten_cwd(cwd: &str) -> String {
     }
 }
 
+fn format_window_title(workspace: Option<&str>, session: Option<&str>) -> String {
+    let ws = workspace.map(str::trim).filter(|s| !s.is_empty());
+    let sess = session.map(str::trim).filter(|s| !s.is_empty());
+    match (ws, sess) {
+        (Some(w), Some(s)) => format!("Orbit — {w} · {s}"),
+        (Some(w), None) => format!("Orbit — {w}"),
+        (None, Some(s)) => format!("Orbit — {s}"),
+        (None, None) => "Orbit".to_string(),
+    }
+}
+
 fn pty_wakeup_stream() -> impl Stream<Item = Message> {
     iced::stream::channel(32, |mut output| async move {
         let (tx, mut rx) = mpsc::unbounded::<()>();
@@ -3459,4 +4071,21 @@ fn pty_wakeup_stream() -> impl Stream<Item = Message> {
             let _ = output.send(Message::PollPty).await;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_dynamic_window_title_for_all_states() {
+        assert_eq!(
+            format_window_title(Some("orbit"), Some("Shell 1")),
+            "Orbit — orbit · Shell 1"
+        );
+        assert_eq!(format_window_title(Some("orbit"), None), "Orbit — orbit");
+        assert_eq!(format_window_title(None, Some("claude")), "Orbit — claude");
+        assert_eq!(format_window_title(None, None), "Orbit");
+        assert_eq!(format_window_title(Some("  "), Some("")), "Orbit");
+    }
 }
