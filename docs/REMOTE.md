@@ -135,7 +135,8 @@ O teste unitário Rust determinístico grava os vetores de paridade em
 
 ```sh
 cargo test -p orbit-remote-client generate_web_crypto_vectors
-node --test crates/orbit-relay/web/tests/crypto.test.mjs
+node --test crates/orbit-relay/web/tests/crypto.test.mjs \
+  crates/orbit-relay/web/tests/push.test.mjs
 ```
 
 O segundo comando compara IDs, proofs de autenticação/pareamento, chaves de
@@ -209,10 +210,64 @@ memória).
 | `ORBIT_RELAY_MAX_FRAME` | `262144` | Tamanho máximo de frame WebSocket (bytes, mínimo 1024). |
 | `ORBIT_RELAY_RATE_PER_SEC` | `60` | Mensagens por segundo por conexão (token bucket). |
 | `ORBIT_RELAY_MAX_DEVICES` | `8` | Dispositivos conectados simultaneamente por desktop. |
+| `ORBIT_VAPID_PRIVATE_KEY` | efêmera | Escalar privado P-256 de 32 bytes em base64url (sem padding) para Web Push. Ausente: o relay gera uma chave a cada início e avisa no log. |
+| `ORBIT_VAPID_SUBJECT` | `mailto:orbit-relay@localhost` | Claim `sub` do VAPID (`mailto:voce@exemplo.com` ou URL https). Alguns serviços de push (Apple) exigem um contato real. |
 | `RUST_LOG` | `orbit_relay=info` | Nível de log (`tracing`). |
 
 Fixos no código: 5 tentativas por código, ping a cada 30s, timeout de 60s sem
 resposta, handshake de 15s, até 1024 códigos pendentes no relay.
+
+## Notificações push (Web Push / VAPID)
+
+O PWA instalado pode receber um aviso no celular quando um agente remoto passa
+a aguardar input/aprovação ou termina, mesmo com o app fechado.
+
+**Privacidade.** O push é enviado sem corpo (`Content-Length: 0`, `TTL: 0`,
+`Urgency: normal`): o serviço de push (FCM, Mozilla, Apple) e o relay não veem
+conteúdo do terminal, nome de sessão nem status. O service worker mostra sempre
+o mesmo texto genérico ("Uma sessão do seu desktop precisa de você") com a tag
+`orbit-remote`, que substitui a notificação anterior. A única informação
+transmitida é o instante do aviso.
+
+**Fluxo.** O desktop detecta a transição de status e envia `notify_push` ao relay
+(só para dispositivos pareados, com a preferência ligada); o relay assina um JWT
+VAPID (ES256, `aud` = origem do endpoint, validade de 12h) e faz um `POST` vazio
+em cada inscrição do aparelho. 404/410 removem a inscrição. Há no máximo 1 push
+por aparelho a cada 5 s no relay.
+
+### Gerar as chaves VAPID
+
+Basta um escalar P-256 aleatório de 32 bytes em base64url:
+
+```sh
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'
+# ou, a partir de uma chave EC real:
+openssl ecparam -name prime256v1 -genkey -noout -outform DER \
+  | tail -c +8 | head -c 32 | basenc --base64url -w0 | tr -d '='
+```
+
+Guarde o valor como segredo do relay (`ORBIT_VAPID_PRIVATE_KEY`) e defina
+`ORBIT_VAPID_SUBJECT`. A chave pública (`applicationServerKey`) é derivada e
+publicada em `GET /push/public-key` (`{"public_key": "<ponto P-256 não
+comprimido, base64url>"}`). Sem `ORBIT_VAPID_PRIVATE_KEY` o relay usa uma chave
+efêmera (aviso `WARN` no log): as inscrições deixam de valer a cada reinício e o
+aparelho precisa reabrir o app para se reinscrever. Nunca logamos a chave
+privada.
+
+### Limitações
+
+- **HTTPS obrigatório.** Service workers e Web Push só funcionam em origem
+  segura (HTTPS); `http://localhost` é aceito para testes. No iPhone o PWA
+  precisa estar instalado na Tela de Início (iOS 16.4+).
+- Inscrições ficam **só em memória** no relay (ele é stateless por design; nada
+  em disco). Ao reiniciar o relay, o app se reinscreve sozinho na próxima vez
+  que abrir e conectar; até lá não há push para aquele aparelho.
+- Revogar um dispositivo remove a inscrição dele. Fechar o app **não** remove.
+- O relay recusa endpoints que não sejam `https://` e hosts internos
+  (localhost, IPs privados/loopback), e não segue redirecionamentos.
+- Preferência no desktop: **Configurações > Remoto > Notificações push**
+  (`push_notifications` em `remote.json`, padrão ligado). No celular, o botão
+  **Ativar notificações** pede a permissão do navegador.
 
 ## Configurar no Orbit
 
@@ -243,7 +298,8 @@ imediatamente. Offline, o relay recebe a lista atualizada na próxima conexão.
 ### Arquivos
 
 `remote.json` no diretório de configuração do Orbit (o mesmo de `config.toml`):
-`relay_url`, identidade do desktop (chave privada) e dispositivos pareados.
+identidade do desktop (chave privada), dispositivos pareados e a preferência
+`push_notifications`.
 
 ## Limites e o que não é persistido
 
@@ -273,7 +329,7 @@ imediatamente. Offline, o relay recebe a lista atualizada na próxima conexão.
 
 ## Pendências
 
-- Web Push/VAPID para alertas quando o app estiver fechado.
+- Persistência opcional das inscrições push (hoje só em memória).
 - Visão mobile do grafo do orquestrador, verificação do *safety number* e
   renomeação de dispositivos.
 - TLS nativo opcional no relay e métricas.
