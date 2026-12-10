@@ -51,6 +51,8 @@ const E2EE_SALT_DOMAIN: &[u8] = b"orbit-e2ee-salt-v1";
 const E2EE_AAD_DOMAIN: &[u8] = b"orbit-e2ee-aad-v1";
 const E2EE_INFO_D2M: &[u8] = b"orbit-e2ee-v1-d2m";
 const E2EE_INFO_M2D: &[u8] = b"orbit-e2ee-v1-m2d";
+/// Domain separator for the device-side pairing proof (`pair_proof`).
+pub const PAIR_PROOF_DOMAIN: &[u8] = b"orbit-pair-v1";
 const WIRE_COUNTER_LEN: usize = 8;
 const AEAD_TAG_LEN: usize = 16;
 
@@ -624,6 +626,69 @@ fn build_nonce(prefix: &[u8; 4], counter: u64) -> [u8; 12] {
     nonce
 }
 
+/// Generates a fresh random 32-byte pairing secret.
+///
+/// The desktop keeps this secret locally and only reveals it to the mobile
+/// device through the QR-code URL fragment (`&ps=...`); it is never sent to
+/// the relay.
+pub fn generate_pairing_secret() -> Zeroizing<[u8; 32]> {
+    let mut secret = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(secret.as_mut());
+    secret
+}
+
+/// Normalizes a human-entered pairing code (`ab12-cd34` -> `AB12CD34`).
+pub fn normalize_pair_code(code: &str) -> String {
+    code.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Computes the device's pairing proof:
+/// `HMAC-SHA256(key = pairing_secret, msg = "orbit-pair-v1" || desktop_pub ||
+/// device_pub || device_ephemeral_pub || normalized_code)`.
+pub fn compute_pair_proof(
+    pairing_secret: &[u8; 32],
+    desktop_pub: &[u8; 32],
+    device_pub: &[u8; 32],
+    device_ephemeral_pub: &[u8; 32],
+    code: &str,
+) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(pairing_secret)
+        .expect("HMAC-SHA256 accepts keys of any length");
+    mac.update(PAIR_PROOF_DOMAIN);
+    mac.update(desktop_pub);
+    mac.update(device_pub);
+    mac.update(device_ephemeral_pub);
+    mac.update(normalize_pair_code(code).as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+/// Verifies a device pairing proof in constant time.
+pub fn verify_pair_proof(
+    pairing_secret: &[u8; 32],
+    desktop_pub: &[u8; 32],
+    device_pub: &[u8; 32],
+    device_ephemeral_pub: &[u8; 32],
+    code: &str,
+    proof: &[u8; 32],
+) -> Result<(), CryptoError> {
+    let expected = compute_pair_proof(
+        pairing_secret,
+        desktop_pub,
+        device_pub,
+        device_ephemeral_pub,
+        code,
+    );
+    if bool::from(expected.ct_eq(proof)) {
+        Ok(())
+    } else {
+        Err(CryptoError::InvalidProof)
+    }
+}
+
 fn build_aad(dir_byte: u8, session_binding: &[u8; 32], counter: u64) -> [u8; 41] {
     let mut aad = [0u8; 41];
     aad[0] = dir_byte;
@@ -832,5 +897,19 @@ mod tests {
         assert_eq!(sn1, sn2);
         assert_eq!(sn1.len(), 19); // XXXX-XXXX-XXXX-XXXX
         assert_ne!(sn1, sn3);
+    }
+
+    #[test]
+    fn pair_proof_binds_secret_keys_and_code() {
+        let secret = generate_pairing_secret();
+        let other = generate_pairing_secret();
+        let (dk, dv, eph) = ([1u8; 32], [2u8; 32], [3u8; 32]);
+        let proof = compute_pair_proof(&secret, &dk, &dv, &eph, "ab12-cd34");
+        assert!(verify_pair_proof(&secret, &dk, &dv, &eph, "AB12CD34", &proof).is_ok());
+        assert!(verify_pair_proof(&other, &dk, &dv, &eph, "AB12CD34", &proof).is_err());
+        assert!(verify_pair_proof(&secret, &dk, &[9u8; 32], &eph, "AB12CD34", &proof).is_err());
+        assert!(verify_pair_proof(&secret, &dk, &dv, &[9u8; 32], "AB12CD34", &proof).is_err());
+        assert!(verify_pair_proof(&secret, &dk, &dv, &eph, "ZZ12CD34", &proof).is_err());
+        assert!(verify_pair_proof(&secret, &dk, &dv, &eph, "AB12CD34", &[0u8; 32]).is_err());
     }
 }

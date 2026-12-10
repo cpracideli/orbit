@@ -12,9 +12,11 @@ use orbit_core::remote::RemoteMessage;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+use zeroize::Zeroizing;
+
 use crate::crypto::{
-    decode_key_b64, derive_identity_id, encode_key_b64, DeviceIdentity, E2eeSession,
-    EphemeralKeypair, PeerRole,
+    compute_pair_proof, decode_key_b64, derive_identity_id, encode_key_b64, DeviceIdentity,
+    E2eeSession, EphemeralKeypair, PeerRole,
 };
 use crate::wire::{parse_pairing_url, to_ws_endpoint, DeviceToRelay, RelayEnvelope, RelayToDevice};
 use crate::ClientError;
@@ -58,18 +60,39 @@ impl DeviceHandle {
     /// Pairs this device with a desktop using a single-use pairing code and
     /// the desktop's out-of-band static public key (typically scanned from QR).
     ///
+    /// `pairing_secret_b64` is the desktop-local secret carried in the QR URL
+    /// fragment (`ps`). It never reaches the relay: the device only sends
+    /// `HMAC-SHA256(secret, "orbit-pair-v1" || desktop_pub || device_pub ||
+    /// device_ephemeral_pub || code)`, which the desktop verifies before
+    /// approving. Without the right secret the desktop rejects the pairing.
+    ///
     /// Returns `(DeviceHandle, desktop_id, event_receiver)`.
     pub async fn pair(
         relay_url: impl AsRef<str>,
         code: impl Into<String>,
         desktop_public_key_b64: impl Into<String>,
+        pairing_secret_b64: Option<&str>,
         identity: DeviceIdentity,
         device_name: impl Into<String>,
     ) -> Result<(Self, String, mpsc::UnboundedReceiver<DeviceEvent>), ClientError> {
+        let code = code.into();
         let desktop_pub_str = desktop_public_key_b64.into();
         let desktop_pub = decode_key_b64(&desktop_pub_str)?;
         let expected_desktop_id = derive_identity_id(&desktop_pub);
         let device_eph = EphemeralKeypair::generate();
+        let pair_proof = match pairing_secret_b64 {
+            Some(secret_b64) => {
+                let secret = Zeroizing::new(decode_key_b64(secret_b64)?);
+                encode_key_b64(&compute_pair_proof(
+                    &secret,
+                    &desktop_pub,
+                    &identity.public_key_bytes(),
+                    &device_eph.public_key_bytes(),
+                    &code,
+                ))
+            }
+            None => String::new(),
+        };
 
         let ws_url = to_ws_endpoint(relay_url.as_ref(), "/ws/device")?;
         let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await?;
@@ -77,10 +100,11 @@ impl DeviceHandle {
         send_device_msg(
             &mut ws,
             &DeviceToRelay::Pair {
-                code: code.into(),
+                code,
                 device_public_key: identity.public_key_b64(),
                 device_ephemeral_key: device_eph.public_key_b64(),
                 device_name: device_name.into(),
+                pair_proof,
             },
         )
         .await?;
@@ -152,7 +176,7 @@ impl DeviceHandle {
         ))
     }
 
-    /// Parses a QR pairing URL (`.../pair#v=1&code=...&dpk=...`) and pairs.
+    /// Parses a QR pairing URL (`.../pair#v=1&code=...&dpk=...&ps=...`) and pairs.
     pub async fn pair_with_url(
         pairing_url: &str,
         identity: DeviceIdentity,
@@ -163,6 +187,7 @@ impl DeviceHandle {
             parsed.relay_ws_url,
             parsed.code,
             parsed.desktop_public_key_b64,
+            parsed.pairing_secret_b64.as_deref(),
             identity,
             device_name,
         )

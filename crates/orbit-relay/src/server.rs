@@ -396,6 +396,8 @@ enum DeviceAuthMode {
         device_public_key_b64: String,
         device_ephemeral_key_b64: String,
         device_name: String,
+        /// Opaque device proof; only the desktop can verify it.
+        pair_proof: String,
     },
     Reconnect {
         desktop_id: String,
@@ -415,6 +417,7 @@ async fn handle_device_socket(mut socket: WebSocket, state: Arc<RelayState>) {
                     device_public_key,
                     device_ephemeral_key,
                     device_name,
+                    pair_proof,
                 }) => {
                     let pub_bytes = match decode_key_b64(&device_public_key) {
                         Ok(pk) => pk,
@@ -447,6 +450,7 @@ async fn handle_device_socket(mut socket: WebSocket, state: Arc<RelayState>) {
                             device_public_key_b64: encode_key_b64(&pub_bytes),
                             device_ephemeral_key_b64: device_ephemeral_key,
                             device_name,
+                            pair_proof,
                         },
                         pub_bytes,
                     )
@@ -595,12 +599,14 @@ async fn handle_device_socket(mut socket: WebSocket, state: Arc<RelayState>) {
             device_public_key_b64,
             device_ephemeral_key_b64,
             device_name,
+            pair_proof,
         } => match state.consume_pairing_code_and_notify(
             &code,
             device_id.clone(),
             device_public_key_b64,
             device_ephemeral_key_b64,
             device_name,
+            pair_proof,
             conn_id,
             out_tx.clone(),
         ) {

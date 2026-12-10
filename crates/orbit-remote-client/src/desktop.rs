@@ -15,12 +15,16 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+use zeroize::Zeroizing;
+
 use crate::crypto::{
-    decode_key_b64, derive_identity_id, encode_key_b64, DesktopIdentity, E2eeSession,
-    EphemeralKeypair, PeerRole,
+    decode_key_b64, derive_identity_id, encode_key_b64, generate_pairing_secret,
+    normalize_pair_code, verify_pair_proof, DesktopIdentity, E2eeSession, EphemeralKeypair,
+    PeerRole,
 };
 use crate::wire::{
-    parse_pairing_url, to_ws_endpoint, DesktopToRelay, RelayEnvelope, RelayToDesktop,
+    append_pairing_secret, parse_pairing_url, to_ws_endpoint, DesktopToRelay, RelayEnvelope,
+    RelayToDesktop,
 };
 use crate::ClientError;
 
@@ -39,6 +43,9 @@ pub struct PairedDevice {
 }
 
 /// Single-use pairing offer returned by [`DesktopHandle::request_pairing`].
+///
+/// `pairing_url` already carries the desktop-local pairing secret in its
+/// fragment (`&ps=...`): show it only as a QR code on the desktop screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingOffer {
     pub code: String,
@@ -69,6 +76,9 @@ pub enum DesktopEvent {
 enum DesktopCommand {
     RequestPairing {
         reply: oneshot::Sender<Result<PairingOffer, ClientError>>,
+    },
+    CancelPairing {
+        code: String,
     },
     Send {
         device_id: String,
@@ -193,6 +203,14 @@ impl DesktopHandle {
         rx.await.map_err(|_| ClientError::Closed)?
     }
 
+    /// Forgets the local secret of a pending pairing offer so any later
+    /// `PairRequest` for `code` is rejected (the relay code itself simply expires).
+    pub fn cancel_pairing(&self, code: &str) {
+        let _ = self.cmd_tx.send(DesktopCommand::CancelPairing {
+            code: code.to_string(),
+        });
+    }
+
     /// Encrypts and sends a [`RemoteMessage`] to a connected mobile device.
     pub async fn send(&self, device_id: &str, message: RemoteMessage) -> Result<(), ClientError> {
         let (reply, rx) = oneshot::channel();
@@ -289,8 +307,11 @@ async fn desktop_loop(
     event_tx: mpsc::UnboundedSender<DesktopEvent>,
 ) {
     let mut sessions: HashMap<String, E2eeSession> = HashMap::new();
-    let mut pending_pairings: VecDeque<oneshot::Sender<Result<PairingOffer, ClientError>>> =
-        VecDeque::new();
+    // Requests awaiting `PairingCreated`, each with its locally generated secret.
+    let mut pending_pairings: VecDeque<(PairingReply, Zeroizing<[u8; 32]>)> = VecDeque::new();
+    // Live offers keyed by normalized code. Secrets never leave this process
+    // except inside the QR URL fragment shown to the user.
+    let mut offers: HashMap<String, LocalOffer> = HashMap::new();
 
     loop {
         tokio::select! {
@@ -302,12 +323,15 @@ async fn desktop_loop(
                 match cmd {
                     DesktopCommand::RequestPairing { reply } => {
                         match send_desktop_msg(&mut ws, &DesktopToRelay::RequestPairing).await {
-                            Ok(()) => pending_pairings.push_back(reply),
+                            Ok(()) => pending_pairings.push_back((reply, generate_pairing_secret())),
                             Err(err) => {
                                 let _ = reply.send(Err(err));
                                 break;
                             }
                         }
+                    }
+                    DesktopCommand::CancelPairing { code } => {
+                        offers.remove(&normalize_pair_code(&code));
                     }
                     DesktopCommand::Send { device_id, message, reply } => {
                         let result = match sessions.get_mut(&device_id) {
@@ -356,33 +380,55 @@ async fn desktop_loop(
                         };
                         match msg {
                             RelayToDesktop::PairingCreated { code, pairing_url, expires_at } => {
-                                // Validate the QR URL embeds our exact static public key.
+                                let Some((tx, secret)) = pending_pairings.pop_front() else {
+                                    continue;
+                                };
+                                prune_expired_offers(&mut offers);
+                                // Validate the QR URL embeds our exact static public key
+                                // and was not pre-seeded with a relay-chosen secret.
                                 let res = match parse_pairing_url(&pairing_url) {
-                                    Ok(parsed) if parsed.desktop_public_key_b64 == identity.public_key_b64() => {
-                                        Ok(PairingOffer { code, pairing_url, expires_at })
+                                    Ok(parsed) if parsed.pairing_secret_b64.is_some() => {
+                                        Err(ClientError::UnexpectedMessage(
+                                            "relay returned pairing URL that already carries a pairing secret".to_string(),
+                                        ))
+                                    }
+                                    Ok(parsed) if parsed.desktop_public_key_b64 == identity.public_key_b64()
+                                        && normalize_pair_code(&parsed.code) == normalize_pair_code(&code) =>
+                                    {
+                                        let url = append_pairing_secret(&pairing_url, &encode_key_b64(&secret));
+                                        offers.insert(normalize_pair_code(&code), LocalOffer { secret, expires_at });
+                                        Ok(PairingOffer { code, pairing_url: url, expires_at })
                                     }
                                     Ok(_) => Err(ClientError::UnexpectedMessage(
-                                        "relay returned pairing URL with mismatched desktop public key".to_string(),
+                                        "relay returned pairing URL with mismatched desktop public key or code".to_string(),
                                     )),
                                     Err(e) => Err(ClientError::Url(e)),
                                 };
-                                if let Some(tx) = pending_pairings.pop_front() {
-                                    let _ = tx.send(res);
-                                }
+                                let _ = tx.send(res);
                             }
                             RelayToDesktop::PairRequest {
                                 device_id,
                                 device_public_key,
                                 device_ephemeral_key,
                                 device_name,
+                                code,
+                                pair_proof,
                             } => {
-                                match handle_pair_request(
+                                let verified = verify_local_offer(
+                                    &mut offers,
+                                    &identity,
+                                    &code,
+                                    &device_public_key,
+                                    &device_ephemeral_key,
+                                    &pair_proof,
+                                );
+                                match verified.and_then(|()| handle_pair_request(
                                     &identity,
                                     &device_id,
                                     &device_public_key,
                                     &device_ephemeral_key,
                                     device_name,
-                                ) {
+                                )) {
                                     Ok((paired, session, desktop_eph_b64)) => {
                                         paired_devices.insert(device_id.clone(), paired.clone());
                                         sessions.insert(device_id.clone(), session);
@@ -470,7 +516,7 @@ async fn desktop_loop(
                                 }
                             }
                             RelayToDesktop::Error { code, message } => {
-                                if let Some(tx) = pending_pairings.pop_front() {
+                                if let Some((tx, _secret)) = pending_pairings.pop_front() {
                                     let _ = tx.send(Err(ClientError::RelayError {
                                         code: code.clone(),
                                         message: message.clone(),
@@ -498,10 +544,59 @@ async fn desktop_loop(
         }
     }
 
-    while let Some(tx) = pending_pairings.pop_front() {
+    offers.clear();
+    while let Some((tx, _secret)) = pending_pairings.pop_front() {
         let _ = tx.send(Err(ClientError::Closed));
     }
     let _ = event_tx.send(DesktopEvent::Disconnected);
+}
+
+type PairingReply = oneshot::Sender<Result<PairingOffer, ClientError>>;
+
+/// A pairing offer issued by this desktop, holding the local secret.
+struct LocalOffer {
+    secret: Zeroizing<[u8; 32]>,
+    expires_at: DateTime<Utc>,
+}
+
+fn prune_expired_offers(offers: &mut HashMap<String, LocalOffer>) {
+    let now = Utc::now();
+    offers.retain(|_, offer| offer.expires_at > now);
+}
+
+/// Verifies that a relay-forwarded `PairRequest` matches a pending offer of
+/// this desktop and carries a valid `pair_proof`. The offer (and its secret)
+/// is consumed on every attempt, successful or not.
+fn verify_local_offer(
+    offers: &mut HashMap<String, LocalOffer>,
+    identity: &DesktopIdentity,
+    code: &str,
+    device_public_key_b64: &str,
+    device_ephemeral_key_b64: &str,
+    pair_proof_b64: &str,
+) -> Result<(), String> {
+    prune_expired_offers(offers);
+    let offer = offers.remove(&normalize_pair_code(code)).ok_or_else(|| {
+        "pairing code does not match any pending offer of this desktop".to_string()
+    })?;
+    if offer.expires_at <= Utc::now() {
+        return Err("pairing offer expired".to_string());
+    }
+    let device_pub = decode_key_b64(device_public_key_b64)
+        .map_err(|e| format!("invalid device public key: {e}"))?;
+    let device_eph = decode_key_b64(device_ephemeral_key_b64)
+        .map_err(|e| format!("invalid device ephemeral key: {e}"))?;
+    let proof = decode_key_b64(pair_proof_b64)
+        .map_err(|_| "missing or malformed pairing proof".to_string())?;
+    verify_pair_proof(
+        &offer.secret,
+        &identity.public_key_bytes(),
+        &device_pub,
+        &device_eph,
+        code,
+        &proof,
+    )
+    .map_err(|_| "invalid pairing proof (QR secret mismatch)".to_string())
 }
 
 fn handle_pair_request(

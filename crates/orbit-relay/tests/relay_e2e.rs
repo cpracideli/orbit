@@ -369,3 +369,116 @@ async fn max_devices_limit_rejects_extra_connection() {
         other => panic!("expected MAX_DEVICES_REACHED, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn pairing_without_or_with_wrong_secret_is_rejected_by_desktop() {
+    use orbit_remote_client::{encode_key_b64, parse_pairing_url};
+
+    let relay = spawn_test_relay(RelayConfig::default()).await;
+    let desktop_identity = DesktopIdentity::generate();
+    let (desktop, mut desktop_rx) =
+        DesktopHandle::connect(&relay.base_url, desktop_identity.clone(), Vec::new())
+            .await
+            .expect("desktop connect");
+
+    // The secret is only in the fragment and never appears in relay traffic.
+    let offer = desktop.request_pairing().await.expect("offer");
+    let parsed = parse_pairing_url(&offer.pairing_url).expect("parse offer url");
+    let secret = parsed.pairing_secret_b64.clone().expect("offer carries ps");
+    assert!(offer.pairing_url.ends_with(&format!("&ps={secret}")));
+    assert!(relay
+        .tapped_frames
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|frame| !frame.contains(&secret)));
+
+    let expect_rejected = |res: Result<(), ClientError>| match res.expect_err("must fail") {
+        ClientError::RelayError { code, .. } => {
+            assert_eq!(code, relay_error_codes::PAIR_REJECTED)
+        }
+        other => panic!("expected PAIR_REJECTED, got {other:?}"),
+    };
+
+    // 1. Valid code but no secret (e.g. relay-forged pairing without the QR).
+    let res = DeviceHandle::pair(
+        &parsed.relay_ws_url,
+        &parsed.code,
+        &parsed.desktop_public_key_b64,
+        None,
+        DeviceIdentity::generate(),
+        "Sem segredo",
+    )
+    .await
+    .map(|_| ());
+    expect_rejected(res);
+    match next_desktop_event(&mut desktop_rx).await {
+        DesktopEvent::Error(msg) => assert!(msg.contains("pairing proof"), "{msg}"),
+        other => panic!("expected Error event, got {other:?}"),
+    }
+
+    // 2. Fresh valid code but a wrong secret.
+    let offer2 = desktop.request_pairing().await.expect("offer 2");
+    let parsed2 = parse_pairing_url(&offer2.pairing_url).unwrap();
+    let wrong = encode_key_b64(&[7u8; 32]);
+    let res = DeviceHandle::pair(
+        &parsed2.relay_ws_url,
+        &parsed2.code,
+        &parsed2.desktop_public_key_b64,
+        Some(wrong.as_str()),
+        DeviceIdentity::generate(),
+        "Segredo errado",
+    )
+    .await
+    .map(|_| ());
+    expect_rejected(res);
+    match next_desktop_event(&mut desktop_rx).await {
+        DesktopEvent::Error(msg) => assert!(msg.contains("QR secret mismatch"), "{msg}"),
+        other => panic!("expected Error event, got {other:?}"),
+    }
+
+    // 3. The secret of offer 1 cannot be replayed against offer 2's code
+    //    (offer 2 was consumed anyway); a new offer with its real secret works.
+    let offer3 = desktop.request_pairing().await.expect("offer 3");
+    let parsed3 = parse_pairing_url(&offer3.pairing_url).unwrap();
+    let res = DeviceHandle::pair(
+        &parsed3.relay_ws_url,
+        &parsed3.code,
+        &parsed3.desktop_public_key_b64,
+        Some(secret.as_str()),
+        DeviceIdentity::generate(),
+        "Segredo antigo",
+    )
+    .await
+    .map(|_| ());
+    expect_rejected(res);
+    let _ = next_desktop_event(&mut desktop_rx).await;
+
+    // 4. A cancelled offer is rejected even with its genuine QR URL.
+    let cancelled = desktop.request_pairing().await.expect("offer to cancel");
+    desktop.cancel_pairing(&cancelled.code);
+    let res = DeviceHandle::pair_with_url(
+        &cancelled.pairing_url,
+        DeviceIdentity::generate(),
+        "Cancelado",
+    )
+    .await
+    .map(|_| ());
+    expect_rejected(res);
+    match next_desktop_event(&mut desktop_rx).await {
+        DesktopEvent::Error(msg) => assert!(msg.contains("pending offer"), "{msg}"),
+        other => panic!("expected Error event, got {other:?}"),
+    }
+
+    let offer4 = desktop.request_pairing().await.expect("offer 4");
+    let (_dev, desk_id, _rx) =
+        DeviceHandle::pair_with_url(&offer4.pairing_url, DeviceIdentity::generate(), "Ok")
+            .await
+            .expect("legit pairing still works");
+    assert_eq!(desk_id, desktop_identity.id());
+    assert!(desktop
+        .paired_devices()
+        .await
+        .iter()
+        .all(|d| d.name == "Ok"));
+}

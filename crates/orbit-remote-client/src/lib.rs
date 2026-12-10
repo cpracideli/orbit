@@ -13,14 +13,15 @@ pub mod desktop;
 pub mod device;
 
 pub use crypto::{
-    compute_auth_proof, decode_key_b64, derive_identity_id, encode_key_b64, random_nonce_32,
-    safety_number, verify_auth_proof, CryptoError, DesktopIdentity, DeviceIdentity, E2eeSession,
-    EphemeralKeypair, KeypairIdentity, PeerRole,
+    compute_auth_proof, compute_pair_proof, decode_key_b64, derive_identity_id, encode_key_b64,
+    generate_pairing_secret, normalize_pair_code, random_nonce_32, safety_number,
+    verify_auth_proof, verify_pair_proof, CryptoError, DesktopIdentity, DeviceIdentity,
+    E2eeSession, EphemeralKeypair, KeypairIdentity, PeerRole,
 };
 pub use wire::{
-    build_pairing_url, parse_pairing_url, relay_error_codes, to_ws_endpoint, DesktopToRelay,
-    DeviceToRelay, PairingUrlError, ParsedPairingUrl, RelayEnvelope, RelayToDesktop, RelayToDevice,
-    PAIRING_URL_VERSION,
+    append_pairing_secret, build_pairing_url, parse_pairing_url, relay_error_codes, to_ws_endpoint,
+    DesktopToRelay, DeviceToRelay, PairingUrlError, ParsedPairingUrl, RelayEnvelope,
+    RelayToDesktop, RelayToDevice, PAIRING_URL_VERSION,
 };
 
 #[cfg(feature = "client")]

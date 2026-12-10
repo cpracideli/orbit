@@ -4018,6 +4018,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hkdf",
+ "hmac",
  "orbit-core",
  "rand 0.8.8",
  "serde",
