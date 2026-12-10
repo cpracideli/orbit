@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -53,19 +53,40 @@ pub struct CommandBlock {
     pub output: String,
     pub status: BlockStatus,
     pub exit_code: Option<i32>,
+    pub cwd: Option<String>,
+    /// Absolute grid line where the prompt (`OSC 133;A`) started.
+    pub prompt_start_line: Option<i64>,
+    /// Absolute grid line where command input (`OSC 133;B`) started.
+    pub command_start_line: Option<i64>,
+    /// Absolute grid line where command execution (`OSC 133;C`) began.
+    pub output_start_line: Option<i64>,
+    /// Cursor column at `OSC 133;C` (used to skip pre-newline prompt tails).
+    pub output_start_col: usize,
+    /// Exclusive absolute grid line where command execution (`OSC 133;D`) finished.
+    pub output_end_line: Option<i64>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
 }
 
 impl CommandBlock {
     pub fn new(command: impl Into<String>) -> Self {
+        Self::new_at(command, Utc::now())
+    }
+
+    pub fn new_at(command: impl Into<String>, started_at: DateTime<Utc>) -> Self {
         Self {
             id: Uuid::new_v4(),
             command: command.into(),
             output: String::new(),
             status: BlockStatus::Running,
             exit_code: None,
-            started_at: Utc::now(),
+            cwd: None,
+            prompt_start_line: None,
+            command_start_line: None,
+            output_start_line: None,
+            output_start_col: 0,
+            output_end_line: None,
+            started_at,
             finished_at: None,
         }
     }
@@ -85,12 +106,54 @@ impl CommandBlock {
     }
 
     pub fn finish(&mut self, exit_code: Option<i32>) {
+        self.finish_at(exit_code, Utc::now());
+    }
+
+    pub fn finish_at(&mut self, exit_code: Option<i32>, finished_at: DateTime<Utc>) {
         self.exit_code = exit_code;
         self.status = match exit_code {
             Some(0) | None => BlockStatus::Succeeded,
             Some(code) => BlockStatus::Failed(code),
         };
-        self.finished_at = Some(Utc::now());
+        self.finished_at = Some(finished_at);
+    }
+
+    /// Elapsed duration between `started_at` and `finished_at` (or `now` if still running).
+    pub fn duration_at(&self, now: DateTime<Utc>) -> Duration {
+        let end = self.finished_at.unwrap_or(now);
+        let delta = end.signed_duration_since(self.started_at);
+        if delta < Duration::zero() {
+            Duration::zero()
+        } else {
+            delta
+        }
+    }
+
+    /// Human-readable compact duration string (e.g. `12ms`, `1.4s`, `2m 05s`).
+    pub fn format_duration(&self, now: DateTime<Utc>) -> String {
+        format_duration_ms(self.duration_at(now).num_milliseconds())
+    }
+}
+
+pub fn format_duration_ms(ms: i64) -> String {
+    let ms = ms.max(0);
+    if ms < 1_000 {
+        format!("{ms}ms")
+    } else if ms < 10_000 {
+        let tenths = ms / 100;
+        format!("{}.{}s", tenths / 10, tenths % 10)
+    } else if ms < 60_000 {
+        format!("{}s", ms / 1_000)
+    } else if ms < 3_600_000 {
+        let total_secs = ms / 1_000;
+        let mins = total_secs / 60;
+        let secs = total_secs % 60;
+        format!("{mins}m {secs:02}s")
+    } else {
+        let total_mins = ms / 60_000;
+        let hours = total_mins / 60;
+        let mins = total_mins % 60;
+        format!("{hours}h {mins:02}m")
     }
 }
 
@@ -401,5 +464,26 @@ mod tests {
         assert_eq!(session.blocks.len(), 1);
         assert_eq!(session.blocks[0].command, "Session output");
         assert_eq!(session.blocks[0].output, "Welcome to shell\n");
+    }
+
+    #[test]
+    fn formats_block_durations_across_scales() {
+        let start = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut block = CommandBlock::new_at("cargo build", start);
+
+        assert_eq!(
+            block.format_duration(start + Duration::milliseconds(42)),
+            "42ms"
+        );
+        assert_eq!(
+            block.format_duration(start + Duration::milliseconds(1_450)),
+            "1.4s"
+        );
+        block.finish_at(Some(0), start + Duration::seconds(125));
+        assert_eq!(
+            block.format_duration(start + Duration::seconds(999)),
+            "2m 05s"
+        );
+        assert_eq!(format_duration_ms(3_720_000), "1h 02m");
     }
 }

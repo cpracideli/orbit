@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use iced::advanced::graphics::geometry::Renderer as GeometryRenderer;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
@@ -13,17 +14,19 @@ use iced::widget::canvas::{Frame, Path, Stroke, Text as CanvasText};
 use iced::widget::text::{LineHeight, Shaping};
 use iced::window;
 use iced::{Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
-use orbit_core::SessionId;
+use orbit_core::{BlockStatus, SessionId};
 use orbit_term::{
-    encode_mouse_wheel_alt_scroll, point_to_viewport, resolve_cell_colors, resolve_color,
-    AnsiColor, CellFlags, CursorShape, GridSize, NamedColor, Rgb, Scroll, SelectionType, Side,
-    TermMode, DEFAULT_BG, DEFAULT_FG, SELECTION_BG,
+    block_visual_span, encode_mouse_wheel_alt_scroll, point_to_viewport, resolve_cell_colors,
+    resolve_color, AnsiColor, CellFlags, CursorShape, GridSize, NamedColor, Rgb, Scroll,
+    SelectionType, Side, TermMode, DEFAULT_BG, DEFAULT_FG, SELECTION_BG,
 };
 
 use super::input::{map_iced_key, KeyAction};
 use super::{
-    font_for_style, TerminalSession, CELL_HEIGHT, CELL_WIDTH, FONT_SIZE, TERMINAL_PADDING,
+    font_for_style, TerminalSession, CELL_HEIGHT, CELL_WIDTH, FONT_BOLD, FONT_SIZE,
+    TERMINAL_LEFT_PADDING, TERMINAL_PADDING,
 };
+use crate::theme;
 
 const DOUBLE_CLICK_MS: u64 = 400;
 const WHEEL_LINES_PER_NOTCH: f32 = 3.0;
@@ -51,6 +54,7 @@ pub enum TerminalEvent {
         side: Side,
     },
     SelectionClear,
+    SelectBlockAtLine(i64),
 }
 
 #[derive(Default)]
@@ -68,6 +72,7 @@ struct WidgetState {
 pub struct TerminalWidget<'a, Message> {
     session: &'a TerminalSession,
     focused: bool,
+    blocks_mode: bool,
     on_event: fn(SessionId, TerminalEvent) -> Message,
 }
 
@@ -75,17 +80,23 @@ impl<'a, Message> TerminalWidget<'a, Message> {
     pub fn new(
         session: &'a TerminalSession,
         focused: bool,
+        blocks_mode: bool,
         on_event: fn(SessionId, TerminalEvent) -> Message,
     ) -> Self {
         Self {
             session,
             focused,
+            blocks_mode,
             on_event,
         }
     }
 
+    fn effective_blocks_mode(&self) -> bool {
+        self.blocks_mode && !self.session.is_alt_screen()
+    }
+
     fn grid_size_for_bounds(bounds: Rectangle) -> GridSize {
-        let inner_w = (bounds.width - TERMINAL_PADDING * 2.0).max(0.0);
+        let inner_w = (bounds.width - TERMINAL_LEFT_PADDING - TERMINAL_PADDING).max(0.0);
         let inner_h = (bounds.height - TERMINAL_PADDING * 2.0).max(0.0);
         GridSize::from_pixels(inner_w, inner_h, CELL_WIDTH, CELL_HEIGHT)
     }
@@ -95,7 +106,7 @@ impl<'a, Message> TerminalWidget<'a, Message> {
         let max_col = usize::from(grid_size.cols).saturating_sub(1);
         let max_row = usize::from(grid_size.rows).saturating_sub(1);
 
-        let local_x = (pos.x - bounds.x - TERMINAL_PADDING).max(0.0);
+        let local_x = (pos.x - bounds.x - TERMINAL_LEFT_PADDING).max(0.0);
         let local_y = (pos.y - bounds.y - TERMINAL_PADDING).max(0.0);
 
         let col_f = local_x / CELL_WIDTH;
@@ -187,6 +198,20 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(pos) = cursor.position_over(bounds) {
                     let (col, row, side) = self.position_to_cell(bounds, pos);
+
+                    // Clicking the colored left gutter in Blocks Mode selects that block.
+                    if self.effective_blocks_mode()
+                        && (pos.x - bounds.x) <= TERMINAL_LEFT_PADDING + 2.0
+                        && !self.session.blocks().blocks().is_empty()
+                    {
+                        let abs_line = self.session.emulator().viewport_row_to_abs_line(row);
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::SelectBlockAtLine(abs_line),
+                        ));
+                        return event::Status::Captured;
+                    }
+
                     let now = Instant::now();
                     let is_repeat = state
                         .last_click_time
@@ -290,10 +315,14 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 ..
             }) => {
                 // Only the focused pane accepts keyboard input, and app shortcuts always win over PTY.
-                if !self.focused
-                    || crate::shortcuts::match_shortcut(&key, &modified_key, modifiers).is_some()
-                {
+                // Block navigation shortcuts (Ctrl+Up/Down) only intercept when Blocks Mode is active.
+                if !self.focused {
                     return event::Status::Ignored;
+                }
+                if let Some(sc) = crate::shortcuts::match_shortcut(&key, &modified_key, modifiers) {
+                    if !sc.is_block_navigation() || self.effective_blocks_mode() {
+                        return event::Status::Ignored;
+                    }
                 }
 
                 let mode = self.session.emulator().mode();
@@ -345,8 +374,9 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
             return;
         }
 
+        let effective_blocks = self.effective_blocks_mode();
         let geometry = self.session.cache().draw(renderer, bounds.size(), |frame| {
-            draw_terminal(frame, self.session, bounds.size());
+            draw_terminal(frame, self.session, bounds.size(), effective_blocks);
         });
 
         renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
@@ -385,7 +415,7 @@ impl TextRun {
         if self.text.is_empty() {
             return;
         }
-        let x = TERMINAL_PADDING + self.start_col as f32 * CELL_WIDTH;
+        let x = TERMINAL_LEFT_PADDING + self.start_col as f32 * CELL_WIDTH;
         let y = TERMINAL_PADDING + self.row as f32 * CELL_HEIGHT;
         frame.fill_text(CanvasText {
             content: std::mem::take(&mut self.text),
@@ -413,7 +443,7 @@ impl BgRun {
         if self.col_span == 0 {
             return;
         }
-        let x = TERMINAL_PADDING + self.start_col as f32 * CELL_WIDTH;
+        let x = TERMINAL_LEFT_PADDING + self.start_col as f32 * CELL_WIDTH;
         let y = TERMINAL_PADDING + self.row as f32 * CELL_HEIGHT;
         let width = self.col_span as f32 * CELL_WIDTH;
         frame.fill_rectangle(
@@ -425,11 +455,17 @@ impl BgRun {
     }
 }
 
-fn draw_terminal(frame: &mut Frame, session: &TerminalSession, size: Size) {
+fn draw_terminal(frame: &mut Frame, session: &TerminalSession, size: Size, blocks_mode: bool) {
     let default_bg_color = rgb_to_color(DEFAULT_BG);
     frame.fill_rectangle(Point::ORIGIN, size, default_bg_color);
 
     let emu = session.emulator();
+
+    // Draw Warp-style block backgrounds, dividers, and colored left gutters behind terminal text.
+    if blocks_mode {
+        draw_block_underlay(frame, session, size);
+    }
+
     let content = emu.renderable_content();
     let display_offset = content.display_offset;
     let cursor = content.cursor;
@@ -549,7 +585,7 @@ fn draw_terminal(frame: &mut Frame, session: &TerminalSession, size: Size) {
                         glyph.push(extra);
                     }
                 }
-                let x = TERMINAL_PADDING + col as f32 * CELL_WIDTH;
+                let x = TERMINAL_LEFT_PADDING + col as f32 * CELL_WIDTH;
                 let y = TERMINAL_PADDING + row as f32 * CELL_HEIGHT;
                 frame.fill_text(CanvasText {
                     content: glyph,
@@ -569,7 +605,7 @@ fn draw_terminal(frame: &mut Frame, session: &TerminalSession, size: Size) {
 
         // Underlines and strikeout decorations.
         if flags.intersects(CellFlags::ALL_UNDERLINES | CellFlags::STRIKEOUT) {
-            let x = TERMINAL_PADDING + col as f32 * CELL_WIDTH;
+            let x = TERMINAL_LEFT_PADDING + col as f32 * CELL_WIDTH;
             let y = TERMINAL_PADDING + row as f32 * CELL_HEIGHT;
             let width = cell_span * CELL_WIDTH;
             let deco_rgb = cell
@@ -617,7 +653,7 @@ fn draw_terminal(frame: &mut Frame, session: &TerminalSession, size: Size) {
     // Draw terminal cursor.
     if cursor.shape != CursorShape::Hidden {
         if let Some(vp) = cursor_vp {
-            let x = TERMINAL_PADDING + vp.column.0 as f32 * CELL_WIDTH;
+            let x = TERMINAL_LEFT_PADDING + vp.column.0 as f32 * CELL_WIDTH;
             let y = TERMINAL_PADDING + vp.line as f32 * CELL_HEIGHT;
             let cursor_rgb = resolve_color(AnsiColor::Named(NamedColor::Cursor), colors);
             let cursor_color = rgb_to_color(cursor_rgb);
@@ -684,6 +720,11 @@ fn draw_terminal(frame: &mut Frame, session: &TerminalSession, size: Size) {
         }
     }
 
+    // Draw compact inline status/duration pills at top-right of each visible block header.
+    if blocks_mode {
+        draw_block_badges(frame, session, size);
+    }
+
     // Draw subtle scrollback indicator bar when viewing scrollback history.
     let history = emu.history_size();
     if history > 0 && display_offset > 0 {
@@ -701,6 +742,183 @@ fn draw_terminal(frame: &mut Frame, session: &TerminalSession, size: Size) {
     }
 }
 
+fn block_status_color(status: BlockStatus) -> Color {
+    match status {
+        BlockStatus::Succeeded => theme::SUCCESS,
+        BlockStatus::Failed(_) => theme::DANGER,
+        BlockStatus::Running | BlockStatus::Pending => theme::ACCENT,
+    }
+}
+
+fn draw_block_underlay(frame: &mut Frame, session: &TerminalSession, size: Size) {
+    let emu = session.emulator();
+    let tracker = session.blocks();
+    let blocks = tracker.blocks();
+    if blocks.is_empty() {
+        return;
+    }
+
+    let (vp_top, vp_bot) = emu.viewport_abs_line_range();
+    let cursor_abs = emu.cursor_abs_line();
+    let selected_idx = tracker.selected_index();
+    let card_left = TERMINAL_LEFT_PADDING - 5.0;
+    let card_width = (size.width - card_left - 8.0).max(0.0);
+
+    for (idx, block) in blocks.iter().enumerate() {
+        let (start_abs, end_abs_excl) = block_visual_span(block, cursor_abs);
+        if end_abs_excl <= vp_top || start_abs >= vp_bot {
+            continue;
+        }
+
+        let vis_start = (start_abs.max(vp_top) - vp_top) as usize;
+        let vis_end = (end_abs_excl.min(vp_bot) - vp_top) as usize;
+        if vis_end <= vis_start {
+            continue;
+        }
+
+        let y_top = TERMINAL_PADDING + vis_start as f32 * CELL_HEIGHT;
+        let height = (vis_end - vis_start) as f32 * CELL_HEIGHT;
+        let is_selected = selected_idx == Some(idx);
+        let status_color = block_status_color(block.status);
+
+        // Subtle card backdrop (stronger tint when selected)
+        let bg_tint = if is_selected {
+            Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.08)
+        } else if idx % 2 == 1 {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.022)
+        } else {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.008)
+        };
+        if card_width > 0.0 {
+            frame.fill_rectangle(
+                Point::new(card_left, y_top),
+                Size::new(card_width, height),
+                bg_tint,
+            );
+        }
+
+        // Crisp 1px top separator between blocks
+        if start_abs >= vp_top && (idx > 0 || is_selected) && card_width > 0.0 {
+            let line_color = if is_selected {
+                Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.55)
+            } else {
+                Color::from_rgba(
+                    theme::BORDER_SUBTLE.r,
+                    theme::BORDER_SUBTLE.g,
+                    theme::BORDER_SUBTLE.b,
+                    0.85,
+                )
+            };
+            frame.fill_rectangle(
+                Point::new(card_left, (y_top - 1.0).max(0.0)),
+                Size::new(card_width, 1.0),
+                line_color,
+            );
+        }
+
+        // Colored left status gutter bar (green ok, red error, blue running)
+        let (gutter_x, gutter_w, gutter_alpha) = if is_selected {
+            (2.5, 4.0, 1.0)
+        } else {
+            (3.5, 3.0, 0.72)
+        };
+        frame.fill_rectangle(
+            Point::new(gutter_x, y_top + 1.0),
+            Size::new(gutter_w, (height - 2.0).max(4.0)),
+            Color::from_rgba(status_color.r, status_color.g, status_color.b, gutter_alpha),
+        );
+    }
+}
+
+fn draw_block_badges(frame: &mut Frame, session: &TerminalSession, size: Size) {
+    if size.width < 260.0 {
+        return;
+    }
+
+    let emu = session.emulator();
+    let tracker = session.blocks();
+    let blocks = tracker.blocks();
+    if blocks.is_empty() {
+        return;
+    }
+
+    let now = Utc::now();
+    let (vp_top, vp_bot) = emu.viewport_abs_line_range();
+    let cursor_abs = emu.cursor_abs_line();
+    let selected_idx = tracker.selected_index();
+
+    for (idx, block) in blocks.iter().enumerate() {
+        let (start_abs, _) = block_visual_span(block, cursor_abs);
+        if start_abs < vp_top || start_abs >= vp_bot {
+            continue;
+        }
+
+        let vis_row = (start_abs - vp_top) as usize;
+        let y_top = TERMINAL_PADDING + vis_row as f32 * CELL_HEIGHT;
+        let status_color = block_status_color(block.status);
+        let is_selected = selected_idx == Some(idx);
+
+        let badge_text = match block.status {
+            BlockStatus::Running | BlockStatus::Pending => {
+                format!("RUN {}", block.format_duration(now))
+            }
+            BlockStatus::Succeeded => format!("OK {}", block.format_duration(now)),
+            BlockStatus::Failed(code) => format!("EXIT {code} {}", block.format_duration(now)),
+        };
+
+        let pill_font_size = 11.0;
+        let char_w = pill_font_size * 0.62;
+        let pill_w = (badge_text.len() as f32 * char_w + 14.0).min(180.0);
+        let pill_h = (CELL_HEIGHT - 3.0).max(14.0);
+        let pill_x = size.width - TERMINAL_PADDING - pill_w - 6.0;
+        let pill_y = y_top + 1.5;
+
+        if pill_x < TERMINAL_LEFT_PADDING + 120.0 {
+            continue;
+        }
+
+        // Opaque dark pill background so text stays sharp over any terminal content
+        frame.fill_rectangle(
+            Point::new(pill_x, pill_y),
+            Size::new(pill_w, pill_h),
+            Color::from_rgba(
+                theme::BG_SURFACE.r,
+                theme::BG_SURFACE.g,
+                theme::BG_SURFACE.b,
+                0.94,
+            ),
+        );
+
+        let border = Path::rectangle(
+            Point::new(pill_x + 0.5, pill_y + 0.5),
+            Size::new(pill_w - 1.0, pill_h - 1.0),
+        );
+        frame.stroke(
+            &border,
+            Stroke::default()
+                .with_color(Color::from_rgba(
+                    status_color.r,
+                    status_color.g,
+                    status_color.b,
+                    if is_selected { 0.85 } else { 0.45 },
+                ))
+                .with_width(1.0),
+        );
+
+        frame.fill_text(CanvasText {
+            content: badge_text,
+            position: Point::new(pill_x + 7.0, pill_y + 1.5),
+            color: status_color,
+            size: Pixels(pill_font_size),
+            line_height: LineHeight::Absolute(Pixels(pill_h - 2.0)),
+            font: FONT_BOLD,
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Top,
+            shaping: Shaping::Basic,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,7 +928,7 @@ mod tests {
         let bounds = Rectangle::new(
             Point::ORIGIN,
             Size::new(
-                80.0 * CELL_WIDTH + TERMINAL_PADDING * 2.0,
+                80.0 * CELL_WIDTH + TERMINAL_LEFT_PADDING + TERMINAL_PADDING,
                 24.0 * CELL_HEIGHT + TERMINAL_PADDING * 2.0,
             ),
         );

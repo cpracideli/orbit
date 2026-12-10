@@ -1,21 +1,33 @@
 use vte::{Params, Parser, Perform};
 
-/// Parsed terminal output and OSC 133 semantic shell integration markers.
+/// Parsed terminal output and OSC 133 / 633 / 7 semantic shell integration markers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Osc133Event {
-    /// `OSC 133 ; A` - Start of shell prompt.
+    /// `OSC 133 ; A` / `OSC 633 ; A` - Start of shell prompt.
     PromptStart,
-    /// `OSC 133 ; B` - End of prompt / start of user command input.
+    /// `OSC 133 ; B` / `OSC 633 ; B` - End of prompt / start of user command input.
     CommandStart,
-    /// `OSC 133 ; C` - Command submitted / start of command output.
-    CommandExecuted,
-    /// `OSC 133 ; D [; exit_code]` - End of command output with optional exit code.
+    /// `OSC 133 ; E ; <cmd>` / `OSC 633 ; E ; <cmd>` - Explicit command line text.
+    CommandLine(String),
+    /// `OSC 133 ; C [; <cmd>]` / `OSC 633 ; C` - Command submitted / start of command output.
+    CommandExecuted { command: Option<String> },
+    /// `OSC 133 ; D [; exit_code]` / `OSC 633 ; D [; exit_code]` - End of command output.
     CommandFinished { exit_code: Option<i32> },
+    /// `OSC 7 ; file://host/path` or `OSC 633 ; P ; Cwd=<path>` - Current working directory update.
+    CwdChanged(String),
     /// Plain text output stripped of ANSI CSI escape codes.
     Text(String),
 }
 
-/// Stateful stream parser that extracts OSC 133 markers and clean text from raw PTY bytes.
+/// An [`Osc133Event`] paired with the inclusive byte index in the fed slice where the
+/// marker terminated (used to sample terminal cursor coordinates with exact byte alignment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Osc133LocatedEvent {
+    pub byte_offset: usize,
+    pub event: Osc133Event,
+}
+
+/// Stateful stream parser that extracts OSC 133 / 633 / 7 markers and clean text from raw PTY bytes.
 pub struct Osc133Parser {
     parser: Parser,
 }
@@ -35,29 +47,58 @@ impl Osc133Parser {
 
     /// Feed a chunk of raw bytes from the PTY and collect parsed events in order.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Osc133Event> {
-        let mut collector = EventCollector::default();
-        for &byte in bytes {
+        let mut collector = EventCollector::new(true);
+        for (idx, &byte) in bytes.iter().enumerate() {
+            collector.current_offset = idx;
+            self.parser.advance(&mut collector, byte);
+        }
+        collector
+            .finish()
+            .into_iter()
+            .map(|loc| loc.event)
+            .collect()
+    }
+
+    /// Feed raw bytes and return only semantic OSC markers (no plain text) with exact
+    /// terminating byte offsets within `bytes`.
+    pub fn feed_markers_with_offsets(&mut self, bytes: &[u8]) -> Vec<Osc133LocatedEvent> {
+        let mut collector = EventCollector::new(false);
+        for (idx, &byte) in bytes.iter().enumerate() {
+            collector.current_offset = idx;
             self.parser.advance(&mut collector, byte);
         }
         collector.finish()
     }
 }
 
-#[derive(Default)]
 struct EventCollector {
-    events: Vec<Osc133Event>,
+    collect_text: bool,
+    current_offset: usize,
+    events: Vec<Osc133LocatedEvent>,
     text_buf: String,
 }
 
 impl EventCollector {
-    fn flush_text(&mut self) {
-        if !self.text_buf.is_empty() {
-            let chunk = std::mem::take(&mut self.text_buf);
-            self.events.push(Osc133Event::Text(chunk));
+    fn new(collect_text: bool) -> Self {
+        Self {
+            collect_text,
+            current_offset: 0,
+            events: Vec::new(),
+            text_buf: String::new(),
         }
     }
 
-    fn finish(mut self) -> Vec<Osc133Event> {
+    fn flush_text(&mut self) {
+        if self.collect_text && !self.text_buf.is_empty() {
+            let chunk = std::mem::take(&mut self.text_buf);
+            self.events.push(Osc133LocatedEvent {
+                byte_offset: self.current_offset,
+                event: Osc133Event::Text(chunk),
+            });
+        }
+    }
+
+    fn finish(mut self) -> Vec<Osc133LocatedEvent> {
         self.flush_text();
         self.events
     }
@@ -65,10 +106,15 @@ impl EventCollector {
 
 impl Perform for EventCollector {
     fn print(&mut self, c: char) {
-        self.text_buf.push(c);
+        if self.collect_text {
+            self.text_buf.push(c);
+        }
     }
 
     fn execute(&mut self, byte: u8) {
+        if !self.collect_text {
+            return;
+        }
         match byte {
             b'\n' => self.text_buf.push('\n'),
             b'\t' => self.text_buf.push('\t'),
@@ -84,29 +130,22 @@ impl Perform for EventCollector {
     fn unhook(&mut self) {}
 
     fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        if params.len() < 2 || params[0] != b"133" {
+        if params.len() < 2 {
             return;
         }
 
-        let marker = params[1];
-        let event = match marker {
-            b"A" => Some(Osc133Event::PromptStart),
-            b"B" => Some(Osc133Event::CommandStart),
-            b"C" => Some(Osc133Event::CommandExecuted),
-            b"D" => {
-                let exit_code = params
-                    .get(2)
-                    .and_then(|raw| std::str::from_utf8(raw).ok())
-                    .and_then(|s| s.split(';').next())
-                    .and_then(|s| s.trim().parse::<i32>().ok());
-                Some(Osc133Event::CommandFinished { exit_code })
-            }
+        let event = match params[0] {
+            b"133" | b"633" => parse_semantic_osc(params[0], &params[1..]),
+            b"7" => parse_osc7_cwd(params[1]).map(Osc133Event::CwdChanged),
             _ => None,
         };
 
         if let Some(ev) = event {
             self.flush_text();
-            self.events.push(ev);
+            self.events.push(Osc133LocatedEvent {
+                byte_offset: self.current_offset,
+                event: ev,
+            });
         }
     }
 
@@ -123,6 +162,157 @@ impl Perform for EventCollector {
     fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, _byte: u8) {}
 }
 
+fn parse_semantic_osc(code: &[u8], rest: &[&[u8]]) -> Option<Osc133Event> {
+    let marker = *rest.first()?;
+    match marker {
+        b"A" => Some(Osc133Event::PromptStart),
+        b"B" => Some(Osc133Event::CommandStart),
+        b"C" => {
+            let cmd = if rest.len() >= 2 {
+                let raw = join_params(&rest[1..]);
+                let decoded = unescape_osc_value(&raw);
+                (!decoded.is_empty()).then_some(decoded)
+            } else {
+                None
+            };
+            Some(Osc133Event::CommandExecuted { command: cmd })
+        }
+        b"E" => {
+            let raw = if code == b"633" {
+                // VS Code 633;E;<cmd>[;<nonce>] places an optional nonce in rest[2]
+                rest.get(1)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .unwrap_or_default()
+                    .to_string()
+            } else if rest.len() >= 2 {
+                join_params(&rest[1..])
+            } else {
+                String::new()
+            };
+            let decoded = unescape_osc_value(&raw);
+            Some(Osc133Event::CommandLine(decoded))
+        }
+        b"D" => {
+            let exit_code = rest
+                .get(1)
+                .and_then(|raw| std::str::from_utf8(raw).ok())
+                .and_then(|s| s.split(';').next())
+                .and_then(|s| s.trim().parse::<i32>().ok());
+            Some(Osc133Event::CommandFinished { exit_code })
+        }
+        b"P" => {
+            for prop in &rest[1..] {
+                if let Ok(s) = std::str::from_utf8(prop) {
+                    if let Some(raw_cwd) = s.strip_prefix("Cwd=") {
+                        let cwd = unescape_osc_value(raw_cwd);
+                        if !cwd.is_empty() {
+                            return Some(Osc133Event::CwdChanged(cwd));
+                        }
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn join_params(slice: &[&[u8]]) -> String {
+    let mut out = String::new();
+    for (idx, part) in slice.iter().enumerate() {
+        if idx > 0 {
+            out.push(';');
+        }
+        if let Ok(s) = std::str::from_utf8(part) {
+            out.push_str(s);
+        }
+    }
+    out
+}
+
+/// Decode `\xHH` and `\\` escapes emitted by Orbit / VS Code shell integration scripts.
+pub fn unescape_osc_value(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'x' if i + 3 < bytes.len() => {
+                    if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 2]), hex_val(bytes[i + 3])) {
+                        out.push((hi << 4) | lo);
+                        i += 4;
+                        continue;
+                    }
+                }
+                b'\\' => {
+                    out.push(b'\\');
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parse an `OSC 7` `file://[host]/path` URI into a filesystem path string.
+pub fn parse_osc7_cwd(raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?.trim();
+    let without_scheme = text
+        .strip_prefix("file://")
+        .or_else(|| text.strip_prefix("FILE://"))?;
+
+    // Strip optional hostname before the first `/`
+    let slash_idx = without_scheme.find('/')?;
+    let encoded_path = &without_scheme[slash_idx..];
+    let decoded = percent_decode(encoded_path);
+
+    if decoded.is_empty() {
+        return None;
+    }
+
+    // Normalize Windows drive URIs like `/C:/Users/foo` -> `C:/Users/foo`
+    let b = decoded.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        return Some(decoded[1..].to_string());
+    }
+
+    Some(decoded)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +325,7 @@ mod tests {
             "user@host:~$ ",
             "\x1b]133;B\x07",
             "echo orbit\r\n",
+            "\x1b]133;E;echo orbit\x07",
             "\x1b]133;C\x07",
             "orbit\r\n",
             "\x1b]133;D;0\x07",
@@ -148,7 +339,8 @@ mod tests {
                 Osc133Event::Text("user@host:~$ ".to_string()),
                 Osc133Event::CommandStart,
                 Osc133Event::Text("echo orbit\n".to_string()),
-                Osc133Event::CommandExecuted,
+                Osc133Event::CommandLine("echo orbit".to_string()),
+                Osc133Event::CommandExecuted { command: None },
                 Osc133Event::Text("orbit\n".to_string()),
                 Osc133Event::CommandFinished { exit_code: Some(0) },
             ]
@@ -156,19 +348,59 @@ mod tests {
     }
 
     #[test]
-    fn parses_osc133_with_st_terminator_and_nonzero_exit() {
+    fn parses_osc133_with_st_terminator_inline_command_and_nonzero_exit() {
         let mut parser = Osc133Parser::new();
-        let stream = "\x1b]133;C\x1b\\error: missing file\n\x1b]133;D;127\x1b\\";
+        let stream = "\x1b]133;C;cat missing.txt\x1b\\error: missing file\n\x1b]133;D;127\x1b\\";
 
         let events = parser.feed(stream.as_bytes());
         assert_eq!(
             events,
             vec![
-                Osc133Event::CommandExecuted,
+                Osc133Event::CommandExecuted {
+                    command: Some("cat missing.txt".to_string())
+                },
                 Osc133Event::Text("error: missing file\n".to_string()),
                 Osc133Event::CommandFinished {
                     exit_code: Some(127)
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn unescapes_semicolons_backslashes_and_newlines_in_osc133_and_633() {
+        let mut parser = Osc133Parser::new();
+        let stream = concat!(
+            "\x1b]133;E;echo a\\x3b echo b\\x0aC:\\x5ctmp\x07",
+            "\x1b]633;E;ls -la\\x3b pwd;nonce123\x07",
+        );
+
+        let events = parser.feed(stream.as_bytes());
+        assert_eq!(
+            events,
+            vec![
+                Osc133Event::CommandLine("echo a; echo b\nC:\\tmp".to_string()),
+                Osc133Event::CommandLine("ls -la; pwd".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_cwd_from_osc7_and_osc633_p() {
+        let mut parser = Osc133Parser::new();
+        let stream = concat!(
+            "\x1b]7;file://myhost/home/caio/my%20repo\x07",
+            "\x1b]7;file:///C:/Users/Caio/Projects\x07",
+            "\x1b]633;P;Cwd=C:\\x5cUsers\\x5cCaio\\x5corbit\x07",
+        );
+
+        let events = parser.feed(stream.as_bytes());
+        assert_eq!(
+            events,
+            vec![
+                Osc133Event::CwdChanged("/home/caio/my repo".to_string()),
+                Osc133Event::CwdChanged("C:/Users/Caio/Projects".to_string()),
+                Osc133Event::CwdChanged(r"C:\Users\Caio\orbit".to_string()),
             ]
         );
     }
@@ -193,25 +425,22 @@ mod tests {
     }
 
     #[test]
-    fn handles_chunked_osc133_bytes() {
+    fn handles_chunked_osc133_bytes_and_reports_exact_offsets() {
         let mut parser = Osc133Parser::new();
-        let mut collected = Vec::new();
-        for &byte in b"\x1b]133;A\x07hi\x1b]133;D;2\x07" {
-            collected.extend(parser.feed(&[byte]));
-        }
+        let raw = b"pre\x1b]133;C\x07out\r\n\x1b]133;D;2\x07post";
+        let located = parser.feed_markers_with_offsets(raw);
 
-        assert_eq!(collected.first(), Some(&Osc133Event::PromptStart));
+        assert_eq!(located.len(), 2);
         assert_eq!(
-            collected.last(),
-            Some(&Osc133Event::CommandFinished { exit_code: Some(2) })
+            located[0].event,
+            Osc133Event::CommandExecuted { command: None }
         );
-        let text: String = collected
-            .iter()
-            .filter_map(|e| match e {
-                Osc133Event::Text(t) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(text, "hi");
+        assert_eq!(raw[located[0].byte_offset], 0x07);
+        assert_eq!(
+            located[1].event,
+            Osc133Event::CommandFinished { exit_code: Some(2) }
+        );
+        assert_eq!(raw[located[1].byte_offset], 0x07);
+        assert!(located[0].byte_offset < located[1].byte_offset);
     }
 }

@@ -8,6 +8,7 @@ use std::thread;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use thiserror::Error;
 
+use crate::integration::{default_integration_dir, default_shell, prepare_shell_launch};
 use crate::osc133::{Osc133Event, Osc133Parser};
 
 #[derive(Debug, Error)]
@@ -31,6 +32,7 @@ pub struct ShellConfig {
     pub cwd: PathBuf,
     pub cols: u16,
     pub rows: u16,
+    pub shell_integration: bool,
 }
 
 impl ShellConfig {
@@ -42,6 +44,7 @@ impl ShellConfig {
             cwd: cwd.into(),
             cols: 120,
             rows: 32,
+            shell_integration: true,
         }
     }
 
@@ -50,44 +53,10 @@ impl ShellConfig {
         self.rows = rows.max(1);
         self
     }
-}
 
-/// Detect the default interactive shell for the current operating system.
-pub fn default_shell() -> (String, Vec<String>) {
-    #[cfg(windows)]
-    {
-        if std::env::var_os("PATH")
-            .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join("pwsh.exe").is_file()))
-            .unwrap_or(false)
-        {
-            return ("pwsh.exe".to_string(), vec!["-NoLogo".to_string()]);
-        }
-
-        if std::env::var_os("PATH")
-            .map(|paths| {
-                std::env::split_paths(&paths).any(|dir| dir.join("powershell.exe").is_file())
-            })
-            .unwrap_or(false)
-        {
-            return ("powershell.exe".to_string(), vec!["-NoLogo".to_string()]);
-        }
-
-        let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
-        (comspec, Vec::new())
-    }
-
-    #[cfg(not(windows))]
-    {
-        if let Ok(shell) = std::env::var("SHELL") {
-            if !shell.trim().is_empty() {
-                return (shell, Vec::new());
-            }
-        }
-        if std::path::Path::new("/bin/bash").exists() {
-            ("/bin/bash".to_string(), Vec::new())
-        } else {
-            ("/bin/sh".to_string(), Vec::new())
-        }
+    pub fn with_shell_integration(mut self, enabled: bool) -> Self {
+        self.shell_integration = enabled;
+        self
     }
 }
 
@@ -136,8 +105,22 @@ impl LocalPtySession {
             })
             .map_err(|err| PtyError::Open(err.to_string()))?;
 
-        let mut cmd = CommandBuilder::new(&config.program);
-        for arg in &config.args {
+        let integration_dir = default_integration_dir();
+        let launch_plan = prepare_shell_launch(
+            &config.program,
+            &config.args,
+            &integration_dir,
+            config.shell_integration,
+        )
+        .ok();
+
+        let (program, args, extra_env) = match launch_plan {
+            Some(plan) => (plan.program, plan.args, plan.env),
+            None => (config.program.clone(), config.args.clone(), Vec::new()),
+        };
+
+        let mut cmd = CommandBuilder::new(&program);
+        for arg in &args {
             cmd.arg(arg);
         }
         if config.cwd.exists() {
@@ -145,6 +128,9 @@ impl LocalPtySession {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        for (key, val) in &extra_env {
+            cmd.env(key, val);
+        }
 
         let mut child = pair
             .slave
@@ -399,6 +385,122 @@ mod tests {
         assert!(
             session.is_reader_finished(),
             "reader thread should finish after shell exits"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn bash_shell_integration_emits_osc133_markers_and_exit_codes() {
+        if !std::path::Path::new("/bin/bash").exists() {
+            return;
+        }
+
+        let cfg = ShellConfig {
+            program: "/bin/bash".to_string(),
+            args: Vec::new(),
+            cwd: PathBuf::from("/tmp"),
+            cols: 80,
+            rows: 24,
+            shell_integration: true,
+        };
+
+        let session = LocalPtySession::spawn(cfg).expect("should spawn bash with integration");
+        let mut osc_events = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+
+        // Wait for the initial prompt (133;B) so bash is ready to accept input
+        let mut saw_initial_prompt = false;
+        while std::time::Instant::now() < deadline {
+            for ev in session.drain_events() {
+                if let PtyEvent::Osc133(osc) = ev {
+                    if matches!(osc, Osc133Event::CommandStart) {
+                        saw_initial_prompt = true;
+                    }
+                    osc_events.push(osc);
+                }
+            }
+            if saw_initial_prompt {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            saw_initial_prompt,
+            "expected initial OSC 133;B from bash integration, got: {osc_events:?}"
+        );
+
+        session
+            .send_command("echo orbit_ok")
+            .expect("send echo command");
+
+        let mut saw_ok_finish = false;
+        while std::time::Instant::now() < deadline {
+            for ev in session.drain_events() {
+                if let PtyEvent::Osc133(osc) = ev {
+                    if matches!(osc, Osc133Event::CommandFinished { exit_code: Some(0) }) {
+                        saw_ok_finish = true;
+                    }
+                    osc_events.push(osc);
+                }
+            }
+            if saw_ok_finish {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        session
+            .send_command("(exit 42)")
+            .expect("send failing command");
+
+        let mut saw_fail_finish = false;
+        while std::time::Instant::now() < deadline {
+            for ev in session.drain_events() {
+                if let PtyEvent::Osc133(osc) = ev {
+                    if matches!(
+                        osc,
+                        Osc133Event::CommandFinished {
+                            exit_code: Some(42)
+                        }
+                    ) {
+                        saw_fail_finish = true;
+                    }
+                    osc_events.push(osc);
+                }
+            }
+            if saw_fail_finish {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        session.close();
+
+        assert!(
+            osc_events
+                .iter()
+                .any(|e| matches!(e, Osc133Event::PromptStart)),
+            "expected PromptStart in {osc_events:?}"
+        );
+        assert!(
+            osc_events.iter().any(
+                |e| matches!(e, Osc133Event::CommandLine(cmd) if cmd.contains("echo orbit_ok"))
+            ),
+            "expected CommandLine('echo orbit_ok') in {osc_events:?}"
+        );
+        assert!(
+            osc_events
+                .iter()
+                .any(|e| matches!(e, Osc133Event::CommandExecuted { .. })),
+            "expected CommandExecuted in {osc_events:?}"
+        );
+        assert!(saw_ok_finish, "expected exit code 0 in {osc_events:?}");
+        assert!(saw_fail_finish, "expected exit code 42 in {osc_events:?}");
+        assert!(
+            osc_events
+                .iter()
+                .any(|e| matches!(e, Osc133Event::CwdChanged(_))),
+            "expected CwdChanged in {osc_events:?}"
         );
     }
 }

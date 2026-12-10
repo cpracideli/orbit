@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use chrono::Utc;
 use iced::event::{self, Event};
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -12,14 +13,16 @@ use iced::widget::{
     scrollable, stack, text, text_input, vertical_rule,
 };
 use iced::{window, Alignment, Element, Length, Padding, Subscription, Task, Theme};
-use orbit_core::{Session, SessionId, SessionKind, Workspace, WorkspaceId};
+use orbit_core::{
+    BlockId, BlockStatus, CommandBlock, Session, SessionId, SessionKind, Workspace, WorkspaceId,
+};
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
 use crate::palette::{Command, CommandPalette};
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, TabId, TabManager, TerminalTab};
-use crate::terminal::{TerminalEvent, TerminalSession, TerminalWidget};
+use crate::terminal::{TerminalEvent, TerminalSession, TerminalWidget, FONT_REGULAR};
 use crate::theme;
 
 #[derive(Debug, Clone)]
@@ -50,6 +53,14 @@ pub enum Message {
     WindowFocusChanged(bool),
     Noop,
 
+    // Blocks Mode
+    ToggleBlocksMode,
+    SelectPrevBlock(SessionId),
+    SelectNextBlock(SessionId),
+    CopyBlockCommand(SessionId, BlockId),
+    CopyBlockOutput(SessionId, BlockId),
+    RerunBlock(SessionId, BlockId),
+
     // Terminal & PTY
     Terminal(SessionId, TerminalEvent),
     ClipboardPaste(SessionId, Option<String>),
@@ -72,6 +83,8 @@ pub struct OrbitApp {
     window_focused: bool,
     workspace_counter: usize,
     session_counter: usize,
+    blocks_mode: bool,
+    block_notice: Option<String>,
     palette: CommandPalette,
     pty_wakeup_tx: Arc<Mutex<Option<mpsc::UnboundedSender<()>>>>,
 }
@@ -107,6 +120,8 @@ impl OrbitApp {
             window_focused: true,
             workspace_counter: 1,
             session_counter: 1,
+            blocks_mode: true,
+            block_notice: None,
             palette: CommandPalette::new(),
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
         };
@@ -215,6 +230,30 @@ impl OrbitApp {
                 self.sync_terminal_focus();
             }
             Message::Noop => {}
+            Message::ToggleBlocksMode => {
+                self.toggle_blocks_mode();
+            }
+            Message::SelectPrevBlock(session_id) => {
+                self.block_notice = None;
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.select_prev_block();
+                }
+            }
+            Message::SelectNextBlock(session_id) => {
+                self.block_notice = None;
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.select_next_block();
+                }
+            }
+            Message::CopyBlockCommand(session_id, block_id) => {
+                return self.copy_block_command(session_id, block_id);
+            }
+            Message::CopyBlockOutput(session_id, block_id) => {
+                return self.copy_block_output(session_id, block_id);
+            }
+            Message::RerunBlock(session_id, block_id) => {
+                self.rerun_block(session_id, block_id);
+            }
             Message::Terminal(session_id, term_event) => {
                 return self.handle_terminal_event(session_id, term_event);
             }
@@ -534,6 +573,32 @@ impl OrbitApp {
                         .style(theme::status_badge(theme::WARNING)),
                 );
             }
+            if let Some(ref notice) = self.block_notice {
+                bar_row = bar_row.push(
+                    container(text(notice.as_str()).size(11))
+                        .padding([3, 8])
+                        .style(theme::status_badge(theme::SUCCESS)),
+                );
+            }
+            if self.blocks_mode && term.is_alt_screen() {
+                bar_row = bar_row.push(
+                    container(text("RAW (ALT)").size(11))
+                        .padding([3, 8])
+                        .style(theme::status_badge(theme::WARNING)),
+                );
+            } else {
+                let (mode_label, mode_color) = if self.blocks_mode {
+                    ("BLOCKS", theme::ACCENT)
+                } else {
+                    ("RAW", theme::TEXT_MUTED)
+                };
+                bar_row = bar_row.push(
+                    button(text(mode_label).size(11))
+                        .padding([3, 8])
+                        .style(theme::mode_badge_button(mode_color))
+                        .on_press(Message::ToggleBlocksMode),
+                );
+            }
             let size = term.size();
             bar_row = bar_row.push(
                 container(text(format!("{}x{}", size.cols, size.rows)).size(11))
@@ -580,7 +645,27 @@ impl OrbitApp {
             let accepts_keyboard = is_focused && !palette_open;
 
             let body: Element<'a, Message> = if let Some(term) = self.terminals.get(&session_id) {
-                TerminalWidget::new(term, accepts_keyboard, Message::Terminal).into()
+                let effective_blocks = self.blocks_mode && !term.is_alt_screen();
+                let term_widget: Element<'a, Message> = TerminalWidget::new(
+                    term,
+                    accepts_keyboard,
+                    self.blocks_mode,
+                    Message::Terminal,
+                )
+                .into();
+
+                if effective_blocks {
+                    if let Some(block) = term.blocks().selected_block() {
+                        column![self.view_block_bar(session_id, term, block), term_widget,]
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                    } else {
+                        term_widget
+                    }
+                } else {
+                    term_widget
+                }
             } else {
                 container(text("Session closed").size(13).color(theme::TEXT_MUTED))
                     .padding(16)
@@ -768,6 +853,86 @@ impl OrbitApp {
         mouse_area(card).on_press(Message::Noop).into()
     }
 
+    fn view_block_bar<'a>(
+        &'a self,
+        session_id: SessionId,
+        term: &'a TerminalSession,
+        block: &'a CommandBlock,
+    ) -> Element<'a, Message> {
+        let total = term.blocks().blocks().len();
+        let idx = term.blocks().selected_index().unwrap_or(0);
+        let status_color = match block.status {
+            BlockStatus::Succeeded => theme::SUCCESS,
+            BlockStatus::Failed(_) => theme::DANGER,
+            BlockStatus::Running | BlockStatus::Pending => theme::ACCENT,
+        };
+        let status_label = block.status.label();
+        let duration_label = block.format_duration(Utc::now());
+        let cmd_preview = truncate_single_line(&block.command, 56);
+
+        let prev_btn = button(text("<").size(11))
+            .padding([2, 6])
+            .style(theme::block_action_button)
+            .on_press(Message::SelectPrevBlock(session_id));
+
+        let next_btn = button(text(">").size(11))
+            .padding([2, 6])
+            .style(theme::block_action_button)
+            .on_press(Message::SelectNextBlock(session_id));
+
+        let mut bar = row![
+            prev_btn,
+            next_btn,
+            text(format!("{}/{total}", idx + 1))
+                .size(11)
+                .color(theme::TEXT_MUTED),
+            container(text(status_label).size(10))
+                .padding([2, 6])
+                .style(theme::status_badge(status_color)),
+            text(cmd_preview)
+                .size(12)
+                .font(FONT_REGULAR)
+                .color(theme::TEXT_PRIMARY),
+            horizontal_space(),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if let Some(ref cwd) = block.cwd {
+            let short = shorten_cwd(cwd);
+            if !short.is_empty() {
+                bar = bar.push(text(short).size(11).color(theme::TEXT_MUTED));
+            }
+        }
+
+        bar = bar
+            .push(text(duration_label).size(11).color(theme::TEXT_MUTED))
+            .push(
+                button(text("Copy Cmd").size(11))
+                    .padding([3, 7])
+                    .style(theme::block_action_button)
+                    .on_press(Message::CopyBlockCommand(session_id, block.id)),
+            )
+            .push(
+                button(text("Copy Out").size(11))
+                    .padding([3, 7])
+                    .style(theme::block_action_button)
+                    .on_press(Message::CopyBlockOutput(session_id, block.id)),
+            )
+            .push(
+                button(text("Rerun").size(11))
+                    .padding([3, 7])
+                    .style(theme::block_action_button)
+                    .on_press(Message::RerunBlock(session_id, block.id)),
+            );
+
+        container(bar)
+            .padding([5, 10])
+            .width(Length::Fill)
+            .style(theme::block_bar_container(status_color))
+            .into()
+    }
+
     fn handle_shortcut(&mut self, shortcut: AppShortcut) -> Task<Message> {
         match shortcut {
             AppShortcut::ToggleCommandPalette => {
@@ -784,6 +949,19 @@ impl OrbitApp {
             AppShortcut::SplitHorizontal => self.execute_command(Command::SplitHorizontal),
             AppShortcut::NextTab => self.execute_command(Command::NextTab),
             AppShortcut::PrevTab => self.execute_command(Command::PrevTab),
+            AppShortcut::ToggleBlocksMode => self.execute_command(Command::ToggleBlocksMode),
+            AppShortcut::SelectPrevBlock => {
+                if self.active_effective_blocks_mode() {
+                    return self.execute_command(Command::SelectPrevBlock);
+                }
+                Task::none()
+            }
+            AppShortcut::SelectNextBlock => {
+                if self.active_effective_blocks_mode() {
+                    return self.execute_command(Command::SelectNextBlock);
+                }
+                Task::none()
+            }
             AppShortcut::SelectTab(index) => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.select_tab_index(index);
@@ -799,6 +977,7 @@ impl OrbitApp {
             self.palette.close();
         }
 
+        let mut task = Task::none();
         match command {
             Command::NewTab => self.open_new_tab(SessionKind::Shell),
             Command::ClosePane => self.close_focused_pane(),
@@ -819,13 +998,122 @@ impl OrbitApp {
                     tabs.focus_next_pane();
                 }
             }
+            Command::ToggleBlocksMode => self.toggle_blocks_mode(),
+            Command::SelectPrevBlock => {
+                if let Some(sid) = self.active_session_id() {
+                    self.block_notice = None;
+                    if let Some(term) = self.terminals.get_mut(&sid) {
+                        term.select_prev_block();
+                    }
+                }
+            }
+            Command::SelectNextBlock => {
+                if let Some(sid) = self.active_session_id() {
+                    self.block_notice = None;
+                    if let Some(term) = self.terminals.get_mut(&sid) {
+                        term.select_next_block();
+                    }
+                }
+            }
+            Command::CopyBlockCmd => {
+                if let Some((sid, bid)) = self.active_selected_block_ids() {
+                    task = self.copy_block_command(sid, bid);
+                }
+            }
+            Command::CopyBlockOutput => {
+                if let Some((sid, bid)) = self.active_selected_block_ids() {
+                    task = self.copy_block_output(sid, bid);
+                }
+            }
+            Command::RerunBlock => {
+                if let Some((sid, bid)) = self.active_selected_block_ids() {
+                    self.rerun_block(sid, bid);
+                }
+            }
             Command::ClearTerminal => self.clear_active_terminal(),
             Command::SendInterrupt => self.send_interrupt_to_active(),
             Command::NewWorkspace => self.add_workspace(),
         }
 
         self.sync_terminal_focus();
+        task
+    }
+
+    fn toggle_blocks_mode(&mut self) {
+        self.blocks_mode = !self.blocks_mode;
+        self.block_notice = None;
+        for term in self.terminals.values_mut() {
+            term.invalidate_cache();
+        }
+    }
+
+    fn active_effective_blocks_mode(&self) -> bool {
+        if !self.blocks_mode {
+            return false;
+        }
+        self.active_session_id()
+            .and_then(|sid| self.terminals.get(&sid))
+            .map(|t| !t.is_alt_screen())
+            .unwrap_or(false)
+    }
+
+    fn active_selected_block_ids(&self) -> Option<(SessionId, BlockId)> {
+        let sid = self.active_session_id()?;
+        let bid = self.terminals.get(&sid)?.blocks().selected_block()?.id;
+        Some((sid, bid))
+    }
+
+    fn copy_block_command(&mut self, session_id: SessionId, block_id: BlockId) -> Task<Message> {
+        if let Some(cmd) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.block_command(block_id))
+        {
+            self.block_notice = Some("Copied command".to_string());
+            return iced::clipboard::write(cmd);
+        }
         Task::none()
+    }
+
+    fn copy_block_output(&mut self, session_id: SessionId, block_id: BlockId) -> Task<Message> {
+        if let Some(output) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.extract_block_output(block_id))
+        {
+            if output.is_empty() {
+                self.block_notice = Some("Block has no output".to_string());
+                return Task::none();
+            }
+            self.block_notice = Some("Copied output".to_string());
+            return iced::clipboard::write(output);
+        }
+        Task::none()
+    }
+
+    fn rerun_block(&mut self, session_id: SessionId, block_id: BlockId) {
+        let Some(cmd) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.block_command(block_id))
+        else {
+            return;
+        };
+
+        if let Some(term) = self.terminals.get_mut(&session_id) {
+            term.scroll_to_bottom();
+            term.clear_selection();
+        }
+
+        if let Some(pty) = self.ptys.get(&session_id) {
+            if let Err(err) = pty.send_command(&cmd) {
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
+                }
+            } else {
+                self.block_notice = Some("Rerunning command".to_string());
+            }
+        }
     }
 
     fn add_workspace(&mut self) {
@@ -998,6 +1286,7 @@ impl OrbitApp {
     ) -> Task<Message> {
         match event {
             TerminalEvent::Input(bytes) => {
+                self.block_notice = None;
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     term.scroll_to_bottom();
                     term.clear_selection();
@@ -1041,6 +1330,12 @@ impl OrbitApp {
             TerminalEvent::SelectionClear => {
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     term.clear_selection();
+                }
+            }
+            TerminalEvent::SelectBlockAtLine(abs_line) => {
+                self.block_notice = None;
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.select_block_at_abs_line(abs_line);
                 }
             }
         }
@@ -1174,8 +1469,11 @@ impl OrbitApp {
             }
 
             if !raw_bytes.is_empty() {
+                let mut updated_cwd: Option<String> = None;
                 if let Some(term) = self.terminals.get_mut(&session_id) {
-                    for term_ev in term.feed(&raw_bytes) {
+                    let feed_res = term.feed(&raw_bytes);
+                    updated_cwd = feed_res.cwd_changed;
+                    for term_ev in feed_res.term_events {
                         match term_ev {
                             TermEvent::PtyWrite(reply) => term_writebacks.push(reply),
                             TermEvent::ClipboardStore(text) => {
@@ -1189,6 +1487,11 @@ impl OrbitApp {
                             }
                             TermEvent::Bell => {}
                         }
+                    }
+                }
+                if let Some(new_cwd) = updated_cwd {
+                    if let Some(session) = self.session_mut(session_id) {
+                        session.cwd = PathBuf::from(new_cwd);
                     }
                 }
             }
@@ -1320,10 +1623,51 @@ fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {
                 }
             }
         }
-        Osc133Event::CommandStart | Osc133Event::CommandExecuted => {}
+        Osc133Event::CommandStart | Osc133Event::CommandLine(_) => {}
+        Osc133Event::CommandExecuted { command } => {
+            if let Some(cmd) = command {
+                session.start_block(cmd);
+            }
+        }
         Osc133Event::CommandFinished { exit_code } => {
             session.finish_active_block(exit_code);
         }
+        Osc133Event::CwdChanged(cwd) => {
+            session.cwd = PathBuf::from(cwd);
+        }
+    }
+}
+
+fn truncate_single_line(raw: &str, max_chars: usize) -> String {
+    let single: String = raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ; ");
+    let count = single.chars().count();
+    if count <= max_chars {
+        single
+    } else {
+        let mut out: String = single.chars().take(max_chars.saturating_sub(3)).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+fn shorten_cwd(cwd: &str) -> String {
+    let trimmed = cwd.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return cwd.trim().to_string();
+    }
+    let parts: Vec<&str> = trimmed
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() <= 2 {
+        trimmed.to_string()
+    } else {
+        format!(".../{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
     }
 }
 

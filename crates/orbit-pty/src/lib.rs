@@ -1,5 +1,13 @@
+pub mod integration;
 pub mod osc133;
 pub mod session;
 
-pub use osc133::{Osc133Event, Osc133Parser};
-pub use session::{default_shell, LocalPtySession, PtyError, PtyEvent, PtyWaker, ShellConfig};
+pub use integration::{
+    default_integration_dir, default_shell, detect_shell_kind, prepare_shell_launch,
+    prepare_shell_launch_with_zdotdir, resolve_default_shell_from, ShellKind, ShellLaunchPlan,
+    BASH_INTEGRATION_SCRIPT, PWSH_INTEGRATION_SCRIPT, ZSH_INTEGRATION_SCRIPT,
+};
+pub use osc133::{
+    parse_osc7_cwd, unescape_osc_value, Osc133Event, Osc133LocatedEvent, Osc133Parser,
+};
+pub use session::{LocalPtySession, PtyError, PtyEvent, PtyWaker, ShellConfig};

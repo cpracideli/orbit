@@ -13,6 +13,12 @@ pub enum Command {
     NextTab,
     PrevTab,
     FocusNextPane,
+    ToggleBlocksMode,
+    SelectPrevBlock,
+    SelectNextBlock,
+    CopyBlockCmd,
+    CopyBlockOutput,
+    RerunBlock,
     ClearTerminal,
     SendInterrupt,
     NewWorkspace,
@@ -76,6 +82,48 @@ pub const COMMANDS: &[CommandDescriptor] = &[
         category: "Splits",
         shortcut: None,
         keywords: "focar proximo painel switch pane focus cycle",
+    },
+    CommandDescriptor {
+        command: Command::ToggleBlocksMode,
+        title: "Alternar modo blocos",
+        category: "Blocks",
+        shortcut: Some("Ctrl+Shift+B"),
+        keywords: "toggle blocks mode raw warp modo cru blocos",
+    },
+    CommandDescriptor {
+        command: Command::SelectPrevBlock,
+        title: "Previous Block",
+        category: "Blocks",
+        shortcut: Some("Ctrl+Up"),
+        keywords: "bloco anterior navegar prev block up",
+    },
+    CommandDescriptor {
+        command: Command::SelectNextBlock,
+        title: "Next Block",
+        category: "Blocks",
+        shortcut: Some("Ctrl+Down"),
+        keywords: "proximo bloco navegar next block down",
+    },
+    CommandDescriptor {
+        command: Command::CopyBlockCmd,
+        title: "Copy Selected Block Command",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "copiar comando bloco copy cmd",
+    },
+    CommandDescriptor {
+        command: Command::CopyBlockOutput,
+        title: "Copy Selected Block Output",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "copiar saida bloco copy output",
+    },
+    CommandDescriptor {
+        command: Command::RerunBlock,
+        title: "Rerun Selected Block",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "reexecutar rodar novamente bloco rerun",
     },
     CommandDescriptor {
         command: Command::ClearTerminal,
@@ -428,6 +476,15 @@ mod tests {
         let nova = filter_commands(COMMANDS, "nova aba");
         assert!(!nova.is_empty());
         assert_eq!(nova[0].command, Command::NewTab);
+
+        // Blocks mode toggle matches both Portuguese title and English keywords
+        let blocks_pt = filter_commands(COMMANDS, "alternar modo blocos");
+        assert!(!blocks_pt.is_empty());
+        assert_eq!(blocks_pt[0].command, Command::ToggleBlocksMode);
+
+        let blocks_en = filter_commands(COMMANDS, "toggle blocks");
+        assert!(!blocks_en.is_empty());
+        assert_eq!(blocks_en[0].command, Command::ToggleBlocksMode);
 
         assert!(filter_commands(COMMANDS, "zzzz_nonexistent").is_empty());
     }

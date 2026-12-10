@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+chrono.workspace = true
 iced.workspace = true
 orbit-core.workspace = true
 orbit-pty.workspace = true

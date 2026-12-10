@@ -4,6 +4,7 @@ use alacritty_terminal::event::{Event as AlacrittyEvent, EventListener, WindowSi
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::Flags as CellFlags;
 use alacritty_terminal::term::{
     viewport_to_point, Config as TermConfig, RenderableContent, Term, TermMode, MIN_COLUMNS,
     MIN_SCREEN_LINES,
@@ -256,6 +257,223 @@ impl TerminalEmulator {
 
     pub fn history_size(&self) -> usize {
         self.term.grid().history_size()
+    }
+
+    pub fn is_alt_screen(&self) -> bool {
+        self.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Monotonic absolute line coordinate of the terminal cursor (`history_size + cursor.line`).
+    pub fn cursor_abs_line(&self) -> i64 {
+        let grid = self.term.grid();
+        grid.history_size() as i64 + i64::from(grid.cursor.point.line.0)
+    }
+
+    /// Current 0-based cursor column.
+    pub fn cursor_column(&self) -> usize {
+        self.term.grid().cursor.point.column.0
+    }
+
+    /// Convert an absolute line coordinate back to an `alacritty_terminal` grid [`Line`]
+    /// if the line is still present in scrollback or the active screen.
+    pub fn abs_line_to_grid_line(&self, abs_line: i64) -> Option<Line> {
+        let grid = self.term.grid();
+        let history = grid.history_size() as i64;
+        let line_idx = abs_line - history;
+        let topmost = -history;
+        let bottommost = grid.screen_lines() as i64 - 1;
+        if line_idx < topmost || line_idx > bottommost {
+            None
+        } else {
+            Some(Line(line_idx as i32))
+        }
+    }
+
+    /// Inclusive top and exclusive bottom absolute line range currently visible in the viewport.
+    pub fn viewport_abs_line_range(&self) -> (i64, i64) {
+        let grid = self.term.grid();
+        let top = grid.history_size() as i64 - grid.display_offset() as i64;
+        let bottom_exclusive = top + grid.screen_lines() as i64;
+        (top, bottom_exclusive)
+    }
+
+    /// Map a visible 0-based viewport row to its absolute line coordinate.
+    pub fn viewport_row_to_abs_line(&self, row: usize) -> i64 {
+        let (top, _) = self.viewport_abs_line_range();
+        top + row as i64
+    }
+
+    /// Scroll the viewport so `abs_line` is comfortably visible (with a 1-row top margin when possible).
+    pub fn scroll_to_abs_line(&mut self, abs_line: i64) -> bool {
+        let grid = self.term.grid();
+        let history = grid.history_size() as i64;
+        let current_offset = grid.display_offset() as i64;
+        let screen_lines = grid.screen_lines() as i64;
+
+        let vp_top = history - current_offset;
+        let vp_bot = vp_top + screen_lines;
+        if abs_line >= vp_top && abs_line < vp_bot {
+            return false;
+        }
+
+        let target_top = (abs_line - 1).max(0);
+        let desired_offset = (history - target_top).clamp(0, history);
+        let delta = (desired_offset - current_offset) as i32;
+        if delta == 0 {
+            false
+        } else {
+            self.scroll_display(Scroll::Delta(delta))
+        }
+    }
+
+    /// Check whether `abs_line` has any non-space characters at or after `start_col`.
+    pub fn line_has_content_from(&self, abs_line: i64, start_col: usize) -> bool {
+        let Some(grid_line) = self.abs_line_to_grid_line(abs_line) else {
+            return false;
+        };
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        for col in start_col.min(cols)..cols {
+            let cell = &grid[Point::new(grid_line, Column(col))];
+            if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                || cell.flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            if cell.c != ' ' && cell.c != '\0' {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Extract clean text from `[start_abs, end_abs_exclusive)` in the terminal grid/scrollback,
+    /// joining soft-wrapped rows (`CellFlags::WRAPLINE`).
+    ///
+    /// Returns `None` if all requested lines have been evicted from scrollback history.
+    pub fn extract_lines_text(
+        &self,
+        start_abs: i64,
+        start_col: usize,
+        end_abs_exclusive: i64,
+    ) -> Option<String> {
+        if end_abs_exclusive <= start_abs {
+            return Some(String::new());
+        }
+
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        if cols == 0 {
+            return Some(String::new());
+        }
+
+        let mut any_in_grid = false;
+        let mut out = String::new();
+        let mut pending_newline = false;
+
+        for abs_line in start_abs..end_abs_exclusive {
+            let Some(grid_line) = self.abs_line_to_grid_line(abs_line) else {
+                continue;
+            };
+            any_in_grid = true;
+
+            if pending_newline {
+                out.push('\n');
+                pending_newline = false;
+            }
+
+            let col_from = if abs_line == start_abs {
+                start_col.min(cols)
+            } else {
+                0
+            };
+
+            let mut row_str = String::new();
+            for col in col_from..cols {
+                let cell = &grid[Point::new(grid_line, Column(col))];
+                if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                row_str.push(cell.c);
+                if let Some(zw) = cell.zerowidth() {
+                    for &extra in zw {
+                        row_str.push(extra);
+                    }
+                }
+            }
+
+            let wrapped = grid[Point::new(grid_line, Column(cols - 1))]
+                .flags
+                .contains(CellFlags::WRAPLINE);
+
+            if wrapped {
+                out.push_str(&row_str);
+            } else {
+                out.push_str(row_str.trim_end());
+                pending_newline = true;
+            }
+        }
+
+        if !any_in_grid {
+            return None;
+        }
+
+        while out.ends_with('\n') {
+            out.pop();
+        }
+        Some(out)
+    }
+
+    /// Extract text between two absolute cursor points (inclusive start, exclusive end).
+    pub fn extract_inline_range(
+        &self,
+        start_abs: i64,
+        start_col: usize,
+        end_abs: i64,
+        end_col: usize,
+    ) -> String {
+        if end_abs < start_abs || (end_abs == start_abs && end_col <= start_col) {
+            return String::new();
+        }
+
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let mut out = String::new();
+
+        for abs_line in start_abs..=end_abs {
+            let Some(grid_line) = self.abs_line_to_grid_line(abs_line) else {
+                continue;
+            };
+            let from = if abs_line == start_abs {
+                start_col.min(cols)
+            } else {
+                0
+            };
+            let to = if abs_line == end_abs {
+                end_col.min(cols)
+            } else {
+                cols
+            };
+
+            let mut row_str = String::new();
+            for col in from..to {
+                let cell = &grid[Point::new(grid_line, Column(col))];
+                if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                row_str.push(cell.c);
+            }
+            if abs_line > start_abs {
+                out.push('\n');
+            }
+            out.push_str(row_str.trim_end());
+        }
+
+        out.trim().to_string()
     }
 
     /// Scroll the viewport through scrollback history. Returns `true` if offset changed.

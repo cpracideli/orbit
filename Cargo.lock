@@ -2436,6 +2436,7 @@ dependencies = [
 name = "orbit"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "iced",
  "orbit-core",
  "orbit-pty",
@@ -2466,6 +2467,9 @@ name = "orbit-term"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "chrono",
+ "orbit-core",
+ "orbit-pty",
 ]
 
 [[package]]

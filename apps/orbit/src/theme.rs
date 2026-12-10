@@ -398,3 +398,57 @@ pub fn empty_state_card(_theme: &Theme) -> container::Style {
         ..Default::default()
     }
 }
+
+pub fn block_bar_container(status_color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(BG_SURFACE)),
+        border: Border {
+            color: Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.35),
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(TEXT_PRIMARY),
+        ..Default::default()
+    }
+}
+
+pub fn block_action_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let (bg, border_color) = match status {
+        button::Status::Hovered => (BG_SURFACE_ALT, BORDER_ACTIVE),
+        button::Status::Pressed => (BG_SIDEBAR, BORDER_ACTIVE),
+        _ => (BG_SIDEBAR, BORDER_SUBTLE),
+    };
+
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: TEXT_PRIMARY,
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn mode_badge_button(color: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let alpha = match status {
+            button::Status::Hovered => 0.26,
+            button::Status::Pressed => 0.32,
+            _ => 0.16,
+        };
+        button::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                color.r, color.g, color.b, alpha,
+            ))),
+            text_color: color,
+            border: Border {
+                color: Color::from_rgba(color.r, color.g, color.b, 0.50),
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}

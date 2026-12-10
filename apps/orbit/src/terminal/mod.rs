@@ -4,8 +4,10 @@ pub mod widget;
 use iced::font::{Family, Stretch, Style, Weight};
 use iced::widget::canvas;
 use iced::Font;
-use orbit_core::SessionId;
-use orbit_term::{GridSize, Scroll, SelectionType, Side, TermEvent, TerminalEmulator};
+use orbit_core::{BlockId, SessionId};
+use orbit_term::{
+    BlockFeedResult, BlockTracker, GridSize, Scroll, SelectionType, Side, TerminalEmulator,
+};
 
 pub use widget::{TerminalEvent, TerminalWidget};
 
@@ -26,6 +28,8 @@ pub const CELL_WIDTH: f32 = FONT_SIZE * 0.6;
 /// Line height with breathing room for ascent (1020) + descent (-300) = 1.32 em.
 pub const CELL_HEIGHT: f32 = 19.0;
 pub const TERMINAL_PADDING: f32 = 10.0;
+/// Slightly wider left inset to host the Warp-style block status gutter cleanly without shifting grid cols.
+pub const TERMINAL_LEFT_PADDING: f32 = 14.0;
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
 
 pub const FONT_REGULAR: Font = Font {
@@ -60,10 +64,12 @@ pub fn font_for_style(bold: bool, italic: bool) -> Font {
     }
 }
 
-/// Per-session terminal state combining the `alacritty_terminal` emulator and a cached canvas layer.
+/// Per-session terminal state combining the `alacritty_terminal` emulator, semantic
+/// OSC 133 [`BlockTracker`], and a cached canvas layer.
 pub struct TerminalSession {
     pub session_id: SessionId,
     emulator: TerminalEmulator,
+    blocks: BlockTracker,
     cache: canvas::Cache,
 }
 
@@ -74,6 +80,7 @@ impl TerminalSession {
         Self {
             session_id,
             emulator,
+            blocks: BlockTracker::new(),
             cache: canvas::Cache::new(),
         }
     }
@@ -82,18 +89,30 @@ impl TerminalSession {
         &self.emulator
     }
 
+    pub fn blocks(&self) -> &BlockTracker {
+        &self.blocks
+    }
+
     pub fn cache(&self) -> &canvas::Cache {
         &self.cache
     }
 
-    /// Feed raw PTY bytes and invalidate the render cache only when bytes were non-empty.
-    pub fn feed(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
-        if bytes.is_empty() {
-            return Vec::new();
-        }
-        self.emulator.feed(bytes);
+    pub fn is_alt_screen(&self) -> bool {
+        self.emulator.is_alt_screen()
+    }
+
+    pub fn invalidate_cache(&mut self) {
         self.cache.clear();
-        self.emulator.drain_events()
+    }
+
+    /// Feed raw PTY bytes in exact lockstep with OSC 133 block tracking and invalidate the render cache.
+    pub fn feed(&mut self, bytes: &[u8]) -> BlockFeedResult {
+        if bytes.is_empty() {
+            return BlockFeedResult::default();
+        }
+        let result = self.blocks.feed(&mut self.emulator, bytes);
+        self.cache.clear();
+        result
     }
 
     /// Resize the emulator grid and invalidate cache only when size actually changed.
@@ -128,6 +147,53 @@ impl TerminalSession {
         }
     }
 
+    pub fn select_prev_block(&mut self) -> bool {
+        let target_line = self
+            .blocks
+            .select_prev()
+            .and_then(|b| b.prompt_start_line.or(b.output_start_line));
+        if let Some(line) = target_line {
+            self.emulator.scroll_to_abs_line(line);
+            self.cache.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn select_next_block(&mut self) -> bool {
+        let target_line = self
+            .blocks
+            .select_next()
+            .and_then(|b| b.prompt_start_line.or(b.output_start_line));
+        if let Some(line) = target_line {
+            self.emulator.scroll_to_abs_line(line);
+            self.cache.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn select_block_at_abs_line(&mut self, abs_line: i64) -> bool {
+        let cursor_abs = self.emulator.cursor_abs_line();
+        if self.blocks.select_at_abs_line(abs_line, cursor_abs) {
+            self.cache.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn block_command(&self, block_id: BlockId) -> Option<String> {
+        self.blocks.block_by_id(block_id).map(|b| b.command.clone())
+    }
+
+    pub fn extract_block_output(&self, block_id: BlockId) -> Option<String> {
+        let block = self.blocks.block_by_id(block_id)?;
+        Some(self.blocks.extract_block_output(&self.emulator, block))
+    }
+
     pub fn start_selection(&mut self, col: usize, row: usize, side: Side, ty: SelectionType) {
         self.emulator.start_selection(col, row, side, ty);
         self.cache.clear();
@@ -151,6 +217,7 @@ impl TerminalSession {
 
     pub fn clear(&mut self) {
         self.emulator.clear_screen_and_scrollback();
+        self.blocks.clear();
         self.cache.clear();
     }
 }

@@ -13,6 +13,19 @@ pub enum AppShortcut {
     /// Switch to the tab at the given 0-based index (`Ctrl+1` => `0` .. `Ctrl+9` => `8`).
     SelectTab(usize),
     ToggleCommandPalette,
+    ToggleBlocksMode,
+    SelectPrevBlock,
+    SelectNextBlock,
+}
+
+impl AppShortcut {
+    /// Returns `true` for shortcuts that navigate command blocks (`Ctrl+Up` / `Ctrl+Down`).
+    ///
+    /// When the active terminal is in raw mode or alt-screen (e.g. `vim`/`htop`), these
+    /// chords pass through to the PTY instead of being consumed by the app.
+    pub fn is_block_navigation(self) -> bool {
+        matches!(self, Self::SelectPrevBlock | Self::SelectNextBlock)
+    }
 }
 
 /// Match a keyboard press against Orbit's global application shortcuts.
@@ -38,7 +51,7 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
         });
     }
 
-    // Split shortcuts: Ctrl+Shift+D (vertical / side-by-side), Ctrl+Shift+E (horizontal / stacked)
+    // Split & mode shortcuts: Ctrl+Shift+D (vertical), Ctrl+Shift+E (horizontal), Ctrl+Shift+B (blocks mode)
     if shift {
         if is_char_key(key, modified_key, 'd') {
             return Some(AppShortcut::SplitVertical);
@@ -46,7 +59,18 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
         if is_char_key(key, modified_key, 'e') {
             return Some(AppShortcut::SplitHorizontal);
         }
+        if is_char_key(key, modified_key, 'b') {
+            return Some(AppShortcut::ToggleBlocksMode);
+        }
         return None;
+    }
+
+    // Block navigation: Ctrl+Up / Ctrl+Down
+    if is_named_key(key, modified_key, Named::ArrowUp) {
+        return Some(AppShortcut::SelectPrevBlock);
+    }
+    if is_named_key(key, modified_key, Named::ArrowDown) {
+        return Some(AppShortcut::SelectNextBlock);
     }
 
     // Plain Ctrl shortcuts (no Shift)
@@ -140,6 +164,29 @@ mod tests {
             match_shortcut(&Key::Named(Named::Tab), &Key::Named(Named::Tab), ctrl_shift),
             Some(AppShortcut::PrevTab)
         );
+        assert_eq!(
+            match_shortcut(&char_key("b"), &char_key("B"), ctrl_shift),
+            Some(AppShortcut::ToggleBlocksMode)
+        );
+        assert_eq!(
+            match_shortcut(
+                &Key::Named(Named::ArrowUp),
+                &Key::Named(Named::ArrowUp),
+                ctrl
+            ),
+            Some(AppShortcut::SelectPrevBlock)
+        );
+        assert_eq!(
+            match_shortcut(
+                &Key::Named(Named::ArrowDown),
+                &Key::Named(Named::ArrowDown),
+                ctrl
+            ),
+            Some(AppShortcut::SelectNextBlock)
+        );
+        assert!(AppShortcut::SelectPrevBlock.is_block_navigation());
+        assert!(AppShortcut::SelectNextBlock.is_block_navigation());
+        assert!(!AppShortcut::ToggleBlocksMode.is_block_navigation());
     }
 
     #[test]
