@@ -1,0 +1,28 @@
+# Example only: copy, adjust and run with `docker compose -f <file> up -d`.
+# Build context is the repository root (see crates/orbit-relay/Dockerfile).
+# Put a TLS reverse proxy in front (see docs/REMOTE.md); do not expose :8787
+# directly to the internet without HTTPS.
+services:
+  orbit-relay:
+    build:
+      context: ../..
+      dockerfile: crates/orbit-relay/Dockerfile
+    image: orbit-relay:local
+    restart: unless-stopped
+    environment:
+      # Public HTTPS URL users reach (embedded in the pairing QR code).
+      ORBIT_RELAY_PUBLIC_URL: "https://orbit-relay.example.com"
+      ORBIT_RELAY_BIND: "0.0.0.0:8787"
+      ORBIT_RELAY_WEB_DIR: "/app/web"
+      ORBIT_RELAY_PAIR_TTL_SECS: "300"
+      ORBIT_RELAY_MAX_FRAME: "262144"
+      ORBIT_RELAY_RATE_PER_SEC: "60"
+      ORBIT_RELAY_MAX_DEVICES: "8"
+      RUST_LOG: "orbit_relay=info"
+    # Bind only to localhost; the reverse proxy forwards to it.
+    ports:
+      - "127.0.0.1:8787:8787"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, Utc};
 use directories::{BaseDirs, ProjectDirs, UserDirs};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     AgentKind, AzureDevOpsConfig, BackgroundImageConfig, BlockId, BlockStatus, CommandBlock,
@@ -16,6 +16,7 @@ use crate::{
 pub const CONFIG_DIR_ENV: &str = "ORBIT_CONFIG_DIR";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 pub const STATE_FILE_NAME: &str = "state.json";
+pub const REMOTE_FILE_NAME: &str = "remote.json";
 pub const THEMES_DIR_NAME: &str = "themes";
 
 pub const DEFAULT_FONT_FAMILY: &str = "JetBrains Mono";
@@ -72,6 +73,31 @@ pub struct AppConfig {
     pub vaults: Vec<PathBuf>,
     #[serde(default)]
     pub background: BackgroundImageConfig,
+    #[serde(default)]
+    pub remote: RemoteConfig,
+}
+
+/// Non-secret Orbit Remote settings persisted in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteConfig {
+    /// Relay base URL. Empty means the remote client is disabled.
+    pub relay_url: String,
+    /// Optional name announced by this desktop to paired devices.
+    pub desktop_name: Option<String>,
+}
+
+impl RemoteConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.relay_url = self.relay_url.trim().trim_end_matches('/').to_string();
+        self.desktop_name = self
+            .desktop_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(ToOwned::to_owned);
+        self
+    }
 }
 
 impl Default for AppConfig {
@@ -83,6 +109,7 @@ impl Default for AppConfig {
             default_shell: None,
             vaults: Vec::new(),
             background: BackgroundImageConfig::default(),
+            remote: RemoteConfig::default(),
         }
     }
 }
@@ -142,6 +169,7 @@ impl AppConfig {
         }
         self.vaults = deduped_vaults;
         self.background = self.background.sanitized();
+        self.remote = self.remote.sanitized();
 
         self
     }
@@ -632,6 +660,10 @@ impl OrbitStorage {
         self.config_dir.join(STATE_FILE_NAME)
     }
 
+    pub fn remote_path(&self) -> PathBuf {
+        self.config_dir.join(REMOTE_FILE_NAME)
+    }
+
     pub fn themes_dir(&self) -> PathBuf {
         self.config_dir.join(THEMES_DIR_NAME)
     }
@@ -675,6 +707,26 @@ impl OrbitStorage {
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
         atomic_write(&self.state_path(), &serialized)
     }
+
+    /// Loads the secret-bearing remote identity/device file, if it exists.
+    pub fn load_remote<T: DeserializeOwned>(&self) -> io::Result<Option<T>> {
+        let raw = match fs::read(self.remote_path()) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        serde_json::from_slice(&raw)
+            .map(Some)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    }
+
+    /// Atomically writes the secret-bearing remote file with owner-only
+    /// permissions on Unix.
+    pub fn save_remote<T: Serialize>(&self, remote: &T) -> io::Result<()> {
+        let serialized = serde_json::to_vec_pretty(remote)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+        atomic_write_private(&self.remote_path(), &serialized)
+    }
 }
 
 /// Write `bytes` atomically by creating a sibling temporary file, syncing it, and renaming it
@@ -708,6 +760,44 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
         return Err(err);
     }
 
+    Ok(())
+}
+
+/// Atomically writes a private file, setting 0600 before it becomes visible on
+/// Unix. Used for `remote.json`, which contains the desktop's private key.
+pub fn atomic_write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("orbit-private-file");
+    let seq = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), seq));
+
+    let write_res = (|| -> io::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -801,12 +891,18 @@ mod tests {
                 blur: 4.0,
                 scope: crate::BackgroundScope::Window,
             },
+            remote: RemoteConfig {
+                relay_url: " https://relay.example.com/ ".to_string(),
+                desktop_name: Some(" Orbit Desktop ".to_string()),
+            },
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
 
         let loaded = store.load_config();
-        assert_eq!(loaded, cfg);
+        assert_eq!(loaded, cfg.clone().sanitized());
+        assert_eq!(loaded.remote.relay_url, "https://relay.example.com");
+        assert_eq!(loaded.remote.desktop_name.as_deref(), Some("Orbit Desktop"));
 
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
@@ -826,6 +922,10 @@ mod tests {
                 blur: 99.0,
                 ..BackgroundImageConfig::default()
             },
+            remote: RemoteConfig {
+                relay_url: "   ".to_string(),
+                desktop_name: Some("  ".to_string()),
+            },
         }
         .sanitized();
         assert_eq!(extreme_low.font_family, DEFAULT_FONT_FAMILY);
@@ -837,6 +937,8 @@ mod tests {
         assert_eq!(extreme_low.background.opacity, 0.0);
         assert_eq!(extreme_low.background.overlay, 1.0);
         assert_eq!(extreme_low.background.blur, crate::MAX_BACKGROUND_BLUR);
+        assert_eq!(extreme_low.remote.relay_url, "");
+        assert_eq!(extreme_low.remote.desktop_name, None);
 
         let extreme_high = AppConfig {
             font_size: 99.0,
@@ -861,6 +963,28 @@ mod tests {
             .expect("save clamped config");
         assert_eq!(store.load_config().font_size, MAX_FONT_SIZE);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_file_round_trips_with_owner_only_permissions() {
+        let dir = temp_test_dir("remote-file");
+        let store = OrbitStorage::new(&dir);
+        let value = serde_json::json!({"identity": "private", "devices": []});
+        store.save_remote(&value).expect("save remote file");
+        assert_eq!(
+            store.load_remote::<serde_json::Value>().unwrap(),
+            Some(value)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.remote_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

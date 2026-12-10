@@ -1,0 +1,608 @@
+//! Versioned application-layer protocol for Orbit Remote (mobile ↔ desktop).
+//!
+//! All [`RemoteMessage`] payloads are serialized as JSON tagged by `"type"`
+//! (`snake_case`) and carried inside end-to-end encrypted envelopes by the
+//! relay transport. The relay server never parses or inspects these messages.
+//!
+//! # Backpressure model
+//!
+//! Terminal streaming uses an explicit credit window per `(device, session)`:
+//! 1. The mobile client sends [`RemoteMessage::Subscribe`] with a `window` size
+//!    (maximum number of unacknowledged [`RemoteMessage::TerminalOutput`] chunks
+//!    permitted in flight).
+//! 2. The desktop creates a [`CreditWindow`] for that subscription and assigns
+//!    monotonically increasing sequence numbers (`1, 2, 3, ...`) to outgoing
+//!    chunks. While `in_flight < window`, chunks may be transmitted immediately;
+//!    otherwise they are buffered in the window queue.
+//! 3. As the mobile client consumes chunks, it replies with [`RemoteMessage::Ack`]
+//!    carrying the highest contiguous `seq` processed. Calling
+//!    [`CreditWindow::on_ack`] advances `last_acked_seq` (ignoring stale or
+//!    out-of-range acks) and drains newly eligible chunks up to the window limit.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{AgentStatus, SessionKind};
+
+/// Current Orbit Remote application protocol version.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Default credit window when subscribing to a terminal session if the caller
+/// does not specify a custom value.
+pub const DEFAULT_TERMINAL_WINDOW: u32 = 32;
+
+/// Well-known application error codes used in [`RemoteMessage::Error`].
+pub mod error_codes {
+    pub const UNSUPPORTED_VERSION: &str = "unsupported_version";
+    pub const SESSION_NOT_FOUND: &str = "session_not_found";
+    pub const WORKSPACE_NOT_FOUND: &str = "workspace_not_found";
+    pub const APPROVAL_NOT_FOUND: &str = "approval_not_found";
+    pub const INVALID_PAYLOAD: &str = "invalid_payload";
+    pub const INTERNAL_ERROR: &str = "internal_error";
+}
+
+/// Kind of terminal session exposed over Orbit Remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteSessionKind {
+    Shell,
+    Agent,
+}
+
+impl From<SessionKind> for RemoteSessionKind {
+    fn from(value: SessionKind) -> Self {
+        match value {
+            SessionKind::Shell => Self::Shell,
+            SessionKind::Agent => Self::Agent,
+        }
+    }
+}
+
+/// Lifecycle state of a remote session / AI agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteAgentStatus {
+    Idle,
+    Running,
+    AwaitingInput,
+    AwaitingApproval,
+    Done,
+    Error,
+}
+
+impl From<AgentStatus> for RemoteAgentStatus {
+    fn from(value: AgentStatus) -> Self {
+        match value {
+            AgentStatus::Idle => Self::Idle,
+            AgentStatus::Running => Self::Running,
+            AgentStatus::WaitingInput => Self::AwaitingInput,
+            AgentStatus::Exited => Self::Done,
+        }
+    }
+}
+
+/// Summary of a single session belonging to a workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSessionSummary {
+    pub id: String,
+    pub title: String,
+    pub kind: RemoteSessionKind,
+    pub status: RemoteAgentStatus,
+}
+
+/// Summary of a desktop workspace and its sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteWorkspaceSummary {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub sessions: Vec<RemoteSessionSummary>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Application-layer messages exchanged end-to-end encrypted between the
+/// Orbit desktop app and paired mobile devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RemoteMessage {
+    /// Initial handshake greeting identifying protocol version and peer name.
+    Hello { version: u32, device_name: String },
+    /// Application-level liveness probe.
+    Ping { nonce: u64 },
+    /// Response to [`RemoteMessage::Ping`] echoing the same nonce.
+    Pong { nonce: u64 },
+    /// Request the current list of workspaces and sessions from the desktop.
+    ListWorkspaces,
+    /// Snapshot of desktop workspaces and their sessions.
+    Workspaces {
+        workspaces: Vec<RemoteWorkspaceSummary>,
+    },
+    /// Status transition notification for an agent/session.
+    AgentStatus {
+        session_id: String,
+        status: RemoteAgentStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// Subscribe to terminal output for a session with a credit window.
+    Subscribe { session_id: String, window: u32 },
+    /// Acknowledge receipt of terminal output up to `seq` (inclusive).
+    Ack { session_id: String, seq: u64 },
+    /// Chunk of terminal output governed by the subscription credit window.
+    ///
+    /// `data` carries UTF-8 text by default, or standard base64 when
+    /// `is_base64` is `true` (for arbitrary binary/non-UTF-8 byte streams).
+    TerminalOutput {
+        session_id: String,
+        seq: u64,
+        data: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        is_base64: bool,
+    },
+    /// Raw terminal input sent from the mobile device to a session.
+    Input { session_id: String, data: String },
+    /// Request user approval on mobile for a sensitive agent action.
+    ApprovalRequest {
+        id: String,
+        session_id: String,
+        summary: String,
+    },
+    /// Mobile user's decision for a pending [`RemoteMessage::ApprovalRequest`].
+    ApprovalDecision {
+        id: String,
+        approve: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Request the desktop to launch a new agent session in a workspace.
+    StartAgent {
+        workspace_id: String,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+    },
+    /// Structured application-level error.
+    Error { code: String, message: String },
+}
+
+/// Chunk ready to be transmitted over the wire as [`RemoteMessage::TerminalOutput`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SequencedChunk {
+    pub seq: u64,
+    pub data: String,
+    pub is_base64: bool,
+}
+
+/// Credit-based sliding window for terminal output backpressure.
+///
+/// The desktop maintains one `CreditWindow` per `(device_id, session_id)`
+/// subscription. At most `window` chunks may remain unacknowledged
+/// (`sent_seq - last_acked_seq <= window`) at any time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditWindow {
+    window: u32,
+    next_seq: u64,
+    last_acked_seq: u64,
+    pending: VecDeque<(String, bool)>,
+}
+
+impl CreditWindow {
+    /// Creates a new credit window allowing up to `window` unacknowledged chunks.
+    pub fn new(window: u32) -> Self {
+        Self {
+            window,
+            next_seq: 1,
+            last_acked_seq: 0,
+            pending: VecDeque::new(),
+        }
+    }
+
+    /// Configured window size (maximum in-flight chunks).
+    pub fn window(&self) -> u32 {
+        self.window
+    }
+
+    /// Next sequence number that will be assigned to an outgoing chunk.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// Highest sequence number sent so far (`0` if nothing has been sent).
+    pub fn last_sent_seq(&self) -> u64 {
+        self.next_seq.saturating_sub(1)
+    }
+
+    /// Highest sequence number acknowledged by the peer.
+    pub fn last_acked_seq(&self) -> u64 {
+        self.last_acked_seq
+    }
+
+    /// Number of sent chunks awaiting acknowledgement.
+    pub fn in_flight(&self) -> u64 {
+        self.last_sent_seq().saturating_sub(self.last_acked_seq)
+    }
+
+    /// Number of additional chunks that can be sent right now without waiting
+    /// for another [`RemoteMessage::Ack`].
+    pub fn available_credits(&self) -> u32 {
+        let cap = u64::from(self.window);
+        let avail = cap.saturating_sub(self.in_flight());
+        u32::try_from(avail).unwrap_or(u32::MAX)
+    }
+
+    /// Returns `true` if at least one credit is available to send immediately.
+    pub fn can_send(&self) -> bool {
+        self.available_credits() > 0
+    }
+
+    /// Number of buffered chunks waiting for credits.
+    pub fn queued_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Attempts to consume one credit and allocate the next sequence number.
+    /// Returns `None` when the window is full (`in_flight >= window`).
+    pub fn try_take_seq(&mut self) -> Option<u64> {
+        if !self.can_send() {
+            return None;
+        }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        Some(seq)
+    }
+
+    /// Updates the window size (e.g. on a renewed [`RemoteMessage::Subscribe`])
+    /// and drains any queued chunks that now fit within the new window.
+    pub fn set_window(&mut self, window: u32) -> Vec<SequencedChunk> {
+        self.window = window;
+        self.drain_ready()
+    }
+
+    /// Submits an outgoing chunk of terminal output.
+    ///
+    /// If credits are available and no earlier chunks are queued, returns
+    /// `Some(SequencedChunk)` ready to transmit immediately. Otherwise buffers
+    /// the chunk in FIFO order until [`Self::on_ack`] frees credits.
+    pub fn push_chunk(
+        &mut self,
+        data: impl Into<String>,
+        is_base64: bool,
+    ) -> Option<SequencedChunk> {
+        if self.pending.is_empty() {
+            if let Some(seq) = self.try_take_seq() {
+                return Some(SequencedChunk {
+                    seq,
+                    data: data.into(),
+                    is_base64,
+                });
+            }
+        }
+        self.pending.push_back((data.into(), is_base64));
+        None
+    }
+
+    /// Submits an outgoing chunk while capping the internal buffer to
+    /// `max_queue` entries, dropping the oldest queued chunks if exceeded.
+    ///
+    /// Returns `(maybe_immediate_chunk, dropped_count)`.
+    pub fn push_chunk_bounded(
+        &mut self,
+        data: impl Into<String>,
+        is_base64: bool,
+        max_queue: usize,
+    ) -> (Option<SequencedChunk>, usize) {
+        if let Some(chunk) = self.push_chunk(data, is_base64) {
+            return (Some(chunk), 0);
+        }
+        let mut dropped = 0;
+        while self.pending.len() > max_queue {
+            self.pending.pop_front();
+            dropped += 1;
+        }
+        (None, dropped)
+    }
+
+    /// Processes an incoming [`RemoteMessage::Ack`] for `seq` and drains any
+    /// queued chunks now permitted by the freed credits.
+    ///
+    /// Duplicate or out-of-order acks (`seq <= last_acked_seq`) are ignored.
+    /// Acks ahead of `last_sent_seq` are clamped to `last_sent_seq` so a
+    /// misbehaving peer cannot fabricate extra credits.
+    pub fn on_ack(&mut self, seq: u64) -> Vec<SequencedChunk> {
+        let clamped = seq.min(self.last_sent_seq());
+        if clamped > self.last_acked_seq {
+            self.last_acked_seq = clamped;
+        }
+        self.drain_ready()
+    }
+
+    /// Drains queued chunks while credits are available.
+    pub fn drain_ready(&mut self) -> Vec<SequencedChunk> {
+        let mut out = Vec::new();
+        while !self.pending.is_empty() && self.can_send() {
+            if let (Some(seq), Some((data, is_base64))) =
+                (self.try_take_seq(), self.pending.pop_front())
+            {
+                out.push(SequencedChunk {
+                    seq,
+                    data,
+                    is_base64,
+                });
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serde_round_trip_all_remote_messages() {
+        let samples = vec![
+            RemoteMessage::Hello {
+                version: PROTOCOL_VERSION,
+                device_name: "iPhone do Caio".to_string(),
+            },
+            RemoteMessage::Ping { nonce: 42 },
+            RemoteMessage::Pong { nonce: 42 },
+            RemoteMessage::ListWorkspaces,
+            RemoteMessage::Workspaces {
+                workspaces: vec![RemoteWorkspaceSummary {
+                    id: "ws-1".to_string(),
+                    name: "orbit".to_string(),
+                    path: "/home/node/workspace/orbit".to_string(),
+                    sessions: vec![
+                        RemoteSessionSummary {
+                            id: "sess-1".to_string(),
+                            title: "PowerShell".to_string(),
+                            kind: RemoteSessionKind::Shell,
+                            status: RemoteAgentStatus::Idle,
+                        },
+                        RemoteSessionSummary {
+                            id: "sess-2".to_string(),
+                            title: "claude".to_string(),
+                            kind: RemoteSessionKind::Agent,
+                            status: RemoteAgentStatus::AwaitingApproval,
+                        },
+                    ],
+                }],
+            },
+            RemoteMessage::AgentStatus {
+                session_id: "sess-2".to_string(),
+                status: RemoteAgentStatus::AwaitingInput,
+                detail: Some("Confirm git push?".to_string()),
+            },
+            RemoteMessage::AgentStatus {
+                session_id: "sess-2".to_string(),
+                status: RemoteAgentStatus::Done,
+                detail: None,
+            },
+            RemoteMessage::Subscribe {
+                session_id: "sess-1".to_string(),
+                window: 16,
+            },
+            RemoteMessage::Ack {
+                session_id: "sess-1".to_string(),
+                seq: 12,
+            },
+            RemoteMessage::TerminalOutput {
+                session_id: "sess-1".to_string(),
+                seq: 13,
+                data: "hello world\n".to_string(),
+                is_base64: false,
+            },
+            RemoteMessage::TerminalOutput {
+                session_id: "sess-1".to_string(),
+                seq: 14,
+                data: "G1szMm1vaxtbMG0=".to_string(),
+                is_base64: true,
+            },
+            RemoteMessage::Input {
+                session_id: "sess-1".to_string(),
+                data: "cargo test\n".to_string(),
+            },
+            RemoteMessage::ApprovalRequest {
+                id: "apr-1".to_string(),
+                session_id: "sess-2".to_string(),
+                summary: "Run rm -rf target".to_string(),
+            },
+            RemoteMessage::ApprovalDecision {
+                id: "apr-1".to_string(),
+                approve: true,
+                reason: None,
+            },
+            RemoteMessage::ApprovalDecision {
+                id: "apr-2".to_string(),
+                approve: false,
+                reason: Some("Too risky".to_string()),
+            },
+            RemoteMessage::StartAgent {
+                workspace_id: "ws-1".to_string(),
+                prompt: "Fix failing clippy lint".to_string(),
+                provider: Some("claude".to_string()),
+            },
+            RemoteMessage::StartAgent {
+                workspace_id: "ws-1".to_string(),
+                prompt: "Run tests".to_string(),
+                provider: None,
+            },
+            RemoteMessage::Error {
+                code: error_codes::SESSION_NOT_FOUND.to_string(),
+                message: "Session does not exist".to_string(),
+            },
+        ];
+
+        for msg in samples {
+            let json = serde_json::to_string(&msg).expect("serialize RemoteMessage");
+            let value: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+            assert!(
+                value.get("type").and_then(|v| v.as_str()).is_some(),
+                "missing type tag in {json}"
+            );
+            let decoded: RemoteMessage =
+                serde_json::from_str(&json).expect("deserialize RemoteMessage");
+            assert_eq!(decoded, msg);
+        }
+    }
+
+    #[test]
+    fn serde_json_tag_and_optional_fields_match_wire_contract() {
+        let out = RemoteMessage::TerminalOutput {
+            session_id: "s1".to_string(),
+            seq: 1,
+            data: "hi".to_string(),
+            is_base64: false,
+        };
+        let v = serde_json::to_value(&out).unwrap();
+        assert_eq!(v["type"], "terminal_output");
+        assert_eq!(v["session_id"], "s1");
+        assert_eq!(v["seq"], 1);
+        assert_eq!(v["data"], "hi");
+        assert!(v.get("is_base64").is_none());
+
+        let decision = RemoteMessage::ApprovalDecision {
+            id: "a1".to_string(),
+            approve: true,
+            reason: None,
+        };
+        let dv = serde_json::to_value(&decision).unwrap();
+        assert_eq!(dv["type"], "approval_decision");
+        assert!(dv.get("reason").is_none());
+
+        // Decoding without optional fields works.
+        let parsed: RemoteMessage =
+            serde_json::from_str(r#"{"type":"start_agent","workspace_id":"w1","prompt":"go"}"#)
+                .unwrap();
+        assert_eq!(
+            parsed,
+            RemoteMessage::StartAgent {
+                workspace_id: "w1".to_string(),
+                prompt: "go".to_string(),
+                provider: None,
+            }
+        );
+    }
+
+    #[test]
+    fn status_and_kind_conversions() {
+        assert_eq!(
+            RemoteSessionKind::from(SessionKind::Shell),
+            RemoteSessionKind::Shell
+        );
+        assert_eq!(
+            RemoteSessionKind::from(SessionKind::Agent),
+            RemoteSessionKind::Agent
+        );
+        assert_eq!(
+            RemoteAgentStatus::from(AgentStatus::Idle),
+            RemoteAgentStatus::Idle
+        );
+        assert_eq!(
+            RemoteAgentStatus::from(AgentStatus::Running),
+            RemoteAgentStatus::Running
+        );
+        assert_eq!(
+            RemoteAgentStatus::from(AgentStatus::WaitingInput),
+            RemoteAgentStatus::AwaitingInput
+        );
+        assert_eq!(
+            RemoteAgentStatus::from(AgentStatus::Exited),
+            RemoteAgentStatus::Done
+        );
+    }
+
+    #[test]
+    fn credit_window_enforces_limit_and_drains_on_ack() {
+        let mut win = CreditWindow::new(2);
+        assert_eq!(win.available_credits(), 2);
+        assert_eq!(win.in_flight(), 0);
+
+        let c1 = win.push_chunk("chunk-1", false).unwrap();
+        let c2 = win.push_chunk("chunk-2", false).unwrap();
+        assert_eq!(c1.seq, 1);
+        assert_eq!(c2.seq, 2);
+        assert_eq!(win.in_flight(), 2);
+        assert_eq!(win.available_credits(), 0);
+        assert!(!win.can_send());
+
+        // Window is full: chunks 3, 4, 5 are queued.
+        assert!(win.push_chunk("chunk-3", false).is_none());
+        assert!(win.push_chunk("chunk-4", true).is_none());
+        assert!(win.push_chunk("chunk-5", false).is_none());
+        assert_eq!(win.queued_len(), 3);
+
+        // Ack 1 frees 1 credit -> drains chunk-3 only.
+        let drained = win.on_ack(1);
+        assert_eq!(
+            drained,
+            vec![SequencedChunk {
+                seq: 3,
+                data: "chunk-3".to_string(),
+                is_base64: false,
+            }]
+        );
+        assert_eq!(win.in_flight(), 2);
+        assert_eq!(win.queued_len(), 2);
+
+        // Duplicate / stale ack must not free extra credits.
+        assert!(win.on_ack(1).is_empty());
+        assert!(win.on_ack(0).is_empty());
+        assert_eq!(win.in_flight(), 2);
+
+        // Cumulative ack 3 frees 2 credits -> drains chunk-4 and chunk-5.
+        let drained = win.on_ack(3);
+        assert_eq!(drained.len(), 2);
+        assert_eq!(drained[0].seq, 4);
+        assert!(drained[0].is_base64);
+        assert_eq!(drained[1].seq, 5);
+        assert_eq!(win.queued_len(), 0);
+        assert_eq!(win.in_flight(), 2);
+
+        // Future ack beyond last_sent_seq (5) is clamped to 5.
+        assert!(win.on_ack(999).is_empty());
+        assert_eq!(win.last_acked_seq(), 5);
+        assert_eq!(win.in_flight(), 0);
+        assert_eq!(win.available_credits(), 2);
+    }
+
+    #[test]
+    fn credit_window_zero_blocks_until_resized() {
+        let mut win = CreditWindow::new(0);
+        assert!(!win.can_send());
+        assert!(win.try_take_seq().is_none());
+        assert!(win.push_chunk("a", false).is_none());
+        assert!(win.push_chunk("b", false).is_none());
+        assert_eq!(win.queued_len(), 2);
+
+        let drained = win.set_window(1);
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].seq, 1);
+        assert_eq!(drained[0].data, "a");
+        assert_eq!(win.queued_len(), 1);
+    }
+
+    #[test]
+    fn credit_window_bounded_queue_drops_oldest() {
+        let mut win = CreditWindow::new(1);
+        let (first, dropped) = win.push_chunk_bounded("live", false, 2);
+        assert!(first.is_some());
+        assert_eq!(dropped, 0);
+
+        assert_eq!(win.push_chunk_bounded("q1", false, 2), (None, 0));
+        assert_eq!(win.push_chunk_bounded("q2", false, 2), (None, 0));
+        assert_eq!(win.push_chunk_bounded("q3", false, 2), (None, 1));
+        assert_eq!(win.queued_len(), 2);
+
+        let drained = win.on_ack(1);
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].data, "q2");
+        assert_eq!(drained[0].seq, 2);
+    }
+}

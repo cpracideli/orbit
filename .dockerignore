@@ -1,0 +1,12 @@
+# Keep the Docker build context small (used by crates/orbit-relay/Dockerfile).
+target/
+**/target/
+.git/
+.github/
+docs/
+assets/
+**/*.rs.bk
+*.pdb
+.DS_Store
+.idea/
+.vscode/
