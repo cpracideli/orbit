@@ -51,7 +51,6 @@ pub enum TerminalEvent {
         side: Side,
     },
     SelectionClear,
-    FocusChanged(bool),
 }
 
 #[derive(Default)]
@@ -68,12 +67,21 @@ struct WidgetState {
 /// Custom Iced widget rendering a real `alacritty_terminal` grid via cached canvas geometry.
 pub struct TerminalWidget<'a, Message> {
     session: &'a TerminalSession,
-    on_event: fn(TerminalEvent) -> Message,
+    focused: bool,
+    on_event: fn(SessionId, TerminalEvent) -> Message,
 }
 
 impl<'a, Message> TerminalWidget<'a, Message> {
-    pub fn new(session: &'a TerminalSession, on_event: fn(TerminalEvent) -> Message) -> Self {
-        Self { session, on_event }
+    pub fn new(
+        session: &'a TerminalSession,
+        focused: bool,
+        on_event: fn(SessionId, TerminalEvent) -> Message,
+    ) -> Self {
+        Self {
+            session,
+            focused,
+            on_event,
+        }
     }
 
     fn grid_size_for_bounds(bounds: Rectangle) -> GridSize {
@@ -119,10 +127,13 @@ impl<'a, Message> TerminalWidget<'a, Message> {
 
         if target != current && state.last_resized != Some(key) {
             state.last_resized = Some(key);
-            shell.publish((self.on_event)(TerminalEvent::Resize {
-                cols: target.cols,
-                rows: target.rows,
-            }));
+            shell.publish((self.on_event)(
+                self.session.session_id,
+                TerminalEvent::Resize {
+                    cols: target.cols,
+                    rows: target.rows,
+                },
+            ));
         }
     }
 }
@@ -166,14 +177,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         // Keep PTY and emulator grid dimensions synchronized with the widget's allocated bounds.
         self.maybe_publish_resize(state, bounds, shell);
 
+        let session_id = self.session.session_id;
+
         match event {
-            Event::Window(window::Event::Focused) => {
-                shell.publish((self.on_event)(TerminalEvent::FocusChanged(true)));
-                event::Status::Ignored
-            }
             Event::Window(window::Event::Unfocused) => {
                 state.dragging = false;
-                shell.publish((self.on_event)(TerminalEvent::FocusChanged(false)));
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
@@ -202,12 +210,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                         _ => SelectionType::Simple,
                     };
 
-                    shell.publish((self.on_event)(TerminalEvent::SelectionStart {
-                        col,
-                        row,
-                        side,
-                        ty,
-                    }));
+                    shell.publish((self.on_event)(
+                        session_id,
+                        TerminalEvent::SelectionStart { col, row, side, ty },
+                    ));
                     return event::Status::Captured;
                 }
                 event::Status::Ignored
@@ -215,17 +221,16 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
                 let (col, row, side) = self.position_to_cell(bounds, position);
                 state.drag_moved = true;
-                shell.publish((self.on_event)(TerminalEvent::SelectionUpdate {
-                    col,
-                    row,
-                    side,
-                }));
+                shell.publish((self.on_event)(
+                    session_id,
+                    TerminalEvent::SelectionUpdate { col, row, side },
+                ));
                 event::Status::Captured
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
                 state.dragging = false;
                 if !state.drag_moved && state.click_count == 1 {
-                    shell.publish((self.on_event)(TerminalEvent::SelectionClear));
+                    shell.publish((self.on_event)(session_id, TerminalEvent::SelectionClear));
                 }
                 event::Status::Captured
             }
@@ -266,10 +271,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     {
                         let seq = encode_mouse_wheel_alt_scroll(lines, mode);
                         if !seq.is_empty() {
-                            shell.publish((self.on_event)(TerminalEvent::Input(seq)));
+                            shell.publish((self.on_event)(session_id, TerminalEvent::Input(seq)));
                         }
                     } else {
-                        shell.publish((self.on_event)(TerminalEvent::Scroll(Scroll::Delta(lines))));
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::Scroll(Scroll::Delta(lines)),
+                        ));
                     }
                 }
                 event::Status::Captured
@@ -281,6 +289,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 text,
                 ..
             }) => {
+                // Only the focused pane accepts keyboard input, and app shortcuts always win over PTY.
+                if !self.focused
+                    || crate::shortcuts::match_shortcut(&key, &modified_key, modifiers).is_some()
+                {
+                    return event::Status::Ignored;
+                }
+
                 let mode = self.session.emulator().mode();
                 if let Some(action) =
                     map_iced_key(&key, &modified_key, modifiers, text.as_deref(), mode)
@@ -291,7 +306,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                         KeyAction::Scroll(scroll) => TerminalEvent::Scroll(scroll),
                         KeyAction::SendBytes(bytes) => TerminalEvent::Input(bytes),
                     };
-                    shell.publish((self.on_event)(term_ev));
+                    shell.publish((self.on_event)(session_id, term_ev));
                     return event::Status::Captured;
                 }
                 event::Status::Ignored

@@ -1,4 +1,7 @@
 mod app;
+mod palette;
+mod shortcuts;
+mod tabs;
 mod terminal;
 mod theme;
 

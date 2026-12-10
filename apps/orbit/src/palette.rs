@@ -1,0 +1,462 @@
+use iced::widget::text_input;
+
+/// Extensible command catalog for Orbit's Command Palette (`Ctrl+K`) and shortcuts.
+///
+/// Future milestones (blocks, agent sessions, settings, etc.) can register new actions
+/// by adding a variant here and a [`CommandDescriptor`] entry in [`COMMANDS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    NewTab,
+    ClosePane,
+    SplitVertical,
+    SplitHorizontal,
+    NextTab,
+    PrevTab,
+    FocusNextPane,
+    ClearTerminal,
+    SendInterrupt,
+    NewWorkspace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandDescriptor {
+    pub command: Command,
+    pub title: &'static str,
+    pub category: &'static str,
+    pub shortcut: Option<&'static str>,
+    pub keywords: &'static str,
+}
+
+pub const COMMANDS: &[CommandDescriptor] = &[
+    CommandDescriptor {
+        command: Command::NewTab,
+        title: "New Tab",
+        category: "Tabs",
+        shortcut: Some("Ctrl+T"),
+        keywords: "nova aba open shell terminal create",
+    },
+    CommandDescriptor {
+        command: Command::ClosePane,
+        title: "Close Pane / Tab",
+        category: "Tabs",
+        shortcut: Some("Ctrl+W"),
+        keywords: "fechar painel aba close kill exit",
+    },
+    CommandDescriptor {
+        command: Command::SplitVertical,
+        title: "Split Vertical (Side by Side)",
+        category: "Splits",
+        shortcut: Some("Ctrl+Shift+D"),
+        keywords: "split vertical lado a lado right pane dividir",
+    },
+    CommandDescriptor {
+        command: Command::SplitHorizontal,
+        title: "Split Horizontal (Stacked)",
+        category: "Splits",
+        shortcut: Some("Ctrl+Shift+E"),
+        keywords: "split horizontal empilhado bottom down pane dividir",
+    },
+    CommandDescriptor {
+        command: Command::NextTab,
+        title: "Next Tab",
+        category: "Tabs",
+        shortcut: Some("Ctrl+Tab"),
+        keywords: "proxima aba switch cycle forward",
+    },
+    CommandDescriptor {
+        command: Command::PrevTab,
+        title: "Previous Tab",
+        category: "Tabs",
+        shortcut: Some("Ctrl+Shift+Tab"),
+        keywords: "aba anterior switch cycle backward",
+    },
+    CommandDescriptor {
+        command: Command::FocusNextPane,
+        title: "Focus Next Pane",
+        category: "Splits",
+        shortcut: None,
+        keywords: "focar proximo painel switch pane focus cycle",
+    },
+    CommandDescriptor {
+        command: Command::ClearTerminal,
+        title: "Clear Terminal",
+        category: "Terminal",
+        shortcut: None,
+        keywords: "limpar terminal reset scrollback cls",
+    },
+    CommandDescriptor {
+        command: Command::SendInterrupt,
+        title: "Send Interrupt (SIGINT)",
+        category: "Terminal",
+        shortcut: Some("Ctrl+C"),
+        keywords: "interromper cancelar stop sigint",
+    },
+    CommandDescriptor {
+        command: Command::NewWorkspace,
+        title: "New Workspace",
+        category: "Workspace",
+        shortcut: None,
+        keywords: "novo workspace projeto folder",
+    },
+];
+
+/// Score a fuzzy query against a candidate string.
+///
+/// Supports multi-token queries (whitespace-separated terms must all match as
+/// case-insensitive subsequences). Higher scores indicate tighter, earlier,
+/// consecutive, and word-boundary matches.
+pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Some(0);
+    }
+
+    let cand_chars: Vec<char> = candidate.chars().collect();
+    let cand_lower: Vec<char> = cand_chars.iter().flat_map(|c| c.to_lowercase()).collect();
+
+    if cand_lower.is_empty() {
+        return None;
+    }
+
+    let mut total_score: i32 = 0;
+
+    for token in trimmed.split_whitespace() {
+        let token_lower: Vec<char> = token.chars().flat_map(|c| c.to_lowercase()).collect();
+        let token_score = score_token(&token_lower, &cand_chars, &cand_lower)?;
+        total_score += token_score;
+    }
+
+    // Mild preference for shorter candidates on tie-breaks.
+    total_score -= (cand_lower.len() as i32) / 4;
+    Some(total_score)
+}
+
+fn score_token(token: &[char], cand_orig: &[char], cand_lower: &[char]) -> Option<i32> {
+    if token.is_empty() {
+        return Some(0);
+    }
+
+    // Exact prefix match gets a strong bonus on top of the greedy/best-boundary pass.
+    let prefix_bonus = if cand_lower.starts_with(token) { 40 } else { 0 };
+
+    // Use dynamic programming over (token_idx, cand_idx) when small, or greedy with
+    // boundary lookahead. Our command palette strings are short (<128 chars), so an
+    // exact best-score subsequence search is microseconds and guarantees optimal
+    // word-boundary alignment (e.g., "sv" aligns to "Split Vertical" boundaries).
+    let t_len = token.len();
+    let c_len = cand_lower.len();
+    if t_len > c_len {
+        return None;
+    }
+
+    // Quick feasibility check before allocating DP tables.
+    let mut scan = 0usize;
+    for &tc in token {
+        while scan < c_len && cand_lower[scan] != tc {
+            scan += 1;
+        }
+        if scan == c_len {
+            return None;
+        }
+        scan += 1;
+    }
+
+    const NEG_INF: i32 = i32::MIN / 4;
+    // prev[j] = best score matching token[0..=i-1] ending at cand_lower[j]
+    let mut prev = vec![NEG_INF; c_len];
+    let mut curr = vec![NEG_INF; c_len];
+
+    // Base row: match token[0] at cand_lower[j]
+    for j in 0..c_len {
+        if cand_lower[j] == token[0] {
+            let mut s = 10;
+            if j == 0 {
+                s += 28;
+            } else if is_word_boundary(cand_orig, j) {
+                s += 20;
+            }
+            // Prefer earlier start positions.
+            s -= (j as i32).min(24);
+            prev[j] = s;
+        }
+    }
+
+    for &tc in &token[1..] {
+        curr.fill(NEG_INF);
+        // Track best prefix score for non-consecutive transitions with gap penalty.
+        let mut best_non_consec = NEG_INF;
+
+        for j in 0..c_len {
+            if j >= 2 {
+                // Any previous match at k <= j - 2 can transition to j with a gap.
+                let decayed = if best_non_consec > NEG_INF {
+                    best_non_consec - 1
+                } else {
+                    NEG_INF
+                };
+                let candidate_prev = if prev[j - 2] > NEG_INF {
+                    prev[j - 2] - 2
+                } else {
+                    NEG_INF
+                };
+                best_non_consec = decayed.max(candidate_prev);
+            }
+
+            if cand_lower[j] == tc {
+                let mut char_bonus = 10;
+                if is_word_boundary(cand_orig, j) {
+                    char_bonus += 20;
+                }
+
+                let consec = if j > 0 && prev[j - 1] > NEG_INF {
+                    prev[j - 1] + char_bonus + 18
+                } else {
+                    NEG_INF
+                };
+
+                let gapped = if best_non_consec > NEG_INF {
+                    best_non_consec + char_bonus
+                } else {
+                    NEG_INF
+                };
+
+                curr[j] = consec.max(gapped);
+            }
+        }
+
+        std::mem::swap(&mut prev, &mut curr);
+    }
+
+    let best = prev.into_iter().max().unwrap_or(NEG_INF);
+    if best <= NEG_INF / 2 {
+        None
+    } else {
+        Some(best + prefix_bonus)
+    }
+}
+
+fn is_word_boundary(chars: &[char], idx: usize) -> bool {
+    if idx == 0 {
+        return true;
+    }
+    let Some(&prev) = chars.get(idx - 1) else {
+        return false;
+    };
+    let Some(&curr) = chars.get(idx) else {
+        return false;
+    };
+    matches!(prev, ' ' | '-' | '_' | '/' | ':' | '(' | '[' | '.')
+        || (prev.is_lowercase() && curr.is_uppercase())
+}
+
+/// Score a [`CommandDescriptor`] against a user query, prioritizing matches in the title.
+pub fn score_command(query: &str, desc: &CommandDescriptor) -> Option<i32> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Some(0);
+    }
+
+    if let Some(title_score) = fuzzy_score(trimmed, desc.title) {
+        return Some(title_score + 120);
+    }
+
+    let combined = format!(
+        "{} {} {} {}",
+        desc.title,
+        desc.category,
+        desc.shortcut.unwrap_or_default(),
+        desc.keywords
+    );
+    fuzzy_score(trimmed, &combined)
+}
+
+/// Filter and rank commands from a registry slice for the given query.
+pub fn filter_commands<'a>(
+    commands: &'a [CommandDescriptor],
+    query: &str,
+) -> Vec<&'a CommandDescriptor> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return commands.iter().collect();
+    }
+
+    let mut scored: Vec<(i32, usize, &'a CommandDescriptor)> = commands
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, desc)| score_command(trimmed, desc).map(|score| (score, idx, desc)))
+        .collect();
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, desc)| desc).collect()
+}
+
+/// Interactive state for Orbit's Command Palette overlay.
+pub struct CommandPalette {
+    open: bool,
+    query: String,
+    selected_index: usize,
+    input_id: text_input::Id,
+}
+
+impl Default for CommandPalette {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CommandPalette {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            selected_index: 0,
+            input_id: text_input::Id::unique(),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    pub fn input_id(&self) -> text_input::Id {
+        self.input_id.clone()
+    }
+
+    pub fn open(&mut self) {
+        self.open = true;
+        self.query.clear();
+        self.selected_index = 0;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.query.clear();
+        self.selected_index = 0;
+    }
+
+    /// Toggle palette visibility and return `true` if it is now open.
+    pub fn toggle(&mut self) -> bool {
+        if self.open {
+            self.close();
+            false
+        } else {
+            self.open();
+            true
+        }
+    }
+
+    pub fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.selected_index = 0;
+    }
+
+    pub fn filtered_commands(&self) -> Vec<&'static CommandDescriptor> {
+        filter_commands(COMMANDS, &self.query)
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.filtered_commands().len();
+        if len == 0 {
+            self.selected_index = 0;
+            return;
+        }
+        let current = self.selected_index.min(len - 1) as isize;
+        let next = (current + delta).rem_euclid(len as isize) as usize;
+        self.selected_index = next;
+    }
+
+    pub fn selected_command(&self) -> Option<Command> {
+        let items = self.filtered_commands();
+        items
+            .get(self.selected_index)
+            .or_else(|| items.first())
+            .map(|d| d.command)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_score_matches_exact_prefix_subsequence_and_word_boundaries() {
+        assert_eq!(fuzzy_score("", "Split Vertical"), Some(0));
+        assert!(fuzzy_score("split", "Split Vertical").is_some());
+        assert!(fuzzy_score("sv", "Split Vertical").is_some());
+        assert!(fuzzy_score("sp vert", "Split Vertical").is_some());
+        assert!(fuzzy_score("xyz", "Split Vertical").is_none());
+
+        // Exact prefix should outrank a scattered subsequence ("n...e...w" in "Panel View")
+        let prefix = fuzzy_score("new", "New Tab").unwrap();
+        let scattered = fuzzy_score("new", "Panel View").unwrap();
+        assert!(
+            prefix > scattered,
+            "expected prefix ({prefix}) > scattered ({scattered})"
+        );
+
+        // Word-boundary initials ("sv" -> Split Vertical) should beat mid-word match
+        let boundary = fuzzy_score("sv", "Split Vertical").unwrap();
+        let non_boundary = fuzzy_score("sv", "Resolving").unwrap();
+        assert!(
+            boundary > non_boundary,
+            "expected boundary ({boundary}) > non_boundary ({non_boundary})"
+        );
+    }
+
+    #[test]
+    fn filters_and_ranks_command_registry_by_title_and_keywords() {
+        let all = filter_commands(COMMANDS, "");
+        assert_eq!(all.len(), COMMANDS.len());
+
+        let splits = filter_commands(COMMANDS, "split v");
+        assert!(!splits.is_empty());
+        assert_eq!(splits[0].command, Command::SplitVertical);
+
+        let horiz = filter_commands(COMMANDS, "horizontal");
+        assert!(!horiz.is_empty());
+        assert_eq!(horiz[0].command, Command::SplitHorizontal);
+
+        // Portuguese keyword support via command keywords
+        let nova = filter_commands(COMMANDS, "nova aba");
+        assert!(!nova.is_empty());
+        assert_eq!(nova[0].command, Command::NewTab);
+
+        assert!(filter_commands(COMMANDS, "zzzz_nonexistent").is_empty());
+    }
+
+    #[test]
+    fn palette_navigation_wraps_and_resets_on_query_change() {
+        let mut palette = CommandPalette::new();
+        assert!(!palette.is_open());
+
+        assert!(palette.toggle());
+        assert!(palette.is_open());
+        assert_eq!(palette.selected_index(), 0);
+
+        // Moving up from 0 wraps to last command
+        palette.move_selection(-1);
+        assert_eq!(palette.selected_index(), COMMANDS.len() - 1);
+
+        // Moving down wraps back to 0
+        palette.move_selection(1);
+        assert_eq!(palette.selected_index(), 0);
+
+        // Filtering resets selection to 0 and selects top match
+        palette.move_selection(2);
+        palette.set_query("split h".to_string());
+        assert_eq!(palette.selected_index(), 0);
+        assert_eq!(palette.selected_command(), Some(Command::SplitHorizontal));
+
+        palette.close();
+        assert!(!palette.is_open());
+        assert!(palette.query().is_empty());
+    }
+}

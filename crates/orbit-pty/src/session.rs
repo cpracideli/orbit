@@ -1,10 +1,11 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use thiserror::Error;
 
 use crate::osc133::{Osc133Event, Osc133Parser};
@@ -103,11 +104,17 @@ pub enum PtyEvent {
 }
 
 /// Manages a local PTY shell session with a background reader thread.
+///
+/// Dropping or calling [`Self::close`] terminates the child process and releases
+/// the PTY handles so neither the shell nor the reader thread leaks.
 pub struct LocalPtySession {
     shell_name: String,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     rx: Mutex<Receiver<PtyEvent>>,
+    closed: Arc<AtomicBool>,
+    reader_finished: Arc<AtomicBool>,
 }
 
 impl LocalPtySession {
@@ -147,6 +154,7 @@ impl LocalPtySession {
                 reason: err.to_string(),
             })?;
 
+        let killer = child.clone_killer();
         drop(pair.slave);
 
         let mut reader = pair
@@ -160,6 +168,10 @@ impl LocalPtySession {
             .map_err(|err| PtyError::Stream(err.to_string()))?;
 
         let (tx, rx) = mpsc::channel::<PtyEvent>();
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_for_thread = Arc::clone(&closed);
+        let reader_finished = Arc::new(AtomicBool::new(false));
+        let finished_for_thread = Arc::clone(&reader_finished);
 
         thread::Builder::new()
             .name("orbit-pty-reader".to_string())
@@ -170,20 +182,25 @@ impl LocalPtySession {
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => {
-                            let _ = tx.send(PtyEvent::Exited);
-                            if let Some(ref wake) = waker {
-                                wake();
+                            if !closed_for_thread.load(Ordering::SeqCst) {
+                                let _ = tx.send(PtyEvent::Exited);
+                                if let Some(ref wake) = waker {
+                                    wake();
+                                }
                             }
                             break;
                         }
                         Ok(n) => {
+                            if closed_for_thread.load(Ordering::SeqCst) {
+                                break;
+                            }
                             let chunk = &buf[..n];
                             if tx.send(PtyEvent::Output(chunk.to_vec())).is_err() {
-                                return;
+                                break;
                             }
                             for event in parser.feed(chunk) {
                                 if tx.send(PtyEvent::Osc133(event)).is_err() {
-                                    return;
+                                    break;
                                 }
                             }
                             if let Some(ref wake) = waker {
@@ -191,25 +208,32 @@ impl LocalPtySession {
                             }
                         }
                         Err(err) => {
-                            let _ = tx.send(PtyEvent::Error(err.to_string()));
-                            let _ = tx.send(PtyEvent::Exited);
-                            if let Some(ref wake) = waker {
-                                wake();
+                            if !closed_for_thread.load(Ordering::SeqCst) {
+                                let _ = tx.send(PtyEvent::Error(err.to_string()));
+                                let _ = tx.send(PtyEvent::Exited);
+                                if let Some(ref wake) = waker {
+                                    wake();
+                                }
                             }
                             break;
                         }
                     }
                 }
 
+                // Always reap the child process so it never lingers as a zombie.
                 let _ = child.wait();
+                finished_for_thread.store(true, Ordering::SeqCst);
             })
             .map_err(|err| PtyError::Stream(err.to_string()))?;
 
         Ok(Self {
             shell_name: config.program,
-            master: Mutex::new(pair.master),
-            writer: Mutex::new(writer),
+            master: Mutex::new(Some(pair.master)),
+            writer: Mutex::new(Some(writer)),
+            killer: Mutex::new(Some(killer)),
             rx: Mutex::new(rx),
+            closed,
+            reader_finished,
         })
     }
 
@@ -232,10 +256,13 @@ impl LocalPtySession {
     }
 
     pub fn write_bytes(&self, bytes: &[u8]) -> Result<(), PtyError> {
-        let mut writer = self
+        let mut guard = self
             .writer
             .lock()
             .map_err(|_| PtyError::Write("writer lock poisoned".to_string()))?;
+        let Some(writer) = guard.as_mut() else {
+            return Err(PtyError::Write("PTY session is closed".to_string()));
+        };
         writer
             .write_all(bytes)
             .map_err(|err| PtyError::Write(err.to_string()))?;
@@ -246,10 +273,13 @@ impl LocalPtySession {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
-        let master = self
+        let guard = self
             .master
             .lock()
             .map_err(|_| PtyError::Resize("master lock poisoned".to_string()))?;
+        let Some(master) = guard.as_ref() else {
+            return Ok(());
+        };
         master
             .resize(PtySize {
                 rows,
@@ -268,6 +298,37 @@ impl LocalPtySession {
             }
         }
         drained
+    }
+
+    /// Terminate the child process and release all PTY descriptors.
+    ///
+    /// Safe to call multiple times; also invoked automatically on [`Drop`].
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+
+        if let Ok(mut killer) = self.killer.lock() {
+            if let Some(mut k) = killer.take() {
+                let _ = k.kill();
+            }
+        }
+
+        if let Ok(mut writer) = self.writer.lock() {
+            let _ = writer.take();
+        }
+
+        if let Ok(mut master) = self.master.lock() {
+            let _ = master.take();
+        }
+    }
+
+    pub fn is_reader_finished(&self) -> bool {
+        self.reader_finished.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for LocalPtySession {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -290,5 +351,54 @@ mod tests {
         let normal = ShellConfig::for_cwd(".").with_size(132, 42);
         assert_eq!(normal.cols, 132);
         assert_eq!(normal.rows, 42);
+    }
+
+    #[test]
+    fn closing_pty_terminates_child_and_reader_thread_cleanly() {
+        let cfg = ShellConfig::for_cwd(".").with_size(80, 24);
+        let session = LocalPtySession::spawn(cfg).expect("should spawn local shell PTY");
+        session.close();
+
+        // Wait briefly for the reader thread to notice EOF/error and reap the child.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !session.is_reader_finished() && std::time::Instant::now() < deadline {
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        assert!(
+            session.is_reader_finished(),
+            "PTY reader thread should exit promptly after close()"
+        );
+        assert!(session.write_bytes(b"echo hi\n").is_err());
+    }
+
+    #[test]
+    fn shell_exit_emits_exited_event_and_finishes_reader() {
+        let cfg = ShellConfig::for_cwd(".").with_size(80, 24);
+        let session = LocalPtySession::spawn(cfg).expect("should spawn local shell PTY");
+        session.send_command("exit").expect("should write exit");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut saw_exited = false;
+        while std::time::Instant::now() < deadline {
+            if session
+                .drain_events()
+                .iter()
+                .any(|ev| matches!(ev, PtyEvent::Exited))
+            {
+                saw_exited = true;
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        assert!(saw_exited, "expected PtyEvent::Exited after shell exit");
+        while !session.is_reader_finished() && std::time::Instant::now() < deadline {
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            session.is_reader_finished(),
+            "reader thread should finish after shell exits"
+        );
     }
 }

@@ -2440,6 +2440,7 @@ dependencies = [
  "orbit-core",
  "orbit-pty",
  "orbit-term",
+ "uuid",
 ]
 
 [[package]]

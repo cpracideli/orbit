@@ -266,6 +266,11 @@ impl Workspace {
     pub fn session_mut(&mut self, id: SessionId) -> Option<&mut Session> {
         self.sessions.iter_mut().find(|s| s.id == id)
     }
+
+    pub fn remove_session(&mut self, id: SessionId) -> Option<Session> {
+        let pos = self.sessions.iter().position(|s| s.id == id)?;
+        Some(self.sessions.remove(pos))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,6 +320,12 @@ mod tests {
             ws.session(shell_id).unwrap().cwd,
             PathBuf::from("/tmp/orbit")
         );
+
+        let removed = ws.remove_session(shell_id);
+        assert!(removed.is_some());
+        assert_eq!(ws.sessions.len(), 1);
+        assert!(ws.session(shell_id).is_none());
+        assert!(ws.remove_session(shell_id).is_none());
     }
 
     #[test]

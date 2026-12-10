@@ -1,0 +1,536 @@
+use std::path::Path;
+
+use iced::widget::pane_grid;
+use orbit_core::SessionId;
+use uuid::Uuid;
+
+pub type TabId = Uuid;
+
+/// Outcome returned when closing a pane, tab, or exited session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseOutcome {
+    /// All terminal sessions that were removed and must have their PTYs terminated.
+    pub closed_sessions: Vec<SessionId>,
+    /// Whether an entire tab was closed as a result of this operation.
+    pub closed_tab: bool,
+    /// The session that should receive focus next, or `None` if no tabs remain.
+    pub next_focused_session: Option<SessionId>,
+}
+
+/// A single tab in the main area, hosting one or more terminal panes arranged in a `pane_grid`.
+pub struct TerminalTab {
+    pub id: TabId,
+    pub panes: pane_grid::State<SessionId>,
+    pub focused_pane: pane_grid::Pane,
+    pub fallback_title: String,
+}
+
+impl TerminalTab {
+    pub fn new(session_id: SessionId, fallback_title: impl Into<String>) -> Self {
+        let (panes, initial_pane) = pane_grid::State::new(session_id);
+        Self {
+            id: Uuid::new_v4(),
+            panes,
+            focused_pane: initial_pane,
+            fallback_title: fallback_title.into(),
+        }
+    }
+
+    pub fn focused_session(&self) -> Option<SessionId> {
+        self.panes.get(self.focused_pane).copied()
+    }
+
+    pub fn pane_count(&self) -> usize {
+        self.panes.len()
+    }
+
+    pub fn contains_session(&self, session_id: SessionId) -> Option<pane_grid::Pane> {
+        self.panes
+            .iter()
+            .find_map(|(&pane, &sid)| (sid == session_id).then_some(pane))
+    }
+
+    pub fn session_ids(&self) -> Vec<SessionId> {
+        self.panes.iter().map(|(_, &sid)| sid).collect()
+    }
+}
+
+/// Manages the ordered list of tabs and split panes within a workspace.
+#[derive(Default)]
+pub struct TabManager {
+    tabs: Vec<TerminalTab>,
+    active_index: Option<usize>,
+}
+
+impl TabManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_initial_tab(
+        session_id: SessionId,
+        fallback_title: impl Into<String>,
+    ) -> (Self, TabId) {
+        let mut mgr = Self::new();
+        let tab_id = mgr.open_tab(session_id, fallback_title);
+        (mgr, tab_id)
+    }
+
+    pub fn tabs(&self) -> &[TerminalTab] {
+        &self.tabs
+    }
+
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn active_index(&self) -> Option<usize> {
+        self.active_index
+    }
+
+    pub fn active_tab(&self) -> Option<&TerminalTab> {
+        self.active_index.and_then(|idx| self.tabs.get(idx))
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut TerminalTab> {
+        self.active_index.and_then(|idx| self.tabs.get_mut(idx))
+    }
+
+    pub fn active_session(&self) -> Option<SessionId> {
+        self.active_tab().and_then(TerminalTab::focused_session)
+    }
+
+    pub fn open_tab(&mut self, session_id: SessionId, fallback_title: impl Into<String>) -> TabId {
+        let tab = TerminalTab::new(session_id, fallback_title);
+        let id = tab.id;
+        self.tabs.push(tab);
+        self.active_index = Some(self.tabs.len() - 1);
+        id
+    }
+
+    pub fn select_tab(&mut self, tab_id: TabId) -> Option<SessionId> {
+        let idx = self.tabs.iter().position(|t| t.id == tab_id)?;
+        self.active_index = Some(idx);
+        self.active_session()
+    }
+
+    pub fn select_tab_index(&mut self, index: usize) -> Option<SessionId> {
+        if index >= self.tabs.len() {
+            return None;
+        }
+        self.active_index = Some(index);
+        self.active_session()
+    }
+
+    pub fn next_tab(&mut self) -> Option<SessionId> {
+        let len = self.tabs.len();
+        if len == 0 {
+            return None;
+        }
+        let next = match self.active_index {
+            Some(idx) => (idx + 1) % len,
+            None => 0,
+        };
+        self.active_index = Some(next);
+        self.active_session()
+    }
+
+    pub fn prev_tab(&mut self) -> Option<SessionId> {
+        let len = self.tabs.len();
+        if len == 0 {
+            return None;
+        }
+        let prev = match self.active_index {
+            Some(idx) => (idx + len - 1) % len,
+            None => len - 1,
+        };
+        self.active_index = Some(prev);
+        self.active_session()
+    }
+
+    /// Split the focused pane of the active tab along `axis` and focus the new pane.
+    pub fn split_focused(
+        &mut self,
+        axis: pane_grid::Axis,
+        new_session_id: SessionId,
+    ) -> Option<pane_grid::Pane> {
+        let tab = self.active_tab_mut()?;
+        let (new_pane, _) = tab.panes.split(axis, tab.focused_pane, new_session_id)?;
+        tab.focused_pane = new_pane;
+        Some(new_pane)
+    }
+
+    pub fn focus_pane(&mut self, pane: pane_grid::Pane) -> Option<SessionId> {
+        let tab = self.active_tab_mut()?;
+        let session_id = tab.panes.get(pane).copied()?;
+        tab.focused_pane = pane;
+        Some(session_id)
+    }
+
+    /// Cycle focus to the next pane within the active tab.
+    pub fn focus_next_pane(&mut self) -> Option<SessionId> {
+        let tab = self.active_tab_mut()?;
+        let mut panes: Vec<(pane_grid::Pane, SessionId)> =
+            tab.panes.iter().map(|(&p, &s)| (p, s)).collect();
+        if panes.len() <= 1 {
+            return tab.focused_session();
+        }
+        // Stable deterministic ordering using debug representation isn't needed;
+        // sort by pane's layout order via pane_regions so cycling feels spatial (left-to-right, top-to-bottom).
+        let regions = tab
+            .panes
+            .layout()
+            .pane_regions(0.0, iced::Size::new(1000.0, 1000.0));
+        panes.sort_by(|(a, _), (b, _)| {
+            let ra = regions.get(a);
+            let rb = regions.get(b);
+            match (ra, rb) {
+                (Some(ra), Some(rb)) => ra.y.total_cmp(&rb.y).then_with(|| ra.x.total_cmp(&rb.x)),
+                _ => std::cmp::Ordering::Equal,
+            }
+        });
+
+        let pos = panes
+            .iter()
+            .position(|(p, _)| *p == tab.focused_pane)
+            .unwrap_or(0);
+        let (next_pane, next_session) = panes[(pos + 1) % panes.len()];
+        tab.focused_pane = next_pane;
+        Some(next_session)
+    }
+
+    /// Locate a session across all tabs and focus both its tab and its pane.
+    pub fn focus_session(&mut self, session_id: SessionId) -> bool {
+        for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            if let Some(pane) = tab.contains_session(session_id) {
+                tab.focused_pane = pane;
+                self.active_index = Some(idx);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn resize_pane(&mut self, event: pane_grid::ResizeEvent) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.panes.resize(event.split, event.ratio);
+        }
+    }
+
+    /// Close the currently focused pane in the active tab.
+    /// If it is the last pane in the tab, closes the tab itself.
+    pub fn close_focused_pane(&mut self) -> Option<CloseOutcome> {
+        let active_idx = self.active_index?;
+        let focused_pane = self.tabs.get(active_idx)?.focused_pane;
+        self.close_pane_in_tab_index(active_idx, focused_pane)
+    }
+
+    /// Close a specific pane in the active tab.
+    pub fn close_pane_in_active_tab(&mut self, pane: pane_grid::Pane) -> Option<CloseOutcome> {
+        let active_idx = self.active_index?;
+        self.close_pane_in_tab_index(active_idx, pane)
+    }
+
+    /// Close an entire tab (and return all of its pane sessions for PTY cleanup).
+    pub fn close_tab(&mut self, tab_id: TabId) -> Option<CloseOutcome> {
+        let idx = self.tabs.iter().position(|t| t.id == tab_id)?;
+        let removed = self.tabs.remove(idx);
+        let closed_sessions = removed.session_ids();
+        self.adjust_active_after_tab_removal(idx);
+
+        Some(CloseOutcome {
+            closed_sessions,
+            closed_tab: true,
+            next_focused_session: self.active_session(),
+        })
+    }
+
+    /// Close the pane hosting `session_id` anywhere in this workspace (e.g., on shell exit).
+    /// Preserves the user's current active tab when a background tab's pane exits.
+    pub fn close_session(&mut self, session_id: SessionId) -> Option<CloseOutcome> {
+        let (tab_idx, pane) = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find_map(|(idx, tab)| tab.contains_session(session_id).map(|pane| (idx, pane)))?;
+        self.close_pane_in_tab_index(tab_idx, pane)
+    }
+
+    fn close_pane_in_tab_index(
+        &mut self,
+        tab_idx: usize,
+        pane: pane_grid::Pane,
+    ) -> Option<CloseOutcome> {
+        let pane_count = self.tabs.get(tab_idx)?.pane_count();
+        if pane_count <= 1 {
+            let removed = self.tabs.remove(tab_idx);
+            let closed_sessions = removed.session_ids();
+            self.adjust_active_after_tab_removal(tab_idx);
+            return Some(CloseOutcome {
+                closed_sessions,
+                closed_tab: true,
+                next_focused_session: self.active_session(),
+            });
+        }
+
+        let tab = self.tabs.get_mut(tab_idx)?;
+        let (closed_session, sibling) = tab.panes.close(pane)?;
+        if tab.focused_pane == pane {
+            tab.focused_pane = sibling;
+        }
+
+        Some(CloseOutcome {
+            closed_sessions: vec![closed_session],
+            closed_tab: false,
+            next_focused_session: self.active_session(),
+        })
+    }
+
+    fn adjust_active_after_tab_removal(&mut self, removed_idx: usize) {
+        if self.tabs.is_empty() {
+            self.active_index = None;
+            return;
+        }
+
+        let next = match self.active_index {
+            Some(active) if active > removed_idx => active - 1,
+            Some(active) if active == removed_idx => removed_idx.min(self.tabs.len() - 1),
+            Some(active) => active.min(self.tabs.len() - 1),
+            None => 0,
+        };
+        self.active_index = Some(next);
+    }
+}
+
+/// Resolve a clean display title for a tab or pane:
+/// 1. Terminal OSC 0/2 title (when set and non-empty),
+/// 2. `<shell>: <cwd_folder>` or `<shell>` / `<cwd_folder>`,
+/// 3. Fallback title (e.g. `"Shell 1"`).
+pub fn resolve_tab_title(
+    osc_title: Option<&str>,
+    shell_name: Option<&str>,
+    cwd: Option<&Path>,
+    fallback: &str,
+) -> String {
+    if let Some(title) = osc_title.map(str::trim).filter(|t| !t.is_empty()) {
+        return truncate_title(title, 32);
+    }
+
+    let shell = shell_name.and_then(short_shell_name);
+    let folder = cwd.and_then(folder_basename);
+
+    let resolved = match (shell, folder) {
+        (Some(s), Some(dir)) => format!("{s}: {dir}"),
+        (Some(s), None) => s,
+        (None, Some(dir)) => dir,
+        (None, None) => fallback.to_string(),
+    };
+
+    truncate_title(&resolved, 32)
+}
+
+fn short_shell_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Handle both Unix `/` and Windows `\` path separators cross-platform.
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let clean = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base);
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+fn folder_basename(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn truncate_title(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn opens_navigates_and_selects_tabs_with_wrap_around() {
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        let s3 = Uuid::new_v4();
+
+        let (mut mgr, t1) = TabManager::with_initial_tab(s1, "Shell 1");
+        let t2 = mgr.open_tab(s2, "Shell 2");
+        let _t3 = mgr.open_tab(s3, "Shell 3");
+
+        assert_eq!(mgr.len(), 3);
+        assert_eq!(mgr.active_session(), Some(s3));
+
+        // Wrap forward: tab 3 -> tab 1
+        assert_eq!(mgr.next_tab(), Some(s1));
+        assert_eq!(mgr.active_tab().unwrap().id, t1);
+
+        // Wrap backward: tab 1 -> tab 3
+        assert_eq!(mgr.prev_tab(), Some(s3));
+
+        // Direct index access (Ctrl+1..9)
+        assert_eq!(mgr.select_tab_index(1), Some(s2));
+        assert_eq!(mgr.active_tab().unwrap().id, t2);
+        assert_eq!(mgr.select_tab_index(8), None);
+        assert_eq!(mgr.active_session(), Some(s2));
+    }
+
+    #[test]
+    fn splits_focuses_and_closes_panes_before_closing_tab() {
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        let s3 = Uuid::new_v4();
+
+        let (mut mgr, _) = TabManager::with_initial_tab(s1, "Shell 1");
+        let p2 = mgr
+            .split_focused(pane_grid::Axis::Vertical, s2)
+            .expect("vertical split");
+        assert_eq!(mgr.active_tab().unwrap().pane_count(), 2);
+        assert_eq!(mgr.active_session(), Some(s2));
+
+        let _p3 = mgr
+            .split_focused(pane_grid::Axis::Horizontal, s3)
+            .expect("horizontal split");
+        assert_eq!(mgr.active_tab().unwrap().pane_count(), 3);
+        assert_eq!(mgr.active_session(), Some(s3));
+
+        // Focus explicit pane
+        assert_eq!(mgr.focus_pane(p2), Some(s2));
+        assert_eq!(mgr.active_session(), Some(s2));
+
+        // Close focused pane (s2) -> tab remains open with 2 panes
+        let out1 = mgr.close_focused_pane().expect("close pane s2");
+        assert_eq!(out1.closed_sessions, vec![s2]);
+        assert!(!out1.closed_tab);
+        assert_eq!(mgr.active_tab().unwrap().pane_count(), 2);
+
+        // Close another pane -> 1 pane left
+        let out2 = mgr.close_focused_pane().expect("close second pane");
+        assert!(!out2.closed_tab);
+        assert_eq!(mgr.active_tab().unwrap().pane_count(), 1);
+
+        // Closing the final pane closes the tab itself -> empty state
+        let out3 = mgr.close_focused_pane().expect("close last pane");
+        assert!(out3.closed_tab);
+        assert_eq!(out3.next_focused_session, None);
+        assert!(mgr.is_empty());
+    }
+
+    #[test]
+    fn closing_tab_returns_all_split_sessions_for_cleanup() {
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        let s3 = Uuid::new_v4();
+
+        let (mut mgr, t1) = TabManager::with_initial_tab(s1, "Shell 1");
+        mgr.split_focused(pane_grid::Axis::Vertical, s2);
+        let t2 = mgr.open_tab(s3, "Shell 2");
+
+        let outcome = mgr.close_tab(t1).expect("close tab 1");
+        assert!(outcome.closed_tab);
+        assert_eq!(outcome.closed_sessions.len(), 2);
+        assert!(outcome.closed_sessions.contains(&s1));
+        assert!(outcome.closed_sessions.contains(&s2));
+        assert_eq!(mgr.len(), 1);
+        assert_eq!(mgr.active_tab().unwrap().id, t2);
+        assert_eq!(outcome.next_focused_session, Some(s3));
+    }
+
+    #[test]
+    fn closing_exited_background_session_keeps_active_tab_focused() {
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+
+        let (mut mgr, _t1) = TabManager::with_initial_tab(s1, "Shell 1");
+        let t2 = mgr.open_tab(s2, "Shell 2");
+        assert_eq!(mgr.active_tab().unwrap().id, t2);
+
+        // Background tab 1's shell exits
+        let outcome = mgr.close_session(s1).expect("close exited background");
+        assert!(outcome.closed_tab);
+        assert_eq!(outcome.closed_sessions, vec![s1]);
+        assert_eq!(mgr.len(), 1);
+        assert_eq!(mgr.active_tab().unwrap().id, t2);
+        assert_eq!(mgr.active_session(), Some(s2));
+    }
+
+    #[test]
+    fn focuses_session_across_tabs_and_cycles_split_panes() {
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        let s3 = Uuid::new_v4();
+
+        let (mut mgr, _t1) = TabManager::with_initial_tab(s1, "Shell 1");
+        mgr.split_focused(pane_grid::Axis::Vertical, s2);
+        mgr.open_tab(s3, "Shell 2");
+        assert_eq!(mgr.active_session(), Some(s3));
+
+        // Clicking s1 in sidebar focuses tab 1 and pane s1
+        assert!(mgr.focus_session(s1));
+        assert_eq!(mgr.active_session(), Some(s1));
+
+        // Cycling panes moves from s1 -> s2 -> s1
+        assert_eq!(mgr.focus_next_pane(), Some(s2));
+        assert_eq!(mgr.focus_next_pane(), Some(s1));
+
+        // Unknown session returns false
+        assert!(!mgr.focus_session(Uuid::new_v4()));
+    }
+
+    #[test]
+    fn resolves_tab_title_from_osc_or_shell_and_cwd() {
+        let cwd = PathBuf::from("/home/node/workspace/orbit");
+        assert_eq!(
+            resolve_tab_title(
+                Some("vim Cargo.toml"),
+                Some("/bin/bash"),
+                Some(&cwd),
+                "Shell 1"
+            ),
+            "vim Cargo.toml"
+        );
+        assert_eq!(
+            resolve_tab_title(Some("   "), Some("/bin/bash"), Some(&cwd), "Shell 1"),
+            "bash: orbit"
+        );
+        assert_eq!(
+            resolve_tab_title(
+                None,
+                Some(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+                Some(&cwd),
+                "Shell 1"
+            ),
+            "pwsh: orbit"
+        );
+        assert_eq!(resolve_tab_title(None, None, None, "Shell 1"), "Shell 1");
+    }
+}
