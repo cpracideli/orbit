@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use iced::event::{self, Event};
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -5309,7 +5309,7 @@ impl OrbitApp {
                 })
                 .width(Length::Fill),
         )
-        .height(Length::Shrink)
+        .height(Length::Fill)
         .width(Length::Fill)
         .style(theme::subtle_scrollbar);
 
@@ -5342,7 +5342,12 @@ impl OrbitApp {
         )
         .padding(16)
         .width(Length::Fixed(640.0))
-        .max_height(640.0)
+        // Fixed (not max) height: the scrollable body fills what is left between the pinned
+        // header/tabs and the footer, so "Restaurar padrões"/"Fechar" never get pushed out
+        // when the theme editor or background section expands.
+        .height(Length::Fixed(
+            (self.window_size.height - 44.0 - 24.0).clamp(320.0, 640.0),
+        ))
         .style(theme::palette_card);
 
         mouse_area(card).on_press(Message::Noop).into()
@@ -7584,12 +7589,14 @@ impl OrbitApp {
             }
 
             let mut raw_bytes = Vec::new();
+            let mut raw_chunks: Vec<(DateTime<Utc>, Vec<u8>)> = Vec::new();
             let mut term_writebacks: Vec<Vec<u8>> = Vec::new();
 
             for ev in events {
                 match ev {
-                    PtyEvent::Output(chunk) => {
+                    PtyEvent::Output(chunk, at) => {
                         raw_bytes.extend_from_slice(&chunk);
+                        raw_chunks.push((DateTime::<Utc>::from(at), chunk));
                     }
                     PtyEvent::Osc133(osc_event) => {
                         // Feed OSC 133 events in parallel to orbit-core blocks (used by M2).
@@ -7609,8 +7616,9 @@ impl OrbitApp {
                         }
                     }
                     PtyEvent::Error(msg) => {
-                        raw_bytes
-                            .extend_from_slice(format!("\r\n[pty error] {msg}\r\n").as_bytes());
+                        let text = format!("\r\n[pty error] {msg}\r\n").into_bytes();
+                        raw_bytes.extend_from_slice(&text);
+                        raw_chunks.push((Utc::now(), text));
                         if let Some(session) = self.session_mut(session_id) {
                             session.append_output(&format!("\n[pty error] {msg}\n"));
                             session.finish_active_block(Some(1));
@@ -7642,7 +7650,7 @@ impl OrbitApp {
                 }
                 let mut updated_cwd: Option<String> = None;
                 if let Some(term) = self.terminals.get_mut(&session_id) {
-                    let feed_res = term.feed(&raw_bytes);
+                    let feed_res = term.feed_chunks(&raw_chunks);
                     updated_cwd = feed_res.cwd_changed;
                     if feed_res.block_finished {
                         state_dirty = true;

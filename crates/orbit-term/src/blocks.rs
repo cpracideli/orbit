@@ -602,4 +602,49 @@ mod tests {
         assert_eq!(block.finished_at, Some(t1));
         assert_eq!(block.format_duration(t1 + Duration::seconds(30)), "1.2s");
     }
+    /// The UI drains several PTY reads in one batch; each read must be fed with the time it
+    /// was read, so a fast command's C and D markers do not collapse to a single instant.
+    #[test]
+    fn fast_command_in_one_drained_batch_keeps_per_chunk_duration() {
+        let mut emu = TerminalEmulator::new(60, 8, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+
+        // Reads as stamped by the PTY reader thread: C at t0, output + D + next prompt 7ms later.
+        let chunks = [
+            (
+                t0,
+                "\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;E;ls\x07\x1b]133;C\x07",
+            ),
+            (
+                t0 + Duration::milliseconds(7),
+                "a.txt\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ",
+            ),
+        ];
+        for (at, bytes) in chunks {
+            tracker.feed_at(&mut emu, bytes.as_bytes(), at);
+        }
+
+        let block = &tracker.blocks()[0];
+        assert_eq!(block.started_at, t0);
+        assert_eq!(block.finished_at, Some(t0 + Duration::milliseconds(7)));
+        assert_eq!(block.format_duration(t0 + Duration::hours(1)), "7ms");
+    }
+
+    /// Markers that genuinely share one read share one instant: the duration is the real
+    /// measured value (0ms), never rewritten to a fake minimum.
+    #[test]
+    fn markers_in_same_chunk_share_instant_without_fake_minimum() {
+        let mut emu = TerminalEmulator::new(60, 8, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        tracker.feed_at(
+            &mut emu,
+            "\x1b]133;A\x07$ \x1b]133;B\x07:\r\n\x1b]133;E;:\x07\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ "
+                .as_bytes(),
+            t0,
+        );
+        let block = &tracker.blocks()[0];
+        assert_eq!(block.format_duration(t0 + Duration::hours(1)), "0ms");
+    }
 }

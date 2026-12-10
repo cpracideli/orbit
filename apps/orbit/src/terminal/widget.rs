@@ -964,41 +964,42 @@ fn draw_block_underlay(
         } else {
             neutral(if tokens.is_light { 0.02 } else { 0.03 })
         };
-        // 2px vertical inset so adjacent blocks read as distinct cards, not glued bands.
-        let inset = 2.0_f32;
+        // Vertical inset leaves a visible gap between adjacent blocks, so each one reads as a
+        // rounded surface card (radius 8) instead of a band glued to its neighbours.
+        let inset = 4.0_f32;
         let card_top = y_top + inset;
-        let card_height = (height - inset * 2.0).max(2.0);
+        let card_height = (height - inset * 2.0).max(8.0);
+        let radius = 8.0_f32.min(card_height / 2.0);
         if card_width > 0.0 {
-            frame.fill_rectangle(
+            let card = Path::rounded_rectangle(
                 Point::new(card_left, card_top),
                 Size::new(card_width, card_height),
-                bg_tint,
+                radius.into(),
+            );
+            frame.fill(&card, bg_tint);
+            frame.stroke(
+                &card,
+                Stroke::default()
+                    .with_color(Color::from_rgba(
+                        tokens.border_subtle.r,
+                        tokens.border_subtle.g,
+                        tokens.border_subtle.b,
+                        if is_selected { 0.9 } else { 0.55 },
+                    ))
+                    .with_width(1.0),
             );
         }
 
-        // Hairline separator between blocks
-        if start_abs >= vp_top && idx > 0 && card_width > 0.0 {
-            frame.fill_rectangle(
-                Point::new(card_left, y_top.max(0.0)),
-                Size::new(card_width, 1.0),
-                Color::from_rgba(
-                    tokens.border_subtle.r,
-                    tokens.border_subtle.g,
-                    tokens.border_subtle.b,
-                    0.7,
-                ),
-            );
-        }
-
-        // 2px left status bar in the status colour
+        // 2px semantic status bar on the card's left edge, inset from the rounded corners.
+        let bar_inset = (radius * 0.6).min(card_height / 4.0);
         frame.fill_rectangle(
-            Point::new(card_left, card_top),
-            Size::new(2.0, card_height),
+            Point::new(card_left, card_top + bar_inset),
+            Size::new(2.0, (card_height - bar_inset * 2.0).max(2.0)),
             Color::from_rgba(
                 status_color.r,
                 status_color.g,
                 status_color.b,
-                if is_selected { 1.0 } else { 0.75 },
+                if is_selected { 1.0 } else { 0.85 },
             ),
         );
     }
@@ -1042,59 +1043,60 @@ fn draw_block_badges(
         let status_color = block_status_color(block.status, tokens);
         let is_selected = selected_idx == Some(idx);
 
+        // Status/exit code lives in the pill; the duration is separate, plain muted text so
+        // "OK 0ms" is not crammed into one square box.
         let badge_text = match block.status {
-            BlockStatus::Running | BlockStatus::Pending => {
-                format!("RUN {}", block.format_duration(now))
-            }
-            BlockStatus::Succeeded => format!("OK {}", block.format_duration(now)),
-            BlockStatus::Failed(code) => format!("EXIT {code} {}", block.format_duration(now)),
+            BlockStatus::Running | BlockStatus::Pending => "RUN".to_string(),
+            BlockStatus::Succeeded => "OK".to_string(),
+            BlockStatus::Failed(code) => format!("EXIT {code}"),
         };
+        let duration_text = block.format_duration(now);
 
         let pill_font_size = (appearance.font_size - 2.5).clamp(9.5, 13.0);
         let char_w = pill_font_size * 0.62;
-        let pill_w = (badge_text.len() as f32 * char_w + 14.0).min(180.0);
+        let pill_w = (badge_text.len() as f32 * char_w + 16.0).min(120.0);
         let pill_h = (cell_h - 3.0).max(14.0);
-        let pill_x = size.width - TERMINAL_PADDING - pill_w - 6.0;
+        let dur_w = duration_text.len() as f32 * char_w;
+        let pill_x = size.width - TERMINAL_PADDING - pill_w - 10.0;
         let pill_y = y_top + 1.5;
+        let dur_x = pill_x - 8.0 - dur_w;
 
-        if pill_x < TERMINAL_LEFT_PADDING + 120.0 {
+        if dur_x < TERMINAL_LEFT_PADDING + 120.0 {
             continue;
         }
 
-        frame.fill_rectangle(
+        let pill = Path::rounded_rectangle(
             Point::new(pill_x, pill_y),
             Size::new(pill_w, pill_h),
+            (pill_h / 2.0).into(),
+        );
+        frame.fill(
+            &pill,
             Color::from_rgba(
-                tokens.bg_surface.r,
-                tokens.bg_surface.g,
-                tokens.bg_surface.b,
-                0.94,
+                status_color.r,
+                status_color.g,
+                status_color.b,
+                if is_selected { 0.20 } else { 0.13 },
             ),
         );
-
-        let border = Path::rectangle(
-            Point::new(pill_x + 0.5, pill_y + 0.5),
-            Size::new(pill_w - 1.0, pill_h - 1.0),
-        );
-        frame.stroke(
-            &border,
-            Stroke::default()
-                .with_color(Color::from_rgba(
-                    status_color.r,
-                    status_color.g,
-                    status_color.b,
-                    if is_selected { 0.85 } else { 0.45 },
-                ))
-                .with_width(1.0),
-        );
-
         frame.fill_text(CanvasText {
             content: badge_text,
-            position: Point::new(pill_x + 7.0, pill_y + 1.5),
+            position: Point::new(pill_x + 8.0, pill_y + 1.5),
             color: status_color,
             size: Pixels(pill_font_size),
             line_height: LineHeight::Absolute(Pixels(pill_h - 2.0)),
             font: appearance.font_for_style(true, false),
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Top,
+            shaping: Shaping::Basic,
+        });
+        frame.fill_text(CanvasText {
+            content: duration_text,
+            position: Point::new(dur_x, pill_y + 1.5),
+            color: tokens.text_muted,
+            size: Pixels(pill_font_size),
+            line_height: LineHeight::Absolute(Pixels(pill_h - 2.0)),
+            font: appearance.font_for_style(false, false),
             horizontal_alignment: alignment::Horizontal::Left,
             vertical_alignment: alignment::Vertical::Top,
             shaping: Shaping::Basic,

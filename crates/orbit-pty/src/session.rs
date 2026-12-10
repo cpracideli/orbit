@@ -133,8 +133,10 @@ pub type PtyWaker = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PtyEvent {
-    /// Raw bytes emitted by the PTY for terminal emulation.
-    Output(Vec<u8>),
+    /// Raw bytes emitted by the PTY for terminal emulation, stamped by the reader thread
+    /// right after `read()` returns (monotonic-derived wall clock), so consumers that drain
+    /// many reads in one batch still see when each chunk actually arrived.
+    Output(Vec<u8>, std::time::SystemTime),
     /// Semantic shell integration markers parsed in parallel from the same bytes.
     Osc133(Osc133Event),
     Exited,
@@ -229,6 +231,10 @@ impl LocalPtySession {
             .spawn(move || {
                 let mut parser = Osc133Parser::new();
                 let mut buf = [0u8; 4096];
+                // Wall-clock anchor + monotonic clock: chunk times never go backwards even if
+                // the system clock is adjusted while the session is alive.
+                let anchor_wall = std::time::SystemTime::now();
+                let anchor_mono = std::time::Instant::now();
 
                 loop {
                     match reader.read(&mut buf) {
@@ -246,7 +252,8 @@ impl LocalPtySession {
                                 break;
                             }
                             let chunk = &buf[..n];
-                            if tx.send(PtyEvent::Output(chunk.to_vec())).is_err() {
+                            let at = anchor_wall + anchor_mono.elapsed();
+                            if tx.send(PtyEvent::Output(chunk.to_vec(), at)).is_err() {
                                 break;
                             }
                             for event in parser.feed(chunk) {
@@ -489,7 +496,7 @@ mod tests {
         while std::time::Instant::now() < deadline {
             for ev in session.drain_events() {
                 match ev {
-                    PtyEvent::Output(bytes) => {
+                    PtyEvent::Output(bytes, _) => {
                         output.push_str(&String::from_utf8_lossy(&bytes));
                     }
                     PtyEvent::Exited => {

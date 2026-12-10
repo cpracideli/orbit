@@ -4,6 +4,7 @@ pub mod widget;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use chrono::{DateTime, Utc};
 use iced::font::{Family, Stretch, Style, Weight};
 use iced::widget::canvas;
 use iced::Font;
@@ -217,6 +218,26 @@ impl TerminalSession {
         let result = self.blocks.feed(&mut self.emulator, bytes);
         self.cache.clear();
         result
+    }
+
+    /// Feed a batch of PTY chunks, stamping each OSC 133 marker with the time its chunk was
+    /// read from the PTY (not the time the UI got around to draining the batch).
+    pub fn feed_chunks(&mut self, chunks: &[(DateTime<Utc>, Vec<u8>)]) -> BlockFeedResult {
+        let mut merged = BlockFeedResult::default();
+        for (at, bytes) in chunks {
+            if bytes.is_empty() {
+                continue;
+            }
+            let r = self.blocks.feed_at(&mut self.emulator, bytes, *at);
+            merged.term_events.extend(r.term_events);
+            merged.blocks_changed |= r.blocks_changed;
+            merged.block_finished |= r.block_finished;
+            if r.cwd_changed.is_some() {
+                merged.cwd_changed = r.cwd_changed;
+            }
+        }
+        self.cache.clear();
+        merged
     }
 
     /// Resize the emulator grid and invalidate cache only when size actually changed.
