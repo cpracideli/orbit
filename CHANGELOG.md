@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
+### Added
+- **Orbit Remoto no navegador (Fase B)**:
+  - PWA mobile instalável (manifest, ícones 192/512 e service worker com shell offline) servida pelo `orbit-relay`.
+  - Paridade de criptografia E2EE no navegador com vetores determinísticos Rust/JS, pareamento por QR/URL ou dados manuais, reconexão e desktops salvos no IndexedDB.
+  - Terminal mobile com Ack de sequência contígua, aprovações e início de agente.
+  - **Web Push (VAPID)**: notificação genérica no celular quando uma sessão aguarda input ou termina (`GET /push/public-key`, JWT ES256, inscrições em memória, sem payload, rate limit de 1 push a cada 5s por aparelho), preferência `push_notifications` em Configurações > Remoto e documentação em [docs/REMOTE.md](docs/REMOTE.md).
+
+## [0.4.0] - 2026-12-10
+
+### Added
+- **Orbit Remoto (Fase A)**: relay E2EE entre desktop e dispositivos, pareamento e controle remoto de sessões.
+- **Terminal**: cards de comando com gap real de 12px e durações medidas via OSC 133 (sub-milissegundo exibido como `<1ms`).
+
+### Fixed
+- Rodapé do editor de temas/Configurações permanece visível e acionável em janelas baixas.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
