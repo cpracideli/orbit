@@ -28,8 +28,8 @@ use orbit_core::{
     PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink,
     RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog,
     ThemeExportFormat, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext,
-    DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME,
-    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
+    DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
+    SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -50,7 +50,7 @@ use crate::notes_panel::NotesPanel;
 use crate::palette::{Command, CommandPalette};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::shortcuts::{match_shortcut, AppShortcut};
-use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab};
+use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
 use crate::terminal::{
     TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
 };
@@ -79,8 +79,6 @@ pub enum Message {
     NewTab,
     SelectTab(TabId),
     CloseTab(TabId),
-    SplitVertical,
-    SplitHorizontal,
     FocusPane(pane_grid::Pane),
     ResizePane(pane_grid::ResizeEvent),
     ClosePane(pane_grid::Pane),
@@ -105,7 +103,6 @@ pub enum Message {
     SelectTheme(String),
     PreviewThemeEnter(String),
     PreviewThemeExit(String),
-    ToggleQuickDarkLight,
     ReloadThemesNow,
     ThemeWatchTick,
     ThemeEditor(ThemeEditorMessage),
@@ -140,7 +137,6 @@ pub enum Message {
     // Built-in Text Editor & File Finder
     OpenFileDialog,
     FileDialogPicked(Option<PathBuf>),
-    QuickOpenToggle,
     QuickOpenClose,
     QuickOpenQueryChanged(String),
     QuickOpenMoveSelection(isize),
@@ -168,7 +164,6 @@ pub enum Message {
     ModifiersChanged(keyboard::Modifiers),
 
     // File Explorer
-    ToggleExplorer,
     ExplorerRefresh,
     ExplorerToggleDir(PathBuf),
     ExplorerOpenFile(PathBuf),
@@ -204,7 +199,6 @@ pub enum Message {
     SettingsVaultFolderPicked(Option<PathBuf>),
     SettingsRemoveVault(usize),
     SettingsSetPrimaryVault(usize),
-    ToggleNotes,
     NotesSearchChanged(String),
     NotesToggleTag(String),
     NotesClearTagFilter,
@@ -224,7 +218,6 @@ pub enum Message {
     NotesRescan,
 
     // Integrated browser panel & WebView2 bridge
-    ToggleBrowser,
     BrowserAddressChanged(String),
     BrowserNavigateSubmit,
     BrowserNavigateUrl(String),
@@ -296,6 +289,7 @@ pub struct OrbitApp {
     native_browser: NativeBrowser,
     active_activity: ActivityItem,
     sidebar_visible: bool,
+    inspector_visible: bool,
     pending_dirty_close: Option<DirtyCloseAction>,
     modifiers: keyboard::Modifiers,
     ptys: HashMap<SessionId, LocalPtySession>,
@@ -490,23 +484,12 @@ impl OrbitApp {
                 .unwrap_or("Local")
                 .to_string();
 
-            let mut workspace = Workspace::new(default_name, fallback_cwd.clone());
-            let session_id = workspace.add_session("Shell 1", SessionKind::Shell);
+            let workspace = Workspace::new(default_name, fallback_cwd.clone());
             let workspace_id = workspace.id;
 
-            let (tabs, _) = TabManager::with_initial_tab(session_id, "Shell 1");
-            workspace_tabs.insert(workspace_id, tabs);
-            session_display_modes.insert(session_id, DisplayMode::Blocks);
-            pending_restores.push(PendingSessionRestore {
-                session_id,
-                kind: SessionKind::Shell,
-                agent_kind: None,
-                cwd: fallback_cwd,
-                blocks: Vec::new(),
-            });
+            workspace_tabs.insert(workspace_id, TabManager::new());
             workspaces.push(workspace);
             active_workspace = Some(workspace_id);
-            total_sessions = 1;
         }
 
         let active_workspace_id = active_workspace.expect("at least one workspace exists");
@@ -543,7 +526,8 @@ impl OrbitApp {
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             active_activity: ActivityItem::Sessions,
-            sidebar_visible: true,
+            sidebar_visible: false,
+            inspector_visible: false,
             pending_dirty_close: None,
             modifiers: keyboard::Modifiers::empty(),
             ptys: HashMap::new(),
@@ -690,12 +674,15 @@ impl OrbitApp {
                     self.palette.set_workspace_root(cwd.clone());
                     self.explorer.set_root(cwd);
                     self.refresh_active_workspace_links_state();
+                    self.sync_active_tool_tab();
                     self.acknowledge_focused_agent();
                     self.sync_terminal_focus();
                     self.persist_state();
                 }
             }
             Message::ToggleNewWorkspaceForm => {
+                self.active_activity = ActivityItem::Sessions;
+                self.sidebar_visible = true;
                 if self.new_workspace_form_open {
                     self.close_new_workspace_form();
                 } else {
@@ -738,6 +725,7 @@ impl OrbitApp {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.select_tab(tab_id);
                 }
+                self.sync_active_tool_tab();
                 self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
                 self.persist_state();
@@ -747,12 +735,6 @@ impl OrbitApp {
             }
             Message::CloseTab(tab_id) => {
                 self.request_close_tab(tab_id);
-            }
-            Message::SplitVertical => {
-                self.split_active_pane(pane_grid::Axis::Vertical);
-            }
-            Message::SplitHorizontal => {
-                self.split_active_pane(pane_grid::Axis::Horizontal);
             }
             Message::FocusPane(pane) => {
                 if let Some(tabs) = self.active_tabs_mut() {
@@ -872,14 +854,6 @@ impl OrbitApp {
                     self.preview_theme_id = None;
                     self.sync_active_theme_live();
                 }
-            }
-            Message::ToggleQuickDarkLight => {
-                let target = if self.active_tokens.is_light {
-                    DEFAULT_THEME_ID
-                } else {
-                    LIGHT_THEME_ID
-                };
-                self.select_theme(target);
             }
             Message::ReloadThemesNow => {
                 self.reload_themes_from_disk();
@@ -1096,9 +1070,6 @@ impl OrbitApp {
                 return self.open_file_in_active_workspace(path, None, None);
             }
             Message::FileDialogPicked(None) => {}
-            Message::QuickOpenToggle => {
-                return self.toggle_file_finder();
-            }
             Message::QuickOpenClose => {
                 self.file_finder.close();
                 self.sync_terminal_focus();
@@ -1249,11 +1220,6 @@ impl OrbitApp {
             }
             Message::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
-            }
-            Message::ToggleExplorer => {
-                self.explorer.toggle();
-                self.sync_terminal_focus();
-                self.persist_state();
             }
             Message::ExplorerRefresh => {
                 self.explorer.refresh();
@@ -1446,14 +1412,6 @@ impl OrbitApp {
                     self.notes.rescan(&self.config.vaults);
                 }
             }
-            Message::ToggleNotes => {
-                self.notes.toggle_open();
-                if self.notes.is_open() {
-                    self.notes.rescan(&self.config.vaults);
-                }
-                self.sync_terminal_focus();
-                self.persist_state();
-            }
             Message::NotesSearchChanged(query) => {
                 self.notes.search_query = query;
             }
@@ -1536,13 +1494,6 @@ impl OrbitApp {
                     "{} nota(s) indexada(s)",
                     self.notes.index().notes().len()
                 ));
-            }
-            Message::ToggleBrowser => {
-                let opened = self.browser.toggle_open();
-                self.sync_terminal_focus();
-                if opened {
-                    return text_input::focus(text_input::Id::new("orbit-browser-address-input"));
-                }
             }
             Message::BrowserAddressChanged(val) => {
                 self.browser.address_input = val;
@@ -1678,64 +1629,243 @@ impl OrbitApp {
         self.active_activity = item;
 
         match item {
-            ActivityItem::Sessions => {
-                if same {
-                    self.sidebar_visible = !self.sidebar_visible;
-                } else {
-                    self.sidebar_visible = true;
+            ActivityItem::Browser => {
+                let tab_id = self.open_tool_tab(ToolTabKind::Browser);
+                if let Some(tabs) = self.active_tabs_mut() {
+                    tabs.select_tab(tab_id);
                 }
-            }
-            ActivityItem::Files => {
-                if same {
-                    self.sidebar_visible = !self.sidebar_visible;
-                } else {
-                    if !self.explorer.is_open() {
-                        self.explorer.toggle();
-                    }
-                    self.persist_state();
-                }
+                self.sync_terminal_focus();
+                return text_input::focus(text_input::Id::new("orbit-browser-address-input"));
             }
             ActivityItem::Notes => {
-                if same {
-                    self.sidebar_visible = !self.sidebar_visible;
-                } else {
-                    if !self.notes.is_open() {
-                        self.notes.set_open(true);
-                        self.notes.rescan(&self.config.vaults);
-                    }
-                    self.persist_state();
+                let tab_id = self.open_tool_tab(ToolTabKind::Notes);
+                if let Some(tabs) = self.active_tabs_mut() {
+                    tabs.select_tab(tab_id);
                 }
+                self.notes.set_open(true);
+                self.notes.rescan(&self.config.vaults);
             }
             ActivityItem::Orchestrator => {
-                if same {
-                    self.sidebar_visible = !self.sidebar_visible;
-                } else {
-                    self.sidebar_visible = true;
-                    self.open_agent_picker();
+                let tab_id = self.open_tool_tab(ToolTabKind::Orchestrator);
+                if let Some(tabs) = self.active_tabs_mut() {
+                    tabs.select_tab(tab_id);
                 }
             }
-            ActivityItem::Browser => {
-                if same {
-                    self.sidebar_visible = !self.sidebar_visible;
-                } else if !self.browser.is_open() {
-                    self.browser.toggle_open();
-                    return text_input::focus(text_input::Id::new("orbit-browser-address-input"));
-                }
-            }
+            ActivityItem::Sessions | ActivityItem::Files => {}
         }
 
+        if same {
+            self.sidebar_visible = !self.sidebar_visible;
+        } else if item != ActivityItem::Browser {
+            self.sidebar_visible = true;
+        }
+
+        if item == ActivityItem::Files {
+            if !self.explorer.is_open() {
+                self.explorer.toggle();
+            }
+            self.persist_state();
+        } else if item == ActivityItem::Notes {
+            self.persist_state();
+        }
+
+        if item == ActivityItem::Browser {
+            self.persist_state();
+        }
+
+        self.sync_terminal_focus();
         Task::none()
     }
 
+    fn sync_active_tool_tab(&mut self) {
+        match self.active_tab().and_then(TerminalTab::tool_kind) {
+            Some(ToolTabKind::Notes) => {
+                self.notes.set_open(true);
+                if self.notes.index().notes().is_empty() {
+                    self.notes.rescan(&self.config.vaults);
+                }
+            }
+            Some(ToolTabKind::Browser) => {}
+            Some(ToolTabKind::Orchestrator) | None => {}
+        }
+    }
+
+    fn open_tool_tab(&mut self, kind: ToolTabKind) -> TabId {
+        self.active_tabs_mut()
+            .expect("active workspace has a tab manager")
+            .open_tool_tab(kind)
+    }
+
+    fn view_activity_sidebar(&self) -> Element<'_, Message> {
+        match self.active_activity {
+            ActivityItem::Sessions => self.view_sidebar(),
+            ActivityItem::Files => self.view_explorer_panel(),
+            ActivityItem::Notes => container(self.view_notes_panel())
+                .width(Length::Fixed(248.0))
+                .height(Length::Fill)
+                .style(theme::sidebar_container)
+                .into(),
+            ActivityItem::Orchestrator => self.view_orchestrator_sidebar(),
+            ActivityItem::Browser => self.view_sidebar(),
+        }
+    }
+
+    fn view_orchestrator_sidebar(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let content = column![
+            row![
+                icons::icon(Icon::GitFork, 15.0, tokens.accent),
+                text("EXECUÇÕES")
+                    .size(10)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_muted),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
+            vertical_space(),
+            container(
+                column![
+                    icons::icon(Icon::GitFork, 22.0, tokens.text_muted),
+                    text("Nenhuma execução")
+                        .size(12)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_secondary),
+                    ui_text(
+                        "Inicie uma tarefa para escolher e acompanhar agentes.",
+                        tokens
+                    )
+                    .size(11)
+                    .color(tokens.text_muted),
+                    button(ui_text("Nova tarefa", tokens).size(11))
+                        .padding([6, 12])
+                        .style(theme::primary_button)
+                        .on_press(Message::OpenAgentPicker),
+                ]
+                .spacing(9)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .padding(12)
+            .style(theme::sidebar_empty_card),
+            vertical_space(),
+        ]
+        .spacing(10)
+        .padding(12)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        container(content)
+            .width(Length::Fixed(248.0))
+            .height(Length::Fill)
+            .style(theme::sidebar_container)
+            .into()
+    }
+
+    fn view_inspector(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let title = self
+            .active_tab()
+            .map(|tab| self.tab_display_title(tab))
+            .unwrap_or_else(|| "Workspace".to_string());
+        let path = self
+            .active_file_id()
+            .and_then(|id| self.editors.get(&id))
+            .map(|doc| doc.path.display().to_string())
+            .or_else(|| {
+                self.active_workspace()
+                    .map(|workspace| workspace.cwd.display().to_string())
+            })
+            .unwrap_or_else(|| ".".to_string());
+        let project_links = self
+            .active_workspace()
+            .map(|workspace| workspace.project_links.as_slice())
+            .unwrap_or_default();
+        let mut link_rows = column![].spacing(4);
+        if project_links.is_empty() {
+            link_rows = link_rows.push(
+                ui_text("Nenhum link configurado para este projeto.", tokens)
+                    .size(11)
+                    .color(tokens.text_muted),
+            );
+        } else {
+            for link in project_links {
+                link_rows = link_rows.push(
+                    button(
+                        row![
+                            icons::icon(Icon::Link, 12.0, tokens.accent),
+                            column![
+                                text(link.name.clone())
+                                    .size(11)
+                                    .font(tokens.font_medium())
+                                    .color(tokens.text_primary),
+                                ui_text(link.url.clone(), tokens)
+                                    .size(10)
+                                    .color(tokens.text_muted),
+                            ]
+                            .spacing(2),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 8])
+                    .style(theme::nav_item_button(false))
+                    .on_press(Message::OpenProjectLinkUrl(link.url.clone())),
+                );
+            }
+        }
+
+        let header = row![
+            text("CONTEXTO")
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
+            horizontal_space(),
+            button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                .padding([4, 5])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::Shortcut(AppShortcut::ToggleInspector)),
+        ]
+        .align_y(Alignment::Center);
+        let content = column![
+            header,
+            horizontal_rule(1).style(theme::subtle_rule),
+            text(title)
+                .size(13)
+                .font(tokens.font_medium())
+                .color(tokens.text_primary),
+            ui_text(path, tokens).size(11).color(tokens.text_muted),
+            vertical_space(),
+            text("Links do projeto")
+                .size(11)
+                .font(tokens.font_semibold())
+                .color(tokens.text_secondary),
+            scrollable(link_rows)
+                .height(Length::Fill)
+                .style(theme::subtle_scrollbar),
+            button(ui_text("Gerenciar links", tokens).size(11))
+                .padding([6, 9])
+                .style(theme::secondary_button)
+                .on_press(Message::OpenProjectLinksModal),
+        ]
+        .spacing(8)
+        .padding(12)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        container(content)
+            .width(Length::Fixed(320.0))
+            .height(Length::Fill)
+            .style(theme::sidebar_container)
+            .into()
+    }
+
     fn panel_widths(&self) -> PanelWidths {
-        let content_width = (self.window_size.width - ACTIVITY_BAR_WIDTH - 1.0).max(0.0);
-        compute_panel_widths_with_sidebar(
-            content_width,
-            self.sidebar_visible,
-            self.explorer.is_open(),
-            self.notes.is_open(),
-            self.browser.is_open(),
-        )
+        let inspector_width = if self.inspector_visible { 321.0 } else { 0.0 };
+        let content_width =
+            (self.window_size.width - ACTIVITY_BAR_WIDTH - 1.0 - inspector_width).max(0.0);
+        compute_panel_widths_with_sidebar(content_width, self.sidebar_visible, false, false, false)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -1748,28 +1878,16 @@ impl OrbitApp {
 
         if self.sidebar_visible {
             base_row = base_row
-                .push(self.view_sidebar())
-                .push(vertical_rule(1).style(theme::subtle_rule));
-        }
-
-        if self.explorer.is_open() {
-            base_row = base_row
-                .push(self.view_explorer_panel())
+                .push(self.view_activity_sidebar())
                 .push(vertical_rule(1).style(theme::subtle_rule));
         }
 
         base_row = base_row.push(main_pane);
 
-        if self.notes.is_open() {
+        if self.inspector_visible {
             base_row = base_row
                 .push(vertical_rule(1).style(theme::subtle_rule))
-                .push(self.view_notes_panel());
-        }
-
-        if self.browser.is_open() {
-            base_row = base_row
-                .push(vertical_rule(1).style(theme::subtle_rule))
-                .push(self.view_browser_panel());
+                .push(self.view_inspector());
         }
 
         let shell_col = column![
@@ -2084,12 +2202,6 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let active_session = self.active_session_id();
         let can_remove_ws = self.workspaces.len() > 1;
-        let theme_icon = if tokens.is_light {
-            Icon::Moon
-        } else {
-            Icon::Sun
-        };
-
         let logo_badge = container(icons::orbit_mark(
             22.0,
             tokens.accent,
@@ -2123,11 +2235,7 @@ impl OrbitApp {
             ))
             .padding([6, 6])
             .style(theme::icon_ghost_button)
-            .on_press(Message::ToggleExplorer),
-            button(icons::icon(theme_icon, 14.0, tokens.text_muted))
-                .padding([6, 6])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::ToggleQuickDarkLight),
+            .on_press(Message::Shortcut(AppShortcut::ToggleSidebar)),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -2589,89 +2697,6 @@ impl OrbitApp {
         ]
         .spacing(6);
 
-        let browser_btn = button(
-            row![
-                icons::icon(
-                    Icon::Globe,
-                    14.0,
-                    if self.browser.is_open() {
-                        tokens.accent
-                    } else {
-                        tokens.text_muted
-                    },
-                ),
-                text("Navegador").size(12).font(tokens.font_medium()),
-                horizontal_space(),
-                container(
-                    ui_text("Ctrl+Shift+O", tokens)
-                        .size(10)
-                        .color(tokens.text_muted),
-                )
-                .padding([1, 5])
-                .style(theme::shortcut_badge),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([7, 10])
-        .style(theme::nav_item_button(self.browser.is_open()))
-        .on_press(Message::ToggleBrowser);
-
-        let notes_btn = button(
-            row![
-                icons::icon(
-                    Icon::FileMarkdown,
-                    14.0,
-                    if self.notes.is_open() {
-                        tokens.accent
-                    } else {
-                        tokens.text_muted
-                    },
-                ),
-                text("Notas").size(12).font(tokens.font_medium()),
-                horizontal_space(),
-                container(
-                    ui_text("Ctrl+Shift+N", tokens)
-                        .size(10)
-                        .color(tokens.text_muted),
-                )
-                .padding([1, 5])
-                .style(theme::shortcut_badge),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([7, 10])
-        .style(theme::nav_item_button(self.notes.is_open()))
-        .on_press(Message::ToggleNotes);
-
-        let settings_btn = button(
-            row![
-                icons::icon(
-                    Icon::Settings,
-                    14.0,
-                    if self.settings_open {
-                        tokens.accent
-                    } else {
-                        tokens.text_muted
-                    },
-                ),
-                text("Configurações").size(12).font(tokens.font_medium()),
-                horizontal_space(),
-                container(ui_text("Ctrl+,", tokens).size(10).color(tokens.text_muted))
-                    .padding([1, 5])
-                    .style(theme::shortcut_badge),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([7, 10])
-        .style(theme::nav_item_button(self.settings_open))
-        .on_press(Message::OpenSettings);
-
         let content = column![
             header,
             horizontal_rule(1).style(theme::subtle_rule),
@@ -2682,17 +2707,13 @@ impl OrbitApp {
                 .height(Length::Fill)
                 .style(theme::subtle_scrollbar),
             new_session_row,
-            horizontal_rule(1).style(theme::subtle_rule),
-            browser_btn,
-            notes_btn,
-            settings_btn,
         ]
         .spacing(10)
         .padding(14)
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(self.panel_widths().sidebar))
+            .width(Length::Fixed(248.0))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -2728,7 +2749,7 @@ impl OrbitApp {
             button(icons::icon(Icon::Close, 13.0, tokens.text_muted))
                 .padding([4, 4])
                 .style(theme::icon_ghost_button)
-                .on_press(Message::ToggleExplorer),
+                .on_press(Message::Shortcut(AppShortcut::ToggleSidebar)),
         ]
         .spacing(2)
         .align_y(Alignment::Center);
@@ -2947,7 +2968,7 @@ impl OrbitApp {
         }
 
         container(panel_col.padding(12))
-            .width(Length::Fixed(self.panel_widths().explorer))
+            .width(Length::Fixed(248.0))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -3095,10 +3116,15 @@ impl OrbitApp {
 
     fn view_main_pane(&self) -> Element<'_, Message> {
         let tab_bar = self.view_tab_bar();
-        let pane_header = self.view_pane_header();
 
         let body: Element<'_, Message> = if let Some(tab) = self.active_tab() {
-            if let Some(file_id) = tab.file_id() {
+            if let Some(kind) = tab.tool_kind() {
+                match kind {
+                    ToolTabKind::Notes => self.view_notes_panel(),
+                    ToolTabKind::Browser => self.view_browser_panel(),
+                    ToolTabKind::Orchestrator => self.view_orchestrator_tab(),
+                }
+            } else if let Some(file_id) = tab.file_id() {
                 self.view_file_editor(file_id)
             } else {
                 self.view_tab_panes(tab)
@@ -3107,14 +3133,15 @@ impl OrbitApp {
             self.view_empty_state()
         };
 
-        let mut pane_col = column![
-            tab_bar,
-            horizontal_rule(1).style(theme::subtle_rule),
-            pane_header,
-            horizontal_rule(1).style(theme::subtle_rule),
-        ]
-        .height(Length::Fill)
-        .width(Length::Fill);
+        let mut pane_col = column![tab_bar, horizontal_rule(1).style(theme::subtle_rule),]
+            .height(Length::Fill)
+            .width(Length::Fill);
+
+        if self.active_file_id().is_some() {
+            pane_col = pane_col
+                .push(self.view_pane_header())
+                .push(horizontal_rule(1).style(theme::subtle_rule));
+        }
 
         if let Some(notifications) = self.view_agent_notifications() {
             pane_col = pane_col.push(notifications);
@@ -3127,8 +3154,6 @@ impl OrbitApp {
 
     fn view_tab_bar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let main_pane = self.panel_widths().main_pane;
-        let compact_splits = main_pane < 680.0;
         let mut tabs_row = row![].spacing(6).align_y(Alignment::Center);
 
         if let Some(manager) = self.active_tabs() {
@@ -3142,14 +3167,40 @@ impl OrbitApp {
 
                 let mut label_row = row![].spacing(6).align_y(Alignment::Center);
 
-                if let Some(file_id) = tab.file_id() {
+                if let Some(kind) = tab.tool_kind() {
+                    let icon = match kind {
+                        ToolTabKind::Notes => Icon::FileMarkdown,
+                        ToolTabKind::Browser => Icon::Globe,
+                        ToolTabKind::Orchestrator => Icon::GitFork,
+                    };
+                    label_row = label_row
+                        .push(icons::icon(
+                            icon,
+                            14.0,
+                            if is_active {
+                                tokens.accent
+                            } else {
+                                tokens.text_muted
+                            },
+                        ))
+                        .push(
+                            text(title)
+                                .size(12)
+                                .font(if is_active {
+                                    tokens.font_medium()
+                                } else {
+                                    tokens.font_regular()
+                                })
+                                .wrapping(Wrapping::None),
+                        );
+                } else if let Some(file_id) = tab.file_id() {
                     let is_dirty = self
                         .editors
                         .get(&file_id)
                         .is_some_and(EditorDocument::is_dirty);
                     label_row = label_row.push(icons::icon(
-                        Icon::File,
-                        13.0,
+                        Icon::FileCode,
+                        14.0,
                         if is_active {
                             tokens.accent
                         } else {
@@ -3178,7 +3229,7 @@ impl OrbitApp {
                     };
                     label_row = label_row
                         .push(status_dot(dot_color, 6.0))
-                        .push(icons::icon(Icon::Agent, 13.0, color))
+                        .push(icons::icon(Icon::Agent, 14.0, color))
                         .push(
                             text(title)
                                 .size(12)
@@ -3193,7 +3244,7 @@ impl OrbitApp {
                     label_row = label_row
                         .push(icons::icon(
                             Icon::Terminal,
-                            13.0,
+                            14.0,
                             if is_active {
                                 tokens.accent
                             } else {
@@ -3264,98 +3315,44 @@ impl OrbitApp {
             .style(theme::subtle_scrollbar)
             .width(Length::Fill);
 
-        let open_file_btn = button(
-            row![
-                icons::icon(Icon::File, 13.0, tokens.text_secondary),
-                text("Arquivo")
-                    .size(11)
-                    .font(tokens.font_medium())
-                    .wrapping(Wrapping::None),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([5, 9])
-        .style(theme::secondary_button)
-        .on_press(Message::QuickOpenToggle);
-
-        let new_agent_btn = button(
-            row![
-                icons::icon(Icon::Agent, 13.0, tokens.accent_soft),
-                text("Agente")
-                    .size(11)
-                    .font(tokens.font_medium())
-                    .wrapping(Wrapping::None),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([5, 9])
-        .style(theme::secondary_button)
-        .on_press(Message::OpenAgentPicker);
-
-        let split_v_content: Element<'_, Message> = if compact_splits {
-            icons::icon(Icon::SplitVertical, 13.0, tokens.text_secondary)
-        } else {
-            row![
-                icons::icon(Icon::SplitVertical, 13.0, tokens.text_secondary),
-                ui_text("Split V", tokens).size(11).wrapping(Wrapping::None),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center)
-            .into()
-        };
-        let split_v_btn = button(split_v_content)
-            .padding(if compact_splits { [5, 7] } else { [5, 8] })
-            .style(theme::secondary_button)
-            .on_press(Message::SplitVertical);
-
-        let split_h_content: Element<'_, Message> = if compact_splits {
-            icons::icon(Icon::SplitHorizontal, 13.0, tokens.text_secondary)
-        } else {
-            row![
-                icons::icon(Icon::SplitHorizontal, 13.0, tokens.text_secondary),
-                ui_text("Split H", tokens).size(11).wrapping(Wrapping::None),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center)
-            .into()
-        };
-        let split_h_btn = button(split_h_content)
-            .padding(if compact_splits { [5, 7] } else { [5, 8] })
-            .style(theme::secondary_button)
-            .on_press(Message::SplitHorizontal);
-
-        let palette_btn = button(
-            row![
-                icons::icon(Icon::Command, 13.0, tokens.text_secondary),
-                text("Ctrl+K")
-                    .size(11)
-                    .font(tokens.font_medium())
-                    .wrapping(Wrapping::None),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([5, 9])
-        .style(theme::secondary_button)
-        .on_press(Message::PaletteOpen);
-
-        let bar = row![
-            tabs_scroll,
-            open_file_btn,
-            new_agent_btn,
-            split_v_btn,
-            split_h_btn,
-            palette_btn
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
+        let bar = row![tabs_scroll].align_y(Alignment::Center);
 
         container(bar)
-            .padding([6, 12])
+            .padding([2, 8])
+            .height(Length::Fixed(36.0))
             .width(Length::Fill)
             .style(theme::tab_bar_container)
+            .into()
+    }
+
+    fn view_orchestrator_tab(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let content = column![
+            icons::icon(Icon::GitFork, 24.0, tokens.text_muted),
+            text("Orquestrador")
+                .size(15)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            ui_text(
+                "Escolha um agente para iniciar uma execução. O grafo de execução permanece disponível na próxima etapa.",
+                tokens,
+            )
+            .size(12)
+            .color(tokens.text_secondary),
+            button(ui_text("Nova tarefa com IA", tokens).size(12))
+                .padding([8, 14])
+                .style(theme::primary_button)
+                .on_press(Message::OpenAgentPicker),
+        ]
+        .spacing(10)
+        .align_x(Alignment::Center);
+
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(24)
             .into()
     }
 
@@ -4369,15 +4366,9 @@ impl OrbitApp {
 
     fn view_empty_state(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let ws = self.active_workspace();
-        let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
-        let ws_cwd = ws
-            .map(|w| shorten_cwd(&w.cwd.display().to_string()))
-            .unwrap_or_else(|| ".".to_string());
-
         let brand_hero = column![
             container(icons::orbit_mark(
-                42.0,
+                40.0,
                 tokens.accent,
                 tokens.text_primary,
                 tokens.accent_soft,
@@ -4385,141 +4376,126 @@ impl OrbitApp {
             .padding(10)
             .style(theme::brand_badge),
             text("Bem-vindo ao Orbit")
-                .size(20)
+                .size(22)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
-            row![
-                icons::icon(Icon::Folder, 13.0, tokens.text_muted),
-                text(ws_name)
-                    .size(12)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_secondary),
-                ui_text("·", tokens).size(12).color(tokens.text_muted),
-                text(ws_cwd)
-                    .size(12)
-                    .font(FONT_REGULAR)
-                    .color(tokens.text_muted),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+            ui_text(
+                "Terminal, arquivos, notas e agentes de IA em um só lugar.",
+                tokens,
+            )
+            .size(13)
+            .color(tokens.text_secondary),
         ]
-        .spacing(8)
+        .spacing(7)
         .align_x(Alignment::Center);
 
-        let action_buttons = row![
+        let project_card = |icon, title: &'static str, description: &'static str, message| {
             button(
-                row![
-                    icons::icon(Icon::Terminal, 14.0, tokens.on_accent),
-                    text("Nova aba").size(13).font(tokens.font_medium()),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding([9, 16])
-            .style(theme::primary_button)
-            .on_press(Message::NewTab),
-            button(
-                row![
-                    icons::icon(Icon::Agent, 14.0, tokens.accent_soft),
-                    text("Novo agente").size(13).font(tokens.font_medium()),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding([9, 14])
-            .style(theme::secondary_button)
-            .on_press(Message::OpenAgentPicker),
-            button(
-                row![
-                    icons::icon(Icon::Command, 14.0, tokens.text_secondary),
-                    text("Comandos").size(13).font(tokens.font_medium()),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding([9, 14])
-            .style(theme::secondary_button)
-            .on_press(Message::PaletteOpen),
-            button(
-                row![
-                    icons::icon(Icon::Settings, 14.0, tokens.text_secondary),
-                    ui_text("Configurações", tokens).size(13),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding([9, 14])
-            .style(theme::secondary_button)
-            .on_press(Message::OpenSettings),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        let shortcut_row = |keys: &'static str, label: &'static str| {
-            row![
-                ui_text(label, tokens).size(12).color(tokens.text_secondary),
-                horizontal_space(),
                 container(
-                    text(keys)
-                        .size(10)
-                        .font(FONT_REGULAR)
-                        .color(tokens.text_secondary),
+                    column![
+                        icons::icon(icon, 20.0, tokens.accent),
+                        text(title)
+                            .size(12)
+                            .font(tokens.font_medium())
+                            .color(tokens.text_primary),
+                        ui_text(description, tokens)
+                            .size(11)
+                            .color(tokens.text_muted),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Start),
                 )
-                .padding([2, 7])
-                .style(theme::shortcut_badge),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(12),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(116.0))
+            .style(theme::secondary_button)
+            .on_press(message)
         };
-
-        let left_shortcuts = column![
-            shortcut_row("Ctrl+T", "Nova aba de shell"),
-            shortcut_row("Ctrl+P", "Abrir arquivo (fuzzy)"),
-            shortcut_row("Ctrl+Shift+D", "Split vertical"),
-            shortcut_row("Ctrl+Shift+E", "Split horizontal"),
-            shortcut_row("Ctrl+W", "Fechar painel / aba"),
+        let actions = row![
+            project_card(
+                Icon::FolderOpen,
+                "Abrir pasta do projeto",
+                "Criar um workspace local",
+                Message::ToggleNewWorkspaceForm,
+            ),
+            project_card(
+                Icon::Terminal,
+                "Novo terminal rápido",
+                "Abrir um shell imediatamente",
+                Message::NewTab,
+            ),
+            project_card(
+                Icon::GitFork,
+                "Orquestrar tarefa com IA",
+                "Escolher um agente para começar",
+                Message::OpenAgentPicker,
+            ),
         ]
-        .spacing(8)
+        .spacing(12)
         .width(Length::Fill);
 
-        let right_shortcuts = column![
-            shortcut_row("Ctrl+Shift+A", "Abrir agente local"),
-            shortcut_row("Ctrl+O", "Abrir arquivo do disco"),
-            shortcut_row("Ctrl+Shift+B", "Alternar modo blocos"),
-            shortcut_row("Ctrl+K", "Paleta de comandos"),
-            shortcut_row("Ctrl+,", "Configurações"),
-        ]
-        .spacing(8)
-        .width(Length::Fill);
+        let mut recent = column![].spacing(4);
+        for workspace in self.workspaces.iter().rev().take(4) {
+            let path = shorten_cwd(&workspace.cwd.display().to_string());
+            recent = recent.push(
+                button(
+                    row![
+                        icons::icon(Icon::Folder, 14.0, tokens.text_muted),
+                        column![
+                            text(workspace.name.clone())
+                                .size(12)
+                                .font(tokens.font_medium())
+                                .color(tokens.text_primary),
+                            ui_text(path, tokens).size(10).color(tokens.text_muted),
+                        ]
+                        .spacing(2),
+                        horizontal_space(),
+                        icons::icon(Icon::ChevronRight, 12.0, tokens.text_muted),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(theme::nav_item_button(
+                    workspace.id == self.active_workspace,
+                ))
+                .on_press(Message::SelectWorkspace(workspace.id)),
+            );
+        }
 
-        let shortcuts_panel = container(
-            column![
-                row![
-                    icons::icon(Icon::Keyboard, 13.0, tokens.text_muted),
-                    text("ATALHOS ESSENCIAIS")
+        let mut welcome = column![brand_hero, actions]
+            .spacing(22)
+            .align_x(Alignment::Center);
+        if !self.workspaces.is_empty() {
+            welcome = welcome.push(
+                column![
+                    text("PROJETOS RECENTES")
                         .size(10)
                         .font(tokens.font_semibold())
                         .color(tokens.text_muted),
+                    recent,
                 ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-                horizontal_rule(1).style(theme::subtle_rule),
-                row![left_shortcuts, right_shortcuts].spacing(24),
-            ]
-            .spacing(10),
-        )
-        .padding(14)
-        .width(Length::Fill)
-        .style(theme::welcome_shortcuts_panel);
+                .spacing(8)
+                .width(Length::Fill),
+            );
+        }
+        welcome = welcome.push(
+            ui_text(
+                "Pressione Ctrl+K a qualquer momento para buscar comandos, arquivos ou ações.",
+                tokens,
+            )
+            .size(11)
+            .color(tokens.text_muted),
+        );
 
-        let card = container(
-            column![brand_hero, action_buttons, shortcuts_panel]
-                .spacing(18)
-                .align_x(Alignment::Center),
-        )
-        .padding(28)
-        .width(Length::Fixed(580.0))
-        .style(theme::empty_state_card);
+        let card = container(welcome.spacing(20).align_x(Alignment::Center))
+            .padding(32)
+            .width(Length::Fixed(680.0))
+            .style(theme::empty_state_card);
 
         container(card)
             .width(Length::Fill)
@@ -5777,6 +5753,14 @@ impl OrbitApp {
                 }
                 Task::none()
             }
+            AppShortcut::ToggleSidebar => {
+                self.sidebar_visible = !self.sidebar_visible;
+                Task::none()
+            }
+            AppShortcut::ToggleInspector => {
+                self.inspector_visible = !self.inspector_visible;
+                Task::none()
+            }
             AppShortcut::OpenAgentPicker => {
                 if self.agent_picker_open {
                     self.agent_picker_open = false;
@@ -5818,13 +5802,13 @@ impl OrbitApp {
                 Task::none()
             }
             AppShortcut::FindInFile => self.open_find_in_active_editor(),
-            AppShortcut::ToggleExplorer => self.execute_command(Command::ToggleExplorer),
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::ToggleBrowser => self.execute_command(Command::ToggleBrowser),
             AppShortcut::SelectTab(index) => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.select_tab_index(index);
                 }
+                self.sync_active_tool_tab();
                 self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
                 self.persist_state();
@@ -5854,6 +5838,7 @@ impl OrbitApp {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.next_tab();
                 }
+                self.sync_active_tool_tab();
                 self.acknowledge_focused_agent();
                 self.persist_state();
             }
@@ -5861,6 +5846,7 @@ impl OrbitApp {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.prev_tab();
                 }
+                self.sync_active_tool_tab();
                 self.acknowledge_focused_agent();
                 self.persist_state();
             }
@@ -5914,22 +5900,35 @@ impl OrbitApp {
             Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
             Command::SaveFile => self.save_active_editor(),
             Command::FindInFile => task = self.open_find_in_active_editor(),
+            Command::ToggleSidebar => {
+                self.sidebar_visible = !self.sidebar_visible;
+            }
+            Command::ToggleInspector => {
+                self.inspector_visible = !self.inspector_visible;
+            }
             Command::ToggleExplorer => {
-                self.explorer.toggle();
+                if self.active_activity == ActivityItem::Files {
+                    self.sidebar_visible = !self.sidebar_visible;
+                } else {
+                    self.active_activity = ActivityItem::Files;
+                    self.sidebar_visible = true;
+                }
+                if !self.explorer.is_open() {
+                    self.explorer.toggle();
+                }
                 self.persist_state();
             }
             Command::ToggleNotes => {
-                self.notes.toggle_open();
-                if self.notes.is_open() {
-                    self.notes.rescan(&self.config.vaults);
-                }
+                self.active_activity = ActivityItem::Notes;
+                self.open_tool_tab(ToolTabKind::Notes);
+                self.notes.set_open(true);
+                self.notes.rescan(&self.config.vaults);
                 self.persist_state();
             }
             Command::ToggleBrowser => {
-                let opened = self.browser.toggle_open();
-                if opened {
-                    task = text_input::focus(text_input::Id::new("orbit-browser-address-input"));
-                }
+                self.active_activity = ActivityItem::Browser;
+                self.open_tool_tab(ToolTabKind::Browser);
+                task = text_input::focus(text_input::Id::new("orbit-browser-address-input"));
             }
             Command::OpenProjectNote => {
                 self.open_project_note_in_panel();
@@ -5938,6 +5937,8 @@ impl OrbitApp {
                 self.open_daily_note_in_panel();
             }
             Command::CreateNote => {
+                self.active_activity = ActivityItem::Notes;
+                self.open_tool_tab(ToolTabKind::Notes);
                 self.notes.set_open(true);
                 self.notes.begin_create_note();
                 task = text_input::focus(text_input::Id::new("orbit-notes-new-input"));
@@ -6808,10 +6809,19 @@ impl OrbitApp {
 
         for ws in &self.workspaces {
             let mut persisted_tabs = Vec::new();
-            let active_tab_index = self
-                .workspace_tabs
-                .get(&ws.id)
-                .and_then(TabManager::active_index);
+            let candidate_active_tab_index = self.workspace_tabs.get(&ws.id).and_then(|manager| {
+                let active_index = manager.active_index()?;
+                let active_tab = manager.tabs().get(active_index)?;
+                let preceding_persisted = manager.tabs()[..active_index]
+                    .iter()
+                    .filter(|tab| tab.tool_kind().is_none())
+                    .count();
+                Some(if active_tab.tool_kind().is_some() {
+                    preceding_persisted.saturating_sub(1)
+                } else {
+                    preceding_persisted
+                })
+            });
 
             if let Some(tab_mgr) = self.workspace_tabs.get(&ws.id) {
                 for tab in tab_mgr.tabs() {
@@ -6867,6 +6877,10 @@ impl OrbitApp {
                     }
                 }
             }
+
+            let active_tab_index = candidate_active_tab_index
+                .filter(|_| !persisted_tabs.is_empty())
+                .map(|index| index.min(persisted_tabs.len() - 1));
 
             persisted_workspaces.push(PersistedWorkspace {
                 id: ws.id,
@@ -8227,7 +8241,10 @@ impl OrbitApp {
                 }
                 match self.notes.open_wikilink(&note) {
                     Ok(_) => {
+                        self.active_activity = ActivityItem::Notes;
+                        self.open_tool_tab(ToolTabKind::Notes);
                         self.notes.set_open(true);
+                        self.sync_terminal_focus();
                         self.persist_state();
                         self.block_notice = Some(format!("Abrindo nota [[{note}]]"));
                     }
@@ -8250,13 +8267,18 @@ impl OrbitApp {
             }
         };
 
+        if !external {
+            self.active_activity = ActivityItem::Browser;
+            self.open_tool_tab(ToolTabKind::Browser);
+            self.sync_terminal_focus();
+        }
+
         if !external && BrowserState::has_native_backend() {
             if let Err(err) = self.browser.navigate(&normalized) {
                 self.browser.error = Some(err.clone());
                 self.block_notice = Some(err);
                 return;
             }
-            self.browser.set_open(true);
             self.dispatch_browser_url(&normalized);
             return;
         }
@@ -8763,6 +8785,8 @@ impl OrbitApp {
     }
 
     fn open_project_note_in_panel(&mut self) {
+        self.active_activity = ActivityItem::Notes;
+        self.open_tool_tab(ToolTabKind::Notes);
         let ws_name = self
             .active_workspace()
             .map(|w| w.name.clone())
@@ -8781,6 +8805,8 @@ impl OrbitApp {
     }
 
     fn open_daily_note_in_panel(&mut self) {
+        self.active_activity = ActivityItem::Notes;
+        self.open_tool_tab(ToolTabKind::Notes);
         self.notes.set_open(true);
         match self.notes.open_daily_note(&self.config.vaults) {
             Ok(_) => {
@@ -8820,10 +8846,6 @@ impl OrbitApp {
                 .padding([4, 5])
                 .style(theme::icon_ghost_button)
                 .on_press(Message::NotesRescan),
-            button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
-                .padding([4, 5])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::ToggleNotes),
         ]
         .spacing(5)
         .align_y(Alignment::Center);
@@ -8873,7 +8895,7 @@ impl OrbitApp {
             .height(Length::Fill);
 
             return container(empty_state)
-                .width(Length::Fixed(self.panel_widths().notes))
+                .width(Length::Fill)
                 .height(Length::Fill)
                 .style(theme::sidebar_container)
                 .into();
@@ -9243,7 +9265,7 @@ impl OrbitApp {
         }
 
         container(panel_col.padding(12).height(Length::Fill))
-            .width(Length::Fixed(self.panel_widths().notes))
+            .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -9276,7 +9298,7 @@ impl OrbitApp {
             button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
                 .padding([4, 5])
                 .style(theme::icon_ghost_button)
-                .on_press(Message::ToggleBrowser),
+                .on_press(Message::Shortcut(AppShortcut::ClosePane)),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -9563,7 +9585,7 @@ impl OrbitApp {
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(self.panel_widths().browser))
+            .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()

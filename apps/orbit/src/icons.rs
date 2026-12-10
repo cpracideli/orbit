@@ -11,8 +11,6 @@ pub enum Icon {
     Folder,
     Plus,
     Close,
-    SplitVertical,
-    SplitHorizontal,
     Command,
     Settings,
     ChevronLeft,
@@ -26,7 +24,6 @@ pub enum Icon {
     Clear,
     Blocks,
     Alert,
-    Keyboard,
     File,
     Save,
     Search,
@@ -60,8 +57,6 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Folder,
     Icon::Plus,
     Icon::Close,
-    Icon::SplitVertical,
-    Icon::SplitHorizontal,
     Icon::Command,
     Icon::Settings,
     Icon::ChevronLeft,
@@ -75,7 +70,6 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Clear,
     Icon::Blocks,
     Icon::Alert,
-    Icon::Keyboard,
     Icon::File,
     Icon::Save,
     Icon::Search,
@@ -217,26 +211,6 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                     b.line_to(p(4.2, 11.8));
                 });
                 frame.stroke(&x_path, stroke);
-            }
-            Icon::SplitVertical => {
-                let rect =
-                    Path::rounded_rectangle(p(2.0, 2.5), sz(12.0, 11.0), (2.0 * scale).into());
-                frame.stroke(&rect, stroke);
-                let divider = Path::new(|b| {
-                    b.move_to(p(8.0, 2.5));
-                    b.line_to(p(8.0, 13.5));
-                });
-                frame.stroke(&divider, stroke);
-            }
-            Icon::SplitHorizontal => {
-                let rect =
-                    Path::rounded_rectangle(p(2.0, 2.5), sz(12.0, 11.0), (2.0 * scale).into());
-                frame.stroke(&rect, stroke);
-                let divider = Path::new(|b| {
-                    b.move_to(p(2.0, 8.0));
-                    b.line_to(p(14.0, 8.0));
-                });
-                frame.stroke(&divider, stroke);
             }
             Icon::Command => {
                 // Crisp search / command palette lens
@@ -389,22 +363,6 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&stem, stroke);
                 frame.fill(&Path::circle(p(8.0, 11.2), 0.9 * scale), self.color);
-            }
-            Icon::Keyboard => {
-                let board =
-                    Path::rounded_rectangle(p(1.8, 3.6), sz(12.4, 8.8), (1.8 * scale).into());
-                frame.stroke(&board, stroke);
-                let keys = Path::new(|b| {
-                    b.move_to(p(4.4, 6.6));
-                    b.line_to(p(5.2, 6.6));
-                    b.move_to(p(7.6, 6.6));
-                    b.line_to(p(8.4, 6.6));
-                    b.move_to(p(10.8, 6.6));
-                    b.line_to(p(11.6, 6.6));
-                    b.move_to(p(5.2, 9.8));
-                    b.line_to(p(10.8, 9.8));
-                });
-                frame.stroke(&keys, stroke);
             }
             Icon::File => {
                 // Clean document outline with folded corner and two text lines
@@ -890,7 +848,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 45);
+        assert_eq!(ALL_ICONS.len(), 42);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

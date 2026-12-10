@@ -27,7 +27,6 @@ pub enum BrowserEvent {
 /// feature is disabled so the panel UI and unit tests work identically everywhere.
 #[derive(Debug, Clone)]
 pub struct BrowserState {
-    open: bool,
     pub address_input: String,
     current_url: Option<String>,
     page_title: Option<String>,
@@ -47,7 +46,6 @@ impl Default for BrowserState {
 impl BrowserState {
     pub fn new() -> Self {
         Self {
-            open: false,
             address_input: String::new(),
             current_url: None,
             page_title: None,
@@ -62,19 +60,6 @@ impl BrowserState {
     /// Returns `true` when this binary was compiled with the native WebView backend enabled.
     pub const fn has_native_backend() -> bool {
         cfg!(all(feature = "browser", target_os = "windows"))
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    pub fn set_open(&mut self, open: bool) {
-        self.open = open;
-    }
-
-    pub fn toggle_open(&mut self) -> bool {
-        self.open = !self.open;
-        self.open
     }
 
     pub fn current_url(&self) -> Option<&str> {

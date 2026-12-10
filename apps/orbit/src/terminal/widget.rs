@@ -371,7 +371,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     return event::Status::Ignored;
                 }
                 if let Some(sc) = crate::shortcuts::match_shortcut(&key, &modified_key, modifiers) {
-                    let should_intercept = !sc.is_editor_only()
+                    let should_intercept = !sc.is_terminal_passthrough()
                         && (!sc.is_block_navigation() || self.effective_blocks_mode());
                     if should_intercept {
                         return event::Status::Ignored;

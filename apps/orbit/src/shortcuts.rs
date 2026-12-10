@@ -13,6 +13,8 @@ pub enum AppShortcut {
     /// Switch to the tab at the given 0-based index (`Ctrl+1` => `0` .. `Ctrl+9` => `8`).
     SelectTab(usize),
     ToggleCommandPalette,
+    ToggleSidebar,
+    ToggleInspector,
     ToggleSettings,
     OpenAgentPicker,
     ToggleBlocksMode,
@@ -22,7 +24,6 @@ pub enum AppShortcut {
     OpenFileDialog,
     SaveFile,
     FindInFile,
-    ToggleExplorer,
     ToggleNotes,
     ToggleBrowser,
 }
@@ -36,12 +37,12 @@ impl AppShortcut {
         matches!(self, Self::SelectPrevBlock | Self::SelectNextBlock)
     }
 
-    /// Returns `true` for shortcuts that only apply to text editor tabs (`Ctrl+S` / `Ctrl+F`).
-    ///
-    /// When a terminal tab is focused, these chords pass through directly to the PTY so
-    /// shell readline and TUI apps keep their native bindings.
-    pub fn is_editor_only(self) -> bool {
-        matches!(self, Self::SaveFile | Self::FindInFile)
+    /// Returns `true` for shortcuts that must pass through when a terminal has focus.
+    pub fn is_terminal_passthrough(self) -> bool {
+        matches!(
+            self,
+            Self::SaveFile | Self::FindInFile | Self::ToggleSidebar | Self::ToggleInspector
+        )
     }
 }
 
@@ -123,7 +124,10 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
         return Some(AppShortcut::FindInFile);
     }
     if is_char_key(key, modified_key, 'b') {
-        return Some(AppShortcut::ToggleExplorer);
+        return Some(AppShortcut::ToggleSidebar);
+    }
+    if is_char_key(key, modified_key, 'i') {
+        return Some(AppShortcut::ToggleInspector);
     }
     if is_char_key(key, modified_key, ',') {
         return Some(AppShortcut::ToggleSettings);
@@ -272,13 +276,18 @@ mod tests {
         );
         assert_eq!(
             match_shortcut(&char_key("b"), &char_key("b"), ctrl),
-            Some(AppShortcut::ToggleExplorer)
+            Some(AppShortcut::ToggleSidebar)
         );
-        assert!(AppShortcut::SaveFile.is_editor_only());
-        assert!(AppShortcut::FindInFile.is_editor_only());
-        assert!(!AppShortcut::QuickOpenFile.is_editor_only());
-        assert!(!AppShortcut::OpenFileDialog.is_editor_only());
-        assert!(!AppShortcut::ToggleExplorer.is_editor_only());
+        assert_eq!(
+            match_shortcut(&char_key("i"), &char_key("i"), ctrl),
+            Some(AppShortcut::ToggleInspector)
+        );
+        assert!(AppShortcut::SaveFile.is_terminal_passthrough());
+        assert!(AppShortcut::FindInFile.is_terminal_passthrough());
+        assert!(!AppShortcut::QuickOpenFile.is_terminal_passthrough());
+        assert!(!AppShortcut::OpenFileDialog.is_terminal_passthrough());
+        assert!(AppShortcut::ToggleSidebar.is_terminal_passthrough());
+        assert!(AppShortcut::ToggleInspector.is_terminal_passthrough());
     }
 
     #[test]

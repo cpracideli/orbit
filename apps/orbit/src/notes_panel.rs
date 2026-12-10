@@ -58,11 +58,6 @@ impl NotesPanel {
         self.open = open;
     }
 
-    pub fn toggle_open(&mut self) -> bool {
-        self.open = !self.open;
-        self.open
-    }
-
     pub fn index(&self) -> &VaultIndex {
         &self.index
     }

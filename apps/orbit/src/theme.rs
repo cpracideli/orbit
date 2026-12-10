@@ -1111,20 +1111,6 @@ pub fn empty_state_card(theme: &Theme) -> container::Style {
     }
 }
 
-pub fn welcome_shortcuts_panel(theme: &Theme) -> container::Style {
-    let t = tokens_from_theme(theme);
-    container::Style {
-        background: Some(Background::Color(t.bg_root)),
-        border: Border {
-            color: t.border_subtle,
-            width: 1.0,
-            radius: t.radius_md().into(),
-        },
-        text_color: Some(t.text_primary),
-        ..Default::default()
-    }
-}
-
 pub fn sidebar_empty_card(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
