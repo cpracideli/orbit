@@ -33,6 +33,8 @@ const devicePublic = publicKey(deviceSecret);
 const desktopId = identityId(desktopPublic);
 const deviceId = identityId(devicePublic);
 const code = "AB12-CD34";
+// Any 65-byte uncompressed-point-shaped value works: the browser API is mocked.
+const vapidPublic = new Uint8Array(65).fill(4);
 
 class MockPeer {
   constructor(socket, onText) {
@@ -41,6 +43,7 @@ class MockPeer {
     this.buffer = Buffer.alloc(0);
     socket.on("data", (chunk) => this.consume(chunk));
     socket.on("close", () => {});
+    socket.on("error", () => {});
   }
 
   send(value) {
@@ -108,6 +111,7 @@ class MockPeer {
 class MockRelay {
   constructor() {
     this.received = [];
+    this.pushFrames = [];
     this.peer = null;
     this.session = null;
     this.deviceEphPublic = null;
@@ -127,6 +131,11 @@ class MockRelay {
 
   async serve(request, response) {
     const urlPath = new URL(request.url, "http://localhost").pathname;
+    if (urlPath === "/push/public-key") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ public_key: b64url(vapidPublic) }));
+      return;
+    }
     const relative = urlPath === "/" || urlPath === "/pair" ? "index.html" : urlPath.slice(1);
     const file = resolve(webRoot, normalize(relative));
     if (file !== webRoot && !file.startsWith(`${webRoot}${sep}`)) {
@@ -213,6 +222,11 @@ class MockRelay {
         device_id: deviceId,
         desktop_ephemeral_key: b64url(publicKey(desktopEphemeralSecret)),
       });
+      return;
+    }
+    if (message.type === "register_push") {
+      this.pushFrames.push(message);
+      this.peer.send({ type: "push_registered" });
       return;
     }
     if (message.type === "envelope") {
@@ -391,6 +405,128 @@ test("PWA shell opens from cache when the network is offline", { timeout: 60000 
     await page.goto(`${baseUrl}/pair`);
     await page.getByRole("heading", { name: "Orbit Remoto" }).waitFor();
     await context.setOffline(false);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("PWA offers notifications, subscribes with the relay VAPID key and registers it", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    await context.addInitScript(() => {
+      // Mock the browser push stack: no real push service in headless tests.
+      window.__push = { subscribeCalls: [], unsubscribed: 0 };
+      let permission = "default";
+      Object.defineProperty(Notification, "permission", { get: () => permission, configurable: true });
+      Notification.requestPermission = async () => { permission = "granted"; return permission; };
+      let current = null;
+      PushManager.prototype.getSubscription = async () => current;
+      PushManager.prototype.subscribe = async function subscribe(options) {
+        window.__push.subscribeCalls.push({
+          userVisibleOnly: options.userVisibleOnly,
+          key: Array.from(new Uint8Array(options.applicationServerKey)),
+        });
+        current = {
+          endpoint: "https://push.example.test/send/abc",
+          options: { applicationServerKey: options.applicationServerKey },
+          toJSON: () => ({
+            endpoint: "https://push.example.test/send/abc",
+            keys: { p256dh: "B".repeat(87), auth: "a".repeat(22) },
+          }),
+          unsubscribe: async () => { window.__push.unsubscribed += 1; current = null; return true; },
+        };
+        return current;
+      };
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: /Conectar com QR/ }).click();
+    await page.getByRole("heading", { name: "Workspaces" }).waitFor();
+
+    // Button only shows because PushManager exists; nothing is sent before the click.
+    const enable = page.getByRole("button", { name: "Ativar notificações" });
+    await enable.waitFor();
+    assert.equal(relay.pushFrames.length, 0);
+    await enable.click();
+
+    await page.getByRole("button", { name: "Notificações ativas" }).waitFor();
+    for (let attempt = 0; attempt < 100 && !relay.pushFrames.length; attempt += 1) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+    }
+    assert.equal(relay.pushFrames.length, 1);
+    assert.deepEqual(relay.pushFrames[0], {
+      type: "register_push",
+      subscription: {
+        endpoint: "https://push.example.test/send/abc",
+        p256dh: "B".repeat(87),
+        auth: "a".repeat(22),
+      },
+    });
+    const calls = await page.evaluate(() => window.__push.subscribeCalls);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].userVisibleOnly, true);
+    assert.deepEqual(calls[0].key, Array.from(vapidPublic));
+
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("service worker shows a generic notification on push", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    await page.goto(baseUrl);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    const shown = await worker.evaluate(async () => {
+      const calls = [];
+      const original = self.registration.showNotification.bind(self.registration);
+      self.registration.showNotification = async (title, options) => { calls.push({ title, options }); };
+      self.dispatchEvent(Object.assign(new Event("push"), { waitUntil: (promise) => promise, data: null }));
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+      self.registration.showNotification = original;
+      return calls;
+    });
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0].title, "Orbit Remoto");
+    assert.equal(shown[0].options.body, "Uma sessão do seu desktop precisa de você");
+    assert.equal(shown[0].options.tag, "orbit-remote");
+    assert.equal(shown[0].options.icon, "./icon-192.png");
+    assert.equal(shown[0].options.data.url, "/index.html");
+    const caches = await page.evaluate(() => caches.keys());
+    assert.ok(caches.includes("orbit-remote-shell-v2"));
   } finally {
     await browser.close();
     await relay.close();

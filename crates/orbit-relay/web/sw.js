@@ -1,9 +1,10 @@
-const CACHE = "orbit-remote-shell-v1";
+const CACHE = "orbit-remote-shell-v2";
 const SHELL = [
   "./",
   "./index.html",
   "./app.js",
   "./crypto.js",
+  "./push.js",
   "./vendor/noble-crypto.js",
   "./manifest.webmanifest",
   "./icon.svg",
@@ -41,4 +42,32 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
+});
+
+// Web Push: the relay sends content-free wake-ups (no payload), so the text is
+// generic. Browsers require a visible notification for every push, so we always
+// show one; the shared tag makes a new one replace the previous.
+self.addEventListener("push", (event) => {
+  event.waitUntil(self.registration.showNotification("Orbit Remoto", {
+    body: "Uma sessão do seu desktop precisa de você",
+    icon: "./icon-192.png",
+    badge: "./icon-192.png",
+    tag: "orbit-remote",
+    renotify: true,
+    data: { url: "/index.html" },
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data?.url ?? "/index.html", self.registration.scope).href;
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const existing = windows.find((client) => new URL(client.url).origin === new URL(target).origin);
+    if (existing) {
+      await existing.focus();
+      return;
+    }
+    await self.clients.openWindow(target);
+  })());
 });

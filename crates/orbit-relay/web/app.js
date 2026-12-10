@@ -10,6 +10,13 @@ import {
   randomKey,
   toWebSocketUrl,
 } from "./crypto.js";
+import {
+  base64UrlToBytes,
+  pushSupported,
+  registerFrame,
+  relayHttpBase,
+  sameKey,
+} from "./push.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $("#app");
@@ -31,6 +38,9 @@ const state = {
   screen: "pairing",
   error: "",
   busy: false,
+  pushEnabled: false,
+  pushRegistered: false,
+  pushHint: "",
 };
 
 const icons = {
@@ -44,6 +54,7 @@ const icons = {
   send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   monitor: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
 };
 
@@ -312,6 +323,82 @@ async function refreshDesktops() {
     .map((record) => record.value);
 }
 
+function pushPermission() {
+  return typeof Notification === "undefined" ? "denied" : Notification.permission;
+}
+
+// Registers (or refreshes) this phone's push subscription with the relay. The
+// relay keeps subscriptions in memory only, so this runs on every connection.
+async function syncPush() {
+  if (!state.pushEnabled || !pushSupported(window) || pushPermission() !== "granted") return;
+  const socket = state.socket;
+  if (!socket || socket.readyState !== WebSocket.OPEN || !state.desktop) return;
+  try {
+    const base = relayHttpBase(state.desktop.relayUrl);
+    const response = await fetch(`${base}/push/public-key`, { cache: "no-store" });
+    if (!response.ok) throw new Error("public key unavailable");
+    const key = base64UrlToBytes((await response.json()).public_key);
+    const registration = await navigator.serviceWorker.ready;
+    let subscription = await registration.pushManager.getSubscription();
+    if (subscription && !sameKey(subscription.options?.applicationServerKey, key)) {
+      await subscription.unsubscribe();
+      subscription = null;
+    }
+    subscription ??= await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: key,
+    });
+    socketMessage(socket, registerFrame(subscription));
+    state.pushHint = "";
+  } catch (error) {
+    console.warn("Web Push subscription failed", error);
+    state.pushHint = "Não foi possível ativar as notificações agora.";
+    render();
+  }
+}
+
+async function enablePush() {
+  if (!pushSupported(window)) return;
+  // requestPermission must run inside the click gesture, before other awaits.
+  const permission = pushPermission() === "default"
+    ? await Notification.requestPermission()
+    : pushPermission();
+  if (permission !== "granted") {
+    state.pushHint = "Notificações bloqueadas. Libere nas configurações do navegador.";
+    render();
+    return;
+  }
+  state.pushEnabled = true;
+  state.pushHint = "";
+  await dbPut({ key: "push", value: { enabled: true } });
+  render();
+  await syncPush();
+}
+
+async function disablePush() {
+  state.pushEnabled = false;
+  state.pushRegistered = false;
+  state.pushHint = "";
+  await dbPut({ key: "push", value: { enabled: false } });
+  try {
+    if (state.socket?.readyState === WebSocket.OPEN) socketMessage(state.socket, { type: "unregister_push" });
+    const registration = await navigator.serviceWorker.ready;
+    await (await registration.pushManager.getSubscription())?.unsubscribe();
+  } catch (error) {
+    console.warn("Web Push unsubscribe failed", error);
+  }
+  render();
+}
+
+function renderPushControl() {
+  if (!pushSupported(window)) return "";
+  const hint = state.pushHint ? `<small class="push-hint">${escapeHtml(state.pushHint)}</small>` : "";
+  const control = state.pushEnabled
+    ? `<button class="push-chip on" data-action="push-disable" aria-pressed="true">${icon("bell")} Notificações ativas</button>`
+    : `<button class="push-chip" data-action="push-enable" aria-pressed="false">${icon("bell")} Ativar notificações</button>`;
+  return `<div class="push-row">${control}${hint}</div>`;
+}
+
 function activateSocket(socket) {
   if (state.socket && state.socket !== socket) state.socket.close();
   state.socket = socket;
@@ -323,6 +410,8 @@ function activateSocket(socket) {
         handleRemoteMessage(state.session.decryptMessage(frame.ciphertext));
       } else if (frame.type === "revoked") {
         throw new Error(`Dispositivo revogado: ${frame.reason}`);
+      } else if (frame.type === "push_registered") {
+        state.pushRegistered = true;
       } else if (frame.type === "desktop_disconnected") {
         state.error = "O Orbit desktop foi desconectado do relay.";
         render();
@@ -335,8 +424,10 @@ function activateSocket(socket) {
       render();
     }
   });
+  syncPush();
   socket.addEventListener("close", () => {
     if (state.socket === socket) {
+      state.pushRegistered = false;
       state.socket = null;
       state.session = null;
       render();
@@ -505,6 +596,7 @@ function renderHome() {
   </header>
   <div class="scroll-content">
     ${state.error ? `<p class="notice error" role="alert">${escapeHtml(state.error)}</p>` : ""}
+    ${renderPushControl()}
     <div class="section-title"><h1>Workspaces</h1><button class="icon-button" data-screen="new-agent" aria-label="Iniciar agente">${icon("plus")}</button></div>
     ${state.workspaces.length ? state.workspaces.map(renderWorkspace).join("") : `<article class="card empty-card">${icon("folder", "icon-lg")}<p>Nenhum workspace recebido do desktop.</p><button class="button secondary" data-action="refresh">Atualizar lista</button></article>`}
   </div>
@@ -615,6 +707,12 @@ function bindEvents() {
   app.querySelectorAll('[data-action="pair"]').forEach((button) => {
     button.addEventListener("click", () => setScreen("pairing"));
   });
+  app.querySelectorAll('[data-action="push-enable"]').forEach((button) => {
+    button.addEventListener("click", () => enablePush());
+  });
+  app.querySelectorAll('[data-action="push-disable"]').forEach((button) => {
+    button.addEventListener("click", () => disablePush());
+  });
   app.querySelectorAll('[data-action="refresh"]').forEach((button) => {
     button.addEventListener("click", () => sendApp({ type: "list_workspaces" }));
   });
@@ -659,6 +757,7 @@ async function start() {
     const savedIdentity = await dbGet("identity");
     state.identity = savedIdentity?.value ?? null;
     await refreshDesktops();
+    state.pushEnabled = Boolean((await dbGet("push"))?.value?.enabled) && pushPermission() === "granted";
     let initialPairUrl = "";
     if (location.pathname.endsWith("/pair") && location.hash.includes("code=")) {
       initialPairUrl = location.href;
