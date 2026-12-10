@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to **Orbit** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-10
+
+### Added
+- **Real terminal emulator (`orbit-term`)**: powered by `alacritty_terminal` with full grid emulation, 16/256/truecolor ANSI palettes, bold/italic/underline attributes, cursor rendering, scrollback, mouse selection, clipboard copy/paste (`Ctrl+Shift+C` / `Ctrl+Shift+V`), bracketed paste, dynamic PTY resizing, and full keyboard passthrough for interactive TUIs (`vim`, `htop`, `claude` CLI).
+- **Warp-style command blocks & shell integration**: automatic OSC 133 / OSC 633 / OSC 7 shell integration for Bash, Zsh, and PowerShell tracking prompt boundaries, command text, exit status, duration, and working directory; per-session `BLOCKS` / `RAW` toggle (`Ctrl+Shift+B`), automatic alt-screen bypass, block navigation (`Ctrl+Up` / `Ctrl+Down`), and one-click Copy Cmd / Copy Output / Rerun actions.
+- **Tabs, split panes & Command Palette**: native tab bar and resizable `pane_grid` splits (`Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+D`, `Ctrl+Shift+E`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+1..9`), clean PTY teardown on close, and fuzzy-searchable Command Palette (`Ctrl+K`).
+- **Local AI Agent Launcher**: cross-platform `PATH` discovery for local CLI agents (`claude`, `codex`, `gemini`, `agy`), dedicated agent picker (`Ctrl+Shift+A`) and palette launchers, live status inference (`Running`, `WaitingInput`, `Idle`, `Exited`), pulsing indicators, and actionable waiting-for-input notification banners.
+- **Persistence & Settings modal (`Ctrl+,`)**: atomic `config.toml` preferences (dark/light theme, terminal font family & size with live preview, OS default shell override) and `state.json` session persistence restoring workspaces, tabs, split layouts, and command block history across restarts.
+- **Refined native visual design & branding**:
+  - Deep graphite dark theme (`#0d0e13`) with sober violet/indigo Orbit accent (`#7c6df2`) plus high-contrast light theme (`#f8f9fc` / `#5b4ce0`), WCAG AA contrast tokens, and consistent spacing/radius/hover/pressed states.
+  - Embedded **Inter** UI typography and **JetBrains Mono** terminal font (SIL OFL 1.1) with zero system font dependency.
+  - Native canvas vector icon catalog (zero emojis), refined sidebar, tab bar, status bar, empty states, and Welcome screen with essential keyboard shortcuts.
+  - Dynamic window title, embedded multi-resolution `orbit.ico` for Windows (`winresource`), runtime window icon, and `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` in release builds.
+
+### Changed
+- Upgraded GitHub Actions CI workflows to Node 24-native action releases and added strict `cargo clippy --workspace --all-targets -- -D warnings` enforcement.
+
+## [0.1.0] - 2026-12-09
+
+### Added
+- Initial 100% Rust local-first workspace architecture (`orbit-core`, `orbit-pty`, `apps/orbit`) built on Iced 0.13 and `portable-pty`.
+- Foundational domain model (`Workspace`, `Session`, `SessionKind`, `CommandBlock`, `BlockStatus`, `OrbitEvent`), stateful `vte`-based OSC 133 parser, and baseline GitHub Actions CI/release pipeline.
+
+[0.2.0]: https://github.com/cpracideli/orbit/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/cpracideli/orbit/releases/tag/v0.1.0

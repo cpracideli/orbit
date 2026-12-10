@@ -656,4 +656,47 @@ mod tests {
         assert!(!cmds.contains(&Command::LaunchAgent(AgentKind::Codex)));
         assert!(!cmds.contains(&Command::LaunchAgent(AgentKind::Agy)));
     }
+
+    #[test]
+    fn fuzzy_score_handles_empty_candidates_case_insensitivity_and_multi_token_failure() {
+        assert_eq!(fuzzy_score("   ", "New Tab"), Some(0));
+        assert_eq!(fuzzy_score("a", ""), None);
+        assert!(fuzzy_score("SPLIT HORIZONTAL", "split horizontal").is_some());
+        assert_eq!(fuzzy_score("split missing", "Split Vertical"), None);
+        assert!(fuzzy_score("longerquerythancand", "short").is_none());
+    }
+
+    #[test]
+    fn palette_handles_empty_filter_navigation_and_clamps_selection_on_rescan() {
+        use std::path::PathBuf;
+
+        let mut palette = CommandPalette::new();
+        palette.open();
+        palette.set_query("zzzz_unmatched_query".to_string());
+        assert!(palette.filtered_commands().is_empty());
+        assert_eq!(palette.selected_command(), None);
+
+        // Moving selection while empty stays safely at 0
+        palette.move_selection(1);
+        palette.move_selection(-1);
+        assert_eq!(palette.selected_index(), 0);
+
+        // Populate with 2 detected agents, select last item, then remove them on rescan
+        palette.set_query(String::new());
+        let with_agents = vec![
+            DetectedAgent::new(AgentKind::Claude, Some(PathBuf::from("/usr/bin/claude"))),
+            DetectedAgent::new(AgentKind::Codex, Some(PathBuf::from("/usr/bin/codex"))),
+        ];
+        palette.set_detected_agents(&with_agents);
+        let max_idx = palette.filtered_commands().len() - 1;
+        for _ in 0..max_idx {
+            palette.move_selection(1);
+        }
+        assert_eq!(palette.selected_index(), max_idx);
+
+        // Removing agents must clamp selected_index within the smaller command list
+        palette.set_detected_agents(&[]);
+        assert_eq!(palette.selected_index(), COMMANDS.len() - 1);
+        assert!(palette.selected_command().is_some());
+    }
 }

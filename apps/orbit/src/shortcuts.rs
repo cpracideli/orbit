@@ -275,4 +275,64 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn rejects_logo_modifier_and_unmapped_ctrl_shift_chords() {
+        let ctrl_logo = Modifiers::CTRL | Modifiers::LOGO;
+        assert_eq!(
+            match_shortcut(&char_key("t"), &char_key("t"), ctrl_logo),
+            None
+        );
+        assert_eq!(
+            match_shortcut(&char_key("k"), &char_key("k"), Modifiers::LOGO),
+            None
+        );
+
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        for unmapped in ["t", "w", "k", "x", "z"] {
+            assert_eq!(
+                match_shortcut(&char_key(unmapped), &char_key(unmapped), ctrl_shift),
+                None,
+                "Ctrl+Shift+{unmapped} should not map to an app shortcut"
+            );
+        }
+    }
+
+    #[test]
+    fn matches_shortcuts_via_modified_key_fallback_and_classifies_block_navigation() {
+        let ctrl = Modifiers::CTRL;
+        assert_eq!(
+            match_shortcut(&Key::Unidentified, &char_key("k"), ctrl),
+            Some(AppShortcut::ToggleCommandPalette)
+        );
+        assert_eq!(
+            match_shortcut(&Key::Unidentified, &char_key("3"), ctrl),
+            Some(AppShortcut::SelectTab(2))
+        );
+        assert_eq!(
+            match_shortcut(
+                &Key::Unidentified,
+                &Key::Named(Named::Tab),
+                Modifiers::CTRL | Modifiers::SHIFT
+            ),
+            Some(AppShortcut::PrevTab)
+        );
+
+        let non_block_shortcuts = [
+            AppShortcut::NewTab,
+            AppShortcut::ClosePane,
+            AppShortcut::SplitVertical,
+            AppShortcut::SplitHorizontal,
+            AppShortcut::NextTab,
+            AppShortcut::PrevTab,
+            AppShortcut::SelectTab(0),
+            AppShortcut::ToggleCommandPalette,
+            AppShortcut::ToggleSettings,
+            AppShortcut::OpenAgentPicker,
+            AppShortcut::ToggleBlocksMode,
+        ];
+        for shortcut in non_block_shortcuts {
+            assert!(!shortcut.is_block_navigation());
+        }
+    }
 }

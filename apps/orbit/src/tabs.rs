@@ -713,4 +713,47 @@ mod tests {
         assert_eq!(fallback.pane_count(), 3);
         assert_eq!(fallback.focused_session(), Some(s2));
     }
+
+    #[test]
+    fn from_persisted_handles_empty_sessions_and_corrupted_layout_tree_gracefully() {
+        assert!(TerminalTab::from_persisted(&[], None, 0, "Empty").is_none());
+
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        // Corrupted layout references an out-of-range session index; should fall back cleanly
+        let broken_layout = PersistedPaneNode::Split {
+            axis: PersistedSplitAxis::Vertical,
+            ratio_milli: 500,
+            a: Box::new(PersistedPaneNode::Pane { session_index: 0 }),
+            b: Box::new(PersistedPaneNode::Pane { session_index: 99 }),
+        };
+        let restored =
+            TerminalTab::from_persisted(&[s1, s2], Some(&broken_layout), 99, "Recovered")
+                .expect("fallback should still restore sessions");
+        assert_eq!(restored.pane_count(), 2);
+        assert!(restored.contains_session(s1).is_some());
+        assert!(restored.contains_session(s2).is_some());
+        // Out-of-range active_session_index clamps safely to an existing session
+        assert!(restored.focused_session().is_some());
+    }
+
+    #[test]
+    fn tab_manager_handles_empty_operations_and_out_of_bounds_selection() {
+        let mut mgr = TabManager::new();
+        assert!(mgr.is_empty());
+        assert!(mgr.active_tab().is_none());
+        assert_eq!(mgr.active_session(), None);
+        assert_eq!(mgr.close_focused_pane(), None);
+        assert_eq!(mgr.focus_next_pane(), None);
+        assert_eq!(mgr.select_tab_index(0), None);
+        assert_eq!(mgr.next_tab(), None);
+        assert_eq!(mgr.prev_tab(), None);
+        assert!(mgr.is_empty());
+
+        let s1 = Uuid::new_v4();
+        let _t1 = mgr.open_tab(s1, "Shell 1");
+        assert_eq!(mgr.select_tab_index(5), None);
+        assert_eq!(mgr.select_tab_index(0), Some(s1));
+        assert_eq!(mgr.active_session(), Some(s1));
+    }
 }

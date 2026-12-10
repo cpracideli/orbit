@@ -1,27 +1,50 @@
 # Orbit
 
-Orbit is a native, 100% Rust desktop terminal and workspace manager inspired by modern block-based terminals. It starts 100% local-first (no browser, webview, Electron, or Tauri) with a clean separation between core domain state, PTY execution, and native GUI rendering.
+[![CI](https://github.com/cpracideli/orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/cpracideli/orbit/actions/workflows/ci.yml)
+![Version](https://img.shields.io/badge/version-0.2.0-7c6df2)
+![License](https://img.shields.io/badge/license-MIT-34d399)
+![Stack](https://img.shields.io/badge/Rust-Iced%200.13-orange)
 
-## Features (v0.1 Foundation)
+Orbit is a native, 100% Rust desktop terminal and local AI agent workspace manager inspired by Warp and Zed. It runs completely locally with zero browser, webview, Electron, Tauri, or background HTTP server — built directly on **Iced 0.13**, **`alacritty_terminal`**, and **`portable-pty`**.
 
-- **Native Rust GUI (Iced 0.13)**: dark workspace-first interface with sidebar navigation for Workspaces and Sessions (`Shell` and `Agent`), structured command blocks, and a bottom command composer.
-- **Local PTY Engine (`orbit-pty`)**: cross-platform pseudo-terminal via `portable-pty` that automatically launches the OS default shell (`pwsh.exe` / `powershell.exe` / `cmd.exe` on Windows, `$SHELL` / `bash` / `sh` on Linux and macOS).
-- **OSC 133 Block Parser (`vte`)**: stateful ANSI/OSC 133 parser that detects prompt boundaries, command execution, exit codes, and strips raw CSI escape sequences into clean block output.
-- **Pure Domain Core (`orbit-core`)**: platform-independent types (`Workspace`, `Session`, `SessionKind`, `CommandBlock`, `BlockStatus`, `OrbitEvent`) ready for future remote session backends.
+## Highlights (v0.2.0)
+
+- **Real Terminal Emulation (`orbit-term`)**: full VT/ANSI grid via `alacritty_terminal` with 16/256/truecolor palettes, bold/italic/underline styles, cursor shapes, scrollback, text selection, copy/paste (`Ctrl+Shift+C` / `Ctrl+Shift+V`), dynamic PTY resizing, and full interactive TUI support (`vim`, `htop`, `claude` CLI).
+- **Warp-Style Command Blocks & Shell Integration**: automatic OSC 133 / OSC 633 / OSC 7 shell integration for Bash, Zsh, and PowerShell with exit codes, durations, per-block navigation (`Ctrl+Up` / `Ctrl+Down`), Copy Cmd / Copy Output / Rerun controls, and instant `BLOCKS` / `RAW` mode toggle (`Ctrl+Shift+B`, automatically disabled in alt-screen).
+- **Tabs, Resizable Splits & Command Palette**: native tab bar and `pane_grid` splits (`Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+D`, `Ctrl+Shift+E`, `Ctrl+Tab`, `Ctrl+1..9`) plus fuzzy-searchable Command Palette (`Ctrl+K`).
+- **Local AI Agent Launcher (`Ctrl+Shift+A`)**: automatically detects local CLI agents on `PATH` (`claude`, `codex`, `gemini`, `agy`), tracks live agent states (`Running`, `WaitingInput`, `Idle`, `Exited`), and surfaces pulsing waiting-for-input notification banners.
+- **Persistent Workspaces & Settings (`Ctrl+,`)**: saves preferences (`config.toml`) and workspaces/tabs/splits/block history (`state.json`) atomically, with live theme switching (Dark / Light), terminal font family & size preview, and default shell override.
+- **Native Visual Polish**: deep graphite dark theme with violet/indigo Orbit accent and high-contrast light theme, embedded **Inter** UI typography and **JetBrains Mono** terminal font (SIL OFL 1.1), vector canvas icons (zero emojis), Welcome screen with shortcuts, dynamic window title, and native Windows icon (`orbit.ico`) without a background console window in release builds.
+
+## Screenshots
+
+| Welcome & Shortcuts | Terminal & Tabs |
+| --- | --- |
+| ![Orbit Welcome Screen](docs/screenshots/welcome.png) | ![Orbit Terminal](docs/screenshots/terminal.png) |
+
+| Command Blocks (OSC 133) | Settings & Live Preview |
+| --- | --- |
+| ![Orbit Command Blocks](docs/screenshots/blocks.png) | ![Orbit Settings](docs/screenshots/settings.png) |
 
 ## Workspace Layout
 
 ```text
 orbit/
-├── Cargo.toml                  # Cargo workspace and centralized dependencies
+├── Cargo.toml                  # Cargo workspace (v0.2.0) and shared dependencies
+├── CHANGELOG.md                # Release history (Keep a Changelog)
+├── assets/
+│   ├── fonts/                  # Embedded Inter (UI) & JetBrains Mono (terminal) + OFL licenses
+│   └── icons/                  # Orbit vector SVG, multi-size Windows .ico, and 64x64 RGBA icon
 ├── crates/
-│   ├── orbit-core/             # Pure domain model, events, and unit tests
-│   └── orbit-pty/              # Local PTY manager + OSC 133 parser + tests
+│   ├── orbit-core/             # Pure domain model, agent state machine, TOML/JSON storage
+│   ├── orbit-pty/              # Local PTY manager, shell integration scripts, OSC 133 parser
+│   └── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks
 ├── apps/
-│   └── orbit/                  # Native Iced 0.13 desktop executable
+│   └── orbit/                  # Native Iced 0.13 desktop executable + Windows resource script
 ├── docs/
-│   └── ARCHITECTURE.md         # Architecture overview and remote-ready design
-└── .github/workflows/ci.yml    # CI checks, Linux/Windows artifacts, and releases
+│   ├── ARCHITECTURE.md         # Architecture overview and remote-ready design
+│   └── screenshots/            # Application screenshots
+└── .github/workflows/ci.yml    # Format/Clippy/Test checks, Linux/Windows builds, tag releases
 ```
 
 ## Building and Running Locally
@@ -29,7 +52,7 @@ orbit/
 ### Prerequisites
 
 - Rust stable toolchain (`rustup`, `rustc`, `cargo`)
-- On Linux (Debian/Ubuntu), install the windowing/font development headers:
+- On Linux (Debian/Ubuntu), install the windowing and font development headers:
 
 ```bash
 sudo apt-get update
@@ -41,7 +64,7 @@ sudo apt-get install -y pkg-config libfontconfig1-dev libxkbcommon-dev \
 
 ```bash
 cargo fmt --all -- --check
-cargo check --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
@@ -59,6 +82,7 @@ cargo build --release --package orbit
 
 The compiled executable is placed at `target/release/orbit` (Linux/macOS) or `target/release/orbit.exe` (Windows).
 
-## Architecture
+## Architecture & Changelog
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details on crate boundaries and how the local-first design prepares for future remote sessions.
+- See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for crate boundaries and the remote-ready design.
+- See [CHANGELOG.md](CHANGELOG.md) for full release notes.

@@ -886,4 +886,55 @@ mod tests {
         assert!(last_out.len() <= MAX_PERSISTED_BLOCK_OUTPUT_BYTES);
         assert!(last_out.ends_with(TRUNCATED_MARKER));
     }
+
+    #[test]
+    fn resolves_existing_directory_with_fallback_and_cleans_up_atomic_temps() {
+        let dir = temp_test_dir("dir-and-atomic");
+        fs::create_dir_all(&dir).expect("create test dir");
+
+        let fallback = dir.clone();
+        assert_eq!(resolve_existing_dir(&dir, &fallback), dir);
+        let missing = dir.join("does-not-exist-subdir");
+        assert_eq!(resolve_existing_dir(&missing, &fallback), fallback);
+
+        // Repeated atomic saves must replace cleanly without leaving .tmp files behind
+        let store = OrbitStorage::new(&dir);
+        for size in [12.0_f32, 14.0, 16.5] {
+            store
+                .save_config(&AppConfig {
+                    font_size: size,
+                    ..AppConfig::default()
+                })
+                .expect("atomic save config");
+        }
+        assert_eq!(store.load_config().font_size, 16.5);
+
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "expected no leftover .tmp files");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitizes_persisted_state_with_empty_workspaces_and_preserves_schema_version() {
+        let dir = temp_test_dir("state-sanitize");
+        let store = OrbitStorage::new(&dir);
+
+        let empty_state = PersistedState {
+            version: 0,
+            active_workspace_id: Some(Uuid::new_v4()),
+            workspaces: Vec::new(),
+        };
+        store.save_state(&empty_state).expect("save empty state");
+
+        let loaded = store.load_state().expect("load sanitized state");
+        assert_eq!(loaded.version, STATE_SCHEMA_VERSION);
+        assert!(loaded.workspaces.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

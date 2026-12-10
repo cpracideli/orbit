@@ -4088,4 +4088,50 @@ mod tests {
         assert_eq!(format_window_title(None, None), "Orbit");
         assert_eq!(format_window_title(Some("  "), Some("")), "Orbit");
     }
+
+    #[test]
+    fn formats_shortened_cwd_and_single_line_truncation_cleanly() {
+        assert_eq!(
+            shorten_cwd("/home/node/workspace/orbit"),
+            ".../workspace/orbit"
+        );
+        assert_eq!(shorten_cwd("/home/orbit/"), "/home/orbit");
+        assert_eq!(
+            shorten_cwd(r"C:\Users\dev\projects\orbit"),
+            ".../projects/orbit"
+        );
+        assert_eq!(shorten_cwd("/"), "/");
+
+        assert_eq!(
+            truncate_single_line("  echo hi \n  cargo test  ", 40),
+            "echo hi ; cargo test"
+        );
+        assert_eq!(truncate_single_line("abcdefghij", 7), "abcd...");
+    }
+
+    #[test]
+    fn applies_osc133_lifecycle_events_and_cwd_updates_to_session() {
+        let mut ws = Workspace::new("Orbit", PathBuf::from("/tmp"));
+        let sid = ws.add_session("Shell 1", SessionKind::Shell);
+        let session = ws.session_mut(sid).expect("session exists");
+
+        apply_osc133_to_session(
+            session,
+            Osc133Event::CommandExecuted {
+                command: Some("cargo test".to_string()),
+            },
+        );
+        apply_osc133_to_session(session, Osc133Event::Text("all green\n".to_string()));
+        apply_osc133_to_session(session, Osc133Event::CommandFinished { exit_code: Some(0) });
+        apply_osc133_to_session(
+            session,
+            Osc133Event::CwdChanged("/home/dev/orbit".to_string()),
+        );
+
+        assert_eq!(session.blocks.len(), 1);
+        assert_eq!(session.blocks[0].command, "cargo test");
+        assert_eq!(session.blocks[0].output, "all green\n");
+        assert_eq!(session.blocks[0].status, BlockStatus::Succeeded);
+        assert_eq!(session.cwd, PathBuf::from("/home/dev/orbit"));
+    }
 }
