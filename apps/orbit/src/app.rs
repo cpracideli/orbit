@@ -1081,6 +1081,11 @@ impl OrbitApp {
                     })
                     .collect();
                 for (session_id, status) in statuses {
+                    remote_tasks.push(
+                        self.remote
+                            .push_wakeup(&session_id, status)
+                            .map(Message::Remote),
+                    );
                     for (device_id, message) in
                         self.remote.status_notifications(&session_id, status)
                     {

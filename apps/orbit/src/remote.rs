@@ -28,7 +28,7 @@ use orbit_core::remote::{
 use orbit_core::{AgentStatus, RemoteConfig, SessionId, Workspace};
 use orbit_remote_client::{
     to_ws_endpoint, ClientError, DesktopEvent, DesktopHandle, DesktopIdentity, PairedDevice,
-    PairingOffer,
+    PairingOffer, PushReason,
 };
 use qrcode::{Color as QrColor, EcLevel, QrCode};
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ const MAX_TERMINAL_CHUNK: usize = 8 * 1024;
 
 /// Persisted Orbit Remote settings (`remote.json`, mode 0600 on Unix because
 /// it contains the desktop's static private key).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteSettings {
     /// Legacy-only field, read for migration from earlier Orbit Remote builds.
     /// The relay URL now belongs in `config.toml` (`AppConfig.remote`).
@@ -57,6 +57,25 @@ pub struct RemoteSettings {
     /// Devices authorized to reconnect.
     #[serde(default)]
     pub devices: Vec<PairedDevice>,
+    /// Send a content-free Web Push wake-up to paired phones when an agent
+    /// awaits input or finishes (default on).
+    #[serde(default = "default_push_notifications")]
+    pub push_notifications: bool,
+}
+
+fn default_push_notifications() -> bool {
+    true
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self {
+            relay_url: String::new(),
+            identity: None,
+            devices: Vec::new(),
+            push_notifications: default_push_notifications(),
+        }
+    }
 }
 
 impl RemoteSettings {
@@ -201,6 +220,7 @@ pub enum RemoteMsg {
     CancelPairing,
     Tick,
     Revoke(String),
+    SetPushNotifications(bool),
     RevokeDone(String, Result<(), String>),
     Sent(Result<(), String>),
 }
@@ -220,6 +240,7 @@ pub struct RemoteState {
     pub(crate) now: DateTime<Utc>,
     output_windows: HashMap<(String, String), CreditWindow>,
     reported_agent_status: HashMap<String, RemoteAgentStatus>,
+    pushed_agent_status: HashMap<String, RemoteAgentStatus>,
 }
 
 impl RemoteState {
@@ -269,6 +290,7 @@ impl RemoteState {
             now: Utc::now(),
             output_windows: HashMap::new(),
             reported_agent_status: HashMap::new(),
+            pushed_agent_status: HashMap::new(),
         }
     }
 
@@ -380,6 +402,46 @@ impl RemoteState {
             .collect()
     }
 
+    /// Whether Web Push wake-ups are enabled in settings.
+    pub fn push_enabled(&self) -> bool {
+        self.settings.push_notifications
+    }
+
+    /// Fire-and-forget Web Push wake-up when `session_id` transitions into a
+    /// state that needs the user (awaiting input/approval) or finishes. The
+    /// push carries no content; the relay skips devices without a subscription.
+    pub fn push_wakeup(&mut self, session_id: &str, status: RemoteAgentStatus) -> Task<RemoteMsg> {
+        let previous = self
+            .pushed_agent_status
+            .insert(session_id.to_string(), status);
+        let reason = push_reason_for_transition(previous, status);
+        let (Some(reason), Some(handle)) = (reason, self.handle.clone()) else {
+            return Task::none();
+        };
+        let device_ids: Vec<String> = self
+            .settings
+            .devices
+            .iter()
+            .map(|d| d.device_id.clone())
+            .collect();
+        if !self.settings.push_notifications
+            || self.status != ConnectionStatus::Connected
+            || device_ids.is_empty()
+        {
+            return Task::none();
+        }
+        Task::perform(
+            async move {
+                handle
+                    .0
+                    .notify_push(device_ids, reason)
+                    .await
+                    .map_err(short_error)
+            },
+            RemoteMsg::Sent,
+        )
+    }
+
     pub fn send_task(&self, device_id: String, message: RemoteMessage) -> Task<RemoteMsg> {
         let Some(handle) = self.handle.clone() else {
             return Task::none();
@@ -483,6 +545,10 @@ impl RemoteState {
                 }
             }
             RemoteMsg::Revoke(device_id) => return self.revoke(device_id),
+            RemoteMsg::SetPushNotifications(enabled) => {
+                self.settings.push_notifications = enabled;
+                self.persist();
+            }
             RemoteMsg::RevokeDone(device_id, Err(err)) => {
                 // Already removed locally; the relay gets the new list on reconnect.
                 eprintln!("orbit remote: revoke {device_id} not confirmed by relay: {err}");
@@ -640,6 +706,25 @@ impl RemoteState {
             .save(&self.path)
             .err()
             .map(|err| format!("Não foi possível salvar {REMOTE_FILE_NAME}: {err}"));
+    }
+}
+
+/// Maps an agent status transition to a push reason. The first observation of
+/// a session never pushes (avoids a burst for sessions restored at startup).
+fn push_reason_for_transition(
+    previous: Option<RemoteAgentStatus>,
+    next: RemoteAgentStatus,
+) -> Option<PushReason> {
+    let previous = previous?;
+    if previous == next {
+        return None;
+    }
+    match next {
+        RemoteAgentStatus::AwaitingInput | RemoteAgentStatus::AwaitingApproval => {
+            Some(PushReason::AwaitingInput)
+        }
+        RemoteAgentStatus::Done | RemoteAgentStatus::Error => Some(PushReason::Done),
+        RemoteAgentStatus::Idle | RemoteAgentStatus::Running => None,
     }
 }
 
@@ -818,6 +903,7 @@ mod tests {
                 device("a", "dup"),
                 device("b", "Pixel"),
             ],
+            push_notifications: false,
         };
         settings.save(&path).unwrap();
         let loaded = RemoteSettings::load(&path).unwrap();
@@ -827,6 +913,7 @@ mod tests {
             .contains("relay_url"));
         assert_eq!(loaded.identity.unwrap().id(), identity.id());
         assert_eq!(loaded.devices.len(), 2);
+        assert!(!loaded.push_notifications);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -848,6 +935,56 @@ mod tests {
             .save_error
             .as_deref()
             .is_some_and(|message| message.contains(REMOTE_FILE_NAME)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn push_preference_defaults_on_and_toggle_persists() {
+        let dir = temp_dir("push-pref");
+        let path = RemoteSettings::path_in(&dir);
+        assert!(RemoteSettings::load(&path).unwrap().push_notifications);
+        // Files written before the preference existed keep it enabled.
+        std::fs::write(&path, r#"{"devices":[]}"#).unwrap();
+        let mut state = RemoteState::load(&dir);
+        assert!(state.push_enabled());
+        let _ = state.update(RemoteMsg::SetPushNotifications(false), Vec::new);
+        assert!(!state.push_enabled());
+        assert!(!RemoteSettings::load(&path).unwrap().push_notifications);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn push_reason_only_for_transitions_that_need_the_user() {
+        use RemoteAgentStatus::*;
+        assert_eq!(push_reason_for_transition(None, AwaitingInput), None);
+        assert_eq!(
+            push_reason_for_transition(Some(Running), AwaitingInput),
+            Some(PushReason::AwaitingInput)
+        );
+        assert_eq!(
+            push_reason_for_transition(Some(Running), AwaitingApproval),
+            Some(PushReason::AwaitingInput)
+        );
+        assert_eq!(
+            push_reason_for_transition(Some(Running), Done),
+            Some(PushReason::Done)
+        );
+        assert_eq!(push_reason_for_transition(Some(Done), Done), None);
+        assert_eq!(push_reason_for_transition(Some(Done), Running), None);
+        assert_eq!(push_reason_for_transition(Some(Done), Idle), None);
+    }
+
+    #[test]
+    fn push_wakeup_is_inert_without_a_connection() {
+        let dir = temp_dir("push-inert");
+        let mut state = RemoteState::load(&dir);
+        let _ = state.push_wakeup("s", RemoteAgentStatus::Running);
+        // No handle: must not panic and must still track the transition.
+        let _ = state.push_wakeup("s", RemoteAgentStatus::AwaitingInput);
+        assert_eq!(
+            state.pushed_agent_status.get("s"),
+            Some(&RemoteAgentStatus::AwaitingInput)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

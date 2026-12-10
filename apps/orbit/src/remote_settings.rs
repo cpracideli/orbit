@@ -4,7 +4,8 @@
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Path};
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, text, text_input, Space,
+    button, column, container, horizontal_rule, horizontal_space, row, text, text_input, toggler,
+    Space,
 };
 use iced::{Alignment, Color, Element, Font, Length, Point, Rectangle, Renderer, Size, Theme};
 use orbit_remote_client::PairedDevice;
@@ -195,6 +196,8 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
     if state.is_enabled() {
         col = col
             .push(horizontal_rule(1).style(theme::subtle_rule))
+            .push(view_push_toggle(state, tokens))
+            .push(horizontal_rule(1).style(theme::subtle_rule))
             .push(view_pairing(state, tokens))
             .push(horizontal_rule(1).style(theme::subtle_rule))
             .push(view_devices(state, tokens));
@@ -205,6 +208,33 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
         .width(Length::Fill)
         .style(theme::settings_section_card)
         .into()
+}
+
+/// Discreet "Notificações push" switch: label + hint on the left, toggler on the right.
+fn view_push_toggle<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
+    row![
+        column![
+            text("Notificações push")
+                .size(13)
+                .font(tokens.font_medium())
+                .color(tokens.text_primary),
+            label(
+                "Avisa o celular quando um agente espera por você ou termina, \
+                 mesmo com o app fechado. Não envia conteúdo do terminal.",
+                tokens,
+            )
+            .size(11)
+            .color(tokens.text_muted),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        toggler(state.push_enabled())
+            .size(18)
+            .on_toggle(RemoteMsg::SetPushNotifications),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn view_pairing<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
