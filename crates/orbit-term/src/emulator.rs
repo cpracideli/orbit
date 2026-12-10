@@ -1,0 +1,417 @@
+use std::sync::{Arc, Mutex};
+
+use alacritty_terminal::event::{Event as AlacrittyEvent, EventListener, WindowSize};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::{
+    viewport_to_point, Config as TermConfig, RenderableContent, Term, TermMode, MIN_COLUMNS,
+    MIN_SCREEN_LINES,
+};
+use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor, Rgb};
+
+use crate::palette::resolve_index;
+
+/// Logical grid dimensions (columns x visible rows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl GridSize {
+    pub const DEFAULT: Self = Self { cols: 80, rows: 24 };
+
+    pub fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            cols: cols.max(MIN_COLUMNS as u16),
+            rows: rows.max(MIN_SCREEN_LINES as u16),
+        }
+    }
+
+    /// Compute terminal grid dimensions from a viewport pixel area and monospace cell metrics.
+    pub fn from_pixels(width: f32, height: f32, cell_width: f32, cell_height: f32) -> Self {
+        if !width.is_finite()
+            || !height.is_finite()
+            || !cell_width.is_finite()
+            || !cell_height.is_finite()
+            || cell_width <= 0.0
+            || cell_height <= 0.0
+            || width <= 0.0
+            || height <= 0.0
+        {
+            return Self::new(MIN_COLUMNS as u16, MIN_SCREEN_LINES as u16);
+        }
+
+        let cols = (width / cell_width).floor() as u32;
+        let rows = (height / cell_height).floor() as u32;
+        Self::new(
+            cols.min(u16::MAX as u32) as u16,
+            rows.min(u16::MAX as u32) as u16,
+        )
+    }
+}
+
+impl Dimensions for GridSize {
+    fn total_lines(&self) -> usize {
+        usize::from(self.rows)
+    }
+
+    fn screen_lines(&self) -> usize {
+        usize::from(self.rows)
+    }
+
+    fn columns(&self) -> usize {
+        usize::from(self.cols)
+    }
+}
+
+/// Outbound events produced by the terminal emulator that the host app should handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TermEvent {
+    /// Bytes to write back into the PTY (e.g. DSR cursor query, DA, OSC 10/11 color response).
+    PtyWrite(Vec<u8>),
+    /// OSC 52 request to store text in the system clipboard.
+    ClipboardStore(String),
+    /// Window / session title updated via OSC 0/2.
+    Title(String),
+    /// Title reset to default.
+    ResetTitle,
+    /// Terminal bell (BEL).
+    Bell,
+}
+
+enum PendingEvent {
+    PtyWrite(String),
+    ColorRequest(usize, Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>),
+    TextAreaSizeRequest(Arc<dyn Fn(WindowSize) -> String + Sync + Send + 'static>),
+    ClipboardStore(String),
+    Title(String),
+    ResetTitle,
+    Bell,
+}
+
+#[derive(Clone, Default)]
+struct TermEventProxy {
+    queue: Arc<Mutex<Vec<PendingEvent>>>,
+}
+
+impl EventListener for TermEventProxy {
+    fn send_event(&self, event: AlacrittyEvent) {
+        let pending = match event {
+            AlacrittyEvent::PtyWrite(text) => PendingEvent::PtyWrite(text),
+            AlacrittyEvent::ColorRequest(index, formatter) => {
+                PendingEvent::ColorRequest(index, formatter)
+            }
+            AlacrittyEvent::TextAreaSizeRequest(formatter) => {
+                PendingEvent::TextAreaSizeRequest(formatter)
+            }
+            AlacrittyEvent::ClipboardStore(_, text) => PendingEvent::ClipboardStore(text),
+            AlacrittyEvent::Title(title) => PendingEvent::Title(title),
+            AlacrittyEvent::ResetTitle => PendingEvent::ResetTitle,
+            AlacrittyEvent::Bell => PendingEvent::Bell,
+            _ => return,
+        };
+
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.push(pending);
+        }
+    }
+}
+
+/// Stateful terminal emulator wrapping `alacritty_terminal::Term` and `vte::ansi::Processor`.
+pub struct TerminalEmulator {
+    term: Term<TermEventProxy>,
+    processor: Processor,
+    events: Arc<Mutex<Vec<PendingEvent>>>,
+    size: GridSize,
+    cell_width: f32,
+    cell_height: f32,
+    title: Option<String>,
+}
+
+impl TerminalEmulator {
+    pub fn new(cols: u16, rows: u16, scrollback: usize) -> Self {
+        let size = GridSize::new(cols, rows);
+        let config = TermConfig {
+            scrolling_history: scrollback,
+            ..TermConfig::default()
+        };
+        let proxy = TermEventProxy::default();
+        let events = Arc::clone(&proxy.queue);
+        let mut term = Term::new(config, &size, proxy);
+        term.is_focused = true;
+
+        Self {
+            term,
+            processor: Processor::new(),
+            events,
+            size,
+            cell_width: 8.4,
+            cell_height: 19.0,
+            title: None,
+        }
+    }
+
+    /// Feed raw PTY bytes into the ANSI parser and update the terminal grid.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.processor.advance(&mut self.term, bytes);
+    }
+
+    /// Drain all pending outbound events generated during `feed`.
+    pub fn drain_events(&mut self) -> Vec<TermEvent> {
+        let raw = match self.events.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => Vec::new(),
+        };
+
+        let mut resolved = Vec::with_capacity(raw.len());
+        for ev in raw {
+            match ev {
+                PendingEvent::PtyWrite(text) => {
+                    resolved.push(TermEvent::PtyWrite(text.into_bytes()));
+                }
+                PendingEvent::ColorRequest(index, formatter) => {
+                    let rgb = resolve_index(index, self.term.colors());
+                    resolved.push(TermEvent::PtyWrite(formatter(rgb).into_bytes()));
+                }
+                PendingEvent::TextAreaSizeRequest(formatter) => {
+                    let ws = WindowSize {
+                        num_lines: self.size.rows,
+                        num_cols: self.size.cols,
+                        cell_width: self.cell_width.round().max(1.0) as u16,
+                        cell_height: self.cell_height.round().max(1.0) as u16,
+                    };
+                    resolved.push(TermEvent::PtyWrite(formatter(ws).into_bytes()));
+                }
+                PendingEvent::ClipboardStore(text) => {
+                    resolved.push(TermEvent::ClipboardStore(text));
+                }
+                PendingEvent::Title(title) => {
+                    self.title = Some(title.clone());
+                    resolved.push(TermEvent::Title(title));
+                }
+                PendingEvent::ResetTitle => {
+                    self.title = None;
+                    resolved.push(TermEvent::ResetTitle);
+                }
+                PendingEvent::Bell => {
+                    resolved.push(TermEvent::Bell);
+                }
+            }
+        }
+
+        resolved
+    }
+
+    /// Resize the terminal grid. Returns `true` if dimensions actually changed.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> bool {
+        let next = GridSize::new(cols, rows);
+        if next == self.size {
+            return false;
+        }
+        self.size = next;
+        self.term.resize(next);
+        true
+    }
+
+    pub fn set_cell_metrics(&mut self, cell_width: f32, cell_height: f32) {
+        if cell_width > 0.0 && cell_height > 0.0 {
+            self.cell_width = cell_width;
+            self.cell_height = cell_height;
+        }
+    }
+
+    pub fn size(&self) -> GridSize {
+        self.size
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.mode()
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.term.is_focused
+    }
+
+    /// Set terminal focus state (affects cursor rendering). Returns `true` if focus changed.
+    pub fn set_focused(&mut self, focused: bool) -> bool {
+        if self.term.is_focused == focused {
+            return false;
+        }
+        self.term.is_focused = focused;
+        true
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    pub fn history_size(&self) -> usize {
+        self.term.grid().history_size()
+    }
+
+    /// Scroll the viewport through scrollback history. Returns `true` if offset changed.
+    pub fn scroll_display(&mut self, scroll: Scroll) -> bool {
+        let before = self.term.grid().display_offset();
+        self.term.scroll_display(scroll);
+        self.term.grid().display_offset() != before
+    }
+
+    /// Jump back to the bottom of the terminal viewport. Returns `true` if offset changed.
+    pub fn scroll_to_bottom(&mut self) -> bool {
+        self.scroll_display(Scroll::Bottom)
+    }
+
+    /// Start a new mouse selection at viewport `(col, row)`.
+    pub fn start_selection(&mut self, col: usize, row: usize, side: Side, ty: SelectionType) {
+        let point = self.viewport_cell_to_point(col, row);
+        self.term.selection = Some(Selection::new(ty, point, side));
+    }
+
+    /// Update the active mouse selection to viewport `(col, row)`. Returns `true` if active.
+    pub fn update_selection(&mut self, col: usize, row: usize, side: Side) -> bool {
+        let point = self.viewport_cell_to_point(col, row);
+        if let Some(ref mut sel) = self.term.selection {
+            sel.update(point, side);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clear any active selection. Returns `true` if a selection was cleared.
+    pub fn clear_selection(&mut self) -> bool {
+        self.term.selection.take().is_some()
+    }
+
+    /// Extract currently selected text (if non-empty).
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.selection_to_string().filter(|s| !s.is_empty())
+    }
+
+    /// Clear scrollback history and visible screen.
+    pub fn clear_screen_and_scrollback(&mut self) {
+        self.term.selection = None;
+        self.term.scroll_display(Scroll::Bottom);
+        self.term.clear_screen(ClearMode::Saved);
+        self.term.clear_screen(ClearMode::All);
+        self.term.goto(0, 0);
+    }
+
+    /// Access renderable grid content (cells, cursor, selection, colors, mode).
+    pub fn renderable_content(&self) -> RenderableContent<'_> {
+        self.term.renderable_content()
+    }
+
+    fn viewport_cell_to_point(&self, col: usize, row: usize) -> Point {
+        let max_col = usize::from(self.size.cols).saturating_sub(1);
+        let max_row = usize::from(self.size.rows).saturating_sub(1);
+        let clamped = Point::new(row.min(max_row), Column(col.min(max_col)));
+        viewport_to_point(self.term.grid().display_offset(), clamped)
+    }
+
+    /// Helper to read visible line text (useful for tests and inspection).
+    pub fn visible_line_text(&self, row: usize) -> String {
+        let line = Line(row as i32 - self.display_offset() as i32);
+        let grid = self.term.grid();
+        let mut s = String::new();
+        for col in 0..grid.columns() {
+            let cell = &grid[Point::new(line, Column(col))];
+            s.push(cell.c);
+        }
+        s.trim_end().to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_grid_size_from_pixel_bounds_and_clamps_minimums() {
+        assert_eq!(
+            GridSize::from_pixels(840.0, 380.0, 8.4, 19.0),
+            GridSize {
+                cols: 100,
+                rows: 20
+            }
+        );
+        assert_eq!(
+            GridSize::from_pixels(5.0, 5.0, 8.4, 19.0),
+            GridSize { cols: 2, rows: 1 }
+        );
+        assert_eq!(
+            GridSize::from_pixels(0.0, -10.0, 8.4, 19.0),
+            GridSize { cols: 2, rows: 1 }
+        );
+        assert_eq!(
+            GridSize::from_pixels(f32::NAN, 500.0, 8.4, 19.0),
+            GridSize { cols: 2, rows: 1 }
+        );
+    }
+
+    #[test]
+    fn resizes_emulator_and_reports_only_real_changes() {
+        let mut emu = TerminalEmulator::new(80, 24, 1000);
+        assert_eq!(emu.size(), GridSize { cols: 80, rows: 24 });
+        assert!(!emu.resize(80, 24));
+        assert!(emu.resize(132, 40));
+        assert_eq!(
+            emu.size(),
+            GridSize {
+                cols: 132,
+                rows: 40
+            }
+        );
+        assert!(!emu.resize(132, 40));
+    }
+
+    #[test]
+    fn feeds_ansi_alt_screen_scrollback_and_dsr_response() {
+        let mut emu = TerminalEmulator::new(40, 4, 100);
+        emu.feed(b"line1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6");
+        assert!(emu.history_size() >= 2);
+        assert!(emu.scroll_display(Scroll::Delta(2)));
+        assert_eq!(emu.display_offset(), 2);
+        assert!(emu.scroll_to_bottom());
+        assert_eq!(emu.display_offset(), 0);
+
+        // Enter alt-screen (vim / htop / claude TUI)
+        emu.feed(b"\x1b[?1049h\x1b[2J\x1b[Hvim-screen");
+        assert!(emu.mode().contains(TermMode::ALT_SCREEN));
+        assert_eq!(emu.visible_line_text(0), "vim-screen");
+
+        // Query cursor position (DSR) & foreground color (OSC 10)
+        emu.feed(b"\x1b[6n\x1b]10;?\x07");
+        let events = emu.drain_events();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, TermEvent::PtyWrite(b) if b.starts_with(b"\x1b["))));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, TermEvent::PtyWrite(b) if b.starts_with(b"\x1b]10;rgb:"))));
+
+        // Leave alt-screen
+        emu.feed(b"\x1b[?1049l");
+        assert!(!emu.mode().contains(TermMode::ALT_SCREEN));
+    }
+
+    #[test]
+    fn selects_text_from_grid() {
+        let mut emu = TerminalEmulator::new(40, 6, 100);
+        emu.feed(b"hello orbit terminal");
+        emu.start_selection(6, 0, Side::Left, SelectionType::Simple);
+        emu.update_selection(10, 0, Side::Right);
+        assert_eq!(emu.selection_text().as_deref(), Some("orbit"));
+        assert!(emu.clear_selection());
+        assert_eq!(emu.selection_text(), None);
+    }
+}

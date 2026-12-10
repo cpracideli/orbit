@@ -5,6 +5,7 @@ pub const BG_ROOT: Color = Color::from_rgb(0.055, 0.067, 0.090);
 pub const BG_SIDEBAR: Color = Color::from_rgb(0.075, 0.090, 0.122);
 pub const BG_SURFACE: Color = Color::from_rgb(0.094, 0.114, 0.153);
 pub const BG_SURFACE_ALT: Color = Color::from_rgb(0.118, 0.145, 0.196);
+#[allow(dead_code)]
 pub const BG_INPUT: Color = Color::from_rgb(0.071, 0.086, 0.118);
 
 pub const BORDER_SUBTLE: Color = Color::from_rgb(0.145, 0.176, 0.239);
@@ -15,7 +16,7 @@ pub const TEXT_MUTED: Color = Color::from_rgb(0.545, 0.580, 0.620);
 
 pub const ACCENT: Color = Color::from_rgb(0.298, 0.604, 1.0);
 pub const SUCCESS: Color = Color::from_rgb(0.247, 0.725, 0.314);
-pub const DANGER: Color = Color::from_rgb(0.973, 0.318, 0.286);
+pub const DANGER: Color = Color::from_rgb(248.0 / 255.0, 81.0 / 255.0, 73.0 / 255.0);
 pub const WARNING: Color = Color::from_rgb(0.824, 0.600, 0.133);
 
 pub fn orbit_theme() -> Theme {
@@ -52,6 +53,7 @@ pub fn topbar_container(_theme: &Theme) -> container::Style {
     }
 }
 
+#[allow(dead_code)]
 pub fn block_card(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(BG_SURFACE)),
@@ -65,6 +67,7 @@ pub fn block_card(_theme: &Theme) -> container::Style {
     }
 }
 
+#[allow(dead_code)]
 pub fn composer_container(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(BG_SIDEBAR)),
@@ -123,6 +126,7 @@ pub fn nav_item_button(active: bool) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
+#[allow(dead_code)]
 pub fn primary_button(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
         button::Status::Hovered => Color::from_rgb(0.365, 0.655, 1.0),
@@ -161,6 +165,7 @@ pub fn secondary_button(_theme: &Theme, status: button::Status) -> button::Style
     }
 }
 
+#[allow(dead_code)]
 pub fn command_input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
     let border_color = match status {
         text_input::Status::Focused => BORDER_ACTIVE,

@@ -9,3 +9,4 @@ repository.workspace = true
 iced.workspace = true
 orbit-core.workspace = true
 orbit-pty.workspace = true
+orbit-term.workspace = true

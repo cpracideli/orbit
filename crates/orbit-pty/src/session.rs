@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -42,6 +42,12 @@ impl ShellConfig {
             cols: 120,
             rows: 32,
         }
+    }
+
+    pub fn with_size(mut self, cols: u16, rows: u16) -> Self {
+        self.cols = cols.max(2);
+        self.rows = rows.max(1);
+        self
     }
 }
 
@@ -84,8 +90,13 @@ pub fn default_shell() -> (String, Vec<String>) {
     }
 }
 
+pub type PtyWaker = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PtyEvent {
+    /// Raw bytes emitted by the PTY for terminal emulation.
+    Output(Vec<u8>),
+    /// Semantic shell integration markers parsed in parallel from the same bytes.
     Osc133(Osc133Event),
     Exited,
     Error(String),
@@ -101,6 +112,13 @@ pub struct LocalPtySession {
 
 impl LocalPtySession {
     pub fn spawn(config: ShellConfig) -> Result<Self, PtyError> {
+        Self::spawn_with_waker(config, None)
+    }
+
+    pub fn spawn_with_waker(
+        config: ShellConfig,
+        waker: Option<PtyWaker>,
+    ) -> Result<Self, PtyError> {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -119,6 +137,7 @@ impl LocalPtySession {
             cmd.cwd(&config.cwd);
         }
         cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
 
         let mut child = pair
             .slave
@@ -152,18 +171,31 @@ impl LocalPtySession {
                     match reader.read(&mut buf) {
                         Ok(0) => {
                             let _ = tx.send(PtyEvent::Exited);
+                            if let Some(ref wake) = waker {
+                                wake();
+                            }
                             break;
                         }
                         Ok(n) => {
-                            for event in parser.feed(&buf[..n]) {
+                            let chunk = &buf[..n];
+                            if tx.send(PtyEvent::Output(chunk.to_vec())).is_err() {
+                                return;
+                            }
+                            for event in parser.feed(chunk) {
                                 if tx.send(PtyEvent::Osc133(event)).is_err() {
                                     return;
                                 }
+                            }
+                            if let Some(ref wake) = waker {
+                                wake();
                             }
                         }
                         Err(err) => {
                             let _ = tx.send(PtyEvent::Error(err.to_string()));
                             let _ = tx.send(PtyEvent::Exited);
+                            if let Some(ref wake) = waker {
+                                wake();
+                            }
                             break;
                         }
                     }
@@ -231,11 +263,8 @@ impl LocalPtySession {
     pub fn drain_events(&self) -> Vec<PtyEvent> {
         let mut drained = Vec::new();
         if let Ok(rx) = self.rx.lock() {
-            loop {
-                match rx.try_recv() {
-                    Ok(ev) => drained.push(ev),
-                    Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
-                }
+            while let Ok(ev) = rx.try_recv() {
+                drained.push(ev);
             }
         }
         drained
@@ -250,5 +279,16 @@ mod tests {
     fn default_shell_returns_non_empty_program() {
         let (program, _args) = default_shell();
         assert!(!program.trim().is_empty());
+    }
+
+    #[test]
+    fn shell_config_clamps_minimum_dimensions() {
+        let cfg = ShellConfig::for_cwd(".").with_size(1, 0);
+        assert_eq!(cfg.cols, 2);
+        assert_eq!(cfg.rows, 1);
+
+        let normal = ShellConfig::for_cwd(".").with_size(132, 42);
+        assert_eq!(normal.cols, 132);
+        assert_eq!(normal.rows, 42);
     }
 }

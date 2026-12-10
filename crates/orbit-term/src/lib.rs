@@ -1,0 +1,19 @@
+pub mod emulator;
+pub mod input;
+pub mod palette;
+
+pub use alacritty_terminal::grid::Scroll;
+pub use alacritty_terminal::index::{Column, Line, Point, Side};
+pub use alacritty_terminal::selection::SelectionType;
+pub use alacritty_terminal::term::cell::Flags as CellFlags;
+pub use alacritty_terminal::term::{
+    point_to_viewport, RenderableContent, RenderableCursor, TermMode,
+};
+pub use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
+
+pub use emulator::{GridSize, TermEvent, TerminalEmulator};
+pub use input::{encode_key, encode_mouse_wheel_alt_scroll, encode_paste, TermKey, TermModifiers};
+pub use palette::{
+    resolve_cell_colors, resolve_color, resolve_index, DEFAULT_BG, DEFAULT_CURSOR, DEFAULT_FG,
+    SELECTION_BG,
+};
