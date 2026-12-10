@@ -4,8 +4,9 @@ Orbit Remote permite acompanhar e (na Fase B) controlar o Orbit do desktop pelo
 celular, sem abrir portas no computador e sem que o servidor intermediário consiga
 ler o conteúdo das mensagens.
 
-Status: **Fase A** (transporte, pareamento e configuração no desktop). A interface
-mobile e a integração com terminais/agentes ficam para a Fase B (ver no final).
+Status: **Fase B, fatia 1** — PWA mobile pareável, criptografia no navegador,
+reconexão persistida, sessões/terminal/aprovações e início de agente pelo
+protocolo remoto. Web Push/VAPID e visualização do grafo seguem pendentes.
 
 ## Arquitetura
 
@@ -28,7 +29,11 @@ mobile e a integração com terminais/agentes ficam para a Fase B (ver no final)
   (`Hello`, `Ping/Pong`, `ListWorkspaces/Workspaces`, `Subscribe/Ack/TerminalOutput`
   com janela de crédito, `Input`, aprovações, `StartAgent`, `Error`).
 - **App (`apps/orbit/src/remote.rs` e `remote_settings.rs`)**: configuração,
-  reconexão automática, pareamento por QR, revogação e indicador na barra de status.
+  reconexão automática, pareamento por QR, revogação e indicador na barra de status;
+  o app encaminha os pedidos remotos para workspaces, PTYs e agentes.
+- **PWA (`crates/orbit-relay/web`)**: UI mobile responsiva, pareamento por URL/código,
+  reconnect, terminal, aprovações e novo agente; identidade e desktops pareados
+  ficam no IndexedDB.
 
 ## Modelo de segurança
 
@@ -105,6 +110,46 @@ Sem Docker: `cargo build --release -p orbit-relay` e rode o binário com
 `ORBIT_RELAY_WEB_DIR` apontando para `crates/orbit-relay/web`. O CI também gera
 binários estáticos `orbit-relay-linux-x86_64` e `orbit-relay-linux-arm64` (musl)
 nos releases.
+
+O diretório web deve ser distribuído inteiro. `ORBIT_RELAY_WEB_DIR` aponta para
+essa raiz; `/` e `/pair` servem o `index.html`, enquanto `/ws/device` permanece
+exclusivamente WebSocket. O service worker guarda apenas os recursos estáticos
+do shell, sem armazenar tráfego de `/ws`; a tela abre offline depois da primeira
+visita, mas conectar ao desktop exige relay acessível.
+
+## PWA e criptografia do navegador
+
+O shell instalável usa `manifest.webmanifest`, ícones PNG 192/512 e `sw.js`.
+Os algoritmos X25519, SHA-256/HKDF, BLAKE3 e ChaCha20-Poly1305 são fornecidos
+localmente pelo bundle MIT `web/vendor/noble-crypto.js`; Inter e JetBrains Mono também são servidas
+localmente de `web/fonts/`. Nenhuma biblioteca criptográfica ou fonte é
+carregada de CDN. O segredo de pareamento fica no
+fragmento do QR, e o navegador o remove da barra de endereço ao abrir `/pair`.
+O storage IndexedDB contém a identidade X25519 do dispositivo e os dados
+públicos/URLs dos desktops pareados.
+
+## Testes do cliente web
+
+O teste unitário Rust determinístico grava os vetores de paridade em
+`crates/orbit-relay/web/tests/vectors.json`. Em seguida, rode no root:
+
+```sh
+cargo test -p orbit-remote-client generate_web_crypto_vectors
+node --test crates/orbit-relay/web/tests/crypto.test.mjs
+```
+
+O segundo comando compara IDs, proofs de autenticação/pareamento, chaves de
+sessão, prefixos de nonce e ciphertexts entre Rust e JavaScript; não requer
+dependências npm.
+
+O E2E inicia um relay/desktop mock local e valida o fluxo cifrado no Chromium
+headless em viewport 390x844:
+
+```sh
+npm ci --prefix crates/orbit-relay/web/tests/e2e
+npx --prefix crates/orbit-relay/web/tests/e2e playwright install chromium
+npm test --prefix crates/orbit-relay/web/tests/e2e
+```
 
 ### Caddy
 
@@ -226,13 +271,9 @@ imediatamente. Offline, o relay recebe a lista atualizada na próxima conexão.
 - **Perdi o computador / suspeita de vazamento**: revogue todos os dispositivos e
   apague `remote.json` (gera nova identidade; pareie de novo).
 
-## Fase B (pendente)
+## Pendências
 
-- UI mobile (PWA) servida pelo relay em `/pair` e `/`, com leitura do fragmento e
-  armazenamento da identidade do celular.
-- Ligar `Subscribe/Ack/TerminalOutput/Input` aos PTYs reais com a janela de
-  crédito, `AgentStatus` em tempo real, `ApprovalRequest/Decision` e `StartAgent`.
-  Hoje o desktop só responde `Hello`, `Ping` e `ListWorkspaces`; o resto é
-  registrado e ignorado (`TODO(Fase B)` em `apps/orbit/src/remote.rs`).
-- Exibir o *safety number* para verificação manual e permitir renomear aparelhos.
+- Web Push/VAPID para alertas quando o app estiver fechado.
+- Visão mobile do grafo do orquestrador, verificação do *safety number* e
+  renomeação de dispositivos.
 - TLS nativo opcional no relay e métricas.

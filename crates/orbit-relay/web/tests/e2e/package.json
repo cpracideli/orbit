@@ -1,0 +1,11 @@
+{
+  "name": "orbit-remote-web-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test remote.e2e.test.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.0"
+  }
+}

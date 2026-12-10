@@ -93,14 +93,21 @@ async fn http_get(addr: &str, path: &str) -> String {
 async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay() {
     let relay = spawn_test_relay(RelayConfig::default()).await;
 
-    // 1. Verify /healthz and static placeholder page.
+    // 1. Verify /healthz and the installed web client shell.
     let health = http_get(&relay.base_url, "/healthz").await;
     assert!(health.starts_with("HTTP/1.1 200 OK"), "health: {health}");
     assert!(health.contains("\"status\":\"ok\""));
 
     let index = http_get(&relay.base_url, "/").await;
     assert!(index.starts_with("HTTP/1.1 200 OK"), "index: {index}");
-    assert!(index.contains("Orbit Remote — UI mobile em breve"));
+    assert!(index.contains("<title>Orbit Remoto</title>"));
+    assert!(index.contains("./app.js"));
+    let manifest = http_get(&relay.base_url, "/manifest.webmanifest").await;
+    assert!(
+        manifest.starts_with("HTTP/1.1 200 OK"),
+        "manifest: {manifest}"
+    );
+    assert!(manifest.contains("\"display\": \"standalone\""));
 
     // 2. Connect fake desktop.
     let desktop_identity = DesktopIdentity::generate();
