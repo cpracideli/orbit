@@ -7,15 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
 ### Added
+- **Custom TOML Themes & Hot-Reload (M8)**:
+  - Custom TOML theme schema (`orbit-core::theme`) with 6 built-in themes seeded automatically to Orbit's `themes/` directory, `mtime`-based hot-reload watcher, live hover preview in Settings (`Ctrl+,`), and `Tema: <nome>` Command Palette (`Ctrl+K`) entries.
+  - Documentation in [docs/THEMES.md](docs/THEMES.md).
+- **Workspace File Explorer (M9)**:
+  - Lazy-loaded workspace file tree panel (`Ctrl+B`) with file/folder CRUD, OS trash deletion (`trash`), Git status indicators, and `dunce::canonicalize` path normalization on Windows to avoid `\\?\` verbatim path issues.
+- **Native File Editor & Navigation (M10)**:
+  - Mixed file and terminal tabs sharing the tab bar; Iced `text_editor` with syntax highlighting, line numbers, dirty indicators, save/close confirmation, `Ctrl+S`, `Ctrl+F`, `.gitignore`-aware fuzzy workspace search (`Ctrl+P`), native file picker (`Ctrl+O`), Command Palette path opening (`Ctrl+K`), and `Ctrl+click` terminal `path:line[:col]` links.
+  - Open file tabs are persisted with workspace state in `state.json`.
+- **Notes & Obsidian Vault Integration (M11)**:
+  - Recursive Obsidian vault indexer (`orbit-core::notes`, ignoring `.git`, `.obsidian`, `.trash`, `node_modules`) with Markdown notes side panel (`Ctrl+Shift+N`), preview/edit views, `[[wikilink]]` resolution (including `[[note#section]]` indicators), backlinks list, quick note creation, and UTF-8 safe extension handling.
 - **Smart Links & Project Links (M12)**:
   - Configurable regex rules in `links.toml` (auto-seeded with commented examples in Orbit's config directory) supporting `{0}`/`{1}`.. capture groups and `{org}`, `{project}`, `{owner}`, `{repo}` placeholders, plus live reload via Command Palette (`Ctrl+K`).
-  - Built-in link detection for HTTP(S) URLs, Azure DevOps work items (`AB#1234`, with per-workspace `org`/`project`), GitHub issues/PRs (`#123` and `owner/repo#123`, auto-detecting `git remote get-url origin` over HTTPS and SSH), file paths with `:line[:col]` / `(line,col)`, and `[[note]]` wiki-links (fallback `.md` lookup ready for M11 vault integration).
-  - Automatic link underlining in the terminal viewport and `Ctrl+click` opening in both terminal and editor, routed through a centralized `open_url(url, external)` helper prepared for M13's integrated browser.
+  - Built-in link detection for HTTP(S) URLs, Azure DevOps work items (`AB#1234`, with per-workspace `org`/`project`), GitHub issues/PRs (`#123` and `owner/repo#123`, auto-detecting `git remote get-url origin` over HTTPS and SSH), file paths with `:line[:col]` / `(line,col)`, and `[[note]]` wikilinks.
+  - Automatic link underlining in the terminal viewport and `Ctrl+click` opening in both terminal and editor, routed through a centralized `open_url(url, external)` helper.
   - Per-workspace **Links do projeto** sidebar section and management modal (editable name+URL list, automatic GitHub remote suggestions, Azure DevOps `org`/`project` settings, persisted in `state.json`, and searchable in `Ctrl+K`).
-- **Smart Links limitations**: Iced 0.13's `text_editor` widget does not support arbitrary inline underlines alongside its built-in syntax highlighter, so smart links are underlined in the terminal but not underlined inside the editor (where `Ctrl+click` on a link at the cursor position still opens it). `[[note]]` currently falls back to matching `<note>.md` in the workspace (`./`, `notes/`, `docs/`, `vault/`) until M11 adds full vault resolution.
-- **Native file editor**: mixed file and terminal tabs; Iced `text_editor` with syntax highlighting and line numbers; `Ctrl+S`, `Ctrl+F`, save/close confirmation, `.gitignore`-aware fuzzy workspace search (`Ctrl+P`), native file picker (`Ctrl+O`), Command Palette path opening (`Ctrl+K`), and Ctrl+click terminal path links. Open file tabs are persisted with workspace state.
-- **Editor navigation limitation**: Iced 0.13 does not expose absolute cursor positioning, so navigation scrolls to any line but only positions/selects the cursor within the first 4,000 lines. Above that limit, the target line is indicated in the gutter while the cursor remains where it was. Ctrl+click only opens a recognized path token under the clicked terminal cell when it resolves to an existing file.
+- **Optional Integrated Browser Window (M13)**:
+  - Optional `browser` Cargo feature (`tao` + `wry` on Windows / WebView2, built in Windows CI with `--features browser`) providing an Orbit-managed native browser window with synchronized address bar, Back/Forward/Reload controls, and history in the **Navegador** panel (`Ctrl+Shift+O`).
+  - Smart Links (`open_url`) route to the integrated browser when enabled (`Shift+click` opens the system browser). On Linux (or when built without `--features browser`), links fall back seamlessly to the OS default browser with zero `webkit2gtk` dependency.
+
+### Known Limitations
+- **Compact layout (1280x800)**: opening Explorer, Editor, and Notes simultaneously at 1280x800 narrows the central editor pane and can degrade modal rendering; command-block `Ctrl+C` / `Rerun` buttons wrap text vertically when placed beside the Notes panel.
+- **Editor cursor navigation**: Iced 0.13 does not expose absolute cursor positioning, so navigation scrolls to any line but only positions/selects the cursor within the first 4,000 lines (above that limit, the target line is highlighted in the gutter).
+- **Smart Links in editor**: Iced 0.13's `text_editor` does not support arbitrary inline underlines alongside syntax highlighting; `Ctrl+click` on a link at the cursor position still opens it.
+- **Notes panel**: `[[note#section]]` displays a target section indicator in the header (Iced's Markdown widget does not expose heading scroll anchors), and vaults refresh on panel open, save/create, or manual refresh rather than via a continuous file watcher.
+- **Browser window**: uses a dedicated Orbit-managed WebView2 window on Windows rather than an embedded child view to avoid Iced/winit event-loop and overlay z-order conflicts; Linux intentionally uses the system browser fallback.
 
 ## [0.2.0] - 2026-12-10
 
@@ -40,5 +59,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial 100% Rust local-first workspace architecture (`orbit-core`, `orbit-pty`, `apps/orbit`) built on Iced 0.13 and `portable-pty`.
 - Foundational domain model (`Workspace`, `Session`, `SessionKind`, `CommandBlock`, `BlockStatus`, `OrbitEvent`), stateful `vte`-based OSC 133 parser, and baseline GitHub Actions CI/release pipeline.
 
+[0.3.0]: https://github.com/cpracideli/orbit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/cpracideli/orbit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/cpracideli/orbit/releases/tag/v0.1.0

@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "orbit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "dunce",
@@ -3631,7 +3631,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "directories",
@@ -3645,7 +3645,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-pty"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "portable-pty",
  "thiserror 2.0.21",
@@ -3654,7 +3654,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-term"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "chrono",
