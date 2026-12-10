@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{
     decode_key_b64, derive_identity_id, encode_key_b64, generate_pairing_secret,
-    normalize_pair_code, verify_pair_proof, DesktopIdentity, E2eeSession, EphemeralKeypair,
+    normalize_pair_code, verify_pairing_proof, DesktopIdentity, E2eeSession, EphemeralKeypair,
     PeerRole,
 };
 use crate::wire::{
@@ -312,9 +312,11 @@ async fn desktop_loop(
     // Live offers keyed by normalized code. Secrets never leave this process
     // except inside the QR URL fragment shown to the user.
     let mut offers: HashMap<String, LocalOffer> = HashMap::new();
+    let mut offer_expiry = tokio::time::interval(Duration::from_secs(1));
 
     loop {
         tokio::select! {
+            _ = offer_expiry.tick() => prune_expired_offers(&mut offers),
             cmd = cmd_rx.recv() => {
                 let Some(cmd) = cmd else {
                     let _ = ws.close(None).await;
@@ -412,7 +414,7 @@ async fn desktop_loop(
                                 device_ephemeral_key,
                                 device_name,
                                 code,
-                                pair_proof,
+                                pairing_proof,
                             } => {
                                 let verified = verify_local_offer(
                                     &mut offers,
@@ -420,7 +422,7 @@ async fn desktop_loop(
                                     &code,
                                     &device_public_key,
                                     &device_ephemeral_key,
-                                    &pair_proof,
+                                    &pairing_proof,
                                 );
                                 match verified.and_then(|()| handle_pair_request(
                                     &identity,
@@ -565,7 +567,7 @@ fn prune_expired_offers(offers: &mut HashMap<String, LocalOffer>) {
 }
 
 /// Verifies that a relay-forwarded `PairRequest` matches a pending offer of
-/// this desktop and carries a valid `pair_proof`. The offer (and its secret)
+/// this desktop and carries a valid `pairing_proof`. The offer (and its secret)
 /// is consumed on every attempt, successful or not.
 fn verify_local_offer(
     offers: &mut HashMap<String, LocalOffer>,
@@ -573,7 +575,7 @@ fn verify_local_offer(
     code: &str,
     device_public_key_b64: &str,
     device_ephemeral_key_b64: &str,
-    pair_proof_b64: &str,
+    pairing_proof_b64: &str,
 ) -> Result<(), String> {
     prune_expired_offers(offers);
     let offer = offers.remove(&normalize_pair_code(code)).ok_or_else(|| {
@@ -586,9 +588,9 @@ fn verify_local_offer(
         .map_err(|e| format!("invalid device public key: {e}"))?;
     let device_eph = decode_key_b64(device_ephemeral_key_b64)
         .map_err(|e| format!("invalid device ephemeral key: {e}"))?;
-    let proof = decode_key_b64(pair_proof_b64)
+    let proof = decode_key_b64(pairing_proof_b64)
         .map_err(|_| "missing or malformed pairing proof".to_string())?;
-    verify_pair_proof(
+    verify_pairing_proof(
         &offer.secret,
         &identity.public_key_bytes(),
         &device_pub,

@@ -13,9 +13,9 @@ pub mod desktop;
 pub mod device;
 
 pub use crypto::{
-    compute_auth_proof, compute_pair_proof, decode_key_b64, derive_identity_id, encode_key_b64,
+    compute_auth_proof, compute_pairing_proof, decode_key_b64, derive_identity_id, encode_key_b64,
     generate_pairing_secret, normalize_pair_code, random_nonce_32, safety_number,
-    verify_auth_proof, verify_pair_proof, CryptoError, DesktopIdentity, DeviceIdentity,
+    verify_auth_proof, verify_pairing_proof, CryptoError, DesktopIdentity, DeviceIdentity,
     E2eeSession, EphemeralKeypair, KeypairIdentity, PeerRole,
 };
 pub use wire::{

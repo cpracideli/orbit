@@ -16,7 +16,7 @@ chacha20poly1305 = "0.10"
 chrono.workspace = true
 futures-util = { version = "0.3", optional = true }
 hkdf = "0.12"
-hmac = "0.12"
+blake3 = "1"
 rand = "0.8"
 serde.workspace = true
 serde_json.workspace = true

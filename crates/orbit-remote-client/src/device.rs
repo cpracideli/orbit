@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use zeroize::Zeroizing;
 
 use crate::crypto::{
-    compute_pair_proof, decode_key_b64, derive_identity_id, encode_key_b64, DeviceIdentity,
+    compute_pairing_proof, decode_key_b64, derive_identity_id, encode_key_b64, DeviceIdentity,
     E2eeSession, EphemeralKeypair, PeerRole,
 };
 use crate::wire::{parse_pairing_url, to_ws_endpoint, DeviceToRelay, RelayEnvelope, RelayToDevice};
@@ -62,8 +62,8 @@ impl DeviceHandle {
     ///
     /// `pairing_secret_b64` is the desktop-local secret carried in the QR URL
     /// fragment (`ps`). It never reaches the relay: the device only sends
-    /// `HMAC-SHA256(secret, "orbit-pair-v1" || desktop_pub || device_pub ||
-    /// device_ephemeral_pub || code)`, which the desktop verifies before
+    /// `BLAKE3::keyed_hash(secret, context || desktop_pub || device_pub ||
+    /// device_ephemeral_pub || normalized_code)`, which the desktop verifies before
     /// approving. Without the right secret the desktop rejects the pairing.
     ///
     /// Returns `(DeviceHandle, desktop_id, event_receiver)`.
@@ -80,10 +80,10 @@ impl DeviceHandle {
         let desktop_pub = decode_key_b64(&desktop_pub_str)?;
         let expected_desktop_id = derive_identity_id(&desktop_pub);
         let device_eph = EphemeralKeypair::generate();
-        let pair_proof = match pairing_secret_b64 {
+        let pairing_proof = match pairing_secret_b64 {
             Some(secret_b64) => {
                 let secret = Zeroizing::new(decode_key_b64(secret_b64)?);
-                encode_key_b64(&compute_pair_proof(
+                encode_key_b64(&compute_pairing_proof(
                     &secret,
                     &desktop_pub,
                     &identity.public_key_bytes(),
@@ -104,7 +104,7 @@ impl DeviceHandle {
                 device_public_key: identity.public_key_b64(),
                 device_ephemeral_key: device_eph.public_key_b64(),
                 device_name: device_name.into(),
-                pair_proof,
+                pairing_proof,
             },
         )
         .await?;

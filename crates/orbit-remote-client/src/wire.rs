@@ -84,8 +84,8 @@ pub enum RelayToDesktop {
         #[serde(default)]
         code: String,
         /// Opaque device pairing proof, verified only by the desktop.
-        #[serde(default)]
-        pair_proof: String,
+        #[serde(default, alias = "pair_proof")]
+        pairing_proof: String,
     },
     /// An already-authorized device connected and proved key possession.
     DeviceConnected {
@@ -110,10 +110,10 @@ pub enum DeviceToRelay {
         device_public_key: String,
         device_ephemeral_key: String,
         device_name: String,
-        /// `HMAC-SHA256(pairing_secret, ...)` proving the device scanned the
-        /// desktop's QR code. Opaque to the relay (forwarded verbatim).
-        #[serde(default)]
-        pair_proof: String,
+        /// Keyed BLAKE3 proof that the device scanned the desktop's QR code.
+        /// Opaque to the relay (forwarded verbatim).
+        #[serde(default, alias = "pair_proof")]
+        pairing_proof: String,
     },
     /// Reconnect request for a previously paired device.
     Reconnect {
@@ -361,5 +361,24 @@ mod tests {
             "ws://127.0.0.1:8787/ws/desktop"
         );
         assert!(to_ws_endpoint("ftp://example.com", "/ws/desktop").is_err());
+    }
+
+    #[test]
+    fn pairing_proof_uses_new_wire_name_and_reads_legacy_alias() {
+        let message = DeviceToRelay::Pair {
+            code: "AB12-CD34".to_string(),
+            device_public_key: "pub".to_string(),
+            device_ephemeral_key: "eph".to_string(),
+            device_name: "Phone".to_string(),
+            pairing_proof: "proof".to_string(),
+        };
+        let mut value = serde_json::to_value(&message).unwrap();
+        assert_eq!(value["pairing_proof"], "proof");
+        value["pair_proof"] = value["pairing_proof"].take();
+        value.as_object_mut().unwrap().remove("pairing_proof");
+        assert_eq!(
+            serde_json::from_value::<DeviceToRelay>(value).unwrap(),
+            message
+        );
     }
 }

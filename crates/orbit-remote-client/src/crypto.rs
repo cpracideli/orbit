@@ -51,8 +51,8 @@ const E2EE_SALT_DOMAIN: &[u8] = b"orbit-e2ee-salt-v1";
 const E2EE_AAD_DOMAIN: &[u8] = b"orbit-e2ee-aad-v1";
 const E2EE_INFO_D2M: &[u8] = b"orbit-e2ee-v1-d2m";
 const E2EE_INFO_M2D: &[u8] = b"orbit-e2ee-v1-m2d";
-/// Domain separator for the device-side pairing proof (`pair_proof`).
-pub const PAIR_PROOF_DOMAIN: &[u8] = b"orbit-pair-v1";
+/// Domain separator for the device-side pairing proof.
+pub const PAIRING_PROOF_DOMAIN: &[u8] = b"orbit-pairing-proof-v1";
 const WIRE_COUNTER_LEN: usize = 8;
 const AEAD_TAG_LEN: usize = 16;
 
@@ -645,29 +645,27 @@ pub fn normalize_pair_code(code: &str) -> String {
         .collect()
 }
 
-/// Computes the device's pairing proof:
-/// `HMAC-SHA256(key = pairing_secret, msg = "orbit-pair-v1" || desktop_pub ||
-/// device_pub || device_ephemeral_pub || normalized_code)`.
-pub fn compute_pair_proof(
+/// Computes the device's keyed BLAKE3 proof, binding it to this offer and keys.
+pub fn compute_pairing_proof(
     pairing_secret: &[u8; 32],
     desktop_pub: &[u8; 32],
     device_pub: &[u8; 32],
     device_ephemeral_pub: &[u8; 32],
     code: &str,
 ) -> [u8; 32] {
-    use hmac::{Hmac, Mac};
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(pairing_secret)
-        .expect("HMAC-SHA256 accepts keys of any length");
-    mac.update(PAIR_PROOF_DOMAIN);
-    mac.update(desktop_pub);
-    mac.update(device_pub);
-    mac.update(device_ephemeral_pub);
-    mac.update(normalize_pair_code(code).as_bytes());
-    mac.finalize().into_bytes().into()
+    let normalized_code = normalize_pair_code(code);
+    let mut hasher = blake3::Hasher::new_keyed(pairing_secret);
+    hasher.update(PAIRING_PROOF_DOMAIN);
+    hasher.update(&(normalized_code.len() as u32).to_le_bytes());
+    hasher.update(normalized_code.as_bytes());
+    hasher.update(desktop_pub);
+    hasher.update(device_pub);
+    hasher.update(device_ephemeral_pub);
+    *hasher.finalize().as_bytes()
 }
 
 /// Verifies a device pairing proof in constant time.
-pub fn verify_pair_proof(
+pub fn verify_pairing_proof(
     pairing_secret: &[u8; 32],
     desktop_pub: &[u8; 32],
     device_pub: &[u8; 32],
@@ -675,7 +673,7 @@ pub fn verify_pair_proof(
     code: &str,
     proof: &[u8; 32],
 ) -> Result<(), CryptoError> {
-    let expected = compute_pair_proof(
+    let expected = compute_pairing_proof(
         pairing_secret,
         desktop_pub,
         device_pub,
@@ -900,16 +898,16 @@ mod tests {
     }
 
     #[test]
-    fn pair_proof_binds_secret_keys_and_code() {
+    fn pairing_proof_binds_secret_keys_and_code() {
         let secret = generate_pairing_secret();
         let other = generate_pairing_secret();
         let (dk, dv, eph) = ([1u8; 32], [2u8; 32], [3u8; 32]);
-        let proof = compute_pair_proof(&secret, &dk, &dv, &eph, "ab12-cd34");
-        assert!(verify_pair_proof(&secret, &dk, &dv, &eph, "AB12CD34", &proof).is_ok());
-        assert!(verify_pair_proof(&other, &dk, &dv, &eph, "AB12CD34", &proof).is_err());
-        assert!(verify_pair_proof(&secret, &dk, &[9u8; 32], &eph, "AB12CD34", &proof).is_err());
-        assert!(verify_pair_proof(&secret, &dk, &dv, &[9u8; 32], "AB12CD34", &proof).is_err());
-        assert!(verify_pair_proof(&secret, &dk, &dv, &eph, "ZZ12CD34", &proof).is_err());
-        assert!(verify_pair_proof(&secret, &dk, &dv, &eph, "AB12CD34", &[0u8; 32]).is_err());
+        let proof = compute_pairing_proof(&secret, &dk, &dv, &eph, "ab12-cd34");
+        assert!(verify_pairing_proof(&secret, &dk, &dv, &eph, "AB12CD34", &proof).is_ok());
+        assert!(verify_pairing_proof(&other, &dk, &dv, &eph, "AB12CD34", &proof).is_err());
+        assert!(verify_pairing_proof(&secret, &dk, &[9u8; 32], &eph, "AB12CD34", &proof).is_err());
+        assert!(verify_pairing_proof(&secret, &dk, &dv, &[9u8; 32], "AB12CD34", &proof).is_err());
+        assert!(verify_pairing_proof(&secret, &dk, &dv, &eph, "ZZ12CD34", &proof).is_err());
+        assert!(verify_pairing_proof(&secret, &dk, &dv, &eph, "AB12CD34", &[0u8; 32]).is_err());
     }
 }

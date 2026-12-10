@@ -48,9 +48,9 @@ Pareamento (QR):
    `&ps=<base64url>` ao fragmento. **O segredo nunca é enviado ao relay**; ele só
    existe na memória do desktop e no QR exibido na tela.
 3. O celular escaneia o QR, prova ao relay que possui sua chave estática e envia
-   `pair_proof = HMAC-SHA256(pairing_secret, "orbit-pair-v1" || desktop_pub ||
-   device_pub || device_ephemeral_pub || código normalizado)`.
-4. O relay repassa o `pair_proof` opaco ao desktop. O desktop só aprova se o código
+   `pairing_proof = BLAKE3::keyed_hash(pairing_secret, domain || len(código) ||
+   código normalizado || desktop_pub || device_pub || device_ephemeral_pub)`.
+4. O relay repassa o `pairing_proof` opaco ao desktop. O desktop só aprova se o código
    corresponder a uma oferta pendente **dele**, ainda válida, e se a prova bater
    (comparação em tempo constante). A oferta é consumida a cada tentativa, expira
    junto com o código e é descartada ao cancelar ou ao desconectar.

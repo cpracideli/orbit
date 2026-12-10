@@ -257,7 +257,7 @@ impl RelayState {
     /// Atomically consumes a valid pairing code after the device proved key
     /// possession, queues the device as pending approval, and forwards
     /// `PairRequest` to the desktop. The desktop alone decides: it verifies the
-    /// opaque `pair_proof` against its local pairing secret before approving.
+    /// opaque `pairing_proof` against its local pairing secret before approving.
     #[allow(clippy::too_many_arguments)]
     pub fn consume_pairing_code_and_notify(
         &self,
@@ -266,7 +266,7 @@ impl RelayState {
         device_public_key: String,
         device_ephemeral_key: String,
         device_name: String,
-        pair_proof: String,
+        pairing_proof: String,
         conn_id: u64,
         device_tx: mpsc::UnboundedSender<OutboundSignal>,
     ) -> Result<String, (&'static str, String)> {
@@ -301,7 +301,7 @@ impl RelayState {
                 device_ephemeral_key,
                 device_name,
                 code: code.to_string(),
-                pair_proof,
+                pairing_proof,
             },
         );
 
