@@ -26,6 +26,7 @@ pub enum Command {
     ClearTerminal,
     SendInterrupt,
     NewWorkspace,
+    OpenSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +164,13 @@ pub const COMMANDS: &[CommandDescriptor] = &[
         category: "Workspace",
         shortcut: None,
         keywords: "novo workspace projeto folder",
+    },
+    CommandDescriptor {
+        command: Command::OpenSettings,
+        title: "Configurações",
+        category: "Settings",
+        shortcut: Some("Ctrl+,"),
+        keywords: "settings configuracoes preferences preferencias theme tema font fonte shell",
     },
 ];
 
@@ -564,6 +572,15 @@ mod tests {
         let blocks_en = filter_commands(COMMANDS, "toggle blocks");
         assert!(!blocks_en.is_empty());
         assert_eq!(blocks_en[0].command, Command::ToggleBlocksMode);
+
+        // Settings matches both Portuguese and English queries
+        let settings_pt = filter_commands(COMMANDS, "configuracoes");
+        assert!(!settings_pt.is_empty());
+        assert_eq!(settings_pt[0].command, Command::OpenSettings);
+
+        let settings_en = filter_commands(COMMANDS, "settings");
+        assert!(!settings_en.is_empty());
+        assert_eq!(settings_en[0].command, Command::OpenSettings);
 
         assert!(filter_commands(COMMANDS, "zzzz_nonexistent").is_empty());
     }

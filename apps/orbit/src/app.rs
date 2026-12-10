@@ -15,8 +15,11 @@ use iced::widget::{
 };
 use iced::{window, Alignment, Color, Element, Length, Padding, Subscription, Task, Theme};
 use orbit_core::{
-    detect_agents, AgentKind, AgentStateMachine, AgentStatus, BlockId, BlockStatus, CommandBlock,
-    DetectedAgent, Session, SessionId, SessionKind, Workspace, WorkspaceId,
+    detect_agents, persist_blocks, resolve_existing_dir, AgentKind, AgentStateMachine, AgentStatus,
+    AppConfig, BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, OrbitStorage,
+    PersistedSession, PersistedState, PersistedTab, PersistedWorkspace, Session, SessionId,
+    SessionKind, ThemeMode, Workspace, WorkspaceId, MAX_FONT_SIZE, MIN_FONT_SIZE,
+    STATE_SCHEMA_VERSION,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -24,13 +27,20 @@ use orbit_term::{encode_paste, GridSize, TermEvent};
 use crate::palette::{Command, CommandPalette};
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, TabId, TabManager, TerminalTab};
-use crate::terminal::{TerminalEvent, TerminalSession, TerminalWidget, FONT_REGULAR};
+use crate::terminal::{
+    TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
+};
 use crate::theme;
 
 #[derive(Debug, Clone)]
 pub enum Message {
     SelectWorkspace(WorkspaceId),
-    AddWorkspace,
+    ToggleNewWorkspaceForm,
+    CancelNewWorkspaceForm,
+    NewWorkspaceNameChanged(String),
+    NewWorkspacePathChanged(String),
+    ConfirmNewWorkspace,
+    RemoveWorkspace(WorkspaceId),
     SelectSession(SessionId),
     NewSession(SessionKind),
 
@@ -53,7 +63,20 @@ pub enum Message {
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
     WindowFocusChanged(bool),
+    WindowCloseRequested(window::Id),
     Noop,
+
+    // Settings
+    OpenSettings,
+    CloseSettings,
+    SetTheme(ThemeMode),
+    SetFontFamilyInput(String),
+    SelectFontPreset(String),
+    DecreaseFontSize,
+    IncreaseFontSize,
+    SetDefaultShellInput(String),
+    SelectShellPreset(Option<String>),
+    ResetSettingsDefaults,
 
     // Blocks Mode
     ToggleBlocksMode,
@@ -84,6 +107,9 @@ pub enum Message {
 }
 
 pub struct OrbitApp {
+    storage: OrbitStorage,
+    config: AppConfig,
+    appearance: TerminalAppearance,
     workspaces: Vec<Workspace>,
     active_workspace: WorkspaceId,
     workspace_tabs: HashMap<WorkspaceId, TabManager>,
@@ -92,11 +118,13 @@ pub struct OrbitApp {
     session_status: HashMap<SessionId, String>,
     session_titles: HashMap<SessionId, String>,
     session_shells: HashMap<SessionId, String>,
+    session_display_modes: HashMap<SessionId, DisplayMode>,
+    session_inner_bounds: HashMap<SessionId, (f32, f32)>,
     last_grid_size: GridSize,
     window_focused: bool,
     workspace_counter: usize,
     session_counter: usize,
-    blocks_mode: bool,
+    default_display_mode: DisplayMode,
     block_notice: Option<String>,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
@@ -104,46 +132,166 @@ pub struct OrbitApp {
     agent_picker_open: bool,
     agent_picker_selected: usize,
     pulse_phase: bool,
+    settings_open: bool,
+    settings_font_input: String,
+    settings_shell_input: String,
+    new_workspace_form_open: bool,
+    new_workspace_name_input: String,
+    new_workspace_path_input: String,
+    new_workspace_error: Option<String>,
+    new_workspace_name_input_id: text_input::Id,
     pty_wakeup_tx: Arc<Mutex<Option<mpsc::UnboundedSender<()>>>>,
+}
+
+struct PendingSessionRestore {
+    session_id: SessionId,
+    kind: SessionKind,
+    agent_kind: Option<AgentKind>,
+    cwd: PathBuf,
+    blocks: Vec<CommandBlock>,
 }
 
 impl OrbitApp {
     pub fn new() -> (Self, Task<Message>) {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let default_name = cwd
-            .file_name()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Local")
-            .to_string();
-
-        let mut workspace = Workspace::new(default_name, cwd.clone());
-        let session_id = workspace.add_session("Shell 1", SessionKind::Shell);
-        let workspace_id = workspace.id;
-
-        let (tabs, _) = TabManager::with_initial_tab(session_id, "Shell 1");
-        let mut workspace_tabs = HashMap::new();
-        workspace_tabs.insert(workspace_id, tabs);
+        let storage = OrbitStorage::default_store();
+        let config = storage.load_config();
+        let appearance = TerminalAppearance::from_config(&config);
+        let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
         let detected_agents = detect_agents();
         let mut palette = CommandPalette::new();
         palette.set_detected_agents(&detected_agents);
         let initial_agent_sel = first_available_agent_index(&detected_agents);
 
+        let settings_font_input = config.font_family.clone();
+        let settings_shell_input = config.default_shell.clone().unwrap_or_default();
+
+        let mut workspaces = Vec::new();
+        let mut workspace_tabs = HashMap::new();
+        let mut session_display_modes = HashMap::new();
+        let mut pending_restores = Vec::new();
+        let mut active_workspace = None;
+        let mut total_sessions = 0usize;
+
+        if let Some(persisted) = storage.load_state() {
+            for pws in persisted.workspaces {
+                let ws_cwd = resolve_existing_dir(&pws.root_path, &fallback_cwd);
+                let mut ws = Workspace {
+                    id: pws.id,
+                    name: pws.name,
+                    cwd: ws_cwd.clone(),
+                    sessions: Vec::new(),
+                    created_at: Utc::now(),
+                };
+                let mut tab_mgr = TabManager::new();
+
+                for ptab in pws.tabs {
+                    let mut tab_session_ids = Vec::new();
+                    for psess in ptab.sessions {
+                        let sess_cwd = resolve_existing_dir(&psess.cwd, &ws_cwd);
+                        let restored_blocks: Vec<CommandBlock> =
+                            psess.blocks.iter().map(|b| b.to_command_block()).collect();
+                        let session = Session {
+                            id: psess.id,
+                            workspace_id: ws.id,
+                            title: psess.title,
+                            kind: psess.kind,
+                            agent_kind: psess.agent_kind,
+                            cwd: sess_cwd.clone(),
+                            blocks: restored_blocks.clone(),
+                            active_block_id: None,
+                            created_at: Utc::now(),
+                        };
+                        ws.sessions.push(session);
+                        tab_session_ids.push(psess.id);
+                        session_display_modes.insert(psess.id, psess.display_mode);
+                        pending_restores.push(PendingSessionRestore {
+                            session_id: psess.id,
+                            kind: psess.kind,
+                            agent_kind: psess.agent_kind,
+                            cwd: sess_cwd,
+                            blocks: restored_blocks,
+                        });
+                        total_sessions += 1;
+                    }
+
+                    if let Some(tab) = TerminalTab::from_persisted(
+                        &tab_session_ids,
+                        ptab.layout.as_ref(),
+                        ptab.active_session_index,
+                        ptab.title,
+                    ) {
+                        tab_mgr.push_restored_tab(tab);
+                    }
+                }
+
+                if let Some(active_idx) = pws.active_tab_index {
+                    tab_mgr.select_tab_index(active_idx);
+                }
+
+                let ws_id = ws.id;
+                workspaces.push(ws);
+                workspace_tabs.insert(ws_id, tab_mgr);
+            }
+
+            if !workspaces.is_empty() {
+                active_workspace = persisted
+                    .active_workspace_id
+                    .filter(|id| workspaces.iter().any(|w| w.id == *id))
+                    .or_else(|| workspaces.first().map(|w| w.id));
+            }
+        }
+
+        if workspaces.is_empty() {
+            let default_name = fallback_cwd
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Local")
+                .to_string();
+
+            let mut workspace = Workspace::new(default_name, fallback_cwd.clone());
+            let session_id = workspace.add_session("Shell 1", SessionKind::Shell);
+            let workspace_id = workspace.id;
+
+            let (tabs, _) = TabManager::with_initial_tab(session_id, "Shell 1");
+            workspace_tabs.insert(workspace_id, tabs);
+            session_display_modes.insert(session_id, DisplayMode::Blocks);
+            pending_restores.push(PendingSessionRestore {
+                session_id,
+                kind: SessionKind::Shell,
+                agent_kind: None,
+                cwd: fallback_cwd,
+                blocks: Vec::new(),
+            });
+            workspaces.push(workspace);
+            active_workspace = Some(workspace_id);
+            total_sessions = 1;
+        }
+
+        let active_workspace_id = active_workspace.expect("at least one workspace exists");
+        let workspace_counter = workspaces.len().max(1);
+        let session_counter = total_sessions.max(1);
+
         let mut app = Self {
-            workspaces: vec![workspace],
-            active_workspace: workspace_id,
+            storage,
+            config,
+            appearance,
+            workspaces,
+            active_workspace: active_workspace_id,
             workspace_tabs,
             ptys: HashMap::new(),
             terminals: HashMap::new(),
             session_status: HashMap::new(),
             session_titles: HashMap::new(),
             session_shells: HashMap::new(),
+            session_display_modes,
+            session_inner_bounds: HashMap::new(),
             last_grid_size: GridSize::new(115, 36),
             window_focused: true,
-            workspace_counter: 1,
-            session_counter: 1,
-            blocks_mode: true,
+            workspace_counter,
+            session_counter,
+            default_display_mode: DisplayMode::Blocks,
             block_notice: None,
             palette,
             detected_agents,
@@ -151,21 +299,46 @@ impl OrbitApp {
             agent_picker_open: false,
             agent_picker_selected: initial_agent_sel,
             pulse_phase: false,
+            settings_open: false,
+            settings_font_input,
+            settings_shell_input,
+            new_workspace_form_open: false,
+            new_workspace_name_input: String::new(),
+            new_workspace_path_input: String::new(),
+            new_workspace_error: None,
+            new_workspace_name_input_id: text_input::Id::unique(),
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
         };
 
-        app.init_session_runtime(session_id, cwd);
+        for item in pending_restores {
+            match item.kind {
+                SessionKind::Shell => {
+                    app.init_session_runtime(item.session_id, item.cwd);
+                    if !item.blocks.is_empty() {
+                        if let Some(term) = app.terminals.get_mut(&item.session_id) {
+                            term.restore_blocks(item.blocks);
+                        }
+                    }
+                }
+                SessionKind::Agent => {
+                    app.restore_agent_runtime(item.session_id, item.agent_kind, item.cwd);
+                }
+            }
+        }
+
         app.sync_terminal_focus();
         (app, Task::none())
     }
 
     pub fn theme(&self) -> Theme {
-        theme::orbit_theme()
+        theme::orbit_theme(self.config.theme)
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
         let pty_sub = Subscription::run(pty_wakeup_stream);
-        let event_sub = if self.agent_picker_open {
+        let event_sub = if self.settings_open {
+            event::listen_with(listen_settings_events)
+        } else if self.agent_picker_open {
             event::listen_with(listen_agent_picker_events)
         } else if self.palette.is_open() {
             event::listen_with(listen_palette_events)
@@ -189,10 +362,32 @@ impl OrbitApp {
                     self.active_workspace = workspace_id;
                     self.acknowledge_focused_agent();
                     self.sync_terminal_focus();
+                    self.persist_state();
                 }
             }
-            Message::AddWorkspace => {
-                self.add_workspace();
+            Message::ToggleNewWorkspaceForm => {
+                if self.new_workspace_form_open {
+                    self.close_new_workspace_form();
+                } else {
+                    return self.open_new_workspace_form();
+                }
+            }
+            Message::CancelNewWorkspaceForm => {
+                self.close_new_workspace_form();
+            }
+            Message::NewWorkspaceNameChanged(name) => {
+                self.new_workspace_name_input = name;
+                self.new_workspace_error = None;
+            }
+            Message::NewWorkspacePathChanged(path) => {
+                self.new_workspace_path_input = path;
+                self.new_workspace_error = None;
+            }
+            Message::ConfirmNewWorkspace => {
+                self.confirm_new_workspace();
+            }
+            Message::RemoveWorkspace(workspace_id) => {
+                self.remove_workspace(workspace_id);
             }
             Message::SelectSession(session_id) => {
                 if let Some(tabs) = self.active_tabs_mut() {
@@ -200,6 +395,7 @@ impl OrbitApp {
                 }
                 self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
+                self.persist_state();
             }
             Message::NewSession(kind) => match kind {
                 SessionKind::Shell => self.open_new_tab(SessionKind::Shell),
@@ -214,6 +410,7 @@ impl OrbitApp {
                 }
                 self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
+                self.persist_state();
             }
             Message::CloseTab(tab_id) => {
                 self.close_tab(tab_id);
@@ -230,11 +427,13 @@ impl OrbitApp {
                 }
                 self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
+                self.persist_state();
             }
             Message::ResizePane(event) => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.resize_pane(event);
                 }
+                self.persist_state();
             }
             Message::ClosePane(pane) => {
                 self.close_pane(pane);
@@ -247,6 +446,7 @@ impl OrbitApp {
             }
             Message::PaletteOpen => {
                 self.agent_picker_open = false;
+                self.settings_open = false;
                 self.palette.open();
                 self.sync_terminal_focus();
                 return text_input::focus(self.palette.input_id());
@@ -272,7 +472,88 @@ impl OrbitApp {
                 self.window_focused = focused;
                 self.sync_terminal_focus();
             }
+            Message::WindowCloseRequested(window_id) => {
+                self.persist_config();
+                self.persist_state();
+                for pty in self.ptys.values() {
+                    pty.close();
+                }
+                return window::close(window_id);
+            }
             Message::Noop => {}
+            Message::OpenSettings => {
+                self.open_settings();
+            }
+            Message::CloseSettings => {
+                self.settings_open = false;
+                self.sync_terminal_focus();
+            }
+            Message::SetTheme(mode) => {
+                if self.config.theme != mode {
+                    self.config.theme = mode;
+                    self.apply_config_live(false);
+                    self.persist_config();
+                }
+            }
+            Message::SetFontFamilyInput(font_name) => {
+                self.settings_font_input = font_name.clone();
+                let trimmed = font_name.trim();
+                let next_family = if trimmed.is_empty() {
+                    orbit_core::DEFAULT_FONT_FAMILY.to_string()
+                } else {
+                    trimmed.to_string()
+                };
+                if self.config.font_family != next_family {
+                    self.config.font_family = next_family;
+                    self.apply_config_live(false);
+                    self.persist_config();
+                }
+            }
+            Message::SelectFontPreset(preset) => {
+                self.settings_font_input = preset.clone();
+                self.config.font_family = preset;
+                self.apply_config_live(false);
+                self.persist_config();
+            }
+            Message::DecreaseFontSize => {
+                if self.config.decrease_font_size() {
+                    self.apply_config_live(true);
+                    self.persist_config();
+                }
+            }
+            Message::IncreaseFontSize => {
+                if self.config.increase_font_size() {
+                    self.apply_config_live(true);
+                    self.persist_config();
+                }
+            }
+            Message::SetDefaultShellInput(shell) => {
+                self.settings_shell_input = shell.clone();
+                let normalized = shell.trim();
+                let next = if normalized.is_empty() {
+                    None
+                } else {
+                    Some(normalized.to_string())
+                };
+                if self.config.default_shell != next {
+                    self.config.default_shell = next;
+                    self.persist_config();
+                }
+            }
+            Message::SelectShellPreset(preset) => {
+                self.settings_shell_input = preset.clone().unwrap_or_default();
+                self.config.default_shell = preset;
+                self.persist_config();
+            }
+            Message::ResetSettingsDefaults => {
+                let defaults = AppConfig::default();
+                let size_changed = (self.config.font_size - defaults.font_size).abs() >= 0.01;
+                self.config = defaults;
+                self.settings_font_input = self.config.font_family.clone();
+                self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
+                self.apply_config_live(size_changed);
+                self.persist_config();
+            }
             Message::ToggleBlocksMode => {
                 self.toggle_blocks_mode();
             }
@@ -383,7 +664,31 @@ impl OrbitApp {
             .width(Length::Fill)
             .into();
 
-        if self.agent_picker_open {
+        if self.settings_open {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::CloseSettings);
+
+            let overlay = container(self.view_settings_modal())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 44.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.agent_picker_open {
             let backdrop = mouse_area(
                 container(horizontal_space())
                     .width(Length::Fill)
@@ -437,11 +742,13 @@ impl OrbitApp {
     }
 
     fn view_sidebar(&self) -> Element<'_, Message> {
+        let tokens = theme::tokens(self.config.theme);
         let active_session = self.active_session_id();
+        let can_remove_ws = self.workspaces.len() > 1;
 
         let header = column![
-            text("ORBIT").size(18).color(theme::TEXT_PRIMARY),
-            text("LOCAL TERMINAL").size(11).color(theme::TEXT_MUTED),
+            text("ORBIT").size(18).color(tokens.text_primary),
+            text("LOCAL TERMINAL").size(11).color(tokens.text_muted),
         ]
         .spacing(2);
 
@@ -454,19 +761,96 @@ impl OrbitApp {
                 .map(TabManager::len)
                 .unwrap_or(0);
             let label = format!("> {} ({tab_count})", ws.name);
-            let btn = button(text(label).size(13))
+            let select_btn = button(text(label).size(13))
                 .width(Length::Fill)
-                .padding([8, 10])
+                .padding([7, 10])
                 .style(theme::nav_item_button(active))
                 .on_press(Message::SelectWorkspace(ws.id));
-            ws_list = ws_list.push(btn);
+
+            if can_remove_ws {
+                let remove_btn = button(text("x").size(11))
+                    .padding([5, 7])
+                    .style(theme::danger_ghost_button)
+                    .on_press(Message::RemoveWorkspace(ws.id));
+                ws_list = ws_list.push(
+                    row![select_btn, remove_btn]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                );
+            } else {
+                ws_list = ws_list.push(select_btn);
+            }
         }
 
-        let add_ws_btn = button(text("+ Workspace").size(12))
-            .width(Length::Fill)
-            .padding([6, 10])
-            .style(theme::secondary_button)
-            .on_press(Message::AddWorkspace);
+        let add_ws_btn = button(
+            text(if self.new_workspace_form_open {
+                "Cancelar workspace"
+            } else {
+                "+ Workspace"
+            })
+            .size(12),
+        )
+        .width(Length::Fill)
+        .padding([6, 10])
+        .style(theme::secondary_button)
+        .on_press(Message::ToggleNewWorkspaceForm);
+
+        let mut workspace_section = column![
+            text("WORKSPACES").size(11).color(tokens.text_muted),
+            ws_list,
+            add_ws_btn,
+        ]
+        .spacing(8);
+
+        if self.new_workspace_form_open {
+            let name_input = text_input("Nome (opcional)", &self.new_workspace_name_input)
+                .id(self.new_workspace_name_input_id.clone())
+                .on_input(Message::NewWorkspaceNameChanged)
+                .on_submit(Message::ConfirmNewWorkspace)
+                .padding([6, 8])
+                .size(12)
+                .style(theme::command_input_style);
+
+            let path_input = text_input("Pasta do workspace", &self.new_workspace_path_input)
+                .on_input(Message::NewWorkspacePathChanged)
+                .on_submit(Message::ConfirmNewWorkspace)
+                .padding([6, 8])
+                .size(12)
+                .style(theme::command_input_style);
+
+            let mut form_col = column![
+                text("Novo workspace").size(11).color(tokens.text_primary),
+                name_input,
+                path_input,
+            ]
+            .spacing(6);
+
+            if let Some(ref err) = self.new_workspace_error {
+                form_col = form_col.push(text(err.as_str()).size(11).color(tokens.danger));
+            }
+
+            form_col = form_col.push(
+                row![
+                    button(text("Criar").size(11))
+                        .width(Length::Fill)
+                        .padding([5, 8])
+                        .style(theme::primary_button)
+                        .on_press(Message::ConfirmNewWorkspace),
+                    button(text("Cancelar").size(11))
+                        .padding([5, 8])
+                        .style(theme::secondary_button)
+                        .on_press(Message::CancelNewWorkspaceForm),
+                ]
+                .spacing(6),
+            );
+
+            workspace_section = workspace_section.push(
+                container(form_col)
+                    .padding(8)
+                    .width(Length::Fill)
+                    .style(theme::settings_section_card),
+            );
+        }
 
         let mut session_list = column![].spacing(4);
         if let Some(ws) = self.active_workspace() {
@@ -476,7 +860,7 @@ impl OrbitApp {
 
                 if session.kind == SessionKind::Agent {
                     let status = self.agent_status(session.id);
-                    let status_color = agent_status_color(status);
+                    let status_color = agent_status_color(status, tokens);
                     let is_waiting = status.is_waiting_input();
                     let dot_color = if is_waiting && !self.pulse_phase {
                         Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.40)
@@ -489,9 +873,9 @@ impl OrbitApp {
                             .padding([1, 5])
                             .style(theme::status_badge(status_color)),
                         text(title).size(13).color(if active || is_waiting {
-                            theme::TEXT_PRIMARY
+                            tokens.text_primary
                         } else {
-                            theme::TEXT_MUTED
+                            tokens.text_muted
                         }),
                         horizontal_space(),
                         status_dot(dot_color, 8.0),
@@ -542,23 +926,36 @@ impl OrbitApp {
         ]
         .spacing(6);
 
+        let settings_btn = button(
+            row![
+                text("Configurações").size(12),
+                horizontal_space(),
+                text("Ctrl+,").size(10).color(tokens.text_muted),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .style(theme::nav_item_button(self.settings_open))
+        .on_press(Message::OpenSettings);
+
         let content = column![
             header,
             horizontal_rule(1),
-            text("WORKSPACES").size(11).color(theme::TEXT_MUTED),
-            ws_list,
-            add_ws_btn,
+            workspace_section,
             horizontal_rule(1),
-            text("SESSIONS").size(11).color(theme::TEXT_MUTED),
+            text("SESSIONS").size(11).color(tokens.text_muted),
             scrollable(session_list).height(Length::Fill),
             new_session_row,
+            horizontal_rule(1),
+            settings_btn,
         ]
-        .spacing(12)
+        .spacing(10)
         .padding(14)
         .height(Length::Fill);
 
         container(content)
-            .width(Length::Fixed(240.0))
+            .width(Length::Fixed(248.0))
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
@@ -588,6 +985,7 @@ impl OrbitApp {
     }
 
     fn view_tab_bar(&self) -> Element<'_, Message> {
+        let tokens = theme::tokens(self.config.theme);
         let mut tabs_row = row![].spacing(6).align_y(Alignment::Center);
 
         if let Some(manager) = self.active_tabs() {
@@ -602,7 +1000,7 @@ impl OrbitApp {
                 let mut label_row = row![].spacing(6).align_y(Alignment::Center);
 
                 if let Some(status) = agent_status {
-                    let color = agent_status_color(status);
+                    let color = agent_status_color(status, tokens);
                     let dot_color = if is_waiting && !self.pulse_phase {
                         Color::from_rgba(color.r, color.g, color.b, 0.35)
                     } else {
@@ -621,7 +1019,7 @@ impl OrbitApp {
                     label_row = label_row.push(
                         text(format!("[{pane_count}]"))
                             .size(11)
-                            .color(theme::TEXT_MUTED),
+                            .color(tokens.text_muted),
                     );
                 }
 
@@ -702,6 +1100,7 @@ impl OrbitApp {
     }
 
     fn view_status_bar(&self) -> Element<'_, Message> {
+        let tokens = theme::tokens(self.config.theme);
         let ws = self.active_workspace();
         let active_session_id = self.active_session_id();
         let session = active_session_id.and_then(|id| self.session_ref(id));
@@ -736,19 +1135,19 @@ impl OrbitApp {
             .map(|id| self.ptys.contains_key(&id))
             .unwrap_or(false);
         let status_color = if let Some(agent_status) = active_agent_status {
-            agent_status_color(agent_status)
+            agent_status_color(agent_status, tokens)
         } else if is_online {
-            theme::SUCCESS
+            tokens.success
         } else if active_session_id.is_some() {
-            theme::DANGER
+            tokens.danger
         } else {
-            theme::TEXT_MUTED
+            tokens.text_muted
         };
 
         let mut bar_row = row![
             column![
-                text(header_title).size(13).color(theme::TEXT_PRIMARY),
-                text(cwd_text).size(11).color(theme::TEXT_MUTED),
+                text(header_title).size(13).color(tokens.text_primary),
+                text(cwd_text).size(11).color(tokens.text_muted),
             ]
             .spacing(1),
             horizontal_space(),
@@ -756,39 +1155,40 @@ impl OrbitApp {
         .spacing(8)
         .align_y(Alignment::Center);
 
-        if let Some(term) = active_term {
+        if let (Some(sid), Some(term)) = (active_session_id, active_term) {
             let offset = term.emulator().display_offset();
             if offset > 0 {
                 bar_row = bar_row.push(
                     container(text(format!("SCROLL -{offset}")).size(11))
                         .padding([3, 8])
-                        .style(theme::status_badge(theme::WARNING)),
+                        .style(theme::status_badge(tokens.warning)),
                 );
             }
             if let Some(ref notice) = self.block_notice {
                 bar_row = bar_row.push(
                     container(text(notice.as_str()).size(11))
                         .padding([3, 8])
-                        .style(theme::status_badge(theme::SUCCESS)),
+                        .style(theme::status_badge(tokens.success)),
                 );
             }
+            let session_blocks_on = self.session_blocks_enabled(sid);
             if active_agent_status.is_some() {
                 bar_row = bar_row.push(
                     container(text("RAW (AGENT)").size(11))
                         .padding([3, 8])
-                        .style(theme::status_badge(theme::TEXT_MUTED)),
+                        .style(theme::status_badge(tokens.text_muted)),
                 );
-            } else if self.blocks_mode && term.is_alt_screen() {
+            } else if session_blocks_on && term.is_alt_screen() {
                 bar_row = bar_row.push(
                     container(text("RAW (ALT)").size(11))
                         .padding([3, 8])
-                        .style(theme::status_badge(theme::WARNING)),
+                        .style(theme::status_badge(tokens.warning)),
                 );
             } else {
-                let (mode_label, mode_color) = if self.blocks_mode {
-                    ("BLOCKS", theme::ACCENT)
+                let (mode_label, mode_color) = if session_blocks_on {
+                    ("BLOCKS", tokens.accent)
                 } else {
-                    ("RAW", theme::TEXT_MUTED)
+                    ("RAW", tokens.text_muted)
                 };
                 bar_row = bar_row.push(
                     button(text(mode_label).size(11))
@@ -801,7 +1201,7 @@ impl OrbitApp {
             bar_row = bar_row.push(
                 container(text(format!("{}x{}", size.cols, size.rows)).size(11))
                     .padding([3, 8])
-                    .style(theme::status_badge(theme::TEXT_MUTED)),
+                    .style(theme::status_badge(tokens.text_muted)),
             );
         }
 
@@ -844,8 +1244,10 @@ impl OrbitApp {
     }
 
     fn view_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
+        let tokens = theme::tokens(self.config.theme);
         let multi_pane = tab.pane_count() > 1;
-        let overlay_open = self.palette.is_open() || self.agent_picker_open;
+        let overlay_open = self.input_overlay_active();
+        let appearance = self.appearance;
 
         let grid = pane_grid::PaneGrid::new(&tab.panes, |pane, &session_id, _is_maximized| {
             let is_focused = pane == tab.focused_pane;
@@ -854,9 +1256,14 @@ impl OrbitApp {
 
             let body: Element<'a, Message> = if let Some(term) = self.terminals.get(&session_id) {
                 let effective_blocks = blocks_enabled && !term.is_alt_screen();
-                let term_widget: Element<'a, Message> =
-                    TerminalWidget::new(term, accepts_keyboard, blocks_enabled, Message::Terminal)
-                        .into();
+                let term_widget: Element<'a, Message> = TerminalWidget::new(
+                    term,
+                    appearance,
+                    accepts_keyboard,
+                    blocks_enabled,
+                    Message::Terminal,
+                )
+                .into();
 
                 if effective_blocks {
                     if let Some(block) = term.blocks().selected_block() {
@@ -871,7 +1278,7 @@ impl OrbitApp {
                     term_widget
                 }
             } else {
-                container(text("Session closed").size(13).color(theme::TEXT_MUTED))
+                container(text("Session closed").size(13).color(tokens.text_muted))
                     .padding(16)
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -891,12 +1298,12 @@ impl OrbitApp {
 
                 let mut title_row = row![].spacing(6).align_y(Alignment::Center);
                 if !marker.is_empty() {
-                    title_row = title_row.push(text(marker).size(10).color(theme::ACCENT));
+                    title_row = title_row.push(text(marker).size(10).color(tokens.accent));
                 }
                 title_row = title_row.push(text(title).size(11).color(if is_focused {
-                    theme::TEXT_PRIMARY
+                    tokens.text_primary
                 } else {
-                    theme::TEXT_MUTED
+                    tokens.text_muted
                 }));
 
                 let mut controls_row = row![].spacing(6).align_y(Alignment::Center);
@@ -905,7 +1312,7 @@ impl OrbitApp {
                     controls_row = controls_row.push(
                         text(format!("{}x{}", sz.cols, sz.rows))
                             .size(10)
-                            .color(theme::TEXT_MUTED),
+                            .color(tokens.text_muted),
                     );
                 }
                 controls_row = controls_row.push(
@@ -940,14 +1347,15 @@ impl OrbitApp {
     }
 
     fn view_empty_state(&self) -> Element<'_, Message> {
+        let tokens = theme::tokens(self.config.theme);
         let card = container(
             column![
                 text("No open terminal tabs")
                     .size(16)
-                    .color(theme::TEXT_PRIMARY),
+                    .color(tokens.text_primary),
                 text("Press Ctrl+T to open a new shell tab or Ctrl+K for commands.")
                     .size(12)
-                    .color(theme::TEXT_MUTED),
+                    .color(tokens.text_muted),
                 row![
                     button(text("+ New Tab (Ctrl+T)").size(13))
                         .padding([8, 14])
@@ -979,6 +1387,7 @@ impl OrbitApp {
     }
 
     fn view_command_palette(&self) -> Element<'_, Message> {
+        let tokens = theme::tokens(self.config.theme);
         let items = self.palette.filtered_commands();
         let selected = self.palette.selected_index();
 
@@ -996,7 +1405,7 @@ impl OrbitApp {
                 container(
                     text("No matching commands")
                         .size(13)
-                        .color(theme::TEXT_MUTED),
+                        .color(tokens.text_muted),
                 )
                 .padding([16, 12])
                 .width(Length::Fill),
@@ -1005,8 +1414,8 @@ impl OrbitApp {
             for (idx, desc) in items.iter().enumerate() {
                 let is_selected = idx == selected;
                 let mut item_row = row![
-                    text(desc.category).size(11).color(theme::TEXT_MUTED),
-                    text(desc.title).size(13).color(theme::TEXT_PRIMARY),
+                    text(desc.category).size(11).color(tokens.text_muted),
+                    text(desc.title).size(13).color(tokens.text_primary),
                     horizontal_space(),
                 ]
                 .spacing(10)
@@ -1014,7 +1423,7 @@ impl OrbitApp {
 
                 if let Some(shortcut) = desc.shortcut {
                     item_row = item_row.push(
-                        container(text(shortcut).size(11).color(theme::TEXT_MUTED))
+                        container(text(shortcut).size(11).color(tokens.text_muted))
                             .padding([2, 6])
                             .style(theme::shortcut_badge),
                     );
@@ -1031,13 +1440,13 @@ impl OrbitApp {
         }
 
         let footer = row![
-            text("Up/Down: Navigate").size(11).color(theme::TEXT_MUTED),
-            text("Enter: Run").size(11).color(theme::TEXT_MUTED),
-            text("Esc: Close").size(11).color(theme::TEXT_MUTED),
+            text("Up/Down: Navigate").size(11).color(tokens.text_muted),
+            text("Enter: Run").size(11).color(tokens.text_muted),
+            text("Esc: Close").size(11).color(tokens.text_muted),
             horizontal_space(),
             text(format!("{} commands", items.len()))
                 .size(11)
-                .color(theme::TEXT_MUTED),
+                .color(tokens.text_muted),
         ]
         .spacing(14)
         .align_y(Alignment::Center);
@@ -1061,7 +1470,244 @@ impl OrbitApp {
         mouse_area(card).on_press(Message::Noop).into()
     }
 
+    fn view_settings_modal(&self) -> Element<'_, Message> {
+        let tokens = theme::tokens(self.config.theme);
+        let preview_font = self.appearance.font_for_style(false, false);
+
+        let header = row![
+            column![
+                text("Configurações").size(17).color(tokens.text_primary),
+                text("Alterações aplicadas ao vivo e salvas em config.toml")
+                    .size(11)
+                    .color(tokens.text_muted),
+            ]
+            .spacing(2),
+            horizontal_space(),
+            button(text("x").size(12))
+                .padding([4, 8])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::CloseSettings),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        // Theme section
+        let theme_section = container(
+            column![
+                text("TEMA").size(11).color(tokens.text_muted),
+                row![
+                    button(text(ThemeMode::Dark.label()).size(13))
+                        .width(Length::Fill)
+                        .padding([8, 12])
+                        .style(theme::choice_button(self.config.theme == ThemeMode::Dark))
+                        .on_press(Message::SetTheme(ThemeMode::Dark)),
+                    button(text(ThemeMode::Light.label()).size(13))
+                        .width(Length::Fill)
+                        .padding([8, 12])
+                        .style(theme::choice_button(self.config.theme == ThemeMode::Light))
+                        .on_press(Message::SetTheme(ThemeMode::Light)),
+                ]
+                .spacing(8),
+            ]
+            .spacing(8),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::settings_section_card);
+
+        // Font family & size section
+        let font_input = text_input("JetBrains Mono", &self.settings_font_input)
+            .on_input(Message::SetFontFamilyInput)
+            .padding([7, 10])
+            .size(13)
+            .style(theme::command_input_style);
+
+        let mut font_preset_row_1 = row![].spacing(6);
+        let mut font_preset_row_2 = row![].spacing(6);
+        for (idx, &preset) in FONT_PRESETS.iter().enumerate() {
+            let selected = self.config.font_family.eq_ignore_ascii_case(preset);
+            let btn = button(text(preset).size(11))
+                .padding([4, 9])
+                .style(theme::choice_button(selected))
+                .on_press(Message::SelectFontPreset(preset.to_string()));
+            if idx < 3 {
+                font_preset_row_1 = font_preset_row_1.push(btn);
+            } else {
+                font_preset_row_2 = font_preset_row_2.push(btn);
+            }
+        }
+
+        let can_decrease = self.config.font_size > MIN_FONT_SIZE + 0.01;
+        let can_increase = self.config.font_size < MAX_FONT_SIZE - 0.01;
+
+        let mut dec_btn = button(text("-").size(14))
+            .padding([5, 12])
+            .style(theme::secondary_button);
+        if can_decrease {
+            dec_btn = dec_btn.on_press(Message::DecreaseFontSize);
+        }
+
+        let mut inc_btn = button(text("+").size(14))
+            .padding([5, 12])
+            .style(theme::secondary_button);
+        if can_increase {
+            inc_btn = inc_btn.on_press(Message::IncreaseFontSize);
+        }
+
+        let size_controls = row![
+            text("Tamanho da fonte").size(12).color(tokens.text_primary),
+            horizontal_space(),
+            dec_btn,
+            container(
+                text(format!("{:.1} px", self.config.font_size))
+                    .size(13)
+                    .font(FONT_REGULAR)
+                    .color(tokens.text_primary),
+            )
+            .padding([5, 12])
+            .style(theme::shortcut_badge),
+            inc_btn,
+            text(format!("{MIN_FONT_SIZE:.0} - {MAX_FONT_SIZE:.0} px"))
+                .size(11)
+                .color(tokens.text_muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let font_preview = container(
+            column![
+                text("$ cargo test --workspace")
+                    .size(self.config.font_size)
+                    .font(preview_font)
+                    .color(tokens.accent),
+                text("test result: ok. 0 failed  [Orbit Terminal]")
+                    .size(self.config.font_size)
+                    .font(preview_font)
+                    .color(tokens.text_primary),
+            ]
+            .spacing(2),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(theme::tab_bar_container);
+
+        let font_section = container(
+            column![
+                text("FONTE DO TERMINAL").size(11).color(tokens.text_muted),
+                font_input,
+                font_preset_row_1,
+                font_preset_row_2,
+                horizontal_rule(1),
+                size_controls,
+                font_preview,
+            ]
+            .spacing(8),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::settings_section_card);
+
+        // Default shell section
+        let shell_input = text_input("Automático (padrão do SO)", &self.settings_shell_input)
+            .on_input(Message::SetDefaultShellInput)
+            .padding([7, 10])
+            .size(13)
+            .style(theme::command_input_style);
+
+        let current_shell = self.config.normalized_default_shell();
+        let mut shell_presets_row = row![button(text("Automático").size(11))
+            .padding([4, 9])
+            .style(theme::choice_button(current_shell.is_none()))
+            .on_press(Message::SelectShellPreset(None)),]
+        .spacing(6);
+
+        for &(label, value) in os_shell_presets() {
+            let selected = current_shell.is_some_and(|s| s.eq_ignore_ascii_case(value));
+            shell_presets_row = shell_presets_row.push(
+                button(text(label).size(11))
+                    .padding([4, 9])
+                    .style(theme::choice_button(selected))
+                    .on_press(Message::SelectShellPreset(Some(value.to_string()))),
+            );
+        }
+
+        let shell_section = container(
+            column![
+                text("SHELL PADRÃO").size(11).color(tokens.text_muted),
+                shell_input,
+                shell_presets_row,
+                text("Aplicado ao abrir novas abas, splits e workspaces.")
+                    .size(11)
+                    .color(tokens.text_muted),
+            ]
+            .spacing(8),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::settings_section_card);
+
+        // Config directory info section
+        let config_dir_str = self.storage.config_dir().display().to_string();
+        let storage_section = container(
+            column![
+                text("DIRETÓRIO DE CONFIGURAÇÃO E DADOS")
+                    .size(11)
+                    .color(tokens.text_muted),
+                container(
+                    text(config_dir_str)
+                        .size(11)
+                        .font(FONT_REGULAR)
+                        .color(tokens.text_primary),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .style(theme::shortcut_badge),
+                text("Arquivos: config.toml (preferências) e state.json (workspaces, abas e histórico de blocos).")
+                    .size(11)
+                    .color(tokens.text_muted),
+            ]
+            .spacing(6),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::settings_section_card);
+
+        let body = scrollable(
+            column![theme_section, font_section, shell_section, storage_section].spacing(10),
+        )
+        .height(Length::Shrink)
+        .width(Length::Fill);
+
+        let footer = row![
+            button(text("Restaurar padrões").size(12))
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press(Message::ResetSettingsDefaults),
+            horizontal_space(),
+            text("Esc / Ctrl+,: Fechar")
+                .size(11)
+                .color(tokens.text_muted),
+            button(text("Fechar").size(12))
+                .padding([7, 16])
+                .style(theme::primary_button)
+                .on_press(Message::CloseSettings),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let card = container(
+            column![header, horizontal_rule(1), body, horizontal_rule(1), footer].spacing(12),
+        )
+        .padding(16)
+        .width(Length::Fixed(620.0))
+        .max_height(660.0)
+        .style(theme::palette_card);
+
+        mouse_area(card).on_press(Message::Noop).into()
+    }
+
     fn view_agent_picker(&self) -> Element<'_, Message> {
+        let tokens = theme::tokens(self.config.theme);
         let active_cwd = self
             .active_workspace()
             .map(|w| shorten_cwd(&w.cwd.display().to_string()))
@@ -1075,10 +1721,10 @@ impl OrbitApp {
 
         let header = row![
             column![
-                text("Novo agente").size(16).color(theme::TEXT_PRIMARY),
+                text("Novo agente").size(16).color(tokens.text_primary),
                 text(format!("Diretório de trabalho: {active_cwd}"))
                     .size(11)
-                    .color(theme::TEXT_MUTED),
+                    .color(tokens.text_muted),
             ]
             .spacing(2),
             horizontal_space(),
@@ -1099,9 +1745,9 @@ impl OrbitApp {
             let available = agent.is_available();
             let is_selected = available && idx == self.agent_picker_selected;
             let dot_color = if available {
-                theme::SUCCESS
+                tokens.success
             } else {
-                theme::TEXT_MUTED
+                tokens.text_muted
             };
 
             let path_label = agent
@@ -1110,19 +1756,19 @@ impl OrbitApp {
             let availability_badge = if available {
                 container(text("Disponível").size(10))
                     .padding([2, 7])
-                    .style(theme::status_badge(theme::SUCCESS))
+                    .style(theme::status_badge(tokens.success))
             } else {
                 container(text("Ausente").size(10))
                     .padding([2, 7])
-                    .style(theme::status_badge(theme::TEXT_MUTED))
+                    .style(theme::status_badge(tokens.text_muted))
             };
 
             let title_line = row![
                 status_dot(dot_color, 8.0),
                 text(&agent.name).size(13).color(if available {
-                    theme::TEXT_PRIMARY
+                    tokens.text_primary
                 } else {
-                    theme::TEXT_MUTED
+                    tokens.text_muted
                 }),
                 container(text(&agent.binary).size(10).font(FONT_REGULAR))
                     .padding([1, 6])
@@ -1136,7 +1782,7 @@ impl OrbitApp {
             let detail_line = text(path_label)
                 .size(11)
                 .font(FONT_REGULAR)
-                .color(theme::TEXT_MUTED);
+                .color(tokens.text_muted);
 
             let mut item_btn = button(column![title_line, detail_line].spacing(4))
                 .width(Length::Fill)
@@ -1151,17 +1797,17 @@ impl OrbitApp {
         }
 
         let footer = row![
-            text("Up/Down: Navegar").size(11).color(theme::TEXT_MUTED),
-            text("Enter: Abrir").size(11).color(theme::TEXT_MUTED),
-            text("R: Reescanear").size(11).color(theme::TEXT_MUTED),
-            text("Esc: Fechar").size(11).color(theme::TEXT_MUTED),
+            text("Up/Down: Navegar").size(11).color(tokens.text_muted),
+            text("Enter: Abrir").size(11).color(tokens.text_muted),
+            text("R: Reescanear").size(11).color(tokens.text_muted),
+            text("Esc: Fechar").size(11).color(tokens.text_muted),
             horizontal_space(),
             text(format!(
                 "{available_count}/{} detectados",
                 self.detected_agents.len()
             ))
             .size(11)
-            .color(theme::TEXT_MUTED),
+            .color(tokens.text_muted),
         ]
         .spacing(12)
         .align_y(Alignment::Center);
@@ -1177,6 +1823,7 @@ impl OrbitApp {
     }
 
     fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
+        let tokens = theme::tokens(self.config.theme);
         let mut pending: Vec<(SessionId, String, Option<String>)> = Vec::new();
         for ws in &self.workspaces {
             for session in &ws.sessions {
@@ -1200,9 +1847,9 @@ impl OrbitApp {
 
         for (session_id, title, ws_label) in pending.into_iter().take(visible_limit) {
             let dot_color = if self.pulse_phase {
-                theme::WARNING
+                tokens.warning
             } else {
-                Color::from_rgba(theme::WARNING.r, theme::WARNING.g, theme::WARNING.b, 0.45)
+                Color::from_rgba(tokens.warning.r, tokens.warning.g, tokens.warning.b, 0.45)
             };
 
             let summary = match ws_label {
@@ -1216,8 +1863,8 @@ impl OrbitApp {
                 status_dot(dot_color, 9.0),
                 container(text("AG").size(10))
                     .padding([1, 5])
-                    .style(theme::status_badge(theme::WARNING)),
-                text(summary).size(12).color(theme::TEXT_PRIMARY),
+                    .style(theme::status_badge(tokens.warning)),
+                text(summary).size(12).color(tokens.text_primary),
                 horizontal_space(),
                 button(text("Ir para sessão").size(11))
                     .padding([4, 10])
@@ -1243,7 +1890,7 @@ impl OrbitApp {
             stack_col = stack_col.push(
                 text(format!("+{extra} outro(s) agente(s) aguardando entrada"))
                     .size(11)
-                    .color(theme::WARNING),
+                    .color(tokens.warning),
             );
         }
 
@@ -1262,12 +1909,13 @@ impl OrbitApp {
         term: &'a TerminalSession,
         block: &'a CommandBlock,
     ) -> Element<'a, Message> {
+        let tokens = theme::tokens(self.config.theme);
         let total = term.blocks().blocks().len();
         let idx = term.blocks().selected_index().unwrap_or(0);
         let status_color = match block.status {
-            BlockStatus::Succeeded => theme::SUCCESS,
-            BlockStatus::Failed(_) => theme::DANGER,
-            BlockStatus::Running | BlockStatus::Pending => theme::ACCENT,
+            BlockStatus::Succeeded => tokens.success,
+            BlockStatus::Failed(_) => tokens.danger,
+            BlockStatus::Running | BlockStatus::Pending => tokens.accent,
         };
         let status_label = block.status.label();
         let duration_label = block.format_duration(Utc::now());
@@ -1288,14 +1936,14 @@ impl OrbitApp {
             next_btn,
             text(format!("{}/{total}", idx + 1))
                 .size(11)
-                .color(theme::TEXT_MUTED),
+                .color(tokens.text_muted),
             container(text(status_label).size(10))
                 .padding([2, 6])
                 .style(theme::status_badge(status_color)),
             text(cmd_preview)
                 .size(12)
                 .font(FONT_REGULAR)
-                .color(theme::TEXT_PRIMARY),
+                .color(tokens.text_primary),
             horizontal_space(),
         ]
         .spacing(6)
@@ -1304,12 +1952,12 @@ impl OrbitApp {
         if let Some(ref cwd) = block.cwd {
             let short = shorten_cwd(cwd);
             if !short.is_empty() {
-                bar = bar.push(text(short).size(11).color(theme::TEXT_MUTED));
+                bar = bar.push(text(short).size(11).color(tokens.text_muted));
             }
         }
 
         bar = bar
-            .push(text(duration_label).size(11).color(theme::TEXT_MUTED))
+            .push(text(duration_label).size(11).color(tokens.text_muted))
             .push(
                 button(text("Copy Cmd").size(11))
                     .padding([3, 7])
@@ -1340,11 +1988,21 @@ impl OrbitApp {
         match shortcut {
             AppShortcut::ToggleCommandPalette => {
                 self.agent_picker_open = false;
+                self.settings_open = false;
                 if self.palette.toggle() {
                     self.sync_terminal_focus();
                     return text_input::focus(self.palette.input_id());
                 }
                 self.sync_terminal_focus();
+                Task::none()
+            }
+            AppShortcut::ToggleSettings => {
+                if self.settings_open {
+                    self.settings_open = false;
+                    self.sync_terminal_focus();
+                } else {
+                    self.open_settings();
+                }
                 Task::none()
             }
             AppShortcut::OpenAgentPicker => {
@@ -1381,6 +2039,7 @@ impl OrbitApp {
                 }
                 self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
+                self.persist_state();
                 Task::none()
             }
         }
@@ -1405,18 +2064,21 @@ impl OrbitApp {
                     tabs.next_tab();
                 }
                 self.acknowledge_focused_agent();
+                self.persist_state();
             }
             Command::PrevTab => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.prev_tab();
                 }
                 self.acknowledge_focused_agent();
+                self.persist_state();
             }
             Command::FocusNextPane => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.focus_next_pane();
                 }
                 self.acknowledge_focused_agent();
+                self.persist_state();
             }
             Command::ToggleBlocksMode => self.toggle_blocks_mode(),
             Command::SelectPrevBlock => {
@@ -1452,26 +2114,165 @@ impl OrbitApp {
             }
             Command::ClearTerminal => self.clear_active_terminal(),
             Command::SendInterrupt => self.send_interrupt_to_active(),
-            Command::NewWorkspace => self.add_workspace(),
+            Command::NewWorkspace => {
+                task = self.open_new_workspace_form();
+            }
+            Command::OpenSettings => self.open_settings(),
         }
 
         self.sync_terminal_focus();
         task
     }
 
+    fn input_overlay_active(&self) -> bool {
+        self.palette.is_open()
+            || self.agent_picker_open
+            || self.settings_open
+            || self.new_workspace_form_open
+    }
+
+    fn open_settings(&mut self) {
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        self.agent_picker_open = false;
+        self.new_workspace_form_open = false;
+        self.settings_font_input = self.config.font_family.clone();
+        self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
+        self.settings_open = true;
+        self.sync_terminal_focus();
+    }
+
+    fn apply_config_live(&mut self, resize_terminals: bool) {
+        self.appearance = TerminalAppearance::from_config(&self.config);
+        for term in self.terminals.values_mut() {
+            term.apply_appearance(&self.appearance);
+        }
+
+        if resize_terminals {
+            let bounds_snapshot: Vec<(SessionId, f32, f32)> = self
+                .session_inner_bounds
+                .iter()
+                .map(|(&sid, &(w, h))| (sid, w, h))
+                .collect();
+            for (sid, inner_w, inner_h) in bounds_snapshot {
+                let target = GridSize::from_pixels(
+                    inner_w,
+                    inner_h,
+                    self.appearance.cell_width,
+                    self.appearance.cell_height,
+                );
+                if Some(sid) == self.active_session_id() {
+                    self.last_grid_size = target;
+                }
+                self.resize_session(sid, target.cols, target.rows);
+            }
+        }
+    }
+
+    fn persist_config(&self) {
+        let _ = self.storage.save_config(&self.config);
+    }
+
+    fn persist_state(&self) {
+        let snapshot = self.build_persisted_state();
+        let _ = self.storage.save_state(&snapshot);
+    }
+
+    fn build_persisted_state(&self) -> PersistedState {
+        let mut persisted_workspaces = Vec::with_capacity(self.workspaces.len());
+
+        for ws in &self.workspaces {
+            let mut persisted_tabs = Vec::new();
+            let active_tab_index = self
+                .workspace_tabs
+                .get(&ws.id)
+                .and_then(TabManager::active_index);
+
+            if let Some(tab_mgr) = self.workspace_tabs.get(&ws.id) {
+                for tab in tab_mgr.tabs() {
+                    let (ordered_sids, active_session_index, layout) = tab.export_layout();
+                    let mut persisted_sessions = Vec::with_capacity(ordered_sids.len());
+
+                    for sid in ordered_sids {
+                        let Some(session) = ws.session(sid) else {
+                            continue;
+                        };
+                        let blocks = if let Some(term) = self.terminals.get(&sid) {
+                            persist_blocks(term.blocks().blocks())
+                        } else {
+                            persist_blocks(&session.blocks)
+                        };
+                        let display_mode = self.session_display_mode(sid);
+                        persisted_sessions.push(PersistedSession {
+                            id: session.id,
+                            title: session.title.clone(),
+                            kind: session.kind,
+                            agent_kind: session.agent_kind,
+                            cwd: session.cwd.clone(),
+                            display_mode,
+                            blocks,
+                        });
+                    }
+
+                    if !persisted_sessions.is_empty() {
+                        persisted_tabs.push(PersistedTab {
+                            title: self.tab_display_title(tab),
+                            active_session_index,
+                            layout: Some(layout),
+                            sessions: persisted_sessions,
+                        });
+                    }
+                }
+            }
+
+            persisted_workspaces.push(PersistedWorkspace {
+                id: ws.id,
+                name: ws.name.clone(),
+                root_path: ws.cwd.clone(),
+                active_tab_index,
+                tabs: persisted_tabs,
+            });
+        }
+
+        PersistedState {
+            version: STATE_SCHEMA_VERSION,
+            active_workspace_id: Some(self.active_workspace),
+            workspaces: persisted_workspaces,
+        }
+    }
+
+    fn session_display_mode(&self, session_id: SessionId) -> DisplayMode {
+        if self.is_agent_session(session_id) {
+            return DisplayMode::Raw;
+        }
+        self.session_display_modes
+            .get(&session_id)
+            .copied()
+            .unwrap_or(self.default_display_mode)
+    }
+
     fn toggle_blocks_mode(&mut self) {
-        self.blocks_mode = !self.blocks_mode;
+        let next_mode = if let Some(sid) = self.active_session_id() {
+            let next = self.session_display_mode(sid).toggle();
+            self.session_display_modes.insert(sid, next);
+            next
+        } else {
+            self.default_display_mode.toggle()
+        };
+        self.default_display_mode = next_mode;
         self.block_notice = None;
         for term in self.terminals.values_mut() {
             term.invalidate_cache();
         }
+        self.persist_state();
     }
 
     fn session_blocks_enabled(&self, session_id: SessionId) -> bool {
         if self.is_agent_session(session_id) {
             return false;
         }
-        self.blocks_mode
+        self.session_display_mode(session_id).is_blocks()
     }
 
     fn active_effective_blocks_mode(&self) -> bool {
@@ -1546,22 +2347,107 @@ impl OrbitApp {
         }
     }
 
-    fn add_workspace(&mut self) {
+    fn open_new_workspace_form(&mut self) -> Task<Message> {
+        self.settings_open = false;
+        self.agent_picker_open = false;
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        let default_path = self
+            .active_workspace()
+            .map(|w| w.cwd.display().to_string())
+            .or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.display().to_string())
+            })
+            .unwrap_or_else(|| ".".to_string());
+        self.new_workspace_name_input.clear();
+        self.new_workspace_path_input = default_path;
+        self.new_workspace_error = None;
+        self.new_workspace_form_open = true;
+        self.sync_terminal_focus();
+        text_input::focus(self.new_workspace_name_input_id.clone())
+    }
+
+    fn close_new_workspace_form(&mut self) {
+        self.new_workspace_form_open = false;
+        self.new_workspace_error = None;
+        self.sync_terminal_focus();
+    }
+
+    fn confirm_new_workspace(&mut self) {
+        let raw_path = self.new_workspace_path_input.trim();
+        let candidate = if raw_path.is_empty() {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        } else {
+            expand_tilde_path(raw_path)
+        };
+
+        if !candidate.is_dir() {
+            self.new_workspace_error = Some("Pasta não encontrada ou inacessível".to_string());
+            return;
+        }
+
+        let name_trimmed = self.new_workspace_name_input.trim();
+        let name = if !name_trimmed.is_empty() {
+            name_trimmed.to_string()
+        } else {
+            candidate
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("Workspace {}", self.workspace_counter + 1))
+        };
+
+        self.add_workspace_with(name, candidate);
+        self.new_workspace_form_open = false;
+        self.new_workspace_error = None;
+        self.sync_terminal_focus();
+    }
+
+    fn add_workspace_with(&mut self, name: String, cwd: PathBuf) {
         self.workspace_counter += 1;
         self.session_counter += 1;
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let fallback_title = format!("Shell {}", self.session_counter);
-        let mut ws = Workspace::new(format!("Workspace {}", self.workspace_counter), cwd.clone());
+        let mut ws = Workspace::new(name, cwd.clone());
         let session_id = ws.add_session(fallback_title.clone(), SessionKind::Shell);
         let ws_id = ws.id;
         self.workspaces.push(ws);
 
         let (tabs, _) = TabManager::with_initial_tab(session_id, fallback_title);
         self.workspace_tabs.insert(ws_id, tabs);
+        self.session_display_modes
+            .insert(session_id, self.default_display_mode);
         self.active_workspace = ws_id;
 
         self.init_session_runtime(session_id, cwd);
         self.sync_terminal_focus();
+        self.persist_state();
+    }
+
+    fn remove_workspace(&mut self, workspace_id: WorkspaceId) {
+        if self.workspaces.len() <= 1 {
+            return;
+        }
+        let Some(idx) = self.workspaces.iter().position(|w| w.id == workspace_id) else {
+            return;
+        };
+
+        let session_ids: Vec<SessionId> =
+            self.workspaces[idx].sessions.iter().map(|s| s.id).collect();
+        self.workspace_tabs.remove(&workspace_id);
+        self.cleanup_sessions(&session_ids);
+        self.workspaces.remove(idx);
+
+        if self.active_workspace == workspace_id {
+            let next_idx = idx.min(self.workspaces.len().saturating_sub(1));
+            self.active_workspace = self.workspaces[next_idx].id;
+        }
+        self.acknowledge_focused_agent();
+        self.sync_terminal_focus();
+        self.persist_state();
     }
 
     fn create_session_in_active_workspace(
@@ -1582,6 +2468,12 @@ impl OrbitApp {
             (id, cwd)
         };
 
+        let display_mode = match kind {
+            SessionKind::Shell => self.default_display_mode,
+            SessionKind::Agent => DisplayMode::Raw,
+        };
+        self.session_display_modes.insert(session_id, display_mode);
+
         self.init_session_runtime(session_id, cwd);
         Some((session_id, title))
     }
@@ -1596,6 +2488,7 @@ impl OrbitApp {
         let tabs = self.workspace_tabs.entry(ws_id).or_default();
         tabs.open_tab(session_id, fallback_title);
         self.sync_terminal_focus();
+        self.persist_state();
     }
 
     fn split_active_pane(&mut self, axis: pane_grid::Axis) {
@@ -1624,6 +2517,7 @@ impl OrbitApp {
         }
 
         self.sync_terminal_focus();
+        self.persist_state();
     }
 
     fn close_focused_pane(&mut self) {
@@ -1633,6 +2527,7 @@ impl OrbitApp {
         if let Some(outcome) = outcome {
             self.cleanup_sessions(&outcome.closed_sessions);
             self.sync_terminal_focus();
+            self.persist_state();
         }
     }
 
@@ -1643,6 +2538,7 @@ impl OrbitApp {
         if let Some(outcome) = outcome {
             self.cleanup_sessions(&outcome.closed_sessions);
             self.sync_terminal_focus();
+            self.persist_state();
         }
     }
 
@@ -1653,6 +2549,7 @@ impl OrbitApp {
         if let Some(outcome) = outcome {
             self.cleanup_sessions(&outcome.closed_sessions);
             self.sync_terminal_focus();
+            self.persist_state();
         }
     }
 
@@ -1669,6 +2566,7 @@ impl OrbitApp {
         }
         self.cleanup_sessions(&closed);
         self.sync_terminal_focus();
+        self.persist_state();
     }
 
     fn cleanup_sessions(&mut self, session_ids: &[SessionId]) {
@@ -1680,6 +2578,8 @@ impl OrbitApp {
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
             self.session_shells.remove(&sid);
+            self.session_display_modes.remove(&sid);
+            self.session_inner_bounds.remove(&sid);
             self.agent_trackers.remove(&sid);
             for ws in &mut self.workspaces {
                 if ws.remove_session(sid).is_some() {
@@ -1743,7 +2643,16 @@ impl OrbitApp {
                 return iced::clipboard::read()
                     .map(move |text| Message::ClipboardPaste(session_id, text));
             }
-            TerminalEvent::Resize { cols, rows } => {
+            TerminalEvent::Resize {
+                cols,
+                rows,
+                inner_width,
+                inner_height,
+            } => {
+                if inner_width > 0.0 && inner_height > 0.0 {
+                    self.session_inner_bounds
+                        .insert(session_id, (inner_width, inner_height));
+                }
                 if Some(session_id) == self.active_session_id() {
                     self.last_grid_size = GridSize::new(cols, rows);
                 }
@@ -1780,12 +2689,11 @@ impl OrbitApp {
     }
 
     fn sync_terminal_focus(&mut self) {
-        let focused_session =
-            if self.window_focused && !self.palette.is_open() && !self.agent_picker_open {
-                self.active_session_id()
-            } else {
-                None
-            };
+        let focused_session = if self.window_focused && !self.input_overlay_active() {
+            self.active_session_id()
+        } else {
+            None
+        };
 
         for (&sid, term) in &mut self.terminals {
             term.set_focused(Some(sid) == focused_session);
@@ -1807,10 +2715,11 @@ impl OrbitApp {
 
     fn init_session_runtime(&mut self, session_id: SessionId, cwd: PathBuf) {
         let size = self.last_grid_size;
-        let term = TerminalSession::new(session_id, size.cols, size.rows);
+        let term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
         self.terminals.insert(session_id, term);
 
-        let config = ShellConfig::for_cwd(cwd).with_size(size.cols, size.rows);
+        let config = ShellConfig::for_cwd_with_shell(cwd, self.config.normalized_default_shell())
+            .with_size(size.cols, size.rows);
         let waker = self.make_pty_waker();
 
         match LocalPtySession::spawn_with_waker(config, Some(waker)) {
@@ -1863,6 +2772,7 @@ impl OrbitApp {
         let ids: Vec<SessionId> = self.ptys.keys().copied().collect();
         let mut exited_sessions = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
+        let mut state_dirty = false;
 
         for session_id in ids {
             let events = if let Some(pty) = self.ptys.get(&session_id) {
@@ -1889,7 +2799,11 @@ impl OrbitApp {
                         if self.is_agent_session(session_id) {
                             if let Osc133Event::CwdChanged(cwd) = osc_event {
                                 if let Some(session) = self.session_mut(session_id) {
-                                    session.cwd = PathBuf::from(cwd);
+                                    let next = PathBuf::from(cwd);
+                                    if session.cwd != next {
+                                        session.cwd = next;
+                                        state_dirty = true;
+                                    }
                                 }
                             }
                         } else if let Some(session) = self.session_mut(session_id) {
@@ -1921,6 +2835,9 @@ impl OrbitApp {
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     let feed_res = term.feed(&raw_bytes);
                     updated_cwd = feed_res.cwd_changed;
+                    if feed_res.block_finished {
+                        state_dirty = true;
+                    }
                     for term_ev in feed_res.term_events {
                         match term_ev {
                             TermEvent::PtyWrite(reply) => term_writebacks.push(reply),
@@ -1939,7 +2856,11 @@ impl OrbitApp {
                 }
                 if let Some(new_cwd) = updated_cwd {
                     if let Some(session) = self.session_mut(session_id) {
-                        session.cwd = PathBuf::from(new_cwd);
+                        let next = PathBuf::from(new_cwd);
+                        if session.cwd != next {
+                            session.cwd = next;
+                            state_dirty = true;
+                        }
                     }
                 }
             }
@@ -1962,7 +2883,12 @@ impl OrbitApp {
                     .insert(id, AgentStatus::Exited.description().to_string());
             } else {
                 self.close_exited_session(id);
+                state_dirty = false; // close_exited_session already persisted
             }
+        }
+
+        if state_dirty {
+            self.persist_state();
         }
 
         if tasks.is_empty() {
@@ -1995,6 +2921,7 @@ impl OrbitApp {
         if self.palette.is_open() {
             self.palette.close();
         }
+        self.settings_open = false;
         self.rescan_agents();
         self.agent_picker_open = true;
         self.sync_terminal_focus();
@@ -2064,12 +2991,51 @@ impl OrbitApp {
             (id, cwd)
         };
 
+        self.session_display_modes
+            .insert(session_id, DisplayMode::Raw);
         self.init_agent_runtime(session_id, kind, binary_path, cwd);
 
         let ws_id = self.active_workspace;
         let tabs = self.workspace_tabs.entry(ws_id).or_default();
         tabs.open_tab(session_id, kind.tab_title());
         self.sync_terminal_focus();
+        self.persist_state();
+    }
+
+    fn restore_agent_runtime(
+        &mut self,
+        session_id: SessionId,
+        agent_kind: Option<AgentKind>,
+        cwd: PathBuf,
+    ) {
+        if let Some(kind) = agent_kind {
+            if let Some(binary_path) = self
+                .detected_agents
+                .iter()
+                .find(|a| a.kind == kind)
+                .and_then(|a| a.resolved_path.clone())
+            {
+                self.init_agent_runtime(session_id, kind, binary_path, cwd);
+                return;
+            }
+            let size = self.last_grid_size;
+            let mut term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
+            let _ = term.feed(
+                format!(
+                    "[restore] Agente '{}' não encontrado no PATH.\r\n",
+                    kind.binary()
+                )
+                .as_bytes(),
+            );
+            self.terminals.insert(session_id, term);
+            let mut tracker = AgentStateMachine::new(kind, Utc::now());
+            tracker.on_exit();
+            self.agent_trackers.insert(session_id, tracker);
+            self.session_status
+                .insert(session_id, AgentStatus::Exited.description().to_string());
+        } else {
+            self.init_session_runtime(session_id, cwd);
+        }
     }
 
     fn init_agent_runtime(
@@ -2080,7 +3046,7 @@ impl OrbitApp {
         cwd: PathBuf,
     ) {
         let size = self.last_grid_size;
-        let term = TerminalSession::new(session_id, size.cols, size.rows);
+        let term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
         self.terminals.insert(session_id, term);
 
         let now = Utc::now();
@@ -2241,10 +3207,20 @@ impl OrbitApp {
     }
 }
 
-fn listen_app_events(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+impl Drop for OrbitApp {
+    fn drop(&mut self) {
+        self.persist_state();
+        for pty in self.ptys.values() {
+            pty.close();
+        }
+    }
+}
+
+fn listen_app_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
         Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
+        Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modified_key,
@@ -2258,11 +3234,12 @@ fn listen_app_events(event: Event, _status: event::Status, _window: window::Id) 
 fn listen_palette_events(
     event: Event,
     status: event::Status,
-    _window: window::Id,
+    window: window::Id,
 ) -> Option<Message> {
     match event {
         Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
         Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
+        Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modified_key,
@@ -2291,11 +3268,12 @@ fn listen_palette_events(
 fn listen_agent_picker_events(
     event: Event,
     _status: event::Status,
-    _window: window::Id,
+    window: window::Id,
 ) -> Option<Message> {
     match event {
         Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
         Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
+        Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modified_key,
@@ -2326,6 +3304,70 @@ fn listen_agent_picker_events(
     }
 }
 
+fn listen_settings_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    match event {
+        Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
+        Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => {
+            if match_shortcut(&key, &modified_key, modifiers) == Some(AppShortcut::ToggleSettings) {
+                return Some(Message::CloseSettings);
+            }
+            match key {
+                Key::Named(Named::Escape) => Some(Message::CloseSettings),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn os_shell_presets() -> &'static [(&'static str, &'static str)] {
+    #[cfg(windows)]
+    {
+        &[
+            ("pwsh.exe", "pwsh.exe"),
+            ("powershell.exe", "powershell.exe"),
+            ("cmd.exe", "cmd.exe"),
+            ("wsl.exe", "wsl.exe"),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        &[
+            ("bash", "/bin/bash"),
+            ("zsh", "/bin/zsh"),
+            ("sh", "/bin/sh"),
+            ("fish", "fish"),
+        ]
+    }
+}
+
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        if let Some(home_dir) = home {
+            if raw == "~" {
+                return home_dir;
+            }
+            let rest = &raw[2..];
+            return home_dir.join(rest);
+        }
+    }
+    PathBuf::from(raw)
+}
+
 fn first_available_agent_index(agents: &[DetectedAgent]) -> usize {
     agents
         .iter()
@@ -2333,12 +3375,12 @@ fn first_available_agent_index(agents: &[DetectedAgent]) -> usize {
         .unwrap_or(0)
 }
 
-fn agent_status_color(status: AgentStatus) -> Color {
+fn agent_status_color(status: AgentStatus, tokens: &theme::ThemeTokens) -> Color {
     match status {
-        AgentStatus::Running => theme::ACCENT,
-        AgentStatus::Idle => theme::SUCCESS,
-        AgentStatus::WaitingInput => theme::WARNING,
-        AgentStatus::Exited => theme::TEXT_MUTED,
+        AgentStatus::Running => tokens.accent,
+        AgentStatus::Idle => tokens.success,
+        AgentStatus::WaitingInput => tokens.warning,
+        AgentStatus::Exited => tokens.text_muted,
     }
 }
 

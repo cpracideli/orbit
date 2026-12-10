@@ -19,9 +19,12 @@ orbit-pty = { path = "crates/orbit-pty" }
 orbit-term = { path = "crates/orbit-term" }
 alacritty_terminal = "0.26"
 chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
 iced = { version = "0.13", features = ["tokio", "canvas", "advanced"] }
 portable-pty = "0.8"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
+toml = "0.8"
 uuid = { version = "1", features = ["v4", "serde"] }
 vte = "0.13"

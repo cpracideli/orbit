@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use iced::widget::pane_grid;
-use orbit_core::SessionId;
+use orbit_core::{PersistedPaneNode, PersistedSplitAxis, SessionId};
 use uuid::Uuid;
 
 pub type TabId = Uuid;
@@ -52,6 +53,145 @@ impl TerminalTab {
 
     pub fn session_ids(&self) -> Vec<SessionId> {
         self.panes.iter().map(|(_, &sid)| sid).collect()
+    }
+
+    /// Export this tab's sessions in deterministic layout order along with its split tree
+    /// and the index of the focused session.
+    pub fn export_layout(&self) -> (Vec<SessionId>, usize, PersistedPaneNode) {
+        let mut sessions = Vec::new();
+        let mut index_by_pane = HashMap::new();
+        let tree = export_pane_node(
+            self.panes.layout(),
+            &self.panes,
+            &mut sessions,
+            &mut index_by_pane,
+        );
+        let active_idx = index_by_pane.get(&self.focused_pane).copied().unwrap_or(0);
+        (sessions, active_idx, tree)
+    }
+
+    /// Reconstruct a tab from a persisted list of session IDs, optional split layout tree,
+    /// and focused session index. Falls back to sequential vertical splits if the tree is
+    /// absent or does not match `session_ids`.
+    pub fn from_persisted(
+        session_ids: &[SessionId],
+        layout: Option<&PersistedPaneNode>,
+        active_session_index: usize,
+        fallback_title: impl Into<String>,
+    ) -> Option<Self> {
+        let first = *session_ids.first()?;
+        let fallback_title = fallback_title.into();
+
+        if let Some(node) = layout {
+            let mut used = vec![false; session_ids.len()];
+            if let Some(config) = build_pane_config(node, session_ids, &mut used) {
+                if used.iter().all(|&seen| seen) {
+                    let panes = pane_grid::State::with_configuration(config);
+                    let target_sid = session_ids
+                        .get(active_session_index)
+                        .copied()
+                        .unwrap_or(first);
+                    let focused_pane = panes
+                        .iter()
+                        .find_map(|(&pane, &sid)| (sid == target_sid).then_some(pane))
+                        .or_else(|| panes.iter().next().map(|(&pane, _)| pane))?;
+                    return Some(Self {
+                        id: Uuid::new_v4(),
+                        panes,
+                        focused_pane,
+                        fallback_title,
+                    });
+                }
+            }
+        }
+
+        let mut tab = Self::new(first, fallback_title);
+        for &sid in &session_ids[1..] {
+            if let Some((new_pane, _)) =
+                tab.panes
+                    .split(pane_grid::Axis::Vertical, tab.focused_pane, sid)
+            {
+                tab.focused_pane = new_pane;
+            }
+        }
+        if let Some(&target_sid) = session_ids.get(active_session_index) {
+            if let Some(pane) = tab.contains_session(target_sid) {
+                tab.focused_pane = pane;
+            }
+        }
+        Some(tab)
+    }
+}
+
+fn export_pane_node(
+    node: &pane_grid::Node,
+    state: &pane_grid::State<SessionId>,
+    sessions: &mut Vec<SessionId>,
+    index_by_pane: &mut HashMap<pane_grid::Pane, usize>,
+) -> PersistedPaneNode {
+    match node {
+        pane_grid::Node::Pane(pane) => {
+            let idx = *index_by_pane.entry(*pane).or_insert_with(|| {
+                let next_idx = sessions.len();
+                if let Some(&sid) = state.get(*pane) {
+                    sessions.push(sid);
+                }
+                next_idx
+            });
+            PersistedPaneNode::Pane { session_index: idx }
+        }
+        pane_grid::Node::Split {
+            axis, ratio, a, b, ..
+        } => {
+            let persisted_axis = match axis {
+                pane_grid::Axis::Vertical => PersistedSplitAxis::Vertical,
+                pane_grid::Axis::Horizontal => PersistedSplitAxis::Horizontal,
+            };
+            let ratio_milli = (ratio.clamp(0.1, 0.9) * 1000.0).round() as u16;
+            PersistedPaneNode::Split {
+                axis: persisted_axis,
+                ratio_milli,
+                a: Box::new(export_pane_node(a, state, sessions, index_by_pane)),
+                b: Box::new(export_pane_node(b, state, sessions, index_by_pane)),
+            }
+        }
+    }
+}
+
+fn build_pane_config(
+    node: &PersistedPaneNode,
+    session_ids: &[SessionId],
+    used: &mut [bool],
+) -> Option<pane_grid::Configuration<SessionId>> {
+    match node {
+        PersistedPaneNode::Pane { session_index } => {
+            let &sid = session_ids.get(*session_index)?;
+            if used[*session_index] {
+                return None;
+            }
+            used[*session_index] = true;
+            Some(pane_grid::Configuration::Pane(sid))
+        }
+        PersistedPaneNode::Split {
+            axis,
+            ratio_milli,
+            a,
+            b,
+        } => {
+            let iced_axis = match axis {
+                PersistedSplitAxis::Vertical => pane_grid::Axis::Vertical,
+                PersistedSplitAxis::Horizontal => pane_grid::Axis::Horizontal,
+            };
+            let ratio = f32::from((*ratio_milli).clamp(100, 900)) / 1000.0;
+            let cfg_a = build_pane_config(a, session_ids, used)?;
+            let cfg_b = build_pane_config(b, session_ids, used)?;
+            Some(pane_grid::Configuration::Split {
+                axis: iced_axis,
+                ratio,
+                a: Box::new(cfg_a),
+                b: Box::new(cfg_b),
+            })
+        }
     }
 }
 
@@ -110,6 +250,15 @@ impl TabManager {
         let id = tab.id;
         self.tabs.push(tab);
         self.active_index = Some(self.tabs.len() - 1);
+        id
+    }
+
+    pub fn push_restored_tab(&mut self, tab: TerminalTab) -> TabId {
+        let id = tab.id;
+        self.tabs.push(tab);
+        if self.active_index.is_none() {
+            self.active_index = Some(0);
+        }
         id
     }
 
@@ -532,5 +681,36 @@ mod tests {
             "pwsh: orbit"
         );
         assert_eq!(resolve_tab_title(None, None, None, "Shell 1"), "Shell 1");
+    }
+
+    #[test]
+    fn exports_and_restores_nested_split_pane_layouts() {
+        let s1 = Uuid::new_v4();
+        let s2 = Uuid::new_v4();
+        let s3 = Uuid::new_v4();
+
+        let (mut mgr, _) = TabManager::with_initial_tab(s1, "Shell 1");
+        let p2 = mgr
+            .split_focused(pane_grid::Axis::Vertical, s2)
+            .expect("vertical split");
+        mgr.split_focused(pane_grid::Axis::Horizontal, s3)
+            .expect("horizontal split");
+        mgr.focus_pane(p2);
+
+        let orig = mgr.active_tab().unwrap();
+        let (ordered, active_idx, tree) = orig.export_layout();
+        assert_eq!(ordered.len(), 3);
+        assert_eq!(ordered[active_idx], s2);
+
+        let restored = TerminalTab::from_persisted(&ordered, Some(&tree), active_idx, "Restored")
+            .expect("restore tab from layout");
+        assert_eq!(restored.pane_count(), 3);
+        assert_eq!(restored.focused_session(), Some(s2));
+
+        // Fallback path when layout is None still restores all sessions and focused pane
+        let fallback = TerminalTab::from_persisted(&ordered, None, active_idx, "Fallback")
+            .expect("restore tab without layout tree");
+        assert_eq!(fallback.pane_count(), 3);
+        assert_eq!(fallback.focused_session(), Some(s2));
     }
 }

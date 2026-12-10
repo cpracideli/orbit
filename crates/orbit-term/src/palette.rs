@@ -116,6 +116,254 @@ const ANSI_16: [Rgb; 16] = [
     }, // Bright White (#f0f6fc)
 ];
 
+/// Default Orbit Light terminal background (`#ffffff`).
+pub const LIGHT_BG: Rgb = Rgb {
+    r: 255,
+    g: 255,
+    b: 255,
+};
+
+/// Default Orbit Light terminal foreground (`#1f2328`).
+pub const LIGHT_FG: Rgb = Rgb {
+    r: 31,
+    g: 35,
+    b: 40,
+};
+
+/// Default Orbit Light cursor color (`#0969da`).
+pub const LIGHT_CURSOR: Rgb = Rgb {
+    r: 9,
+    g: 105,
+    b: 218,
+};
+
+/// Default Orbit Light selection highlight RGB (`#b6d7ff`).
+pub const LIGHT_SELECTION_BG: Rgb = Rgb {
+    r: 182,
+    g: 215,
+    b: 255,
+};
+
+/// 16-color ANSI palette tailored for Orbit Light (high legibility on white background).
+const LIGHT_ANSI_16: [Rgb; 16] = [
+    // Normal 0..8
+    Rgb {
+        r: 36,
+        g: 41,
+        b: 47,
+    }, // Black (#24292f)
+    Rgb {
+        r: 207,
+        g: 34,
+        b: 46,
+    }, // Red (#cf222e)
+    Rgb {
+        r: 17,
+        g: 99,
+        b: 41,
+    }, // Green (#116329)
+    Rgb {
+        r: 154,
+        g: 103,
+        b: 0,
+    }, // Yellow (#9a6700)
+    Rgb {
+        r: 9,
+        g: 105,
+        b: 218,
+    }, // Blue (#0969da)
+    Rgb {
+        r: 130,
+        g: 80,
+        b: 223,
+    }, // Magenta (#8250df)
+    Rgb {
+        r: 27,
+        g: 124,
+        b: 131,
+    }, // Cyan (#1b7c83)
+    Rgb {
+        r: 110,
+        g: 119,
+        b: 129,
+    }, // White (#6e7781)
+    // Bright 8..16
+    Rgb {
+        r: 87,
+        g: 96,
+        b: 106,
+    }, // Bright Black (#57606a)
+    Rgb {
+        r: 164,
+        g: 14,
+        b: 38,
+    }, // Bright Red (#a40e26)
+    Rgb {
+        r: 26,
+        g: 127,
+        b: 55,
+    }, // Bright Green (#1a7f37)
+    Rgb {
+        r: 125,
+        g: 78,
+        b: 0,
+    }, // Bright Yellow (#7d4e00)
+    Rgb {
+        r: 33,
+        g: 139,
+        b: 255,
+    }, // Bright Blue (#218bff)
+    Rgb {
+        r: 164,
+        g: 117,
+        b: 249,
+    }, // Bright Magenta (#a475f9)
+    Rgb {
+        r: 49,
+        g: 146,
+        b: 170,
+    }, // Bright Cyan (#3192aa)
+    Rgb {
+        r: 140,
+        g: 149,
+        b: 159,
+    }, // Bright White (#8c959f)
+];
+
+/// Complete terminal color palette supporting both Orbit Dark and Orbit Light themes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalPalette {
+    pub default_bg: Rgb,
+    pub default_fg: Rgb,
+    pub default_cursor: Rgb,
+    pub selection_bg: Rgb,
+    pub ansi_16: [Rgb; 16],
+}
+
+impl TerminalPalette {
+    pub const fn dark() -> Self {
+        Self {
+            default_bg: DEFAULT_BG,
+            default_fg: DEFAULT_FG,
+            default_cursor: DEFAULT_CURSOR,
+            selection_bg: SELECTION_BG,
+            ansi_16: ANSI_16,
+        }
+    }
+
+    pub const fn light() -> Self {
+        Self {
+            default_bg: LIGHT_BG,
+            default_fg: LIGHT_FG,
+            default_cursor: LIGHT_CURSOR,
+            selection_bg: LIGHT_SELECTION_BG,
+            ansi_16: LIGHT_ANSI_16,
+        }
+    }
+
+    pub fn indexed(&self, index: u8) -> Rgb {
+        match index {
+            0..=15 => self.ansi_16[index as usize],
+            16..=231 => {
+                let n = index - 16;
+                let r = CUBE_LEVELS[(n / 36) as usize];
+                let g = CUBE_LEVELS[((n % 36) / 6) as usize];
+                let b = CUBE_LEVELS[(n % 6) as usize];
+                Rgb { r, g, b }
+            }
+            232..=255 => {
+                let v = 8 + 10 * (index - 232);
+                Rgb { r: v, g: v, b: v }
+            }
+        }
+    }
+
+    pub fn named(&self, named: NamedColor) -> Rgb {
+        match named {
+            NamedColor::Black => self.ansi_16[0],
+            NamedColor::Red => self.ansi_16[1],
+            NamedColor::Green => self.ansi_16[2],
+            NamedColor::Yellow => self.ansi_16[3],
+            NamedColor::Blue => self.ansi_16[4],
+            NamedColor::Magenta => self.ansi_16[5],
+            NamedColor::Cyan => self.ansi_16[6],
+            NamedColor::White => self.ansi_16[7],
+            NamedColor::BrightBlack => self.ansi_16[8],
+            NamedColor::BrightRed => self.ansi_16[9],
+            NamedColor::BrightGreen => self.ansi_16[10],
+            NamedColor::BrightYellow => self.ansi_16[11],
+            NamedColor::BrightBlue => self.ansi_16[12],
+            NamedColor::BrightMagenta => self.ansi_16[13],
+            NamedColor::BrightCyan => self.ansi_16[14],
+            NamedColor::BrightWhite => self.ansi_16[15],
+            NamedColor::Foreground => self.default_fg,
+            NamedColor::Background => self.default_bg,
+            NamedColor::Cursor => self.default_cursor,
+            NamedColor::DimBlack => dim_rgb(self.ansi_16[0]),
+            NamedColor::DimRed => dim_rgb(self.ansi_16[1]),
+            NamedColor::DimGreen => dim_rgb(self.ansi_16[2]),
+            NamedColor::DimYellow => dim_rgb(self.ansi_16[3]),
+            NamedColor::DimBlue => dim_rgb(self.ansi_16[4]),
+            NamedColor::DimMagenta => dim_rgb(self.ansi_16[5]),
+            NamedColor::DimCyan => dim_rgb(self.ansi_16[6]),
+            NamedColor::DimWhite => dim_rgb(self.ansi_16[7]),
+            NamedColor::BrightForeground => self.ansi_16[15],
+            NamedColor::DimForeground => dim_rgb(self.default_fg),
+        }
+    }
+
+    pub fn resolve_color(&self, color: Color, overrides: &Colors) -> Rgb {
+        match color {
+            Color::Spec(rgb) => rgb,
+            Color::Indexed(idx) => overrides[idx as usize].unwrap_or_else(|| self.indexed(idx)),
+            Color::Named(named) => overrides[named].unwrap_or_else(|| self.named(named)),
+        }
+    }
+
+    pub fn resolve_index(&self, index: usize, overrides: &Colors) -> Rgb {
+        if index < alacritty_terminal::term::color::COUNT {
+            if let Some(rgb) = overrides[index] {
+                return rgb;
+            }
+        }
+
+        match index {
+            0..=255 => self.indexed(index as u8),
+            x if x == NamedColor::Foreground as usize => self.default_fg,
+            x if x == NamedColor::Background as usize => self.default_bg,
+            x if x == NamedColor::Cursor as usize => self.default_cursor,
+            x if x == NamedColor::BrightForeground as usize => self.ansi_16[15],
+            x if x == NamedColor::DimForeground as usize => dim_rgb(self.default_fg),
+            _ => self.default_fg,
+        }
+    }
+
+    pub fn resolve_cell_colors(
+        &self,
+        fg: Color,
+        bg: Color,
+        flags: Flags,
+        overrides: &Colors,
+    ) -> (Rgb, Rgb) {
+        let mut resolved_fg = self.resolve_color(fg, overrides);
+        let mut resolved_bg = self.resolve_color(bg, overrides);
+
+        if flags.contains(Flags::DIM) {
+            resolved_fg = dim_rgb(resolved_fg);
+        }
+
+        if flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut resolved_fg, &mut resolved_bg);
+        }
+
+        if flags.contains(Flags::HIDDEN) {
+            resolved_fg = resolved_bg;
+        }
+
+        (resolved_fg, resolved_bg)
+    }
+}
+
 const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
 
 #[inline]
@@ -293,5 +541,27 @@ mod tests {
         );
         assert_eq!(h_fg, h_bg);
         assert_eq!(h_bg, DEFAULT_BG);
+    }
+
+    #[test]
+    fn light_and_dark_palettes_resolve_distinct_high_contrast_defaults() {
+        let overrides = Colors::default();
+        let dark = TerminalPalette::dark();
+        let light = TerminalPalette::light();
+
+        assert_eq!(
+            dark.resolve_color(Color::Named(NamedColor::Background), &overrides),
+            DEFAULT_BG
+        );
+        assert_eq!(
+            light.resolve_color(Color::Named(NamedColor::Background), &overrides),
+            LIGHT_BG
+        );
+        assert_eq!(
+            light.resolve_color(Color::Named(NamedColor::Foreground), &overrides),
+            LIGHT_FG
+        );
+        assert_ne!(dark.default_bg, light.default_bg);
+        assert_ne!(dark.default_fg, light.default_fg);
     }
 }

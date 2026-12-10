@@ -1,0 +1,889 @@
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use chrono::{DateTime, Utc};
+use directories::{BaseDirs, UserDirs};
+use serde::{Deserialize, Serialize};
+
+use crate::{AgentKind, BlockId, BlockStatus, CommandBlock, SessionId, SessionKind, WorkspaceId};
+
+/// Optional environment variable overriding Orbit's configuration and state directory.
+pub const CONFIG_DIR_ENV: &str = "ORBIT_CONFIG_DIR";
+pub const CONFIG_FILE_NAME: &str = "config.toml";
+pub const STATE_FILE_NAME: &str = "state.json";
+
+pub const DEFAULT_FONT_FAMILY: &str = "JetBrains Mono";
+pub const DEFAULT_FONT_SIZE: f32 = 13.5;
+pub const MIN_FONT_SIZE: f32 = 10.0;
+pub const MAX_FONT_SIZE: f32 = 24.0;
+pub const FONT_SIZE_STEP: f32 = 0.5;
+
+pub const STATE_SCHEMA_VERSION: u32 = 1;
+pub const MAX_PERSISTED_BLOCKS_PER_SESSION: usize = 50;
+pub const MAX_PERSISTED_BLOCK_OUTPUT_BYTES: usize = 32 * 1024;
+
+const TRUNCATED_MARKER: &str = "\n...[truncated]";
+static ATOMIC_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Application color theme mode persisted in `config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Escuro",
+            Self::Light => "Claro",
+        }
+    }
+
+    pub fn is_light(self) -> bool {
+        matches!(self, Self::Light)
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
+}
+
+/// User preferences persisted in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub font_family: String,
+    pub font_size: f32,
+    pub theme: ThemeMode,
+    pub default_shell: Option<String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            font_family: DEFAULT_FONT_FAMILY.to_string(),
+            font_size: DEFAULT_FONT_SIZE,
+            theme: ThemeMode::Dark,
+            default_shell: None,
+        }
+    }
+}
+
+impl AppConfig {
+    /// Clamp a font size to `[MIN_FONT_SIZE, MAX_FONT_SIZE]`, falling back to
+    /// [`DEFAULT_FONT_SIZE`] for non-finite values.
+    pub fn clamp_font_size(size: f32) -> f32 {
+        if !size.is_finite() {
+            DEFAULT_FONT_SIZE
+        } else {
+            size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+        }
+    }
+
+    /// Normalize all configuration fields into safe, valid ranges.
+    pub fn sanitized(mut self) -> Self {
+        let trimmed_font = self.font_family.trim();
+        if trimmed_font.is_empty() {
+            self.font_family = DEFAULT_FONT_FAMILY.to_string();
+        } else if trimmed_font.len() != self.font_family.len() {
+            self.font_family = trimmed_font.to_string();
+        }
+
+        self.font_size = Self::clamp_font_size(self.font_size);
+
+        self.default_shell = self
+            .default_shell
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        self
+    }
+
+    pub fn normalized_default_shell(&self) -> Option<&str> {
+        self.default_shell
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn set_font_size(&mut self, next: f32) -> bool {
+        let clamped = Self::clamp_font_size(next);
+        if (self.font_size - clamped).abs() < 0.01 {
+            false
+        } else {
+            self.font_size = clamped;
+            true
+        }
+    }
+
+    pub fn increase_font_size(&mut self) -> bool {
+        let next = ((self.font_size + FONT_SIZE_STEP) * 2.0).round() / 2.0;
+        self.set_font_size(next)
+    }
+
+    pub fn decrease_font_size(&mut self) -> bool {
+        let next = ((self.font_size - FONT_SIZE_STEP) * 2.0).round() / 2.0;
+        self.set_font_size(next)
+    }
+}
+
+/// Rendering mode for a terminal session (`blocks` vs `raw`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DisplayMode {
+    #[default]
+    Blocks,
+    Raw,
+}
+
+impl DisplayMode {
+    pub fn is_blocks(self) -> bool {
+        matches!(self, Self::Blocks)
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Blocks => Self::Raw,
+            Self::Raw => Self::Blocks,
+        }
+    }
+}
+
+/// Split direction for persisted pane layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PersistedSplitAxis {
+    Vertical,
+    Horizontal,
+}
+
+/// Recursive binary tree describing a tab's `pane_grid` split layout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum PersistedPaneNode {
+    Pane {
+        session_index: usize,
+    },
+    Split {
+        axis: PersistedSplitAxis,
+        /// Split ratio stored in thousandths (`100..=900` -> `0.10..=0.90`).
+        ratio_milli: u16,
+        a: Box<PersistedPaneNode>,
+        b: Box<PersistedPaneNode>,
+    },
+}
+
+/// Finished command block saved in `state.json` for history restoration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedBlock {
+    pub id: BlockId,
+    pub command: String,
+    pub output: String,
+    pub status: BlockStatus,
+    pub exit_code: Option<i32>,
+    pub cwd: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+impl PersistedBlock {
+    /// Convert a finished [`CommandBlock`] into a [`PersistedBlock`], truncating oversized output.
+    ///
+    /// Returns `None` for blocks that are still running/pending.
+    pub fn from_command_block(block: &CommandBlock) -> Option<Self> {
+        if !block.status.is_terminal() && block.finished_at.is_none() {
+            return None;
+        }
+        Some(Self {
+            id: block.id,
+            command: block.command.clone(),
+            output: truncate_output_bytes(&block.output, MAX_PERSISTED_BLOCK_OUTPUT_BYTES),
+            status: block.status,
+            exit_code: block.exit_code,
+            cwd: block.cwd.clone(),
+            started_at: block.started_at,
+            finished_at: block.finished_at,
+        })
+    }
+
+    /// Reconstruct a domain [`CommandBlock`] detached from any previous PTY grid coordinates.
+    pub fn to_command_block(&self) -> CommandBlock {
+        CommandBlock {
+            id: self.id,
+            command: self.command.clone(),
+            output: self.output.clone(),
+            status: self.status,
+            exit_code: self.exit_code,
+            cwd: self.cwd.clone(),
+            prompt_start_line: None,
+            command_start_line: None,
+            output_start_line: None,
+            output_start_col: 0,
+            output_end_line: None,
+            started_at: self.started_at,
+            finished_at: self.finished_at,
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        self.output = truncate_output_bytes(&self.output, MAX_PERSISTED_BLOCK_OUTPUT_BYTES);
+        self
+    }
+}
+
+/// Filter, limit, and truncate a slice of [`CommandBlock`]s for persistence.
+///
+/// Only finished blocks are persisted, keeping at most [`MAX_PERSISTED_BLOCKS_PER_SESSION`]
+/// of the most recent blocks and truncating each block's output to
+/// [`MAX_PERSISTED_BLOCK_OUTPUT_BYTES`].
+pub fn persist_blocks(blocks: &[CommandBlock]) -> Vec<PersistedBlock> {
+    let finished: Vec<PersistedBlock> = blocks
+        .iter()
+        .filter_map(PersistedBlock::from_command_block)
+        .collect();
+    let skip = finished
+        .len()
+        .saturating_sub(MAX_PERSISTED_BLOCKS_PER_SESSION);
+    finished.into_iter().skip(skip).collect()
+}
+
+/// Truncate `text` so its UTF-8 byte length is at most `max_bytes`, never slicing mid-codepoint.
+pub fn truncate_output_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+
+    if max_bytes <= TRUNCATED_MARKER.len() {
+        let mut end = max_bytes;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_string();
+    }
+
+    let mut cut = max_bytes - TRUNCATED_MARKER.len();
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+
+    let mut out = String::with_capacity(cut + TRUNCATED_MARKER.len());
+    out.push_str(&text[..cut]);
+    out.push_str(TRUNCATED_MARKER);
+    out
+}
+
+/// Persisted terminal/agent session inside a tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedSession {
+    pub id: SessionId,
+    pub title: String,
+    pub kind: SessionKind,
+    pub agent_kind: Option<AgentKind>,
+    pub cwd: PathBuf,
+    pub display_mode: DisplayMode,
+    pub blocks: Vec<PersistedBlock>,
+}
+
+impl Default for PersistedSession {
+    fn default() -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            title: "Shell 1".to_string(),
+            kind: SessionKind::Shell,
+            agent_kind: None,
+            cwd: PathBuf::from("."),
+            display_mode: DisplayMode::Blocks,
+            blocks: Vec::new(),
+        }
+    }
+}
+
+impl PersistedSession {
+    pub fn sanitized(mut self) -> Self {
+        let skip = self
+            .blocks
+            .len()
+            .saturating_sub(MAX_PERSISTED_BLOCKS_PER_SESSION);
+        self.blocks = self
+            .blocks
+            .into_iter()
+            .skip(skip)
+            .map(PersistedBlock::sanitized)
+            .collect();
+        self
+    }
+}
+
+/// Persisted tab containing one or more split sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PersistedTab {
+    pub title: String,
+    pub active_session_index: usize,
+    pub layout: Option<PersistedPaneNode>,
+    pub sessions: Vec<PersistedSession>,
+}
+
+impl PersistedTab {
+    pub fn sanitized(mut self) -> Self {
+        self.sessions = self
+            .sessions
+            .into_iter()
+            .map(PersistedSession::sanitized)
+            .collect();
+        if !self.sessions.is_empty() {
+            self.active_session_index = self.active_session_index.min(self.sessions.len() - 1);
+        } else {
+            self.active_session_index = 0;
+        }
+        self
+    }
+}
+
+/// Persisted workspace with its open tabs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedWorkspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub root_path: PathBuf,
+    pub active_tab_index: Option<usize>,
+    pub tabs: Vec<PersistedTab>,
+}
+
+impl Default for PersistedWorkspace {
+    fn default() -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            name: "Local".to_string(),
+            root_path: PathBuf::from("."),
+            active_tab_index: None,
+            tabs: Vec::new(),
+        }
+    }
+}
+
+impl PersistedWorkspace {
+    pub fn sanitized(mut self) -> Self {
+        if self.name.trim().is_empty() {
+            self.name = "Local".to_string();
+        }
+        self.tabs = self
+            .tabs
+            .into_iter()
+            .map(PersistedTab::sanitized)
+            .filter(|tab| !tab.sessions.is_empty())
+            .collect();
+        self.active_tab_index = if self.tabs.is_empty() {
+            None
+        } else {
+            Some(
+                self.active_tab_index
+                    .unwrap_or(0)
+                    .min(self.tabs.len().saturating_sub(1)),
+            )
+        };
+        self
+    }
+}
+
+/// Root persisted application state saved in `state.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedState {
+    pub version: u32,
+    pub active_workspace_id: Option<WorkspaceId>,
+    pub workspaces: Vec<PersistedWorkspace>,
+}
+
+impl Default for PersistedState {
+    fn default() -> Self {
+        Self {
+            version: STATE_SCHEMA_VERSION,
+            active_workspace_id: None,
+            workspaces: Vec::new(),
+        }
+    }
+}
+
+impl PersistedState {
+    pub fn sanitized(mut self) -> Self {
+        self.version = STATE_SCHEMA_VERSION;
+        self.workspaces = self
+            .workspaces
+            .into_iter()
+            .map(PersistedWorkspace::sanitized)
+            .collect();
+        if let Some(active) = self.active_workspace_id {
+            if !self.workspaces.iter().any(|w| w.id == active) {
+                self.active_workspace_id = self.workspaces.first().map(|w| w.id);
+            }
+        } else {
+            self.active_workspace_id = self.workspaces.first().map(|w| w.id);
+        }
+        self
+    }
+}
+
+/// Pure, testable resolver for Orbit's configuration/state directory.
+///
+/// Precedence:
+/// 1. `ORBIT_CONFIG_DIR` override (if set and non-empty).
+/// 2. Windows: `<base_config_dir>\Orbit` (`%APPDATA%\Orbit`);
+///    Linux/macOS: `<base_config_dir>/orbit` (`~/.config/orbit`).
+/// 3. Fallback under `home_dir` or system temp directory.
+pub fn resolve_config_dir_with(
+    env_override: Option<&str>,
+    base_config_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+    is_windows: bool,
+) -> PathBuf {
+    if let Some(custom) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(custom);
+    }
+
+    let app_folder = if is_windows { "Orbit" } else { "orbit" };
+
+    if let Some(base) = base_config_dir {
+        return base.join(app_folder);
+    }
+
+    if let Some(home) = home_dir {
+        if is_windows {
+            return home.join("AppData").join("Roaming").join(app_folder);
+        }
+        return home.join(".config").join(app_folder);
+    }
+
+    std::env::temp_dir().join(app_folder)
+}
+
+/// Resolve Orbit's configuration and state directory for the current host OS.
+pub fn resolve_config_dir() -> PathBuf {
+    let env_override = std::env::var(CONFIG_DIR_ENV).ok();
+    let base_dirs = BaseDirs::new();
+    let base_config = base_dirs.as_ref().map(BaseDirs::config_dir);
+    let home = base_dirs.as_ref().map(BaseDirs::home_dir);
+    resolve_config_dir_with(env_override.as_deref(), base_config, home, cfg!(windows))
+}
+
+/// Validate a saved working directory, falling back to `fallback` (or home/current dir)
+/// when the saved directory no longer exists on disk.
+pub fn resolve_existing_dir(saved: &Path, fallback: &Path) -> PathBuf {
+    if saved.is_dir() {
+        return saved.to_path_buf();
+    }
+    if fallback.is_dir() {
+        return fallback.to_path_buf();
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.is_dir() {
+            return cwd;
+        }
+    }
+    if let Some(user_dirs) = UserDirs::new() {
+        let home = user_dirs.home_dir();
+        if home.is_dir() {
+            return home.to_path_buf();
+        }
+    }
+    PathBuf::from(".")
+}
+
+/// Atomic file-backed persistence store for `config.toml` and `state.json`.
+#[derive(Debug, Clone)]
+pub struct OrbitStorage {
+    config_dir: PathBuf,
+}
+
+impl OrbitStorage {
+    pub fn new(config_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            config_dir: config_dir.into(),
+        }
+    }
+
+    pub fn default_store() -> Self {
+        Self::new(resolve_config_dir())
+    }
+
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.config_dir.join(CONFIG_FILE_NAME)
+    }
+
+    pub fn state_path(&self) -> PathBuf {
+        self.config_dir.join(STATE_FILE_NAME)
+    }
+
+    /// Load `config.toml`, gracefully falling back to [`AppConfig::default`] if missing or corrupt.
+    pub fn load_config(&self) -> AppConfig {
+        let path = self.config_path();
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return AppConfig::default();
+        };
+        match toml::from_str::<AppConfig>(&raw) {
+            Ok(cfg) => cfg.sanitized(),
+            Err(_) => AppConfig::default(),
+        }
+    }
+
+    /// Atomically write `config.toml`, creating the config directory if needed.
+    pub fn save_config(&self, config: &AppConfig) -> io::Result<()> {
+        let sanitized = config.clone().sanitized();
+        let serialized = toml::to_string_pretty(&sanitized)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+        atomic_write(&self.config_path(), serialized.as_bytes())
+    }
+
+    /// Load `state.json`, returning `None` gracefully if missing or corrupt.
+    pub fn load_state(&self) -> Option<PersistedState> {
+        let path = self.state_path();
+        let raw = fs::read_to_string(&path).ok()?;
+        let parsed = serde_json::from_str::<PersistedState>(&raw).ok()?;
+        Some(parsed.sanitized())
+    }
+
+    /// Atomically write `state.json`, creating the config directory if needed.
+    pub fn save_state(&self, state: &PersistedState) -> io::Result<()> {
+        let sanitized = state.clone().sanitized();
+        let serialized = serde_json::to_vec_pretty(&sanitized)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
+        atomic_write(&self.state_path(), &serialized)
+    }
+}
+
+/// Write `bytes` atomically by creating a sibling temporary file, syncing it, and renaming it
+/// into place so target files are never left truncated or corrupted on crash.
+pub fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("orbit-file");
+    let pid = std::process::id();
+    let seq = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
+
+    let write_res = (|| -> io::Result<()> {
+        let mut file = File::create(&tmp_path)?;
+        file.write_all(bytes)?;
+        let _ = file.sync_all();
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+    use uuid::Uuid;
+
+    fn temp_test_dir(label: &str) -> PathBuf {
+        let seq = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-storage-test-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn resolves_config_dir_with_env_override_and_os_conventions() {
+        let override_dir = resolve_config_dir_with(
+            Some("  /custom/orbit-cfg  "),
+            Some(Path::new("/home/dev/.config")),
+            Some(Path::new("/home/dev")),
+            false,
+        );
+        assert_eq!(override_dir, PathBuf::from("/custom/orbit-cfg"));
+
+        // Blank ORBIT_CONFIG_DIR falls through to OS conventions
+        let linux_dir = resolve_config_dir_with(
+            Some("   "),
+            Some(Path::new("/home/dev/.config")),
+            Some(Path::new("/home/dev")),
+            false,
+        );
+        assert_eq!(linux_dir, PathBuf::from("/home/dev/.config/orbit"));
+
+        let win_dir = resolve_config_dir_with(
+            None,
+            Some(Path::new(r"C:\Users\Caio\AppData\Roaming")),
+            Some(Path::new(r"C:\Users\Caio")),
+            true,
+        );
+        assert_eq!(
+            win_dir,
+            PathBuf::from(r"C:\Users\Caio\AppData\Roaming").join("Orbit")
+        );
+
+        let fallback_unix =
+            resolve_config_dir_with(None, None, Some(Path::new("/home/dev")), false);
+        assert_eq!(fallback_unix, PathBuf::from("/home/dev/.config/orbit"));
+
+        let fallback_win =
+            resolve_config_dir_with(None, None, Some(Path::new(r"C:\Users\Caio")), true);
+        assert_eq!(
+            fallback_win,
+            PathBuf::from(r"C:\Users\Caio")
+                .join("AppData")
+                .join("Roaming")
+                .join("Orbit")
+        );
+
+        // Live ORBIT_CONFIG_DIR environment variable override check
+        let prev = std::env::var_os(CONFIG_DIR_ENV);
+        let custom_env_dir = temp_test_dir("env-override");
+        std::env::set_var(CONFIG_DIR_ENV, &custom_env_dir);
+        assert_eq!(resolve_config_dir(), custom_env_dir);
+        match prev {
+            Some(val) => std::env::set_var(CONFIG_DIR_ENV, val),
+            None => std::env::remove_var(CONFIG_DIR_ENV),
+        }
+    }
+
+    #[test]
+    fn round_trips_app_config_toml_and_clamps_font_size() {
+        let dir = temp_test_dir("config-roundtrip");
+        let store = OrbitStorage::new(&dir);
+
+        let cfg = AppConfig {
+            font_family: "Fira Code".to_string(),
+            font_size: 16.0,
+            theme: ThemeMode::Light,
+            default_shell: Some("/bin/zsh".to_string()),
+        };
+        store.save_config(&cfg).expect("save config.toml");
+        assert!(store.config_path().is_file());
+
+        let loaded = store.load_config();
+        assert_eq!(loaded, cfg);
+
+        // Verify clamping and sanitization of extreme/empty/NaN values
+        let extreme_low = AppConfig {
+            font_family: "   ".to_string(),
+            font_size: 4.0,
+            theme: ThemeMode::Dark,
+            default_shell: Some("   ".to_string()),
+        }
+        .sanitized();
+        assert_eq!(extreme_low.font_family, DEFAULT_FONT_FAMILY);
+        assert_eq!(extreme_low.font_size, MIN_FONT_SIZE);
+        assert_eq!(extreme_low.default_shell, None);
+
+        let extreme_high = AppConfig {
+            font_size: 99.0,
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(extreme_high.font_size, MAX_FONT_SIZE);
+
+        let nan_cfg = AppConfig {
+            font_size: f32::NAN,
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(nan_cfg.font_size, DEFAULT_FONT_SIZE);
+
+        // Saving out-of-range font_size writes clamped value
+        store
+            .save_config(&AppConfig {
+                font_size: 42.0,
+                ..AppConfig::default()
+            })
+            .expect("save clamped config");
+        assert_eq!(store.load_config().font_size, MAX_FONT_SIZE);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round_trips_persisted_state_json_with_workspaces_tabs_splits_and_blocks() {
+        let dir = temp_test_dir("state-roundtrip");
+        let store = OrbitStorage::new(&dir);
+
+        let ws1_id = Uuid::new_v4();
+        let ws2_id = Uuid::new_v4();
+        let s1_id = Uuid::new_v4();
+        let s2_id = Uuid::new_v4();
+        let s3_id = Uuid::new_v4();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+
+        let mut block_ok = CommandBlock::new_at("cargo test", t0);
+        block_ok.cwd = Some("/home/dev/orbit".to_string());
+        block_ok.output = "test result: ok. 42 passed".to_string();
+        block_ok.finish_at(Some(0), t0 + Duration::milliseconds(850));
+
+        let mut block_err = CommandBlock::new_at("false", t0 + Duration::seconds(5));
+        block_err.finish_at(Some(1), t0 + Duration::seconds(6));
+
+        let running_block = CommandBlock::new_at("sleep 99", t0 + Duration::seconds(10));
+        let persisted_blocks =
+            persist_blocks(&[block_ok.clone(), block_err.clone(), running_block]);
+        assert_eq!(persisted_blocks.len(), 2, "running blocks must be skipped");
+
+        let state = PersistedState {
+            version: STATE_SCHEMA_VERSION,
+            active_workspace_id: Some(ws2_id),
+            workspaces: vec![
+                PersistedWorkspace {
+                    id: ws1_id,
+                    name: "Orbit".to_string(),
+                    root_path: PathBuf::from("/home/dev/orbit"),
+                    active_tab_index: Some(0),
+                    tabs: vec![PersistedTab {
+                        title: "bash: orbit".to_string(),
+                        active_session_index: 1,
+                        layout: Some(PersistedPaneNode::Split {
+                            axis: PersistedSplitAxis::Vertical,
+                            ratio_milli: 550,
+                            a: Box::new(PersistedPaneNode::Pane { session_index: 0 }),
+                            b: Box::new(PersistedPaneNode::Pane { session_index: 1 }),
+                        }),
+                        sessions: vec![
+                            PersistedSession {
+                                id: s1_id,
+                                title: "Shell 1".to_string(),
+                                kind: SessionKind::Shell,
+                                agent_kind: None,
+                                cwd: PathBuf::from("/home/dev/orbit"),
+                                display_mode: DisplayMode::Blocks,
+                                blocks: persisted_blocks,
+                            },
+                            PersistedSession {
+                                id: s2_id,
+                                title: "claude".to_string(),
+                                kind: SessionKind::Agent,
+                                agent_kind: Some(AgentKind::Claude),
+                                cwd: PathBuf::from("/home/dev/orbit"),
+                                display_mode: DisplayMode::Raw,
+                                blocks: Vec::new(),
+                            },
+                        ],
+                    }],
+                },
+                PersistedWorkspace {
+                    id: ws2_id,
+                    name: "Docs".to_string(),
+                    root_path: PathBuf::from("/home/dev/docs"),
+                    active_tab_index: Some(0),
+                    tabs: vec![PersistedTab {
+                        title: "Shell 2".to_string(),
+                        active_session_index: 0,
+                        layout: Some(PersistedPaneNode::Pane { session_index: 0 }),
+                        sessions: vec![PersistedSession {
+                            id: s3_id,
+                            title: "Shell 2".to_string(),
+                            kind: SessionKind::Shell,
+                            agent_kind: None,
+                            cwd: PathBuf::from("/home/dev/docs"),
+                            display_mode: DisplayMode::Raw,
+                            blocks: Vec::new(),
+                        }],
+                    }],
+                },
+            ],
+        };
+
+        store.save_state(&state).expect("save state.json");
+        assert!(store.state_path().is_file());
+
+        let loaded = store.load_state().expect("load state.json");
+        assert_eq!(loaded, state);
+
+        // Verify block restoration clears previous PTY grid line anchors
+        let restored_block = loaded.workspaces[0].tabs[0].sessions[0].blocks[0].to_command_block();
+        assert_eq!(restored_block.command, "cargo test");
+        assert_eq!(restored_block.output, "test result: ok. 42 passed");
+        assert_eq!(restored_block.exit_code, Some(0));
+        assert_eq!(restored_block.status, BlockStatus::Succeeded);
+        assert_eq!(restored_block.output_start_line, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falls_back_gracefully_for_missing_or_corrupted_files() {
+        let dir = temp_test_dir("corrupt-fallback");
+        let store = OrbitStorage::new(&dir);
+
+        // Missing directory & files -> defaults / None without panicking
+        assert_eq!(store.load_config(), AppConfig::default());
+        assert_eq!(store.load_state(), None);
+
+        // Write corrupt TOML and JSON
+        fs::create_dir_all(&dir).expect("create temp dir");
+        fs::write(store.config_path(), "font_size = [not valid toml {{{{").unwrap();
+        fs::write(store.state_path(), "{broken json!!!").unwrap();
+
+        assert_eq!(store.load_config(), AppConfig::default());
+        assert_eq!(store.load_state(), None);
+
+        // Partial valid TOML fills missing keys from defaults
+        fs::write(store.config_path(), "theme = \"light\"\n").unwrap();
+        let partial = store.load_config();
+        assert_eq!(partial.theme, ThemeMode::Light);
+        assert_eq!(partial.font_family, DEFAULT_FONT_FAMILY);
+        assert_eq!(partial.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(partial.default_shell, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncates_block_history_count_and_multibyte_output_safely() {
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut raw_blocks = Vec::new();
+        for i in 0..75usize {
+            let mut b = CommandBlock::new_at(format!("cmd-{i}"), t0 + Duration::seconds(i as i64));
+            b.output = if i == 74 {
+                // Multi-byte UTF-8 string exceeding 32 KiB
+                "ação-✓-".repeat(6_000)
+            } else {
+                format!("out-{i}")
+            };
+            b.finish_at(Some(0), t0 + Duration::seconds(i as i64 + 1));
+            raw_blocks.push(b);
+        }
+
+        let persisted = persist_blocks(&raw_blocks);
+        assert_eq!(persisted.len(), MAX_PERSISTED_BLOCKS_PER_SESSION);
+        // Must keep the 50 most recent blocks (indices 25..75)
+        assert_eq!(persisted.first().unwrap().command, "cmd-25");
+        assert_eq!(persisted.last().unwrap().command, "cmd-74");
+
+        let last_out = &persisted.last().unwrap().output;
+        assert!(last_out.len() <= MAX_PERSISTED_BLOCK_OUTPUT_BYTES);
+        assert!(last_out.ends_with(TRUNCATED_MARKER));
+    }
+}

@@ -16,6 +16,6 @@ pub use blocks::{block_visual_span, BlockFeedResult, BlockTracker};
 pub use emulator::{GridSize, TermEvent, TerminalEmulator};
 pub use input::{encode_key, encode_mouse_wheel_alt_scroll, encode_paste, TermKey, TermModifiers};
 pub use palette::{
-    resolve_cell_colors, resolve_color, resolve_index, DEFAULT_BG, DEFAULT_CURSOR, DEFAULT_FG,
-    SELECTION_BG,
+    resolve_cell_colors, resolve_color, resolve_index, TerminalPalette, DEFAULT_BG, DEFAULT_CURSOR,
+    DEFAULT_FG, LIGHT_BG, LIGHT_CURSOR, LIGHT_FG, LIGHT_SELECTION_BG, SELECTION_BG,
 };

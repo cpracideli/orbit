@@ -13,6 +13,7 @@ pub enum AppShortcut {
     /// Switch to the tab at the given 0-based index (`Ctrl+1` => `0` .. `Ctrl+9` => `8`).
     SelectTab(usize),
     ToggleCommandPalette,
+    ToggleSettings,
     OpenAgentPicker,
     ToggleBlocksMode,
     SelectPrevBlock,
@@ -88,6 +89,9 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
     if is_char_key(key, modified_key, 'k') {
         return Some(AppShortcut::ToggleCommandPalette);
     }
+    if is_char_key(key, modified_key, ',') {
+        return Some(AppShortcut::ToggleSettings);
+    }
 
     // Direct tab switching: Ctrl+1 .. Ctrl+9
     if let Some(digit) = extract_tab_digit(key, modified_key) {
@@ -152,6 +156,14 @@ mod tests {
         assert_eq!(
             match_shortcut(&char_key("k"), &char_key("k"), ctrl),
             Some(AppShortcut::ToggleCommandPalette)
+        );
+        assert_eq!(
+            match_shortcut(&char_key(","), &char_key(","), ctrl),
+            Some(AppShortcut::ToggleSettings)
+        );
+        assert_eq!(
+            match_shortcut(&char_key(","), &char_key("<"), ctrl_shift),
+            None
         );
         assert_eq!(
             match_shortcut(&char_key("d"), &char_key("D"), ctrl_shift),

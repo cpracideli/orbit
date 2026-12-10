@@ -8,7 +8,9 @@ use std::thread;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use thiserror::Error;
 
-use crate::integration::{default_integration_dir, default_shell, prepare_shell_launch};
+use crate::integration::{
+    default_integration_dir, default_shell, detect_shell_kind, prepare_shell_launch, ShellKind,
+};
 use crate::osc133::{Osc133Event, Osc133Parser};
 
 #[derive(Debug, Error)]
@@ -37,7 +39,13 @@ pub struct ShellConfig {
 
 impl ShellConfig {
     pub fn for_cwd(cwd: impl Into<PathBuf>) -> Self {
-        let (program, args) = default_shell();
+        Self::for_cwd_with_shell(cwd, None)
+    }
+
+    /// Build a shell configuration using an explicit user-configured shell when non-empty,
+    /// falling back to the OS default shell when `custom_shell` is `None` or blank.
+    pub fn for_cwd_with_shell(cwd: impl Into<PathBuf>, custom_shell: Option<&str>) -> Self {
+        let (program, args) = resolve_shell_program(custom_shell);
         Self {
             program,
             args,
@@ -78,6 +86,19 @@ impl ShellConfig {
         self.shell_integration = enabled;
         self
     }
+}
+
+/// Resolve a user-configured shell path/name into `(program, default_args)`,
+/// falling back to [`default_shell`] when unset or whitespace-only.
+pub fn resolve_shell_program(custom_shell: Option<&str>) -> (String, Vec<String>) {
+    let Some(trimmed) = custom_shell.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default_shell();
+    };
+    let args = match detect_shell_kind(trimmed) {
+        ShellKind::PowerShell => vec!["-NoLogo".to_string()],
+        _ => Vec::new(),
+    };
+    (trimmed.to_string(), args)
 }
 
 /// Resolve the final executable and argument vector for launching a local agent CLI.
@@ -370,6 +391,28 @@ mod tests {
     fn default_shell_returns_non_empty_program() {
         let (program, _args) = default_shell();
         assert!(!program.trim().is_empty());
+    }
+
+    #[test]
+    fn custom_shell_override_respects_user_choice_and_falls_back_when_blank() {
+        let (auto_prog, auto_args) = default_shell();
+        assert_eq!(
+            resolve_shell_program(None),
+            (auto_prog.clone(), auto_args.clone())
+        );
+        assert_eq!(resolve_shell_program(Some("   ")), (auto_prog, auto_args));
+
+        let (zsh_prog, zsh_args) = resolve_shell_program(Some(" /bin/zsh "));
+        assert_eq!(zsh_prog, "/bin/zsh");
+        assert!(zsh_args.is_empty());
+
+        let (pwsh_prog, pwsh_args) = resolve_shell_program(Some("pwsh.exe"));
+        assert_eq!(pwsh_prog, "pwsh.exe");
+        assert_eq!(pwsh_args, vec!["-NoLogo"]);
+
+        let cfg = ShellConfig::for_cwd_with_shell(".", Some("/bin/bash"));
+        assert_eq!(cfg.program, "/bin/bash");
+        assert!(cfg.shell_integration);
     }
 
     #[test]

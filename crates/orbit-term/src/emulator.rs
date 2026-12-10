@@ -11,7 +11,7 @@ use alacritty_terminal::term::{
 };
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor, Rgb};
 
-use crate::palette::resolve_index;
+use crate::palette::TerminalPalette;
 
 /// Logical grid dimensions (columns x visible rows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +128,7 @@ pub struct TerminalEmulator {
     size: GridSize,
     cell_width: f32,
     cell_height: f32,
+    palette: TerminalPalette,
     title: Option<String>,
 }
 
@@ -150,8 +151,13 @@ impl TerminalEmulator {
             size,
             cell_width: 8.4,
             cell_height: 19.0,
+            palette: TerminalPalette::dark(),
             title: None,
         }
+    }
+
+    pub fn set_palette(&mut self, palette: TerminalPalette) {
+        self.palette = palette;
     }
 
     /// Feed raw PTY bytes into the ANSI parser and update the terminal grid.
@@ -176,7 +182,7 @@ impl TerminalEmulator {
                     resolved.push(TermEvent::PtyWrite(text.into_bytes()));
                 }
                 PendingEvent::ColorRequest(index, formatter) => {
-                    let rgb = resolve_index(index, self.term.colors());
+                    let rgb = self.palette.resolve_index(index, self.term.colors());
                     resolved.push(TermEvent::PtyWrite(formatter(rgb).into_bytes()));
                 }
                 PendingEvent::TextAreaSizeRequest(formatter) => {

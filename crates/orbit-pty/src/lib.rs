@@ -11,5 +11,6 @@ pub use osc133::{
     parse_osc7_cwd, unescape_osc_value, Osc133Event, Osc133LocatedEvent, Osc133Parser,
 };
 pub use session::{
-    resolve_agent_launch, LocalPtySession, PtyError, PtyEvent, PtyWaker, ShellConfig,
+    resolve_agent_launch, resolve_shell_program, LocalPtySession, PtyError, PtyEvent, PtyWaker,
+    ShellConfig,
 };

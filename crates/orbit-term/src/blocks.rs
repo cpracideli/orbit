@@ -12,6 +12,7 @@ pub struct BlockFeedResult {
     pub term_events: Vec<TermEvent>,
     pub cwd_changed: Option<String>,
     pub blocks_changed: bool,
+    pub block_finished: bool,
 }
 
 /// Synchronizes OSC 133 / 633 / 7 semantic markers with `alacritty_terminal` absolute grid lines
@@ -92,6 +93,7 @@ impl BlockTracker {
                 term_events: emulator.drain_events(),
                 cwd_changed: None,
                 blocks_changed: false,
+                block_finished: false,
             };
         }
 
@@ -106,9 +108,12 @@ impl BlockTracker {
                 consumed = end;
             }
 
-            let (changed, cwd) = self.apply_marker(emulator, marker.event, now);
+            let (changed, finished, cwd) = self.apply_marker(emulator, marker.event, now);
             if changed {
                 result.blocks_changed = true;
+            }
+            if finished {
+                result.block_finished = true;
             }
             if let Some(new_cwd) = cwd {
                 result.cwd_changed = Some(new_cwd);
@@ -128,47 +133,49 @@ impl BlockTracker {
         emulator: &TerminalEmulator,
         event: Osc133Event,
         now: DateTime<Utc>,
-    ) -> (bool, Option<String>) {
+    ) -> (bool, bool, Option<String>) {
         match event {
             Osc133Event::CwdChanged(cwd) => {
                 self.current_cwd = Some(cwd.clone());
-                (false, Some(cwd))
+                (false, false, Some(cwd))
             }
             Osc133Event::PromptStart => {
                 if emulator.is_alt_screen() {
-                    return (false, None);
+                    return (false, false, None);
                 }
                 let mut changed = false;
+                let mut finished = false;
                 if self.active_block_idx.is_some() {
                     self.finish_active_block(emulator, None, now);
                     changed = true;
+                    finished = true;
                 }
                 self.pending_prompt_start_line = Some(emulator.cursor_abs_line());
                 self.pending_command_start = None;
                 self.pending_command_text = None;
-                (changed, None)
+                (changed, finished, None)
             }
             Osc133Event::CommandStart => {
                 if emulator.is_alt_screen() {
-                    return (false, None);
+                    return (false, false, None);
                 }
                 self.pending_command_start =
                     Some((emulator.cursor_abs_line(), emulator.cursor_column()));
-                (false, None)
+                (false, false, None)
             }
             Osc133Event::CommandLine(cmd) => {
                 if emulator.is_alt_screen() {
-                    return (false, None);
+                    return (false, false, None);
                 }
                 let trimmed = cmd.trim();
                 if !trimmed.is_empty() {
                     self.pending_command_text = Some(trimmed.to_string());
                 }
-                (false, None)
+                (false, false, None)
             }
             Osc133Event::CommandExecuted { command } => {
                 if emulator.is_alt_screen() {
-                    return (false, None);
+                    return (false, false, None);
                 }
                 let cur_line = emulator.cursor_abs_line();
                 let cur_col = emulator.cursor_column();
@@ -185,11 +192,13 @@ impl BlockTracker {
 
                 let cleaned = resolved_cmd.trim().to_string();
                 if cleaned.is_empty() {
-                    return (false, None);
+                    return (false, false, None);
                 }
 
+                let mut finished = false;
                 if self.active_block_idx.is_some() {
                     self.finish_active_block(emulator, None, now);
+                    finished = true;
                 }
 
                 let mut block = CommandBlock::new_at(cleaned, now);
@@ -204,20 +213,20 @@ impl BlockTracker {
                 block.output_start_col = cur_col;
 
                 self.push_block(block);
-                (true, None)
+                (true, finished, None)
             }
             Osc133Event::CommandFinished { exit_code } => {
                 if emulator.is_alt_screen() {
-                    return (false, None);
+                    return (false, false, None);
                 }
                 if self.active_block_idx.is_some() {
                     self.finish_active_block(emulator, exit_code, now);
-                    (true, None)
+                    (true, true, None)
                 } else {
-                    (false, None)
+                    (false, false, None)
                 }
             }
-            Osc133Event::Text(_) => (false, None),
+            Osc133Event::Text(_) => (false, false, None),
         }
     }
 
@@ -334,6 +343,23 @@ impl BlockTracker {
         self.pending_prompt_start_line = None;
         self.pending_command_start = None;
         self.pending_command_text = None;
+    }
+
+    /// Restore previously persisted finished blocks (detached from any live PTY grid lines).
+    pub fn restore_blocks(&mut self, blocks: Vec<CommandBlock>) {
+        self.clear();
+        let skip = blocks.len().saturating_sub(MAX_TRACKED_BLOCKS);
+        for mut block in blocks.into_iter().skip(skip) {
+            block.prompt_start_line = None;
+            block.command_start_line = None;
+            block.output_start_line = None;
+            block.output_start_col = 0;
+            block.output_end_line = None;
+            self.blocks.push(block);
+        }
+        if !self.blocks.is_empty() {
+            self.selected_block_idx = Some(self.blocks.len() - 1);
+        }
     }
 }
 
@@ -524,5 +550,32 @@ mod tests {
             "\x1b[?1049h\x1b]133;E;inside-tui\x07\x1b]133;C\x07hi\x1b]133;D;0\x07\x1b[?1049l";
         tracker.feed_at(&mut emu, alt_stream.as_bytes(), t0);
         assert_eq!(tracker.blocks().len(), 1);
+    }
+
+    #[test]
+    fn restores_persisted_blocks_detached_from_grid_and_preserves_output_navigation() {
+        let emu = TerminalEmulator::new(60, 8, 100);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+
+        let mut b1 = CommandBlock::new_at("git status", t0);
+        b1.output = "On branch main\nnothing to commit".to_string();
+        b1.output_start_line = Some(4);
+        b1.finish_at(Some(0), t0 + Duration::milliseconds(120));
+
+        let mut b2 = CommandBlock::new_at("cargo check", t0 + Duration::seconds(2));
+        b2.output = "Finished dev profile".to_string();
+        b2.finish_at(Some(0), t0 + Duration::seconds(5));
+
+        tracker.restore_blocks(vec![b1, b2]);
+        assert_eq!(tracker.blocks().len(), 2);
+        assert_eq!(tracker.selected_index(), Some(1));
+        assert_eq!(tracker.blocks()[0].output_start_line, None);
+        assert_eq!(
+            tracker.extract_block_output(&emu, &tracker.blocks()[0]),
+            "On branch main\nnothing to commit"
+        );
+        assert_eq!(tracker.select_prev().unwrap().command, "git status");
+        assert_eq!(tracker.select_next().unwrap().command, "cargo check");
     }
 }

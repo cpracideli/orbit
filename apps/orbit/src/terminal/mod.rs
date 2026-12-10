@@ -1,12 +1,16 @@
 pub mod input;
 pub mod widget;
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use iced::font::{Family, Stretch, Style, Weight};
 use iced::widget::canvas;
 use iced::Font;
-use orbit_core::{BlockId, SessionId};
+use orbit_core::{AppConfig, BlockId, CommandBlock, SessionId, ThemeMode, DEFAULT_FONT_FAMILY};
 use orbit_term::{
     BlockFeedResult, BlockTracker, GridSize, Scroll, SelectionType, Side, TerminalEmulator,
+    TerminalPalette,
 };
 
 pub use widget::{TerminalEvent, TerminalWidget};
@@ -21,16 +25,23 @@ pub const JETBRAINS_MONO_ITALIC: &[u8] =
 pub const JETBRAINS_MONO_BOLD_ITALIC: &[u8] =
     include_bytes!("../../../../assets/fonts/JetBrainsMono-BoldItalic.ttf");
 
-pub const FONT_FAMILY: &str = "JetBrains Mono";
+pub const FONT_FAMILY: &str = DEFAULT_FONT_FAMILY;
+#[cfg(test)]
 pub const FONT_SIZE: f32 = 14.0;
-/// Exact monospace advance for JetBrains Mono (600 / 1000 em).
-pub const CELL_WIDTH: f32 = FONT_SIZE * 0.6;
-/// Line height with breathing room for ascent (1020) + descent (-300) = 1.32 em.
-pub const CELL_HEIGHT: f32 = 19.0;
 pub const TERMINAL_PADDING: f32 = 10.0;
 /// Slightly wider left inset to host the Warp-style block status gutter cleanly without shifting grid cols.
 pub const TERMINAL_LEFT_PADDING: f32 = 14.0;
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
+
+/// Known font family presets shown in Settings and resolved without leaking heap memory.
+pub const FONT_PRESETS: &[&str] = &[
+    "JetBrains Mono",
+    "Cascadia Mono",
+    "Consolas",
+    "Fira Code",
+    "DejaVu Sans Mono",
+    "monospace",
+];
 
 pub const FONT_REGULAR: Font = Font {
     family: Family::Name(FONT_FAMILY),
@@ -39,28 +50,94 @@ pub const FONT_REGULAR: Font = Font {
     style: Style::Normal,
 };
 
-pub const FONT_BOLD: Font = Font {
-    weight: Weight::Bold,
-    ..FONT_REGULAR
-};
+/// Compute monospace cell width and line height for a given font size.
+///
+/// Uses JetBrains Mono's 0.6 em horizontal advance and ~1.36 em line height.
+pub fn cell_metrics_for_font_size(font_size: f32) -> (f32, f32) {
+    let clamped = AppConfig::clamp_font_size(font_size);
+    let cell_width = (clamped * 0.6).max(4.0);
+    let cell_height = (clamped * 1.36).round().max(12.0);
+    (cell_width, cell_height)
+}
 
-pub const FONT_ITALIC: Font = Font {
-    style: Style::Italic,
-    ..FONT_REGULAR
-};
+/// Resolve a configured font family name into an Iced [`Family`].
+///
+/// Built-in presets return static references with zero allocation; custom user names
+/// are cached in a small bounded interner so Iced's `Family::Name(&'static str)` never
+/// leaks unbounded memory during typing.
+pub fn resolve_font_family(name: &str) -> Family {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Family::Name(FONT_FAMILY);
+    }
+    if trimmed.eq_ignore_ascii_case("monospace") {
+        return Family::Monospace;
+    }
+    for &preset in FONT_PRESETS {
+        if trimmed.eq_ignore_ascii_case(preset) {
+            return Family::Name(preset);
+        }
+    }
 
-pub const FONT_BOLD_ITALIC: Font = Font {
-    weight: Weight::Bold,
-    style: Style::Italic,
-    ..FONT_REGULAR
-};
+    static INTERNED_FAMILIES: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let map = INTERNED_FAMILIES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        if let Some(&existing) = guard.get(trimmed) {
+            return Family::Name(existing);
+        }
+        if guard.len() < 64 {
+            let leaked: &'static str = Box::leak(trimmed.to_string().into_boxed_str());
+            guard.insert(trimmed.to_string(), leaked);
+            return Family::Name(leaked);
+        }
+    }
 
-pub fn font_for_style(bold: bool, italic: bool) -> Font {
-    match (bold, italic) {
-        (false, false) => FONT_REGULAR,
-        (true, false) => FONT_BOLD,
-        (false, true) => FONT_ITALIC,
-        (true, true) => FONT_BOLD_ITALIC,
+    Family::Monospace
+}
+
+/// Dynamic visual appearance shared between the terminal canvas widget and PTY sizing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerminalAppearance {
+    pub font_family: Family,
+    pub font_size: f32,
+    pub cell_width: f32,
+    pub cell_height: f32,
+    pub theme_mode: ThemeMode,
+}
+
+impl TerminalAppearance {
+    pub fn from_config(config: &AppConfig) -> Self {
+        let font_size = AppConfig::clamp_font_size(config.font_size);
+        let (cell_width, cell_height) = cell_metrics_for_font_size(font_size);
+        Self {
+            font_family: resolve_font_family(&config.font_family),
+            font_size,
+            cell_width,
+            cell_height,
+            theme_mode: config.theme,
+        }
+    }
+
+    pub fn font_for_style(self, bold: bool, italic: bool) -> Font {
+        Font {
+            family: self.font_family,
+            weight: if bold { Weight::Bold } else { Weight::Normal },
+            stretch: Stretch::Normal,
+            style: if italic { Style::Italic } else { Style::Normal },
+        }
+    }
+
+    pub fn palette(self) -> TerminalPalette {
+        match self.theme_mode {
+            ThemeMode::Dark => TerminalPalette::dark(),
+            ThemeMode::Light => TerminalPalette::light(),
+        }
+    }
+}
+
+impl Default for TerminalAppearance {
+    fn default() -> Self {
+        Self::from_config(&AppConfig::default())
     }
 }
 
@@ -74,15 +151,33 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
-    pub fn new(session_id: SessionId, cols: u16, rows: u16) -> Self {
+    pub fn new(
+        session_id: SessionId,
+        cols: u16,
+        rows: u16,
+        appearance: &TerminalAppearance,
+    ) -> Self {
         let mut emulator = TerminalEmulator::new(cols, rows, DEFAULT_SCROLLBACK);
-        emulator.set_cell_metrics(CELL_WIDTH, CELL_HEIGHT);
+        emulator.set_cell_metrics(appearance.cell_width, appearance.cell_height);
+        emulator.set_palette(appearance.palette());
         Self {
             session_id,
             emulator,
             blocks: BlockTracker::new(),
             cache: canvas::Cache::new(),
         }
+    }
+
+    pub fn apply_appearance(&mut self, appearance: &TerminalAppearance) {
+        self.emulator
+            .set_cell_metrics(appearance.cell_width, appearance.cell_height);
+        self.emulator.set_palette(appearance.palette());
+        self.cache.clear();
+    }
+
+    pub fn restore_blocks(&mut self, blocks: Vec<CommandBlock>) {
+        self.blocks.restore_blocks(blocks);
+        self.cache.clear();
     }
 
     pub fn emulator(&self) -> &TerminalEmulator {
@@ -148,31 +243,25 @@ impl TerminalSession {
     }
 
     pub fn select_prev_block(&mut self) -> bool {
-        let target_line = self
-            .blocks
-            .select_prev()
-            .and_then(|b| b.prompt_start_line.or(b.output_start_line));
-        if let Some(line) = target_line {
+        let Some(block) = self.blocks.select_prev() else {
+            return false;
+        };
+        if let Some(line) = block.prompt_start_line.or(block.output_start_line) {
             self.emulator.scroll_to_abs_line(line);
-            self.cache.clear();
-            true
-        } else {
-            false
         }
+        self.cache.clear();
+        true
     }
 
     pub fn select_next_block(&mut self) -> bool {
-        let target_line = self
-            .blocks
-            .select_next()
-            .and_then(|b| b.prompt_start_line.or(b.output_start_line));
-        if let Some(line) = target_line {
+        let Some(block) = self.blocks.select_next() else {
+            return false;
+        };
+        if let Some(line) = block.prompt_start_line.or(block.output_start_line) {
             self.emulator.scroll_to_abs_line(line);
-            self.cache.clear();
-            true
-        } else {
-            false
         }
+        self.cache.clear();
+        true
     }
 
     pub fn select_block_at_abs_line(&mut self, abs_line: i64) -> bool {
