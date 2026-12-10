@@ -869,8 +869,13 @@ fn normalize_relative_path(path: &Path) -> String {
 }
 
 fn strip_md_extension(s: &str) -> &str {
-    if s.len() >= 3 && s[s.len() - 3..].eq_ignore_ascii_case(".md") {
-        &s[..s.len() - 3]
+    let Some(split_at) = s.len().checked_sub(3) else {
+        return s;
+    };
+    if s.get(split_at..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(".md"))
+    {
+        &s[..split_at]
     } else {
         s
     }
@@ -1150,5 +1155,45 @@ Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
         assert!(custom.is_file());
         assert!(create_note_in_vault(&vault.path, "../fora").is_err());
         assert!(create_note_in_vault(&vault.path, "   ").is_err());
+    }
+
+    #[test]
+    fn handles_utf8_emoji_and_accented_note_names_without_panicking() {
+        assert_eq!(strip_md_extension("ideia 🚀"), "ideia 🚀");
+        assert_eq!(strip_md_extension("🚀"), "🚀");
+        assert_eq!(strip_md_extension("ideia 🚀.md"), "ideia 🚀");
+        assert_eq!(strip_md_extension("ÁÉ"), "ÁÉ");
+        assert_eq!(strip_md_extension("Atenção"), "Atenção");
+        assert_eq!(strip_md_extension("Resumo ÁÉ.MD"), "Resumo ÁÉ");
+        assert_eq!(strip_md_extension(""), "");
+        assert_eq!(strip_md_extension(".md"), "");
+
+        let vault = TempDir::new("utf8");
+        let rocket = vault.write("ideia 🚀.md", "# Ideia 🚀\n\nConteúdo com emoji.");
+        let accents = vault.write("ÁÉ.md", "# ÁÉ\n\nVeja [[ideia 🚀]] e [[ÁÉ]].");
+        let source = vault.write(
+            "Resumo.md",
+            "Links: [[ideia 🚀|Lançamento]] e [[áé#Seção]].",
+        );
+
+        let index = VaultIndex::scan(std::slice::from_ref(&vault.path));
+
+        assert_eq!(
+            index.resolve_wikilink("ideia 🚀").map(|n| &n.path),
+            Some(&rocket)
+        );
+        assert_eq!(
+            index.resolve_wikilink("ÁÉ").map(|n| &n.path),
+            Some(&accents)
+        );
+        assert_eq!(
+            index.resolve_wikilink("áé").map(|n| &n.path),
+            Some(&accents)
+        );
+
+        let backlinks = index.backlinks_for(&rocket);
+        assert_eq!(backlinks.len(), 2);
+        assert!(backlinks.iter().any(|b| b.source_path == source));
+        assert!(backlinks.iter().any(|b| b.source_path == accents));
     }
 }
