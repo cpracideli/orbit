@@ -12,6 +12,7 @@ browser = ["dep:tao", "dep:wry"]
 [dependencies]
 chrono.workspace = true
 iced.workspace = true
+image.workspace = true
 dunce.workspace = true
 ignore.workspace = true
 open.workspace = true

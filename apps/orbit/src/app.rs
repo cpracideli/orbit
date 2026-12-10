@@ -14,22 +14,27 @@ use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, markdown, mouse_area, pane_grid,
     row, scrollable, stack, text, text_editor, text_input, vertical_rule, Space,
 };
-use iced::{window, Alignment, Color, Element, Length, Padding, Pixels, Subscription, Task, Theme};
+use iced::{
+    window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription, Task, Theme,
+};
 use orbit_core::{
     decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
     duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
     normalize_theme_id, persist_blocks, rename_user_theme, resolve_existing_dir, save_as_new_theme,
     save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
-    BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, LinkDetector,
-    LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession, PersistedState, PersistedTab,
-    PersistedTabKind, PersistedWorkspace, ProjectLink, ResolvedTheme, Session, SessionId,
-    SessionKind, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher, Workspace,
-    WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
+    BackgroundScope, BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo,
+    HexColor, LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession,
+    PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, ResolvedTheme,
+    Session, SessionId, SessionKind, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher,
+    Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE,
+    MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use crate::background::{
+    decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
+};
 use crate::browser::{BrowserState, NativeBrowser};
 use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
@@ -85,6 +90,7 @@ pub enum Message {
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
     WindowFocusChanged(bool),
+    WindowResized(Size),
     WindowCloseRequested(window::Id),
     Noop,
 
@@ -99,6 +105,7 @@ pub enum Message {
     ReloadThemesNow,
     ThemeWatchTick,
     ThemeEditor(ThemeEditorMessage),
+    BackgroundImage(BackgroundImageMessage),
     SetFontFamilyInput(String),
     SelectFontPreset(String),
     DecreaseFontSize,
@@ -257,6 +264,7 @@ pub struct OrbitApp {
     active_tokens: ThemeTokens,
     preview_theme_id: Option<String>,
     theme_editor: ThemeEditorState,
+    background_image: BackgroundImageState,
     appearance: TerminalAppearance,
     workspaces: Vec<Workspace>,
     active_workspace: WorkspaceId,
@@ -489,6 +497,7 @@ impl OrbitApp {
             active_tokens,
             preview_theme_id: None,
             theme_editor,
+            background_image: BackgroundImageState::new(),
             appearance,
             workspaces,
             active_workspace: active_workspace_id,
@@ -562,7 +571,8 @@ impl OrbitApp {
         }
 
         app.sync_terminal_focus();
-        (app, Task::none())
+        let startup_task = app.spawn_background_decode_task();
+        (app, startup_task)
     }
 
     pub fn title(&self) -> String {
@@ -770,6 +780,14 @@ impl OrbitApp {
                 }
                 self.sync_terminal_focus();
             }
+            Message::WindowResized(size) => {
+                if self
+                    .background_image
+                    .record_window_resize(size, &self.config.background)
+                {
+                    return self.spawn_background_decode_task();
+                }
+            }
             Message::WindowCloseRequested(window_id) => {
                 let dirty_files: Vec<FileId> = self
                     .editors
@@ -833,6 +851,9 @@ impl OrbitApp {
             Message::ThemeEditor(editor_msg) => {
                 return self.handle_theme_editor_message(editor_msg);
             }
+            Message::BackgroundImage(bg_msg) => {
+                return self.handle_background_image_message(bg_msg);
+            }
             Message::SetFontFamilyInput(font_name) => {
                 self.settings_font_input = font_name.clone();
                 let trimmed = font_name.trim();
@@ -893,6 +914,7 @@ impl OrbitApp {
                     .resolve_or_default(self.config.theme.as_str())
                     .clone();
                 self.theme_editor.sync_to_theme(&default_theme);
+                self.background_image.clear();
                 self.settings_font_input = self.config.font_family.clone();
                 self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
                 self.settings_vault_input.clear();
@@ -1569,7 +1591,20 @@ impl OrbitApp {
                 .push(self.view_browser_panel());
         }
 
-        let base: Element<'_, Message> = base_row.into();
+        let mut base: Element<'_, Message> = base_row.into();
+        if self.config.background.scope == BackgroundScope::Window {
+            let term_bg = self.active_tokens.terminal_palette.default_bg;
+            let base_color = Color::from_rgb8(term_bg.r, term_bg.g, term_bg.b);
+            if let Some(bg_widget) = self
+                .background_image
+                .view_background(&self.config.background, base_color)
+            {
+                base = stack![bg_widget, base]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into();
+            }
+        }
 
         if let Some(ref dirty_action) = self.pending_dirty_close {
             let backdrop = mouse_area(
@@ -3278,11 +3313,27 @@ impl OrbitApp {
         .on_resize(6, Message::ResizePane)
         .style(theme::pane_grid_style);
 
-        container(grid)
+        let grid_container: Element<'a, Message> = container(grid)
             .padding(if multi_pane { 4 } else { 0 })
             .width(Length::Fill)
             .height(Length::Fill)
-            .into()
+            .into();
+
+        if self.config.background.scope == BackgroundScope::Terminal {
+            let term_bg = self.active_tokens.terminal_palette.default_bg;
+            let base_color = Color::from_rgb8(term_bg.r, term_bg.g, term_bg.b);
+            if let Some(bg_widget) = self
+                .background_image
+                .view_background(&self.config.background, base_color)
+            {
+                return stack![bg_widget, grid_container]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into();
+            }
+        }
+
+        grid_container
     }
 
     fn view_file_editor(&self, file_id: FileId) -> Element<'_, Message> {
@@ -4251,6 +4302,14 @@ impl OrbitApp {
                 .push(self.theme_editor.view(tokens).map(Message::ThemeEditor));
         }
 
+        theme_col = theme_col
+            .push(horizontal_rule(1).style(theme::subtle_rule))
+            .push(
+                self.background_image
+                    .view_settings_subsection(&self.config.background, tokens)
+                    .map(Message::BackgroundImage),
+            );
+
         let theme_section = container(theme_col)
             .padding(12)
             .width(Length::Fill)
@@ -4338,7 +4397,7 @@ impl OrbitApp {
         )
         .padding([8, 10])
         .width(Length::Fill)
-        .style(theme::tab_bar_container);
+        .style(theme::settings_preview_box);
 
         let font_section = container(
             column![
@@ -5697,6 +5756,128 @@ impl OrbitApp {
         Task::none()
     }
 
+    fn spawn_background_decode_task(&mut self) -> Task<Message> {
+        let Some((generation, request)) =
+            self.background_image.begin_decode(&self.config.background)
+        else {
+            return Task::none();
+        };
+        let bg = self.active_tokens.terminal_palette.default_bg;
+        let fallback_bg = HexColor::rgb(bg.r, bg.g, bg.b);
+        Task::perform(
+            decode_background_image_async(generation, request, fallback_bg),
+            Message::BackgroundImage,
+        )
+    }
+
+    fn handle_background_image_message(&mut self, msg: BackgroundImageMessage) -> Task<Message> {
+        match msg {
+            BackgroundImageMessage::ToggleSection => {
+                self.background_image.toggle_section();
+            }
+            BackgroundImageMessage::PickFile => {
+                let start_dir = self
+                    .config
+                    .background
+                    .normalized_path()
+                    .and_then(|p| p.parent().map(PathBuf::from))
+                    .or_else(|| self.active_workspace().map(|w| w.cwd.clone()));
+                return Task::perform(pick_background_image_file(start_dir), |path| {
+                    Message::BackgroundImage(BackgroundImageMessage::FilePicked(path))
+                });
+            }
+            BackgroundImageMessage::FilePicked(Some(path)) => {
+                self.config.background.path = Some(path);
+                self.config.background = self.config.background.clone().sanitized();
+                self.persist_config();
+                return self.spawn_background_decode_task();
+            }
+            BackgroundImageMessage::FilePicked(None) => {}
+            BackgroundImageMessage::RemoveImage => {
+                self.config.background.path = None;
+                self.background_image.clear();
+                self.apply_config_live(false);
+                self.persist_config();
+            }
+            BackgroundImageMessage::SelectMode(mode) => {
+                if self.config.background.mode != mode {
+                    self.config.background.mode = mode;
+                    self.persist_config();
+                    if self.config.background.is_enabled()
+                        && self.background_image.needs_redecode_for_mode(mode)
+                    {
+                        return self.spawn_background_decode_task();
+                    }
+                }
+            }
+            BackgroundImageMessage::SelectScope(scope) => {
+                if self.config.background.scope != scope {
+                    self.config.background.scope = scope;
+                    self.apply_config_live(false);
+                    self.persist_config();
+                }
+            }
+            BackgroundImageMessage::OpacityChanged(pct) => {
+                let next = orbit_core::BackgroundImageConfig::clamp_opacity(pct / 100.0);
+                if (self.config.background.opacity - next).abs() >= 0.001 {
+                    self.config.background.opacity = next;
+                    self.persist_config();
+                }
+            }
+            BackgroundImageMessage::OverlayChanged(pct) => {
+                let next = orbit_core::BackgroundImageConfig::clamp_overlay(pct / 100.0);
+                if (self.config.background.overlay - next).abs() >= 0.001 {
+                    self.config.background.overlay = next;
+                    if self.config.background.scope == BackgroundScope::Window {
+                        self.apply_config_live(false);
+                    }
+                    self.persist_config();
+                }
+            }
+            BackgroundImageMessage::BlurChanged(px) => {
+                let next = orbit_core::BackgroundImageConfig::clamp_blur(px);
+                if (self.config.background.blur - next).abs() >= 0.01 {
+                    self.config.background.blur = next;
+                }
+            }
+            BackgroundImageMessage::BlurReleased => {
+                self.persist_config();
+                if self.config.background.is_enabled()
+                    && self
+                        .background_image
+                        .needs_redecode_for_blur(self.config.background.blur)
+                {
+                    return self.spawn_background_decode_task();
+                }
+            }
+            BackgroundImageMessage::AdjustContrast => {
+                if let Some(assessment) = self
+                    .background_image
+                    .contrast_assessment(&self.config.background, &self.active_tokens)
+                {
+                    if let Some(recommended) = assessment.recommended_overlay {
+                        self.config.background.overlay = recommended;
+                        self.apply_config_live(false);
+                        self.persist_config();
+                    }
+                }
+            }
+            BackgroundImageMessage::ImageDecoded {
+                generation,
+                request,
+                result,
+            } => {
+                if self
+                    .background_image
+                    .finish_decode(generation, request, result)
+                {
+                    self.apply_config_live(false);
+                }
+            }
+        }
+        Task::none()
+    }
+
     fn effective_active_theme(&self) -> ResolvedTheme {
         if self.settings_open && self.theme_editor.has_live_draft() {
             return self.theme_editor.draft().resolve_preview();
@@ -5708,11 +5889,22 @@ impl OrbitApp {
         self.theme_catalog.resolve_or_default(target_id).clone()
     }
 
+    fn build_active_tokens(&self, resolved: &ResolvedTheme) -> ThemeTokens {
+        let has_active_bg = self
+            .background_image
+            .has_active_image(&self.config.background);
+        ThemeTokens::from_resolved(resolved).with_background_effects(
+            has_active_bg,
+            self.config.background.scope,
+            self.config.background.overlay,
+        )
+    }
+
     fn sync_active_theme_live(&mut self) {
         let resolved = self.effective_active_theme();
         let next_id = resolved.id.clone();
         let next_name = resolved.name.clone();
-        let next_tokens = ThemeTokens::from_resolved(&resolved);
+        let next_tokens = self.build_active_tokens(&resolved);
 
         if self.active_theme_id != next_id
             || self.active_theme_name != next_name
@@ -5729,7 +5921,7 @@ impl OrbitApp {
         let resolved = self.effective_active_theme();
         self.active_theme_id = resolved.id.clone();
         self.active_theme_name = resolved.name.clone();
-        self.active_tokens = ThemeTokens::from_resolved(&resolved);
+        self.active_tokens = self.build_active_tokens(&resolved);
 
         self.appearance =
             TerminalAppearance::from_config_and_tokens(&self.config, self.active_tokens);
@@ -8607,6 +8799,21 @@ async fn pick_theme_export_file(
         .map(|handle| handle.path().to_path_buf())
 }
 
+async fn pick_background_image_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title("Escolher imagem de fundo")
+        .add_filter("Imagens", SUPPORTED_BACKGROUND_EXTENSIONS);
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .pick_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
 impl Drop for OrbitApp {
     fn drop(&mut self) {
         self.persist_state();
@@ -8618,10 +8825,10 @@ impl Drop for OrbitApp {
 }
 
 fn listen_app_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
     match event {
-        Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
-        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
-        Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
         Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
             Some(Message::ModifiersChanged(modifiers))
         }
@@ -8728,6 +8935,7 @@ fn window_event_message(event: &Event, window: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
         Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
+        Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized(*size)),
         Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
         _ => None,
     }
@@ -8850,10 +9058,10 @@ fn listen_palette_events(
     status: event::Status,
     window: window::Id,
 ) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
     match event {
-        Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
-        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
-        Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modified_key,
@@ -8884,10 +9092,10 @@ fn listen_agent_picker_events(
     _status: event::Status,
     window: window::Id,
 ) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
     match event {
-        Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
-        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
-        Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modified_key,
@@ -8923,10 +9131,10 @@ fn listen_settings_events(
     _status: event::Status,
     window: window::Id,
 ) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
     match event {
-        Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
-        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
-        Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modified_key,

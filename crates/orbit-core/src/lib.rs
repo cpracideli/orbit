@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod background;
 pub mod links;
 pub mod notes;
 pub mod storage;
@@ -10,6 +11,16 @@ pub use agent::{
     detect_agents, detect_agents_from_env, detect_agents_in_dirs, is_meaningful_agent_output,
     parse_windows_pathext, split_path_entries, AgentKind, AgentStateMachine, AgentStatus,
     DetectedAgent, DEFAULT_WAITING_INPUT_MS,
+};
+pub use background::{
+    assess_background_contrast, average_rgba_color, blend_background_color,
+    compute_background_rects, compute_target_decode_size, should_redecode_for_resize,
+    window_panel_alpha_for_overlay, BackgroundContrastAssessment, BackgroundFitMode,
+    BackgroundImageConfig, BackgroundRect, BackgroundScope, ALL_BACKGROUND_FIT_MODES,
+    ALL_BACKGROUND_SCOPES, DEFAULT_BACKGROUND_BLUR, DEFAULT_BACKGROUND_OPACITY,
+    DEFAULT_BACKGROUND_OVERLAY, MAX_BACKGROUND_BLUR, MAX_BACKGROUND_DECODE_DIM,
+    MAX_BACKGROUND_TILES_PER_AXIS, RESIZE_REDECODE_MIN_DELTA_PX, RESIZE_REDECODE_RATIO_THRESHOLD,
+    SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 pub use links::{
     default_links_toml_template, detect_git_remote_in_dir, extract_path_link_at_col,

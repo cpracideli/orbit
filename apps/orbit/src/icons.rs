@@ -46,6 +46,7 @@ pub enum Icon {
     Globe,
     Import,
     Export,
+    Image,
 }
 
 #[cfg(test)]
@@ -90,6 +91,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Globe,
     Icon::Import,
     Icon::Export,
+    Icon::Image,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -709,6 +711,22 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&tray, stroke);
                 frame.stroke(&arrow, stroke);
             }
+            Icon::Image => {
+                // Minimalist rounded photo frame + mountain ridge + sun dot
+                let frame_path =
+                    Path::rounded_rectangle(p(2.0, 2.5), sz(12.0, 11.0), (2.0 * scale).into());
+                frame.stroke(&frame_path, stroke);
+
+                let mountain = Path::new(|b| {
+                    b.move_to(p(2.5, 11.8));
+                    b.line_to(p(6.2, 8.0));
+                    b.line_to(p(9.0, 10.6));
+                    b.line_to(p(11.1, 8.7));
+                    b.line_to(p(13.6, 11.8));
+                });
+                frame.stroke(&mountain, stroke);
+                frame.fill(&Path::circle(p(10.6, 5.6), 1.15 * scale), self.color);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -790,7 +808,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 40);
+        assert_eq!(ALL_ICONS.len(), 41);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

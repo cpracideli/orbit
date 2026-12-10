@@ -535,7 +535,10 @@ fn draw_terminal(
 ) {
     let palette = appearance.palette();
     let default_bg_color = rgb_to_color(palette.default_bg);
-    frame.fill_rectangle(Point::ORIGIN, size, default_bg_color);
+    let transparent_bg = appearance.tokens.transparent_terminal_bg;
+    if !transparent_bg {
+        frame.fill_rectangle(Point::ORIGIN, size, default_bg_color);
+    }
 
     let emu = session.emulator();
     let cell_w = appearance.cell_width;
@@ -586,7 +589,18 @@ fn draw_terminal(
         }
 
         // Batch adjacent non-default background cells on the same row.
-        if bg != palette.default_bg {
+        // When a background image is active, cells with the default terminal background remain
+        // transparent so the image shows through, while explicit ANSI backgrounds stay opaque.
+        let is_default_bg = !is_selected
+            && !flags.contains(CellFlags::INVERSE)
+            && matches!(cell.bg, AnsiColor::Named(NamedColor::Background));
+        let paint_cell_bg = if transparent_bg {
+            !is_default_bg
+        } else {
+            bg != palette.default_bg
+        };
+
+        if paint_cell_bg {
             match bg_run.as_mut() {
                 Some(run)
                     if run.row == row && run.start_col + run.col_span == col && run.color == bg =>

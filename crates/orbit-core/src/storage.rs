@@ -8,8 +8,8 @@ use directories::{BaseDirs, ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentKind, AzureDevOpsConfig, BlockId, BlockStatus, CommandBlock, ProjectLink, SessionId,
-    SessionKind, ThemeSelection, WorkspaceId, LINKS_FILE_NAME,
+    AgentKind, AzureDevOpsConfig, BackgroundImageConfig, BlockId, BlockStatus, CommandBlock,
+    ProjectLink, SessionId, SessionKind, ThemeSelection, WorkspaceId, LINKS_FILE_NAME,
 };
 
 /// Optional environment variable overriding Orbit's configuration and state directory.
@@ -70,6 +70,8 @@ pub struct AppConfig {
     pub default_shell: Option<String>,
     #[serde(default)]
     pub vaults: Vec<PathBuf>,
+    #[serde(default)]
+    pub background: BackgroundImageConfig,
 }
 
 impl Default for AppConfig {
@@ -80,6 +82,7 @@ impl Default for AppConfig {
             theme: ThemeSelection::dark(),
             default_shell: None,
             vaults: Vec::new(),
+            background: BackgroundImageConfig::default(),
         }
     }
 }
@@ -138,6 +141,7 @@ impl AppConfig {
             }
         }
         self.vaults = deduped_vaults;
+        self.background = self.background.sanitized();
 
         self
     }
@@ -789,6 +793,14 @@ mod tests {
             theme: ThemeSelection::new("nordic-frost"),
             default_shell: Some("/bin/zsh".to_string()),
             vaults: vec![PathBuf::from("/notes/main"), PathBuf::from("/notes/work")],
+            background: BackgroundImageConfig {
+                path: Some(PathBuf::from("/wallpapers/nebula.png")),
+                mode: crate::BackgroundFitMode::Contain,
+                opacity: 0.85,
+                overlay: 0.65,
+                blur: 4.0,
+                scope: crate::BackgroundScope::Window,
+            },
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -807,6 +819,13 @@ mod tests {
                 PathBuf::from(" /vault/a "),
                 PathBuf::from("/vault/a"),
             ],
+            background: BackgroundImageConfig {
+                path: Some(PathBuf::from("   ")),
+                opacity: -0.5,
+                overlay: 9.0,
+                blur: 99.0,
+                ..BackgroundImageConfig::default()
+            },
         }
         .sanitized();
         assert_eq!(extreme_low.font_family, DEFAULT_FONT_FAMILY);
@@ -814,6 +833,10 @@ mod tests {
         assert_eq!(extreme_low.theme, ThemeSelection::dark());
         assert_eq!(extreme_low.default_shell, None);
         assert_eq!(extreme_low.vaults, vec![PathBuf::from("/vault/a")]);
+        assert_eq!(extreme_low.background.path, None);
+        assert_eq!(extreme_low.background.opacity, 0.0);
+        assert_eq!(extreme_low.background.overlay, 1.0);
+        assert_eq!(extreme_low.background.blur, crate::MAX_BACKGROUND_BLUR);
 
         let extreme_high = AppConfig {
             font_size: 99.0,
@@ -837,6 +860,29 @@ mod tests {
             })
             .expect("save clamped config");
         assert_eq!(store.load_config().font_size, MAX_FONT_SIZE);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_legacy_config_toml_without_background_section() {
+        let dir = temp_test_dir("config-legacy-bg");
+        let store = OrbitStorage::new(&dir);
+        fs::create_dir_all(&dir).expect("create test dir");
+        fs::write(
+            store.config_path(),
+            r#"
+font_family = "Cascadia Mono"
+font_size = 14.5
+theme = "dark"
+"#,
+        )
+        .expect("write legacy config");
+
+        let loaded = store.load_config();
+        assert_eq!(loaded.font_family, "Cascadia Mono");
+        assert_eq!(loaded.font_size, 14.5);
+        assert_eq!(loaded.background, BackgroundImageConfig::default());
 
         let _ = fs::remove_dir_all(&dir);
     }

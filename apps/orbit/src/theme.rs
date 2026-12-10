@@ -7,7 +7,10 @@ use iced::widget::{
     button, container, pane_grid, rule, scrollable, slider, text_editor, text_input,
 };
 use iced::{theme::Palette, Background, Border, Color, Font, Shadow, Theme, Vector};
-use orbit_core::{HexColor, ResolvedTheme, DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY};
+use orbit_core::{
+    window_panel_alpha_for_overlay, BackgroundScope, HexColor, ResolvedTheme, DEFAULT_THEME_RADIUS,
+    DEFAULT_UI_FONT_FAMILY,
+};
 use orbit_term::TerminalPalette;
 
 /// Embedded Inter UI typography (SIL OFL 1.1, license in `assets/fonts/OFL-Inter.txt`).
@@ -107,6 +110,8 @@ pub struct ThemeTokens {
     pub radius_base: f32,
     pub ui_font_family: Family,
     pub terminal_palette: TerminalPalette,
+    pub transparent_terminal_bg: bool,
+    pub panel_surface_alpha: f32,
 }
 
 impl ThemeTokens {
@@ -143,7 +148,29 @@ impl ThemeTokens {
             radius_base: resolved.radius_base.clamp(0.0, 16.0),
             ui_font_family: resolve_ui_font_family(&resolved.ui_font),
             terminal_palette: TerminalPalette::from_resolved_theme(resolved),
+            transparent_terminal_bg: false,
+            panel_surface_alpha: 1.0,
         }
+    }
+
+    /// Apply active background-image transparency rules (terminal cells & whole-window panels).
+    pub fn with_background_effects(
+        mut self,
+        active: bool,
+        scope: BackgroundScope,
+        overlay: f32,
+    ) -> Self {
+        if active {
+            self.transparent_terminal_bg = true;
+            self.panel_surface_alpha = match scope {
+                BackgroundScope::Terminal => 1.0,
+                BackgroundScope::Window => window_panel_alpha_for_overlay(overlay),
+            };
+        } else {
+            self.transparent_terminal_bg = false;
+            self.panel_surface_alpha = 1.0;
+        }
+        self
     }
 
     pub fn radius_xs(self) -> f32 {
@@ -230,6 +257,8 @@ pub const DARK: ThemeTokens = ThemeTokens {
     radius_base: DEFAULT_THEME_RADIUS,
     ui_font_family: Family::Name(UI_FONT_FAMILY),
     terminal_palette: TerminalPalette::dark(),
+    transparent_terminal_bg: false,
+    panel_surface_alpha: 1.0,
 };
 
 /// Fallback Orbit Light tokens (used when an unregistered light Iced `Theme` is passed).
@@ -264,6 +293,8 @@ pub const LIGHT: ThemeTokens = ThemeTokens {
     radius_base: DEFAULT_THEME_RADIUS,
     ui_font_family: Family::Name(UI_FONT_FAMILY),
     terminal_palette: TerminalPalette::light(),
+    transparent_terminal_bg: false,
+    panel_surface_alpha: 1.0,
 };
 
 fn theme_registry() -> &'static RwLock<HashMap<String, ThemeTokens>> {
@@ -316,6 +347,8 @@ fn tokens_fingerprint(tokens: &ThemeTokens) -> u64 {
     }
     tokens.is_light.hash(&mut hasher);
     tokens.radius_base.to_bits().hash(&mut hasher);
+    tokens.transparent_terminal_bg.hash(&mut hasher);
+    tokens.panel_surface_alpha.to_bits().hash(&mut hasher);
     format!("{:?}", tokens.ui_font_family).hash(&mut hasher);
     hasher.finish()
 }
@@ -415,7 +448,10 @@ pub fn subtle_scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable
 pub fn sidebar_container(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
-        background: Some(Background::Color(t.bg_sidebar)),
+        background: Some(Background::Color(with_alpha(
+            t.bg_sidebar,
+            t.panel_surface_alpha,
+        ))),
         text_color: Some(t.text_primary),
         ..Default::default()
     }
@@ -424,7 +460,10 @@ pub fn sidebar_container(theme: &Theme) -> container::Style {
 pub fn topbar_container(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
-        background: Some(Background::Color(t.bg_sidebar)),
+        background: Some(Background::Color(with_alpha(
+            t.bg_sidebar,
+            t.panel_surface_alpha,
+        ))),
         border: Border {
             color: t.divider,
             width: 0.0,
@@ -689,7 +728,24 @@ pub fn command_input_style(theme: &Theme, status: text_input::Status) -> text_in
 pub fn tab_bar_container(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
+        background: Some(Background::Color(with_alpha(
+            t.bg_root,
+            t.panel_surface_alpha,
+        ))),
+        text_color: Some(t.text_primary),
+        ..Default::default()
+    }
+}
+
+pub fn settings_preview_box(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
         background: Some(Background::Color(t.bg_root)),
+        border: Border {
+            color: t.border_subtle,
+            width: 1.0,
+            radius: t.radius_sm().into(),
+        },
         text_color: Some(t.text_primary),
         ..Default::default()
     }
@@ -777,7 +833,11 @@ pub fn pane_content_style(focused: bool, multi_pane: bool) -> impl Fn(&Theme) ->
         };
 
         container::Style {
-            background: Some(Background::Color(t.bg_root)),
+            background: if t.transparent_terminal_bg {
+                None
+            } else {
+                Some(Background::Color(t.bg_root))
+            },
             border: Border {
                 color: border_color,
                 width: border_width,
@@ -796,12 +856,9 @@ pub fn pane_content_style(focused: bool, multi_pane: bool) -> impl Fn(&Theme) ->
 pub fn pane_header_container(focused: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let t = tokens_from_theme(theme);
+        let base = if focused { t.bg_surface } else { t.bg_sidebar };
         container::Style {
-            background: Some(Background::Color(if focused {
-                t.bg_surface
-            } else {
-                t.bg_sidebar
-            })),
+            background: Some(Background::Color(with_alpha(base, t.panel_surface_alpha))),
             border: Border {
                 color: t.divider,
                 width: 0.0,
@@ -959,7 +1016,10 @@ pub fn block_bar_container(status_color: Color) -> impl Fn(&Theme) -> container:
     move |theme| {
         let t = tokens_from_theme(theme);
         container::Style {
-            background: Some(Background::Color(t.bg_surface)),
+            background: Some(Background::Color(with_alpha(
+                t.bg_surface,
+                t.panel_surface_alpha,
+            ))),
             border: Border {
                 color: with_alpha(status_color, 0.35),
                 width: 1.0,
@@ -1034,7 +1094,7 @@ pub fn status_dot(color: Color, size: f32) -> impl Fn(&Theme) -> container::Styl
 pub fn code_editor_style(theme: &Theme, _status: text_editor::Status) -> text_editor::Style {
     let t = tokens_from_theme(theme);
     text_editor::Style {
-        background: Background::Color(t.bg_root),
+        background: Background::Color(with_alpha(t.bg_root, t.panel_surface_alpha)),
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
@@ -1050,7 +1110,10 @@ pub fn code_editor_style(theme: &Theme, _status: text_editor::Status) -> text_ed
 pub fn editor_find_bar(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
-        background: Some(Background::Color(t.bg_sidebar)),
+        background: Some(Background::Color(with_alpha(
+            t.bg_sidebar,
+            t.panel_surface_alpha,
+        ))),
         border: Border {
             color: t.border_subtle,
             width: 0.0,
@@ -1064,7 +1127,10 @@ pub fn editor_find_bar(theme: &Theme) -> container::Style {
 pub fn editor_root_container(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
-        background: Some(Background::Color(t.bg_root)),
+        background: Some(Background::Color(with_alpha(
+            t.bg_root,
+            t.panel_surface_alpha,
+        ))),
         text_color: Some(t.text_primary),
         ..Default::default()
     }
@@ -1590,6 +1656,41 @@ mod tests {
         let ansi_theme = orbit_theme_from_tokens(&dark.id, ansi_tokens);
         assert_ne!(base_theme.to_string(), ansi_theme.to_string());
         assert_eq!(tokens_from_theme(&ansi_theme), ansi_tokens);
+    }
+
+    #[test]
+    fn background_effects_control_terminal_transparency_and_window_panel_alpha() {
+        let catalog = ThemeCatalog::builtins_only();
+        let dark = catalog.find("orbit-dark").unwrap();
+        let base = ThemeTokens::from_resolved(dark);
+        let solid_theme = orbit_theme_from_tokens(&dark.id, base);
+        assert!(pane_content_style(true, false)(&solid_theme)
+            .background
+            .is_some());
+
+        // Terminal scope: terminal panes become transparent, sidebar stays opaque
+        let term_tokens = base.with_background_effects(true, BackgroundScope::Terminal, 0.70);
+        let term_theme = orbit_theme_from_tokens(&dark.id, term_tokens);
+        assert!(pane_content_style(true, false)(&term_theme)
+            .background
+            .is_none());
+        let Some(Background::Color(term_sidebar)) = sidebar_container(&term_theme).background
+        else {
+            panic!("sidebar should have background color");
+        };
+        assert!((term_sidebar.a - 1.0).abs() < 0.001);
+
+        // Window scope: both terminal transparency and translucent chrome panels apply
+        let win_tokens = base.with_background_effects(true, BackgroundScope::Window, 0.50);
+        let win_theme = orbit_theme_from_tokens(&dark.id, win_tokens);
+        assert_ne!(term_theme.to_string(), win_theme.to_string());
+        assert!(pane_content_style(true, false)(&win_theme)
+            .background
+            .is_none());
+        let Some(Background::Color(win_sidebar)) = sidebar_container(&win_theme).background else {
+            panic!("sidebar should have translucent background color");
+        };
+        assert!(win_sidebar.a < 0.90 && win_sidebar.a > 0.35);
     }
 
     #[test]
