@@ -3,7 +3,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use iced::font::{Family, Stretch, Style as FontStyle, Weight};
-use iced::widget::{button, container, pane_grid, rule, scrollable, text_editor, text_input};
+use iced::widget::{
+    button, container, pane_grid, rule, scrollable, slider, text_editor, text_input,
+};
 use iced::{theme::Palette, Background, Border, Color, Font, Shadow, Theme, Vector};
 use orbit_core::{HexColor, ResolvedTheme, DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY};
 use orbit_term::TerminalPalette;
@@ -276,22 +278,42 @@ fn hash_color<H: Hasher>(state: &mut H, c: Color) {
     c.a.to_bits().hash(state);
 }
 
+fn hash_rgb<H: Hasher>(state: &mut H, c: orbit_term::Rgb) {
+    c.r.hash(state);
+    c.g.hash(state);
+    c.b.hash(state);
+}
+
 fn tokens_fingerprint(tokens: &ThemeTokens) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     hash_color(&mut hasher, tokens.bg_root);
     hash_color(&mut hasher, tokens.bg_sidebar);
     hash_color(&mut hasher, tokens.bg_surface);
     hash_color(&mut hasher, tokens.bg_surface_alt);
+    hash_color(&mut hasher, tokens.bg_surface_pressed);
     hash_color(&mut hasher, tokens.bg_input);
+    hash_color(&mut hasher, tokens.divider);
+    hash_color(&mut hasher, tokens.border_subtle);
+    hash_color(&mut hasher, tokens.border_strong);
+    hash_color(&mut hasher, tokens.border_active);
     hash_color(&mut hasher, tokens.text_primary);
     hash_color(&mut hasher, tokens.text_secondary);
     hash_color(&mut hasher, tokens.text_muted);
     hash_color(&mut hasher, tokens.accent);
     hash_color(&mut hasher, tokens.accent_hover);
     hash_color(&mut hasher, tokens.accent_pressed);
+    hash_color(&mut hasher, tokens.accent_soft);
+    hash_color(&mut hasher, tokens.on_accent);
     hash_color(&mut hasher, tokens.success);
     hash_color(&mut hasher, tokens.danger);
     hash_color(&mut hasher, tokens.warning);
+    hash_rgb(&mut hasher, tokens.terminal_palette.default_bg);
+    hash_rgb(&mut hasher, tokens.terminal_palette.default_fg);
+    hash_rgb(&mut hasher, tokens.terminal_palette.default_cursor);
+    hash_rgb(&mut hasher, tokens.terminal_palette.selection_bg);
+    for c in tokens.terminal_palette.ansi_16 {
+        hash_rgb(&mut hasher, c);
+    }
     tokens.is_light.hash(&mut hasher);
     tokens.radius_base.to_bits().hash(&mut hasher);
     format!("{:?}", tokens.ui_font_family).hash(&mut hasher);
@@ -1232,6 +1254,150 @@ pub fn notification_banner_container(pulse: bool) -> impl Fn(&Theme) -> containe
     }
 }
 
+pub fn hex_input_style(invalid: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let (border_color, border_width) = if invalid {
+            (t.danger, 1.5)
+        } else {
+            let color = match status {
+                text_input::Status::Focused => t.border_active,
+                text_input::Status::Hovered => t.border_strong,
+                _ => t.border_subtle,
+            };
+            (color, 1.0)
+        };
+
+        text_input::Style {
+            background: Background::Color(t.bg_input),
+            border: Border {
+                color: border_color,
+                width: border_width,
+                radius: t.radius_xs().into(),
+            },
+            icon: t.text_muted,
+            placeholder: t.text_muted,
+            value: if invalid { t.danger } else { t.text_primary },
+            selection: with_alpha(t.accent, 0.34),
+        }
+    }
+}
+
+pub fn color_swatch_button(
+    swatch: Color,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let (border_color, border_width) = if active {
+            (t.border_active, 2.0)
+        } else {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => (t.text_primary, 1.5),
+                _ => (t.border_strong, 1.0),
+            }
+        };
+
+        button::Style {
+            background: Some(Background::Color(swatch)),
+            text_color: t.text_primary,
+            border: Border {
+                color: border_color,
+                width: border_width,
+                radius: t.radius_xs().min(5.0).into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn ansi_swatch_cell_button(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let bg = if selected {
+            with_alpha(t.accent, if t.is_light { 0.12 } else { 0.18 })
+        } else {
+            match status {
+                button::Status::Hovered => t.bg_surface_alt,
+                button::Status::Pressed => t.bg_surface_pressed,
+                _ => t.bg_surface,
+            }
+        };
+        let border_color = if selected {
+            t.border_active
+        } else {
+            match status {
+                button::Status::Hovered => t.border_strong,
+                _ => t.border_subtle,
+            }
+        };
+
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if selected {
+                t.text_primary
+            } else {
+                t.text_secondary
+            },
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: t.radius_xs().into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn theme_editor_subcard(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.bg_sidebar)),
+        border: Border {
+            color: t.border_subtle,
+            width: 1.0,
+            radius: t.radius_sm().into(),
+        },
+        text_color: Some(t.text_primary),
+        ..Default::default()
+    }
+}
+
+pub fn channel_slider_style(fill_color: Color) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let handle_border = match status {
+            slider::Status::Hovered | slider::Status::Dragged => t.text_primary,
+            slider::Status::Active => t.border_strong,
+        };
+        let handle_bg = match status {
+            slider::Status::Dragged => fill_color,
+            _ => t.bg_surface,
+        };
+
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (
+                    Background::Color(fill_color),
+                    Background::Color(t.bg_surface_alt),
+                ),
+                width: 4.0,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 2.0.into(),
+                },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius: 6.5 },
+                background: Background::Color(handle_bg),
+                border_width: 1.5,
+                border_color: handle_border,
+            },
+        }
+    }
+}
+
 pub fn warning_action_button(theme: &Theme, status: button::Status) -> button::Style {
     let t = tokens_from_theme(theme);
     let bg = match status {
@@ -1400,6 +1566,30 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tokens_fingerprint_tracks_border_and_terminal_ansi_edits() {
+        let catalog = ThemeCatalog::builtins_only();
+        let dark = catalog.find("orbit-dark").unwrap();
+        let base_tokens = ThemeTokens::from_resolved(dark);
+        let base_theme = orbit_theme_from_tokens(&dark.id, base_tokens);
+
+        let mut border_tokens = base_tokens;
+        border_tokens.border_subtle = hex_to_color(HexColor::rgb(200, 100, 50));
+        let border_theme = orbit_theme_from_tokens(&dark.id, border_tokens);
+        assert_ne!(base_theme.to_string(), border_theme.to_string());
+        assert_eq!(tokens_from_theme(&border_theme), border_tokens);
+
+        let mut ansi_tokens = base_tokens;
+        ansi_tokens.terminal_palette.ansi_16[1] = orbit_term::Rgb {
+            r: 10,
+            g: 200,
+            b: 90,
+        };
+        let ansi_theme = orbit_theme_from_tokens(&dark.id, ansi_tokens);
+        assert_ne!(base_theme.to_string(), ansi_theme.to_string());
+        assert_eq!(tokens_from_theme(&ansi_theme), ansi_tokens);
     }
 
     #[test]

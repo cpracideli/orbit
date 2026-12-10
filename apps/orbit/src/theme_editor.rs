@@ -1,0 +1,1039 @@
+use iced::widget::{
+    button, column, container, horizontal_rule, horizontal_space, row, slider, text, text_input,
+    Space,
+};
+use iced::{Alignment, Element, Length};
+use orbit_core::{
+    HexColor, ResolvedTheme, ThemeColorToken, ThemeDraft, ThemeTokenGroup, ANSI_BRIGHT_TOKENS,
+    ANSI_NORMAL_TOKENS, INTERFACE_TOKENS, TERMINAL_TOKENS,
+};
+
+use crate::icons::{self, Icon};
+use crate::terminal::FONT_REGULAR;
+use crate::theme::{self, hex_to_color, ThemeTokens};
+
+/// Messages emitted by the in-app color scheme editor inside Settings > Aparência.
+#[derive(Debug, Clone)]
+pub enum ThemeEditorMessage {
+    ToggleOpen,
+    HexInputChanged(ThemeColorToken, String),
+    TogglePicker(ThemeColorToken),
+    ClosePicker,
+    SelectAnsiToken(ThemeColorToken),
+    PickerHueChanged(f32),
+    PickerSatChanged(f32),
+    PickerLightChanged(f32),
+    Save,
+    BeginSaveAs,
+    SaveAsNameChanged(String),
+    ConfirmSaveAs,
+    Duplicate,
+    BeginRename,
+    RenameNameChanged(String),
+    ConfirmRename,
+    RequestDelete,
+    ConfirmDelete,
+    CancelInlineAction,
+    Discard,
+    ResetDefault,
+}
+
+/// Active inline sub-form inside the theme editor (at most one active at a time).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ThemeEditorInlineAction {
+    #[default]
+    None,
+    SaveAs(String),
+    Rename(String),
+    ConfirmDelete,
+}
+
+/// UI state for the theme color editor embedded in Settings.
+#[derive(Debug, Clone)]
+pub struct ThemeEditorState {
+    open: bool,
+    draft: ThemeDraft,
+    selected_ansi: ThemeColorToken,
+    picker_token: Option<ThemeColorToken>,
+    /// Cached `(hue 0..=360, sat 0..=100, light 0..=100)` so dragging S=0 or L=0/100 preserves H.
+    picker_hsl: (f32, f32, f32),
+    inline_action: ThemeEditorInlineAction,
+    feedback_error: Option<String>,
+    feedback_info: Option<String>,
+}
+
+impl ThemeEditorState {
+    pub fn new(initial_theme: &ResolvedTheme) -> Self {
+        let draft = ThemeDraft::from_theme(initial_theme);
+        Self {
+            open: false,
+            draft,
+            selected_ansi: ThemeColorToken::AnsiRed,
+            picker_token: None,
+            picker_hsl: (0.0, 0.0, 50.0),
+            inline_action: ThemeEditorInlineAction::None,
+            feedback_error: None,
+            feedback_info: None,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.draft.is_dirty()
+    }
+
+    pub fn has_live_draft(&self) -> bool {
+        self.open && self.draft.is_dirty()
+    }
+
+    pub fn draft(&self) -> &ThemeDraft {
+        &self.draft
+    }
+
+    pub fn inline_action(&self) -> &ThemeEditorInlineAction {
+        &self.inline_action
+    }
+
+    pub fn toggle_open(&mut self, current_theme: &ResolvedTheme) {
+        if self.open {
+            self.close_and_discard(current_theme);
+        } else {
+            self.sync_to_theme(current_theme);
+            self.open = true;
+        }
+    }
+
+    /// Close the editor and discard any unsaved draft state.
+    pub fn close_and_discard(&mut self, current_theme: &ResolvedTheme) {
+        self.open = false;
+        self.sync_to_theme(current_theme);
+    }
+
+    /// Re-synchronize the editor draft to a newly selected or reloaded theme.
+    pub fn sync_to_theme(&mut self, theme: &ResolvedTheme) {
+        self.draft = ThemeDraft::from_theme(theme);
+        self.inline_action = ThemeEditorInlineAction::None;
+        self.picker_token = None;
+        self.feedback_error = None;
+        self.feedback_info = None;
+    }
+
+    /// Mark the active draft as saved under a new/updated theme ID and name.
+    pub fn mark_saved(&mut self, id: String, name: String, is_builtin: bool, info_msg: String) {
+        self.draft.mark_saved(id, name, is_builtin);
+        self.inline_action = ThemeEditorInlineAction::None;
+        self.feedback_error = None;
+        self.feedback_info = Some(info_msg);
+        if let Some(tok) = self.picker_token {
+            self.sync_picker_hsl_from_token(tok);
+        }
+    }
+
+    pub fn set_error(&mut self, msg: impl Into<String>) {
+        self.feedback_error = Some(msg.into());
+        self.feedback_info = None;
+    }
+
+    pub fn set_info(&mut self, msg: impl Into<String>) {
+        self.feedback_info = Some(msg.into());
+        self.feedback_error = None;
+    }
+
+    /// Handle Escape while Settings is open: close inline sub-form or HSL picker first.
+    ///
+    /// Returns `true` if Escape was consumed by the theme editor.
+    pub fn handle_escape(&mut self) -> bool {
+        if !self.open {
+            return false;
+        }
+        if self.inline_action != ThemeEditorInlineAction::None {
+            self.inline_action = ThemeEditorInlineAction::None;
+            self.feedback_error = None;
+            return true;
+        }
+        if self.picker_token.is_some() {
+            self.picker_token = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn on_hex_input(&mut self, token: ThemeColorToken, raw: String) -> bool {
+        self.feedback_error = None;
+        self.feedback_info = None;
+        let applied = self.draft.set_hex_input(token, raw);
+        if applied && self.picker_token == Some(token) {
+            self.sync_picker_hsl_from_token(token);
+        }
+        applied
+    }
+
+    pub fn toggle_picker(&mut self, token: ThemeColorToken) {
+        self.feedback_error = None;
+        if token.group() == ThemeTokenGroup::Ansi {
+            self.selected_ansi = token;
+        }
+        if self.picker_token == Some(token) {
+            self.picker_token = None;
+        } else {
+            self.picker_token = Some(token);
+            self.sync_picker_hsl_from_token(token);
+        }
+    }
+
+    pub fn close_picker(&mut self) {
+        self.picker_token = None;
+    }
+
+    pub fn select_ansi_token(&mut self, token: ThemeColorToken) {
+        if token.group() != ThemeTokenGroup::Ansi {
+            return;
+        }
+        self.selected_ansi = token;
+        if let Some(active) = self.picker_token {
+            if active.group() == ThemeTokenGroup::Ansi {
+                self.picker_token = Some(token);
+                self.sync_picker_hsl_from_token(token);
+            }
+        }
+    }
+
+    pub fn update_picker_hue(&mut self, hue: f32) -> bool {
+        let Some(token) = self.picker_token else {
+            return false;
+        };
+        self.picker_hsl.0 = hue.clamp(0.0, 360.0);
+        self.apply_picker_hsl(token);
+        true
+    }
+
+    pub fn update_picker_sat(&mut self, sat_pct: f32) -> bool {
+        let Some(token) = self.picker_token else {
+            return false;
+        };
+        self.picker_hsl.1 = sat_pct.clamp(0.0, 100.0);
+        self.apply_picker_hsl(token);
+        true
+    }
+
+    pub fn update_picker_light(&mut self, light_pct: f32) -> bool {
+        let Some(token) = self.picker_token else {
+            return false;
+        };
+        self.picker_hsl.2 = light_pct.clamp(0.0, 100.0);
+        self.apply_picker_hsl(token);
+        true
+    }
+
+    pub fn begin_save_as(&mut self) {
+        self.feedback_error = None;
+        self.feedback_info = None;
+        let suggested = if self.draft.source_is_builtin() {
+            format!("{} Custom", self.draft.name())
+        } else {
+            format!("{} Novo", self.draft.name())
+        };
+        self.inline_action = ThemeEditorInlineAction::SaveAs(suggested);
+    }
+
+    pub fn set_save_as_name(&mut self, name: String) {
+        self.feedback_error = None;
+        if matches!(self.inline_action, ThemeEditorInlineAction::SaveAs(_)) {
+            self.inline_action = ThemeEditorInlineAction::SaveAs(name);
+        }
+    }
+
+    pub fn begin_rename(&mut self) {
+        if !self.draft.can_overwrite_source() {
+            return;
+        }
+        self.feedback_error = None;
+        self.feedback_info = None;
+        self.inline_action = ThemeEditorInlineAction::Rename(self.draft.name().to_string());
+    }
+
+    pub fn set_rename_name(&mut self, name: String) {
+        self.feedback_error = None;
+        if matches!(self.inline_action, ThemeEditorInlineAction::Rename(_)) {
+            self.inline_action = ThemeEditorInlineAction::Rename(name);
+        }
+    }
+
+    pub fn request_delete(&mut self) {
+        if !self.draft.can_overwrite_source() {
+            return;
+        }
+        self.feedback_error = None;
+        self.feedback_info = None;
+        self.inline_action = ThemeEditorInlineAction::ConfirmDelete;
+    }
+
+    pub fn cancel_inline_action(&mut self) {
+        self.inline_action = ThemeEditorInlineAction::None;
+        self.feedback_error = None;
+    }
+
+    pub fn discard(&mut self) {
+        self.draft.discard();
+        self.inline_action = ThemeEditorInlineAction::None;
+        self.feedback_error = None;
+        self.feedback_info = None;
+        if let Some(tok) = self.picker_token {
+            self.sync_picker_hsl_from_token(tok);
+        }
+    }
+
+    pub fn reset_to_default(&mut self) {
+        self.draft.reset_to_default();
+        self.inline_action = ThemeEditorInlineAction::None;
+        self.feedback_error = None;
+        self.feedback_info = None;
+        if let Some(tok) = self.picker_token {
+            self.sync_picker_hsl_from_token(tok);
+        }
+    }
+
+    fn sync_picker_hsl_from_token(&mut self, token: ThemeColorToken) {
+        let color = self.draft.token_color(token);
+        let (h, s, l) = color.to_hsl();
+        self.picker_hsl = (h.round(), (s * 100.0).round(), (l * 100.0).round());
+    }
+
+    fn apply_picker_hsl(&mut self, token: ThemeColorToken) {
+        self.feedback_error = None;
+        self.feedback_info = None;
+        let current = self.draft.token_color(token);
+        let (h, s_pct, l_pct) = self.picker_hsl;
+        let next = HexColor::from_hsla(h, s_pct / 100.0, l_pct / 100.0, current.a);
+        self.draft.set_token_color(token, next);
+    }
+
+    /// Render the compact color scheme editor inside Settings > Aparência.
+    pub fn view<'a>(&'a self, tokens: ThemeTokens) -> Element<'a, ThemeEditorMessage> {
+        let is_builtin = self.draft.source_is_builtin();
+        let is_dirty = self.draft.is_dirty();
+        let has_errors = self.draft.has_errors();
+
+        // Editor header row: name + kind badge + dirty badge + discard/reset controls
+        let mut header_row = row![
+            text(format!("Editor: {}", self.draft.name()))
+                .size(12)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            container(
+                text(if is_builtin {
+                    "Integrado"
+                } else {
+                    "Personalizado"
+                })
+                .size(9)
+                .font(tokens.font_medium()),
+            )
+            .padding([2, 6])
+            .style(theme::status_badge(if is_builtin {
+                tokens.text_muted
+            } else {
+                tokens.accent
+            })),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if is_dirty {
+            header_row = header_row.push(
+                container(text("Não salvo").size(9).font(tokens.font_medium()))
+                    .padding([2, 6])
+                    .style(theme::status_badge(tokens.warning)),
+            );
+        }
+
+        header_row = header_row.push(horizontal_space());
+
+        if is_dirty {
+            header_row = header_row.push(
+                button(
+                    text("Descartar")
+                        .size(11)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_primary),
+                )
+                .padding([4, 8])
+                .style(theme::secondary_button)
+                .on_press(ThemeEditorMessage::Discard),
+            );
+        }
+
+        header_row = header_row.push(
+            button(
+                row![
+                    icons::icon(Icon::Refresh, 11.0, tokens.text_secondary),
+                    text("Restaurar padrão")
+                        .size(11)
+                        .font(tokens.font_regular()),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .style(theme::secondary_button)
+            .on_press(ThemeEditorMessage::ResetDefault),
+        );
+
+        // Action toolbar row: Save / Save As / Duplicate / Rename / Delete
+        let mut actions_row = row![].spacing(6).align_y(Alignment::Center);
+
+        if !is_builtin {
+            let mut save_btn = button(
+                row![
+                    icons::icon(Icon::Save, 11.0, tokens.on_accent),
+                    text("Salvar").size(11).font(tokens.font_medium()),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 10])
+            .style(theme::primary_button);
+            if is_dirty && !has_errors {
+                save_btn = save_btn.on_press(ThemeEditorMessage::Save);
+            }
+
+            let save_as_btn = button(text("Salvar como...").size(11).font(tokens.font_regular()))
+                .padding([5, 9])
+                .style(theme::secondary_button)
+                .on_press(ThemeEditorMessage::BeginSaveAs);
+
+            let dup_btn = button(
+                row![
+                    icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
+                    text("Duplicar").size(11).font(tokens.font_regular()),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 9])
+            .style(theme::secondary_button)
+            .on_press(ThemeEditorMessage::Duplicate);
+
+            let rename_btn = button(
+                row![
+                    icons::icon(Icon::Edit, 11.0, tokens.text_secondary),
+                    text("Renomear").size(11).font(tokens.font_regular()),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 9])
+            .style(theme::secondary_button)
+            .on_press(ThemeEditorMessage::BeginRename);
+
+            let delete_btn = button(
+                row![
+                    icons::icon(Icon::Trash, 11.0, tokens.danger),
+                    text("Excluir")
+                        .size(11)
+                        .font(tokens.font_regular())
+                        .color(tokens.danger),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 8])
+            .style(theme::danger_ghost_button)
+            .on_press(ThemeEditorMessage::RequestDelete);
+
+            actions_row = actions_row
+                .push(save_btn)
+                .push(save_as_btn)
+                .push(dup_btn)
+                .push(rename_btn)
+                .push(horizontal_space())
+                .push(delete_btn);
+        } else {
+            let mut save_new_btn = button(
+                row![
+                    icons::icon(Icon::Save, 11.0, tokens.on_accent),
+                    text("Salvar como novo").size(11).font(tokens.font_medium()),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 10])
+            .style(theme::primary_button);
+            if !has_errors {
+                save_new_btn = save_new_btn.on_press(ThemeEditorMessage::BeginSaveAs);
+            }
+
+            let dup_btn = button(
+                row![
+                    icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
+                    text("Duplicar").size(11).font(tokens.font_regular()),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 9])
+            .style(theme::secondary_button)
+            .on_press(ThemeEditorMessage::Duplicate);
+
+            actions_row = actions_row
+                .push(save_new_btn)
+                .push(dup_btn)
+                .push(horizontal_space())
+                .push(
+                    text("Temas integrados são somente leitura")
+                        .size(10)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted),
+                );
+        }
+
+        let mut root = column![header_row, actions_row].spacing(8);
+
+        // Inline action sub-form (Save As / Rename / Delete confirmation)
+        if let Some(subform) = self.view_inline_action(tokens) {
+            root = root.push(subform);
+        }
+
+        // Validation / operation feedback
+        if let Some(ref err) = self.feedback_error {
+            root = root.push(
+                container(
+                    row![
+                        icons::icon(Icon::Alert, 12.0, tokens.danger),
+                        text(err)
+                            .size(11)
+                            .font(tokens.font_regular())
+                            .color(tokens.danger),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .style(theme::status_badge(tokens.danger)),
+            );
+        } else if let Some(ref info) = self.feedback_info {
+            root = root.push(
+                container(
+                    text(info)
+                        .size(11)
+                        .font(tokens.font_regular())
+                        .color(tokens.accent),
+                )
+                .padding([5, 8])
+                .width(Length::Fill)
+                .style(theme::status_badge(tokens.accent)),
+            );
+        }
+
+        // Discreet WCAG AA contrast warning (< 4.5:1)
+        let warnings = self.draft.contrast_warnings();
+        if !warnings.is_empty() {
+            let summary = warnings
+                .iter()
+                .map(|w| format!("{} ({:.1}:1)", w.pair_label, w.ratio))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            root = root.push(
+                container(
+                    row![
+                        icons::icon(Icon::Alert, 12.0, tokens.warning),
+                        text(format!("Contraste baixo (< 4.5:1): {summary}"))
+                            .size(10)
+                            .font(tokens.font_regular())
+                            .color(tokens.warning),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([5, 8])
+                .width(Length::Fill)
+                .style(theme::status_badge(tokens.warning)),
+            );
+        }
+
+        // Group 1: Interface
+        root = root
+            .push(horizontal_rule(1).style(theme::subtle_rule))
+            .push(self.view_token_group("INTERFACE", INTERFACE_TOKENS, tokens));
+        if let Some(tok) = self.picker_token {
+            if tok.group() == ThemeTokenGroup::Interface {
+                root = root.push(self.view_hsl_picker(tok, tokens));
+            }
+        }
+
+        // Group 2: Terminal
+        root = root
+            .push(horizontal_rule(1).style(theme::subtle_rule))
+            .push(self.view_token_group("TERMINAL", TERMINAL_TOKENS, tokens));
+        if let Some(tok) = self.picker_token {
+            if tok.group() == ThemeTokenGroup::Terminal {
+                root = root.push(self.view_hsl_picker(tok, tokens));
+            }
+        }
+
+        // Group 3: ANSI 16 colors (compact 8x2 grid + selected token hex editor)
+        root = root
+            .push(horizontal_rule(1).style(theme::subtle_rule))
+            .push(self.view_ansi_section(tokens));
+        if let Some(tok) = self.picker_token {
+            if tok.group() == ThemeTokenGroup::Ansi {
+                root = root.push(self.view_hsl_picker(tok, tokens));
+            }
+        }
+
+        root.into()
+    }
+
+    fn view_inline_action<'a>(
+        &'a self,
+        tokens: ThemeTokens,
+    ) -> Option<Element<'a, ThemeEditorMessage>> {
+        match &self.inline_action {
+            ThemeEditorInlineAction::None => None,
+            ThemeEditorInlineAction::SaveAs(name) => {
+                let input = text_input("Nome do novo tema", name)
+                    .id(text_input::Id::new("orbit-theme-save-as"))
+                    .on_input(ThemeEditorMessage::SaveAsNameChanged)
+                    .on_submit(ThemeEditorMessage::ConfirmSaveAs)
+                    .font(tokens.font_regular())
+                    .padding([5, 8])
+                    .size(12)
+                    .style(theme::command_input_style);
+
+                let box_el = container(
+                    column![
+                        text("Salvar como novo tema em themes/")
+                            .size(11)
+                            .font(tokens.font_medium())
+                            .color(tokens.text_secondary),
+                        row![
+                            input,
+                            button(text("Salvar").size(11).font(tokens.font_medium()))
+                                .padding([5, 11])
+                                .style(theme::primary_button)
+                                .on_press(ThemeEditorMessage::ConfirmSaveAs),
+                            button(text("Cancelar").size(11).font(tokens.font_regular()))
+                                .padding([5, 9])
+                                .style(theme::secondary_button)
+                                .on_press(ThemeEditorMessage::CancelInlineAction),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::theme_editor_subcard);
+                Some(box_el.into())
+            }
+            ThemeEditorInlineAction::Rename(name) => {
+                let input = text_input("Novo nome do tema", name)
+                    .id(text_input::Id::new("orbit-theme-rename"))
+                    .on_input(ThemeEditorMessage::RenameNameChanged)
+                    .on_submit(ThemeEditorMessage::ConfirmRename)
+                    .font(tokens.font_regular())
+                    .padding([5, 8])
+                    .size(12)
+                    .style(theme::command_input_style);
+
+                let box_el = container(
+                    column![
+                        text("Renomear tema personalizado")
+                            .size(11)
+                            .font(tokens.font_medium())
+                            .color(tokens.text_secondary),
+                        row![
+                            input,
+                            button(text("Confirmar").size(11).font(tokens.font_medium()))
+                                .padding([5, 11])
+                                .style(theme::primary_button)
+                                .on_press(ThemeEditorMessage::ConfirmRename),
+                            button(text("Cancelar").size(11).font(tokens.font_regular()))
+                                .padding([5, 9])
+                                .style(theme::secondary_button)
+                                .on_press(ThemeEditorMessage::CancelInlineAction),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::theme_editor_subcard);
+                Some(box_el.into())
+            }
+            ThemeEditorInlineAction::ConfirmDelete => {
+                let box_el = container(
+                    row![
+                        icons::icon(Icon::Alert, 13.0, tokens.danger),
+                        text(format!(
+                            "Excluir \"{}\" permanentemente?",
+                            self.draft.name()
+                        ))
+                        .size(11)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_primary),
+                        horizontal_space(),
+                        button(text("Cancelar").size(11).font(tokens.font_regular()))
+                            .padding([4, 9])
+                            .style(theme::secondary_button)
+                            .on_press(ThemeEditorMessage::CancelInlineAction),
+                        button(text("Excluir").size(11).font(tokens.font_medium()))
+                            .padding([4, 10])
+                            .style(theme::danger_button)
+                            .on_press(ThemeEditorMessage::ConfirmDelete),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 10])
+                .width(Length::Fill)
+                .style(theme::theme_editor_subcard);
+                Some(box_el.into())
+            }
+        }
+    }
+
+    fn view_token_group<'a>(
+        &'a self,
+        title: &'static str,
+        group_tokens: &'static [ThemeColorToken],
+        tokens: ThemeTokens,
+    ) -> Element<'a, ThemeEditorMessage> {
+        let mut col = column![text(title)
+            .size(10)
+            .font(tokens.font_semibold())
+            .color(tokens.text_muted),]
+        .spacing(6);
+
+        for pair in group_tokens.chunks(2) {
+            let mut r = row![].spacing(10).align_y(Alignment::Center);
+            for &tok in pair {
+                r = r.push(self.view_token_field(tok, tokens));
+            }
+            if pair.len() == 1 {
+                r = r.push(Space::new(Length::Fill, Length::Shrink));
+            }
+            col = col.push(r);
+        }
+
+        col.into()
+    }
+
+    fn view_token_field<'a>(
+        &'a self,
+        token: ThemeColorToken,
+        tokens: ThemeTokens,
+    ) -> Element<'a, ThemeEditorMessage> {
+        let color = hex_to_color(self.draft.token_color(token));
+        let raw_hex = self.draft.token_input(token);
+        let invalid = self.draft.token_error(token).is_some();
+        let picker_active = self.picker_token == Some(token);
+
+        let swatch_btn = button(Space::new(Length::Fixed(18.0), Length::Fixed(18.0)))
+            .padding(0)
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(22.0))
+            .style(theme::color_swatch_button(color, picker_active))
+            .on_press(ThemeEditorMessage::TogglePicker(token));
+
+        let hex_input = text_input("#000000", raw_hex)
+            .on_input(move |val| ThemeEditorMessage::HexInputChanged(token, val))
+            .font(FONT_REGULAR)
+            .padding([4, 7])
+            .size(11)
+            .width(Length::Fixed(86.0))
+            .style(theme::hex_input_style(invalid));
+
+        row![
+            swatch_btn,
+            text(token.label())
+                .size(11)
+                .font(tokens.font_regular())
+                .color(if invalid {
+                    tokens.danger
+                } else {
+                    tokens.text_secondary
+                })
+                .width(Length::Fill),
+            hex_input,
+        ]
+        .spacing(6)
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn view_ansi_section<'a>(&'a self, tokens: ThemeTokens) -> Element<'a, ThemeEditorMessage> {
+        let header = row![
+            text("ANSI (16 CORES)")
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
+            horizontal_space(),
+            text("Clique numa cor para editar")
+                .size(10)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted),
+        ]
+        .align_y(Alignment::Center);
+
+        let normal_row = self.view_ansi_grid_row(ANSI_NORMAL_TOKENS, tokens);
+        let bright_row = self.view_ansi_grid_row(ANSI_BRIGHT_TOKENS, tokens);
+
+        // Selected ANSI token inline editor bar (swatch + hex input + HSL toggle)
+        let sel = self.selected_ansi;
+        let sel_idx = sel.ansi_index().unwrap_or(0);
+        let sel_color = hex_to_color(self.draft.token_color(sel));
+        let sel_raw = self.draft.token_input(sel);
+        let sel_invalid = self.draft.token_error(sel).is_some();
+        let picker_open = self.picker_token == Some(sel);
+
+        let sel_swatch = button(Space::new(Length::Fixed(18.0), Length::Fixed(18.0)))
+            .padding(0)
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(22.0))
+            .style(theme::color_swatch_button(sel_color, picker_open))
+            .on_press(ThemeEditorMessage::TogglePicker(sel));
+
+        let sel_input = text_input("#000000", sel_raw)
+            .on_input(move |val| ThemeEditorMessage::HexInputChanged(sel, val))
+            .font(FONT_REGULAR)
+            .padding([4, 7])
+            .size(11)
+            .width(Length::Fixed(88.0))
+            .style(theme::hex_input_style(sel_invalid));
+
+        let hsl_toggle = button(text("HSL").size(10).font(tokens.font_medium()))
+            .padding([4, 8])
+            .style(theme::choice_button(picker_open))
+            .on_press(ThemeEditorMessage::TogglePicker(sel));
+
+        let editor_bar = row![
+            sel_swatch,
+            text(format!("ANSI {sel_idx} · {}", sel.label()))
+                .size(11)
+                .font(tokens.font_medium())
+                .color(if sel_invalid {
+                    tokens.danger
+                } else {
+                    tokens.text_primary
+                }),
+            horizontal_space(),
+            sel_input,
+            hsl_toggle,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        column![header, normal_row, bright_row, editor_bar]
+            .spacing(6)
+            .into()
+    }
+
+    fn view_ansi_grid_row<'a>(
+        &'a self,
+        row_tokens: &'static [ThemeColorToken],
+        tokens: ThemeTokens,
+    ) -> Element<'a, ThemeEditorMessage> {
+        let mut r = row![].spacing(4).align_y(Alignment::Center);
+        for &tok in row_tokens {
+            let color = hex_to_color(self.draft.token_color(tok));
+            let is_selected = self.selected_ansi == tok;
+            let has_err = self.draft.token_error(tok).is_some();
+            let swatch_border = if has_err {
+                tokens.danger
+            } else {
+                tokens.border_subtle
+            };
+
+            let cell_content = column![
+                container(Space::new(Length::Fill, Length::Fixed(13.0)))
+                    .width(Length::Fill)
+                    .style(theme::theme_swatch_chip(color, swatch_border)),
+                text(tok.short_label())
+                    .size(9)
+                    .font(if is_selected {
+                        tokens.font_semibold()
+                    } else {
+                        tokens.font_regular()
+                    })
+                    .color(if has_err {
+                        tokens.danger
+                    } else if is_selected {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_muted
+                    }),
+            ]
+            .spacing(3)
+            .align_x(Alignment::Center);
+
+            let cell = button(cell_content)
+                .padding([4, 4])
+                .width(Length::Fill)
+                .style(theme::ansi_swatch_cell_button(is_selected))
+                .on_press(ThemeEditorMessage::SelectAnsiToken(tok));
+
+            r = r.push(cell);
+        }
+        r.into()
+    }
+
+    fn view_hsl_picker<'a>(
+        &'a self,
+        token: ThemeColorToken,
+        tokens: ThemeTokens,
+    ) -> Element<'a, ThemeEditorMessage> {
+        let hex_color = self.draft.token_color(token);
+        let swatch = hex_to_color(hex_color);
+        let (h, s_pct, l_pct) = self.picker_hsl;
+
+        let group_label = match token.group() {
+            ThemeTokenGroup::Interface => "Interface",
+            ThemeTokenGroup::Terminal => "Terminal",
+            ThemeTokenGroup::Ansi => "ANSI",
+        };
+
+        let header = row![
+            container(Space::new(Length::Fixed(16.0), Length::Fixed(16.0)))
+                .style(theme::theme_swatch_chip(swatch, tokens.border_strong)),
+            text(format!("{group_label} · {}", token.label()))
+                .size(11)
+                .font(tokens.font_medium())
+                .color(tokens.text_primary),
+            text(hex_color.to_hex())
+                .size(11)
+                .font(FONT_REGULAR)
+                .color(tokens.text_muted),
+            horizontal_space(),
+            button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
+                .padding([3, 3])
+                .style(theme::icon_ghost_button)
+                .on_press(ThemeEditorMessage::ClosePicker),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let hue_row = row![
+            text("H")
+                .size(10)
+                .font(FONT_REGULAR)
+                .color(tokens.text_muted)
+                .width(Length::Fixed(14.0)),
+            slider(0.0..=360.0, h, ThemeEditorMessage::PickerHueChanged)
+                .step(1.0_f32)
+                .style(theme::channel_slider_style(tokens.accent)),
+            text(format!("{h:.0}°"))
+                .size(10)
+                .font(FONT_REGULAR)
+                .color(tokens.text_secondary)
+                .width(Length::Fixed(34.0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let sat_row = row![
+            text("S")
+                .size(10)
+                .font(FONT_REGULAR)
+                .color(tokens.text_muted)
+                .width(Length::Fixed(14.0)),
+            slider(0.0..=100.0, s_pct, ThemeEditorMessage::PickerSatChanged)
+                .step(1.0_f32)
+                .style(theme::channel_slider_style(tokens.accent)),
+            text(format!("{s_pct:.0}%"))
+                .size(10)
+                .font(FONT_REGULAR)
+                .color(tokens.text_secondary)
+                .width(Length::Fixed(34.0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let light_row = row![
+            text("L")
+                .size(10)
+                .font(FONT_REGULAR)
+                .color(tokens.text_muted)
+                .width(Length::Fixed(14.0)),
+            slider(0.0..=100.0, l_pct, ThemeEditorMessage::PickerLightChanged)
+                .step(1.0_f32)
+                .style(theme::channel_slider_style(tokens.accent)),
+            text(format!("{l_pct:.0}%"))
+                .size(10)
+                .font(FONT_REGULAR)
+                .color(tokens.text_secondary)
+                .width(Length::Fixed(34.0)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        container(column![header, hue_row, sat_row, light_row].spacing(6))
+            .padding(10)
+            .width(Length::Fill)
+            .style(theme::theme_editor_subcard)
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_core::{ThemeCatalog, DEFAULT_THEME_ID};
+
+    #[test]
+    fn picker_preserves_hue_when_dragging_saturation_or_lightness_to_extremes() {
+        let catalog = ThemeCatalog::builtins_only();
+        let dark = catalog.find(DEFAULT_THEME_ID).unwrap();
+        let mut editor = ThemeEditorState::new(dark);
+        editor.toggle_open(dark);
+
+        editor.toggle_picker(ThemeColorToken::UiAccent);
+        assert!(editor.update_picker_hue(140.0));
+        assert!(editor.update_picker_sat(0.0));
+        assert_eq!(editor.picker_hsl.0, 140.0);
+
+        // Restoring saturation must keep the chosen 140 deg hue (greenish)
+        assert!(editor.update_picker_sat(70.0));
+        assert!(editor.update_picker_light(50.0));
+        let color = editor.draft().token_color(ThemeColorToken::UiAccent);
+        assert!(
+            color.g > color.r && color.g > color.b,
+            "expected green, got {color}"
+        );
+    }
+
+    #[test]
+    fn escape_closes_inline_action_before_picker_and_settings() {
+        let catalog = ThemeCatalog::builtins_only();
+        let dark = catalog.find(DEFAULT_THEME_ID).unwrap();
+        let mut editor = ThemeEditorState::new(dark);
+        editor.toggle_open(dark);
+
+        editor.toggle_picker(ThemeColorToken::UiBackground);
+        editor.begin_save_as();
+        assert!(matches!(
+            editor.inline_action(),
+            ThemeEditorInlineAction::SaveAs(_)
+        ));
+
+        // 1st Esc closes inline SaveAs form
+        assert!(editor.handle_escape());
+        assert_eq!(*editor.inline_action(), ThemeEditorInlineAction::None);
+        assert!(editor.picker_token.is_some());
+
+        // 2nd Esc closes HSL picker
+        assert!(editor.handle_escape());
+        assert!(editor.picker_token.is_none());
+
+        // 3rd Esc returns false so Settings modal can close
+        assert!(!editor.handle_escape());
+    }
+}

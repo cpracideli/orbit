@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
@@ -137,6 +137,68 @@ impl HexColor {
         } else {
             dark_ink
         }
+    }
+
+    /// Convert RGB channels to `(hue_deg 0..=360, saturation 0..=1, lightness 0..=1)`.
+    pub fn to_hsl(self) -> (f32, f32, f32) {
+        let r = f32::from(self.r) / 255.0;
+        let g = f32::from(self.g) / 255.0;
+        let b = f32::from(self.b) / 255.0;
+
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        let l = (max + min) * 0.5;
+
+        if delta <= 1e-6 {
+            return (0.0, 0.0, l);
+        }
+
+        let s = delta / (1.0 - (2.0 * l - 1.0).abs()).max(1e-6);
+        let mut h = if (max - r).abs() <= 1e-6 {
+            60.0 * (((g - b) / delta) % 6.0)
+        } else if (max - g).abs() <= 1e-6 {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        if h < 0.0 {
+            h += 360.0;
+        }
+        (h.clamp(0.0, 360.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+    }
+
+    /// Build an opaque color from `(hue_deg 0..=360, saturation 0..=1, lightness 0..=1)`.
+    pub fn from_hsl(h: f32, s: f32, l: f32) -> Self {
+        Self::from_hsla(h, s, l, 255)
+    }
+
+    /// Build a color from `(hue_deg 0..=360, saturation 0..=1, lightness 0..=1, alpha 0..=255)`.
+    pub fn from_hsla(h: f32, s: f32, l: f32, a: u8) -> Self {
+        let h = h.rem_euclid(360.0);
+        let s = s.clamp(0.0, 1.0);
+        let l = l.clamp(0.0, 1.0);
+
+        let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+        let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+        let m = l - c * 0.5;
+
+        let (r1, g1, b1) = if h < 60.0 {
+            (c, x, 0.0)
+        } else if h < 120.0 {
+            (x, c, 0.0)
+        } else if h < 180.0 {
+            (0.0, c, x)
+        } else if h < 240.0 {
+            (0.0, x, c)
+        } else if h < 300.0 {
+            (x, 0.0, c)
+        } else {
+            (c, 0.0, x)
+        };
+
+        let to_u8 = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+        Self::rgba(to_u8(r1), to_u8(g1), to_u8(b1), a)
     }
 }
 
@@ -455,6 +517,80 @@ impl ThemeFile {
              # Edit and save this file to hot-reload live in Orbit.\n\
              # Colors accept #rrggbb or #rrggbbaa hex values.\n\n{body}"
         ))
+    }
+
+    /// Reconstruct a complete [`ThemeFile`] from a [`ResolvedTheme`] snapshot.
+    pub fn from_resolved(resolved: &ResolvedTheme) -> Self {
+        Self {
+            name: resolved.name.clone(),
+            appearance: Some(if resolved.is_light {
+                ThemeAppearance::Light
+            } else {
+                ThemeAppearance::Dark
+            }),
+            ui: ThemeUiConfig {
+                font: Some(resolved.ui_font.clone()),
+                radius: resolved.radius_base,
+            },
+            colors: ThemeColorsConfig {
+                bg: resolved.bg_root,
+                sidebar: resolved.bg_sidebar,
+                surface: resolved.bg_surface,
+                surface_alt: resolved.bg_surface_alt,
+                input: resolved.bg_input,
+                surface_pressed: Some(resolved.bg_surface_pressed),
+                divider: Some(resolved.divider),
+                border_subtle: Some(resolved.border_subtle),
+                border_strong: Some(resolved.border_strong),
+                border_active: Some(resolved.border_active),
+                backdrop: Some(resolved.backdrop),
+                shadow: Some(resolved.shadow),
+            },
+            text: ThemeTextConfig {
+                primary: resolved.text_primary,
+                secondary: resolved.text_secondary,
+                muted: resolved.text_muted,
+            },
+            accent: ThemeAccentConfig {
+                base: resolved.accent,
+                hover: resolved.accent_hover,
+                pressed: resolved.accent_pressed,
+                soft: Some(resolved.accent_soft),
+                on_accent: Some(resolved.on_accent),
+            },
+            semantic: ThemeSemanticConfig {
+                success: Some(resolved.success),
+                danger: Some(resolved.danger),
+                warning: Some(resolved.warning),
+                warning_hover: Some(resolved.warning_hover),
+                warning_pressed: Some(resolved.warning_pressed),
+                on_warning: Some(resolved.on_warning),
+            },
+            terminal: ThemeTerminalConfig {
+                bg: Some(resolved.terminal_bg),
+                fg: Some(resolved.terminal_fg),
+                cursor: Some(resolved.terminal_cursor),
+                selection_bg: Some(resolved.terminal_selection_bg),
+            },
+            ansi: ThemeAnsiConfig {
+                black: resolved.ansi_16[0],
+                red: resolved.ansi_16[1],
+                green: resolved.ansi_16[2],
+                yellow: resolved.ansi_16[3],
+                blue: resolved.ansi_16[4],
+                magenta: resolved.ansi_16[5],
+                cyan: resolved.ansi_16[6],
+                white: resolved.ansi_16[7],
+                bright_black: resolved.ansi_16[8],
+                bright_red: resolved.ansi_16[9],
+                bright_green: resolved.ansi_16[10],
+                bright_yellow: resolved.ansi_16[11],
+                bright_blue: resolved.ansi_16[12],
+                bright_magenta: resolved.ansi_16[13],
+                bright_cyan: resolved.ansi_16[14],
+                bright_white: resolved.ansi_16[15],
+            },
+        }
     }
 
     /// Resolve all required and derived tokens into a ready-to-render [`ResolvedTheme`].
@@ -824,11 +960,16 @@ pub fn seed_builtin_themes_if_empty(themes_dir: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Cooldown window after an internal theme write so delayed filesystem metadata updates
+/// never trigger a redundant hot-reload cycle.
+const INTERNAL_WRITE_SUPPRESS_WINDOW: Duration = Duration::from_millis(600);
+
 /// Lightweight mtime + file-size watcher for `.toml` files in `themes/`.
 #[derive(Debug, Clone)]
 pub struct ThemeWatcher {
     themes_dir: PathBuf,
     snapshot: BTreeMap<PathBuf, (Option<SystemTime>, u64)>,
+    suppress_until: Option<Instant>,
 }
 
 impl ThemeWatcher {
@@ -838,6 +979,7 @@ impl ThemeWatcher {
         Self {
             themes_dir,
             snapshot,
+            suppress_until: None,
         }
     }
 
@@ -849,7 +991,19 @@ impl ThemeWatcher {
     ///
     /// Returns `true` when any `.toml` file changed since the last poll.
     pub fn poll(&mut self) -> bool {
+        self.poll_at(Instant::now())
+    }
+
+    /// Poll `themes/` at an explicit timestamp (used internally and for deterministic tests).
+    pub fn poll_at(&mut self, now: Instant) -> bool {
         let next = capture_toml_snapshot(&self.themes_dir);
+        if let Some(until) = self.suppress_until {
+            if now < until {
+                self.snapshot = next;
+                return false;
+            }
+            self.suppress_until = None;
+        }
         if next != self.snapshot {
             self.snapshot = next;
             true
@@ -861,6 +1015,20 @@ impl ThemeWatcher {
     /// Refresh the internal snapshot without signaling a change.
     pub fn reset_snapshot(&mut self) {
         self.snapshot = capture_toml_snapshot(&self.themes_dir);
+    }
+
+    /// Record that Orbit itself just wrote/renamed/deleted a theme file on disk.
+    ///
+    /// Refreshes the snapshot immediately and suppresses transient filesystem mtime jitter
+    /// during [`INTERNAL_WRITE_SUPPRESS_WINDOW`] so the watcher does not fight in-app saves.
+    pub fn mark_internal_write(&mut self) {
+        self.mark_internal_write_at(Instant::now());
+    }
+
+    /// Deterministic variant of [`Self::mark_internal_write`] for testing.
+    pub fn mark_internal_write_at(&mut self, now: Instant) {
+        self.snapshot = capture_toml_snapshot(&self.themes_dir);
+        self.suppress_until = Some(now + INTERNAL_WRITE_SUPPRESS_WINDOW);
     }
 }
 
@@ -887,6 +1055,21 @@ fn is_toml_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+}
+
+/// Returns `true` if the normalized theme ID belongs to a read-only built-in theme.
+pub fn is_builtin_theme_id(id: &str) -> bool {
+    let normalized = normalize_theme_id(id);
+    BUILTIN_THEME_IDS.contains(&normalized.as_str())
+}
+
+/// Look up the factory definition of a built-in theme by ID or legacy alias.
+pub fn builtin_theme_file(id: &str) -> Option<ThemeFile> {
+    let normalized = normalize_theme_id(id);
+    builtin_theme_files()
+        .into_iter()
+        .find(|(builtin_id, _)| *builtin_id == normalized)
+        .map(|(_, file)| file)
 }
 
 /// Return all 6 built-in themes in display order as `(id, ThemeFile)`.
@@ -1540,5 +1723,78 @@ bright_white = "#ffffff"
         assert!(watcher.poll(), "removed toml file must trigger reload");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watcher_suppresses_internal_writes_and_resumes_external_detection() {
+        let dir = temp_themes_dir("watcher-internal");
+        seed_builtin_themes_if_empty(&dir).unwrap();
+
+        let mut watcher = ThemeWatcher::new(&dir);
+        let t0 = Instant::now();
+
+        // Simulate an internal app write followed by mark_internal_write
+        let custom_path = dir.join("app-saved.toml");
+        fs::write(
+            &custom_path,
+            builtin_orbit_dark().to_documented_toml().unwrap(),
+        )
+        .unwrap();
+        watcher.mark_internal_write_at(t0);
+
+        // Immediate poll and delayed metadata jitter inside suppress window must NOT trigger reload
+        assert!(!watcher.poll_at(t0 + Duration::from_millis(50)));
+        fs::write(
+            &custom_path,
+            format!(
+                "{}\n# delayed flush\n",
+                builtin_orbit_dark().to_documented_toml().unwrap()
+            ),
+        )
+        .unwrap();
+        assert!(!watcher.poll_at(t0 + Duration::from_millis(200)));
+
+        // After the suppress window expires, external edits must be detected normally
+        let after = t0 + INTERNAL_WRITE_SUPPRESS_WINDOW + Duration::from_millis(50);
+        assert!(!watcher.poll_at(after));
+        fs::write(
+            &custom_path,
+            format!(
+                "{}\n# external edit\n",
+                builtin_orbit_dark().to_documented_toml().unwrap()
+            ),
+        )
+        .unwrap();
+        assert!(watcher.poll_at(after + Duration::from_millis(50)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hex_color_hsl_round_trips_accurately() {
+        let samples = [
+            HexColor::rgb(0, 0, 0),
+            HexColor::rgb(255, 255, 255),
+            HexColor::rgb(124, 109, 242),
+            HexColor::rgb(52, 211, 153),
+            HexColor::rgb(255, 123, 114),
+            HexColor::rgb(210, 153, 34),
+            HexColor::rgb(128, 128, 128),
+        ];
+
+        for orig in samples {
+            let (h, s, l) = orig.to_hsl();
+            assert!((0.0..=360.0).contains(&h));
+            assert!((0.0..=1.0).contains(&s));
+            assert!((0.0..=1.0).contains(&l));
+
+            let back = HexColor::from_hsl(h, s, l);
+            assert!(
+                orig.r.abs_diff(back.r) <= 1
+                    && orig.g.abs_diff(back.g) <= 1
+                    && orig.b.abs_diff(back.b) <= 1,
+                "HSL round-trip mismatch: orig={orig} ({h:.1},{s:.3},{l:.3}) back={back}"
+            );
+        }
     }
 }

@@ -12,6 +12,7 @@ mod shortcuts;
 mod tabs;
 mod terminal;
 mod theme;
+mod theme_editor;
 
 use app::OrbitApp;
 use iced::{window, Size};

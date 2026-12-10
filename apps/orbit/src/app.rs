@@ -16,12 +16,13 @@ use iced::widget::{
 };
 use iced::{window, Alignment, Color, Element, Length, Padding, Pixels, Subscription, Task, Theme};
 use orbit_core::{
-    decode_orbit_note_url, detect_agents, detect_git_remote_in_dir, persist_blocks,
-    resolve_existing_dir, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus,
-    AppConfig, BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo,
-    LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession, PersistedState,
-    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, ResolvedTheme, Session,
-    SessionId, SessionKind, ThemeCatalog, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId,
+    decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
+    duplicate_theme, persist_blocks, rename_user_theme, resolve_existing_dir, save_as_new_theme,
+    save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
+    BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, LinkDetector,
+    LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession, PersistedState, PersistedTab,
+    PersistedTabKind, PersistedWorkspace, ProjectLink, ResolvedTheme, Session, SessionId,
+    SessionKind, ThemeCatalog, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId,
     WorkspaceLinkContext, DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE,
     ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
 };
@@ -45,6 +46,7 @@ use crate::terminal::{
     TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
 };
 use crate::theme::{self, ThemeTokens};
+use crate::theme_editor::{ThemeEditorInlineAction, ThemeEditorMessage, ThemeEditorState};
 
 /// Top padding (px) inside the editor widget; the line-number gutter mirrors it.
 const EDITOR_PADDING_TOP: f32 = 10.0;
@@ -86,12 +88,14 @@ pub enum Message {
     // Settings & Themes
     OpenSettings,
     CloseSettings,
+    SettingsEscape,
     SelectTheme(String),
     PreviewThemeEnter(String),
     PreviewThemeExit(String),
     ToggleQuickDarkLight,
     ReloadThemesNow,
     ThemeWatchTick,
+    ThemeEditor(ThemeEditorMessage),
     SetFontFamilyInput(String),
     SelectFontPreset(String),
     DecreaseFontSize,
@@ -249,6 +253,7 @@ pub struct OrbitApp {
     active_theme_name: String,
     active_tokens: ThemeTokens,
     preview_theme_id: Option<String>,
+    theme_editor: ThemeEditorState,
     appearance: TerminalAppearance,
     workspaces: Vec<Workspace>,
     active_workspace: WorkspaceId,
@@ -323,6 +328,7 @@ impl OrbitApp {
         let active_theme_id = initial_theme.id.clone();
         let active_theme_name = initial_theme.name.clone();
         let active_tokens = ThemeTokens::from_resolved(initial_theme);
+        let theme_editor = ThemeEditorState::new(initial_theme);
         let appearance = TerminalAppearance::from_config_and_tokens(&config, active_tokens);
         let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
@@ -479,6 +485,7 @@ impl OrbitApp {
             active_theme_name,
             active_tokens,
             preview_theme_id: None,
+            theme_editor,
             appearance,
             workspaces,
             active_workspace: active_workspace_id,
@@ -719,7 +726,7 @@ impl OrbitApp {
             }
             Message::PaletteOpen => {
                 self.agent_picker_open = false;
-                self.settings_open = false;
+                self.close_settings();
                 self.file_finder.close();
                 self.clear_theme_preview();
                 if let Some(ws) = self.active_workspace() {
@@ -782,16 +789,21 @@ impl OrbitApp {
                 self.open_settings();
             }
             Message::CloseSettings => {
-                self.settings_open = false;
-                self.clear_theme_preview();
-                self.sync_terminal_focus();
+                self.close_settings();
+            }
+            Message::SettingsEscape => {
+                if !self.theme_editor.handle_escape() {
+                    self.close_settings();
+                }
             }
             Message::SelectTheme(theme_id) => {
                 self.select_theme(&theme_id);
             }
             Message::PreviewThemeEnter(theme_id) => {
-                self.preview_theme_id = Some(theme_id);
-                self.sync_active_theme_live();
+                if !self.theme_editor.has_live_draft() {
+                    self.preview_theme_id = Some(theme_id);
+                    self.sync_active_theme_live();
+                }
             }
             Message::PreviewThemeExit(theme_id) => {
                 if self.preview_theme_id.as_deref() == Some(theme_id.as_str()) {
@@ -814,6 +826,9 @@ impl OrbitApp {
                 if self.theme_watcher.poll() {
                     self.reload_themes_from_disk();
                 }
+            }
+            Message::ThemeEditor(editor_msg) => {
+                return self.handle_theme_editor_message(editor_msg);
             }
             Message::SetFontFamilyInput(font_name) => {
                 self.settings_font_input = font_name.clone();
@@ -870,6 +885,11 @@ impl OrbitApp {
                 let size_changed = (self.config.font_size - defaults.font_size).abs() >= 0.01;
                 self.config = defaults;
                 self.preview_theme_id = None;
+                let default_theme = self
+                    .theme_catalog
+                    .resolve_or_default(self.config.theme.as_str())
+                    .clone();
+                self.theme_editor.sync_to_theme(&default_theme);
                 self.settings_font_input = self.config.font_family.clone();
                 self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
                 self.settings_vault_input.clear();
@@ -4050,13 +4070,17 @@ impl OrbitApp {
         .spacing(10)
         .align_y(Alignment::Center);
 
-        // Theme section with live hover preview and TOML hot-reload
-        let theme_status_label = if self.preview_theme_id.is_some() {
+        // Theme section with live hover preview, inline color editor, and TOML hot-reload
+        let is_draft_preview = self.theme_editor.has_live_draft();
+        let theme_status_label = if is_draft_preview {
+            format!("Rascunho ao vivo: {}", self.active_theme_name)
+        } else if self.preview_theme_id.is_some() {
             format!("Preview ao vivo: {}", self.active_theme_name)
         } else {
             format!("Ativo: {}", self.active_theme_name)
         };
 
+        let editor_open = self.theme_editor.is_open();
         let theme_header = row![
             text("TEMA")
                 .size(10)
@@ -4064,12 +4088,41 @@ impl OrbitApp {
                 .color(tokens.text_muted),
             container(text(theme_status_label).size(10).font(tokens.font_medium()),)
                 .padding([2, 7])
-                .style(theme::status_badge(if self.preview_theme_id.is_some() {
-                    tokens.warning
-                } else {
-                    tokens.accent
-                })),
+                .style(theme::status_badge(
+                    if is_draft_preview || self.preview_theme_id.is_some() {
+                        tokens.warning
+                    } else {
+                        tokens.accent
+                    }
+                )),
             horizontal_space(),
+            button(
+                row![
+                    icons::icon(
+                        Icon::Edit,
+                        11.0,
+                        if editor_open {
+                            tokens.accent
+                        } else {
+                            tokens.text_secondary
+                        },
+                    ),
+                    ui_text(
+                        if editor_open {
+                            "Fechar editor"
+                        } else {
+                            "Personalizar"
+                        },
+                        tokens,
+                    )
+                    .size(11),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .style(theme::choice_button(editor_open))
+            .on_press(Message::ThemeEditor(ThemeEditorMessage::ToggleOpen)),
             button(
                 row![
                     icons::icon(Icon::Refresh, 11.0, tokens.text_secondary),
@@ -4082,7 +4135,7 @@ impl OrbitApp {
             .style(theme::secondary_button)
             .on_press(Message::ReloadThemesNow),
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Alignment::Center);
 
         let themes = self.theme_catalog.themes();
@@ -4141,6 +4194,12 @@ impl OrbitApp {
                 .width(Length::Fill)
                 .style(theme::status_badge(tokens.warning)),
             );
+        }
+
+        if self.theme_editor.is_open() {
+            theme_col = theme_col
+                .push(horizontal_rule(1).style(theme::subtle_rule))
+                .push(self.theme_editor.view(tokens).map(Message::ThemeEditor));
         }
 
         let theme_section = container(theme_col)
@@ -4973,7 +5032,7 @@ impl OrbitApp {
         match shortcut {
             AppShortcut::ToggleCommandPalette => {
                 self.agent_picker_open = false;
-                self.settings_open = false;
+                self.close_settings();
                 self.clear_theme_preview();
                 if self.palette.toggle() {
                     self.sync_terminal_focus();
@@ -4984,9 +5043,7 @@ impl OrbitApp {
             }
             AppShortcut::ToggleSettings => {
                 if self.settings_open {
-                    self.settings_open = false;
-                    self.clear_theme_preview();
-                    self.sync_terminal_focus();
+                    self.close_settings();
                 } else {
                     self.open_settings();
                 }
@@ -5197,6 +5254,11 @@ impl OrbitApp {
         self.agent_picker_open = false;
         self.new_workspace_form_open = false;
         self.reload_themes_from_disk();
+        let active_theme = self
+            .theme_catalog
+            .resolve_or_default(self.config.theme.as_str())
+            .clone();
+        self.theme_editor.sync_to_theme(&active_theme);
         self.settings_font_input = self.config.font_family.clone();
         self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
         self.settings_vault_input.clear();
@@ -5205,12 +5267,28 @@ impl OrbitApp {
         self.sync_terminal_focus();
     }
 
+    fn close_settings(&mut self) {
+        if !self.settings_open && !self.theme_editor.is_open() {
+            return;
+        }
+        self.settings_open = false;
+        let saved_theme = self
+            .theme_catalog
+            .resolve_or_default(self.config.theme.as_str())
+            .clone();
+        self.theme_editor.close_and_discard(&saved_theme);
+        self.preview_theme_id = None;
+        self.sync_active_theme_live();
+        self.sync_terminal_focus();
+    }
+
     fn select_theme(&mut self, theme_id: &str) {
-        let resolved_id = self.theme_catalog.resolve_or_default(theme_id).id.clone();
-        let next = ThemeSelection::new(&resolved_id);
+        let resolved = self.theme_catalog.resolve_or_default(theme_id).clone();
+        let next = ThemeSelection::new(&resolved.id);
         let changed = self.config.theme != next;
         self.config.theme = next;
         self.preview_theme_id = None;
+        self.theme_editor.sync_to_theme(&resolved);
         self.sync_active_theme_live();
         if changed {
             self.persist_config();
@@ -5246,18 +5324,257 @@ impl OrbitApp {
                 self.preview_theme_id = None;
             }
         }
+        if !self.theme_editor.is_dirty() {
+            let active = self
+                .theme_catalog
+                .resolve_or_default(self.config.theme.as_str())
+                .clone();
+            self.theme_editor.sync_to_theme(&active);
+        }
         self.sync_active_theme_live();
     }
 
-    fn sync_active_theme_live(&mut self) {
+    /// Reload catalog after an in-app theme write and mark the watcher so our own save does not
+    /// bounce back as an external change.
+    fn reload_themes_after_internal_write(&mut self) {
+        self.theme_catalog = ThemeCatalog::load_from_dir(self.theme_watcher.themes_dir());
+        self.theme_watcher.mark_internal_write();
+        self.palette.set_themes(self.theme_catalog.themes());
+    }
+
+    fn handle_theme_editor_message(&mut self, msg: ThemeEditorMessage) -> Task<Message> {
+        match msg {
+            ThemeEditorMessage::ToggleOpen => {
+                let current = self
+                    .theme_catalog
+                    .resolve_or_default(self.config.theme.as_str())
+                    .clone();
+                self.preview_theme_id = None;
+                self.theme_editor.toggle_open(&current);
+                self.sync_active_theme_live();
+            }
+            ThemeEditorMessage::HexInputChanged(token, raw) => {
+                if self.theme_editor.on_hex_input(token, raw) {
+                    self.preview_theme_id = None;
+                    self.sync_active_theme_live();
+                }
+            }
+            ThemeEditorMessage::TogglePicker(token) => {
+                self.theme_editor.toggle_picker(token);
+            }
+            ThemeEditorMessage::ClosePicker => {
+                self.theme_editor.close_picker();
+            }
+            ThemeEditorMessage::SelectAnsiToken(token) => {
+                self.theme_editor.select_ansi_token(token);
+            }
+            ThemeEditorMessage::PickerHueChanged(hue) => {
+                if self.theme_editor.update_picker_hue(hue) {
+                    self.preview_theme_id = None;
+                    self.sync_active_theme_live();
+                }
+            }
+            ThemeEditorMessage::PickerSatChanged(sat) => {
+                if self.theme_editor.update_picker_sat(sat) {
+                    self.preview_theme_id = None;
+                    self.sync_active_theme_live();
+                }
+            }
+            ThemeEditorMessage::PickerLightChanged(light) => {
+                if self.theme_editor.update_picker_light(light) {
+                    self.preview_theme_id = None;
+                    self.sync_active_theme_live();
+                }
+            }
+            ThemeEditorMessage::Save => {
+                let themes_dir = self.theme_watcher.themes_dir().to_path_buf();
+                let target_id = self.theme_editor.draft().source_id().to_string();
+                let working = self.theme_editor.draft().working_file().clone();
+                match save_user_theme(&themes_dir, &target_id, &working) {
+                    Ok(saved) => {
+                        self.reload_themes_after_internal_write();
+                        self.config.theme = ThemeSelection::new(&saved.id);
+                        self.persist_config();
+                        self.theme_editor.mark_saved(
+                            saved.id,
+                            saved.name.clone(),
+                            false,
+                            format!("Tema \"{}\" salvo.", saved.name),
+                        );
+                        self.sync_active_theme_live();
+                    }
+                    Err(err) => {
+                        self.theme_editor.set_error(err.to_string());
+                    }
+                }
+            }
+            ThemeEditorMessage::BeginSaveAs => {
+                self.theme_editor.begin_save_as();
+                return text_input::focus(text_input::Id::new("orbit-theme-save-as"));
+            }
+            ThemeEditorMessage::SaveAsNameChanged(name) => {
+                self.theme_editor.set_save_as_name(name);
+            }
+            ThemeEditorMessage::ConfirmSaveAs => {
+                let requested = match self.theme_editor.inline_action() {
+                    ThemeEditorInlineAction::SaveAs(name) => name.clone(),
+                    _ => return Task::none(),
+                };
+                let themes_dir = self.theme_watcher.themes_dir().to_path_buf();
+                let working = self.theme_editor.draft().working_file().clone();
+                match save_as_new_theme(&themes_dir, &working, &requested) {
+                    Ok(saved) => {
+                        self.reload_themes_after_internal_write();
+                        self.config.theme = ThemeSelection::new(&saved.id);
+                        self.persist_config();
+                        self.theme_editor.mark_saved(
+                            saved.id.clone(),
+                            saved.name.clone(),
+                            false,
+                            format!("Salvo como \"{}\" ({}.toml).", saved.name, saved.id),
+                        );
+                        self.sync_active_theme_live();
+                    }
+                    Err(err) => {
+                        self.theme_editor.set_error(err.to_string());
+                    }
+                }
+            }
+            ThemeEditorMessage::Duplicate => {
+                let themes_dir = self.theme_watcher.themes_dir().to_path_buf();
+                let working = self.theme_editor.draft().working_file().clone();
+                let existing_names: std::collections::HashSet<String> = self
+                    .theme_catalog
+                    .themes()
+                    .iter()
+                    .map(|t| t.name.clone())
+                    .collect();
+                match duplicate_theme(&themes_dir, &working, None, &existing_names) {
+                    Ok(saved) => {
+                        self.reload_themes_after_internal_write();
+                        self.config.theme = ThemeSelection::new(&saved.id);
+                        self.persist_config();
+                        self.theme_editor.mark_saved(
+                            saved.id.clone(),
+                            saved.name.clone(),
+                            false,
+                            format!("Duplicado como \"{}\".", saved.name),
+                        );
+                        self.sync_active_theme_live();
+                    }
+                    Err(err) => {
+                        self.theme_editor.set_error(err.to_string());
+                    }
+                }
+            }
+            ThemeEditorMessage::BeginRename => {
+                self.theme_editor.begin_rename();
+                return text_input::focus(text_input::Id::new("orbit-theme-rename"));
+            }
+            ThemeEditorMessage::RenameNameChanged(name) => {
+                self.theme_editor.set_rename_name(name);
+            }
+            ThemeEditorMessage::ConfirmRename => {
+                let new_name = match self.theme_editor.inline_action() {
+                    ThemeEditorInlineAction::Rename(name) => name.clone(),
+                    _ => return Task::none(),
+                };
+                let themes_dir = self.theme_watcher.themes_dir().to_path_buf();
+                let current_id = self.theme_editor.draft().source_id().to_string();
+                let working = self.theme_editor.draft().working_file().clone();
+                match rename_user_theme(&themes_dir, &current_id, &working, &new_name) {
+                    Ok(saved) => {
+                        self.reload_themes_after_internal_write();
+                        self.config.theme = ThemeSelection::new(&saved.id);
+                        self.persist_config();
+                        self.theme_editor.mark_saved(
+                            saved.id,
+                            saved.name.clone(),
+                            false,
+                            format!("Renomeado para \"{}\".", saved.name),
+                        );
+                        self.sync_active_theme_live();
+                    }
+                    Err(err) => {
+                        self.theme_editor.set_error(err.to_string());
+                    }
+                }
+            }
+            ThemeEditorMessage::RequestDelete => {
+                self.theme_editor.request_delete();
+            }
+            ThemeEditorMessage::ConfirmDelete => {
+                let themes_dir = self.theme_watcher.themes_dir().to_path_buf();
+                let target_id = self.theme_editor.draft().source_id().to_string();
+                let deleted_name = self.theme_editor.draft().name().to_string();
+                match delete_user_theme(&themes_dir, &target_id) {
+                    Ok(()) => {
+                        self.reload_themes_after_internal_write();
+                        let fallback = self
+                            .theme_catalog
+                            .resolve_or_default(DEFAULT_THEME_ID)
+                            .clone();
+                        self.config.theme = ThemeSelection::new(&fallback.id);
+                        self.persist_config();
+                        self.theme_editor.sync_to_theme(&fallback);
+                        self.theme_editor
+                            .set_info(format!("Tema \"{deleted_name}\" excluído."));
+                        self.sync_active_theme_live();
+                    }
+                    Err(err) => {
+                        self.theme_editor.set_error(err.to_string());
+                    }
+                }
+            }
+            ThemeEditorMessage::CancelInlineAction => {
+                self.theme_editor.cancel_inline_action();
+            }
+            ThemeEditorMessage::Discard => {
+                self.theme_editor.discard();
+                self.preview_theme_id = None;
+                self.sync_active_theme_live();
+            }
+            ThemeEditorMessage::ResetDefault => {
+                if self.theme_editor.draft().source_is_builtin() {
+                    let default_theme = self
+                        .theme_catalog
+                        .resolve_or_default(DEFAULT_THEME_ID)
+                        .clone();
+                    let next = ThemeSelection::new(&default_theme.id);
+                    let changed = self.config.theme != next;
+                    self.config.theme = next;
+                    self.preview_theme_id = None;
+                    self.theme_editor.sync_to_theme(&default_theme);
+                    self.sync_active_theme_live();
+                    if changed {
+                        self.persist_config();
+                    }
+                } else {
+                    self.theme_editor.reset_to_default();
+                    self.preview_theme_id = None;
+                    self.sync_active_theme_live();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn effective_active_theme(&self) -> ResolvedTheme {
+        if self.settings_open && self.theme_editor.has_live_draft() {
+            return self.theme_editor.draft().resolve_preview();
+        }
         let target_id = self
             .preview_theme_id
             .as_deref()
             .unwrap_or(self.config.theme.as_str());
-        let resolved = self.theme_catalog.resolve_or_default(target_id);
+        self.theme_catalog.resolve_or_default(target_id).clone()
+    }
+
+    fn sync_active_theme_live(&mut self) {
+        let resolved = self.effective_active_theme();
         let next_id = resolved.id.clone();
         let next_name = resolved.name.clone();
-        let next_tokens = ThemeTokens::from_resolved(resolved);
+        let next_tokens = ThemeTokens::from_resolved(&resolved);
 
         if self.active_theme_id != next_id
             || self.active_theme_name != next_name
@@ -5271,14 +5588,10 @@ impl OrbitApp {
     }
 
     fn apply_config_live(&mut self, resize_terminals: bool) {
-        let target_id = self
-            .preview_theme_id
-            .as_deref()
-            .unwrap_or(self.config.theme.as_str());
-        let resolved = self.theme_catalog.resolve_or_default(target_id);
+        let resolved = self.effective_active_theme();
         self.active_theme_id = resolved.id.clone();
         self.active_theme_name = resolved.name.clone();
-        self.active_tokens = ThemeTokens::from_resolved(resolved);
+        self.active_tokens = ThemeTokens::from_resolved(&resolved);
 
         self.appearance =
             TerminalAppearance::from_config_and_tokens(&self.config, self.active_tokens);
@@ -8448,7 +8761,7 @@ fn listen_settings_events(
                 return Some(Message::CloseSettings);
             }
             match key {
-                Key::Named(Named::Escape) => Some(Message::CloseSettings),
+                Key::Named(Named::Escape) => Some(Message::SettingsEscape),
                 _ => None,
             }
         }

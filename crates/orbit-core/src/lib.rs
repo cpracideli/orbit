@@ -3,6 +3,7 @@ pub mod links;
 pub mod notes;
 pub mod storage;
 pub mod theme;
+pub mod theme_editor;
 
 pub use agent::{
     detect_agents, detect_agents_from_env, detect_agents_in_dirs, is_meaningful_agent_output,
@@ -32,12 +33,19 @@ pub use storage::{
     STATE_FILE_NAME, STATE_SCHEMA_VERSION, THEMES_DIR_NAME,
 };
 pub use theme::{
-    builtin_theme_files, normalize_theme_id, seed_builtin_themes_if_empty, HexColor, ResolvedTheme,
-    ThemeAccentConfig, ThemeAnsiConfig, ThemeAppearance, ThemeCatalog, ThemeColorsConfig,
-    ThemeFile, ThemeLoadError, ThemeSelection, ThemeSemanticConfig, ThemeTerminalConfig,
-    ThemeTextConfig, ThemeUiConfig, ThemeWatcher, BUILTIN_THEME_IDS, DEFAULT_THEME_ID,
-    DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY, LIGHT_THEME_ID, MAX_THEME_RADIUS,
-    MIN_THEME_RADIUS,
+    builtin_theme_file, builtin_theme_files, is_builtin_theme_id, normalize_theme_id,
+    seed_builtin_themes_if_empty, HexColor, ResolvedTheme, ThemeAccentConfig, ThemeAnsiConfig,
+    ThemeAppearance, ThemeCatalog, ThemeColorsConfig, ThemeFile, ThemeLoadError, ThemeSelection,
+    ThemeSemanticConfig, ThemeTerminalConfig, ThemeTextConfig, ThemeUiConfig, ThemeWatcher,
+    BUILTIN_THEME_IDS, DEFAULT_THEME_ID, DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY,
+    LIGHT_THEME_ID, MAX_THEME_RADIUS, MIN_THEME_RADIUS,
+};
+pub use theme_editor::{
+    collect_disk_theme_ids, delete_user_theme, duplicate_theme, load_theme_file, rename_user_theme,
+    resolve_unique_theme_id, resolve_unique_theme_id_in_dir, save_as_new_theme, save_user_theme,
+    suggested_copy_name, ContrastWarning, SavedTheme, ThemeColorToken, ThemeDraft,
+    ThemeOperationError, ThemeTokenGroup, ALL_THEME_COLOR_TOKENS, ANSI_BRIGHT_TOKENS,
+    ANSI_NORMAL_TOKENS, INTERFACE_TOKENS, TERMINAL_TOKENS, WCAG_AA_MIN_CONTRAST,
 };
 
 use std::path::PathBuf;
