@@ -1,0 +1,11 @@
+[package]
+name = "orbit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+iced.workspace = true
+orbit-core.workspace = true
+orbit-pty.workspace = true

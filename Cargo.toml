@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/orbit-core",
+    "crates/orbit-pty",
+    "apps/orbit",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/cpracideli/orbit"
+
+[workspace.dependencies]
+orbit-core = { path = "crates/orbit-core" }
+orbit-pty = { path = "crates/orbit-pty" }
+chrono = { version = "0.4", features = ["serde"] }
+iced = { version = "0.13", features = ["tokio"] }
+portable-pty = "0.8"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+vte = "0.13"

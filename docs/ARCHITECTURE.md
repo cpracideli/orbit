@@ -1,0 +1,58 @@
+# Orbit Architecture
+
+Orbit is structured as a Cargo workspace with three focused packages. The goal is to keep the initial implementation 100% local, fast, and native while preserving clean seams for future remote execution and agent orchestration.
+
+## Crate Boundaries
+
+```text
++-------------------------------------------------------+
+|  apps/orbit (Iced 0.13 Native Desktop UI)             |
+|  - Dark theme, sidebar, block list, command composer  |
+|  - Polls active PTY sessions and updates domain state |
++--------------------------+----------------------------+
+                           |
+           +---------------+---------------+
+           |                               |
+           v                               v
++---------------------+         +-----------------------+
+| crates/orbit-core   |         | crates/orbit-pty      |
+| - Workspace         |         | - portable-pty spawn  |
+| - Session / Kind    |         | - Default OS shell    |
+| - CommandBlock      |         | - Reader thread/mpsc  |
+| - BlockStatus       |         | - OSC 133 vte parser  |
+| - OrbitEvent        |         +-----------------------+
++---------------------+
+```
+
+### 1. `crates/orbit-core`
+
+Pure Rust domain logic with zero OS, PTY, or GUI dependencies:
+
+- **`Workspace`**: groups sessions under a working directory (`cwd`).
+- **`Session` & `SessionKind`**: distinguishes interactive `Shell` sessions from `Agent` sessions and owns the ordered list of `CommandBlock`s.
+- **`CommandBlock` & `BlockStatus`**: captures each command, its accumulated output, timestamps, and lifecycle (`Pending`, `Running`, `Succeeded`, `Failed(i32)`).
+- **`OrbitEvent`**: serializable event enum (`serde`) describing prompt, command, output, exit, and error transitions. `Session::apply_event` applies events deterministically.
+
+### 2. `crates/orbit-pty`
+
+Local execution engine built on `portable-pty` and `vte`:
+
+- **`default_shell()`**: detects `pwsh.exe` / `powershell.exe` / `cmd.exe` on Windows and `$SHELL` / `/bin/bash` / `/bin/sh` on Unix systems.
+- **`LocalPtySession`**: opens a native PTY, spawns the shell in the session working directory, writes commands and interrupts (`Ctrl+C`), supports resizing, and runs a dedicated reader thread pushing parsed `PtyEvent`s over an `mpsc` channel.
+- **`Osc133Parser`**: wraps `vte::Parser` to decode OSC 133 semantic markers (`A` prompt start, `B` command start, `C` command executed, `D;exit_code` command finished) and strip raw ANSI CSI sequences into clean text chunks.
+
+### 3. `apps/orbit`
+
+Native desktop client built with **Iced 0.13**:
+
+- Owns the workspace/session list (`orbit-core`) and maps each session ID to a `LocalPtySession` (`orbit-pty`).
+- Uses a lightweight periodic subscription (`40ms`) to drain non-blocking PTY events without stalling UI rendering.
+- Keeps UI styling isolated in `theme.rs` with zero emojis and clear status indicators.
+
+## Preparing for Future Remote Support
+
+Because `orbit-core` is completely decoupled from `orbit-pty` and `apps/orbit`, adding remote workspaces later does not require rewriting the UI or domain model:
+
+1. **Event-driven state**: `OrbitEvent` already derives `Serialize` and `Deserialize`, so the same event stream can travel over local channels, SSH tunnels, QUIC, or WebSockets.
+2. **Swappable session transport**: `apps/orbit` interacts with sessions through command submission, interrupts, resize, and event draining. Introducing a `SessionTransport` trait allows `LocalPtySession` and a future `RemoteSession` (talking to an `orbit-daemon` on a remote host) to coexist side by side inside the same workspace UI.
+3. **Headless daemon reuse**: a future `orbit-daemon` binary can reuse `orbit-core` and `orbit-pty` directly on a remote Linux/macOS/Windows server without pulling in any Iced or graphics dependencies.
