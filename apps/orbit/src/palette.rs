@@ -1,7 +1,10 @@
 use std::borrow::Cow;
+use std::path::PathBuf;
 
 use iced::widget::text_input;
 use orbit_core::{AgentKind, DetectedAgent, ResolvedTheme};
+
+use crate::editor::resolve_workspace_file_query;
 
 /// Extensible command catalog for Orbit's Command Palette (`Ctrl+K`) and shortcuts.
 ///
@@ -30,6 +33,11 @@ pub enum Command {
     NewWorkspace,
     OpenSettings,
     SelectTheme(String),
+    QuickOpenFile,
+    OpenFileDialog,
+    SaveFile,
+    FindInFile,
+    OpenWorkspaceFile { path: PathBuf, line: Option<usize> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +202,34 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Settings",
         shortcut: Some("Ctrl+,"),
         keywords: "settings configuracoes preferences preferencias theme tema font fonte shell",
+    },
+    StaticCommand {
+        command: Command::QuickOpenFile,
+        title: "Ir para arquivo (Quick Open)...",
+        category: "Files",
+        shortcut: Some("Ctrl+P"),
+        keywords: "open file quick open buscar arquivo fuzzy abrir editar",
+    },
+    StaticCommand {
+        command: Command::OpenFileDialog,
+        title: "Abrir arquivo (diálogo do sistema)...",
+        category: "Files",
+        shortcut: Some("Ctrl+O"),
+        keywords: "open file dialog abrir arquivo selecionar disco editor",
+    },
+    StaticCommand {
+        command: Command::SaveFile,
+        title: "Salvar arquivo",
+        category: "Editor",
+        shortcut: Some("Ctrl+S"),
+        keywords: "save file salvar arquivo gravar editor",
+    },
+    StaticCommand {
+        command: Command::FindInFile,
+        title: "Buscar no arquivo",
+        category: "Editor",
+        shortcut: Some("Ctrl+F"),
+        keywords: "find search buscar procurar texto arquivo editor",
     },
 ];
 
@@ -495,6 +531,7 @@ pub struct CommandPalette {
     input_id: text_input::Id,
     detected_agents: Vec<DetectedAgent>,
     themes: Vec<ThemePaletteEntry>,
+    workspace_root: Option<PathBuf>,
     commands: Vec<CommandDescriptor>,
 }
 
@@ -513,6 +550,7 @@ impl CommandPalette {
             input_id: text_input::Id::unique(),
             detected_agents: Vec::new(),
             themes: Vec::new(),
+            workspace_root: None,
             commands: static_commands(),
         }
     }
@@ -535,6 +573,10 @@ impl CommandPalette {
     pub fn set_themes(&mut self, themes: &[ResolvedTheme]) {
         self.themes = themes.iter().map(ThemePaletteEntry::from).collect();
         self.rebuild_commands();
+    }
+
+    pub fn set_workspace_root(&mut self, root: PathBuf) {
+        self.workspace_root = Some(root);
     }
 
     pub fn is_open(&self) -> bool {
@@ -581,8 +623,33 @@ impl CommandPalette {
         self.selected_index = 0;
     }
 
-    pub fn filtered_commands(&self) -> Vec<&CommandDescriptor> {
-        filter_commands(&self.commands, &self.query)
+    pub fn filtered_commands(&self) -> Vec<CommandDescriptor> {
+        let mut results: Vec<CommandDescriptor> = filter_commands(&self.commands, &self.query)
+            .into_iter()
+            .cloned()
+            .collect();
+
+        if let Some(root) = self.workspace_root.as_deref() {
+            if let Some((path, rel_display, line)) = resolve_workspace_file_query(&self.query, root)
+            {
+                let title = match line {
+                    Some(ln) => format!("Abrir arquivo: {rel_display}:{ln}"),
+                    None => format!("Abrir arquivo: {rel_display}"),
+                };
+                results.insert(
+                    0,
+                    CommandDescriptor {
+                        command: Command::OpenWorkspaceFile { path, line },
+                        title: Cow::Owned(title),
+                        category: Cow::Borrowed("Files"),
+                        shortcut: Some(Cow::Borrowed("Enter")),
+                        keywords: Cow::Borrowed("open file abrir arquivo editor"),
+                    },
+                );
+            }
+        }
+
+        results
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -811,5 +878,32 @@ mod tests {
         palette.set_detected_agents(&[]);
         assert_eq!(palette.selected_index(), STATIC_COMMANDS.len() - 1);
         assert!(palette.selected_command().is_some());
+    }
+
+    #[test]
+    fn palette_resolves_workspace_relative_file_paths_with_optional_line() {
+        let dir = std::env::temp_dir().join(format!("orbit-palette-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let target = dir.join("src/hello.rs");
+        std::fs::write(&target, "fn main() {}\n").unwrap();
+
+        let mut palette = CommandPalette::new();
+        palette.set_workspace_root(dir.clone());
+        palette.open();
+        palette.set_query("src/hello.rs:1".to_string());
+
+        let items = palette.filtered_commands();
+        assert!(!items.is_empty());
+        assert_eq!(items[0].title, "Abrir arquivo: src/hello.rs:1");
+        assert_eq!(
+            items[0].command,
+            Command::OpenWorkspaceFile {
+                path: target,
+                line: Some(1),
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

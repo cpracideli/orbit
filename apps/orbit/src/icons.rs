@@ -27,15 +27,10 @@ pub enum Icon {
     Blocks,
     Alert,
     Keyboard,
-    #[allow(dead_code)]
     File,
-    #[allow(dead_code)]
     Save,
-    #[allow(dead_code)]
     Search,
-    #[allow(dead_code)]
     ChevronUp,
-    #[allow(dead_code)]
     ChevronDown,
 }
 

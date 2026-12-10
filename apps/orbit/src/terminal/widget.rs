@@ -53,6 +53,10 @@ pub enum TerminalEvent {
     },
     SelectionClear,
     SelectBlockAtLine(i64),
+    CtrlClick {
+        col: usize,
+        row: usize,
+    },
 }
 
 #[derive(Default)]
@@ -64,6 +68,7 @@ struct WidgetState {
     click_count: u8,
     last_resized: Option<(SessionId, u16, u16)>,
     scroll_accum_y: f32,
+    modifiers: keyboard::Modifiers,
 }
 
 /// Custom Iced widget rendering a real `alacritty_terminal` grid via cached canvas geometry.
@@ -209,11 +214,27 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         match event {
             Event::Window(window::Event::Unfocused) => {
                 state.dragging = false;
+                state.modifiers = keyboard::Modifiers::empty();
+                event::Status::Ignored
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                state.modifiers = modifiers;
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(pos) = cursor.position_over(bounds) {
                     let (col, row, side) = self.position_to_cell(bounds, pos);
+
+                    // Ctrl+click (Cmd+click on macOS) opens path:line references in the editor.
+                    if (state.modifiers.control() || state.modifiers.command())
+                        && !state.modifiers.alt()
+                    {
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::CtrlClick { col, row },
+                        ));
+                        return event::Status::Captured;
+                    }
 
                     // Clicking the colored left gutter in Blocks Mode selects that block.
                     if self.effective_blocks_mode()
@@ -331,13 +352,17 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 text,
                 ..
             }) => {
+                state.modifiers = modifiers;
                 // Only the focused pane accepts keyboard input, and app shortcuts always win over PTY.
                 // Block navigation shortcuts (Ctrl+Up/Down) only intercept when Blocks Mode is active.
+                // Editor-only shortcuts (Ctrl+S/Ctrl+F) flow straight through to the PTY.
                 if !self.focused {
                     return event::Status::Ignored;
                 }
                 if let Some(sc) = crate::shortcuts::match_shortcut(&key, &modified_key, modifiers) {
-                    if !sc.is_block_navigation() || self.effective_blocks_mode() {
+                    let should_intercept = !sc.is_editor_only()
+                        && (!sc.is_block_navigation() || self.effective_blocks_mode());
+                    if should_intercept {
                         return event::Status::Ignored;
                     }
                 }
@@ -363,14 +388,19 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
 
     fn mouse_interaction(
         &self,
-        _tree: &Tree,
+        tree: &Tree,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
         if cursor.is_over(layout.bounds()) {
-            mouse::Interaction::Text
+            let state = tree.state.downcast_ref::<WidgetState>();
+            if (state.modifiers.control() || state.modifiers.command()) && !state.modifiers.alt() {
+                mouse::Interaction::Pointer
+            } else {
+                mouse::Interaction::Text
+            }
         } else {
             mouse::Interaction::default()
         }

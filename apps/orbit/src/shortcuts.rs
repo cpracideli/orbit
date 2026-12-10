@@ -18,6 +18,10 @@ pub enum AppShortcut {
     ToggleBlocksMode,
     SelectPrevBlock,
     SelectNextBlock,
+    QuickOpenFile,
+    OpenFileDialog,
+    SaveFile,
+    FindInFile,
 }
 
 impl AppShortcut {
@@ -27,6 +31,14 @@ impl AppShortcut {
     /// chords pass through to the PTY instead of being consumed by the app.
     pub fn is_block_navigation(self) -> bool {
         matches!(self, Self::SelectPrevBlock | Self::SelectNextBlock)
+    }
+
+    /// Returns `true` for shortcuts that only apply to text editor tabs (`Ctrl+S` / `Ctrl+F`).
+    ///
+    /// When a terminal tab is focused, these chords pass through directly to the PTY so
+    /// shell readline and TUI apps keep their native bindings.
+    pub fn is_editor_only(self) -> bool {
+        matches!(self, Self::SaveFile | Self::FindInFile)
     }
 }
 
@@ -88,6 +100,18 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
     }
     if is_char_key(key, modified_key, 'k') {
         return Some(AppShortcut::ToggleCommandPalette);
+    }
+    if is_char_key(key, modified_key, 'p') {
+        return Some(AppShortcut::QuickOpenFile);
+    }
+    if is_char_key(key, modified_key, 'o') {
+        return Some(AppShortcut::OpenFileDialog);
+    }
+    if is_char_key(key, modified_key, 's') {
+        return Some(AppShortcut::SaveFile);
+    }
+    if is_char_key(key, modified_key, 'f') {
+        return Some(AppShortcut::FindInFile);
     }
     if is_char_key(key, modified_key, ',') {
         return Some(AppShortcut::ToggleSettings);
@@ -208,6 +232,28 @@ mod tests {
         assert!(AppShortcut::SelectPrevBlock.is_block_navigation());
         assert!(AppShortcut::SelectNextBlock.is_block_navigation());
         assert!(!AppShortcut::ToggleBlocksMode.is_block_navigation());
+
+        // Editor & file shortcuts
+        assert_eq!(
+            match_shortcut(&char_key("p"), &char_key("p"), ctrl),
+            Some(AppShortcut::QuickOpenFile)
+        );
+        assert_eq!(
+            match_shortcut(&char_key("o"), &char_key("o"), ctrl),
+            Some(AppShortcut::OpenFileDialog)
+        );
+        assert_eq!(
+            match_shortcut(&char_key("s"), &char_key("s"), ctrl),
+            Some(AppShortcut::SaveFile)
+        );
+        assert_eq!(
+            match_shortcut(&char_key("f"), &char_key("f"), ctrl),
+            Some(AppShortcut::FindInFile)
+        );
+        assert!(AppShortcut::SaveFile.is_editor_only());
+        assert!(AppShortcut::FindInFile.is_editor_only());
+        assert!(!AppShortcut::QuickOpenFile.is_editor_only());
+        assert!(!AppShortcut::OpenFileDialog.is_editor_only());
     }
 
     #[test]

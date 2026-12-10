@@ -5,6 +5,12 @@ All notable changes to **Orbit** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Native file editor**: mixed file and terminal tabs; Iced `text_editor` with syntax highlighting and line numbers; `Ctrl+S`, `Ctrl+F`, save/close confirmation, `.gitignore`-aware fuzzy workspace search (`Ctrl+P`), native file picker (`Ctrl+O`), Command Palette path opening (`Ctrl+K`), and Ctrl+click terminal path links. Open file tabs are persisted with workspace state.
+- **Editor navigation limitation**: Iced 0.13 does not expose absolute cursor positioning, so navigation scrolls to any line but only positions/selects the cursor within the first 4,000 lines. Above that limit, the target line is indicated in the gutter while the cursor remains where it was. Ctrl+click only opens a recognized path token under the clicked terminal cell when it resolves to an existing file.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

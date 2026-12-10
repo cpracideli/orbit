@@ -3,7 +3,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use iced::font::{Family, Stretch, Style as FontStyle, Weight};
-use iced::widget::{button, container, pane_grid, rule, scrollable, text_input};
+use iced::widget::{button, container, pane_grid, rule, scrollable, text_editor, text_input};
 use iced::{theme::Palette, Background, Border, Color, Font, Shadow, Theme, Vector};
 use orbit_core::{HexColor, ResolvedTheme, DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY};
 use orbit_term::TerminalPalette;
@@ -1004,6 +1004,64 @@ pub fn status_dot(color: Color, size: f32) -> impl Fn(&Theme) -> container::Styl
             color: Color::TRANSPARENT,
             width: 0.0,
             radius: (size / 2.0).into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn code_editor_style(theme: &Theme, _status: text_editor::Status) -> text_editor::Style {
+    let t = tokens_from_theme(theme);
+    text_editor::Style {
+        background: Background::Color(t.bg_root),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 0.0.into(),
+        },
+        icon: t.text_muted,
+        placeholder: t.text_muted,
+        value: t.text_primary,
+        selection: with_alpha(t.accent, if t.is_light { 0.25 } else { 0.34 }),
+    }
+}
+
+pub fn editor_find_bar(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.bg_sidebar)),
+        border: Border {
+            color: t.border_subtle,
+            width: 0.0,
+            radius: 0.0.into(),
+        },
+        text_color: Some(t.text_primary),
+        ..Default::default()
+    }
+}
+
+pub fn editor_root_container(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.bg_root)),
+        text_color: Some(t.text_primary),
+        ..Default::default()
+    }
+}
+
+pub fn danger_button(theme: &Theme, status: button::Status) -> button::Style {
+    let t = tokens_from_theme(theme);
+    let bg = match status {
+        button::Status::Hovered => with_alpha(t.danger, 0.22),
+        button::Status::Pressed => with_alpha(t.danger, 0.32),
+        _ => with_alpha(t.danger, 0.14),
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: t.danger,
+        border: Border {
+            color: with_alpha(t.danger, 0.55),
+            width: 1.0,
+            radius: t.radius_sm().into(),
         },
         ..Default::default()
     }

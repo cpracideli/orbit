@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -79,6 +77,10 @@ pub struct EditorDocument {
     pub find_input_id: text_input::Id,
     pub highlight_line: Option<usize>,
     pub status_notice: Option<String>,
+    /// Last known vertical scroll offset of the editor viewport (px).
+    pub viewport_y: f32,
+    /// Last known height of the editor viewport (px); `0.0` until the first scroll event.
+    pub viewport_h: f32,
     dirty: bool,
 }
 
@@ -152,6 +154,8 @@ impl EditorDocument {
             find_input_id: text_input::Id::unique(),
             highlight_line: None,
             status_notice: None,
+            viewport_y: 0.0,
+            viewport_h: 0.0,
             dirty: false,
         };
         doc.saved_text = doc.serialize_text();
@@ -230,7 +234,8 @@ impl EditorDocument {
             .map_err(|err| format!("Erro ao salvar {}: {err}", self.path.display()))?;
         self.saved_text = serialized;
         self.dirty = false;
-        self.status_notice = Some("Salvo".to_string());
+        // The status bar already shows a "Salvo" state badge; keep notices for other messages.
+        self.status_notice = None;
         Ok(())
     }
 
@@ -358,6 +363,25 @@ impl EditorDocument {
         self.focus_current_match(line_height_px)
     }
 
+    /// Scroll offset needed to keep the cursor line inside the last known viewport, if any.
+    ///
+    /// Iced 0.13's `text_editor` sized with `Length::Shrink` inside an outer `scrollable`
+    /// (needed to keep the line-number gutter aligned) cannot auto-scroll on keyboard
+    /// navigation, so the app nudges the outer scrollable after each non-mouse action.
+    pub fn cursor_scroll_adjustment(
+        &self,
+        line_height_px: f32,
+        padding_top: f32,
+    ) -> Option<scrollable::AbsoluteOffset> {
+        cursor_scroll_adjustment(
+            self.cursor_position().0,
+            line_height_px,
+            padding_top,
+            self.viewport_y,
+            self.viewport_h,
+        )
+    }
+
     /// Unique sorted 0-based line indices that contain at least one search match.
     pub fn match_lines(&self) -> Vec<usize> {
         let mut lines = Vec::new();
@@ -368,6 +392,32 @@ impl EditorDocument {
         }
         lines
     }
+}
+
+/// Pure helper behind [`EditorDocument::cursor_scroll_adjustment`]: returns a new vertical
+/// offset when `cursor_line` falls outside `[viewport_y, viewport_y + viewport_h]`,
+/// keeping one line of context. Returns `None` when the viewport is unknown or already fits.
+pub fn cursor_scroll_adjustment(
+    cursor_line: usize,
+    line_height_px: f32,
+    padding_top: f32,
+    viewport_y: f32,
+    viewport_h: f32,
+) -> Option<scrollable::AbsoluteOffset> {
+    if viewport_h <= 0.0 || line_height_px <= 0.0 {
+        return None;
+    }
+    let top = padding_top + cursor_line as f32 * line_height_px;
+    let bottom = top + line_height_px;
+    if top < viewport_y {
+        let y = (top - line_height_px).max(0.0);
+        return Some(scrollable::AbsoluteOffset { x: 0.0, y });
+    }
+    if bottom > viewport_y + viewport_h {
+        let y = (bottom + line_height_px - viewport_h).max(0.0);
+        return Some(scrollable::AbsoluteOffset { x: 0.0, y });
+    }
+    None
 }
 
 /// Compute a comfortable scroll offset showing ~4 lines of context above `target_line`.
@@ -499,6 +549,20 @@ pub fn syntax_theme_for_tokens(tokens: &ThemeTokens) -> highlighter::Theme {
     }
 }
 
+/// Total pixel height of the editor content (also used by the gutter so both stay aligned).
+///
+/// The `text_editor` gets this as a fixed height: with `Length::Shrink` inside a
+/// `scrollable` Iced 0.13 lays the editor out with infinite bounds, which yields NaN
+/// damage regions in the tiny-skia renderer.
+pub fn editor_content_height(
+    line_count: usize,
+    line_height: f32,
+    padding_top: f32,
+    padding_bottom: f32,
+) -> f32 {
+    (line_count.max(1) as f32 * line_height) + padding_top + padding_bottom
+}
+
 /// Compute the pixel width needed for the line-number gutter given `line_count` and `font_size`.
 pub fn gutter_width(line_count: usize, font_size: f32) -> f32 {
     let digits = line_count.max(1).ilog10() as usize + 1;
@@ -525,9 +589,12 @@ pub struct LineNumberGutter {
 impl LineNumberGutter {
     pub fn into_element<'a, Message: 'a>(self) -> Element<'a, Message> {
         let width = gutter_width(self.line_count, self.font_size);
-        let height = (self.line_count.max(1) as f32 * self.line_height)
-            + self.padding_top
-            + self.padding_bottom;
+        let height = editor_content_height(
+            self.line_count,
+            self.line_height,
+            self.padding_top,
+            self.padding_bottom,
+        );
         Canvas::new(self)
             .width(Length::Fixed(width))
             .height(Length::Fixed(height))
@@ -1145,7 +1212,7 @@ mod tests {
         // Saving writes updated buffer and clears dirty flag
         doc.save().expect("save file");
         assert!(!doc.is_dirty());
-        assert_eq!(doc.status_notice.as_deref(), Some("Salvo"));
+        assert_eq!(doc.status_notice, None);
         let on_disk = fs::read_to_string(&file_lf).unwrap();
         assert!(on_disk.starts_with("/fn main()"));
         assert!(on_disk.ends_with('\n'));
@@ -1227,6 +1294,23 @@ mod tests {
         // Wrap backward to index 1
         doc.select_prev_match(18.0).expect("wrap backward");
         assert_eq!(doc.find_current, Some(1));
+    }
+
+    #[test]
+    fn keeps_cursor_line_inside_viewport_with_minimal_scroll() {
+        // Unknown viewport: never scroll.
+        assert_eq!(cursor_scroll_adjustment(50, 20.0, 10.0, 0.0, 0.0), None);
+        // Line 5 (y=110..130) fits in a 0..400 viewport.
+        assert_eq!(cursor_scroll_adjustment(5, 20.0, 10.0, 0.0, 400.0), None);
+        // Line 30 (y=610..630) below a 0..400 viewport: scroll so it is visible + 1 line.
+        let down = cursor_scroll_adjustment(30, 20.0, 10.0, 0.0, 400.0).unwrap();
+        assert!((down.y - 250.0).abs() < f32::EPSILON);
+        // Line 2 (y=50) above a 300..700 viewport: scroll up with 1 line of context.
+        let up = cursor_scroll_adjustment(2, 20.0, 10.0, 300.0, 400.0).unwrap();
+        assert!((up.y - 30.0).abs() < f32::EPSILON);
+        // First line never produces a negative offset.
+        let first = cursor_scroll_adjustment(0, 20.0, 10.0, 100.0, 400.0).unwrap();
+        assert!(first.y >= 0.0);
     }
 
     #[test]

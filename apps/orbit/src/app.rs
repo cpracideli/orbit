@@ -9,29 +9,39 @@ use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
+use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, mouse_area, pane_grid, row,
-    scrollable, stack, text, text_input, vertical_rule, Space,
+    scrollable, stack, text, text_editor, text_input, vertical_rule, Space,
 };
-use iced::{window, Alignment, Color, Element, Length, Padding, Subscription, Task, Theme};
+use iced::{window, Alignment, Color, Element, Length, Padding, Pixels, Subscription, Task, Theme};
 use orbit_core::{
     detect_agents, persist_blocks, resolve_existing_dir, AgentKind, AgentStateMachine, AgentStatus,
     AppConfig, BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, OrbitStorage,
-    PersistedSession, PersistedState, PersistedTab, PersistedWorkspace, ResolvedTheme, Session,
-    SessionId, SessionKind, ThemeCatalog, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId,
-    DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, STATE_SCHEMA_VERSION,
+    PersistedSession, PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace,
+    ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog, ThemeSelection, ThemeWatcher,
+    Workspace, WorkspaceId, DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE,
+    STATE_SCHEMA_VERSION,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use crate::editor::{
+    editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
+    scan_workspace_files, syntax_theme_for_tokens, EditorDocument, FileFinder, LineNumberGutter,
+    WorkspaceFileEntry,
+};
 use crate::icons::{self, Icon};
 use crate::palette::{Command, CommandPalette};
 use crate::shortcuts::{match_shortcut, AppShortcut};
-use crate::tabs::{resolve_tab_title, TabId, TabManager, TerminalTab};
+use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab};
 use crate::terminal::{
     TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
 };
 use crate::theme::{self, ThemeTokens};
+
+/// Top padding (px) inside the editor widget; the line-number gutter mirrors it.
+const EDITOR_PADDING_TOP: f32 = 10.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -103,6 +113,36 @@ pub enum Message {
     FocusAgentNotification(SessionId),
     DismissAgentNotification(SessionId),
 
+    // Built-in Text Editor & File Finder
+    OpenFileDialog,
+    FileDialogPicked(Option<PathBuf>),
+    QuickOpenToggle,
+    QuickOpenClose,
+    QuickOpenQueryChanged(String),
+    QuickOpenMoveSelection(isize),
+    QuickOpenConfirm,
+    QuickOpenIndexed(PathBuf, Vec<WorkspaceFileEntry>),
+    OpenFilePath {
+        path: PathBuf,
+        line: Option<usize>,
+        col: Option<usize>,
+    },
+    SelectFile(FileId),
+    EditorAction(FileId, text_editor::Action),
+    EditorSaveActive,
+    EditorToggleFind,
+    EditorCloseFind,
+    EditorFindQueryChanged(String),
+    EditorFindNext,
+    EditorFindPrev,
+    EditorFindToggleCase,
+    DirtyCloseSaveAndProceed,
+    DirtyCloseDiscardAndProceed,
+    DirtyCloseCancel,
+    EditorScrolled(FileId, scrollable::Viewport),
+    EditorFindSubmit,
+    ModifiersChanged(keyboard::Modifiers),
+
     // Terminal & PTY
     Terminal(SessionId, TerminalEvent),
     ClipboardPaste(SessionId, Option<String>),
@@ -110,6 +150,18 @@ pub enum Message {
     ClearTerminal,
     PtyWakeupReady(mpsc::UnboundedSender<()>),
     PollPty,
+}
+
+#[derive(Debug, Clone)]
+enum DirtyCloseAction {
+    CloseTab {
+        tab_id: TabId,
+        file_id: FileId,
+    },
+    CloseWindow {
+        window_id: window::Id,
+        dirty_files: Vec<FileId>,
+    },
 }
 
 pub struct OrbitApp {
@@ -125,6 +177,10 @@ pub struct OrbitApp {
     workspaces: Vec<Workspace>,
     active_workspace: WorkspaceId,
     workspace_tabs: HashMap<WorkspaceId, TabManager>,
+    editors: HashMap<FileId, EditorDocument>,
+    file_finder: FileFinder,
+    pending_dirty_close: Option<DirtyCloseAction>,
+    modifiers: keyboard::Modifiers,
     ptys: HashMap<SessionId, LocalPtySession>,
     terminals: HashMap<SessionId, TerminalSession>,
     session_status: HashMap<SessionId, String>,
@@ -188,6 +244,7 @@ impl OrbitApp {
 
         let mut workspaces = Vec::new();
         let mut workspace_tabs = HashMap::new();
+        let mut editors = HashMap::new();
         let mut session_display_modes = HashMap::new();
         let mut pending_restores = Vec::new();
         let mut active_workspace = None;
@@ -206,42 +263,55 @@ impl OrbitApp {
                 let mut tab_mgr = TabManager::new();
 
                 for ptab in pws.tabs {
-                    let mut tab_session_ids = Vec::new();
-                    for psess in ptab.sessions {
-                        let sess_cwd = resolve_existing_dir(&psess.cwd, &ws_cwd);
-                        let restored_blocks: Vec<CommandBlock> =
-                            psess.blocks.iter().map(|b| b.to_command_block()).collect();
-                        let session = Session {
-                            id: psess.id,
-                            workspace_id: ws.id,
-                            title: psess.title,
-                            kind: psess.kind,
-                            agent_kind: psess.agent_kind,
-                            cwd: sess_cwd.clone(),
-                            blocks: restored_blocks.clone(),
-                            active_block_id: None,
-                            created_at: Utc::now(),
-                        };
-                        ws.sessions.push(session);
-                        tab_session_ids.push(psess.id);
-                        session_display_modes.insert(psess.id, psess.display_mode);
-                        pending_restores.push(PendingSessionRestore {
-                            session_id: psess.id,
-                            kind: psess.kind,
-                            agent_kind: psess.agent_kind,
-                            cwd: sess_cwd,
-                            blocks: restored_blocks,
-                        });
-                        total_sessions += 1;
-                    }
+                    match ptab.kind {
+                        PersistedTabKind::File => {
+                            if let Some(path) = ptab.file_path {
+                                if let Ok(doc) = EditorDocument::from_file(path) {
+                                    let file_id = doc.id;
+                                    editors.insert(file_id, doc);
+                                    tab_mgr.push_restored_file_tab(file_id);
+                                }
+                            }
+                        }
+                        PersistedTabKind::Terminal => {
+                            let mut tab_session_ids = Vec::new();
+                            for psess in ptab.sessions {
+                                let sess_cwd = resolve_existing_dir(&psess.cwd, &ws_cwd);
+                                let restored_blocks: Vec<CommandBlock> =
+                                    psess.blocks.iter().map(|b| b.to_command_block()).collect();
+                                let session = Session {
+                                    id: psess.id,
+                                    workspace_id: ws.id,
+                                    title: psess.title,
+                                    kind: psess.kind,
+                                    agent_kind: psess.agent_kind,
+                                    cwd: sess_cwd.clone(),
+                                    blocks: restored_blocks.clone(),
+                                    active_block_id: None,
+                                    created_at: Utc::now(),
+                                };
+                                ws.sessions.push(session);
+                                tab_session_ids.push(psess.id);
+                                session_display_modes.insert(psess.id, psess.display_mode);
+                                pending_restores.push(PendingSessionRestore {
+                                    session_id: psess.id,
+                                    kind: psess.kind,
+                                    agent_kind: psess.agent_kind,
+                                    cwd: sess_cwd,
+                                    blocks: restored_blocks,
+                                });
+                                total_sessions += 1;
+                            }
 
-                    if let Some(tab) = TerminalTab::from_persisted(
-                        &tab_session_ids,
-                        ptab.layout.as_ref(),
-                        ptab.active_session_index,
-                        ptab.title,
-                    ) {
-                        tab_mgr.push_restored_tab(tab);
+                            if let Some(tab) = TerminalTab::from_persisted(
+                                &tab_session_ids,
+                                ptab.layout.as_ref(),
+                                ptab.active_session_index,
+                                ptab.title,
+                            ) {
+                                tab_mgr.push_restored_tab(tab);
+                            }
+                        }
                     }
                 }
 
@@ -290,6 +360,9 @@ impl OrbitApp {
         }
 
         let active_workspace_id = active_workspace.expect("at least one workspace exists");
+        if let Some(ws) = workspaces.iter().find(|w| w.id == active_workspace_id) {
+            palette.set_workspace_root(ws.cwd.clone());
+        }
         let workspace_counter = workspaces.len().max(1);
         let session_counter = total_sessions.max(1);
 
@@ -306,6 +379,10 @@ impl OrbitApp {
             workspaces,
             active_workspace: active_workspace_id,
             workspace_tabs,
+            editors,
+            file_finder: FileFinder::new(),
+            pending_dirty_close: None,
+            modifiers: keyboard::Modifiers::empty(),
             ptys: HashMap::new(),
             terminals: HashMap::new(),
             session_status: HashMap::new(),
@@ -358,11 +435,21 @@ impl OrbitApp {
 
     pub fn title(&self) -> String {
         let ws_name = self.active_workspace().map(|w| w.name.as_str());
-        let session_title = self.active_session_id().and_then(|sid| {
-            self.session_ref(sid)
-                .map(|s| self.session_display_title(sid, &s.title))
-        });
-        format_window_title(ws_name, session_title.as_deref())
+        let tab_title = if let Some(file_id) = self.active_file_id() {
+            self.editors.get(&file_id).map(|doc| {
+                if doc.is_dirty() {
+                    format!("* {}", doc.file_name())
+                } else {
+                    doc.file_name()
+                }
+            })
+        } else {
+            self.active_session_id().and_then(|sid| {
+                self.session_ref(sid)
+                    .map(|s| self.session_display_title(sid, &s.title))
+            })
+        };
+        format_window_title(ws_name, tab_title.as_deref())
     }
 
     pub fn theme(&self) -> Theme {
@@ -371,12 +458,18 @@ impl OrbitApp {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let pty_sub = Subscription::run(pty_wakeup_stream);
-        let event_sub = if self.settings_open {
+        let event_sub = if self.pending_dirty_close.is_some() {
+            event::listen_with(listen_dirty_close_events)
+        } else if self.settings_open {
             event::listen_with(listen_settings_events)
         } else if self.agent_picker_open {
             event::listen_with(listen_agent_picker_events)
+        } else if self.file_finder.is_open() {
+            event::listen_with(listen_file_finder_events)
         } else if self.palette.is_open() {
             event::listen_with(listen_palette_events)
+        } else if self.active_editor().is_some_and(|d| d.find_open) {
+            event::listen_with(listen_editor_find_events)
         } else {
             event::listen_with(listen_app_events)
         };
@@ -395,8 +488,14 @@ impl OrbitApp {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::SelectWorkspace(workspace_id) => {
-                if self.workspaces.iter().any(|w| w.id == workspace_id) {
+                if let Some(cwd) = self
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == workspace_id)
+                    .map(|w| w.cwd.clone())
+                {
                     self.active_workspace = workspace_id;
+                    self.palette.set_workspace_root(cwd);
                     self.acknowledge_focused_agent();
                     self.sync_terminal_focus();
                     self.persist_state();
@@ -448,9 +547,12 @@ impl OrbitApp {
                 self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
                 self.persist_state();
+                if self.active_file_id().is_some() {
+                    return focus_code_editor();
+                }
             }
             Message::CloseTab(tab_id) => {
-                self.close_tab(tab_id);
+                self.request_close_tab(tab_id);
             }
             Message::SplitVertical => {
                 self.split_active_pane(pane_grid::Axis::Vertical);
@@ -484,7 +586,11 @@ impl OrbitApp {
             Message::PaletteOpen => {
                 self.agent_picker_open = false;
                 self.settings_open = false;
+                self.file_finder.close();
                 self.clear_theme_preview();
+                if let Some(ws) = self.active_workspace() {
+                    self.palette.set_workspace_root(ws.cwd.clone());
+                }
                 self.palette.open();
                 self.sync_terminal_focus();
                 return text_input::focus(self.palette.input_id());
@@ -493,6 +599,9 @@ impl OrbitApp {
                 self.palette.close();
                 self.clear_theme_preview();
                 self.sync_terminal_focus();
+                if self.active_file_id().is_some() {
+                    return focus_code_editor();
+                }
             }
             Message::PaletteQueryChanged(query) => {
                 self.palette.set_query(query);
@@ -512,15 +621,27 @@ impl OrbitApp {
             }
             Message::WindowFocusChanged(focused) => {
                 self.window_focused = focused;
+                if !focused {
+                    self.modifiers = keyboard::Modifiers::empty();
+                }
                 self.sync_terminal_focus();
             }
             Message::WindowCloseRequested(window_id) => {
-                self.persist_config();
-                self.persist_state();
-                for pty in self.ptys.values() {
-                    pty.close();
+                let dirty_files: Vec<FileId> = self
+                    .editors
+                    .values()
+                    .filter(|doc| doc.is_dirty())
+                    .map(|doc| doc.id)
+                    .collect();
+                if !dirty_files.is_empty() && self.pending_dirty_close.is_none() {
+                    self.pending_dirty_close = Some(DirtyCloseAction::CloseWindow {
+                        window_id,
+                        dirty_files,
+                    });
+                    self.sync_terminal_focus();
+                    return Task::none();
                 }
-                return window::close(window_id);
+                return self.finalize_window_close(window_id);
             }
             Message::Noop => {}
             Message::OpenSettings => {
@@ -679,6 +800,158 @@ impl OrbitApp {
                     tracker.dismiss_notification();
                 }
             }
+            Message::OpenFileDialog => {
+                return self.trigger_open_file_dialog();
+            }
+            Message::FileDialogPicked(Some(path)) => {
+                return self.open_file_in_active_workspace(path, None, None);
+            }
+            Message::FileDialogPicked(None) => {}
+            Message::QuickOpenToggle => {
+                return self.toggle_file_finder();
+            }
+            Message::QuickOpenClose => {
+                self.file_finder.close();
+                self.sync_terminal_focus();
+                if self.active_file_id().is_some() {
+                    return focus_code_editor();
+                }
+            }
+            Message::QuickOpenQueryChanged(query) => {
+                self.file_finder.set_query(query);
+            }
+            Message::QuickOpenMoveSelection(delta) => {
+                self.file_finder.move_selection(delta);
+            }
+            Message::QuickOpenConfirm => {
+                let target = self.file_finder.selected_target();
+                self.file_finder.close();
+                self.sync_terminal_focus();
+                if let Some((path, line)) = target {
+                    return self.open_file_in_active_workspace(path, line, None);
+                }
+            }
+            Message::QuickOpenIndexed(root, files) => {
+                self.file_finder.set_indexed_files(&root, files);
+            }
+            Message::OpenFilePath { path, line, col } => {
+                return self.open_file_in_active_workspace(path, line, col);
+            }
+            Message::SelectFile(file_id) => {
+                if let Some(tabs) = self.active_tabs_mut() {
+                    tabs.focus_file(file_id);
+                }
+                self.sync_terminal_focus();
+                self.persist_state();
+                return focus_code_editor();
+            }
+            Message::EditorAction(file_id, action) => {
+                let lh = self.editor_line_height();
+                if let Some(doc) = self.editors.get_mut(&file_id) {
+                    match action {
+                        text_editor::Action::Scroll { lines } => {
+                            return scrollable::scroll_by(
+                                doc.scroll_id.clone(),
+                                scrollable::AbsoluteOffset {
+                                    x: 0.0,
+                                    y: lines as f32 * lh,
+                                },
+                            );
+                        }
+                        text_editor::Action::Click(_) | text_editor::Action::Drag(_) => {
+                            doc.perform(action);
+                        }
+                        other => {
+                            doc.perform(other);
+                            if let Some(offset) =
+                                doc.cursor_scroll_adjustment(lh, EDITOR_PADDING_TOP)
+                            {
+                                return scrollable::scroll_to(doc.scroll_id.clone(), offset);
+                            }
+                        }
+                    }
+                }
+            }
+            Message::EditorSaveActive => {
+                self.save_active_editor();
+            }
+            Message::EditorToggleFind => {
+                return self.open_find_in_active_editor();
+            }
+            Message::EditorCloseFind => {
+                if let Some(doc) = self.active_editor_mut() {
+                    doc.close_find();
+                    return focus_code_editor();
+                }
+            }
+            Message::EditorFindQueryChanged(query) => {
+                let lh = self.editor_line_height();
+                if let Some(doc) = self.active_editor_mut() {
+                    doc.set_find_query(query);
+                    let scroll_id = doc.scroll_id.clone();
+                    if let Some(offset) = doc.focus_current_match(lh) {
+                        return scrollable::scroll_to(scroll_id, offset);
+                    }
+                }
+            }
+            Message::EditorFindNext => {
+                let lh = self.editor_line_height();
+                if let Some(doc) = self.active_editor_mut() {
+                    let scroll_id = doc.scroll_id.clone();
+                    if let Some(offset) = doc.select_next_match(lh) {
+                        return scrollable::scroll_to(scroll_id, offset);
+                    }
+                }
+            }
+            Message::EditorFindPrev => {
+                let lh = self.editor_line_height();
+                if let Some(doc) = self.active_editor_mut() {
+                    let scroll_id = doc.scroll_id.clone();
+                    if let Some(offset) = doc.select_prev_match(lh) {
+                        return scrollable::scroll_to(scroll_id, offset);
+                    }
+                }
+            }
+            Message::EditorFindToggleCase => {
+                let lh = self.editor_line_height();
+                if let Some(doc) = self.active_editor_mut() {
+                    doc.toggle_find_case_sensitive();
+                    let scroll_id = doc.scroll_id.clone();
+                    if let Some(offset) = doc.focus_current_match(lh) {
+                        return scrollable::scroll_to(scroll_id, offset);
+                    }
+                }
+            }
+            Message::DirtyCloseSaveAndProceed => {
+                return self.resolve_dirty_close(true);
+            }
+            Message::DirtyCloseDiscardAndProceed => {
+                return self.resolve_dirty_close(false);
+            }
+            Message::DirtyCloseCancel => {
+                self.pending_dirty_close = None;
+                self.sync_terminal_focus();
+                if self.active_file_id().is_some() {
+                    return focus_code_editor();
+                }
+            }
+            Message::EditorScrolled(file_id, viewport) => {
+                if let Some(doc) = self.editors.get_mut(&file_id) {
+                    doc.viewport_y = viewport.absolute_offset().y;
+                    doc.viewport_h = viewport.bounds().height;
+                }
+            }
+            Message::EditorFindSubmit => {
+                let msg = if self.modifiers.shift() {
+                    Message::EditorFindPrev
+                } else {
+                    Message::EditorFindNext
+                };
+                return self.update(msg);
+            }
+            Message::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers;
+            }
             Message::Terminal(session_id, term_event) => {
                 return self.handle_terminal_event(session_id, term_event);
             }
@@ -734,7 +1007,31 @@ impl OrbitApp {
         .width(Length::Fill)
         .into();
 
-        if self.settings_open {
+        if let Some(ref dirty_action) = self.pending_dirty_close {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::DirtyCloseCancel);
+
+            let overlay = container(self.view_dirty_close_modal(dirty_action))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 110.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.settings_open {
             let backdrop = mouse_area(
                 container(horizontal_space())
                     .width(Length::Fill)
@@ -773,6 +1070,30 @@ impl OrbitApp {
                 .align_x(Alignment::Center)
                 .padding(Padding {
                     top: 72.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.file_finder.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::QuickOpenClose);
+
+            let overlay = container(self.view_file_finder())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 68.0,
                     right: 24.0,
                     bottom: 24.0,
                     left: 24.0,
@@ -945,6 +1266,7 @@ impl OrbitApp {
                 .style(theme::command_input_style);
 
             let path_input = text_input("Pasta do workspace", &self.new_workspace_path_input)
+                .id(text_input::Id::new("orbit-new-workspace-path"))
                 .on_input(Message::NewWorkspacePathChanged)
                 .on_submit(Message::ConfirmNewWorkspace)
                 .font(tokens.font_regular())
@@ -1105,6 +1427,76 @@ impl OrbitApp {
             }
         }
 
+        let active_file_id = self.active_file_id();
+        let open_file_ids: Vec<FileId> = self
+            .active_tabs()
+            .map(TabManager::file_ids)
+            .unwrap_or_default();
+
+        if !open_file_ids.is_empty() {
+            let mut files_col = column![].spacing(4);
+            for file_id in &open_file_ids {
+                if let Some(doc) = self.editors.get(file_id) {
+                    let is_active = active_file_id == Some(*file_id);
+                    let mut file_row = row![
+                        icons::icon(
+                            Icon::File,
+                            13.0,
+                            if is_active {
+                                tokens.accent
+                            } else {
+                                tokens.text_muted
+                            },
+                        ),
+                        text(doc.file_name())
+                            .size(12)
+                            .font(if is_active {
+                                tokens.font_medium()
+                            } else {
+                                tokens.font_regular()
+                            })
+                            .color(if is_active {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_secondary
+                            }),
+                        horizontal_space(),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center);
+
+                    if doc.is_dirty() {
+                        file_row = file_row.push(status_dot(tokens.accent, 6.0));
+                    }
+
+                    files_col = files_col.push(
+                        button(file_row)
+                            .width(Length::Fill)
+                            .padding([6, 10])
+                            .style(theme::nav_item_button(is_active))
+                            .on_press(Message::SelectFile(*file_id)),
+                    );
+                }
+            }
+
+            session_list = session_list
+                .push(Space::new(Length::Fixed(1.0), Length::Fixed(8.0)))
+                .push(
+                    row![
+                        text("ARQUIVOS")
+                            .size(10)
+                            .font(tokens.font_semibold())
+                            .color(tokens.text_muted),
+                        horizontal_space(),
+                        ui_text(format!("{}", open_file_ids.len()), tokens)
+                            .size(10)
+                            .color(tokens.text_muted),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .push(files_col);
+        }
+
         let sessions_header = row![
             text("SESSÕES")
                 .size(10)
@@ -1199,7 +1591,11 @@ impl OrbitApp {
         let status_bar = self.view_status_bar();
 
         let body: Element<'_, Message> = if let Some(tab) = self.active_tab() {
-            self.view_tab_panes(tab)
+            if let Some(file_id) = tab.file_id() {
+                self.view_file_editor(file_id)
+            } else {
+                self.view_tab_panes(tab)
+            }
         } else {
             self.view_empty_state()
         };
@@ -1237,21 +1633,13 @@ impl OrbitApp {
 
                 let mut label_row = row![].spacing(6).align_y(Alignment::Center);
 
-                if let Some(status) = agent_status {
-                    let color = agent_status_color(status, &tokens);
-                    let dot_color = if is_waiting && !self.pulse_phase {
-                        Color::from_rgba(color.r, color.g, color.b, 0.35)
-                    } else {
-                        color
-                    };
-                    label_row = label_row.push(status_dot(dot_color, 6.0)).push(icons::icon(
-                        Icon::Agent,
-                        13.0,
-                        color,
-                    ));
-                } else {
+                if let Some(file_id) = tab.file_id() {
+                    let is_dirty = self
+                        .editors
+                        .get(&file_id)
+                        .is_some_and(EditorDocument::is_dirty);
                     label_row = label_row.push(icons::icon(
-                        Icon::Terminal,
+                        Icon::File,
                         13.0,
                         if is_active {
                             tokens.accent
@@ -1259,13 +1647,46 @@ impl OrbitApp {
                             tokens.text_muted
                         },
                     ));
-                }
-
-                label_row = label_row.push(text(title).size(12).font(if is_active {
-                    tokens.font_medium()
+                    label_row = label_row.push(text(title).size(12).font(if is_active {
+                        tokens.font_medium()
+                    } else {
+                        tokens.font_regular()
+                    }));
+                    if is_dirty {
+                        label_row = label_row.push(status_dot(tokens.accent, 6.0));
+                    }
+                } else if let Some(status) = agent_status {
+                    let color = agent_status_color(status, &tokens);
+                    let dot_color = if is_waiting && !self.pulse_phase {
+                        Color::from_rgba(color.r, color.g, color.b, 0.35)
+                    } else {
+                        color
+                    };
+                    label_row = label_row
+                        .push(status_dot(dot_color, 6.0))
+                        .push(icons::icon(Icon::Agent, 13.0, color))
+                        .push(text(title).size(12).font(if is_active {
+                            tokens.font_medium()
+                        } else {
+                            tokens.font_regular()
+                        }));
                 } else {
-                    tokens.font_regular()
-                }));
+                    label_row = label_row
+                        .push(icons::icon(
+                            Icon::Terminal,
+                            13.0,
+                            if is_active {
+                                tokens.accent
+                            } else {
+                                tokens.text_muted
+                            },
+                        ))
+                        .push(text(title).size(12).font(if is_active {
+                            tokens.font_medium()
+                        } else {
+                            tokens.font_regular()
+                        }));
+                }
 
                 if pane_count > 1 {
                     label_row = label_row.push(
@@ -1314,6 +1735,18 @@ impl OrbitApp {
             ))
             .style(theme::subtle_scrollbar)
             .width(Length::Fill);
+
+        let open_file_btn = button(
+            row![
+                icons::icon(Icon::File, 13.0, tokens.text_secondary),
+                text("Arquivo").size(11).font(tokens.font_medium()),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 9])
+        .style(theme::secondary_button)
+        .on_press(Message::QuickOpenToggle);
 
         let new_agent_btn = button(
             row![
@@ -1365,6 +1798,7 @@ impl OrbitApp {
 
         let bar = row![
             tabs_scroll,
+            open_file_btn,
             new_agent_btn,
             split_v_btn,
             split_h_btn,
@@ -1383,6 +1817,132 @@ impl OrbitApp {
     fn view_status_bar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let ws = self.active_workspace();
+
+        if let Some(doc) = self.active_editor() {
+            let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
+            let ws_root = ws.map(|w| w.cwd.as_path());
+            let rel_path = doc.display_path(ws_root);
+            let (line0, col0) = doc.cursor_position();
+            let dirty = doc.is_dirty();
+
+            let mut bar_row = row![
+                icons::icon(Icon::File, 15.0, tokens.accent),
+                column![
+                    text(format!("{ws_name} / {}", doc.file_name()))
+                        .size(13)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_primary),
+                    text(shorten_cwd(&rel_path))
+                        .size(11)
+                        .font(FONT_REGULAR)
+                        .color(tokens.text_muted),
+                ]
+                .spacing(1),
+                horizontal_space(),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+
+            if let Some(ref notice) = doc.status_notice {
+                bar_row = bar_row.push(
+                    container(text(notice.as_str()).size(10).font(tokens.font_medium()))
+                        .padding([3, 8])
+                        .style(theme::status_badge(tokens.success)),
+                );
+            } else if let Some(ref notice) = self.block_notice {
+                bar_row = bar_row.push(
+                    container(text(notice.as_str()).size(10).font(tokens.font_medium()))
+                        .padding([3, 8])
+                        .style(theme::status_badge(tokens.warning)),
+                );
+            }
+
+            bar_row = bar_row
+                .push(
+                    container(text(doc.language_label).size(10).font(tokens.font_medium()))
+                        .padding([3, 8])
+                        .style(theme::status_badge(tokens.accent)),
+                )
+                .push(
+                    container(
+                        text(format!("Ln {}, Col {}", line0 + 1, col0 + 1))
+                            .size(10)
+                            .font(FONT_REGULAR),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.text_muted)),
+                )
+                .push(
+                    container(text(doc.line_ending.label()).size(10).font(FONT_REGULAR))
+                        .padding([3, 8])
+                        .style(theme::status_badge(tokens.text_muted)),
+                );
+
+            let (state_label, state_color) = if dirty {
+                ("Modificado", tokens.warning)
+            } else {
+                ("Salvo", tokens.success)
+            };
+            bar_row = bar_row.push(
+                container(
+                    row![
+                        status_dot(state_color, 6.0),
+                        text(state_label).size(11).font(tokens.font_medium()),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 8])
+                .style(theme::status_badge(state_color)),
+            );
+
+            bar_row = bar_row
+                .push(
+                    button(
+                        row![
+                            icons::icon(Icon::Search, 12.0, tokens.text_secondary),
+                            ui_text("Buscar", tokens).size(11),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 9])
+                    .style(theme::secondary_button)
+                    .on_press(Message::EditorToggleFind),
+                )
+                .push(
+                    button(
+                        row![
+                            icons::icon(
+                                Icon::Save,
+                                12.0,
+                                if dirty {
+                                    tokens.on_accent
+                                } else {
+                                    tokens.text_secondary
+                                },
+                            ),
+                            text("Salvar").size(11).font(tokens.font_medium()),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([4, 10])
+                    .style(if dirty {
+                        theme::primary_button
+                    } else {
+                        theme::secondary_button
+                    })
+                    .on_press(Message::EditorSaveActive),
+                );
+
+            return container(bar_row)
+                .padding([7, 14])
+                .width(Length::Fill)
+                .style(theme::topbar_container)
+                .into();
+        }
+
         let active_session_id = self.active_session_id();
         let session = active_session_id.and_then(|id| self.session_ref(id));
         let active_term = active_session_id.and_then(|id| self.terminals.get(&id));
@@ -1716,6 +2276,436 @@ impl OrbitApp {
             .into()
     }
 
+    fn view_file_editor(&self, file_id: FileId) -> Element<'_, Message> {
+        let Some(doc) = self.editors.get(&file_id) else {
+            return self.view_empty_state();
+        };
+
+        let tokens = self.active_tokens;
+        let font = self.appearance.font_for_style(false, false);
+        let font_size = self.appearance.font_size;
+        let line_height_px = self.editor_line_height();
+        let padding_top = EDITOR_PADDING_TOP;
+        let padding_bottom = 24.0;
+        let (cursor_line, _) = doc.cursor_position();
+
+        let gutter = LineNumberGutter {
+            line_count: doc.line_count(),
+            cursor_line,
+            highlight_line: doc.highlight_line,
+            match_lines: doc.match_lines(),
+            font,
+            font_size,
+            line_height: line_height_px,
+            padding_top,
+            padding_bottom,
+            tokens,
+        }
+        .into_element();
+
+        let syntax_theme = syntax_theme_for_tokens(&tokens);
+        let editor_widget = text_editor(&doc.content)
+            .placeholder("Arquivo vazio...")
+            .font(font)
+            .size(Pixels(font_size))
+            .line_height(LineHeight::Absolute(Pixels(line_height_px)))
+            .padding(Padding {
+                top: padding_top,
+                right: 16.0,
+                bottom: padding_bottom,
+                left: 12.0,
+            })
+            .wrapping(Wrapping::None)
+            .height(Length::Fixed(editor_content_height(
+                doc.line_count(),
+                line_height_px,
+                padding_top,
+                padding_bottom,
+            )))
+            .highlight(&doc.syntax_token, syntax_theme)
+            .on_action(move |action| Message::EditorAction(file_id, action))
+            .key_binding(editor_key_binding)
+            .style(theme::code_editor_style);
+
+        let editor_scroll = scrollable(
+            row![gutter, editor_widget]
+                .width(Length::Fill)
+                .align_y(Alignment::Start),
+        )
+        .id(doc.scroll_id.clone())
+        .on_scroll(move |viewport| Message::EditorScrolled(file_id, viewport))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::subtle_scrollbar);
+
+        let mut col = column![].width(Length::Fill).height(Length::Fill);
+
+        if doc.find_open {
+            let count_text = if doc.find_query.is_empty() {
+                "Digite para buscar".to_string()
+            } else if doc.find_matches.is_empty() {
+                "0 resultados".to_string()
+            } else {
+                let current = doc.find_current.map(|i| i + 1).unwrap_or(1);
+                format!("{current} / {}", doc.find_matches.len())
+            };
+
+            let case_btn = button(text("Aa").size(11).font(FONT_REGULAR).color(
+                if doc.find_case_sensitive {
+                    tokens.accent
+                } else {
+                    tokens.text_secondary
+                },
+            ))
+            .padding([5, 8])
+            .style(theme::nav_item_button(doc.find_case_sensitive))
+            .on_press(Message::EditorFindToggleCase);
+
+            let find_bar = container(
+                row![
+                    icons::icon(Icon::Search, 14.0, tokens.accent),
+                    text_input("Buscar no arquivo...", &doc.find_query)
+                        .id(doc.find_input_id.clone())
+                        .on_input(Message::EditorFindQueryChanged)
+                        .on_submit(Message::EditorFindSubmit)
+                        .font(tokens.font_regular())
+                        .padding([6, 10])
+                        .size(13)
+                        .width(Length::Fixed(280.0))
+                        .style(theme::command_input_style),
+                    case_btn,
+                    container(ui_text(count_text, tokens).size(11).color(
+                        if !doc.find_query.is_empty() && doc.find_matches.is_empty() {
+                            tokens.warning
+                        } else {
+                            tokens.text_secondary
+                        }
+                    ),)
+                    .padding([3, 8])
+                    .style(theme::shortcut_badge),
+                    button(icons::icon(Icon::ChevronUp, 13.0, tokens.text_secondary))
+                        .padding([5, 7])
+                        .style(theme::secondary_button)
+                        .on_press(Message::EditorFindPrev),
+                    button(icons::icon(Icon::ChevronDown, 13.0, tokens.text_secondary))
+                        .padding([5, 7])
+                        .style(theme::secondary_button)
+                        .on_press(Message::EditorFindNext),
+                    horizontal_space(),
+                    ui_text(
+                        "Enter: Próximo · Shift+Enter: Anterior · Esc: Fechar",
+                        tokens
+                    )
+                    .size(11)
+                    .color(tokens.text_muted),
+                    button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                        .padding([5, 6])
+                        .style(theme::icon_ghost_button)
+                        .on_press(Message::EditorCloseFind),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 12])
+            .width(Length::Fill)
+            .style(theme::editor_find_bar);
+
+            col = col.push(
+                column![find_bar, horizontal_rule(1).style(theme::subtle_rule)].width(Length::Fill),
+            );
+        } else {
+            // Keep the widget tree shape stable so the editor scroll position (and its
+            // scrollable state) survive opening/closing the find bar.
+            col = col.push(Space::new(Length::Fill, Length::Fixed(0.0)));
+        }
+
+        col = col.push(
+            container(editor_scroll)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::editor_root_container),
+        );
+
+        col.into()
+    }
+
+    fn view_file_finder(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let entries = self.file_finder.filtered_entries();
+        let selected = self.file_finder.selected_index();
+        let ws_name = self
+            .active_workspace()
+            .map(|w| w.name.as_str())
+            .unwrap_or("Local");
+
+        let search_row = row![
+            icons::icon(Icon::File, 15.0, tokens.accent),
+            text_input(
+                "Abrir arquivo do workspace (ex: app.rs ou src/main.rs:42)...",
+                self.file_finder.query()
+            )
+            .id(self.file_finder.input_id())
+            .on_input(Message::QuickOpenQueryChanged)
+            .on_submit(Message::QuickOpenConfirm)
+            .font(tokens.font_regular())
+            .padding([9, 12])
+            .size(14)
+            .style(theme::command_input_style),
+            button(
+                row![
+                    icons::icon(Icon::Folder, 13.0, tokens.text_secondary),
+                    ui_text("Disco...", tokens).size(11),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 9])
+            .style(theme::secondary_button)
+            .on_press(Message::OpenFileDialog),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let mut list = column![].spacing(4);
+        if self.file_finder.is_loading() && entries.is_empty() {
+            list = list.push(
+                container(
+                    ui_text(format!("Indexando arquivos de {ws_name}..."), tokens)
+                        .size(12)
+                        .color(tokens.text_muted),
+                )
+                .padding([22, 16])
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+            );
+        } else if entries.is_empty() {
+            list = list.push(
+                container(
+                    column![
+                        icons::icon(Icon::File, 18.0, tokens.text_muted),
+                        text("Nenhum arquivo encontrado")
+                            .size(13)
+                            .font(tokens.font_medium())
+                            .color(tokens.text_secondary),
+                        ui_text(
+                            "Arquivos ignorados pelo .gitignore são omitidos. Use Ctrl+O para abrir do disco.",
+                            tokens,
+                        )
+                        .size(11)
+                        .color(tokens.text_muted),
+                    ]
+                    .spacing(5)
+                    .align_x(Alignment::Center),
+                )
+                .padding([22, 16])
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+            );
+        } else {
+            let (_, target_line) = crate::editor::split_query_line_suffix(self.file_finder.query());
+            for (idx, entry) in entries.iter().enumerate() {
+                let is_selected = idx == selected;
+                let dir_part = entry
+                    .rel_path
+                    .rsplit_once('/')
+                    .map(|(d, _)| d)
+                    .unwrap_or("");
+
+                let mut item_row = row![
+                    icons::icon(
+                        Icon::File,
+                        13.0,
+                        if is_selected {
+                            tokens.accent
+                        } else {
+                            tokens.text_muted
+                        },
+                    ),
+                    text(&entry.file_name)
+                        .size(13)
+                        .font(if is_selected {
+                            tokens.font_medium()
+                        } else {
+                            tokens.font_regular()
+                        })
+                        .color(tokens.text_primary),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+                if !dir_part.is_empty() {
+                    item_row = item_row.push(
+                        text(dir_part)
+                            .size(11)
+                            .font(FONT_REGULAR)
+                            .color(tokens.text_muted),
+                    );
+                }
+
+                item_row = item_row.push(horizontal_space());
+
+                if let Some(ln) = target_line {
+                    item_row = item_row.push(
+                        container(
+                            text(format!(":{ln}"))
+                                .size(10)
+                                .font(FONT_REGULAR)
+                                .color(tokens.accent),
+                        )
+                        .padding([2, 6])
+                        .style(theme::shortcut_badge),
+                    );
+                }
+
+                let btn = button(item_row)
+                    .width(Length::Fill)
+                    .padding([8, 10])
+                    .style(theme::palette_item_button(is_selected))
+                    .on_press(Message::OpenFilePath {
+                        path: entry.abs_path.clone(),
+                        line: target_line,
+                        col: None,
+                    });
+
+                list = list.push(btn);
+            }
+        }
+
+        let footer = row![
+            ui_text("Setas: Navegar", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+            ui_text("Enter: Abrir", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+            ui_text("Esc: Fechar", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+            horizontal_space(),
+            ui_text(
+                format!(
+                    "{} / {} arquivos",
+                    entries.len(),
+                    self.file_finder.total_files()
+                ),
+                tokens,
+            )
+            .size(11)
+            .color(tokens.text_muted),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center);
+
+        let card = container(
+            column![
+                search_row,
+                horizontal_rule(1).style(theme::subtle_rule),
+                scrollable(list)
+                    .height(Length::Shrink)
+                    .width(Length::Fill)
+                    .style(theme::subtle_scrollbar),
+                horizontal_rule(1).style(theme::subtle_rule),
+                footer,
+            ]
+            .spacing(10),
+        )
+        .padding(14)
+        .width(Length::Fixed(600.0))
+        .max_height(460.0)
+        .style(theme::palette_card);
+
+        mouse_area(card).on_press(Message::Noop).into()
+    }
+
+    fn view_dirty_close_modal(&self, action: &DirtyCloseAction) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let (title, body_text) = match action {
+            DirtyCloseAction::CloseTab { file_id, .. } => {
+                let name = self
+                    .editors
+                    .get(file_id)
+                    .map(EditorDocument::file_name)
+                    .unwrap_or_else(|| "arquivo".to_string());
+                (
+                    "Alterações não salvas",
+                    format!(
+                        "O arquivo \"{name}\" possui alterações não salvas. Deseja salvar antes de fechar a aba?"
+                    ),
+                )
+            }
+            DirtyCloseAction::CloseWindow { dirty_files, .. } => {
+                let names: Vec<String> = dirty_files
+                    .iter()
+                    .filter_map(|id| self.editors.get(id).map(EditorDocument::file_name))
+                    .take(4)
+                    .collect();
+                let list = if names.is_empty() {
+                    format!("{} arquivo(s)", dirty_files.len())
+                } else {
+                    names.join(", ")
+                };
+                (
+                    "Salvar antes de sair?",
+                    format!(
+                        "Existem alterações não salvas em: {list}. Deseja salvar tudo antes de encerrar o Orbit?"
+                    ),
+                )
+            }
+        };
+
+        let header = row![
+            icons::icon(Icon::Alert, 16.0, tokens.warning),
+            text(title)
+                .size(15)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let actions = row![
+            button(ui_text("Cancelar", tokens).size(12))
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press(Message::DirtyCloseCancel),
+            horizontal_space(),
+            button(text("Descartar").size(12).font(tokens.font_medium()),)
+                .padding([7, 12])
+                .style(theme::danger_button)
+                .on_press(Message::DirtyCloseDiscardAndProceed),
+            button(
+                row![
+                    icons::icon(Icon::Save, 12.0, tokens.on_accent),
+                    text("Salvar e fechar").size(12).font(tokens.font_medium()),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 14])
+            .style(theme::primary_button)
+            .on_press(Message::DirtyCloseSaveAndProceed),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let card = container(
+            column![
+                header,
+                ui_text(body_text, tokens)
+                    .size(13)
+                    .color(tokens.text_secondary),
+                horizontal_rule(1).style(theme::subtle_rule),
+                actions,
+            ]
+            .spacing(14),
+        )
+        .padding(18)
+        .width(Length::Fixed(460.0))
+        .style(theme::palette_card);
+
+        mouse_area(card).on_press(Message::Noop).into()
+    }
+
     fn view_empty_state(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let ws = self.active_workspace();
@@ -1823,6 +2813,7 @@ impl OrbitApp {
 
         let left_shortcuts = column![
             shortcut_row("Ctrl+T", "Nova aba de shell"),
+            shortcut_row("Ctrl+P", "Abrir arquivo (fuzzy)"),
             shortcut_row("Ctrl+Shift+D", "Split vertical"),
             shortcut_row("Ctrl+Shift+E", "Split horizontal"),
             shortcut_row("Ctrl+W", "Fechar painel / aba"),
@@ -1832,6 +2823,7 @@ impl OrbitApp {
 
         let right_shortcuts = column![
             shortcut_row("Ctrl+Shift+A", "Abrir agente local"),
+            shortcut_row("Ctrl+O", "Abrir arquivo do disco"),
             shortcut_row("Ctrl+Shift+B", "Alternar modo blocos"),
             shortcut_row("Ctrl+K", "Paleta de comandos"),
             shortcut_row("Ctrl+,", "Configurações"),
@@ -1885,7 +2877,7 @@ impl OrbitApp {
         let search_row = row![
             icons::icon(Icon::Command, 15.0, tokens.accent),
             text_input(
-                "Buscar comandos, temas, ações ou atalhos...",
+                "Buscar comandos, temas, atalhos ou caminho relativo do workspace...",
                 self.palette.query()
             )
             .id(self.palette.input_id())
@@ -1927,7 +2919,7 @@ impl OrbitApp {
             for (idx, desc) in items.iter().enumerate() {
                 let is_selected = idx == selected;
                 let mut item_row = row![
-                    container(ui_text(desc.category.as_ref(), tokens).size(10).color(
+                    container(ui_text(desc.category.to_string(), tokens).size(10).color(
                         if is_selected {
                             tokens.accent
                         } else {
@@ -1936,7 +2928,7 @@ impl OrbitApp {
                     ))
                     .padding([1, 6])
                     .style(theme::count_pill(is_selected)),
-                    text(desc.title.as_ref())
+                    text(desc.title.to_string())
                         .size(13)
                         .font(if is_selected {
                             tokens.font_medium()
@@ -1972,7 +2964,7 @@ impl OrbitApp {
                 if let Some(ref shortcut) = desc.shortcut {
                     item_row = item_row.push(
                         container(
-                            text(shortcut.as_ref())
+                            text(shortcut.to_string())
                                 .size(10)
                                 .font(FONT_REGULAR)
                                 .color(tokens.text_secondary),
@@ -2172,6 +3164,7 @@ impl OrbitApp {
 
         // Font family & size section
         let font_input = text_input("JetBrains Mono", &self.settings_font_input)
+            .id(text_input::Id::new("orbit-settings-font"))
             .on_input(Message::SetFontFamilyInput)
             .font(tokens.font_regular())
             .padding([7, 10])
@@ -2274,6 +3267,7 @@ impl OrbitApp {
 
         // Default shell section
         let shell_input = text_input("Automático (padrão do SO)", &self.settings_shell_input)
+            .id(text_input::Id::new("orbit-settings-shell"))
             .on_input(Message::SetDefaultShellInput)
             .font(tokens.font_regular())
             .padding([7, 10])
@@ -2905,6 +3899,13 @@ impl OrbitApp {
                 }
                 Task::none()
             }
+            AppShortcut::QuickOpenFile => self.toggle_file_finder(),
+            AppShortcut::OpenFileDialog => self.trigger_open_file_dialog(),
+            AppShortcut::SaveFile => {
+                self.save_active_editor();
+                Task::none()
+            }
+            AppShortcut::FindInFile => self.open_find_in_active_editor(),
             AppShortcut::SelectTab(index) => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.select_tab_index(index);
@@ -2994,6 +3995,13 @@ impl OrbitApp {
             }
             Command::OpenSettings => self.open_settings(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
+            Command::QuickOpenFile => task = self.toggle_file_finder(),
+            Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
+            Command::SaveFile => self.save_active_editor(),
+            Command::FindInFile => task = self.open_find_in_active_editor(),
+            Command::OpenWorkspaceFile { path, line } => {
+                task = self.open_file_in_active_workspace(path, line, None);
+            }
         }
 
         self.sync_terminal_focus();
@@ -3002,6 +4010,8 @@ impl OrbitApp {
 
     fn input_overlay_active(&self) -> bool {
         self.palette.is_open()
+            || self.file_finder.is_open()
+            || self.pending_dirty_close.is_some()
             || self.agent_picker_open
             || self.settings_open
             || self.new_workspace_form_open
@@ -3144,6 +4154,19 @@ impl OrbitApp {
 
             if let Some(tab_mgr) = self.workspace_tabs.get(&ws.id) {
                 for tab in tab_mgr.tabs() {
+                    if let Some(file_id) = tab.file_id() {
+                        if let Some(doc) = self.editors.get(&file_id) {
+                            persisted_tabs.push(PersistedTab {
+                                kind: PersistedTabKind::File,
+                                title: doc.file_name(),
+                                active_session_index: 0,
+                                layout: None,
+                                sessions: Vec::new(),
+                                file_path: Some(doc.path.clone()),
+                            });
+                        }
+                        continue;
+                    }
                     let Some((ordered_sids, active_session_index, layout)) = tab.export_layout()
                     else {
                         continue;
@@ -3173,7 +4196,7 @@ impl OrbitApp {
 
                     if !persisted_sessions.is_empty() {
                         persisted_tabs.push(PersistedTab {
-                            kind: orbit_core::PersistedTabKind::Terminal,
+                            kind: PersistedTabKind::Terminal,
                             title: self.tab_display_title(tab),
                             active_session_index,
                             layout: Some(layout),
@@ -3395,7 +4418,9 @@ impl OrbitApp {
 
         let session_ids: Vec<SessionId> =
             self.workspaces[idx].sessions.iter().map(|s| s.id).collect();
-        self.workspace_tabs.remove(&workspace_id);
+        if let Some(tabs) = self.workspace_tabs.remove(&workspace_id) {
+            self.drop_closed_files(&tabs.file_ids());
+        }
         self.cleanup_sessions(&session_ids);
         self.workspaces.remove(idx);
 
@@ -3479,6 +4504,13 @@ impl OrbitApp {
     }
 
     fn close_focused_pane(&mut self) {
+        // File tabs go through the unsaved-changes confirmation.
+        if self.active_file_id().is_some() {
+            if let Some(tab_id) = self.active_tab().map(|t| t.id) {
+                self.request_close_tab(tab_id);
+            }
+            return;
+        }
         let outcome = self
             .active_tabs_mut()
             .and_then(TabManager::close_focused_pane);
@@ -3506,6 +4538,7 @@ impl OrbitApp {
             .and_then(|tabs| tabs.close_tab(tab_id));
         if let Some(outcome) = outcome {
             self.cleanup_sessions(&outcome.closed_sessions);
+            self.drop_closed_files(&outcome.closed_files);
             self.sync_terminal_focus();
             self.persist_state();
         }
@@ -3641,6 +4674,9 @@ impl OrbitApp {
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     term.select_block_at_abs_line(abs_line);
                 }
+            }
+            TerminalEvent::CtrlClick { col, row } => {
+                return self.open_path_link_from_terminal(session_id, col, row);
             }
         }
         Task::none()
@@ -3857,6 +4893,9 @@ impl OrbitApp {
     }
 
     fn tab_display_title(&self, tab: &TerminalTab) -> String {
+        if let Some(doc) = tab.file_id().and_then(|id| self.editors.get(&id)) {
+            return doc.file_name();
+        }
         if let Some(sid) = tab.focused_session() {
             return self.session_display_title(sid, tab.fallback_title());
         }
@@ -4128,6 +5167,264 @@ impl OrbitApp {
         self.sync_terminal_focus();
     }
 
+    // ---------------------------------------------------------------------
+    // Built-in text editor helpers
+    // ---------------------------------------------------------------------
+
+    fn active_file_id(&self) -> Option<FileId> {
+        self.active_tabs().and_then(TabManager::active_file)
+    }
+
+    fn active_editor(&self) -> Option<&EditorDocument> {
+        self.active_file_id().and_then(|id| self.editors.get(&id))
+    }
+
+    fn active_editor_mut(&mut self) -> Option<&mut EditorDocument> {
+        let id = self.active_file_id()?;
+        self.editors.get_mut(&id)
+    }
+
+    /// Absolute line height (px) shared by the editor widget and its line-number gutter.
+    fn editor_line_height(&self) -> f32 {
+        (self.appearance.font_size * 1.5).round().max(12.0)
+    }
+
+    /// Close a tab, asking for confirmation first when it hosts a file with unsaved changes.
+    fn request_close_tab(&mut self, tab_id: TabId) {
+        let file_id = self
+            .active_tabs()
+            .and_then(|tabs| tabs.tab_by_id(tab_id))
+            .and_then(TerminalTab::file_id);
+        if let Some(file_id) = file_id {
+            if self
+                .editors
+                .get(&file_id)
+                .is_some_and(EditorDocument::is_dirty)
+            {
+                self.pending_dirty_close = Some(DirtyCloseAction::CloseTab { tab_id, file_id });
+                self.sync_terminal_focus();
+                return;
+            }
+        }
+        self.close_tab(tab_id);
+    }
+
+    fn drop_closed_files(&mut self, file_ids: &[FileId]) {
+        for id in file_ids {
+            self.editors.remove(id);
+        }
+    }
+
+    fn finalize_window_close(&mut self, window_id: window::Id) -> Task<Message> {
+        self.pending_dirty_close = None;
+        self.persist_config();
+        self.persist_state();
+        for pty in self.ptys.values() {
+            pty.close();
+        }
+        window::close(window_id)
+    }
+
+    /// Resolve the pending "unsaved changes" confirmation (save or discard, then proceed).
+    fn resolve_dirty_close(&mut self, save: bool) -> Task<Message> {
+        let Some(action) = self.pending_dirty_close.take() else {
+            return Task::none();
+        };
+        match action {
+            DirtyCloseAction::CloseTab { tab_id, file_id } => {
+                if save {
+                    if let Some(doc) = self.editors.get_mut(&file_id) {
+                        if let Err(err) = doc.save() {
+                            self.block_notice = Some(err);
+                            self.sync_terminal_focus();
+                            return Task::none();
+                        }
+                    }
+                }
+                self.close_tab(tab_id);
+                Task::none()
+            }
+            DirtyCloseAction::CloseWindow {
+                window_id,
+                dirty_files,
+            } => {
+                if save {
+                    for id in &dirty_files {
+                        if let Some(doc) = self.editors.get_mut(id) {
+                            if let Err(err) = doc.save() {
+                                self.block_notice = Some(err);
+                                self.sync_terminal_focus();
+                                return Task::none();
+                            }
+                        }
+                    }
+                }
+                self.finalize_window_close(window_id)
+            }
+        }
+    }
+
+    fn save_active_editor(&mut self) {
+        let result = match self.active_editor_mut() {
+            Some(doc) => doc.save(),
+            None => return,
+        };
+        match result {
+            Ok(()) => self.block_notice = None,
+            Err(err) => self.block_notice = Some(err),
+        }
+    }
+
+    fn open_find_in_active_editor(&mut self) -> Task<Message> {
+        let lh = self.editor_line_height();
+        let Some(doc) = self.active_editor_mut() else {
+            return Task::none();
+        };
+        // Seed the query with a single-line selection, like most editors do.
+        if let Some(selection) = doc.content.selection() {
+            if !selection.is_empty() && !selection.contains('\n') && selection.len() <= 200 {
+                doc.set_find_query(selection);
+            }
+        }
+        doc.open_find();
+        let input_id = doc.find_input_id.clone();
+        let scroll_id = doc.scroll_id.clone();
+        let scroll = doc
+            .focus_current_match(lh)
+            .map(|offset| scrollable::scroll_to(scroll_id, offset))
+            .unwrap_or_else(Task::none);
+        Task::batch([text_input::focus(input_id), scroll])
+    }
+
+    fn active_workspace_root(&self) -> Option<PathBuf> {
+        self.active_workspace().map(|w| w.cwd.clone())
+    }
+
+    fn trigger_open_file_dialog(&mut self) -> Task<Message> {
+        self.file_finder.close();
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        self.sync_terminal_focus();
+        let start_dir = self
+            .active_session_id()
+            .and_then(|sid| self.session_ref(sid).map(|s| s.cwd.clone()))
+            .or_else(|| self.active_workspace_root());
+        Task::perform(pick_open_file(start_dir), Message::FileDialogPicked)
+    }
+
+    fn toggle_file_finder(&mut self) -> Task<Message> {
+        if self.file_finder.is_open() {
+            self.file_finder.close();
+            self.sync_terminal_focus();
+            return Task::none();
+        }
+        let Some(root) = self.active_workspace_root() else {
+            return Task::none();
+        };
+        self.agent_picker_open = false;
+        self.settings_open = false;
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        self.clear_theme_preview();
+        self.file_finder.open_for_root(root.clone());
+        self.sync_terminal_focus();
+
+        let focus = text_input::focus(self.file_finder.input_id());
+        let index = Task::perform(index_workspace_files(root), |(root, files)| {
+            Message::QuickOpenIndexed(root, files)
+        });
+        Task::batch([focus, index])
+    }
+
+    /// Open `path` in an editor tab of the active workspace (or focus it when already open),
+    /// optionally jumping to a 1-based `line`/`col`.
+    fn open_file_in_active_workspace(
+        &mut self,
+        path: PathBuf,
+        line: Option<usize>,
+        col: Option<usize>,
+    ) -> Task<Message> {
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let existing = self.active_tabs().and_then(|tabs| {
+            tabs.file_ids()
+                .into_iter()
+                .find(|id| self.editors.get(id).is_some_and(|doc| doc.path == path))
+        });
+
+        let file_id = match existing {
+            Some(id) => {
+                if let Some(tabs) = self.active_tabs_mut() {
+                    tabs.focus_file(id);
+                }
+                id
+            }
+            None => match EditorDocument::from_file(path) {
+                Ok(doc) => {
+                    let id = doc.id;
+                    self.editors.insert(id, doc);
+                    self.workspace_tabs
+                        .entry(self.active_workspace)
+                        .or_default()
+                        .open_file_tab(id);
+                    id
+                }
+                Err(err) => {
+                    self.block_notice = Some(err);
+                    return Task::none();
+                }
+            },
+        };
+
+        self.block_notice = None;
+        self.sync_terminal_focus();
+        self.persist_state();
+
+        let lh = self.editor_line_height();
+        if let (Some(line), Some(doc)) = (line, self.editors.get_mut(&file_id)) {
+            let offset = doc.goto_line_and_col(line, col, 0, lh);
+            return Task::batch([
+                scrollable::scroll_to(doc.scroll_id.clone(), offset),
+                focus_code_editor(),
+            ]);
+        }
+        focus_code_editor()
+    }
+
+    /// Ctrl+click in a terminal: open the `path:line[:col]` token under the mouse.
+    fn open_path_link_from_terminal(
+        &mut self,
+        session_id: SessionId,
+        col: usize,
+        row: usize,
+    ) -> Task<Message> {
+        let Some((line_text, char_col)) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.emulator().viewport_logical_line_with_col(row, col))
+        else {
+            return Task::none();
+        };
+        let Some(link) = extract_path_link_at_col(&line_text, char_col) else {
+            self.block_notice = Some("Nenhum caminho de arquivo sob o cursor".to_string());
+            return Task::none();
+        };
+        let base = self
+            .session_ref(session_id)
+            .map(|s| s.cwd.clone())
+            .or_else(|| self.active_workspace_root())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let ws_root = self.active_workspace_root();
+        match resolve_path_link(&link, &base, ws_root.as_deref()) {
+            Some(path) => self.open_file_in_active_workspace(path, link.line, link.col),
+            None => {
+                self.block_notice = Some(format!("Arquivo não encontrado: {}", link.raw_path));
+                Task::none()
+            }
+        }
+    }
+
     fn active_workspace(&self) -> Option<&Workspace> {
         self.workspaces
             .iter()
@@ -4185,6 +5482,166 @@ fn listen_app_events(event: Event, _status: event::Status, window: window::Id) -
             modifiers,
             ..
         }) => match_shortcut(&key, &modified_key, modifiers).map(Message::Shortcut),
+        _ => None,
+    }
+}
+
+/// Focus the visible code editor.
+///
+/// Iced 0.13's `text_editor` has no widget `Id`, so this operation focuses the first
+/// focusable widget without an id (only the editor qualifies: every `text_input` in Orbit
+/// carries an explicit id) and unfocuses everything else.
+fn focus_code_editor() -> Task<Message> {
+    struct FocusAnonymous {
+        done: bool,
+    }
+
+    impl<T> iced::advanced::widget::Operation<T> for FocusAnonymous {
+        fn container(
+            &mut self,
+            _id: Option<&iced::advanced::widget::Id>,
+            _bounds: iced::Rectangle,
+            operate_on_children: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<T>),
+        ) {
+            operate_on_children(self);
+        }
+
+        fn focusable(
+            &mut self,
+            state: &mut dyn iced::advanced::widget::operation::Focusable,
+            id: Option<&iced::advanced::widget::Id>,
+        ) {
+            if id.is_none() && !self.done {
+                state.focus();
+                self.done = true;
+            } else {
+                state.unfocus();
+            }
+        }
+    }
+
+    iced::advanced::widget::operate(FocusAnonymous { done: false })
+}
+
+/// Index workspace files on a background thread so the UI stays responsive.
+async fn index_workspace_files(root: PathBuf) -> (PathBuf, Vec<WorkspaceFileEntry>) {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    let scan_root = root.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(scan_workspace_files(&scan_root));
+    });
+    let files = rx.await.unwrap_or_default();
+    (root, files)
+}
+
+/// Key bindings for the code editor: app shortcuts (Ctrl+S, Ctrl+F, Ctrl+W, Ctrl+P, ...)
+/// are left to the global listener, and Tab inserts four spaces.
+fn editor_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    if press.status != text_editor::Status::Focused {
+        return None;
+    }
+    if match_shortcut(&press.key, &press.key, press.modifiers).is_some() {
+        return None;
+    }
+    if let Key::Named(Named::Tab) = press.key.as_ref() {
+        if press.modifiers.is_empty() {
+            return Some(text_editor::Binding::Sequence(vec![
+                text_editor::Binding::Insert(' ');
+                4
+            ]));
+        }
+        return None;
+    }
+    text_editor::Binding::from_key_press(press)
+}
+
+fn window_event_message(event: &Event, window: window::Id) -> Option<Message> {
+    match event {
+        Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
+        Event::Window(window::Event::CloseRequested) => Some(Message::WindowCloseRequested(window)),
+        _ => None,
+    }
+}
+
+fn listen_dirty_close_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key {
+            Key::Named(Named::Escape) => Some(Message::DirtyCloseCancel),
+            Key::Named(Named::Enter) => Some(Message::DirtyCloseSaveAndProceed),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn listen_file_finder_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => {
+            if match_shortcut(&key, &modified_key, modifiers) == Some(AppShortcut::QuickOpenFile) {
+                return Some(Message::QuickOpenClose);
+            }
+            match key {
+                Key::Named(Named::Escape) => Some(Message::QuickOpenClose),
+                Key::Named(Named::ArrowUp) => Some(Message::QuickOpenMoveSelection(-1)),
+                Key::Named(Named::ArrowDown) => Some(Message::QuickOpenMoveSelection(1)),
+                Key::Named(Named::Enter) if status == event::Status::Ignored => {
+                    Some(Message::QuickOpenConfirm)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn listen_editor_find_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => {
+            if let Some(sc) = match_shortcut(&key, &modified_key, modifiers) {
+                return Some(Message::Shortcut(sc));
+            }
+            match key {
+                Key::Named(Named::Escape) => Some(Message::EditorCloseFind),
+                Key::Named(Named::F3) if modifiers.shift() => Some(Message::EditorFindPrev),
+                Key::Named(Named::F3) => Some(Message::EditorFindNext),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
