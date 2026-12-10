@@ -2,118 +2,118 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
-/// Default Orbit Dark terminal background (`#0d1015` — calm deep slate).
+/// Default Orbit Dark terminal background (`#111214`).
 pub const DEFAULT_BG: Rgb = Rgb {
-    r: 13,
-    g: 16,
-    b: 21,
+    r: 17,
+    g: 18,
+    b: 20,
 };
 
-/// Default Orbit Dark terminal foreground (`#e6edf3`).
+/// Default Orbit Dark terminal foreground (`#ededef`).
 pub const DEFAULT_FG: Rgb = Rgb {
-    r: 230,
+    r: 237,
     g: 237,
-    b: 243,
+    b: 239,
 };
 
-/// Default Orbit Dark cursor color (`#4c9aff` — Orbit cobalt blue).
+/// Default Orbit Dark cursor color (`#7b93ff`).
 pub const DEFAULT_CURSOR: Rgb = Rgb {
-    r: 76,
-    g: 154,
+    r: 123,
+    g: 147,
     b: 255,
 };
 
-/// Default Orbit Dark selection highlight RGB (`#233856`).
+/// Default Orbit Dark selection highlight RGB (`#282e47`).
 pub const SELECTION_BG: Rgb = Rgb {
-    r: 35,
-    g: 56,
-    b: 86,
+    r: 40,
+    g: 46,
+    b: 71,
 };
 
 /// 16-color ANSI palette tailored for Orbit Dark (high contrast for shells, vim, htop, claude CLI).
 const ANSI_16: [Rgb; 16] = [
     // Normal 0..8
     Rgb {
-        r: 30,
-        g: 36,
-        b: 46,
-    }, // Black (#1e242e)
+        r: 26,
+        g: 27,
+        b: 30,
+    }, // Black (#1a1b1e)
     Rgb {
-        r: 248,
-        g: 81,
-        b: 73,
-    }, // Red (#f85149)
-    Rgb {
-        r: 63,
-        g: 185,
-        b: 80,
-    }, // Green (#3fb950)
-    Rgb {
-        r: 210,
-        g: 153,
-        b: 34,
-    }, // Yellow (#d29922)
+        r: 242,
+        g: 97,
+        b: 109,
+    }, // Red (#f2616d)
     Rgb {
         r: 76,
-        g: 154,
+        g: 195,
+        b: 138,
+    }, // Green (#4cc38a)
+    Rgb {
+        r: 224,
+        g: 179,
+        b: 91,
+    }, // Yellow (#e0b35b)
+    Rgb {
+        r: 123,
+        g: 147,
         b: 255,
-    }, // Blue (#4c9aff)
+    }, // Blue (#7b93ff)
     Rgb {
-        r: 163,
-        g: 113,
-        b: 247,
-    }, // Magenta (#a371f7)
+        r: 197,
+        g: 138,
+        b: 249,
+    }, // Magenta (#c58af9)
     Rgb {
-        r: 57,
-        g: 197,
-        b: 207,
-    }, // Cyan (#39c5cf)
+        r: 94,
+        g: 177,
+        b: 166,
+    }, // Cyan (#5eb1a6)
     Rgb {
-        r: 201,
-        g: 209,
-        b: 217,
-    }, // White (#c9d1d9)
+        r: 161,
+        g: 163,
+        b: 169,
+    }, // White (#a1a3a9)
     // Bright 8..16
     Rgb {
-        r: 104,
-        g: 115,
-        b: 133,
-    }, // Bright Black (#687385)
+        r: 108,
+        g: 111,
+        b: 118,
+    }, // Bright Black (#6c6f76)
     Rgb {
-        r: 255,
-        g: 123,
-        b: 114,
-    }, // Bright Red (#ff7b72)
+        r: 245,
+        g: 127,
+        b: 137,
+    }, // Bright Red (#f57f89)
     Rgb {
-        r: 86,
+        r: 111,
         g: 211,
-        b: 100,
-    }, // Bright Green (#56d364)
+        b: 162,
+    }, // Bright Green (#6fd3a2)
     Rgb {
-        r: 227,
-        g: 179,
-        b: 65,
-    }, // Bright Yellow (#e3b341)
+        r: 234,
+        g: 196,
+        b: 122,
+    }, // Bright Yellow (#eac47a)
     Rgb {
-        r: 121,
-        g: 192,
+        r: 157,
+        g: 175,
         b: 255,
-    }, // Bright Blue (#79c0ff)
+    }, // Bright Blue (#9dafff)
     Rgb {
-        r: 210,
+        r: 213,
         g: 168,
-        b: 255,
-    }, // Bright Magenta (#d2a8ff)
+        b: 251,
+    }, // Bright Magenta (#d5a8fb)
     Rgb {
-        r: 86,
-        g: 212,
-        b: 221,
-    }, // Bright Cyan (#56d4dd)
+        r: 127,
+        g: 198,
+        b: 189,
+    }, // Bright Cyan (#7fc6bd)
     Rgb {
-        r: 240,
-        g: 246,
-        b: 252,
-    }, // Bright White (#f0f6fc)
+        r: 237,
+        g: 237,
+        b: 239,
+    }, // Bright White (#ededef)
 ];
 
 /// Default Orbit Light terminal background (`#ffffff`).
@@ -123,111 +123,111 @@ pub const LIGHT_BG: Rgb = Rgb {
     b: 255,
 };
 
-/// Default Orbit Light terminal foreground (`#11161d` — deep graphite ink).
+/// Default Orbit Light terminal foreground (`#17181a`).
 pub const LIGHT_FG: Rgb = Rgb {
-    r: 17,
-    g: 22,
-    b: 29,
+    r: 23,
+    g: 24,
+    b: 26,
 };
 
-/// Default Orbit Light cursor color (`#2563eb` — Orbit cobalt blue).
+/// Default Orbit Light cursor color (`#4560e6`).
 pub const LIGHT_CURSOR: Rgb = Rgb {
-    r: 37,
-    g: 99,
-    b: 235,
+    r: 69,
+    g: 96,
+    b: 230,
 };
 
-/// Default Orbit Light selection highlight RGB (`#d8e6fd`).
+/// Default Orbit Light selection highlight RGB (`#dce2fb`).
 pub const LIGHT_SELECTION_BG: Rgb = Rgb {
-    r: 216,
-    g: 230,
-    b: 253,
+    r: 220,
+    g: 226,
+    b: 251,
 };
 
 /// 16-color ANSI palette tailored for Orbit Light (high legibility on white background).
 const LIGHT_ANSI_16: [Rgb; 16] = [
     // Normal 0..8
     Rgb {
-        r: 36,
-        g: 41,
-        b: 47,
-    }, // Black (#24292f)
+        r: 23,
+        g: 24,
+        b: 26,
+    }, // Black (#17181a)
     Rgb {
-        r: 207,
-        g: 34,
-        b: 46,
-    }, // Red (#cf222e)
+        r: 214,
+        g: 58,
+        b: 75,
+    }, // Red (#d63a4b)
     Rgb {
-        r: 26,
-        g: 127,
-        b: 55,
-    }, // Green (#1a7f37)
+        r: 30,
+        g: 154,
+        b: 98,
+    }, // Green (#1e9a62)
     Rgb {
-        r: 154,
-        g: 103,
-        b: 0,
-    }, // Yellow (#9a6700)
+        r: 175,
+        g: 122,
+        b: 18,
+    }, // Yellow (#af7a12)
     Rgb {
-        r: 37,
-        g: 99,
-        b: 235,
-    }, // Blue (#2563eb)
+        r: 69,
+        g: 96,
+        b: 230,
+    }, // Blue (#4560e6)
     Rgb {
-        r: 130,
-        g: 80,
-        b: 223,
-    }, // Magenta (#8250df)
+        r: 139,
+        g: 79,
+        b: 208,
+    }, // Magenta (#8b4fd0)
     Rgb {
-        r: 14,
-        g: 116,
-        b: 144,
-    }, // Cyan (#0e7490)
+        r: 46,
+        g: 132,
+        b: 120,
+    }, // Cyan (#2e8478)
     Rgb {
-        r: 110,
-        g: 119,
-        b: 129,
-    }, // White (#6e7781)
+        r: 141,
+        g: 144,
+        b: 150,
+    }, // White (#8d9096)
     // Bright 8..16
     Rgb {
-        r: 87,
+        r: 93,
         g: 96,
-        b: 106,
-    }, // Bright Black (#57606a)
+        b: 102,
+    }, // Bright Black (#5d6066)
     Rgb {
-        r: 164,
-        g: 14,
-        b: 38,
-    }, // Bright Red (#a40e26)
+        r: 184,
+        g: 46,
+        b: 62,
+    }, // Bright Red (#b82e3e)
     Rgb {
-        r: 17,
-        g: 99,
-        b: 41,
-    }, // Bright Green (#116329)
+        r: 24,
+        g: 127,
+        b: 81,
+    }, // Bright Green (#187f51)
     Rgb {
-        r: 125,
-        g: 78,
-        b: 0,
-    }, // Bright Yellow (#7d4e00)
+        r: 154,
+        g: 106,
+        b: 12,
+    }, // Bright Yellow (#9a6a0c)
     Rgb {
-        r: 59,
-        g: 130,
-        b: 246,
-    }, // Bright Blue (#3b82f6)
+        r: 58,
+        g: 83,
+        b: 209,
+    }, // Bright Blue (#3a53d1)
     Rgb {
-        r: 164,
-        g: 117,
-        b: 249,
-    }, // Bright Magenta (#a475f9)
+        r: 116,
+        g: 64,
+        b: 181,
+    }, // Bright Magenta (#7440b5)
     Rgb {
-        r: 27,
-        g: 124,
-        b: 131,
-    }, // Bright Cyan (#1b7c83)
+        r: 36,
+        g: 107,
+        b: 98,
+    }, // Bright Cyan (#246b62)
     Rgb {
-        r: 140,
-        g: 149,
-        b: 159,
-    }, // Bright White (#8c959f)
+        r: 191,
+        g: 193,
+        b: 197,
+    }, // Bright White (#bfc1c5)
 ];
 
 /// Complete terminal color palette supporting both Orbit Dark and Orbit Light themes.

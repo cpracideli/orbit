@@ -48,6 +48,10 @@ pub enum Icon {
     FileText,
     GitFork,
     GitBranch,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
+    OrbitLogo,
 }
 
 #[cfg(test)]
@@ -94,6 +98,10 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::FileText,
     Icon::GitFork,
     Icon::GitBranch,
+    Icon::WindowMinimize,
+    Icon::WindowMaximize,
+    Icon::WindowRestore,
+    Icon::OrbitLogo,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -767,6 +775,46 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&lines, stroke);
             }
+            Icon::OrbitLogo => {
+                // Minimal brand mark: stroked orbit ring + satellite dot (24px grid scaled to 16)
+                let k = 16.0 / 24.0;
+                frame.stroke(
+                    &Path::circle(p(12.0 * k, 12.0 * k), 6.5 * k * scale),
+                    stroke.with_width((2.0 * k * scale * 1.1).max(1.4)),
+                );
+                frame.fill(
+                    &Path::circle(p(19.2 * k, 6.2 * k), 1.8 * k * scale),
+                    self.color,
+                );
+            }
+            Icon::WindowMinimize => {
+                // Lucide `minus`
+                let line = Path::new(|b| {
+                    b.move_to(p(3.5, 8.0));
+                    b.line_to(p(12.5, 8.0));
+                });
+                frame.stroke(&line, stroke);
+            }
+            Icon::WindowMaximize => {
+                // Lucide `square`
+                let square =
+                    Path::rounded_rectangle(p(3.0, 3.0), sz(10.0, 10.0), (1.6 * scale).into());
+                frame.stroke(&square, stroke);
+            }
+            Icon::WindowRestore => {
+                // Lucide `copy`-like restore: front square + offset back corner
+                let front =
+                    Path::rounded_rectangle(p(3.0, 5.5), sz(7.5, 7.5), (1.4 * scale).into());
+                frame.stroke(&front, stroke);
+                let back = Path::new(|b| {
+                    b.move_to(p(5.5, 3.6));
+                    b.line_to(p(5.5, 3.0));
+                    b.line_to(p(13.0, 3.0));
+                    b.line_to(p(13.0, 10.5));
+                    b.line_to(p(12.4, 10.5));
+                });
+                frame.stroke(&back, stroke);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -848,7 +896,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 42);
+        assert_eq!(ALL_ICONS.len(), 46);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

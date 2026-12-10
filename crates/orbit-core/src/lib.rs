@@ -50,10 +50,11 @@ pub use storage::{
     MIN_FONT_SIZE, REMOTE_FILE_NAME, STATE_FILE_NAME, STATE_SCHEMA_VERSION, THEMES_DIR_NAME,
 };
 pub use theme::{
-    builtin_theme_file, builtin_theme_files, is_builtin_theme_id, normalize_theme_id,
-    seed_builtin_themes_if_empty, HexColor, ResolvedTheme, ThemeAccentConfig, ThemeAnsiConfig,
-    ThemeAppearance, ThemeCatalog, ThemeColorsConfig, ThemeFile, ThemeLoadError, ThemeSelection,
-    ThemeSemanticConfig, ThemeTerminalConfig, ThemeTextConfig, ThemeUiConfig, ThemeWatcher,
+    accent_preset, builtin_theme_file, builtin_theme_files, is_builtin_theme_id,
+    normalize_theme_id, resolve_accent, seed_builtin_themes_if_empty, AccentPreset, HexColor,
+    ResolvedTheme, ThemeAccentConfig, ThemeAnsiConfig, ThemeAppearance, ThemeCatalog,
+    ThemeColorsConfig, ThemeFile, ThemeLoadError, ThemeSelection, ThemeSemanticConfig,
+    ThemeTerminalConfig, ThemeTextConfig, ThemeUiConfig, ThemeWatcher, ACCENT_PRESETS,
     BUILTIN_THEME_IDS, DEFAULT_THEME_ID, DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY,
     LIGHT_THEME_ID, MAX_THEME_RADIUS, MIN_THEME_RADIUS,
 };

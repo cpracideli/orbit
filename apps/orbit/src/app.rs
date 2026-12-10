@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use iced::event::{self, Event};
@@ -58,6 +59,7 @@ use crate::theme::{self, ThemeTokens};
 use crate::theme_editor::{
     ThemeEditorInlineAction, ThemeEditorMessage, ThemeEditorState, ThemeIoPanel,
 };
+use crate::window_chrome::{self, ClickTracker, DragArm, PanelFrame, ResizeEdge, ResizeSession};
 use orbit_remote_client::DesktopEvent;
 
 /// Top padding (px) inside the editor widget; the line-number gutter mirrors it.
@@ -122,6 +124,23 @@ pub enum Message {
     WindowFocusChanged(bool),
     WindowResized(Size),
     WindowCloseRequested(window::Id),
+    // Own window chrome (undecorated window, minimal layout v2)
+    MainWindowResolved(Option<window::Id>),
+    TitleBarPressed,
+    TitleBarPointerMoved,
+    TitleBarReleased,
+    WindowMinimize,
+    WindowToggleMaximize,
+    WindowCloseButton,
+    WindowMaximizedChanged(bool),
+    WindowControlHover(Option<WindowControl>),
+    WindowResizeStart(ResizeEdge),
+    ManualResizeBegin(ResizeEdge),
+    ManualResizeReady(ResizeEdge, Option<iced::Point>, Size),
+    ManualResizeMove(iced::Point),
+    ManualResizeEnd,
+    TabHover(Option<TabId>),
+    SetAccent(Option<String>),
     Noop,
 
     // Settings & Themes
@@ -284,6 +303,14 @@ pub enum ActivityItem {
     Browser,
 }
 
+/// One of the custom title-bar window controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowControl {
+    Minimize,
+    Maximize,
+    Close,
+}
+
 #[derive(Debug, Clone)]
 enum DirtyCloseAction {
     CloseTab {
@@ -332,6 +359,13 @@ pub struct OrbitApp {
     last_grid_size: GridSize,
     window_size: Size,
     window_focused: bool,
+    main_window_id: Option<window::Id>,
+    window_maximized: bool,
+    title_clicks: ClickTracker,
+    title_drag: DragArm,
+    manual_resize: Option<ResizeSession>,
+    hovered_tab: Option<TabId>,
+    hovered_window_control: Option<WindowControl>,
     workspace_counter: usize,
     session_counter: usize,
     default_display_mode: DisplayMode,
@@ -397,7 +431,8 @@ impl OrbitApp {
         let initial_theme = theme_catalog.resolve_or_default(config.theme.as_str());
         let active_theme_id = initial_theme.id.clone();
         let active_theme_name = initial_theme.name.clone();
-        let active_tokens = ThemeTokens::from_resolved(initial_theme);
+        let active_tokens =
+            ThemeTokens::from_resolved(&apply_accent(initial_theme, config.accent.as_deref()));
         let theme_editor = ThemeEditorState::new(initial_theme);
         let appearance = TerminalAppearance::from_config_and_tokens(&config, active_tokens);
         let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -571,6 +606,13 @@ impl OrbitApp {
             last_grid_size: GridSize::new(115, 36),
             window_size: Size::new(1280.0, 800.0),
             window_focused: true,
+            main_window_id: None,
+            window_maximized: false,
+            title_clicks: ClickTracker::default(),
+            title_drag: DragArm::default(),
+            manual_resize: None,
+            hovered_tab: None,
+            hovered_window_control: None,
             workspace_counter,
             session_counter,
             default_display_mode: DisplayMode::Blocks,
@@ -626,7 +668,10 @@ impl OrbitApp {
         }
 
         app.sync_terminal_focus();
-        let startup_task = app.spawn_background_decode_task();
+        let startup_task = Task::batch([
+            app.spawn_background_decode_task(),
+            window::get_oldest().map(Message::MainWindowResolved),
+        ]);
         (app, startup_task)
     }
 
@@ -690,6 +735,12 @@ impl OrbitApp {
             );
         }
         subs.push(self.remote.subscription().map(Message::Remote));
+        if self.manual_resize.is_some() {
+            subs.push(event::listen_with(listen_manual_resize_events));
+        }
+        if self.title_drag.is_armed() {
+            subs.push(event::listen_with(listen_title_drag_events));
+        }
         Subscription::batch(subs)
     }
 
@@ -836,12 +887,116 @@ impl OrbitApp {
             }
             Message::WindowResized(size) => {
                 self.window_size = size;
+                let maximized_query = self.main_window_id.map_or_else(Task::none, |id| {
+                    window::get_maximized(id).map(Message::WindowMaximizedChanged)
+                });
                 if self
                     .background_image
                     .record_window_resize(size, &self.config.background)
                 {
-                    return self.spawn_background_decode_task();
+                    return Task::batch([self.spawn_background_decode_task(), maximized_query]);
                 }
+                return maximized_query;
+            }
+            Message::MainWindowResolved(id) => {
+                self.main_window_id = id;
+            }
+            Message::TitleBarPressed => {
+                let Some(id) = self.main_window_id else {
+                    return Task::none();
+                };
+                if self.title_clicks.register(Instant::now()) {
+                    self.title_drag.disarm();
+                    return window::toggle_maximize(id);
+                }
+                self.title_drag.arm();
+            }
+            Message::TitleBarPointerMoved => {
+                if self.title_drag.take_on_motion() {
+                    if let Some(id) = self.main_window_id {
+                        return window::drag(id);
+                    }
+                }
+            }
+            Message::TitleBarReleased => {
+                self.title_drag.disarm();
+            }
+            Message::WindowMinimize => {
+                self.hovered_window_control = None;
+                if let Some(id) = self.main_window_id {
+                    return window::minimize(id, true);
+                }
+            }
+            Message::WindowToggleMaximize => {
+                if let Some(id) = self.main_window_id {
+                    return window::toggle_maximize(id);
+                }
+            }
+            Message::WindowCloseButton => {
+                if let Some(id) = self.main_window_id {
+                    return self.update(Message::WindowCloseRequested(id));
+                }
+            }
+            Message::WindowMaximizedChanged(maximized) => {
+                self.window_maximized = maximized;
+            }
+            Message::WindowControlHover(control) => {
+                self.hovered_window_control = control;
+            }
+            Message::WindowResizeStart(edge) => {
+                if let Some(id) = self.main_window_id {
+                    return window::run_with_handle(id, move |handle| {
+                        window_chrome::begin_native_resize(handle, edge)
+                    })
+                    .map(move |native| {
+                        if native {
+                            Message::Noop
+                        } else {
+                            Message::ManualResizeBegin(edge)
+                        }
+                    });
+                }
+            }
+            Message::ManualResizeBegin(edge) => {
+                if let Some(id) = self.main_window_id {
+                    return window::get_position(id).then(move |pos| {
+                        window::get_size(id)
+                            .map(move |size| Message::ManualResizeReady(edge, pos, size))
+                    });
+                }
+            }
+            Message::ManualResizeReady(edge, pos, size) => {
+                self.manual_resize = Some(ResizeSession::new(
+                    edge,
+                    pos.unwrap_or(iced::Point::ORIGIN),
+                    size,
+                ));
+            }
+            Message::ManualResizeMove(cursor) => {
+                let (Some(id), Some(session)) = (self.main_window_id, self.manual_resize.as_mut())
+                else {
+                    return Task::none();
+                };
+                let before = session.current_pos;
+                if let Some((pos, size)) = session.update(cursor, window_chrome::MIN_WINDOW_SIZE) {
+                    let resize = window::resize(id, size);
+                    if pos != before {
+                        return Task::batch([window::move_to(id, pos), resize]);
+                    }
+                    return resize;
+                }
+            }
+            Message::ManualResizeEnd => {
+                self.manual_resize = None;
+            }
+            Message::TabHover(tab) => {
+                self.hovered_tab = tab;
+            }
+            Message::SetAccent(accent) => {
+                self.config.accent = accent;
+                self.config = std::mem::take(&mut self.config).sanitized();
+                self.persist_config();
+                self.apply_config_live(false);
             }
             Message::WindowCloseRequested(window_id) => {
                 let dirty_files: Vec<FileId> = self
@@ -1909,42 +2064,74 @@ impl OrbitApp {
 
     fn panel_widths(&self) -> PanelWidths {
         let inspector_width = if self.inspector_visible { 321.0 } else { 0.0 };
-        let content_width =
-            (self.window_size.width - ACTIVITY_BAR_WIDTH - 1.0 - inspector_width).max(0.0);
+        let content_width = (self.window_size.width
+            - ACTIVITY_BAR_WIDTH
+            - theme::dim::PANEL_MARGIN_RIGHT
+            - inspector_width)
+            .max(0.0);
         compute_panel_widths_with_sidebar(content_width, self.sidebar_visible, false, false, false)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
         let activity_bar = self.view_activity_bar();
         let main_pane = self.view_main_pane();
 
-        let mut base_row = row![activity_bar, vertical_rule(1).style(theme::subtle_rule)]
-            .height(Length::Fill)
-            .width(Length::Fill);
-
+        // Inside the single content panel: hairlines only between columns.
+        let mut panel_row = row![].height(Length::Fill).width(Length::Fill);
         if self.sidebar_visible {
-            base_row = base_row
+            panel_row = panel_row
                 .push(self.view_activity_sidebar())
-                .push(vertical_rule(1).style(theme::subtle_rule));
+                .push(vertical_rule(1).style(theme::hairline_rule));
         }
-
-        base_row = base_row.push(main_pane);
-
+        panel_row = panel_row.push(main_pane);
         if self.inspector_visible {
-            base_row = base_row
-                .push(vertical_rule(1).style(theme::subtle_rule))
+            panel_row = panel_row
+                .push(vertical_rule(1).style(theme::hairline_rule))
                 .push(self.view_inspector());
         }
 
-        let shell_col = column![
-            base_row,
-            horizontal_rule(1).style(theme::subtle_rule),
-            self.view_status_bar(),
+        let chrome_fill = Color {
+            a: tokens.bg_chrome.a * tokens.panel_surface_alpha,
+            ..tokens.bg_chrome
+        };
+        let panel_frame = PanelFrame {
+            chrome: chrome_fill,
+            ring: tokens
+                .is_light
+                .then(|| Color::from_rgba(0.0, 0.0, 0.0, 0.05)),
+            radius: theme::radius::PANEL,
+        };
+        let panel = stack![
+            container(panel_row)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::content_panel),
+            panel_frame.view(),
         ]
         .width(Length::Fill)
         .height(Length::Fill);
 
-        let mut base: Element<'_, Message> = shell_col.into();
+        let body_row = row![
+            activity_bar,
+            panel,
+            Space::new(
+                Length::Fixed(theme::dim::PANEL_MARGIN_RIGHT),
+                Length::Shrink
+            ),
+        ]
+        .height(Length::Fill)
+        .width(Length::Fill);
+
+        let shell_col = column![self.view_topbar(), body_row, self.view_status_bar()]
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        let mut base: Element<'_, Message> = container(shell_col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::chrome_container)
+            .into();
         if self.config.background.scope == BackgroundScope::Window {
             let term_bg = self.active_tokens.terminal_palette.default_bg;
             let base_color = Color::from_rgb8(term_bg.r, term_bg.g, term_bg.b);
@@ -1957,6 +2144,15 @@ impl OrbitApp {
                     .height(Length::Fill)
                     .into();
             }
+        }
+        if !self.window_maximized {
+            base = stack![
+                base,
+                window_chrome::resize_overlay(Message::WindowResizeStart)
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
         }
 
         if let Some(ref dirty_action) = self.pending_dirty_close {
@@ -2111,28 +2307,12 @@ impl OrbitApp {
     fn view_activity_bar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
 
-        let brand_logo = container(icons::orbit_mark(
-            20.0,
-            tokens.accent,
-            tokens.text_primary,
-            tokens.accent_hover,
-        ))
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(32.0))
-        .center_x(Length::Fixed(32.0))
-        .center_y(Length::Fixed(32.0));
-
         let activity_slot = |icon_kind: Icon, label: &'static str, active: bool, msg: Message| {
             let icon_color = if active {
                 tokens.text_primary
             } else {
                 tokens.text_muted
             };
-
-            let indicator = container(Space::new(Length::Fixed(2.0), Length::Fixed(20.0)))
-                .width(Length::Fixed(2.0))
-                .height(Length::Fixed(20.0))
-                .style(theme::activity_bar_indicator(active));
 
             let btn = button(
                 container(icons::icon(icon_kind, 18.0, icon_color))
@@ -2147,14 +2327,9 @@ impl OrbitApp {
             .style(theme::activity_bar_button(active))
             .on_press(msg);
 
-            let slot_row = row![
-                indicator,
-                Space::new(Length::Fixed(4.0), Length::Shrink),
-                btn,
-                Space::new(Length::Fixed(6.0), Length::Shrink),
-            ]
-            .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
-            .align_y(Alignment::Center);
+            let slot_row = container(btn)
+                .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
+                .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH));
 
             tooltip(
                 slot_row,
@@ -2175,15 +2350,6 @@ impl OrbitApp {
         let is_active = |item: ActivityItem| !settings_active && self.active_activity == item;
 
         let top_group = column![
-            container(brand_logo)
-                .width(Length::Fill)
-                .center_x(Length::Fill)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 6.0,
-                    left: 0.0,
-                }),
             activity_slot(
                 Icon::Terminal,
                 "Sessões e Workspaces",
@@ -2234,7 +2400,7 @@ impl OrbitApp {
         let bar = column![top_group, vertical_space(), bottom_group]
             .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
             .height(Length::Fill)
-            .padding([10, 0])
+            .padding([4, 0])
             .align_x(Alignment::Center);
 
         container(bar)
@@ -3136,8 +3302,6 @@ impl OrbitApp {
     }
 
     fn view_main_pane(&self) -> Element<'_, Message> {
-        let tab_bar = self.view_tab_bar();
-
         let body: Element<'_, Message> = if let Some(tab) = self.active_tab() {
             if let Some(kind) = tab.tool_kind() {
                 match kind {
@@ -3154,9 +3318,7 @@ impl OrbitApp {
             self.view_empty_state()
         };
 
-        let mut pane_col = column![tab_bar, horizontal_rule(1).style(theme::subtle_rule),]
-            .height(Length::Fill)
-            .width(Length::Fill);
+        let mut pane_col = column![].height(Length::Fill).width(Length::Fill);
 
         if self.active_file_id().is_some() {
             pane_col = pane_col
@@ -3173,212 +3335,272 @@ impl OrbitApp {
         pane_col.into()
     }
 
-    fn view_tab_bar(&self) -> Element<'_, Message> {
+    /// Unified 40px title bar (section 4.1): logo, workspace switcher, text-only tabs, `+`,
+    /// search pill and own window controls. Empty space drags the window; a double click
+    /// toggles maximize.
+    fn view_topbar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let mut tabs_row = row![].spacing(6).align_y(Alignment::Center);
+        let bar_h = Length::Fixed(theme::dim::TOPBAR_HEIGHT);
 
+        let logo = container(icons::icon(Icon::OrbitLogo, 18.0, tokens.text_primary))
+            .width(Length::Fixed(theme::dim::RAIL_WIDTH))
+            .height(bar_h)
+            .center_x(Length::Fixed(theme::dim::RAIL_WIDTH))
+            .center_y(bar_h);
+
+        let ws_name = self
+            .active_workspace()
+            .map(|w| w.name.as_str())
+            .unwrap_or("orbit");
+        let workspace_switcher = button(
+            row![
+                text(truncate_single_line(ws_name, 24))
+                    .size(theme::type_scale::BODY)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_secondary)
+                    .wrapping(Wrapping::None),
+                icons::icon(Icon::ChevronDown, 14.0, tokens.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 8])
+        .style(theme::chrome_ghost_button)
+        .on_press(Message::ActivitySelect(ActivityItem::Sessions));
+
+        let separator = container(Space::new(Length::Fixed(1.0), Length::Fixed(14.0)))
+            .style(theme::vertical_separator);
+
+        let mut tabs_row = row![].spacing(2).align_y(Alignment::Center);
         if let Some(manager) = self.active_tabs() {
             let active_idx = manager.active_index();
             for (idx, tab) in manager.tabs().iter().enumerate() {
-                let is_active = active_idx == Some(idx);
-                let title = self.tab_display_title(tab);
-                let pane_count = tab.pane_count();
-                let agent_status = self.tab_agent_status(tab);
-                let is_waiting = agent_status.is_some_and(AgentStatus::is_waiting_input);
-
-                let mut label_row = row![].spacing(6).align_y(Alignment::Center);
-
-                if let Some(kind) = tab.tool_kind() {
-                    let icon = match kind {
-                        ToolTabKind::Notes => Icon::FileMarkdown,
-                        ToolTabKind::Browser => Icon::Globe,
-                        ToolTabKind::Orchestrator => Icon::GitFork,
-                    };
-                    label_row = label_row
-                        .push(icons::icon(
-                            icon,
-                            14.0,
-                            if is_active {
-                                tokens.accent
-                            } else {
-                                tokens.text_muted
-                            },
-                        ))
-                        .push(
-                            text(title)
-                                .size(12)
-                                .font(if is_active {
-                                    tokens.font_medium()
-                                } else {
-                                    tokens.font_regular()
-                                })
-                                .wrapping(Wrapping::None),
-                        );
-                } else if let Some(file_id) = tab.file_id() {
-                    let is_dirty = self
-                        .editors
-                        .get(&file_id)
-                        .is_some_and(EditorDocument::is_dirty);
-                    label_row = label_row.push(icons::icon(
-                        Icon::FileCode,
-                        14.0,
-                        if is_active {
-                            tokens.accent
-                        } else {
-                            tokens.text_muted
-                        },
-                    ));
-                    label_row = label_row.push(
-                        text(title)
-                            .size(12)
-                            .font(if is_active {
-                                tokens.font_medium()
-                            } else {
-                                tokens.font_regular()
-                            })
-                            .wrapping(Wrapping::None),
-                    );
-                    if is_dirty {
-                        label_row = label_row.push(status_dot(tokens.accent, 6.0));
-                    }
-                } else if let Some(status) = agent_status {
-                    let color = agent_status_color(status, &tokens);
-                    let dot_color = if is_waiting && !self.pulse_phase {
-                        Color::from_rgba(color.r, color.g, color.b, 0.35)
-                    } else {
-                        color
-                    };
-                    label_row = label_row
-                        .push(status_dot(dot_color, 6.0))
-                        .push(icons::icon(Icon::Agent, 14.0, color))
-                        .push(
-                            text(title)
-                                .size(12)
-                                .font(if is_active {
-                                    tokens.font_medium()
-                                } else {
-                                    tokens.font_regular()
-                                })
-                                .wrapping(Wrapping::None),
-                        );
-                } else {
-                    label_row = label_row
-                        .push(icons::icon(
-                            Icon::Terminal,
-                            14.0,
-                            if is_active {
-                                tokens.accent
-                            } else {
-                                tokens.text_muted
-                            },
-                        ))
-                        .push(
-                            text(title)
-                                .size(12)
-                                .font(if is_active {
-                                    tokens.font_medium()
-                                } else {
-                                    tokens.font_regular()
-                                })
-                                .wrapping(Wrapping::None),
-                        );
-                }
-
-                if pane_count > 1 {
-                    label_row = label_row.push(
-                        container(
-                            ui_text(format!("{pane_count}"), tokens)
-                                .size(10)
-                                .wrapping(Wrapping::None),
-                        )
-                        .padding([1, 5])
-                        .style(theme::count_pill(is_active)),
-                    );
-                }
-
-                let select_btn = button(label_row)
-                    .padding([4, 8])
-                    .style(theme::tab_select_button(is_active))
-                    .on_press(Message::SelectTab(tab.id));
-
-                let close_btn = button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
-                    .padding([4, 5])
-                    .style(theme::icon_ghost_button)
-                    .on_press(Message::CloseTab(tab.id));
-
-                let pill = container(
-                    row![select_btn, close_btn]
-                        .spacing(2)
-                        .align_y(Alignment::Center),
-                )
-                .padding([2, 4])
-                .style(theme::tab_pill_container_with_alert(
-                    is_active,
-                    is_waiting,
-                    self.pulse_phase,
-                ));
-
-                tabs_row = tabs_row.push(pill);
+                tabs_row = tabs_row.push(self.view_topbar_tab(tab, active_idx == Some(idx)));
             }
         }
-
-        let add_tab_btn = button(icons::icon(Icon::Plus, 13.0, tokens.text_secondary))
-            .padding([6, 8])
-            .style(theme::secondary_button)
-            .on_press(Message::NewTab);
-
-        tabs_row = tabs_row.push(add_tab_btn);
+        tabs_row = tabs_row.push(
+            button(
+                container(icons::icon(Icon::Plus, 14.0, tokens.text_muted))
+                    .center_x(Length::Fixed(28.0))
+                    .center_y(Length::Fixed(28.0)),
+            )
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(28.0))
+            .padding(0)
+            .style(theme::chrome_ghost_button)
+            .on_press(Message::NewTab),
+        );
 
         let tabs_scroll = scrollable(tabs_row)
             .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new().width(4).scroller_width(4),
+                scrollable::Scrollbar::new().width(0).scroller_width(0),
             ))
-            .style(theme::subtle_scrollbar)
-            .width(Length::Fill);
+            .width(Length::Shrink);
 
-        let mut bar = row![tabs_scroll].spacing(8).align_y(Alignment::Center);
-
-        let on_terminal_tab = self
-            .active_tab()
-            .is_some_and(|tab| tab.tool_kind().is_none() && tab.file_id().is_none());
-        if on_terminal_tab {
-            bar = bar.push(
-                button(ui_text("Dividir", tokens).size(11).wrapping(Wrapping::None))
-                    .padding([4, 8])
-                    .style(theme::icon_ghost_button)
-                    .on_press(Message::Shortcut(AppShortcut::SplitVertical)),
-            );
-        }
-        bar = bar.push(
-            button(
+        let search_pill = button(
+            container(
                 row![
-                    ui_text("Comandos", tokens)
-                        .size(11)
+                    icons::icon(Icon::Search, 14.0, tokens.text_muted),
+                    text("Buscar ou executar")
+                        .size(theme::type_scale::BODY)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted)
                         .wrapping(Wrapping::None),
-                    container(
-                        text("Ctrl+K")
-                            .size(10)
-                            .font(FONT_REGULAR)
-                            .color(tokens.text_muted)
-                            .wrapping(Wrapping::None),
-                    )
-                    .padding([1, 6])
-                    .style(theme::status_bar_kbd_badge),
+                    horizontal_space(),
+                    text("Ctrl K")
+                        .size(11)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
                 ]
-                .spacing(6)
+                .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .padding([3, 8])
-            .style(theme::icon_ghost_button)
-            .on_press(Message::PaletteOpen),
-        );
+            .height(Length::Fill)
+            .center_y(Length::Fill),
+        )
+        .width(Length::Fixed(theme::dim::SEARCH_PILL_WIDTH))
+        .height(Length::Fixed(theme::dim::TAB_HEIGHT))
+        .padding([0, 10])
+        .style(theme::chrome_ghost_button)
+        .on_press(Message::PaletteOpen);
 
-        container(bar)
-            .padding([2, 8])
-            .height(Length::Fixed(36.0))
-            .width(Length::Fill)
-            .style(theme::tab_bar_container)
+        let left = row![
+            logo,
+            workspace_switcher,
+            Space::new(Length::Fixed(6.0), Length::Shrink),
+            separator,
+            Space::new(Length::Fixed(6.0), Length::Shrink),
+            tabs_scroll,
+        ]
+        .align_y(Alignment::Center)
+        .height(bar_h);
+
+        let bar = row![
+            left,
+            horizontal_space(),
+            search_pill,
+            Space::new(Length::Fixed(8.0), Length::Shrink),
+            self.view_window_controls(),
+        ]
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .height(bar_h);
+
+        mouse_area(
+            container(bar)
+                .width(Length::Fill)
+                .height(bar_h)
+                .style(theme::chrome_container),
+        )
+        .on_press(Message::TitleBarPressed)
+        .into()
+    }
+
+    /// Text-only tab: inactive transparent `fg-3`, active `sel`/`fg`, optional 5px state dot,
+    /// close button only on hover or when active.
+    fn view_topbar_tab<'a>(
+        &'a self,
+        tab: &'a TerminalTab,
+        is_active: bool,
+    ) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let hovered = self.hovered_tab == Some(tab.id);
+        let title = self.tab_display_title(tab);
+        let agent_status = self.tab_agent_status(tab);
+        let is_dirty = tab
+            .file_id()
+            .and_then(|id| self.editors.get(&id))
+            .is_some_and(EditorDocument::is_dirty);
+
+        let mut label = row![].spacing(8).align_y(Alignment::Center);
+        if let Some(dot) = tab_state_dot(is_dirty, agent_status) {
+            let color = match dot {
+                TabDot::Running => tokens.accent,
+                TabDot::Attention => {
+                    if agent_status.is_some_and(AgentStatus::is_waiting_input) && !self.pulse_phase
+                    {
+                        Color {
+                            a: 0.35,
+                            ..tokens.warning
+                        }
+                    } else {
+                        tokens.warning
+                    }
+                }
+            };
+            label = label.push(status_dot(color, 5.0));
+        }
+        label = label.push(
+            text(truncate_single_line(&title, 28))
+                .size(theme::type_scale::BODY)
+                .font(tokens.font_regular())
+                .color(if is_active {
+                    tokens.text_primary
+                } else if hovered {
+                    tokens.text_secondary
+                } else {
+                    tokens.text_muted
+                })
+                .wrapping(Wrapping::None),
+        );
+        let pane_count = tab.pane_count();
+        if pane_count > 1 {
+            label = label.push(
+                text(format!("{pane_count}"))
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted),
+            );
+        }
+
+        let close: Element<'a, Message> = if tab_close_visible(is_active, hovered) {
+            button(
+                container(icons::icon(Icon::Close, 10.0, tokens.text_muted))
+                    .center_x(Length::Fixed(16.0))
+                    .center_y(Length::Fixed(16.0)),
+            )
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(16.0))
+            .padding(0)
+            .style(theme::tab_close_button)
+            .on_press(Message::CloseTab(tab.id))
             .into()
+        } else {
+            Space::new(Length::Fixed(16.0), Length::Fixed(16.0)).into()
+        };
+        label = label.push(close);
+
+        mouse_area(
+            container(label)
+                .height(Length::Fixed(theme::dim::TAB_HEIGHT))
+                .padding(Padding {
+                    top: 0.0,
+                    right: 6.0,
+                    bottom: 0.0,
+                    left: 12.0,
+                })
+                .center_y(Length::Fixed(theme::dim::TAB_HEIGHT))
+                .style(theme::topbar_tab(is_active, hovered)),
+        )
+        .on_press(Message::SelectTab(tab.id))
+        .on_middle_press(Message::CloseTab(tab.id))
+        .on_enter(Message::TabHover(Some(tab.id)))
+        .on_exit(Message::TabHover(None))
+        .interaction(iced::mouse::Interaction::Pointer)
+        .into()
+    }
+
+    /// Minimize, maximize/restore and close (46x40 each, icon 14).
+    fn view_window_controls(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let control = |kind: WindowControl, icon: Icon, msg: Message| -> Element<'_, Message> {
+            let hovered = self.hovered_window_control == Some(kind);
+            let is_close = kind == WindowControl::Close;
+            mouse_area(
+                button(
+                    container(icons::icon(
+                        icon,
+                        theme::dim::WINDOW_ICON,
+                        theme::window_control_icon_color(&tokens, hovered, is_close),
+                    ))
+                    .center_x(Length::Fixed(theme::dim::WINDOW_BUTTON_WIDTH))
+                    .center_y(Length::Fixed(theme::dim::TOPBAR_HEIGHT)),
+                )
+                .width(Length::Fixed(theme::dim::WINDOW_BUTTON_WIDTH))
+                .height(Length::Fixed(theme::dim::TOPBAR_HEIGHT))
+                .padding(0)
+                .style(theme::window_control_button(is_close))
+                .on_press(msg),
+            )
+            .on_enter(Message::WindowControlHover(Some(kind)))
+            .on_exit(Message::WindowControlHover(None))
+            .into()
+        };
+        let maximize_icon = if self.window_maximized {
+            Icon::WindowRestore
+        } else {
+            Icon::WindowMaximize
+        };
+        row![
+            control(
+                WindowControl::Minimize,
+                Icon::WindowMinimize,
+                Message::WindowMinimize
+            ),
+            control(
+                WindowControl::Maximize,
+                maximize_icon,
+                Message::WindowToggleMaximize
+            ),
+            control(
+                WindowControl::Close,
+                Icon::Close,
+                Message::WindowCloseButton
+            ),
+        ]
+        .align_y(Alignment::Center)
+        .into()
     }
 
     fn view_orchestrator_tab(&self) -> Element<'_, Message> {
@@ -4952,6 +5174,60 @@ impl OrbitApp {
             .width(Length::Fill)
             .style(theme::settings_section_card);
 
+        // Accent color (DESIGN-MINIMAL 2.3): six presets, selected with a double ring.
+        let active_accent = self
+            .config
+            .accent
+            .as_deref()
+            .and_then(orbit_core::accent_preset)
+            .map(|preset| preset.id);
+        let mut accent_row = row![].spacing(10).align_y(Alignment::Center);
+        for preset in orbit_core::ACCENT_PRESETS.iter() {
+            let color = theme::hex_to_color(preset.for_appearance(tokens.is_light));
+            let selected = active_accent == Some(preset.id);
+            let swatch = container(
+                container(Space::new(Length::Fixed(22.0), Length::Fixed(22.0)))
+                    .style(theme::accent_swatch(color)),
+            )
+            .padding(3)
+            .style(theme::accent_swatch_ring(color, selected));
+            accent_row = accent_row.push(tooltip(
+                button(swatch)
+                    .padding(0)
+                    .style(theme::bare_button)
+                    .on_press(Message::SetAccent(Some(preset.id.to_string()))),
+                container(ui_text(preset.label, tokens).size(11))
+                    .padding([4, 8])
+                    .style(theme::tooltip_box),
+                tooltip::Position::Bottom,
+            ));
+        }
+        accent_row = accent_row.push(
+            button(ui_text("Do tema", tokens).size(11))
+                .padding([4, 9])
+                .style(theme::choice_button(self.config.accent.is_none()))
+                .on_press(Message::SetAccent(None)),
+        );
+        let accent_section = container(
+            column![
+                text("Cor de destaque")
+                    .size(theme::type_scale::BODY)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_primary),
+                ui_text(
+                    "Foco, seleção, item ativo e ação primária. Vale para qualquer tema.",
+                    tokens,
+                )
+                .size(theme::type_scale::META)
+                .color(tokens.text_muted),
+                accent_row,
+            ]
+            .spacing(8),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::settings_section_card);
+
         // Font family & size section
         let font_input = text_input("JetBrains Mono", &self.settings_font_input)
             .id(text_input::Id::new("orbit-settings-font"))
@@ -5268,7 +5544,9 @@ impl OrbitApp {
             .style(theme::settings_section_card);
 
         let section_content: Element<'_, Message> = match self.settings_section {
-            SettingsSection::Appearance => column![theme_section].spacing(10).into(),
+            SettingsSection::Appearance => {
+                column![accent_section, theme_section].spacing(10).into()
+            }
             SettingsSection::Terminal => column![font_section, shell_section, storage_section]
                 .spacing(10)
                 .into(),
@@ -6616,11 +6894,12 @@ impl OrbitApp {
         let has_active_bg = self
             .background_image
             .has_active_image(&self.config.background);
-        ThemeTokens::from_resolved(resolved).with_background_effects(
-            has_active_bg,
-            self.config.background.scope,
-            self.config.background.overlay,
-        )
+        ThemeTokens::from_resolved(&apply_accent(resolved, self.config.accent.as_deref()))
+            .with_background_effects(
+                has_active_bg,
+                self.config.background.scope,
+                self.config.background.overlay,
+            )
     }
 
     fn sync_active_theme_live(&mut self) {
@@ -10223,6 +10502,67 @@ fn first_available_agent_index(agents: &[DetectedAgent]) -> usize {
         .unwrap_or(0)
 }
 
+/// Apply the configured accent (preset or hex) on top of a resolved theme.
+fn apply_accent(resolved: &ResolvedTheme, accent: Option<&str>) -> ResolvedTheme {
+    match accent.and_then(|raw| orbit_core::resolve_accent(raw, resolved.is_light)) {
+        Some(base) if base != resolved.accent => resolved.with_accent(base),
+        _ => resolved.clone(),
+    }
+}
+
+/// Optional 5px state dot shown before a tab title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabDot {
+    /// Agent running: accent.
+    Running,
+    /// Modified file or agent waiting for input: `warn`.
+    Attention,
+}
+
+fn tab_state_dot(is_dirty: bool, agent: Option<AgentStatus>) -> Option<TabDot> {
+    match agent {
+        Some(AgentStatus::Running) => Some(TabDot::Running),
+        Some(AgentStatus::WaitingInput) => Some(TabDot::Attention),
+        _ if is_dirty => Some(TabDot::Attention),
+        _ => None,
+    }
+}
+
+/// The tab close button is always shown on the active tab and on hover otherwise.
+fn tab_close_visible(is_active: bool, hovered: bool) -> bool {
+    is_active || hovered
+}
+
+fn listen_title_drag_events(
+    event: Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    match event {
+        Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => Some(Message::TitleBarPointerMoved),
+        Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Message::TitleBarReleased)
+        }
+        _ => None,
+    }
+}
+
+fn listen_manual_resize_events(
+    event: Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    match event {
+        Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::ManualResizeMove(position))
+        }
+        Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Message::ManualResizeEnd)
+        }
+        _ => None,
+    }
+}
+
 fn agent_status_color(status: AgentStatus, tokens: &theme::ThemeTokens) -> Color {
     match status {
         AgentStatus::Running => tokens.accent,
@@ -10284,8 +10624,8 @@ fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {
     }
 }
 
-const ACTIVITY_BAR_WIDTH: f32 = 48.0;
-const STATUS_BAR_HEIGHT: f32 = 28.0;
+const ACTIVITY_BAR_WIDTH: f32 = theme::dim::RAIL_WIDTH;
+const STATUS_BAR_HEIGHT: f32 = theme::dim::STATUS_HEIGHT;
 const SIDEBAR_PREFERRED_WIDTH: f32 = 244.0;
 const SIDEBAR_MIN_WIDTH: f32 = 196.0;
 const EXPLORER_PREFERRED_WIDTH: f32 = 236.0;
@@ -10705,8 +11045,47 @@ mod tests {
     }
 
     #[test]
+    fn tab_state_dot_follows_agent_and_dirty_state() {
+        assert_eq!(tab_state_dot(false, None), None);
+        assert_eq!(tab_state_dot(true, None), Some(TabDot::Attention));
+        assert_eq!(
+            tab_state_dot(false, Some(AgentStatus::Running)),
+            Some(TabDot::Running)
+        );
+        assert_eq!(
+            tab_state_dot(false, Some(AgentStatus::WaitingInput)),
+            Some(TabDot::Attention)
+        );
+        assert_eq!(tab_state_dot(false, Some(AgentStatus::Idle)), None);
+        assert_eq!(tab_state_dot(false, Some(AgentStatus::Exited)), None);
+    }
+
+    #[test]
+    fn tab_close_shows_on_active_or_hover_only() {
+        assert!(tab_close_visible(true, false));
+        assert!(tab_close_visible(false, true));
+        assert!(!tab_close_visible(false, false));
+    }
+
+    #[test]
+    fn configured_accent_overrides_theme_accent() {
+        let catalog = ThemeCatalog::builtins_only();
+        let dark = catalog.find("orbit-dark").unwrap();
+        let light = catalog.find("orbit-light").unwrap();
+        assert_eq!(apply_accent(dark, None), dark.clone());
+        assert_eq!(apply_accent(dark, Some("indigo")), dark.clone());
+        let teal_dark = apply_accent(dark, Some("teal"));
+        assert_eq!(teal_dark.accent.to_hex(), "#5eb1a6");
+        let teal_light = apply_accent(light, Some("teal"));
+        assert_eq!(teal_light.accent.to_hex(), "#2e8478");
+        let tokens = ThemeTokens::from_resolved(&teal_dark);
+        assert_eq!(tokens.accent_tint.a, 0.14);
+        assert_eq!(apply_accent(dark, Some("garbage")), dark.clone());
+    }
+
+    #[test]
     fn collapsed_sidebar_returns_full_width_to_main_pane() {
-        let content_width = 1280.0 - ACTIVITY_BAR_WIDTH - 1.0;
+        let content_width = 1280.0 - ACTIVITY_BAR_WIDTH - theme::dim::PANEL_MARGIN_RIGHT;
         let collapsed =
             compute_panel_widths_with_sidebar(content_width, false, false, false, false);
         assert_eq!(collapsed.sidebar, 0.0);

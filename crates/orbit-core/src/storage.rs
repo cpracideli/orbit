@@ -75,6 +75,9 @@ pub struct AppConfig {
     pub background: BackgroundImageConfig,
     #[serde(default)]
     pub remote: RemoteConfig,
+    /// Accent preset ID (`indigo`, `teal`, ...) or `#rrggbb`. `None` keeps the theme's own accent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
 }
 
 /// Non-secret Orbit Remote settings persisted in `config.toml`.
@@ -110,8 +113,26 @@ impl Default for AppConfig {
             vaults: Vec::new(),
             background: BackgroundImageConfig::default(),
             remote: RemoteConfig::default(),
+            accent: None,
         }
     }
+}
+
+/// Keep only a known accent preset ID or a valid `#rrggbb` color (normalized lowercase).
+fn sanitize_accent(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(preset) = crate::theme::ACCENT_PRESETS
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(preset.id.to_string());
+    }
+    crate::theme::HexColor::parse_hex(trimmed)
+        .ok()
+        .map(|hex| hex.with_alpha(1.0).to_hex())
 }
 
 impl AppConfig {
@@ -136,6 +157,7 @@ impl AppConfig {
 
         self.font_size = Self::clamp_font_size(self.font_size);
         self.theme = self.theme.sanitized();
+        self.accent = self.accent.as_deref().and_then(sanitize_accent);
 
         self.default_shell = self
             .default_shell
@@ -899,6 +921,7 @@ mod tests {
                 relay_url: " https://relay.example.com/ ".to_string(),
                 desktop_name: Some(" Orbit Desktop ".to_string()),
             },
+            accent: Some(" TEAL ".to_string()),
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -907,6 +930,7 @@ mod tests {
         assert_eq!(loaded, cfg.clone().sanitized());
         assert_eq!(loaded.remote.relay_url, "https://relay.example.com");
         assert_eq!(loaded.remote.desktop_name.as_deref(), Some("Orbit Desktop"));
+        assert_eq!(loaded.accent.as_deref(), Some("teal"));
 
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
@@ -930,8 +954,20 @@ mod tests {
                 relay_url: "   ".to_string(),
                 desktop_name: Some("  ".to_string()),
             },
+            accent: Some("not-a-color".to_string()),
         }
         .sanitized();
+        assert_eq!(extreme_low.accent, None);
+        assert_eq!(
+            AppConfig {
+                accent: Some("#ABCDEF".to_string()),
+                ..AppConfig::default()
+            }
+            .sanitized()
+            .accent
+            .as_deref(),
+            Some("#abcdef")
+        );
         assert_eq!(extreme_low.font_family, DEFAULT_FONT_FAMILY);
         assert_eq!(extreme_low.font_size, MIN_FONT_SIZE);
         assert_eq!(extreme_low.theme, ThemeSelection::dark());

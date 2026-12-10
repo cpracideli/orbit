@@ -16,6 +16,7 @@ mod tabs;
 mod terminal;
 mod theme;
 mod theme_editor;
+mod window_chrome;
 
 use app::OrbitApp;
 use iced::{window, Size};
@@ -43,9 +44,11 @@ fn main() -> iced::Result {
         .font(terminal::JETBRAINS_MONO_BOLD_ITALIC)
         .window(window::Settings {
             size: Size::new(1280.0, 800.0),
-            min_size: Some(Size::new(840.0, 520.0)),
+            min_size: Some(window_chrome::MIN_WINDOW_SIZE),
             icon: load_window_icon(),
             exit_on_close_request: false,
+            // Minimal layout v2: Orbit draws its own 40px title bar and window controls.
+            decorations: false,
             ..Default::default()
         })
         .run_with(OrbitApp::new)

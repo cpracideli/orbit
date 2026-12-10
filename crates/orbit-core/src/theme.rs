@@ -860,8 +860,15 @@ impl ThemeCatalog {
                 let id = normalize_theme_id(stem);
                 match fs::read_to_string(&path) {
                     Ok(raw) => match ThemeFile::from_toml_str(&raw) {
-                        Ok(parsed) => {
+                        Ok(mut parsed) => {
                             let is_builtin = builtin_set.contains(id.as_str());
+                            if let Some(current) = migrate_legacy_builtin(&id, &parsed) {
+                                // Untouched seed from an older release: upgrade it in place.
+                                if let Ok(content) = current.to_documented_toml() {
+                                    let _ = atomic_write(&path, content.as_bytes());
+                                }
+                                parsed = current;
+                            }
                             let resolved = parsed.resolve(id.clone(), is_builtin, Some(path));
                             by_id.insert(id, resolved);
                         }
@@ -1097,7 +1104,8 @@ pub fn builtin_theme_files() -> Vec<(&'static str, ThemeFile)> {
     ]
 }
 
-fn builtin_orbit_dark() -> ThemeFile {
+/// Orbit Dark as shipped up to v0.5.0 (graphite/blue). Kept to migrate untouched seeded files.
+fn legacy_orbit_dark_v1() -> ThemeFile {
     ThemeFile {
         name: "Orbit Dark".to_string(),
         appearance: Some(ThemeAppearance::Dark),
@@ -1167,7 +1175,8 @@ fn builtin_orbit_dark() -> ThemeFile {
     }
 }
 
-fn builtin_orbit_light() -> ThemeFile {
+/// Orbit Light as shipped up to v0.5.0. Kept to migrate untouched seeded files.
+fn legacy_orbit_light_v1() -> ThemeFile {
     ThemeFile {
         name: "Orbit Light".to_string(),
         appearance: Some(ThemeAppearance::Light),
@@ -1234,6 +1243,305 @@ fn builtin_orbit_light() -> ThemeFile {
             bright_cyan: HexColor::rgb(27, 124, 131),
             bright_white: HexColor::rgb(140, 149, 159),
         },
+    }
+}
+
+/// Orbit Dark, minimal layout v2 tokens (`DESIGN-MINIMAL.md` section 2.1).
+fn builtin_orbit_dark() -> ThemeFile {
+    ThemeFile {
+        name: "Orbit Dark".to_string(),
+        appearance: Some(ThemeAppearance::Dark),
+        ui: ThemeUiConfig {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: DEFAULT_THEME_RADIUS,
+        },
+        colors: ThemeColorsConfig {
+            bg: HexColor::rgb(0x11, 0x12, 0x14), // bg (content panel)
+            chrome: Some(HexColor::rgb(0x0A, 0x0B, 0x0C)), // chrome (window)
+            sidebar: HexColor::rgb(0x11, 0x12, 0x14), // explorer shares bg
+            surface: HexColor::rgb(0x18, 0x19, 0x1C), // raised
+            surface_alt: HexColor::rgb(0x16, 0x17, 0x1A), // hover (solid)
+            input: HexColor::rgb(0x1A, 0x1B, 0x1E), // sel (solid)
+            surface_pressed: Some(HexColor::rgb(0x1A, 0x1B, 0x1E)), // sel (solid)
+            divider: Some(HexColor::rgb(0x1F, 0x20, 0x22)), // line (solid)
+            border_subtle: Some(HexColor::rgb(0x1F, 0x20, 0x22)), // line (solid)
+            border_strong: Some(HexColor::rgb(0x29, 0x2A, 0x2C)), // line-2 (solid)
+            border_active: Some(HexColor::rgb(0x7B, 0x93, 0xFF)), // accent
+            backdrop: Some(HexColor::rgba(0, 0, 0, 107)), // scrim 42%
+            shadow: Some(HexColor::rgba(0, 0, 0, 140)), // 55%
+        },
+        text: ThemeTextConfig {
+            primary: HexColor::rgb(0xED, 0xED, 0xEF),   // fg
+            secondary: HexColor::rgb(0xA1, 0xA3, 0xA9), // fg-2
+            muted: HexColor::rgb(0x6C, 0x6F, 0x76),     // fg-3
+        },
+        accent: ThemeAccentConfig {
+            base: HexColor::rgb(0x7B, 0x93, 0xFF),
+            hover: HexColor::rgb(0x95, 0xA8, 0xFF),
+            pressed: HexColor::rgb(0x66, 0x80, 0xF0),
+            soft: Some(HexColor::rgb(0x9D, 0xAF, 0xFF)),
+            on_accent: Some(HexColor::rgb(0x0A, 0x0B, 0x0C)),
+        },
+        semantic: ThemeSemanticConfig {
+            success: Some(HexColor::rgb(0x4C, 0xC3, 0x8A)),
+            danger: Some(HexColor::rgb(0xF2, 0x61, 0x6D)),
+            warning: Some(HexColor::rgb(0xE0, 0xB3, 0x5B)),
+            warning_hover: Some(HexColor::rgb(0xEA, 0xC4, 0x7A)),
+            warning_pressed: Some(HexColor::rgb(0xC9, 0x9A, 0x45)),
+            on_warning: Some(HexColor::rgb(0x0A, 0x0B, 0x0C)),
+        },
+        terminal: ThemeTerminalConfig {
+            bg: Some(HexColor::rgb(0x11, 0x12, 0x14)),
+            fg: Some(HexColor::rgb(0xED, 0xED, 0xEF)),
+            cursor: Some(HexColor::rgb(0x7B, 0x93, 0xFF)),
+            selection_bg: Some(HexColor::rgb(0x28, 0x2E, 0x47)),
+        },
+        ansi: ThemeAnsiConfig {
+            black: HexColor::rgb(0x1A, 0x1B, 0x1E),
+            red: HexColor::rgb(0xF2, 0x61, 0x6D),
+            green: HexColor::rgb(0x4C, 0xC3, 0x8A),
+            yellow: HexColor::rgb(0xE0, 0xB3, 0x5B),
+            blue: HexColor::rgb(0x7B, 0x93, 0xFF),
+            magenta: HexColor::rgb(0xC5, 0x8A, 0xF9),
+            cyan: HexColor::rgb(0x5E, 0xB1, 0xA6),
+            white: HexColor::rgb(0xA1, 0xA3, 0xA9),
+            bright_black: HexColor::rgb(0x6C, 0x6F, 0x76),
+            bright_red: HexColor::rgb(0xF5, 0x7F, 0x89),
+            bright_green: HexColor::rgb(0x6F, 0xD3, 0xA2),
+            bright_yellow: HexColor::rgb(0xEA, 0xC4, 0x7A),
+            bright_blue: HexColor::rgb(0x9D, 0xAF, 0xFF),
+            bright_magenta: HexColor::rgb(0xD5, 0xA8, 0xFB),
+            bright_cyan: HexColor::rgb(0x7F, 0xC6, 0xBD),
+            bright_white: HexColor::rgb(0xED, 0xED, 0xEF),
+        },
+    }
+}
+
+/// Orbit Light, minimal layout v2 tokens (`DESIGN-MINIMAL.md` section 2.2).
+fn builtin_orbit_light() -> ThemeFile {
+    ThemeFile {
+        name: "Orbit Light".to_string(),
+        appearance: Some(ThemeAppearance::Light),
+        ui: ThemeUiConfig {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: DEFAULT_THEME_RADIUS,
+        },
+        colors: ThemeColorsConfig {
+            bg: HexColor::rgb(0xFF, 0xFF, 0xFF),
+            chrome: Some(HexColor::rgb(0xEF, 0xEF, 0xED)),
+            sidebar: HexColor::rgb(0xFF, 0xFF, 0xFF),
+            surface: HexColor::rgb(0xFF, 0xFF, 0xFF),
+            surface_alt: HexColor::rgb(0xF6, 0xF6, 0xF6),
+            input: HexColor::rgb(0xF1, 0xF1, 0xF1),
+            surface_pressed: Some(HexColor::rgb(0xF1, 0xF1, 0xF1)),
+            divider: Some(HexColor::rgb(0xED, 0xED, 0xED)),
+            border_subtle: Some(HexColor::rgb(0xED, 0xED, 0xED)),
+            border_strong: Some(HexColor::rgb(0xE3, 0xE3, 0xE3)),
+            border_active: Some(HexColor::rgb(0x45, 0x60, 0xE6)),
+            backdrop: Some(HexColor::rgba(0, 0, 0, 46)),
+            shadow: Some(HexColor::rgba(20, 20, 30, 41)),
+        },
+        text: ThemeTextConfig {
+            primary: HexColor::rgb(0x17, 0x18, 0x1A),
+            secondary: HexColor::rgb(0x5D, 0x60, 0x66),
+            muted: HexColor::rgb(0x8D, 0x90, 0x96),
+        },
+        accent: ThemeAccentConfig {
+            base: HexColor::rgb(0x45, 0x60, 0xE6),
+            hover: HexColor::rgb(0x3A, 0x53, 0xD1),
+            pressed: HexColor::rgb(0x2F, 0x45, 0xB8),
+            soft: Some(HexColor::rgb(0x6B, 0x82, 0xEE)),
+            on_accent: Some(HexColor::rgb(0xFF, 0xFF, 0xFF)),
+        },
+        semantic: ThemeSemanticConfig {
+            success: Some(HexColor::rgb(0x1E, 0x9A, 0x62)),
+            danger: Some(HexColor::rgb(0xD6, 0x3A, 0x4B)),
+            warning: Some(HexColor::rgb(0xAF, 0x7A, 0x12)),
+            warning_hover: Some(HexColor::rgb(0x95, 0x67, 0x0F)),
+            warning_pressed: Some(HexColor::rgb(0x7C, 0x56, 0x0C)),
+            on_warning: Some(HexColor::rgb(0x17, 0x18, 0x1A)),
+        },
+        terminal: ThemeTerminalConfig {
+            bg: Some(HexColor::rgb(0xFF, 0xFF, 0xFF)),
+            fg: Some(HexColor::rgb(0x17, 0x18, 0x1A)),
+            cursor: Some(HexColor::rgb(0x45, 0x60, 0xE6)),
+            selection_bg: Some(HexColor::rgb(0xDC, 0xE2, 0xFB)),
+        },
+        ansi: ThemeAnsiConfig {
+            black: HexColor::rgb(0x17, 0x18, 0x1A),
+            red: HexColor::rgb(0xD6, 0x3A, 0x4B),
+            green: HexColor::rgb(0x1E, 0x9A, 0x62),
+            yellow: HexColor::rgb(0xAF, 0x7A, 0x12),
+            blue: HexColor::rgb(0x45, 0x60, 0xE6),
+            magenta: HexColor::rgb(0x8B, 0x4F, 0xD0),
+            cyan: HexColor::rgb(0x2E, 0x84, 0x78),
+            white: HexColor::rgb(0x8D, 0x90, 0x96),
+            bright_black: HexColor::rgb(0x5D, 0x60, 0x66),
+            bright_red: HexColor::rgb(0xB8, 0x2E, 0x3E),
+            bright_green: HexColor::rgb(0x18, 0x7F, 0x51),
+            bright_yellow: HexColor::rgb(0x9A, 0x6A, 0x0C),
+            bright_blue: HexColor::rgb(0x3A, 0x53, 0xD1),
+            bright_magenta: HexColor::rgb(0x74, 0x40, 0xB5),
+            bright_cyan: HexColor::rgb(0x24, 0x6B, 0x62),
+            bright_white: HexColor::rgb(0xBF, 0xC1, 0xC5),
+        },
+    }
+}
+
+/// Legacy factory definition for a built-in theme ID, used to detect untouched seeded files.
+fn legacy_builtin_theme_file(id: &str) -> Option<ThemeFile> {
+    match id {
+        "orbit-dark" => Some(legacy_orbit_dark_v1()),
+        "orbit-light" => Some(legacy_orbit_light_v1()),
+        _ => None,
+    }
+}
+
+/// If `parsed` is an untouched copy of a legacy built-in seed, return the current factory theme.
+///
+/// User-edited files never match exactly, so customizations are always preserved.
+fn migrate_legacy_builtin(id: &str, parsed: &ThemeFile) -> Option<ThemeFile> {
+    let legacy = legacy_builtin_theme_file(id)?;
+    if &legacy == parsed {
+        builtin_theme_file(id)
+    } else {
+        None
+    }
+}
+
+/// One of the selectable accent colors (`DESIGN-MINIMAL.md` section 2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccentPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Accent on dark appearances.
+    pub dark: HexColor,
+    /// Accent on light appearances (darker variant that keeps AA contrast on white).
+    pub light: HexColor,
+}
+
+impl AccentPreset {
+    pub fn for_appearance(&self, is_light: bool) -> HexColor {
+        if is_light {
+            self.light
+        } else {
+            self.dark
+        }
+    }
+}
+
+/// The six accent presets, default first.
+pub const ACCENT_PRESETS: [AccentPreset; 6] = [
+    AccentPreset {
+        id: "indigo",
+        label: "Índigo",
+        dark: HexColor::rgb(0x7B, 0x93, 0xFF),
+        light: HexColor::rgb(0x45, 0x60, 0xE6),
+    },
+    AccentPreset {
+        id: "teal",
+        label: "Verde-água",
+        dark: HexColor::rgb(0x5E, 0xB1, 0xA6),
+        light: HexColor::rgb(0x2E, 0x84, 0x78),
+    },
+    AccentPreset {
+        id: "violet",
+        label: "Violeta",
+        dark: HexColor::rgb(0xC5, 0x8A, 0xF9),
+        light: HexColor::rgb(0x8B, 0x4F, 0xD0),
+    },
+    AccentPreset {
+        id: "orange",
+        label: "Laranja",
+        dark: HexColor::rgb(0xE9, 0x96, 0x5A),
+        light: HexColor::rgb(0xB8, 0x64, 0x2A),
+    },
+    AccentPreset {
+        id: "rose",
+        label: "Rosa",
+        dark: HexColor::rgb(0xE5, 0x71, 0x7F),
+        light: HexColor::rgb(0xC2, 0x3F, 0x52),
+    },
+    AccentPreset {
+        id: "graphite",
+        label: "Grafite",
+        dark: HexColor::rgb(0x9A, 0x9D, 0xA4),
+        light: HexColor::rgb(0x6B, 0x6E, 0x75),
+    },
+];
+
+/// Find an accent preset by ID (case-insensitive) or by its dark/light hex value.
+pub fn accent_preset(raw: &str) -> Option<&'static AccentPreset> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(preset) = ACCENT_PRESETS
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(preset);
+    }
+    let hex = HexColor::parse_hex(trimmed).ok()?;
+    ACCENT_PRESETS
+        .iter()
+        .find(|p| p.dark == hex || p.light == hex)
+}
+
+/// Resolve a configured accent (preset ID or hex) for the given appearance.
+///
+/// Presets swap to their light/dark variant; a custom hex color is used verbatim.
+pub fn resolve_accent(raw: &str, is_light: bool) -> Option<HexColor> {
+    let trimmed = raw.trim();
+    if let Some(preset) = ACCENT_PRESETS
+        .iter()
+        .find(|p| p.id.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(preset.for_appearance(is_light));
+    }
+    let hex = HexColor::parse_hex(trimmed).ok()?;
+    if let Some(preset) = ACCENT_PRESETS
+        .iter()
+        .find(|p| p.dark == hex || p.light == hex)
+    {
+        return Some(preset.for_appearance(is_light));
+    }
+    Some(hex.with_alpha(1.0))
+}
+
+impl ResolvedTheme {
+    /// Replace the accent family (base, hover, pressed, soft, focus ring, on-accent ink and the
+    /// terminal cursor when it followed the accent) with `base`, deriving the variants.
+    pub fn with_accent(&self, base: HexColor) -> ResolvedTheme {
+        let mut out = self.clone();
+        let white = HexColor::rgb(255, 255, 255);
+        let black = HexColor::rgb(0, 0, 0);
+        let cursor_followed_accent =
+            self.terminal_cursor == self.accent || self.terminal_cursor == self.accent_hover;
+        out.accent = base;
+        if self.is_light {
+            out.accent_hover = base.blend(black, 0.12);
+            out.accent_pressed = base.blend(black, 0.24);
+            out.accent_soft = base.blend(white, 0.20);
+        } else {
+            out.accent_hover = base.blend(white, 0.16);
+            out.accent_pressed = base.blend(black, 0.12);
+            out.accent_soft = base.blend(white, 0.25);
+        }
+        out.border_active = base;
+        let dark_ink = if self.is_light {
+            self.text_primary
+        } else {
+            self.bg_chrome
+        };
+        out.on_accent = base.best_on_color(dark_ink);
+        if cursor_followed_accent {
+            out.terminal_cursor = base;
+        }
+        out.terminal_selection_bg = self
+            .terminal_bg
+            .blend(base, if self.is_light { 0.20 } else { 0.22 });
+        out
     }
 }
 
@@ -1591,9 +1899,16 @@ mod tests {
                 "{id}: text_primary on bg_sidebar contrast {primary_sidebar:.2} < 9.0"
             );
             let muted_root = resolved.text_muted.contrast_ratio(resolved.bg_root);
+            // Orbit Dark/Light follow the minimal layout spec: `fg-3` is reserved for metadata
+            // (labels, shortcuts) and intentionally sits lower than body text.
+            let muted_min = if matches!(id, "orbit-dark" | "orbit-light") {
+                3.0
+            } else {
+                4.5
+            };
             assert!(
-                muted_root >= 4.5,
-                "{id}: text_muted on bg_root contrast {muted_root:.2} < 4.5"
+                muted_root >= muted_min,
+                "{id}: text_muted on bg_root contrast {muted_root:.2} < {muted_min}"
             );
             let accent_btn = resolved.on_accent.contrast_ratio(resolved.accent);
             assert!(
@@ -1815,5 +2130,97 @@ bright_white = "#ffffff"
                 "HSL round-trip mismatch: orig={orig} ({h:.1},{s:.3},{l:.3}) back={back}"
             );
         }
+    }
+
+    #[test]
+    fn builtin_dark_and_light_use_minimal_v2_tokens() {
+        let dark =
+            builtin_theme_file("orbit-dark")
+                .unwrap()
+                .resolve("orbit-dark".into(), true, None);
+        assert_eq!(dark.bg_chrome.to_hex(), "#0a0b0c");
+        assert_eq!(dark.bg_root.to_hex(), "#111214");
+        assert_eq!(dark.bg_surface.to_hex(), "#18191c");
+        assert_eq!(dark.text_primary.to_hex(), "#ededef");
+        assert_eq!(dark.text_secondary.to_hex(), "#a1a3a9");
+        assert_eq!(dark.text_muted.to_hex(), "#6c6f76");
+        assert_eq!(dark.accent.to_hex(), "#7b93ff");
+        assert_eq!(dark.success.to_hex(), "#4cc38a");
+        assert_eq!(dark.danger.to_hex(), "#f2616d");
+        assert_eq!(dark.warning.to_hex(), "#e0b35b");
+
+        let light =
+            builtin_theme_file("orbit-light")
+                .unwrap()
+                .resolve("orbit-light".into(), true, None);
+        assert!(light.is_light);
+        assert_eq!(light.bg_chrome.to_hex(), "#efefed");
+        assert_eq!(light.bg_root.to_hex(), "#ffffff");
+        assert_eq!(light.text_primary.to_hex(), "#17181a");
+        assert_eq!(light.accent.to_hex(), "#4560e6");
+        assert_eq!(light.on_accent.to_hex(), "#ffffff");
+        assert_eq!(light.danger.to_hex(), "#d63a4b");
+    }
+
+    #[test]
+    fn untouched_legacy_seed_is_migrated_but_edited_file_is_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-theme-migrate-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let legacy_dark = legacy_orbit_dark_v1().to_documented_toml().unwrap();
+        fs::write(dir.join("orbit-dark.toml"), legacy_dark).unwrap();
+        let mut edited_light = legacy_orbit_light_v1();
+        edited_light.accent.base = HexColor::rgb(1, 2, 3);
+        fs::write(
+            dir.join("orbit-light.toml"),
+            edited_light.to_documented_toml().unwrap(),
+        )
+        .unwrap();
+
+        let catalog = ThemeCatalog::load_from_dir(&dir);
+        let dark = catalog.find("orbit-dark").unwrap();
+        assert_eq!(dark.bg_root.to_hex(), "#111214");
+        let rewritten = fs::read_to_string(dir.join("orbit-dark.toml")).unwrap();
+        assert_eq!(
+            ThemeFile::from_toml_str(&rewritten).unwrap(),
+            builtin_orbit_dark()
+        );
+        let light = catalog.find("orbit-light").unwrap();
+        assert_eq!(light.accent, HexColor::rgb(1, 2, 3));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accent_presets_resolve_per_appearance_and_custom_hex() {
+        assert_eq!(ACCENT_PRESETS.len(), 6);
+        assert_eq!(ACCENT_PRESETS[0].dark.to_hex(), "#7b93ff");
+        assert_eq!(resolve_accent("teal", false).unwrap().to_hex(), "#5eb1a6");
+        assert_eq!(resolve_accent("TEAL", true).unwrap().to_hex(), "#2e8478");
+        assert_eq!(resolve_accent("#7B93FF", true).unwrap().to_hex(), "#4560e6");
+        assert_eq!(resolve_accent("#123456", true).unwrap().to_hex(), "#123456");
+        assert!(resolve_accent("nope", false).is_none());
+        assert_eq!(accent_preset("#c58af9").unwrap().id, "violet");
+    }
+
+    #[test]
+    fn with_accent_rederives_accent_family() {
+        let dark =
+            builtin_theme_file("orbit-dark")
+                .unwrap()
+                .resolve("orbit-dark".into(), true, None);
+        let teal = HexColor::rgb(0x5E, 0xB1, 0xA6);
+        let themed = dark.with_accent(teal);
+        assert_eq!(themed.accent, teal);
+        assert_eq!(themed.border_active, teal);
+        assert_eq!(themed.terminal_cursor, teal);
+        assert_ne!(themed.accent_hover, dark.accent_hover);
+        assert_eq!(themed.on_accent, dark.bg_chrome);
+        assert_eq!(themed.bg_root, dark.bg_root);
     }
 }
