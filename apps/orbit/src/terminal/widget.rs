@@ -753,7 +753,7 @@ fn draw_terminal(
     // Draw subtle scrollback indicator bar when viewing scrollback history.
     let history = emu.history_size();
     if history > 0 && display_offset > 0 {
-        let tokens = theme::tokens(appearance.theme_mode);
+        let tokens = &appearance.tokens;
         let screen_lines = usize::from(emu.size().rows).max(1);
         let total = (history + screen_lines) as f32;
         let track_h = (size.height - TERMINAL_PADDING * 2.0).max(20.0);
@@ -800,7 +800,7 @@ fn draw_block_underlay(
         return;
     }
 
-    let tokens = theme::tokens(appearance.theme_mode);
+    let tokens = &appearance.tokens;
     let cell_h = appearance.cell_height;
     let (vp_top, vp_bot) = emu.viewport_abs_line_range();
     let cursor_abs = emu.cursor_abs_line();
@@ -905,7 +905,7 @@ fn draw_block_badges(
         return;
     }
 
-    let tokens = theme::tokens(appearance.theme_mode);
+    let tokens = &appearance.tokens;
     let cell_h = appearance.cell_height;
     let now = Utc::now();
     let (vp_top, vp_bot) = emu.viewport_abs_line_range();

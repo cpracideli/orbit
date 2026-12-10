@@ -1,7 +1,12 @@
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, OnceLock, RwLock};
+
 use iced::font::{Family, Stretch, Style as FontStyle, Weight};
 use iced::widget::{button, container, pane_grid, rule, scrollable, text_input};
 use iced::{theme::Palette, Background, Border, Color, Font, Shadow, Theme, Vector};
-use orbit_core::ThemeMode;
+use orbit_core::{HexColor, ResolvedTheme, DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY};
+use orbit_term::TerminalPalette;
 
 /// Embedded Inter UI typography (SIL OFL 1.1, license in `assets/fonts/OFL-Inter.txt`).
 pub const INTER_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
@@ -9,25 +14,11 @@ pub const INTER_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Inter-Medi
 pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
 pub const INTER_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-Bold.ttf");
 
-pub const UI_FONT_FAMILY: &str = "Inter";
+pub const UI_FONT_FAMILY: &str = DEFAULT_UI_FONT_FAMILY;
 
 pub const UI_FONT_REGULAR: Font = Font {
     family: Family::Name(UI_FONT_FAMILY),
     weight: Weight::Normal,
-    stretch: Stretch::Normal,
-    style: FontStyle::Normal,
-};
-
-pub const UI_FONT_MEDIUM: Font = Font {
-    family: Family::Name(UI_FONT_FAMILY),
-    weight: Weight::Medium,
-    stretch: Stretch::Normal,
-    style: FontStyle::Normal,
-};
-
-pub const UI_FONT_SEMIBOLD: Font = Font {
-    family: Family::Name(UI_FONT_FAMILY),
-    weight: Weight::Semibold,
     stretch: Stretch::Normal,
     style: FontStyle::Normal,
 };
@@ -43,17 +34,46 @@ pub mod space {
     pub const XL: f32 = 24.0;
 }
 
-/// Consistent border radius scale used across pills, inputs, buttons and modal surfaces.
-#[allow(dead_code)]
-pub mod radius {
-    pub const XS: f32 = 4.0;
-    pub const SM: f32 = 6.0;
-    pub const MD: f32 = 8.0;
-    pub const LG: f32 = 12.0;
+/// Resolve a UI font family string from a TOML theme into an Iced [`Family`].
+///
+/// Built-in names avoid allocation; custom system font names are cached in a small bounded
+/// interner (max 64 entries) so hot-reloading themes never leaks unbounded memory.
+pub fn resolve_ui_font_family(name: &str) -> Family {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(UI_FONT_FAMILY) {
+        return Family::Name(UI_FONT_FAMILY);
+    }
+    if trimmed.eq_ignore_ascii_case("sans-serif") || trimmed.eq_ignore_ascii_case("sans") {
+        return Family::SansSerif;
+    }
+    if trimmed.eq_ignore_ascii_case("serif") {
+        return Family::Serif;
+    }
+    if trimmed.eq_ignore_ascii_case("monospace") || trimmed.eq_ignore_ascii_case("mono") {
+        return Family::Monospace;
+    }
+    if trimmed.eq_ignore_ascii_case("JetBrains Mono") {
+        return Family::Name("JetBrains Mono");
+    }
+
+    static INTERNED_UI_FAMILIES: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let map = INTERNED_UI_FAMILIES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        if let Some(&existing) = guard.get(trimmed) {
+            return Family::Name(existing);
+        }
+        if guard.len() < 64 {
+            let leaked: &'static str = Box::leak(trimmed.to_string().into_boxed_str());
+            guard.insert(trimmed.to_string(), leaked);
+            return Family::Name(leaked);
+        }
+    }
+
+    Family::Name(UI_FONT_FAMILY)
 }
 
-/// Semantic UI color tokens for Orbit Graphite Dark and Orbit Light themes.
-#[derive(Debug, Clone, Copy)]
+/// Semantic UI + terminal tokens resolved from the active TOML theme.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemeTokens {
     pub bg_root: Color,
     pub bg_sidebar: Color,
@@ -82,107 +102,245 @@ pub struct ThemeTokens {
     pub backdrop: Color,
     pub shadow: Color,
     pub is_light: bool,
+    pub radius_base: f32,
+    pub ui_font_family: Family,
+    pub terminal_palette: TerminalPalette,
+}
+
+impl ThemeTokens {
+    /// Convert a resolved `orbit_core::ResolvedTheme` into render-ready Iced tokens.
+    pub fn from_resolved(resolved: &ResolvedTheme) -> Self {
+        Self {
+            bg_root: hex_to_color(resolved.bg_root),
+            bg_sidebar: hex_to_color(resolved.bg_sidebar),
+            bg_surface: hex_to_color(resolved.bg_surface),
+            bg_surface_alt: hex_to_color(resolved.bg_surface_alt),
+            bg_surface_pressed: hex_to_color(resolved.bg_surface_pressed),
+            bg_input: hex_to_color(resolved.bg_input),
+            divider: hex_to_color(resolved.divider),
+            border_subtle: hex_to_color(resolved.border_subtle),
+            border_strong: hex_to_color(resolved.border_strong),
+            border_active: hex_to_color(resolved.border_active),
+            text_primary: hex_to_color(resolved.text_primary),
+            text_secondary: hex_to_color(resolved.text_secondary),
+            text_muted: hex_to_color(resolved.text_muted),
+            accent: hex_to_color(resolved.accent),
+            accent_hover: hex_to_color(resolved.accent_hover),
+            accent_pressed: hex_to_color(resolved.accent_pressed),
+            accent_soft: hex_to_color(resolved.accent_soft),
+            on_accent: hex_to_color(resolved.on_accent),
+            success: hex_to_color(resolved.success),
+            danger: hex_to_color(resolved.danger),
+            warning: hex_to_color(resolved.warning),
+            warning_hover: hex_to_color(resolved.warning_hover),
+            warning_pressed: hex_to_color(resolved.warning_pressed),
+            on_warning: hex_to_color(resolved.on_warning),
+            backdrop: hex_to_color(resolved.backdrop),
+            shadow: hex_to_color(resolved.shadow),
+            is_light: resolved.is_light,
+            radius_base: resolved.radius_base.clamp(0.0, 16.0),
+            ui_font_family: resolve_ui_font_family(&resolved.ui_font),
+            terminal_palette: TerminalPalette::from_resolved_theme(resolved),
+        }
+    }
+
+    pub fn radius_xs(self) -> f32 {
+        (self.radius_base * (4.0 / 6.0)).round().clamp(0.0, 12.0)
+    }
+
+    pub fn radius_sm(self) -> f32 {
+        self.radius_base.clamp(0.0, 16.0)
+    }
+
+    pub fn radius_md(self) -> f32 {
+        (self.radius_base * (8.0 / 6.0)).round().clamp(0.0, 20.0)
+    }
+
+    pub fn radius_lg(self) -> f32 {
+        (self.radius_base * 2.0).round().clamp(0.0, 24.0)
+    }
+
+    pub fn font_regular(self) -> Font {
+        Font {
+            family: self.ui_font_family,
+            weight: Weight::Normal,
+            stretch: Stretch::Normal,
+            style: FontStyle::Normal,
+        }
+    }
+
+    pub fn font_medium(self) -> Font {
+        Font {
+            family: self.ui_font_family,
+            weight: Weight::Medium,
+            stretch: Stretch::Normal,
+            style: FontStyle::Normal,
+        }
+    }
+
+    pub fn font_semibold(self) -> Font {
+        Font {
+            family: self.ui_font_family,
+            weight: Weight::Semibold,
+            stretch: Stretch::Normal,
+            style: FontStyle::Normal,
+        }
+    }
+}
+
+pub fn hex_to_color(hex: HexColor) -> Color {
+    Color::from_rgba8(hex.r, hex.g, hex.b, f32::from(hex.a) / 255.0)
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
-/// Primary Orbit Dark theme: deep graphite surfaces + sober violet/indigo Orbit accent.
+/// Fallback Orbit Dark tokens (used when an unregistered Iced `Theme` is passed).
 pub const DARK: ThemeTokens = ThemeTokens {
-    bg_root: rgb(13, 14, 19),            // #0d0e13
-    bg_sidebar: rgb(18, 19, 26),         // #12131a
-    bg_surface: rgb(25, 27, 36),         // #191b24
-    bg_surface_alt: rgb(34, 37, 51),     // #222533
-    bg_surface_pressed: rgb(29, 32, 44), // #1d202c
-    bg_input: rgb(15, 16, 23),           // #0f1017
-    divider: rgb(30, 33, 46),            // #1e212e
-    border_subtle: rgb(38, 41, 56),      // #262938
-    border_strong: rgb(56, 61, 84),      // #383d54
-    border_active: rgb(124, 109, 242),   // #7c6df2
-    text_primary: rgb(236, 238, 244),    // #eceef4
-    text_secondary: rgb(180, 184, 200),  // #b4b8c8
-    text_muted: rgb(130, 136, 158),      // #82889e (WCAG AA >= 5.2:1 on #0d0e13)
-    accent: rgb(124, 109, 242),          // #7c6df2
-    accent_hover: rgb(142, 129, 247),    // #8e81f7
-    accent_pressed: rgb(104, 88, 224),   // #6858e0
-    accent_soft: rgb(167, 155, 252),     // #a79bfc
-    on_accent: rgb(255, 255, 255),       // #ffffff
-    success: rgb(52, 211, 153),          // #34d399
-    danger: rgb(248, 113, 113),          // #f87171
-    warning: rgb(245, 158, 11),          // #f59e0b
-    warning_hover: rgb(251, 191, 36),    // #fbbf24
-    warning_pressed: rgb(217, 119, 6),   // #d97706
-    on_warning: rgb(13, 14, 19),         // #0d0e13
+    bg_root: rgb(13, 14, 19),
+    bg_sidebar: rgb(18, 19, 26),
+    bg_surface: rgb(25, 27, 36),
+    bg_surface_alt: rgb(34, 37, 51),
+    bg_surface_pressed: rgb(29, 32, 44),
+    bg_input: rgb(15, 16, 23),
+    divider: rgb(30, 33, 46),
+    border_subtle: rgb(38, 41, 56),
+    border_strong: rgb(56, 61, 84),
+    border_active: rgb(124, 109, 242),
+    text_primary: rgb(236, 238, 244),
+    text_secondary: rgb(180, 184, 200),
+    text_muted: rgb(130, 136, 158),
+    accent: rgb(124, 109, 242),
+    accent_hover: rgb(142, 129, 247),
+    accent_pressed: rgb(104, 88, 224),
+    accent_soft: rgb(167, 155, 252),
+    on_accent: rgb(255, 255, 255),
+    success: rgb(52, 211, 153),
+    danger: rgb(248, 113, 113),
+    warning: rgb(245, 158, 11),
+    warning_hover: rgb(251, 191, 36),
+    warning_pressed: rgb(217, 119, 6),
+    on_warning: rgb(13, 14, 19),
     backdrop: Color::from_rgba(0.025, 0.027, 0.040, 0.72),
     shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.62),
     is_light: false,
+    radius_base: DEFAULT_THEME_RADIUS,
+    ui_font_family: Family::Name(UI_FONT_FAMILY),
+    terminal_palette: TerminalPalette::dark(),
 };
 
-/// Secondary Orbit Light theme: cool paper neutrals + deep indigo accent for high contrast.
+/// Fallback Orbit Light tokens (used when an unregistered light Iced `Theme` is passed).
 pub const LIGHT: ThemeTokens = ThemeTokens {
-    bg_root: rgb(248, 249, 252),            // #f8f9fc
-    bg_sidebar: rgb(240, 242, 247),         // #f0f2f7
-    bg_surface: rgb(255, 255, 255),         // #ffffff
-    bg_surface_alt: rgb(232, 235, 245),     // #e8ebf5
-    bg_surface_pressed: rgb(221, 225, 240), // #dde1f0
-    bg_input: rgb(255, 255, 255),           // #ffffff
-    divider: rgb(225, 228, 238),            // #e1e4ee
-    border_subtle: rgb(214, 218, 232),      // #d6dae8
-    border_strong: rgb(186, 192, 214),      // #bac0d6
-    border_active: rgb(91, 76, 224),        // #5b4ce0
-    text_primary: rgb(22, 24, 34),          // #161822
-    text_secondary: rgb(60, 65, 84),        // #3c4154
-    text_muted: rgb(93, 99, 122),           // #5d637a (WCAG AA >= 5.6:1 on #f8f9fc)
-    accent: rgb(91, 76, 224),               // #5b4ce0
-    accent_hover: rgb(78, 63, 209),         // #4e3fd1
-    accent_pressed: rgb(65, 51, 184),       // #4133b8
-    accent_soft: rgb(118, 104, 240),        // #7668f0
-    on_accent: rgb(255, 255, 255),          // #ffffff
-    success: rgb(13, 138, 91),              // #0d8a5b
-    danger: rgb(209, 44, 60),               // #d12c3c
-    warning: rgb(180, 105, 14),             // #b4690e
-    warning_hover: rgb(156, 89, 10),        // #9c590a
-    warning_pressed: rgb(133, 74, 8),       // #854a08
-    on_warning: rgb(255, 255, 255),         // #ffffff
+    bg_root: rgb(248, 249, 252),
+    bg_sidebar: rgb(240, 242, 247),
+    bg_surface: rgb(255, 255, 255),
+    bg_surface_alt: rgb(232, 235, 245),
+    bg_surface_pressed: rgb(221, 225, 240),
+    bg_input: rgb(255, 255, 255),
+    divider: rgb(225, 228, 238),
+    border_subtle: rgb(214, 218, 232),
+    border_strong: rgb(186, 192, 214),
+    border_active: rgb(91, 76, 224),
+    text_primary: rgb(22, 24, 34),
+    text_secondary: rgb(60, 65, 84),
+    text_muted: rgb(93, 99, 122),
+    accent: rgb(91, 76, 224),
+    accent_hover: rgb(78, 63, 209),
+    accent_pressed: rgb(65, 51, 184),
+    accent_soft: rgb(118, 104, 240),
+    on_accent: rgb(255, 255, 255),
+    success: rgb(13, 138, 91),
+    danger: rgb(209, 44, 60),
+    warning: rgb(180, 105, 14),
+    warning_hover: rgb(156, 89, 10),
+    warning_pressed: rgb(133, 74, 8),
+    on_warning: rgb(255, 255, 255),
     backdrop: Color::from_rgba(0.09, 0.10, 0.16, 0.42),
     shadow: Color::from_rgba(0.08, 0.10, 0.18, 0.18),
     is_light: true,
+    radius_base: DEFAULT_THEME_RADIUS,
+    ui_font_family: Family::Name(UI_FONT_FAMILY),
+    terminal_palette: TerminalPalette::light(),
 };
 
-pub fn tokens(mode: ThemeMode) -> &'static ThemeTokens {
-    match mode {
-        ThemeMode::Dark => &DARK,
-        ThemeMode::Light => &LIGHT,
-    }
+fn theme_registry() -> &'static RwLock<HashMap<String, ThemeTokens>> {
+    static REGISTRY: OnceLock<RwLock<HashMap<String, ThemeTokens>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-pub fn tokens_from_theme(theme: &Theme) -> &'static ThemeTokens {
+fn hash_color<H: Hasher>(state: &mut H, c: Color) {
+    c.r.to_bits().hash(state);
+    c.g.to_bits().hash(state);
+    c.b.to_bits().hash(state);
+    c.a.to_bits().hash(state);
+}
+
+fn tokens_fingerprint(tokens: &ThemeTokens) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_color(&mut hasher, tokens.bg_root);
+    hash_color(&mut hasher, tokens.bg_sidebar);
+    hash_color(&mut hasher, tokens.bg_surface);
+    hash_color(&mut hasher, tokens.bg_surface_alt);
+    hash_color(&mut hasher, tokens.bg_input);
+    hash_color(&mut hasher, tokens.text_primary);
+    hash_color(&mut hasher, tokens.text_secondary);
+    hash_color(&mut hasher, tokens.text_muted);
+    hash_color(&mut hasher, tokens.accent);
+    hash_color(&mut hasher, tokens.accent_hover);
+    hash_color(&mut hasher, tokens.accent_pressed);
+    hash_color(&mut hasher, tokens.success);
+    hash_color(&mut hasher, tokens.danger);
+    hash_color(&mut hasher, tokens.warning);
+    tokens.is_light.hash(&mut hasher);
+    tokens.radius_base.to_bits().hash(&mut hasher);
+    format!("{:?}", tokens.ui_font_family).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Build an Iced [`Theme`] backed by full [`ThemeTokens`] (colors, radius, UI font, ANSI palette).
+///
+/// Registers the tokens under a content-fingerprinted key so hot-reloaded themes immediately
+/// resolve to their updated values in every Iced widget style closure without leaking memory.
+pub fn orbit_theme_from_tokens(theme_id: &str, tokens: ThemeTokens) -> Theme {
+    let key = format!("orbit:{theme_id}:{:016x}", tokens_fingerprint(&tokens));
+    if let Ok(mut reg) = theme_registry().write() {
+        if reg.len() >= 64 && !reg.contains_key(&key) {
+            reg.clear();
+        }
+        reg.insert(key.clone(), tokens);
+    }
+
+    Theme::custom(
+        key,
+        Palette {
+            background: tokens.bg_root,
+            text: tokens.text_primary,
+            primary: tokens.accent,
+            success: tokens.success,
+            danger: tokens.danger,
+        },
+    )
+}
+
+/// Look up the complete [`ThemeTokens`] associated with an Iced [`Theme`].
+pub fn tokens_from_theme(theme: &Theme) -> ThemeTokens {
+    if let Theme::Custom(custom) = theme {
+        let key = custom.to_string();
+        if let Ok(reg) = theme_registry().read() {
+            if let Some(&tokens) = reg.get(&key) {
+                return tokens;
+            }
+        }
+    }
+
     let bg = theme.palette().background;
     let luma = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
     if luma > 0.5 {
-        &LIGHT
+        LIGHT
     } else {
-        &DARK
+        DARK
     }
-}
-
-pub fn orbit_theme(mode: ThemeMode) -> Theme {
-    let t = tokens(mode);
-    let name = match mode {
-        ThemeMode::Dark => "Orbit Dark",
-        ThemeMode::Light => "Orbit Light",
-    };
-    Theme::custom(
-        name.to_string(),
-        Palette {
-            background: t.bg_root,
-            text: t.text_primary,
-            primary: t.accent,
-            success: t.success,
-            danger: t.danger,
-        },
-    )
 }
 
 fn with_alpha(color: Color, alpha: f32) -> Color {
@@ -219,7 +377,7 @@ pub fn subtle_scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: radius::XS.into(),
+                radius: t.radius_xs().into(),
             },
         },
     };
@@ -265,7 +423,7 @@ pub fn brand_badge(theme: &Theme) -> container::Style {
         border: Border {
             color: with_alpha(t.accent, if t.is_light { 0.30 } else { 0.38 }),
             width: 1.0,
-            radius: radius::MD.into(),
+            radius: t.radius_md().into(),
         },
         ..Default::default()
     }
@@ -284,7 +442,7 @@ pub fn count_pill(active: bool) -> impl Fn(&Theme) -> container::Style {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: radius::XS.into(),
+                radius: t.radius_xs().into(),
             },
             text_color: Some(if active { t.accent } else { t.text_muted }),
             ..Default::default()
@@ -301,9 +459,24 @@ pub fn status_badge(color: Color) -> impl Fn(&Theme) -> container::Style {
             border: Border {
                 color: with_alpha(color, if t.is_light { 0.36 } else { 0.40 }),
                 width: 1.0,
-                radius: radius::XS.into(),
+                radius: t.radius_xs().into(),
             },
             text_color: Some(color),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn theme_swatch_chip(color: Color, border_color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = tokens_from_theme(theme);
+        container::Style {
+            background: Some(Background::Color(color)),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: t.radius_xs().min(4.0).into(),
+            },
             ..Default::default()
         }
     }
@@ -344,7 +517,7 @@ pub fn nav_item_button(active: bool) -> impl Fn(&Theme, button::Status) -> butto
             border: Border {
                 color: border_color,
                 width: border_width,
-                radius: radius::SM.into(),
+                radius: t.radius_sm().into(),
             },
             ..Default::default()
         }
@@ -366,7 +539,7 @@ pub fn primary_button(theme: &Theme, status: button::Status) -> button::Style {
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: radius::SM.into(),
+            radius: t.radius_sm().into(),
         },
         ..Default::default()
     }
@@ -391,7 +564,7 @@ pub fn secondary_button(theme: &Theme, status: button::Status) -> button::Style 
         border: Border {
             color: border_color,
             width: 1.0,
-            radius: radius::SM.into(),
+            radius: t.radius_sm().into(),
         },
         ..Default::default()
     }
@@ -442,7 +615,7 @@ pub fn choice_button(selected: bool) -> impl Fn(&Theme, button::Status) -> butto
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: radius::SM.into(),
+                radius: t.radius_sm().into(),
             },
             ..Default::default()
         }
@@ -463,7 +636,7 @@ pub fn danger_ghost_button(theme: &Theme, status: button::Status) -> button::Sty
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: radius::XS.into(),
+            radius: t.radius_xs().into(),
         },
         ..Default::default()
     }
@@ -482,7 +655,7 @@ pub fn command_input_style(theme: &Theme, status: text_input::Status) -> text_in
         border: Border {
             color: border_color,
             width: 1.0,
-            radius: radius::SM.into(),
+            radius: t.radius_sm().into(),
         },
         icon: t.text_muted,
         placeholder: t.text_muted,
@@ -518,7 +691,7 @@ pub fn tab_select_button(active: bool) -> impl Fn(&Theme, button::Status) -> but
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: radius::XS.into(),
+                radius: t.radius_xs().into(),
             },
             ..Default::default()
         }
@@ -540,7 +713,7 @@ pub fn icon_ghost_button(theme: &Theme, status: button::Status) -> button::Style
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: radius::XS.into(),
+            radius: t.radius_xs().into(),
         },
         ..Default::default()
     }
@@ -554,7 +727,7 @@ pub fn pane_grid_style(theme: &Theme) -> pane_grid::Style {
             border: Border {
                 color: t.border_active,
                 width: 2.0,
-                radius: radius::XS.into(),
+                radius: t.radius_xs().into(),
             },
         },
         picked_split: pane_grid::Line {
@@ -587,7 +760,7 @@ pub fn pane_content_style(focused: bool, multi_pane: bool) -> impl Fn(&Theme) ->
                 color: border_color,
                 width: border_width,
                 radius: if multi_pane {
-                    radius::SM.into()
+                    t.radius_sm().into()
                 } else {
                     0.0.into()
                 },
@@ -637,7 +810,7 @@ pub fn palette_card(theme: &Theme) -> container::Style {
         border: Border {
             color: t.border_strong,
             width: 1.0,
-            radius: radius::LG.into(),
+            radius: t.radius_lg().into(),
         },
         shadow: Shadow {
             color: t.shadow,
@@ -655,7 +828,7 @@ pub fn settings_section_card(theme: &Theme) -> container::Style {
         border: Border {
             color: t.border_subtle,
             width: 1.0,
-            radius: radius::MD.into(),
+            radius: t.radius_md().into(),
         },
         text_color: Some(t.text_primary),
         ..Default::default()
@@ -690,7 +863,7 @@ pub fn palette_item_button(selected: bool) -> impl Fn(&Theme, button::Status) ->
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: radius::SM.into(),
+                radius: t.radius_sm().into(),
             },
             ..Default::default()
         }
@@ -704,7 +877,7 @@ pub fn shortcut_badge(theme: &Theme) -> container::Style {
         border: Border {
             color: t.border_subtle,
             width: 1.0,
-            radius: radius::XS.into(),
+            radius: t.radius_xs().into(),
         },
         text_color: Some(t.text_secondary),
         ..Default::default()
@@ -718,7 +891,7 @@ pub fn empty_state_card(theme: &Theme) -> container::Style {
         border: Border {
             color: t.border_subtle,
             width: 1.0,
-            radius: radius::LG.into(),
+            radius: t.radius_lg().into(),
         },
         shadow: Shadow {
             color: with_alpha(t.shadow, if t.is_light { 0.10 } else { 0.35 }),
@@ -736,7 +909,7 @@ pub fn welcome_shortcuts_panel(theme: &Theme) -> container::Style {
         border: Border {
             color: t.border_subtle,
             width: 1.0,
-            radius: radius::MD.into(),
+            radius: t.radius_md().into(),
         },
         text_color: Some(t.text_primary),
         ..Default::default()
@@ -753,7 +926,7 @@ pub fn sidebar_empty_card(theme: &Theme) -> container::Style {
         border: Border {
             color: t.border_subtle,
             width: 1.0,
-            radius: radius::SM.into(),
+            radius: t.radius_sm().into(),
         },
         text_color: Some(t.text_muted),
         ..Default::default()
@@ -790,7 +963,7 @@ pub fn block_action_button(theme: &Theme, status: button::Status) -> button::Sty
         border: Border {
             color: border_color,
             width: 1.0,
-            radius: radius::XS.into(),
+            radius: t.radius_xs().into(),
         },
         ..Default::default()
     }
@@ -816,7 +989,7 @@ pub fn mode_badge_button(color: Color) -> impl Fn(&Theme, button::Status) -> but
             border: Border {
                 color: with_alpha(color, 0.45),
                 width: 1.0,
-                radius: radius::XS.into(),
+                radius: t.radius_xs().into(),
             },
             ..Default::default()
         }
@@ -882,7 +1055,7 @@ pub fn nav_item_button_with_alert(
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: radius::SM.into(),
+                radius: t.radius_sm().into(),
             },
             ..Default::default()
         }
@@ -919,7 +1092,7 @@ pub fn tab_pill_container_with_alert(
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: radius::SM.into(),
+                radius: t.radius_sm().into(),
             },
             text_color: Some(if active || alert {
                 t.text_primary
@@ -944,7 +1117,7 @@ pub fn agent_picker_item_button(
                 border: Border {
                     color: t.border_subtle,
                     width: 1.0,
-                    radius: radius::SM.into(),
+                    radius: t.radius_sm().into(),
                 },
                 ..Default::default()
             };
@@ -976,7 +1149,7 @@ pub fn agent_picker_item_button(
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: radius::SM.into(),
+                radius: t.radius_sm().into(),
             },
             ..Default::default()
         }
@@ -993,7 +1166,7 @@ pub fn notification_banner_container(pulse: bool) -> impl Fn(&Theme) -> containe
             border: Border {
                 color: with_alpha(t.warning, border_alpha),
                 width: 1.0,
-                radius: radius::SM.into(),
+                radius: t.radius_sm().into(),
             },
             text_color: Some(t.text_primary),
             ..Default::default()
@@ -1015,7 +1188,7 @@ pub fn warning_action_button(theme: &Theme, status: button::Status) -> button::S
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: radius::XS.into(),
+            radius: t.radius_xs().into(),
         },
         ..Default::default()
     }
@@ -1024,6 +1197,7 @@ pub fn warning_action_button(theme: &Theme, status: button::Status) -> button::S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbit_core::ThemeCatalog;
 
     fn relative_luminance(c: Color) -> f32 {
         fn channel(v: f32) -> f32 {
@@ -1045,7 +1219,7 @@ mod tests {
 
     #[test]
     fn dark_and_light_tokens_meet_wcag_aa_readability_targets() {
-        for (name, t) in [("dark", &DARK), ("light", &LIGHT)] {
+        for (name, t) in [("dark", DARK), ("light", LIGHT)] {
             let primary_root = contrast_ratio(t.text_primary, t.bg_root);
             assert!(
                 primary_root >= 12.0,
@@ -1079,11 +1253,95 @@ mod tests {
     }
 
     #[test]
-    fn tokens_from_theme_round_trips_dark_and_light() {
-        let dark_theme = orbit_theme(ThemeMode::Dark);
-        let light_theme = orbit_theme(ThemeMode::Light);
-        assert!(!tokens_from_theme(&dark_theme).is_light);
-        assert!(tokens_from_theme(&light_theme).is_light);
+    fn custom_themes_round_trip_through_iced_theme_registry_including_radius_and_font() {
+        let catalog = ThemeCatalog::builtins_only();
+
+        let nordic = catalog.find("nordic-frost").unwrap();
+        let nordic_tokens = ThemeTokens::from_resolved(nordic);
+        let nordic_theme = orbit_theme_from_tokens(&nordic.id, nordic_tokens);
+        assert_eq!(tokens_from_theme(&nordic_theme), nordic_tokens);
+
+        let gruv = catalog.find("warm-gruv").unwrap();
+        let mut gruv_tokens = ThemeTokens::from_resolved(gruv);
+        gruv_tokens.radius_base = 12.0;
+        gruv_tokens.ui_font_family = resolve_ui_font_family("DejaVu Sans");
+        let gruv_theme = orbit_theme_from_tokens(&gruv.id, gruv_tokens);
+        let resolved = tokens_from_theme(&gruv_theme);
+        assert_eq!(resolved, gruv_tokens);
+        assert_eq!(resolved.radius_sm(), 12.0);
+        assert_eq!(resolved.radius_lg(), 24.0);
+        assert_eq!(resolved.ui_font_family, Family::Name("DejaVu Sans"));
+
+        // Styles must reflect the custom theme's dynamic radius and colors
+        let card = palette_card(&gruv_theme);
+        assert_eq!(card.border.radius, 24.0.into());
+        assert_eq!(
+            card.background,
+            Some(Background::Color(gruv_tokens.bg_sidebar))
+        );
+    }
+
+    #[test]
+    fn hot_reload_updates_theme_registry_tokens_radius_font_and_terminal_ansi_palette() {
+        let dir = std::env::temp_dir().join(format!("orbit-hot-reload-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let catalog_v1 = ThemeCatalog::load_or_seed(&dir);
+        let mut watcher = orbit_core::ThemeWatcher::new(&dir);
+        assert!(!watcher.poll());
+
+        let dark_v1 = catalog_v1.resolve_or_default("orbit-dark");
+        let tokens_v1 = ThemeTokens::from_resolved(dark_v1);
+        let iced_v1 = orbit_theme_from_tokens(&dark_v1.id, tokens_v1);
+
+        // Simulate user editing orbit-dark.toml on disk: new bg, accent, ANSI red, UI font & radius
+        let path = dir.join("orbit-dark.toml");
+        let raw = std::fs::read_to_string(&path).expect("seeded orbit-dark.toml");
+        let updated = raw
+            .replace("font = \"Inter\"", "font = \"DejaVu Sans\"")
+            .replace("radius = 6.0", "radius = 11.0")
+            .replace("bg = \"#0d0e13\"", "bg = \"#11151f\"")
+            .replace("base = \"#7c6df2\"", "base = \"#22c55e\"")
+            .replace("red = \"#ff7b72\"", "red = \"#ef4444\"");
+        std::fs::write(&path, updated).expect("write modified toml");
+
+        assert!(watcher.poll(), "watcher must detect edited toml");
+
+        let catalog_v2 = ThemeCatalog::load_from_dir(&dir);
+        assert!(catalog_v2.errors().is_empty());
+        let dark_v2 = catalog_v2.resolve_or_default("orbit-dark");
+        let tokens_v2 = ThemeTokens::from_resolved(dark_v2);
+        let iced_v2 = orbit_theme_from_tokens(&dark_v2.id, tokens_v2);
+
+        let resolved_v2 = tokens_from_theme(&iced_v2);
+        assert_ne!(tokens_from_theme(&iced_v1), resolved_v2);
+        assert_eq!(resolved_v2.radius_sm(), 11.0);
+        assert_eq!(resolved_v2.ui_font_family, Family::Name("DejaVu Sans"));
+        assert_eq!(resolved_v2.bg_root, hex_to_color(HexColor::rgb(17, 21, 31)));
+        assert_eq!(resolved_v2.accent, hex_to_color(HexColor::rgb(34, 197, 94)));
+        assert_eq!(
+            resolved_v2.terminal_palette.ansi_16[1],
+            orbit_term::Rgb {
+                r: 239,
+                g: 68,
+                b: 68,
+            }
+        );
+
+        let appearance = crate::terminal::TerminalAppearance::from_config_and_tokens(
+            &orbit_core::AppConfig::default(),
+            resolved_v2,
+        );
+        assert_eq!(
+            appearance.palette().ansi_16[1],
+            orbit_term::Rgb {
+                r: 239,
+                g: 68,
+                b: 68,
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

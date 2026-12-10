@@ -261,6 +261,26 @@ impl TerminalPalette {
         }
     }
 
+    /// Build a terminal palette directly from a resolved custom/built-in Orbit TOML theme.
+    pub fn from_resolved_theme(theme: &orbit_core::ResolvedTheme) -> Self {
+        let to_rgb = |c: orbit_core::HexColor| Rgb {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+        };
+        let mut ansi_16 = [Rgb { r: 0, g: 0, b: 0 }; 16];
+        for (dst, &src) in ansi_16.iter_mut().zip(theme.ansi_16.iter()) {
+            *dst = to_rgb(src);
+        }
+        Self {
+            default_bg: to_rgb(theme.terminal_bg),
+            default_fg: to_rgb(theme.terminal_fg),
+            default_cursor: to_rgb(theme.terminal_cursor),
+            selection_bg: to_rgb(theme.terminal_selection_bg),
+            ansi_16,
+        }
+    }
+
     pub fn indexed(&self, index: u8) -> Rgb {
         match index {
             0..=15 => self.ansi_16[index as usize],
@@ -563,5 +583,41 @@ mod tests {
         );
         assert_ne!(dark.default_bg, light.default_bg);
         assert_ne!(dark.default_fg, light.default_fg);
+    }
+
+    #[test]
+    fn builds_terminal_palette_from_resolved_custom_theme() {
+        let catalog = orbit_core::ThemeCatalog::builtins_only();
+        let orbit_dark = catalog.find("orbit-dark").unwrap();
+        assert_eq!(
+            TerminalPalette::from_resolved_theme(orbit_dark),
+            TerminalPalette::dark()
+        );
+
+        let orbit_light = catalog.find("orbit-light").unwrap();
+        assert_eq!(
+            TerminalPalette::from_resolved_theme(orbit_light),
+            TerminalPalette::light()
+        );
+
+        let nordic = catalog.find("nordic-frost").unwrap();
+        let nordic_pal = TerminalPalette::from_resolved_theme(nordic);
+        assert_eq!(
+            nordic_pal.default_bg,
+            Rgb {
+                r: 36,
+                g: 41,
+                b: 51
+            }
+        );
+        assert_eq!(
+            nordic_pal.ansi_16[6],
+            Rgb {
+                r: 136,
+                g: 192,
+                b: 208
+            }
+        );
+        assert_ne!(nordic_pal, TerminalPalette::dark());
     }
 }

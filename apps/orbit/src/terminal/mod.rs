@@ -7,11 +7,13 @@ use std::sync::{Mutex, OnceLock};
 use iced::font::{Family, Stretch, Style, Weight};
 use iced::widget::canvas;
 use iced::Font;
-use orbit_core::{AppConfig, BlockId, CommandBlock, SessionId, ThemeMode, DEFAULT_FONT_FAMILY};
+use orbit_core::{AppConfig, BlockId, CommandBlock, SessionId, DEFAULT_FONT_FAMILY};
 use orbit_term::{
     BlockFeedResult, BlockTracker, GridSize, Scroll, SelectionType, Side, TerminalEmulator,
     TerminalPalette,
 };
+
+use crate::theme::{self, ThemeTokens};
 
 pub use widget::{TerminalEvent, TerminalWidget};
 
@@ -102,11 +104,11 @@ pub struct TerminalAppearance {
     pub font_size: f32,
     pub cell_width: f32,
     pub cell_height: f32,
-    pub theme_mode: ThemeMode,
+    pub tokens: ThemeTokens,
 }
 
 impl TerminalAppearance {
-    pub fn from_config(config: &AppConfig) -> Self {
+    pub fn from_config_and_tokens(config: &AppConfig, tokens: ThemeTokens) -> Self {
         let font_size = AppConfig::clamp_font_size(config.font_size);
         let (cell_width, cell_height) = cell_metrics_for_font_size(font_size);
         Self {
@@ -114,8 +116,18 @@ impl TerminalAppearance {
             font_size,
             cell_width,
             cell_height,
-            theme_mode: config.theme,
+            tokens,
         }
+    }
+
+    #[cfg(test)]
+    pub fn from_config(config: &AppConfig) -> Self {
+        let tokens = if config.theme.as_str() == orbit_core::LIGHT_THEME_ID {
+            theme::LIGHT
+        } else {
+            theme::DARK
+        };
+        Self::from_config_and_tokens(config, tokens)
     }
 
     pub fn font_for_style(self, bold: bool, italic: bool) -> Font {
@@ -128,16 +140,13 @@ impl TerminalAppearance {
     }
 
     pub fn palette(self) -> TerminalPalette {
-        match self.theme_mode {
-            ThemeMode::Dark => TerminalPalette::dark(),
-            ThemeMode::Light => TerminalPalette::light(),
-        }
+        self.tokens.terminal_palette
     }
 }
 
 impl Default for TerminalAppearance {
     fn default() -> Self {
-        Self::from_config(&AppConfig::default())
+        Self::from_config_and_tokens(&AppConfig::default(), theme::DARK)
     }
 }
 

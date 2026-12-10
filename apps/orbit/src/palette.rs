@@ -1,11 +1,13 @@
+use std::borrow::Cow;
+
 use iced::widget::text_input;
-use orbit_core::{AgentKind, DetectedAgent};
+use orbit_core::{AgentKind, DetectedAgent, ResolvedTheme};
 
 /// Extensible command catalog for Orbit's Command Palette (`Ctrl+K`) and shortcuts.
 ///
-/// Future milestones (blocks, agent sessions, settings, etc.) can register new actions
+/// Future milestones (blocks, agent sessions, settings, themes, etc.) can register new actions
 /// by adding a variant here and a [`CommandDescriptor`] entry in [`COMMANDS`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     NewTab,
     OpenAgentPicker,
@@ -27,145 +29,166 @@ pub enum Command {
     SendInterrupt,
     NewWorkspace,
     OpenSettings,
+    SelectTheme(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandDescriptor {
     pub command: Command,
-    pub title: &'static str,
-    pub category: &'static str,
-    pub shortcut: Option<&'static str>,
-    pub keywords: &'static str,
+    pub title: Cow<'static, str>,
+    pub category: Cow<'static, str>,
+    pub shortcut: Option<Cow<'static, str>>,
+    pub keywords: Cow<'static, str>,
 }
 
-pub const COMMANDS: &[CommandDescriptor] = &[
-    CommandDescriptor {
+struct StaticCommand {
+    command: Command,
+    title: &'static str,
+    category: &'static str,
+    shortcut: Option<&'static str>,
+    keywords: &'static str,
+}
+
+impl StaticCommand {
+    fn to_descriptor(&self) -> CommandDescriptor {
+        CommandDescriptor {
+            command: self.command.clone(),
+            title: Cow::Borrowed(self.title),
+            category: Cow::Borrowed(self.category),
+            shortcut: self.shortcut.map(Cow::Borrowed),
+            keywords: Cow::Borrowed(self.keywords),
+        }
+    }
+}
+
+const STATIC_COMMANDS: &[StaticCommand] = &[
+    StaticCommand {
         command: Command::NewTab,
         title: "New Tab",
         category: "Tabs",
         shortcut: Some("Ctrl+T"),
         keywords: "nova aba open shell terminal create",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::OpenAgentPicker,
         title: "Novo agente...",
         category: "Agents",
         shortcut: Some("Ctrl+Shift+A"),
         keywords: "new agent novo agente launch ai cli claude codex gemini agy",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::RescanAgents,
         title: "Reescanear agentes no PATH",
         category: "Agents",
         shortcut: None,
         keywords: "rescan refresh path detectar agentes claude codex gemini agy",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::ClosePane,
         title: "Close Pane / Tab",
         category: "Tabs",
         shortcut: Some("Ctrl+W"),
         keywords: "fechar painel aba close kill exit",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::SplitVertical,
         title: "Split Vertical (Side by Side)",
         category: "Splits",
         shortcut: Some("Ctrl+Shift+D"),
         keywords: "split vertical lado a lado right pane dividir",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::SplitHorizontal,
         title: "Split Horizontal (Stacked)",
         category: "Splits",
         shortcut: Some("Ctrl+Shift+E"),
         keywords: "split horizontal empilhado bottom down pane dividir",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::NextTab,
         title: "Next Tab",
         category: "Tabs",
         shortcut: Some("Ctrl+Tab"),
         keywords: "proxima aba switch cycle forward",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::PrevTab,
         title: "Previous Tab",
         category: "Tabs",
         shortcut: Some("Ctrl+Shift+Tab"),
         keywords: "aba anterior switch cycle backward",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::FocusNextPane,
         title: "Focus Next Pane",
         category: "Splits",
         shortcut: None,
         keywords: "focar proximo painel switch pane focus cycle",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::ToggleBlocksMode,
         title: "Alternar modo blocos",
         category: "Blocks",
         shortcut: Some("Ctrl+Shift+B"),
         keywords: "toggle blocks mode raw warp modo cru blocos",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::SelectPrevBlock,
         title: "Previous Block",
         category: "Blocks",
         shortcut: Some("Ctrl+Up"),
         keywords: "bloco anterior navegar prev block up",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::SelectNextBlock,
         title: "Next Block",
         category: "Blocks",
         shortcut: Some("Ctrl+Down"),
         keywords: "proximo bloco navegar next block down",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::CopyBlockCmd,
         title: "Copy Selected Block Command",
         category: "Blocks",
         shortcut: None,
         keywords: "copiar comando bloco copy cmd",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::CopyBlockOutput,
         title: "Copy Selected Block Output",
         category: "Blocks",
         shortcut: None,
         keywords: "copiar saida bloco copy output",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::RerunBlock,
         title: "Rerun Selected Block",
         category: "Blocks",
         shortcut: None,
         keywords: "reexecutar rodar novamente bloco rerun",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::ClearTerminal,
         title: "Clear Terminal",
         category: "Terminal",
         shortcut: None,
         keywords: "limpar terminal reset scrollback cls",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::SendInterrupt,
         title: "Send Interrupt (SIGINT)",
         category: "Terminal",
         shortcut: Some("Ctrl+C"),
         keywords: "interromper cancelar stop sigint",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::NewWorkspace,
         title: "New Workspace",
         category: "Workspace",
         shortcut: None,
         keywords: "novo workspace projeto folder",
     },
-    CommandDescriptor {
+    StaticCommand {
         command: Command::OpenSettings,
         title: "Configurações",
         category: "Settings",
@@ -174,51 +197,102 @@ pub const COMMANDS: &[CommandDescriptor] = &[
     },
 ];
 
+pub fn static_commands() -> Vec<CommandDescriptor> {
+    STATIC_COMMANDS
+        .iter()
+        .map(StaticCommand::to_descriptor)
+        .collect()
+}
+
 /// Build the command descriptor for launching a specific detected local agent.
 pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
     match kind {
         AgentKind::Claude => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Claude),
-            title: "Abrir agente: claude",
-            category: "Agents",
+            title: Cow::Borrowed("Abrir agente: claude"),
+            category: Cow::Borrowed("Agents"),
             shortcut: None,
-            keywords: "open launch agent claude code anthropic ai iniciar",
+            keywords: Cow::Borrowed("open launch agent claude code anthropic ai iniciar"),
         },
         AgentKind::Codex => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Codex),
-            title: "Abrir agente: codex",
-            category: "Agents",
+            title: Cow::Borrowed("Abrir agente: codex"),
+            category: Cow::Borrowed("Agents"),
             shortcut: None,
-            keywords: "open launch agent codex openai ai iniciar",
+            keywords: Cow::Borrowed("open launch agent codex openai ai iniciar"),
         },
         AgentKind::Gemini => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Gemini),
-            title: "Abrir agente: gemini",
-            category: "Agents",
+            title: Cow::Borrowed("Abrir agente: gemini"),
+            category: Cow::Borrowed("Agents"),
             shortcut: None,
-            keywords: "open launch agent gemini google ai iniciar",
+            keywords: Cow::Borrowed("open launch agent gemini google ai iniciar"),
         },
         AgentKind::Agy => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Agy),
-            title: "Abrir agente: agy",
-            category: "Agents",
+            title: Cow::Borrowed("Abrir agente: agy"),
+            category: Cow::Borrowed("Agents"),
             shortcut: None,
-            keywords: "open launch agent agy antigravity ai iniciar",
+            keywords: Cow::Borrowed("open launch agent agy antigravity ai iniciar"),
         },
     }
 }
 
-/// Build the full command list combining built-in commands with direct launchers
-/// for every local agent currently detected on `PATH`.
-pub fn build_commands(detected_agents: &[DetectedAgent]) -> Vec<CommandDescriptor> {
-    let mut commands = Vec::with_capacity(COMMANDS.len() + detected_agents.len());
-    for desc in COMMANDS {
-        commands.push(*desc);
+/// Compact metadata used to expose a theme inside the Command Palette.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemePaletteEntry {
+    pub id: String,
+    pub name: String,
+    pub is_light: bool,
+}
+
+impl From<&ResolvedTheme> for ThemePaletteEntry {
+    fn from(theme: &ResolvedTheme) -> Self {
+        Self {
+            id: theme.id.clone(),
+            name: theme.name.clone(),
+            is_light: theme.is_light,
+        }
+    }
+}
+
+/// Build the command descriptor for switching directly to a theme (`Tema: <nome>`).
+pub fn theme_command_descriptor(entry: &ThemePaletteEntry) -> CommandDescriptor {
+    let tone = if entry.is_light {
+        "light claro"
+    } else {
+        "dark escuro"
+    };
+    CommandDescriptor {
+        command: Command::SelectTheme(entry.id.clone()),
+        title: Cow::Owned(format!("Tema: {}", entry.name)),
+        category: Cow::Borrowed("Themes"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "tema theme color paleta cores {} {} {}",
+            entry.id, entry.name, tone
+        )),
+    }
+}
+
+/// Build the full command list combining built-in commands, direct launchers for detected
+/// local agents, and `Tema: <nome>` entries for every loaded theme.
+pub fn build_commands(
+    detected_agents: &[DetectedAgent],
+    themes: &[ThemePaletteEntry],
+) -> Vec<CommandDescriptor> {
+    let mut commands =
+        Vec::with_capacity(STATIC_COMMANDS.len() + detected_agents.len() + themes.len());
+    for desc in STATIC_COMMANDS {
+        commands.push(desc.to_descriptor());
         if desc.command == Command::OpenAgentPicker {
             for agent in detected_agents.iter().filter(|a| a.is_available()) {
                 commands.push(agent_launch_descriptor(agent.kind));
             }
         }
+    }
+    for entry in themes {
+        commands.push(theme_command_descriptor(entry));
     }
     commands
 }
@@ -379,7 +453,7 @@ pub fn score_command(query: &str, desc: &CommandDescriptor) -> Option<i32> {
         return Some(0);
     }
 
-    if let Some(title_score) = fuzzy_score(trimmed, desc.title) {
+    if let Some(title_score) = fuzzy_score(trimmed, desc.title.as_ref()) {
         return Some(title_score + 120);
     }
 
@@ -387,7 +461,7 @@ pub fn score_command(query: &str, desc: &CommandDescriptor) -> Option<i32> {
         "{} {} {} {}",
         desc.title,
         desc.category,
-        desc.shortcut.unwrap_or_default(),
+        desc.shortcut.as_deref().unwrap_or_default(),
         desc.keywords
     );
     fuzzy_score(trimmed, &combined)
@@ -419,6 +493,8 @@ pub struct CommandPalette {
     query: String,
     selected_index: usize,
     input_id: text_input::Id,
+    detected_agents: Vec<DetectedAgent>,
+    themes: Vec<ThemePaletteEntry>,
     commands: Vec<CommandDescriptor>,
 }
 
@@ -435,18 +511,30 @@ impl CommandPalette {
             query: String::new(),
             selected_index: 0,
             input_id: text_input::Id::unique(),
-            commands: COMMANDS.to_vec(),
+            detected_agents: Vec::new(),
+            themes: Vec::new(),
+            commands: static_commands(),
         }
     }
 
-    pub fn set_detected_agents(&mut self, detected_agents: &[DetectedAgent]) {
-        self.commands = build_commands(detected_agents);
+    fn rebuild_commands(&mut self) {
+        self.commands = build_commands(&self.detected_agents, &self.themes);
         let len = self.filtered_commands().len();
         if len == 0 {
             self.selected_index = 0;
         } else if self.selected_index >= len {
             self.selected_index = len - 1;
         }
+    }
+
+    pub fn set_detected_agents(&mut self, detected_agents: &[DetectedAgent]) {
+        self.detected_agents = detected_agents.to_vec();
+        self.rebuild_commands();
+    }
+
+    pub fn set_themes(&mut self, themes: &[ResolvedTheme]) {
+        self.themes = themes.iter().map(ThemePaletteEntry::from).collect();
+        self.rebuild_commands();
     }
 
     pub fn is_open(&self) -> bool {
@@ -513,7 +601,7 @@ impl CommandPalette {
         items
             .get(self.selected_index)
             .or_else(|| items.first())
-            .map(|d| d.command)
+            .map(|d| d.command.clone())
     }
 }
 
@@ -548,41 +636,42 @@ mod tests {
 
     #[test]
     fn filters_and_ranks_command_registry_by_title_and_keywords() {
-        let all = filter_commands(COMMANDS, "");
-        assert_eq!(all.len(), COMMANDS.len());
+        let commands = static_commands();
+        let all = filter_commands(&commands, "");
+        assert_eq!(all.len(), commands.len());
 
-        let splits = filter_commands(COMMANDS, "split v");
+        let splits = filter_commands(&commands, "split v");
         assert!(!splits.is_empty());
         assert_eq!(splits[0].command, Command::SplitVertical);
 
-        let horiz = filter_commands(COMMANDS, "horizontal");
+        let horiz = filter_commands(&commands, "horizontal");
         assert!(!horiz.is_empty());
         assert_eq!(horiz[0].command, Command::SplitHorizontal);
 
         // Portuguese keyword support via command keywords
-        let nova = filter_commands(COMMANDS, "nova aba");
+        let nova = filter_commands(&commands, "nova aba");
         assert!(!nova.is_empty());
         assert_eq!(nova[0].command, Command::NewTab);
 
         // Blocks mode toggle matches both Portuguese title and English keywords
-        let blocks_pt = filter_commands(COMMANDS, "alternar modo blocos");
+        let blocks_pt = filter_commands(&commands, "alternar modo blocos");
         assert!(!blocks_pt.is_empty());
         assert_eq!(blocks_pt[0].command, Command::ToggleBlocksMode);
 
-        let blocks_en = filter_commands(COMMANDS, "toggle blocks");
+        let blocks_en = filter_commands(&commands, "toggle blocks");
         assert!(!blocks_en.is_empty());
         assert_eq!(blocks_en[0].command, Command::ToggleBlocksMode);
 
         // Settings matches both Portuguese and English queries
-        let settings_pt = filter_commands(COMMANDS, "configuracoes");
+        let settings_pt = filter_commands(&commands, "configuracoes");
         assert!(!settings_pt.is_empty());
         assert_eq!(settings_pt[0].command, Command::OpenSettings);
 
-        let settings_en = filter_commands(COMMANDS, "settings");
+        let settings_en = filter_commands(&commands, "settings");
         assert!(!settings_en.is_empty());
         assert_eq!(settings_en[0].command, Command::OpenSettings);
 
-        assert!(filter_commands(COMMANDS, "zzzz_nonexistent").is_empty());
+        assert!(filter_commands(&commands, "zzzz_nonexistent").is_empty());
     }
 
     #[test]
@@ -596,7 +685,7 @@ mod tests {
 
         // Moving up from 0 wraps to last command
         palette.move_selection(-1);
-        assert_eq!(palette.selected_index(), COMMANDS.len() - 1);
+        assert_eq!(palette.selected_index(), STATIC_COMMANDS.len() - 1);
 
         // Moving down wraps back to 0
         palette.move_selection(1);
@@ -649,12 +738,36 @@ mod tests {
         let cmds: Vec<Command> = palette
             .filtered_commands()
             .into_iter()
-            .map(|d| d.command)
+            .map(|d| d.command.clone())
             .collect();
         assert!(cmds.contains(&Command::LaunchAgent(AgentKind::Claude)));
         assert!(cmds.contains(&Command::LaunchAgent(AgentKind::Gemini)));
         assert!(!cmds.contains(&Command::LaunchAgent(AgentKind::Codex)));
         assert!(!cmds.contains(&Command::LaunchAgent(AgentKind::Agy)));
+    }
+
+    #[test]
+    fn palette_exposes_theme_commands_and_preserves_them_across_agent_rescans() {
+        let catalog = orbit_core::ThemeCatalog::builtins_only();
+        let mut palette = CommandPalette::new();
+        palette.set_themes(catalog.themes());
+
+        palette.set_query("Tema: Nordic".to_string());
+        let matches = palette.filtered_commands();
+        assert!(!matches.is_empty());
+        assert_eq!(matches[0].title, "Tema: Nordic Frost");
+        assert_eq!(
+            matches[0].command,
+            Command::SelectTheme("nordic-frost".to_string())
+        );
+
+        // Rescanning agents must keep theme entries intact
+        palette.set_detected_agents(&[]);
+        palette.set_query("tema warm gruv".to_string());
+        assert_eq!(
+            palette.selected_command(),
+            Some(Command::SelectTheme("warm-gruv".to_string()))
+        );
     }
 
     #[test]
@@ -696,7 +809,7 @@ mod tests {
 
         // Removing agents must clamp selected_index within the smaller command list
         palette.set_detected_agents(&[]);
-        assert_eq!(palette.selected_index(), COMMANDS.len() - 1);
+        assert_eq!(palette.selected_index(), STATIC_COMMANDS.len() - 1);
         assert!(palette.selected_command().is_some());
     }
 }

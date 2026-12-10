@@ -17,9 +17,9 @@ use iced::{window, Alignment, Color, Element, Length, Padding, Subscription, Tas
 use orbit_core::{
     detect_agents, persist_blocks, resolve_existing_dir, AgentKind, AgentStateMachine, AgentStatus,
     AppConfig, BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, OrbitStorage,
-    PersistedSession, PersistedState, PersistedTab, PersistedWorkspace, Session, SessionId,
-    SessionKind, ThemeMode, Workspace, WorkspaceId, MAX_FONT_SIZE, MIN_FONT_SIZE,
-    STATE_SCHEMA_VERSION,
+    PersistedSession, PersistedState, PersistedTab, PersistedWorkspace, ResolvedTheme, Session,
+    SessionId, SessionKind, ThemeCatalog, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId,
+    DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, STATE_SCHEMA_VERSION,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -31,7 +31,7 @@ use crate::tabs::{resolve_tab_title, TabId, TabManager, TerminalTab};
 use crate::terminal::{
     TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
 };
-use crate::theme::{self, UI_FONT_MEDIUM, UI_FONT_SEMIBOLD};
+use crate::theme::{self, ThemeTokens};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -67,10 +67,15 @@ pub enum Message {
     WindowCloseRequested(window::Id),
     Noop,
 
-    // Settings
+    // Settings & Themes
     OpenSettings,
     CloseSettings,
-    SetTheme(ThemeMode),
+    SelectTheme(String),
+    PreviewThemeEnter(String),
+    PreviewThemeExit(String),
+    ToggleQuickDarkLight,
+    ReloadThemesNow,
+    ThemeWatchTick,
     SetFontFamilyInput(String),
     SelectFontPreset(String),
     DecreaseFontSize,
@@ -110,6 +115,12 @@ pub enum Message {
 pub struct OrbitApp {
     storage: OrbitStorage,
     config: AppConfig,
+    theme_catalog: ThemeCatalog,
+    theme_watcher: ThemeWatcher,
+    active_theme_id: String,
+    active_theme_name: String,
+    active_tokens: ThemeTokens,
+    preview_theme_id: Option<String>,
     appearance: TerminalAppearance,
     workspaces: Vec<Workspace>,
     active_workspace: WorkspaceId,
@@ -156,12 +167,20 @@ impl OrbitApp {
     pub fn new() -> (Self, Task<Message>) {
         let storage = OrbitStorage::default_store();
         let config = storage.load_config();
-        let appearance = TerminalAppearance::from_config(&config);
+        let themes_dir = storage.themes_dir();
+        let theme_catalog = ThemeCatalog::load_or_seed(&themes_dir);
+        let theme_watcher = ThemeWatcher::new(&themes_dir);
+        let initial_theme = theme_catalog.resolve_or_default(config.theme.as_str());
+        let active_theme_id = initial_theme.id.clone();
+        let active_theme_name = initial_theme.name.clone();
+        let active_tokens = ThemeTokens::from_resolved(initial_theme);
+        let appearance = TerminalAppearance::from_config_and_tokens(&config, active_tokens);
         let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
         let detected_agents = detect_agents();
         let mut palette = CommandPalette::new();
         palette.set_detected_agents(&detected_agents);
+        palette.set_themes(theme_catalog.themes());
         let initial_agent_sel = first_available_agent_index(&detected_agents);
 
         let settings_font_input = config.font_family.clone();
@@ -277,6 +296,12 @@ impl OrbitApp {
         let mut app = Self {
             storage,
             config,
+            theme_catalog,
+            theme_watcher,
+            active_theme_id,
+            active_theme_name,
+            active_tokens,
+            preview_theme_id: None,
             appearance,
             workspaces,
             active_workspace: active_workspace_id,
@@ -341,7 +366,7 @@ impl OrbitApp {
     }
 
     pub fn theme(&self) -> Theme {
-        theme::orbit_theme(self.config.theme)
+        theme::orbit_theme_from_tokens(&self.active_theme_id, self.active_tokens)
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -355,13 +380,15 @@ impl OrbitApp {
         } else {
             event::listen_with(listen_app_events)
         };
+        let theme_watch_sub =
+            iced::time::every(StdDuration::from_millis(1000)).map(|_| Message::ThemeWatchTick);
 
         if self.needs_agent_tick() {
             let tick_sub =
                 iced::time::every(StdDuration::from_millis(500)).map(|_| Message::AgentStatusTick);
-            Subscription::batch([pty_sub, event_sub, tick_sub])
+            Subscription::batch([pty_sub, event_sub, theme_watch_sub, tick_sub])
         } else {
-            Subscription::batch([pty_sub, event_sub])
+            Subscription::batch([pty_sub, event_sub, theme_watch_sub])
         }
     }
 
@@ -457,25 +484,30 @@ impl OrbitApp {
             Message::PaletteOpen => {
                 self.agent_picker_open = false;
                 self.settings_open = false;
+                self.clear_theme_preview();
                 self.palette.open();
                 self.sync_terminal_focus();
                 return text_input::focus(self.palette.input_id());
             }
             Message::PaletteClose => {
                 self.palette.close();
+                self.clear_theme_preview();
                 self.sync_terminal_focus();
             }
             Message::PaletteQueryChanged(query) => {
                 self.palette.set_query(query);
+                self.sync_palette_theme_preview();
             }
             Message::PaletteMoveSelection(delta) => {
                 self.palette.move_selection(delta);
+                self.sync_palette_theme_preview();
             }
             Message::PaletteExecuteSelected => {
                 if let Some(command) = self.palette.selected_command() {
                     return self.execute_command(command);
                 }
                 self.palette.close();
+                self.clear_theme_preview();
                 self.sync_terminal_focus();
             }
             Message::WindowFocusChanged(focused) => {
@@ -496,13 +528,36 @@ impl OrbitApp {
             }
             Message::CloseSettings => {
                 self.settings_open = false;
+                self.clear_theme_preview();
                 self.sync_terminal_focus();
             }
-            Message::SetTheme(mode) => {
-                if self.config.theme != mode {
-                    self.config.theme = mode;
-                    self.apply_config_live(false);
-                    self.persist_config();
+            Message::SelectTheme(theme_id) => {
+                self.select_theme(&theme_id);
+            }
+            Message::PreviewThemeEnter(theme_id) => {
+                self.preview_theme_id = Some(theme_id);
+                self.sync_active_theme_live();
+            }
+            Message::PreviewThemeExit(theme_id) => {
+                if self.preview_theme_id.as_deref() == Some(theme_id.as_str()) {
+                    self.preview_theme_id = None;
+                    self.sync_active_theme_live();
+                }
+            }
+            Message::ToggleQuickDarkLight => {
+                let target = if self.active_tokens.is_light {
+                    DEFAULT_THEME_ID
+                } else {
+                    LIGHT_THEME_ID
+                };
+                self.select_theme(target);
+            }
+            Message::ReloadThemesNow => {
+                self.reload_themes_from_disk();
+            }
+            Message::ThemeWatchTick => {
+                if self.theme_watcher.poll() {
+                    self.reload_themes_from_disk();
                 }
             }
             Message::SetFontFamilyInput(font_name) => {
@@ -559,6 +614,7 @@ impl OrbitApp {
                 let defaults = AppConfig::default();
                 let size_changed = (self.config.font_size - defaults.font_size).abs() >= 0.01;
                 self.config = defaults;
+                self.preview_theme_id = None;
                 self.settings_font_input = self.config.font_family.clone();
                 self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
                 self.apply_config_live(size_changed);
@@ -756,16 +812,13 @@ impl OrbitApp {
     }
 
     fn view_sidebar(&self) -> Element<'_, Message> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let active_session = self.active_session_id();
         let can_remove_ws = self.workspaces.len() > 1;
-        let next_theme = match self.config.theme {
-            ThemeMode::Dark => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::Dark,
-        };
-        let theme_icon = match self.config.theme {
-            ThemeMode::Dark => Icon::Sun,
-            ThemeMode::Light => Icon::Moon,
+        let theme_icon = if tokens.is_light {
+            Icon::Moon
+        } else {
+            Icon::Sun
         };
 
         let logo_badge = container(icons::orbit_mark(
@@ -782,16 +835,18 @@ impl OrbitApp {
             column![
                 text("Orbit")
                     .size(16)
-                    .font(UI_FONT_SEMIBOLD)
+                    .font(tokens.font_semibold())
                     .color(tokens.text_primary),
-                text("Local Terminal").size(10).color(tokens.text_muted),
+                ui_text("Local Terminal", tokens)
+                    .size(10)
+                    .color(tokens.text_muted),
             ]
             .spacing(1),
             horizontal_space(),
             button(icons::icon(theme_icon, 14.0, tokens.text_muted))
                 .padding([6, 6])
                 .style(theme::icon_ghost_button)
-                .on_press(Message::SetTheme(next_theme)),
+                .on_press(Message::ToggleQuickDarkLight),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -818,9 +873,9 @@ impl OrbitApp {
                 text(&ws.name)
                     .size(13)
                     .font(if active {
-                        UI_FONT_MEDIUM
+                        tokens.font_medium()
                     } else {
-                        theme::UI_FONT_REGULAR
+                        tokens.font_regular()
                     })
                     .color(if active {
                         tokens.text_primary
@@ -828,7 +883,7 @@ impl OrbitApp {
                         tokens.text_secondary
                     }),
                 horizontal_space(),
-                container(text(format!("{tab_count}")).size(10))
+                container(ui_text(format!("{tab_count}"), tokens).size(10))
                     .padding([1, 6])
                     .style(theme::count_pill(active)),
             ]
@@ -859,7 +914,7 @@ impl OrbitApp {
         let ws_header = row![
             text("WORKSPACES")
                 .size(10)
-                .font(UI_FONT_SEMIBOLD)
+                .font(tokens.font_semibold())
                 .color(tokens.text_muted),
             horizontal_space(),
             button(icons::icon(
@@ -884,6 +939,7 @@ impl OrbitApp {
                 .id(self.new_workspace_name_input_id.clone())
                 .on_input(Message::NewWorkspaceNameChanged)
                 .on_submit(Message::ConfirmNewWorkspace)
+                .font(tokens.font_regular())
                 .padding([6, 8])
                 .size(12)
                 .style(theme::command_input_style);
@@ -891,6 +947,7 @@ impl OrbitApp {
             let path_input = text_input("Pasta do workspace", &self.new_workspace_path_input)
                 .on_input(Message::NewWorkspacePathChanged)
                 .on_submit(Message::ConfirmNewWorkspace)
+                .font(tokens.font_regular())
                 .padding([6, 8])
                 .size(12)
                 .style(theme::command_input_style);
@@ -898,7 +955,7 @@ impl OrbitApp {
             let mut form_col = column![
                 text("Novo workspace")
                     .size(11)
-                    .font(UI_FONT_MEDIUM)
+                    .font(tokens.font_medium())
                     .color(tokens.text_primary),
                 name_input,
                 path_input,
@@ -906,17 +963,18 @@ impl OrbitApp {
             .spacing(6);
 
             if let Some(ref err) = self.new_workspace_error {
-                form_col = form_col.push(text(err.as_str()).size(11).color(tokens.danger));
+                form_col =
+                    form_col.push(ui_text(err.as_str(), tokens).size(11).color(tokens.danger));
             }
 
             form_col = form_col.push(
                 row![
-                    button(text("Criar").size(11).font(UI_FONT_MEDIUM))
+                    button(text("Criar").size(11).font(tokens.font_medium()))
                         .width(Length::Fill)
                         .padding([6, 8])
                         .style(theme::primary_button)
                         .on_press(Message::ConfirmNewWorkspace),
-                    button(text("Cancelar").size(11))
+                    button(ui_text("Cancelar", tokens).size(11))
                         .padding([6, 8])
                         .style(theme::secondary_button)
                         .on_press(Message::CancelNewWorkspaceForm),
@@ -944,9 +1002,9 @@ impl OrbitApp {
                         column![
                             text("Nenhuma sessão aberta")
                                 .size(12)
-                                .font(UI_FONT_MEDIUM)
+                                .font(tokens.font_medium())
                                 .color(tokens.text_secondary),
-                            text("Use Ctrl+T ou os botões abaixo para começar.")
+                            ui_text("Use Ctrl+T ou os botões abaixo para começar.", tokens)
                                 .size(11)
                                 .color(tokens.text_muted),
                         ]
@@ -963,7 +1021,7 @@ impl OrbitApp {
 
                     if session.kind == SessionKind::Agent {
                         let status = self.agent_status(session.id);
-                        let status_color = agent_status_color(status, tokens);
+                        let status_color = agent_status_color(status, &tokens);
                         let is_waiting = status.is_waiting_input();
                         let dot_color = if is_waiting && !self.pulse_phase {
                             Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.40)
@@ -976,9 +1034,9 @@ impl OrbitApp {
                             text(title)
                                 .size(13)
                                 .font(if active || is_waiting {
-                                    UI_FONT_MEDIUM
+                                    tokens.font_medium()
                                 } else {
-                                    theme::UI_FONT_REGULAR
+                                    tokens.font_regular()
                                 })
                                 .color(if active || is_waiting {
                                     tokens.text_primary
@@ -994,7 +1052,7 @@ impl OrbitApp {
                         let status_row = row![
                             Space::new(Length::Fixed(22.0), Length::Fixed(1.0)),
                             status_dot(status_color, 5.0),
-                            text(status.label()).size(11).color(status_color),
+                            ui_text(status.label(), tokens).size(11).color(status_color),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center);
@@ -1023,9 +1081,9 @@ impl OrbitApp {
                             text(title)
                                 .size(13)
                                 .font(if active {
-                                    UI_FONT_MEDIUM
+                                    tokens.font_medium()
                                 } else {
-                                    theme::UI_FONT_REGULAR
+                                    tokens.font_regular()
                                 })
                                 .color(if active {
                                     tokens.text_primary
@@ -1050,10 +1108,10 @@ impl OrbitApp {
         let sessions_header = row![
             text("SESSÕES")
                 .size(10)
-                .font(UI_FONT_SEMIBOLD)
+                .font(tokens.font_semibold())
                 .color(tokens.text_muted),
             horizontal_space(),
-            text(format!("{session_count}"))
+            ui_text(format!("{session_count}"), tokens)
                 .size(10)
                 .color(tokens.text_muted),
         ]
@@ -1063,7 +1121,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Terminal, 13.0, tokens.text_secondary),
-                    text("Shell").size(12).font(UI_FONT_MEDIUM),
+                    text("Shell").size(12).font(tokens.font_medium()),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -1075,7 +1133,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Agent, 13.0, tokens.accent_soft),
-                    text("Agente").size(12).font(UI_FONT_MEDIUM),
+                    text("Agente").size(12).font(tokens.font_medium()),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -1098,9 +1156,9 @@ impl OrbitApp {
                         tokens.text_muted
                     },
                 ),
-                text("Configurações").size(12).font(UI_FONT_MEDIUM),
+                text("Configurações").size(12).font(tokens.font_medium()),
                 horizontal_space(),
-                container(text("Ctrl+,").size(10).color(tokens.text_muted))
+                container(ui_text("Ctrl+,", tokens).size(10).color(tokens.text_muted))
                     .padding([1, 5])
                     .style(theme::shortcut_badge),
             ]
@@ -1165,7 +1223,7 @@ impl OrbitApp {
     }
 
     fn view_tab_bar(&self) -> Element<'_, Message> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let mut tabs_row = row![].spacing(6).align_y(Alignment::Center);
 
         if let Some(manager) = self.active_tabs() {
@@ -1180,7 +1238,7 @@ impl OrbitApp {
                 let mut label_row = row![].spacing(6).align_y(Alignment::Center);
 
                 if let Some(status) = agent_status {
-                    let color = agent_status_color(status, tokens);
+                    let color = agent_status_color(status, &tokens);
                     let dot_color = if is_waiting && !self.pulse_phase {
                         Color::from_rgba(color.r, color.g, color.b, 0.35)
                     } else {
@@ -1204,14 +1262,14 @@ impl OrbitApp {
                 }
 
                 label_row = label_row.push(text(title).size(12).font(if is_active {
-                    UI_FONT_MEDIUM
+                    tokens.font_medium()
                 } else {
-                    theme::UI_FONT_REGULAR
+                    tokens.font_regular()
                 }));
 
                 if pane_count > 1 {
                     label_row = label_row.push(
-                        container(text(format!("{pane_count}")).size(10))
+                        container(ui_text(format!("{pane_count}"), tokens).size(10))
                             .padding([1, 5])
                             .style(theme::count_pill(is_active)),
                     );
@@ -1260,7 +1318,7 @@ impl OrbitApp {
         let new_agent_btn = button(
             row![
                 icons::icon(Icon::Agent, 13.0, tokens.accent_soft),
-                text("Agente").size(11).font(UI_FONT_MEDIUM),
+                text("Agente").size(11).font(tokens.font_medium()),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -1272,7 +1330,7 @@ impl OrbitApp {
         let split_v_btn = button(
             row![
                 icons::icon(Icon::SplitVertical, 13.0, tokens.text_secondary),
-                text("Split V").size(11),
+                ui_text("Split V", tokens).size(11),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -1284,7 +1342,7 @@ impl OrbitApp {
         let split_h_btn = button(
             row![
                 icons::icon(Icon::SplitHorizontal, 13.0, tokens.text_secondary),
-                text("Split H").size(11),
+                ui_text("Split H", tokens).size(11),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -1296,7 +1354,7 @@ impl OrbitApp {
         let palette_btn = button(
             row![
                 icons::icon(Icon::Command, 13.0, tokens.text_secondary),
-                text("Ctrl+K").size(11).font(UI_FONT_MEDIUM),
+                text("Ctrl+K").size(11).font(tokens.font_medium()),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -1323,7 +1381,7 @@ impl OrbitApp {
     }
 
     fn view_status_bar(&self) -> Element<'_, Message> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let ws = self.active_workspace();
         let active_session_id = self.active_session_id();
         let session = active_session_id.and_then(|id| self.session_ref(id));
@@ -1362,7 +1420,7 @@ impl OrbitApp {
             .map(|id| self.ptys.contains_key(&id))
             .unwrap_or(false);
         let status_color = if let Some(agent_status) = active_agent_status {
-            agent_status_color(agent_status, tokens)
+            agent_status_color(agent_status, &tokens)
         } else if is_online {
             tokens.success
         } else if active_session_id.is_some() {
@@ -1384,7 +1442,7 @@ impl OrbitApp {
             column![
                 text(header_title)
                     .size(13)
-                    .font(UI_FONT_MEDIUM)
+                    .font(tokens.font_medium())
                     .color(tokens.text_primary),
                 text(cwd_text)
                     .size(11)
@@ -1404,7 +1462,7 @@ impl OrbitApp {
                     container(
                         text(format!("SCROLL -{offset}"))
                             .size(10)
-                            .font(UI_FONT_MEDIUM),
+                            .font(tokens.font_medium()),
                     )
                     .padding([3, 8])
                     .style(theme::status_badge(tokens.warning)),
@@ -1412,7 +1470,7 @@ impl OrbitApp {
             }
             if let Some(ref notice) = self.block_notice {
                 bar_row = bar_row.push(
-                    container(text(notice.as_str()).size(10).font(UI_FONT_MEDIUM))
+                    container(text(notice.as_str()).size(10).font(tokens.font_medium()))
                         .padding([3, 8])
                         .style(theme::status_badge(tokens.success)),
                 );
@@ -1420,13 +1478,13 @@ impl OrbitApp {
             let session_blocks_on = self.session_blocks_enabled(sid);
             if active_agent_status.is_some() {
                 bar_row = bar_row.push(
-                    container(text("RAW · AGENT").size(10).font(UI_FONT_MEDIUM))
+                    container(text("RAW · AGENT").size(10).font(tokens.font_medium()))
                         .padding([3, 8])
                         .style(theme::status_badge(tokens.text_muted)),
                 );
             } else if session_blocks_on && term.is_alt_screen() {
                 bar_row = bar_row.push(
-                    container(text("RAW · ALT").size(10).font(UI_FONT_MEDIUM))
+                    container(text("RAW · ALT").size(10).font(tokens.font_medium()))
                         .padding([3, 8])
                         .style(theme::status_badge(tokens.warning)),
                 );
@@ -1440,7 +1498,7 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Blocks, 11.0, mode_color),
-                            text(mode_label).size(10).font(UI_FONT_MEDIUM),
+                            text(mode_label).size(10).font(tokens.font_medium()),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -1464,7 +1522,7 @@ impl OrbitApp {
 
         let status_badge_content: Element<'_, Message> = row![
             status_dot(status_color, 6.0),
-            text(status_text).size(11).font(UI_FONT_MEDIUM),
+            text(status_text).size(11).font(tokens.font_medium()),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -1482,7 +1540,7 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Interrupt, 12.0, tokens.text_secondary),
-                            text("Ctrl+C").size(11),
+                            ui_text("Ctrl+C", tokens).size(11),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -1495,7 +1553,7 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Clear, 12.0, tokens.text_secondary),
-                            text("Limpar").size(11),
+                            ui_text("Limpar", tokens).size(11),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -1514,7 +1572,7 @@ impl OrbitApp {
     }
 
     fn view_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let multi_pane = tab.pane_count() > 1;
         let overlay_open = self.input_overlay_active();
         let appearance = self.appearance;
@@ -1553,11 +1611,14 @@ impl OrbitApp {
                         icons::icon(Icon::Terminal, 22.0, tokens.text_muted),
                         text("Sessão encerrada")
                             .size(13)
-                            .font(UI_FONT_MEDIUM)
+                            .font(tokens.font_medium())
                             .color(tokens.text_secondary),
-                        text("Feche este painel com Ctrl+W ou abra uma nova aba com Ctrl+T.")
-                            .size(11)
-                            .color(tokens.text_muted),
+                        ui_text(
+                            "Feche este painel com Ctrl+W ou abra uma nova aba com Ctrl+T.",
+                            tokens,
+                        )
+                        .size(11)
+                        .color(tokens.text_muted),
                     ]
                     .spacing(6)
                     .align_x(Alignment::Center),
@@ -1600,9 +1661,9 @@ impl OrbitApp {
                         text(title)
                             .size(11)
                             .font(if is_focused {
-                                UI_FONT_MEDIUM
+                                tokens.font_medium()
                             } else {
-                                theme::UI_FONT_REGULAR
+                                tokens.font_regular()
                             })
                             .color(if is_focused {
                                 tokens.text_primary
@@ -1653,7 +1714,7 @@ impl OrbitApp {
     }
 
     fn view_empty_state(&self) -> Element<'_, Message> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let ws = self.active_workspace();
         let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
         let ws_cwd = ws
@@ -1671,15 +1732,15 @@ impl OrbitApp {
             .style(theme::brand_badge),
             text("Bem-vindo ao Orbit")
                 .size(20)
-                .font(UI_FONT_SEMIBOLD)
+                .font(tokens.font_semibold())
                 .color(tokens.text_primary),
             row![
                 icons::icon(Icon::Folder, 13.0, tokens.text_muted),
                 text(ws_name)
                     .size(12)
-                    .font(UI_FONT_MEDIUM)
+                    .font(tokens.font_medium())
                     .color(tokens.text_secondary),
-                text("·").size(12).color(tokens.text_muted),
+                ui_text("·", tokens).size(12).color(tokens.text_muted),
                 text(ws_cwd)
                     .size(12)
                     .font(FONT_REGULAR)
@@ -1695,7 +1756,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Terminal, 14.0, tokens.on_accent),
-                    text("Nova aba").size(13).font(UI_FONT_MEDIUM),
+                    text("Nova aba").size(13).font(tokens.font_medium()),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center),
@@ -1706,7 +1767,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Agent, 14.0, tokens.accent_soft),
-                    text("Novo agente").size(13).font(UI_FONT_MEDIUM),
+                    text("Novo agente").size(13).font(tokens.font_medium()),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center),
@@ -1717,7 +1778,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Command, 14.0, tokens.text_secondary),
-                    text("Comandos").size(13).font(UI_FONT_MEDIUM),
+                    text("Comandos").size(13).font(tokens.font_medium()),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center),
@@ -1728,7 +1789,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Settings, 14.0, tokens.text_secondary),
-                    text("Configurações").size(13),
+                    ui_text("Configurações", tokens).size(13),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center),
@@ -1742,7 +1803,7 @@ impl OrbitApp {
 
         let shortcut_row = |keys: &'static str, label: &'static str| {
             row![
-                text(label).size(12).color(tokens.text_secondary),
+                ui_text(label, tokens).size(12).color(tokens.text_secondary),
                 horizontal_space(),
                 container(
                     text(keys)
@@ -1781,7 +1842,7 @@ impl OrbitApp {
                     icons::icon(Icon::Keyboard, 13.0, tokens.text_muted),
                     text("ATALHOS ESSENCIAIS")
                         .size(10)
-                        .font(UI_FONT_SEMIBOLD)
+                        .font(tokens.font_semibold())
                         .color(tokens.text_muted),
                 ]
                 .spacing(6)
@@ -1814,19 +1875,23 @@ impl OrbitApp {
     }
 
     fn view_command_palette(&self) -> Element<'_, Message> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let items = self.palette.filtered_commands();
         let selected = self.palette.selected_index();
 
         let search_row = row![
             icons::icon(Icon::Command, 15.0, tokens.accent),
-            text_input("Buscar comandos, ações ou atalhos...", self.palette.query())
-                .id(self.palette.input_id())
-                .on_input(Message::PaletteQueryChanged)
-                .on_submit(Message::PaletteExecuteSelected)
-                .padding([9, 12])
-                .size(14)
-                .style(theme::command_input_style),
+            text_input(
+                "Buscar comandos, temas, ações ou atalhos...",
+                self.palette.query()
+            )
+            .id(self.palette.input_id())
+            .on_input(Message::PaletteQueryChanged)
+            .on_submit(Message::PaletteExecuteSelected)
+            .font(tokens.font_regular())
+            .padding([9, 12])
+            .size(14)
+            .style(theme::command_input_style),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -1839,11 +1904,14 @@ impl OrbitApp {
                         icons::icon(Icon::Command, 18.0, tokens.text_muted),
                         text("Nenhum comando encontrado")
                             .size(13)
-                            .font(UI_FONT_MEDIUM)
+                            .font(tokens.font_medium())
                             .color(tokens.text_secondary),
-                        text("Tente outro termo como \"split\", \"agente\", \"blocos\" ou \"config\".")
-                            .size(11)
-                            .color(tokens.text_muted),
+                        ui_text(
+                            "Tente outro termo como \"tema\", \"split\", \"agente\" ou \"config\".",
+                            tokens,
+                        )
+                        .size(11)
+                        .color(tokens.text_muted),
                     ]
                     .spacing(5)
                     .align_x(Alignment::Center),
@@ -1856,19 +1924,21 @@ impl OrbitApp {
             for (idx, desc) in items.iter().enumerate() {
                 let is_selected = idx == selected;
                 let mut item_row = row![
-                    container(text(desc.category).size(10).color(if is_selected {
-                        tokens.accent
-                    } else {
-                        tokens.text_muted
-                    }))
+                    container(ui_text(desc.category.as_ref(), tokens).size(10).color(
+                        if is_selected {
+                            tokens.accent
+                        } else {
+                            tokens.text_muted
+                        }
+                    ))
                     .padding([1, 6])
                     .style(theme::count_pill(is_selected)),
-                    text(desc.title)
+                    text(desc.title.as_ref())
                         .size(13)
                         .font(if is_selected {
-                            UI_FONT_MEDIUM
+                            tokens.font_medium()
                         } else {
-                            theme::UI_FONT_REGULAR
+                            tokens.font_regular()
                         })
                         .color(tokens.text_primary),
                     horizontal_space(),
@@ -1876,10 +1946,30 @@ impl OrbitApp {
                 .spacing(10)
                 .align_y(Alignment::Center);
 
-                if let Some(shortcut) = desc.shortcut {
+                if let Command::SelectTheme(ref theme_id) = desc.command {
+                    if let Some(theme_entry) = self.theme_catalog.find(theme_id) {
+                        let swatches = row![
+                            theme_swatch_dot(theme_entry.bg_root, theme_entry.border_subtle),
+                            theme_swatch_dot(theme_entry.bg_surface, theme_entry.border_subtle),
+                            theme_swatch_dot(theme_entry.accent, theme_entry.accent),
+                        ]
+                        .spacing(3)
+                        .align_y(Alignment::Center);
+                        item_row = item_row.push(swatches);
+                        if self.config.theme.as_str() == theme_entry.id {
+                            item_row = item_row.push(
+                                container(text("Ativo").size(10).font(tokens.font_medium()))
+                                    .padding([1, 6])
+                                    .style(theme::status_badge(tokens.accent)),
+                            );
+                        }
+                    }
+                }
+
+                if let Some(ref shortcut) = desc.shortcut {
                     item_row = item_row.push(
                         container(
-                            text(shortcut)
+                            text(shortcut.as_ref())
                                 .size(10)
                                 .font(FONT_REGULAR)
                                 .color(tokens.text_secondary),
@@ -1893,18 +1983,34 @@ impl OrbitApp {
                     .width(Length::Fill)
                     .padding([8, 10])
                     .style(theme::palette_item_button(is_selected))
-                    .on_press(Message::ExecuteCommand(desc.command));
+                    .on_press(Message::ExecuteCommand(desc.command.clone()));
 
-                list = list.push(btn);
+                let item_elem: Element<'_, Message> =
+                    if let Command::SelectTheme(ref theme_id) = desc.command {
+                        mouse_area(btn)
+                            .on_enter(Message::PreviewThemeEnter(theme_id.clone()))
+                            .on_exit(Message::PreviewThemeExit(theme_id.clone()))
+                            .into()
+                    } else {
+                        btn.into()
+                    };
+
+                list = list.push(item_elem);
             }
         }
 
         let footer = row![
-            text("Setas: Navegar").size(11).color(tokens.text_muted),
-            text("Enter: Executar").size(11).color(tokens.text_muted),
-            text("Esc: Fechar").size(11).color(tokens.text_muted),
+            ui_text("Setas: Navegar", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+            ui_text("Enter: Executar", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+            ui_text("Esc: Fechar", tokens)
+                .size(11)
+                .color(tokens.text_muted),
             horizontal_space(),
-            text(format!("{} comandos", items.len()))
+            ui_text(format!("{} comandos", items.len()), tokens)
                 .size(11)
                 .color(tokens.text_muted),
         ]
@@ -1934,7 +2040,7 @@ impl OrbitApp {
     }
 
     fn view_settings_modal(&self) -> Element<'_, Message> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let preview_font = self.appearance.font_for_style(false, false);
 
         let header = row![
@@ -1944,11 +2050,14 @@ impl OrbitApp {
             column![
                 text("Configurações")
                     .size(17)
-                    .font(UI_FONT_SEMIBOLD)
+                    .font(tokens.font_semibold())
                     .color(tokens.text_primary),
-                text("Alterações aplicadas ao vivo e salvas em config.toml")
-                    .size(11)
-                    .color(tokens.text_muted),
+                ui_text(
+                    "Alterações aplicadas ao vivo e salvas em config.toml",
+                    tokens,
+                )
+                .size(11)
+                .color(tokens.text_muted),
             ]
             .spacing(2),
             horizontal_space(),
@@ -1960,68 +2069,108 @@ impl OrbitApp {
         .spacing(10)
         .align_y(Alignment::Center);
 
-        // Theme section
-        let dark_selected = self.config.theme == ThemeMode::Dark;
-        let light_selected = self.config.theme == ThemeMode::Light;
-        let theme_section = container(
-            column![
-                text("TEMA")
-                    .size(10)
-                    .font(UI_FONT_SEMIBOLD)
-                    .color(tokens.text_muted),
+        // Theme section with live hover preview and TOML hot-reload
+        let theme_status_label = if self.preview_theme_id.is_some() {
+            format!("Preview ao vivo: {}", self.active_theme_name)
+        } else {
+            format!("Ativo: {}", self.active_theme_name)
+        };
+
+        let theme_header = row![
+            text("TEMA")
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted),
+            container(text(theme_status_label).size(10).font(tokens.font_medium()),)
+                .padding([2, 7])
+                .style(theme::status_badge(if self.preview_theme_id.is_some() {
+                    tokens.warning
+                } else {
+                    tokens.accent
+                })),
+            horizontal_space(),
+            button(
                 row![
-                    button(
-                        row![
-                            icons::icon(
-                                Icon::Moon,
-                                14.0,
-                                if dark_selected {
-                                    tokens.accent
-                                } else {
-                                    tokens.text_muted
-                                },
-                            ),
-                            text(ThemeMode::Dark.label()).size(13).font(UI_FONT_MEDIUM),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .padding([9, 12])
-                    .style(theme::choice_button(dark_selected))
-                    .on_press(Message::SetTheme(ThemeMode::Dark)),
-                    button(
-                        row![
-                            icons::icon(
-                                Icon::Sun,
-                                14.0,
-                                if light_selected {
-                                    tokens.accent
-                                } else {
-                                    tokens.text_muted
-                                },
-                            ),
-                            text(ThemeMode::Light.label()).size(13).font(UI_FONT_MEDIUM),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    )
-                    .width(Length::Fill)
-                    .padding([9, 12])
-                    .style(theme::choice_button(light_selected))
-                    .on_press(Message::SetTheme(ThemeMode::Light)),
+                    icons::icon(Icon::Refresh, 11.0, tokens.text_secondary),
+                    ui_text("Recarregar", tokens).size(11),
                 ]
-                .spacing(8),
-            ]
-            .spacing(8),
-        )
-        .padding(12)
-        .width(Length::Fill)
-        .style(theme::settings_section_card);
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .style(theme::secondary_button)
+            .on_press(Message::ReloadThemesNow),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let themes = self.theme_catalog.themes();
+        let mut theme_grid = column![].spacing(8);
+        for chunk in themes.chunks(2) {
+            let mut grid_row = row![].spacing(8);
+            for entry in chunk {
+                grid_row = grid_row.push(self.view_theme_card(entry, tokens));
+            }
+            if chunk.len() == 1 {
+                grid_row = grid_row.push(Space::new(Length::Fill, Length::Shrink));
+            }
+            theme_grid = theme_grid.push(grid_row);
+        }
+
+        let mut theme_col = column![
+            theme_header,
+            theme_grid,
+            ui_text(
+                "Passe o cursor para pré-visualizar ao vivo. Edite arquivos .toml em themes/ para hot-reload automático.",
+                tokens,
+            )
+            .size(11)
+            .color(tokens.text_muted),
+        ]
+        .spacing(8);
+
+        if let Some(first_err) = self.theme_catalog.errors().first() {
+            let file_label = first_err
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("tema.toml");
+            let extra = self.theme_catalog.errors().len().saturating_sub(1);
+            let msg = if extra > 0 {
+                format!(
+                    "Erro em {file_label} (+{extra} arquivo(s)): {}",
+                    truncate_single_line(&first_err.message, 80)
+                )
+            } else {
+                format!(
+                    "Erro em {file_label}: {}",
+                    truncate_single_line(&first_err.message, 90)
+                )
+            };
+            theme_col = theme_col.push(
+                container(
+                    row![
+                        icons::icon(Icon::Alert, 13.0, tokens.warning),
+                        ui_text(msg, tokens).size(11).color(tokens.warning),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .style(theme::status_badge(tokens.warning)),
+            );
+        }
+
+        let theme_section = container(theme_col)
+            .padding(12)
+            .width(Length::Fill)
+            .style(theme::settings_section_card);
 
         // Font family & size section
         let font_input = text_input("JetBrains Mono", &self.settings_font_input)
             .on_input(Message::SetFontFamilyInput)
+            .font(tokens.font_regular())
             .padding([7, 10])
             .size(13)
             .style(theme::command_input_style);
@@ -2030,7 +2179,7 @@ impl OrbitApp {
         let mut font_preset_row_2 = row![].spacing(6);
         for (idx, &preset) in FONT_PRESETS.iter().enumerate() {
             let selected = self.config.font_family.eq_ignore_ascii_case(preset);
-            let btn = button(text(preset).size(11))
+            let btn = button(ui_text(preset, tokens).size(11))
                 .padding([4, 9])
                 .style(theme::choice_button(selected))
                 .on_press(Message::SelectFontPreset(preset.to_string()));
@@ -2044,14 +2193,14 @@ impl OrbitApp {
         let can_decrease = self.config.font_size > MIN_FONT_SIZE + 0.01;
         let can_increase = self.config.font_size < MAX_FONT_SIZE - 0.01;
 
-        let mut dec_btn = button(text("-").size(14).font(UI_FONT_MEDIUM))
+        let mut dec_btn = button(text("-").size(14).font(tokens.font_medium()))
             .padding([5, 12])
             .style(theme::secondary_button);
         if can_decrease {
             dec_btn = dec_btn.on_press(Message::DecreaseFontSize);
         }
 
-        let mut inc_btn = button(text("+").size(14).font(UI_FONT_MEDIUM))
+        let mut inc_btn = button(text("+").size(14).font(tokens.font_medium()))
             .padding([5, 12])
             .style(theme::secondary_button);
         if can_increase {
@@ -2061,7 +2210,7 @@ impl OrbitApp {
         let size_controls = row![
             text("Tamanho da fonte")
                 .size(12)
-                .font(UI_FONT_MEDIUM)
+                .font(tokens.font_medium())
                 .color(tokens.text_primary),
             horizontal_space(),
             dec_btn,
@@ -2074,9 +2223,12 @@ impl OrbitApp {
             .padding([5, 12])
             .style(theme::shortcut_badge),
             inc_btn,
-            text(format!("{MIN_FONT_SIZE:.0} - {MAX_FONT_SIZE:.0} px"))
-                .size(11)
-                .color(tokens.text_muted),
+            ui_text(
+                format!("{MIN_FONT_SIZE:.0} - {MAX_FONT_SIZE:.0} px"),
+                tokens
+            )
+            .size(11)
+            .color(tokens.text_muted),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -2102,7 +2254,7 @@ impl OrbitApp {
             column![
                 text("FONTE DO TERMINAL")
                     .size(10)
-                    .font(UI_FONT_SEMIBOLD)
+                    .font(tokens.font_semibold())
                     .color(tokens.text_muted),
                 font_input,
                 font_preset_row_1,
@@ -2120,12 +2272,13 @@ impl OrbitApp {
         // Default shell section
         let shell_input = text_input("Automático (padrão do SO)", &self.settings_shell_input)
             .on_input(Message::SetDefaultShellInput)
+            .font(tokens.font_regular())
             .padding([7, 10])
             .size(13)
             .style(theme::command_input_style);
 
         let current_shell = self.config.normalized_default_shell();
-        let mut shell_presets_row = row![button(text("Automático").size(11))
+        let mut shell_presets_row = row![button(ui_text("Automático", tokens).size(11))
             .padding([4, 9])
             .style(theme::choice_button(current_shell.is_none()))
             .on_press(Message::SelectShellPreset(None)),]
@@ -2134,7 +2287,7 @@ impl OrbitApp {
         for &(label, value) in os_shell_presets() {
             let selected = current_shell.is_some_and(|s| s.eq_ignore_ascii_case(value));
             shell_presets_row = shell_presets_row.push(
-                button(text(label).size(11))
+                button(ui_text(label, tokens).size(11))
                     .padding([4, 9])
                     .style(theme::choice_button(selected))
                     .on_press(Message::SelectShellPreset(Some(value.to_string()))),
@@ -2145,11 +2298,11 @@ impl OrbitApp {
             column![
                 text("SHELL PADRÃO")
                     .size(10)
-                    .font(UI_FONT_SEMIBOLD)
+                    .font(tokens.font_semibold())
                     .color(tokens.text_muted),
                 shell_input,
                 shell_presets_row,
-                text("Aplicado ao abrir novas abas, splits e workspaces.")
+                ui_text("Aplicado ao abrir novas abas, splits e workspaces.", tokens)
                     .size(11)
                     .color(tokens.text_muted),
             ]
@@ -2161,11 +2314,12 @@ impl OrbitApp {
 
         // Config directory info section
         let config_dir_str = self.storage.config_dir().display().to_string();
+        let themes_dir_str = self.storage.themes_dir().display().to_string();
         let storage_section = container(
             column![
-                text("DIRETÓRIO DE CONFIGURAÇÃO E DADOS")
+                text("DIRETÓRIO DE CONFIGURAÇÃO E TEMAS")
                     .size(10)
-                    .font(UI_FONT_SEMIBOLD)
+                    .font(tokens.font_semibold())
                     .color(tokens.text_muted),
                 container(
                     text(config_dir_str)
@@ -2176,9 +2330,21 @@ impl OrbitApp {
                 .padding([6, 8])
                 .width(Length::Fill)
                 .style(theme::shortcut_badge),
-                text("Arquivos: config.toml (preferências) e state.json (workspaces, abas e histórico de blocos).")
-                    .size(11)
-                    .color(tokens.text_muted),
+                container(
+                    text(themes_dir_str)
+                        .size(11)
+                        .font(FONT_REGULAR)
+                        .color(tokens.text_secondary),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .style(theme::shortcut_badge),
+                ui_text(
+                    "Arquivos: config.toml (preferências), state.json (sessões/blocos) e themes/*.toml (temas com hot-reload).",
+                    tokens,
+                )
+                .size(11)
+                .color(tokens.text_muted),
             ]
             .spacing(6),
         )
@@ -2194,15 +2360,15 @@ impl OrbitApp {
         .style(theme::subtle_scrollbar);
 
         let footer = row![
-            button(text("Restaurar padrões").size(12))
+            button(ui_text("Restaurar padrões", tokens).size(12))
                 .padding([7, 12])
                 .style(theme::secondary_button)
                 .on_press(Message::ResetSettingsDefaults),
             horizontal_space(),
-            text("Esc / Ctrl+,: Fechar")
+            ui_text("Esc / Ctrl+,: Fechar", tokens)
                 .size(11)
                 .color(tokens.text_muted),
-            button(text("Fechar").size(12).font(UI_FONT_MEDIUM))
+            button(text("Fechar").size(12).font(tokens.font_medium()))
                 .padding([7, 16])
                 .style(theme::primary_button)
                 .on_press(Message::CloseSettings),
@@ -2221,15 +2387,98 @@ impl OrbitApp {
             .spacing(12),
         )
         .padding(16)
-        .width(Length::Fixed(620.0))
-        .max_height(660.0)
+        .width(Length::Fixed(640.0))
+        .max_height(680.0)
         .style(theme::palette_card);
 
         mouse_area(card).on_press(Message::Noop).into()
     }
 
+    fn view_theme_card<'a>(
+        &'a self,
+        entry: &'a ResolvedTheme,
+        tokens: ThemeTokens,
+    ) -> Element<'a, Message> {
+        let is_selected = self.config.theme.as_str() == entry.id;
+        let is_previewing = self.preview_theme_id.as_deref() == Some(entry.id.as_str());
+        let icon_kind = if entry.is_light {
+            Icon::Sun
+        } else {
+            Icon::Moon
+        };
+
+        let mut top_row = row![
+            icons::icon(
+                icon_kind,
+                13.0,
+                if is_selected || is_previewing {
+                    tokens.accent
+                } else {
+                    tokens.text_muted
+                },
+            ),
+            text(&entry.name)
+                .size(12)
+                .font(if is_selected || is_previewing {
+                    tokens.font_semibold()
+                } else {
+                    tokens.font_medium()
+                })
+                .color(tokens.text_primary),
+            horizontal_space(),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if is_selected {
+            top_row = top_row.push(
+                container(text("Ativo").size(9).font(tokens.font_medium()))
+                    .padding([1, 5])
+                    .style(theme::status_badge(tokens.accent)),
+            );
+        } else if !entry.is_builtin {
+            top_row = top_row.push(
+                container(ui_text("Custom", tokens).size(9))
+                    .padding([1, 5])
+                    .style(theme::status_badge(tokens.text_muted)),
+            );
+        }
+
+        let swatches = row![
+            theme_swatch_dot(entry.bg_root, entry.border_strong),
+            theme_swatch_dot(entry.bg_surface, entry.border_strong),
+            theme_swatch_dot(entry.accent, entry.accent),
+            theme_swatch_dot(entry.text_primary, entry.border_subtle),
+            Space::new(Length::Fixed(4.0), Length::Fixed(1.0)),
+            theme_swatch_dot(entry.ansi_16[1], entry.border_subtle),
+            theme_swatch_dot(entry.ansi_16[2], entry.border_subtle),
+            theme_swatch_dot(entry.ansi_16[3], entry.border_subtle),
+            theme_swatch_dot(entry.ansi_16[4], entry.border_subtle),
+            horizontal_space(),
+            ui_text(
+                format!("{} · {:.0}px", entry.ui_font, entry.radius_base),
+                tokens,
+            )
+            .size(10)
+            .color(tokens.text_muted),
+        ]
+        .spacing(3)
+        .align_y(Alignment::Center);
+
+        let card_btn = button(column![top_row, swatches].spacing(6))
+            .width(Length::Fill)
+            .padding([8, 10])
+            .style(theme::choice_button(is_selected || is_previewing))
+            .on_press(Message::SelectTheme(entry.id.clone()));
+
+        mouse_area(card_btn)
+            .on_enter(Message::PreviewThemeEnter(entry.id.clone()))
+            .on_exit(Message::PreviewThemeExit(entry.id.clone()))
+            .into()
+    }
+
     fn view_agent_picker(&self) -> Element<'_, Message> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let active_cwd = self
             .active_workspace()
             .map(|w| shorten_cwd(&w.cwd.display().to_string()))
@@ -2248,7 +2497,7 @@ impl OrbitApp {
             column![
                 text("Novo agente")
                     .size(16)
-                    .font(UI_FONT_SEMIBOLD)
+                    .font(tokens.font_semibold())
                     .color(tokens.text_primary),
                 text(format!("Diretório de trabalho: {active_cwd}"))
                     .size(11)
@@ -2260,7 +2509,7 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(Icon::Refresh, 12.0, tokens.text_secondary),
-                    text("Reescanear").size(11),
+                    ui_text("Reescanear", tokens).size(11),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -2282,9 +2531,12 @@ impl OrbitApp {
                 container(
                     row![
                         icons::icon(Icon::Alert, 15.0, tokens.warning),
-                        text("Nenhum CLI de agente foi encontrado no PATH. Instale claude, codex, gemini ou agy e clique em Reescanear.")
-                            .size(11)
-                            .color(tokens.text_secondary),
+                        ui_text(
+                            "Nenhum CLI de agente foi encontrado no PATH. Instale claude, codex, gemini ou agy e clique em Reescanear.",
+                            tokens,
+                        )
+                        .size(11)
+                        .color(tokens.text_secondary),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -2308,11 +2560,11 @@ impl OrbitApp {
                 .short_path()
                 .unwrap_or_else(|| "Não encontrado no PATH".to_string());
             let availability_badge = if available {
-                container(text("Disponível").size(10).font(UI_FONT_MEDIUM))
+                container(text("Disponível").size(10).font(tokens.font_medium()))
                     .padding([2, 7])
                     .style(theme::status_badge(tokens.success))
             } else {
-                container(text("Ausente").size(10))
+                container(ui_text("Ausente", tokens).size(10))
                     .padding([2, 7])
                     .style(theme::status_badge(tokens.text_muted))
             };
@@ -2322,9 +2574,9 @@ impl OrbitApp {
                 text(&agent.name)
                     .size(13)
                     .font(if available {
-                        UI_FONT_MEDIUM
+                        tokens.font_medium()
                     } else {
-                        theme::UI_FONT_REGULAR
+                        tokens.font_regular()
                     })
                     .color(if available {
                         tokens.text_primary
@@ -2358,15 +2610,26 @@ impl OrbitApp {
         }
 
         let footer = row![
-            text("Setas: Navegar").size(11).color(tokens.text_muted),
-            text("Enter: Abrir").size(11).color(tokens.text_muted),
-            text("R: Reescanear").size(11).color(tokens.text_muted),
-            text("Esc: Fechar").size(11).color(tokens.text_muted),
+            ui_text("Setas: Navegar", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+            ui_text("Enter: Abrir", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+            ui_text("R: Reescanear", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+            ui_text("Esc: Fechar", tokens)
+                .size(11)
+                .color(tokens.text_muted),
             horizontal_space(),
-            text(format!(
-                "{available_count}/{} detectados",
-                self.detected_agents.len()
-            ))
+            ui_text(
+                format!(
+                    "{available_count}/{} detectados",
+                    self.detected_agents.len()
+                ),
+                tokens,
+            )
             .size(11)
             .color(tokens.text_muted),
         ]
@@ -2391,7 +2654,7 @@ impl OrbitApp {
     }
 
     fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let mut pending: Vec<(SessionId, String, Option<String>)> = Vec::new();
         for ws in &self.workspaces {
             for session in &ws.sessions {
@@ -2432,10 +2695,10 @@ impl OrbitApp {
                 icons::icon(Icon::Alert, 14.0, tokens.warning),
                 text(summary)
                     .size(12)
-                    .font(UI_FONT_MEDIUM)
+                    .font(tokens.font_medium())
                     .color(tokens.text_primary),
                 horizontal_space(),
-                button(text("Ir para sessão").size(11).font(UI_FONT_MEDIUM))
+                button(text("Ir para sessão").size(11).font(tokens.font_medium()))
                     .padding([4, 10])
                     .style(theme::warning_action_button)
                     .on_press(Message::FocusAgentNotification(session_id)),
@@ -2457,9 +2720,12 @@ impl OrbitApp {
 
         if extra > 0 {
             stack_col = stack_col.push(
-                text(format!("+{extra} outro(s) agente(s) aguardando entrada"))
-                    .size(11)
-                    .color(tokens.warning),
+                ui_text(
+                    format!("+{extra} outro(s) agente(s) aguardando entrada"),
+                    tokens,
+                )
+                .size(11)
+                .color(tokens.warning),
             );
         }
 
@@ -2478,7 +2744,7 @@ impl OrbitApp {
         term: &'a TerminalSession,
         block: &'a CommandBlock,
     ) -> Element<'a, Message> {
-        let tokens = theme::tokens(self.config.theme);
+        let tokens = self.active_tokens;
         let total = term.blocks().blocks().len();
         let idx = term.blocks().selected_index().unwrap_or(0);
         let status_color = match block.status {
@@ -2507,7 +2773,7 @@ impl OrbitApp {
                 .size(11)
                 .font(FONT_REGULAR)
                 .color(tokens.text_muted),
-            container(text(status_label).size(10).font(UI_FONT_MEDIUM))
+            container(text(status_label).size(10).font(tokens.font_medium()))
                 .padding([2, 6])
                 .style(theme::status_badge(status_color)),
             text(cmd_preview)
@@ -2542,7 +2808,7 @@ impl OrbitApp {
                 button(
                     row![
                         icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
-                        text("Cmd").size(11),
+                        ui_text("Cmd", tokens).size(11),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -2555,7 +2821,7 @@ impl OrbitApp {
                 button(
                     row![
                         icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
-                        text("Saída").size(11),
+                        ui_text("Saída", tokens).size(11),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -2568,7 +2834,7 @@ impl OrbitApp {
                 button(
                     row![
                         icons::icon(Icon::Rerun, 11.0, tokens.accent_soft),
-                        text("Rerun").size(11),
+                        ui_text("Rerun", tokens).size(11),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -2590,6 +2856,7 @@ impl OrbitApp {
             AppShortcut::ToggleCommandPalette => {
                 self.agent_picker_open = false;
                 self.settings_open = false;
+                self.clear_theme_preview();
                 if self.palette.toggle() {
                     self.sync_terminal_focus();
                     return text_input::focus(self.palette.input_id());
@@ -2600,6 +2867,7 @@ impl OrbitApp {
             AppShortcut::ToggleSettings => {
                 if self.settings_open {
                     self.settings_open = false;
+                    self.clear_theme_preview();
                     self.sync_terminal_focus();
                 } else {
                     self.open_settings();
@@ -2649,6 +2917,9 @@ impl OrbitApp {
     fn execute_command(&mut self, command: Command) -> Task<Message> {
         if self.palette.is_open() {
             self.palette.close();
+        }
+        if !matches!(command, Command::SelectTheme(_)) {
+            self.clear_theme_preview();
         }
 
         let mut task = Task::none();
@@ -2719,6 +2990,7 @@ impl OrbitApp {
                 task = self.open_new_workspace_form();
             }
             Command::OpenSettings => self.open_settings(),
+            Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
         }
 
         self.sync_terminal_focus();
@@ -2736,16 +3008,93 @@ impl OrbitApp {
         if self.palette.is_open() {
             self.palette.close();
         }
+        self.clear_theme_preview();
         self.agent_picker_open = false;
         self.new_workspace_form_open = false;
+        self.reload_themes_from_disk();
         self.settings_font_input = self.config.font_family.clone();
         self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
         self.settings_open = true;
         self.sync_terminal_focus();
     }
 
+    fn select_theme(&mut self, theme_id: &str) {
+        let resolved_id = self.theme_catalog.resolve_or_default(theme_id).id.clone();
+        let next = ThemeSelection::new(&resolved_id);
+        let changed = self.config.theme != next;
+        self.config.theme = next;
+        self.preview_theme_id = None;
+        self.sync_active_theme_live();
+        if changed {
+            self.persist_config();
+        }
+    }
+
+    fn clear_theme_preview(&mut self) {
+        if self.preview_theme_id.take().is_some() {
+            self.sync_active_theme_live();
+        }
+    }
+
+    fn sync_palette_theme_preview(&mut self) {
+        match self.palette.selected_command() {
+            Some(Command::SelectTheme(theme_id)) => {
+                if self.preview_theme_id.as_deref() != Some(theme_id.as_str()) {
+                    self.preview_theme_id = Some(theme_id);
+                    self.sync_active_theme_live();
+                }
+            }
+            _ => {
+                self.clear_theme_preview();
+            }
+        }
+    }
+
+    fn reload_themes_from_disk(&mut self) {
+        self.theme_catalog = ThemeCatalog::load_from_dir(self.theme_watcher.themes_dir());
+        self.theme_watcher.reset_snapshot();
+        self.palette.set_themes(self.theme_catalog.themes());
+        if let Some(ref preview_id) = self.preview_theme_id {
+            if self.theme_catalog.find(preview_id).is_none() {
+                self.preview_theme_id = None;
+            }
+        }
+        self.sync_active_theme_live();
+    }
+
+    fn sync_active_theme_live(&mut self) {
+        let target_id = self
+            .preview_theme_id
+            .as_deref()
+            .unwrap_or(self.config.theme.as_str());
+        let resolved = self.theme_catalog.resolve_or_default(target_id);
+        let next_id = resolved.id.clone();
+        let next_name = resolved.name.clone();
+        let next_tokens = ThemeTokens::from_resolved(resolved);
+
+        if self.active_theme_id != next_id
+            || self.active_theme_name != next_name
+            || self.active_tokens != next_tokens
+        {
+            self.active_theme_id = next_id;
+            self.active_theme_name = next_name;
+            self.active_tokens = next_tokens;
+            self.apply_config_live(false);
+        }
+    }
+
     fn apply_config_live(&mut self, resize_terminals: bool) {
-        self.appearance = TerminalAppearance::from_config(&self.config);
+        let target_id = self
+            .preview_theme_id
+            .as_deref()
+            .unwrap_or(self.config.theme.as_str());
+        let resolved = self.theme_catalog.resolve_or_default(target_id);
+        self.active_theme_id = resolved.id.clone();
+        self.active_theme_name = resolved.name.clone();
+        self.active_tokens = ThemeTokens::from_resolved(resolved);
+
+        self.appearance =
+            TerminalAppearance::from_config_and_tokens(&self.config, self.active_tokens);
         for term in self.terminals.values_mut() {
             term.apply_appearance(&self.appearance);
         }
@@ -3983,6 +4332,22 @@ fn agent_status_color(status: AgentStatus, tokens: &theme::ThemeTokens) -> Color
         AgentStatus::WaitingInput => tokens.warning,
         AgentStatus::Exited => tokens.text_muted,
     }
+}
+
+fn ui_text<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
+    text(content).font(tokens.font_regular())
+}
+
+fn theme_swatch_dot<'a>(
+    color: orbit_core::HexColor,
+    border: orbit_core::HexColor,
+) -> Element<'a, Message> {
+    container(Space::new(Length::Fixed(10.0), Length::Fixed(10.0)))
+        .style(theme::theme_swatch_chip(
+            theme::hex_to_color(color),
+            theme::hex_to_color(border),
+        ))
+        .into()
 }
 
 fn status_dot<'a>(color: Color, size: f32) -> Element<'a, Message> {

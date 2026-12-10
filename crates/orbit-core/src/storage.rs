@@ -7,7 +7,10 @@ use chrono::{DateTime, Utc};
 use directories::{BaseDirs, ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, BlockId, BlockStatus, CommandBlock, SessionId, SessionKind, WorkspaceId};
+use crate::{
+    AgentKind, BlockId, BlockStatus, CommandBlock, SessionId, SessionKind, ThemeSelection,
+    WorkspaceId,
+};
 
 /// Optional environment variable overriding Orbit's configuration and state directory.
 pub const CONFIG_DIR_ENV: &str = "ORBIT_CONFIG_DIR";
@@ -63,7 +66,7 @@ impl ThemeMode {
 pub struct AppConfig {
     pub font_family: String,
     pub font_size: f32,
-    pub theme: ThemeMode,
+    pub theme: ThemeSelection,
     pub default_shell: Option<String>,
 }
 
@@ -72,7 +75,7 @@ impl Default for AppConfig {
         Self {
             font_family: DEFAULT_FONT_FAMILY.to_string(),
             font_size: DEFAULT_FONT_SIZE,
-            theme: ThemeMode::Dark,
+            theme: ThemeSelection::dark(),
             default_shell: None,
         }
     }
@@ -99,6 +102,7 @@ impl AppConfig {
         }
 
         self.font_size = Self::clamp_font_size(self.font_size);
+        self.theme = self.theme.sanitized();
 
         self.default_shell = self
             .default_shell
@@ -697,7 +701,7 @@ mod tests {
         let cfg = AppConfig {
             font_family: "Fira Code".to_string(),
             font_size: 16.0,
-            theme: ThemeMode::Light,
+            theme: ThemeSelection::new("nordic-frost"),
             default_shell: Some("/bin/zsh".to_string()),
         };
         store.save_config(&cfg).expect("save config.toml");
@@ -710,12 +714,13 @@ mod tests {
         let extreme_low = AppConfig {
             font_family: "   ".to_string(),
             font_size: 4.0,
-            theme: ThemeMode::Dark,
+            theme: ThemeSelection::new("   "),
             default_shell: Some("   ".to_string()),
         }
         .sanitized();
         assert_eq!(extreme_low.font_family, DEFAULT_FONT_FAMILY);
         assert_eq!(extreme_low.font_size, MIN_FONT_SIZE);
+        assert_eq!(extreme_low.theme, ThemeSelection::dark());
         assert_eq!(extreme_low.default_shell, None);
 
         let extreme_high = AppConfig {
@@ -866,13 +871,17 @@ mod tests {
         assert_eq!(store.load_config(), AppConfig::default());
         assert_eq!(store.load_state(), None);
 
-        // Partial valid TOML fills missing keys from defaults
+        // Partial valid TOML with legacy "light" theme value keeps backward compatibility
         fs::write(store.config_path(), "theme = \"light\"\n").unwrap();
         let partial = store.load_config();
-        assert_eq!(partial.theme, ThemeMode::Light);
+        assert_eq!(partial.theme, ThemeSelection::light());
         assert_eq!(partial.font_family, DEFAULT_FONT_FAMILY);
         assert_eq!(partial.font_size, DEFAULT_FONT_SIZE);
         assert_eq!(partial.default_shell, None);
+
+        // Legacy "dark" value maps to orbit-dark
+        fs::write(store.config_path(), "theme = \"dark\"\n").unwrap();
+        assert_eq!(store.load_config().theme, ThemeSelection::dark());
 
         let _ = fs::remove_dir_all(&dir);
     }
