@@ -2,6 +2,7 @@ pub mod agent;
 pub mod background;
 pub mod links;
 pub mod notes;
+pub mod remote;
 pub mod storage;
 pub mod theme;
 pub mod theme_editor;
@@ -34,6 +35,10 @@ pub use notes::{
     extract_frontmatter_and_body, extract_tags, extract_wikilinks, parse_wikilink_inner,
     preprocess_markdown_for_render, split_wikilink_target_and_heading, Backlink, NoteMeta,
     VaultIndex, WikiLink, ORBIT_NOTE_SCHEME,
+};
+pub use remote::{
+    CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,
+    RemoteWorkspaceSummary, SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,
 };
 pub use storage::{
     atomic_write, persist_blocks, resolve_config_dir, resolve_config_dir_with,
