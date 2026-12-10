@@ -1,0 +1,26 @@
+{
+  "expected": {
+    "auth_proof": "r4aKGhThxQGU-gg6Gu0ND_1wZg8fyG2tC8KE9-kExrU",
+    "ciphertexts": [
+      "AQAAAAAAAACvA0ZSIrzwFOzAZvOc7k/pkka8Y4rhdcy/jyf+9C0OQyniPA0DFLkHt9/HTokgbMNs+eGFWCvDub9F3WdULQUrIo9EtNaqQKaA",
+      "AgAAAAAAAABSfQrG+4No2YKDm7ZQGHdUu3HRvog95oGO/XfcvHw8zQLxcEc8eOpxq2E="
+    ],
+    "d2m_key": "tdzms20XVHu6uhFPoBzqzWvKDYejj-rs75F01CmygAw",
+    "d2m_nonce_prefix": "WCk1ew==",
+    "desktop_id": "fe5c9448e6e828ba2157b59ec3615f36",
+    "device_id": "f80fbd1c5cea8f98df4941bb83c1fc85",
+    "m2d_key": "wV19ry-J7J28dBBoSc17PmD9log2WXiXm_Z-8y6vPH8",
+    "m2d_nonce_prefix": "8BbRYQ==",
+    "pairing_proof": "N1M8GC3o1fk5rKbJlDUDN6eIVDCCN4mfq52Ah3ZBHmU"
+  },
+  "inputs": {
+    "desktop_ephemeral_secret": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+    "desktop_secret": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+    "device_ephemeral_secret": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+    "device_secret": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+    "pairing_code": "ab12-cd34",
+    "pairing_secret": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+    "relay_nonce": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+    "relay_secret": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU"
+  }
+}

@@ -19,6 +19,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Install Linux GUI dependencies
         run: |
           sudo apt-get update
@@ -48,6 +53,9 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace
+
+      - name: Check browser crypto parity
+        run: node --test crates/orbit-relay/web/tests/crypto.test.mjs
 
   build-windows:
     name: Build Windows (orbit.exe)

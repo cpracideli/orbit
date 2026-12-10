@@ -708,6 +708,15 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    fn fixed_ephemeral(secret_bytes: [u8; 32]) -> EphemeralKeypair {
+        let secret = StaticSecret::from(secret_bytes);
+        EphemeralKeypair {
+            public: PublicKey::from(&secret).to_bytes(),
+            secret: Zeroizing::new(secret.to_bytes()),
+        }
+    }
 
     fn establish_pair() -> (E2eeSession, E2eeSession) {
         let desktop_id = DesktopIdentity::generate();
@@ -909,5 +918,109 @@ mod tests {
         assert!(verify_pairing_proof(&secret, &dk, &dv, &[9u8; 32], "AB12CD34", &proof).is_err());
         assert!(verify_pairing_proof(&secret, &dk, &dv, &eph, "ZZ12CD34", &proof).is_err());
         assert!(verify_pairing_proof(&secret, &dk, &dv, &eph, "AB12CD34", &[0u8; 32]).is_err());
+    }
+
+    #[test]
+    fn generate_web_crypto_vectors() {
+        let desktop_secret = [1u8; 32];
+        let device_secret = [2u8; 32];
+        let desktop_eph_secret = [3u8; 32];
+        let device_eph_secret = [4u8; 32];
+        let relay_secret = [5u8; 32];
+        let relay_nonce = [6u8; 32];
+        let pairing_secret = [7u8; 32];
+
+        let desktop = DesktopIdentity::from_secret_bytes(desktop_secret);
+        let device = DeviceIdentity::from_secret_bytes(device_secret);
+        let desktop_eph = fixed_ephemeral(desktop_eph_secret);
+        let device_eph = fixed_ephemeral(device_eph_secret);
+        let relay_eph = fixed_ephemeral(relay_secret);
+        let auth_proof = compute_auth_proof(
+            &device_secret,
+            &device.public_key_bytes(),
+            &relay_eph.public_key_bytes(),
+            &relay_nonce,
+            PeerRole::Device,
+        )
+        .unwrap();
+        let pairing_proof = compute_pairing_proof(
+            &pairing_secret,
+            &desktop.public_key_bytes(),
+            &device.public_key_bytes(),
+            &device_eph.public_key_bytes(),
+            "ab12-cd34",
+        );
+
+        let mut session = E2eeSession::establish(
+            PeerRole::Desktop,
+            &desktop,
+            &desktop_eph,
+            &device.public_key_bytes(),
+            &device_eph.public_key_bytes(),
+        )
+        .unwrap();
+
+        let static_dh = x25519_shared(&desktop_secret, &device.public_key_bytes()).unwrap();
+        let ephemeral_dh =
+            x25519_shared(&desktop_eph_secret, &device_eph.public_key_bytes()).unwrap();
+        let mut ikm = Zeroizing::new([0u8; 64]);
+        ikm[..32].copy_from_slice(&*static_dh);
+        ikm[32..].copy_from_slice(&*ephemeral_dh);
+        let mut salt_hasher = Sha256::new();
+        salt_hasher.update(E2EE_SALT_DOMAIN);
+        salt_hasher.update(desktop.public_key_bytes());
+        salt_hasher.update(device.public_key_bytes());
+        salt_hasher.update(desktop_eph.public_key_bytes());
+        salt_hasher.update(device_eph.public_key_bytes());
+        let salt = salt_hasher.finalize();
+        let hk = Hkdf::<Sha256>::new(Some(&salt), &*ikm);
+        let mut d2m = [0u8; 36];
+        let mut m2d = [0u8; 36];
+        hk.expand(E2EE_INFO_D2M, &mut d2m).unwrap();
+        hk.expand(E2EE_INFO_M2D, &mut m2d).unwrap();
+        let d2m_key: [u8; 32] = d2m[..32].try_into().unwrap();
+        let m2d_key: [u8; 32] = m2d[..32].try_into().unwrap();
+
+        let messages = [
+            serde_json::to_vec(&RemoteMessage::Hello {
+                version: 1,
+                device_name: "Browser test".to_string(),
+            })
+            .unwrap(),
+            serde_json::to_vec(&RemoteMessage::ListWorkspaces).unwrap(),
+        ];
+        let ciphertexts = messages
+            .iter()
+            .map(|message| session.encrypt_bytes(message).unwrap())
+            .collect::<Vec<_>>();
+
+        let vectors = serde_json::json!({
+            "inputs": {
+                "desktop_secret": encode_key_b64(&desktop_secret),
+                "device_secret": encode_key_b64(&device_secret),
+                "desktop_ephemeral_secret": encode_key_b64(&desktop_eph_secret),
+                "device_ephemeral_secret": encode_key_b64(&device_eph_secret),
+                "relay_secret": encode_key_b64(&relay_secret),
+                "relay_nonce": encode_key_b64(&relay_nonce),
+                "pairing_secret": encode_key_b64(&pairing_secret),
+                "pairing_code": "ab12-cd34"
+            },
+            "expected": {
+                "desktop_id": desktop.id(),
+                "device_id": device.id(),
+                "auth_proof": encode_key_b64(&auth_proof),
+                "pairing_proof": encode_key_b64(&pairing_proof),
+                "d2m_key": encode_key_b64(&d2m_key),
+                "d2m_nonce_prefix": BASE64_STD.encode(&d2m[32..]),
+                "m2d_key": encode_key_b64(&m2d_key),
+                "m2d_nonce_prefix": BASE64_STD.encode(&m2d[32..]),
+                "ciphertexts": ciphertexts
+            }
+        });
+
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../orbit-relay/web/tests/vectors.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec_pretty(&vectors).unwrap()).unwrap();
     }
 }
