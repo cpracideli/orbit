@@ -9,6 +9,8 @@ mod icons;
 mod links;
 mod notes_panel;
 mod palette;
+mod remote;
+mod remote_settings;
 mod shortcuts;
 mod tabs;
 mod terminal;

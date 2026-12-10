@@ -47,6 +47,7 @@ use crate::icons::{self, Icon};
 use crate::links::{normalize_web_url, open_url};
 use crate::notes_panel::NotesPanel;
 use crate::palette::{Command, CommandPalette};
+use crate::remote::{RemoteMsg, RemoteState};
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab};
 use crate::terminal::{
@@ -244,6 +245,9 @@ pub enum Message {
     ClearTerminal,
     PtyWakeupReady(mpsc::UnboundedSender<()>),
     PollPty,
+
+    // Orbit Remote (see remote.rs / remote_settings.rs)
+    Remote(RemoteMsg),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +338,7 @@ pub struct OrbitApp {
     azure_org_input: String,
     azure_project_input: String,
     pty_wakeup_tx: Arc<Mutex<Option<mpsc::UnboundedSender<()>>>>,
+    remote: RemoteState,
 }
 
 struct PendingSessionRestore {
@@ -348,6 +353,7 @@ impl OrbitApp {
     pub fn new() -> (Self, Task<Message>) {
         let storage = OrbitStorage::default_store();
         let config = storage.load_config();
+        let remote = RemoteState::load(storage.config_dir());
         let themes_dir = storage.themes_dir();
         let theme_catalog = ThemeCatalog::load_or_seed(&themes_dir);
         let theme_watcher = ThemeWatcher::new(&themes_dir);
@@ -571,6 +577,7 @@ impl OrbitApp {
             azure_org_input: String::new(),
             azure_project_input: String::new(),
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
+            remote,
         };
 
         app.refresh_active_workspace_links_state();
@@ -655,6 +662,7 @@ impl OrbitApp {
                     .map(|_| Message::BrowserEventsTick),
             );
         }
+        subs.push(self.remote.subscription().map(Message::Remote));
         Subscription::batch(subs)
     }
 
@@ -872,6 +880,15 @@ impl OrbitApp {
             }
             Message::ThemeEditor(editor_msg) => {
                 return self.handle_theme_editor_message(editor_msg);
+            }
+            Message::Remote(msg) => {
+                let (workspaces, trackers) = (&self.workspaces, &self.agent_trackers);
+                let snapshot = || {
+                    crate::remote::workspace_summaries(workspaces, |id| {
+                        trackers.get(&id).map(AgentStateMachine::status)
+                    })
+                };
+                return self.remote.update(msg, snapshot).map(Message::Remote);
             }
             Message::BackgroundImage(bg_msg) => {
                 return self.handle_background_image_message(bg_msg);
@@ -3377,6 +3394,11 @@ impl OrbitApp {
                 );
             }
 
+            bar_row = bar_row.push_maybe(
+                crate::remote_settings::status_indicator(&self.remote, tokens)
+                    .map(|e| e.map(Message::Remote)),
+            );
+
             let (state_label, state_color) = if dirty {
                 ("Modificado", tokens.warning)
             } else {
@@ -3633,6 +3655,10 @@ impl OrbitApp {
         .align_y(Alignment::Center)
         .into();
 
+        bar_row = bar_row.push_maybe(
+            crate::remote_settings::status_indicator(&self.remote, tokens)
+                .map(|e| e.map(Message::Remote)),
+        );
         bar_row = bar_row.push(
             container(status_badge_content)
                 .padding(if compact_actions { [3, 7] } else { [3, 8] })
@@ -5140,6 +5166,7 @@ impl OrbitApp {
                 font_section,
                 shell_section,
                 vaults_section,
+                crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote),
                 storage_section
             ]
             .spacing(10),

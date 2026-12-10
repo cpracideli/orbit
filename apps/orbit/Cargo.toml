@@ -16,10 +16,15 @@ image.workspace = true
 dunce.workspace = true
 ignore.workspace = true
 open.workspace = true
+qrcode = { version = "0.14", default-features = false }
 orbit-core.workspace = true
 orbit-pty.workspace = true
+orbit-remote-client = { workspace = true, features = ["client"] }
 orbit-term.workspace = true
 rfd.workspace = true
+tokio = { version = "1", features = ["time"] }
+serde.workspace = true
+serde_json.workspace = true
 trash.workspace = true
 uuid.workspace = true
 

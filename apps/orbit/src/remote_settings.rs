@@ -1,0 +1,405 @@
+//! Views for Orbit Remote: the "Remoto" section in Settings and the compact
+//! status-bar indicator. State and logic live in [`crate::remote`].
+
+use iced::mouse;
+use iced::widget::canvas::{self, Canvas, Path};
+use iced::widget::{
+    button, column, container, horizontal_rule, horizontal_space, row, text, text_input, Space,
+};
+use iced::{Alignment, Color, Element, Font, Length, Point, Rectangle, Renderer, Size, Theme};
+use orbit_remote_client::PairedDevice;
+
+use crate::icons::{self, Icon};
+use crate::remote::{ConnectionStatus, PairingUi, QrMatrix, RemoteMsg, RemoteState};
+use crate::theme::{self, ThemeTokens};
+
+/// Rendered QR size (logical px). Module size is snapped to whole pixels.
+const QR_SIZE: f32 = 220.0;
+/// Quiet zone in modules (QR spec minimum is 4).
+const QR_QUIET_MODULES: usize = 4;
+
+fn status_color(status: &ConnectionStatus, tokens: ThemeTokens) -> Color {
+    match status {
+        ConnectionStatus::Off => tokens.text_muted,
+        ConnectionStatus::Connecting { .. } => tokens.text_secondary,
+        ConnectionStatus::Connected => tokens.success,
+        ConnectionStatus::Error { .. } => tokens.warning,
+    }
+}
+
+fn dot<'a>(color: Color, size: f32) -> Element<'a, RemoteMsg> {
+    container(Space::new(Length::Fixed(size), Length::Fixed(size)))
+        .style(theme::status_dot(color, size))
+        .into()
+}
+
+fn label<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
+    text(content).font(tokens.font_regular())
+}
+
+/// Compact status-bar item; `None` when Orbit Remote is off (no relay URL).
+pub fn status_indicator<'a>(
+    state: &'a RemoteState,
+    tokens: ThemeTokens,
+) -> Option<Element<'a, RemoteMsg>> {
+    if !state.is_enabled() {
+        return None;
+    }
+    // Neutral when healthy, warning only on error.
+    let color = match state.status {
+        ConnectionStatus::Error { .. } => tokens.warning,
+        _ => tokens.text_muted,
+    };
+    let dot_color = match state.status {
+        ConnectionStatus::Connected => tokens.text_secondary,
+        _ => color,
+    };
+    let mut content = row![
+        dot(dot_color, 6.0),
+        text("Remoto").size(11).font(tokens.font_medium()),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if state.status == ConnectionStatus::Connected {
+        content = content.push(
+            text(state.connected_count().to_string())
+                .size(11)
+                .font(tokens.font_medium()),
+        );
+    }
+    Some(
+        container(content)
+            .padding([3, 8])
+            .style(theme::status_badge(color))
+            .into(),
+    )
+}
+
+/// The "Remoto" card shown inside the Settings modal.
+pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
+    let color = status_color(&state.status, tokens);
+    let header = row![
+        text("REMOTO")
+            .size(10)
+            .font(tokens.font_semibold())
+            .color(tokens.text_muted),
+        container(
+            row![
+                dot(color, 6.0),
+                text(state.status.label())
+                    .size(10)
+                    .font(tokens.font_medium()),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 7])
+        .style(theme::status_badge(color)),
+        horizontal_space(),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let url_input = text_input("https://relay.exemplo.com", &state.url_input)
+        .id(text_input::Id::new("orbit-settings-remote-url"))
+        .on_input(RemoteMsg::UrlInputChanged)
+        .on_submit(RemoteMsg::ApplyUrl)
+        .font(tokens.font_regular())
+        .padding([7, 10])
+        .size(13)
+        .style(theme::command_input_style);
+    let url_row = row![
+        url_input,
+        button(label("Aplicar", tokens).size(12))
+            .padding([7, 12])
+            .style(theme::secondary_button)
+            .on_press(RemoteMsg::ApplyUrl),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let mut col = column![
+        header,
+        label(
+            "Acesse este Orbit pelo celular. O desktop conecta por saída ao relay, \
+             que só repassa mensagens cifradas ponta a ponta. Deixe vazio para desligar.",
+            tokens,
+        )
+        .size(11)
+        .color(tokens.text_muted),
+        url_row,
+    ]
+    .spacing(8);
+
+    if let Some(err) = &state.url_error {
+        col = col.push(label(err.as_str(), tokens).size(11).color(tokens.warning));
+    }
+    if let ConnectionStatus::Error { message } = &state.status {
+        col = col.push(
+            label(format!("{message}. Nova tentativa automática."), tokens)
+                .size(11)
+                .color(tokens.warning),
+        );
+    }
+    if let Some(err) = &state.save_error {
+        col = col.push(label(err.as_str(), tokens).size(11).color(tokens.warning));
+    }
+
+    if state.is_enabled() {
+        col = col
+            .push(horizontal_rule(1).style(theme::subtle_rule))
+            .push(view_pairing(state, tokens))
+            .push(horizontal_rule(1).style(theme::subtle_rule))
+            .push(view_devices(state, tokens));
+    }
+
+    container(col)
+        .padding(12)
+        .width(Length::Fill)
+        .style(theme::settings_section_card)
+        .into()
+}
+
+fn view_pairing<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
+    let pair_button = |caption: &'static str| {
+        let enabled = state.can_pair();
+        button(
+            row![
+                icons::icon(
+                    Icon::Plus,
+                    12.0,
+                    if enabled {
+                        tokens.on_accent
+                    } else {
+                        tokens.text_muted
+                    }
+                ),
+                text(caption).size(12).font(tokens.font_medium()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 12])
+        .style(theme::primary_button)
+        .on_press_maybe(enabled.then_some(RemoteMsg::RequestPairing))
+    };
+
+    match &state.pairing {
+        PairingUi::Showing { offer, qr } => {
+            let secs = state.pairing_seconds_left().unwrap_or(0);
+            let info = column![
+                text("Escaneie com a câmera do celular")
+                    .size(13)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_primary),
+                label(
+                    "O QR contém um segredo de uso único que nunca passa pelo relay. \
+                     Não compartilhe esta imagem.",
+                    tokens,
+                )
+                .size(11)
+                .color(tokens.text_muted),
+                text(offer.code.as_str())
+                    .size(22)
+                    .font(Font::MONOSPACE)
+                    .color(tokens.text_primary),
+                label(format!("Expira em {}:{:02}", secs / 60, secs % 60), tokens)
+                    .size(11)
+                    .color(if secs <= 30 {
+                        tokens.warning
+                    } else {
+                        tokens.text_secondary
+                    }),
+                button(label("Cancelar", tokens).size(12))
+                    .padding([6, 12])
+                    .style(theme::secondary_button)
+                    .on_press(RemoteMsg::CancelPairing),
+            ]
+            .spacing(8)
+            .width(Length::Fill);
+            row![qr_view(qr), info]
+                .spacing(16)
+                .align_y(Alignment::Center)
+                .into()
+        }
+        PairingUi::Requesting => row![
+            pair_button("Parear dispositivo"),
+            label("Gerando código…", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into(),
+        other => {
+            let mut r = row![pair_button(if matches!(other, PairingUi::Idle) {
+                "Parear dispositivo"
+            } else {
+                "Parear outro dispositivo"
+            })]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            let note = match other {
+                PairingUi::Done { device_name } => {
+                    Some((format!("{device_name} pareado."), tokens.success))
+                }
+                PairingUi::Failed(err) => Some((err.clone(), tokens.warning)),
+                _ if !state.can_pair() => Some((
+                    "Disponível quando conectado ao relay.".to_string(),
+                    tokens.text_muted,
+                )),
+                _ => None,
+            };
+            if let Some((msg, color)) = note {
+                r = r.push(label(msg, tokens).size(11).color(color));
+            }
+            r.into()
+        }
+    }
+}
+
+fn view_devices<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
+    let mut col = column![text("DISPOSITIVOS PAREADOS")
+        .size(10)
+        .font(tokens.font_semibold())
+        .color(tokens.text_muted)]
+    .spacing(6);
+    if state.devices().is_empty() {
+        return col
+            .push(
+                label("Nenhum dispositivo pareado.", tokens)
+                    .size(11)
+                    .color(tokens.text_muted),
+            )
+            .into();
+    }
+    for device in state.devices() {
+        col = col.push(device_row(state, device, tokens));
+    }
+    col.into()
+}
+
+fn device_row<'a>(
+    state: &'a RemoteState,
+    device: &'a PairedDevice,
+    tokens: ThemeTokens,
+) -> Element<'a, RemoteMsg> {
+    let online = state.connected.contains(&device.device_id);
+    let paired = device
+        .paired_at
+        .with_timezone(&chrono::Local)
+        .format("%d/%m/%Y %H:%M");
+    let subtitle = if online {
+        format!("Conectado · pareado em {paired}")
+    } else {
+        format!("Pareado em {paired}")
+    };
+    row![
+        dot(
+            if online {
+                tokens.success
+            } else {
+                tokens.text_muted
+            },
+            6.0
+        ),
+        column![
+            text(device.name.as_str())
+                .size(12)
+                .font(tokens.font_medium())
+                .color(tokens.text_primary),
+            label(subtitle, tokens).size(10).color(tokens.text_muted),
+        ]
+        .spacing(1)
+        .width(Length::Fill),
+        button(
+            row![
+                icons::icon(Icon::Trash, 11.0, tokens.danger),
+                label("Revogar", tokens).size(11).color(tokens.danger),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 8])
+        .style(theme::danger_ghost_button)
+        .on_press(RemoteMsg::Revoke(device.device_id.clone())),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn qr_view(qr: &QrMatrix) -> Element<'_, RemoteMsg> {
+    Canvas::new(QrCanvas { qr })
+        .width(Length::Fixed(QR_SIZE))
+        .height(Length::Fixed(QR_SIZE))
+        .into()
+}
+
+/// Pixel geometry for drawing a QR code: whole-pixel module size, centered,
+/// with the quiet zone included (so it scans on any theme).
+pub fn qr_layout(width_modules: usize, side_px: f32) -> (f32, f32) {
+    let total = (width_modules + 2 * QR_QUIET_MODULES) as f32;
+    let module = (side_px / total).floor().max(1.0);
+    let offset = ((side_px - module * total) / 2.0).floor() + module * QR_QUIET_MODULES as f32;
+    (module, offset)
+}
+
+struct QrCanvas<'a> {
+    qr: &'a QrMatrix,
+}
+
+impl<Message> canvas::Program<Message> for QrCanvas<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let side = bounds.width.min(bounds.height).floor();
+        frame.fill_rectangle(Point::ORIGIN, Size::new(side, side), Color::WHITE);
+        let (module, offset) = qr_layout(self.qr.width, side);
+        let modules = Path::new(|b| {
+            for y in 0..self.qr.width {
+                let mut x = 0;
+                while x < self.qr.width {
+                    if !self.qr.is_dark(x, y) {
+                        x += 1;
+                        continue;
+                    }
+                    let start = x;
+                    while x < self.qr.width && self.qr.is_dark(x, y) {
+                        x += 1;
+                    }
+                    b.rectangle(
+                        Point::new(offset + start as f32 * module, offset + y as f32 * module),
+                        Size::new((x - start) as f32 * module, module),
+                    );
+                }
+            }
+        });
+        frame.fill(&modules, Color::BLACK);
+        vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qr_layout_snaps_modules_to_whole_pixels_with_quiet_zone() {
+        let (module, offset) = qr_layout(45, QR_SIZE);
+        assert_eq!(module, (QR_SIZE / 53.0).floor());
+        assert_eq!(module.fract(), 0.0);
+        assert_eq!(offset.fract(), 0.0);
+        assert!(offset >= module * QR_QUIET_MODULES as f32);
+        assert!(offset + 45.0 * module <= QR_SIZE - module * QR_QUIET_MODULES as f32);
+        assert_eq!(qr_layout(500, 10.0).0, 1.0);
+    }
+}
