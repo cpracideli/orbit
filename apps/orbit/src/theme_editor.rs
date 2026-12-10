@@ -1,10 +1,13 @@
+use std::path::PathBuf;
+
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, slider, text, text_input,
-    Space,
+    button, column, container, horizontal_rule, horizontal_space, row, slider, text, text_editor,
+    text_input, Space,
 };
 use iced::{Alignment, Element, Length};
 use orbit_core::{
-    HexColor, ResolvedTheme, ThemeColorToken, ThemeDraft, ThemeTokenGroup, ANSI_BRIGHT_TOKENS,
+    HexColor, ResolvedTheme, ThemeColorToken, ThemeDraft, ThemeExportFormat, ThemeFile,
+    ThemeImportFormat, ThemeImportResult, ThemeTokenGroup, ALL_EXPORT_FORMATS, ANSI_BRIGHT_TOKENS,
     ANSI_NORMAL_TOKENS, INTERFACE_TOKENS, TERMINAL_TOKENS,
 };
 
@@ -36,6 +39,27 @@ pub enum ThemeEditorMessage {
     CancelInlineAction,
     Discard,
     ResetDefault,
+    // Import / Export
+    ToggleImportPanel,
+    PickImportFile,
+    ImportFilePicked(Option<PathBuf>),
+    ImportPasteAction(text_editor::Action),
+    ConfirmImportPaste,
+    SelectImportedScheme(usize),
+    ToggleExportPanel,
+    SelectExportFormat(ThemeExportFormat),
+    ConfirmExportFile,
+    ExportFilePicked(Option<PathBuf>),
+    CloseIoPanel,
+}
+
+/// Active import/export panel inside Settings > Aparência.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeIoPanel {
+    #[default]
+    None,
+    Import,
+    Export,
 }
 
 /// Active inline sub-form inside the theme editor (at most one active at a time).
@@ -49,7 +73,6 @@ pub enum ThemeEditorInlineAction {
 }
 
 /// UI state for the theme color editor embedded in Settings.
-#[derive(Debug, Clone)]
 pub struct ThemeEditorState {
     open: bool,
     draft: ThemeDraft,
@@ -58,6 +81,11 @@ pub struct ThemeEditorState {
     /// Cached `(hue 0..=360, sat 0..=100, light 0..=100)` so dragging S=0 or L=0/100 preserves H.
     picker_hsl: (f32, f32, f32),
     inline_action: ThemeEditorInlineAction,
+    io_panel: ThemeIoPanel,
+    import_paste_content: text_editor::Content,
+    pending_schemes: Vec<ThemeFile>,
+    pending_import_format: Option<ThemeImportFormat>,
+    export_format: ThemeExportFormat,
     feedback_error: Option<String>,
     feedback_info: Option<String>,
 }
@@ -72,6 +100,11 @@ impl ThemeEditorState {
             picker_token: None,
             picker_hsl: (0.0, 0.0, 50.0),
             inline_action: ThemeEditorInlineAction::None,
+            io_panel: ThemeIoPanel::None,
+            import_paste_content: text_editor::Content::new(),
+            pending_schemes: Vec::new(),
+            pending_import_format: None,
+            export_format: ThemeExportFormat::OrbitToml,
             feedback_error: None,
             feedback_info: None,
         }
@@ -79,6 +112,14 @@ impl ThemeEditorState {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn io_panel(&self) -> ThemeIoPanel {
+        self.io_panel
+    }
+
+    pub fn export_format(&self) -> ThemeExportFormat {
+        self.export_format
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -109,6 +150,9 @@ impl ThemeEditorState {
     /// Close the editor and discard any unsaved draft state.
     pub fn close_and_discard(&mut self, current_theme: &ResolvedTheme) {
         self.open = false;
+        self.io_panel = ThemeIoPanel::None;
+        self.pending_schemes.clear();
+        self.pending_import_format = None;
         self.sync_to_theme(current_theme);
     }
 
@@ -142,10 +186,14 @@ impl ThemeEditorState {
         self.feedback_error = None;
     }
 
-    /// Handle Escape while Settings is open: close inline sub-form or HSL picker first.
+    /// Handle Escape while Settings is open: close I/O panel, inline sub-form or HSL picker first.
     ///
     /// Returns `true` if Escape was consumed by the theme editor.
     pub fn handle_escape(&mut self) -> bool {
+        if self.io_panel != ThemeIoPanel::None {
+            self.close_io_panel();
+            return true;
+        }
         if !self.open {
             return false;
         }
@@ -159,6 +207,102 @@ impl ThemeEditorState {
             return true;
         }
         false
+    }
+
+    pub fn toggle_import_panel(&mut self) {
+        self.feedback_error = None;
+        self.feedback_info = None;
+        if self.io_panel == ThemeIoPanel::Import {
+            self.close_io_panel();
+        } else {
+            self.io_panel = ThemeIoPanel::Import;
+            self.pending_schemes.clear();
+            self.pending_import_format = None;
+        }
+    }
+
+    pub fn toggle_export_panel(&mut self) {
+        self.feedback_error = None;
+        self.feedback_info = None;
+        if self.io_panel == ThemeIoPanel::Export {
+            self.close_io_panel();
+        } else {
+            self.io_panel = ThemeIoPanel::Export;
+        }
+    }
+
+    pub fn close_io_panel(&mut self) {
+        self.io_panel = ThemeIoPanel::None;
+        self.pending_schemes.clear();
+        self.pending_import_format = None;
+        self.feedback_error = None;
+    }
+
+    pub fn select_export_format(&mut self, fmt: ThemeExportFormat) {
+        self.export_format = fmt;
+        self.feedback_error = None;
+    }
+
+    pub fn perform_import_paste_action(&mut self, action: text_editor::Action) {
+        self.import_paste_content.perform(action);
+        self.feedback_error = None;
+    }
+
+    pub fn import_paste_text(&self) -> String {
+        self.import_paste_content.text()
+    }
+
+    /// Process a parsed [`ThemeImportResult`].
+    ///
+    /// Returns `true` when a single theme was loaded immediately into the live draft (caller
+    /// should refresh live preview), or `false` when multiple schemes await user selection.
+    pub fn handle_import_result(&mut self, result: ThemeImportResult) -> bool {
+        self.feedback_error = None;
+        if result.themes.len() == 1 {
+            let theme = result.themes.into_iter().next().unwrap();
+            self.apply_imported_theme(theme, result.format);
+            true
+        } else {
+            self.pending_import_format = Some(result.format);
+            self.pending_schemes = result.themes;
+            self.io_panel = ThemeIoPanel::Import;
+            self.feedback_info = Some(format!(
+                "{} esquemas encontrados ({}). Escolha um abaixo.",
+                self.pending_schemes.len(),
+                result.format.label()
+            ));
+            false
+        }
+    }
+
+    /// Select one scheme from a multi-scheme import (e.g. Windows Terminal `settings.json`).
+    pub fn select_pending_scheme(&mut self, index: usize) -> bool {
+        if index >= self.pending_schemes.len() {
+            return false;
+        }
+        let chosen = self.pending_schemes.swap_remove(index);
+        let format = self
+            .pending_import_format
+            .unwrap_or(ThemeImportFormat::WindowsTerminal);
+        self.apply_imported_theme(chosen, format);
+        true
+    }
+
+    fn apply_imported_theme(&mut self, imported: ThemeFile, format: ThemeImportFormat) {
+        let imported_name = imported.name.clone();
+        self.draft.load_imported(imported);
+        self.open = true;
+        self.io_panel = ThemeIoPanel::None;
+        self.pending_schemes.clear();
+        self.pending_import_format = None;
+        self.import_paste_content = text_editor::Content::new();
+        self.inline_action = ThemeEditorInlineAction::None;
+        self.picker_token = None;
+        self.feedback_error = None;
+        self.feedback_info = Some(format!(
+            "Tema \"{imported_name}\" importado ({}) como rascunho. Use \"Salvar como novo\" para guardar.",
+            format.label()
+        ));
     }
 
     pub fn on_hex_input(&mut self, token: ThemeColorToken, raw: String) -> bool {
@@ -231,7 +375,9 @@ impl ThemeEditorState {
     pub fn begin_save_as(&mut self) {
         self.feedback_error = None;
         self.feedback_info = None;
-        let suggested = if self.draft.source_is_builtin() {
+        let suggested = if self.draft.is_imported() {
+            self.draft.name().to_string()
+        } else if self.draft.source_is_builtin() {
             format!("{} Custom", self.draft.name())
         } else {
             format!("{} Novo", self.draft.name())
@@ -311,11 +457,311 @@ impl ThemeEditorState {
         self.draft.set_token_color(token, next);
     }
 
+    /// Render the compact Import / Export panel (or standalone I/O feedback) in Settings > Aparência.
+    pub fn view_io_panel<'a>(
+        &'a self,
+        tokens: ThemeTokens,
+    ) -> Option<Element<'a, ThemeEditorMessage>> {
+        match self.io_panel {
+            ThemeIoPanel::None => {
+                if self.open {
+                    return None;
+                }
+                if let Some(ref err) = self.feedback_error {
+                    return Some(
+                        container(
+                            row![
+                                icons::icon(Icon::Alert, 12.0, tokens.danger),
+                                text(err)
+                                    .size(11)
+                                    .font(tokens.font_regular())
+                                    .color(tokens.danger),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([6, 8])
+                        .width(Length::Fill)
+                        .style(theme::status_badge(tokens.danger))
+                        .into(),
+                    );
+                }
+                if let Some(ref info) = self.feedback_info {
+                    return Some(
+                        container(
+                            text(info)
+                                .size(11)
+                                .font(tokens.font_regular())
+                                .color(tokens.accent),
+                        )
+                        .padding([5, 8])
+                        .width(Length::Fill)
+                        .style(theme::status_badge(tokens.accent))
+                        .into(),
+                    );
+                }
+                None
+            }
+            ThemeIoPanel::Import => {
+                let header = row![
+                    icons::icon(Icon::Import, 12.0, tokens.accent),
+                    text("Importar esquema de cores")
+                        .size(12)
+                        .font(tokens.font_semibold())
+                        .color(tokens.text_primary),
+                    horizontal_space(),
+                    button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
+                        .padding([3, 3])
+                        .style(theme::icon_ghost_button)
+                        .on_press(ThemeEditorMessage::CloseIoPanel),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+
+                let file_row = row![
+                    button(
+                        row![
+                            icons::icon(Icon::FolderOpen, 11.0, tokens.on_accent),
+                            text("Abrir arquivo...").size(11).font(tokens.font_medium()),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([5, 10])
+                    .style(theme::primary_button)
+                    .on_press(ThemeEditorMessage::PickImportFile),
+                    text("Windows Terminal (.json), iTerm2 (.itermcolors), VS Code (.json), Alacritty/Orbit (.toml)")
+                        .size(10)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+                let paste_box = container(
+                    text_editor(&self.import_paste_content)
+                        .placeholder("Ou cole aqui o JSON, TOML ou XML (.itermcolors)...")
+                        .on_action(ThemeEditorMessage::ImportPasteAction)
+                        .font(FONT_REGULAR)
+                        .size(11)
+                        .height(Length::Fixed(96.0))
+                        .style(theme::code_editor_style),
+                )
+                .width(Length::Fill);
+
+                let paste_actions = row![
+                    text("O tema importado abre como rascunho com preview ao vivo.")
+                        .size(10)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted),
+                    horizontal_space(),
+                    button(
+                        row![
+                            icons::icon(Icon::Import, 11.0, tokens.text_primary),
+                            text("Importar texto").size(11).font(tokens.font_medium()),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([5, 10])
+                    .style(theme::secondary_button)
+                    .on_press(ThemeEditorMessage::ConfirmImportPaste),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+                let mut col = column![header, file_row, paste_box, paste_actions].spacing(8);
+
+                if !self.pending_schemes.is_empty() {
+                    col = col.push(horizontal_rule(1).style(theme::subtle_rule));
+                    col = col.push(
+                        text("Escolha um esquema do arquivo:")
+                            .size(11)
+                            .font(tokens.font_medium())
+                            .color(tokens.text_secondary),
+                    );
+                    let mut scheme_list = column![].spacing(4);
+                    for (idx, scheme) in self.pending_schemes.iter().enumerate() {
+                        let bg = hex_to_color(scheme.terminal.bg.unwrap_or(scheme.colors.bg));
+                        let fg = hex_to_color(scheme.terminal.fg.unwrap_or(scheme.text.primary));
+                        let accent = hex_to_color(scheme.accent.base);
+                        let item = button(
+                            row![
+                                container(Space::new(Length::Fixed(12.0), Length::Fixed(12.0)))
+                                    .style(theme::theme_swatch_chip(bg, tokens.border_strong)),
+                                container(Space::new(Length::Fixed(12.0), Length::Fixed(12.0)))
+                                    .style(theme::theme_swatch_chip(fg, tokens.border_strong)),
+                                container(Space::new(Length::Fixed(12.0), Length::Fixed(12.0)))
+                                    .style(theme::theme_swatch_chip(accent, tokens.border_strong)),
+                                text(&scheme.name)
+                                    .size(11)
+                                    .font(tokens.font_medium())
+                                    .color(tokens.text_primary),
+                                horizontal_space(),
+                                text("Carregar")
+                                    .size(10)
+                                    .font(tokens.font_regular())
+                                    .color(tokens.accent),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([5, 8])
+                        .width(Length::Fill)
+                        .style(theme::secondary_button)
+                        .on_press(ThemeEditorMessage::SelectImportedScheme(idx));
+                        scheme_list = scheme_list.push(item);
+                    }
+                    col = col.push(scheme_list);
+                }
+
+                if !self.open {
+                    if let Some(ref err) = self.feedback_error {
+                        col = col.push(
+                            container(
+                                row![
+                                    icons::icon(Icon::Alert, 12.0, tokens.danger),
+                                    text(err)
+                                        .size(11)
+                                        .font(tokens.font_regular())
+                                        .color(tokens.danger),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([6, 8])
+                            .width(Length::Fill)
+                            .style(theme::status_badge(tokens.danger)),
+                        );
+                    } else if let Some(ref info) = self.feedback_info {
+                        col = col.push(
+                            container(
+                                text(info)
+                                    .size(11)
+                                    .font(tokens.font_regular())
+                                    .color(tokens.accent),
+                            )
+                            .padding([5, 8])
+                            .width(Length::Fill)
+                            .style(theme::status_badge(tokens.accent)),
+                        );
+                    }
+                }
+
+                Some(
+                    container(col)
+                        .padding(10)
+                        .width(Length::Fill)
+                        .style(theme::theme_editor_subcard)
+                        .into(),
+                )
+            }
+            ThemeIoPanel::Export => {
+                let header = row![
+                    icons::icon(Icon::Export, 12.0, tokens.accent),
+                    text(format!("Exportar \"{}\"", self.draft.name()))
+                        .size(12)
+                        .font(tokens.font_semibold())
+                        .color(tokens.text_primary),
+                    horizontal_space(),
+                    button(icons::icon(Icon::Close, 11.0, tokens.text_muted))
+                        .padding([3, 3])
+                        .style(theme::icon_ghost_button)
+                        .on_press(ThemeEditorMessage::CloseIoPanel),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+
+                let mut fmt_row = row![].spacing(6).align_y(Alignment::Center);
+                for &fmt in ALL_EXPORT_FORMATS {
+                    let selected = self.export_format == fmt;
+                    fmt_row = fmt_row.push(
+                        button(text(fmt.label()).size(11).font(tokens.font_regular()))
+                            .padding([5, 9])
+                            .style(theme::choice_button(selected))
+                            .on_press(ThemeEditorMessage::SelectExportFormat(fmt)),
+                    );
+                }
+
+                let action_row = row![
+                    text("Exporta as cores atuais (incluindo edições em rascunho).")
+                        .size(10)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted),
+                    horizontal_space(),
+                    button(
+                        row![
+                            icons::icon(Icon::Save, 11.0, tokens.on_accent),
+                            text("Salvar arquivo...")
+                                .size(11)
+                                .font(tokens.font_medium()),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([5, 10])
+                    .style(theme::primary_button)
+                    .on_press(ThemeEditorMessage::ConfirmExportFile),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+                let mut col = column![header, fmt_row, action_row].spacing(8);
+
+                if !self.open {
+                    if let Some(ref err) = self.feedback_error {
+                        col = col.push(
+                            container(
+                                row![
+                                    icons::icon(Icon::Alert, 12.0, tokens.danger),
+                                    text(err)
+                                        .size(11)
+                                        .font(tokens.font_regular())
+                                        .color(tokens.danger),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding([6, 8])
+                            .width(Length::Fill)
+                            .style(theme::status_badge(tokens.danger)),
+                        );
+                    }
+                }
+
+                Some(
+                    container(col)
+                        .padding(10)
+                        .width(Length::Fill)
+                        .style(theme::theme_editor_subcard)
+                        .into(),
+                )
+            }
+        }
+    }
+
     /// Render the compact color scheme editor inside Settings > Aparência.
     pub fn view<'a>(&'a self, tokens: ThemeTokens) -> Element<'a, ThemeEditorMessage> {
         let is_builtin = self.draft.source_is_builtin();
+        let is_imported = self.draft.is_imported();
+        let can_overwrite = self.draft.can_overwrite_source();
         let is_dirty = self.draft.is_dirty();
         let has_errors = self.draft.has_errors();
+
+        let badge_label = if is_imported {
+            "Importado"
+        } else if is_builtin {
+            "Integrado"
+        } else {
+            "Personalizado"
+        };
+        let badge_color = if is_imported {
+            tokens.accent
+        } else if is_builtin {
+            tokens.text_muted
+        } else {
+            tokens.accent
+        };
 
         // Editor header row: name + kind badge + dirty badge + discard/reset controls
         let mut header_row = row![
@@ -323,21 +769,9 @@ impl ThemeEditorState {
                 .size(12)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
-            container(
-                text(if is_builtin {
-                    "Integrado"
-                } else {
-                    "Personalizado"
-                })
-                .size(9)
-                .font(tokens.font_medium()),
-            )
-            .padding([2, 6])
-            .style(theme::status_badge(if is_builtin {
-                tokens.text_muted
-            } else {
-                tokens.accent
-            })),
+            container(text(badge_label).size(9).font(tokens.font_medium()))
+                .padding([2, 6])
+                .style(theme::status_badge(badge_color)),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -385,7 +819,7 @@ impl ThemeEditorState {
         // Action toolbar row: Save / Save As / Duplicate / Rename / Delete
         let mut actions_row = row![].spacing(6).align_y(Alignment::Center);
 
-        if !is_builtin {
+        if can_overwrite {
             let mut save_btn = button(
                 row![
                     icons::icon(Icon::Save, 11.0, tokens.on_accent),
@@ -483,10 +917,14 @@ impl ThemeEditorState {
                 .push(dup_btn)
                 .push(horizontal_space())
                 .push(
-                    text("Temas integrados são somente leitura")
-                        .size(10)
-                        .font(tokens.font_regular())
-                        .color(tokens.text_muted),
+                    text(if is_imported {
+                        "Salve como novo tema para guardar em themes/"
+                    } else {
+                        "Temas integrados são somente leitura"
+                    })
+                    .size(10)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted),
                 );
         }
 
@@ -1034,6 +1472,59 @@ mod tests {
         assert!(editor.picker_token.is_none());
 
         // 3rd Esc returns false so Settings modal can close
+        assert!(!editor.handle_escape());
+    }
+
+    #[test]
+    fn import_multi_scheme_opens_draft_and_uses_save_as_flow() {
+        let catalog = ThemeCatalog::builtins_only();
+        let dark = catalog.find(DEFAULT_THEME_ID).unwrap();
+        let mut editor = ThemeEditorState::new(dark);
+
+        let multi_json = r##"{
+            "schemes": [
+                { "name": "Alpha Dark", "background": "#101218", "foreground": "#e0e6f0", "blue": "#4c8dff" },
+                { "name": "Beta Light", "background": "#f8f9fb", "foreground": "#1a1f29", "blue": "#1a56db" }
+            ]
+        }"##;
+        let parsed = orbit_core::import_themes_from_str(multi_json, None).unwrap();
+        assert!(!editor.handle_import_result(parsed));
+        assert_eq!(editor.io_panel(), ThemeIoPanel::Import);
+        assert!(!editor.is_open());
+
+        // Choosing the second scheme opens editor as live imported draft
+        assert!(editor.select_pending_scheme(1));
+        assert!(editor.is_open());
+        assert!(editor.has_live_draft());
+        assert!(editor.draft().is_imported());
+        assert!(!editor.draft().can_overwrite_source());
+        assert_eq!(editor.draft().name(), "Beta Light");
+        assert_eq!(editor.io_panel(), ThemeIoPanel::None);
+
+        // BeginSaveAs pre-fills exact imported name
+        editor.begin_save_as();
+        assert_eq!(
+            editor.inline_action(),
+            &ThemeEditorInlineAction::SaveAs("Beta Light".to_string())
+        );
+
+        // Discard reverts back to original theme
+        editor.discard();
+        assert!(!editor.draft().is_imported());
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.draft().source_id(), DEFAULT_THEME_ID);
+    }
+
+    #[test]
+    fn escape_closes_io_panel_when_editor_closed() {
+        let catalog = ThemeCatalog::builtins_only();
+        let dark = catalog.find(DEFAULT_THEME_ID).unwrap();
+        let mut editor = ThemeEditorState::new(dark);
+
+        editor.toggle_export_panel();
+        assert_eq!(editor.io_panel(), ThemeIoPanel::Export);
+        assert!(editor.handle_escape());
+        assert_eq!(editor.io_panel(), ThemeIoPanel::None);
         assert!(!editor.handle_escape());
     }
 }

@@ -17,14 +17,15 @@ use iced::widget::{
 use iced::{window, Alignment, Color, Element, Length, Padding, Pixels, Subscription, Task, Theme};
 use orbit_core::{
     decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
-    duplicate_theme, persist_blocks, rename_user_theme, resolve_existing_dir, save_as_new_theme,
+    duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
+    normalize_theme_id, persist_blocks, rename_user_theme, resolve_existing_dir, save_as_new_theme,
     save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
     BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, LinkDetector,
     LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession, PersistedState, PersistedTab,
     PersistedTabKind, PersistedWorkspace, ProjectLink, ResolvedTheme, Session, SessionId,
-    SessionKind, ThemeCatalog, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId,
-    WorkspaceLinkContext, DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE,
-    ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
+    SessionKind, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher, Workspace,
+    WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE,
+    MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -46,7 +47,9 @@ use crate::terminal::{
     TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
 };
 use crate::theme::{self, ThemeTokens};
-use crate::theme_editor::{ThemeEditorInlineAction, ThemeEditorMessage, ThemeEditorState};
+use crate::theme_editor::{
+    ThemeEditorInlineAction, ThemeEditorMessage, ThemeEditorState, ThemeIoPanel,
+};
 
 /// Top padding (px) inside the editor widget; the line-number gutter mirrors it.
 const EDITOR_PADDING_TOP: f32 = 10.0;
@@ -4151,17 +4154,63 @@ impl OrbitApp {
             theme_grid = theme_grid.push(grid_row);
         }
 
-        let mut theme_col = column![
-            theme_header,
-            theme_grid,
+        let import_open = self.theme_editor.io_panel() == ThemeIoPanel::Import;
+        let export_open = self.theme_editor.io_panel() == ThemeIoPanel::Export;
+        let theme_io_bar = row![
             ui_text(
-                "Passe o cursor para pré-visualizar ao vivo. Edite arquivos .toml em themes/ para hot-reload automático.",
+                "Passe o cursor para pré-visualizar ao vivo. Edite arquivos .toml em themes/ para hot-reload.",
                 tokens,
             )
-            .size(11)
+            .size(10)
             .color(tokens.text_muted),
+            horizontal_space(),
+            button(
+                row![
+                    icons::icon(
+                        Icon::Import,
+                        11.0,
+                        if import_open {
+                            tokens.accent
+                        } else {
+                            tokens.text_secondary
+                        },
+                    ),
+                    ui_text("Importar...", tokens).size(11),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .style(theme::choice_button(import_open))
+            .on_press(Message::ThemeEditor(ThemeEditorMessage::ToggleImportPanel)),
+            button(
+                row![
+                    icons::icon(
+                        Icon::Export,
+                        11.0,
+                        if export_open {
+                            tokens.accent
+                        } else {
+                            tokens.text_secondary
+                        },
+                    ),
+                    ui_text("Exportar...", tokens).size(11),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .style(theme::choice_button(export_open))
+            .on_press(Message::ThemeEditor(ThemeEditorMessage::ToggleExportPanel)),
         ]
-        .spacing(8);
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let mut theme_col = column![theme_header, theme_grid, theme_io_bar].spacing(8);
+
+        if let Some(io_panel) = self.theme_editor.view_io_panel(tokens) {
+            theme_col = theme_col.push(io_panel.map(Message::ThemeEditor));
+        }
 
         if let Some(first_err) = self.theme_catalog.errors().first() {
             let file_label = first_err
@@ -5535,7 +5584,9 @@ impl OrbitApp {
                 self.sync_active_theme_live();
             }
             ThemeEditorMessage::ResetDefault => {
-                if self.theme_editor.draft().source_is_builtin() {
+                if self.theme_editor.draft().source_is_builtin()
+                    && !self.theme_editor.draft().is_imported()
+                {
                     let default_theme = self
                         .theme_catalog
                         .resolve_or_default(DEFAULT_THEME_ID)
@@ -5555,6 +5606,93 @@ impl OrbitApp {
                     self.sync_active_theme_live();
                 }
             }
+            ThemeEditorMessage::ToggleImportPanel => {
+                self.theme_editor.toggle_import_panel();
+            }
+            ThemeEditorMessage::ToggleExportPanel => {
+                self.theme_editor.toggle_export_panel();
+            }
+            ThemeEditorMessage::CloseIoPanel => {
+                self.theme_editor.close_io_panel();
+            }
+            ThemeEditorMessage::PickImportFile => {
+                let start_dir = Some(self.theme_watcher.themes_dir().to_path_buf());
+                return Task::perform(pick_theme_import_file(start_dir), |path| {
+                    Message::ThemeEditor(ThemeEditorMessage::ImportFilePicked(path))
+                });
+            }
+            ThemeEditorMessage::ImportFilePicked(Some(path)) => {
+                match import_themes_from_path(&path) {
+                    Ok(result) => {
+                        if self.theme_editor.handle_import_result(result) {
+                            self.preview_theme_id = None;
+                            self.sync_active_theme_live();
+                        }
+                    }
+                    Err(err) => {
+                        self.theme_editor.set_error(err.to_string());
+                    }
+                }
+            }
+            ThemeEditorMessage::ImportFilePicked(None) => {}
+            ThemeEditorMessage::ImportPasteAction(action) => {
+                self.theme_editor.perform_import_paste_action(action);
+            }
+            ThemeEditorMessage::ConfirmImportPaste => {
+                let raw = self.theme_editor.import_paste_text();
+                match import_themes_from_str(&raw, None) {
+                    Ok(result) => {
+                        if self.theme_editor.handle_import_result(result) {
+                            self.preview_theme_id = None;
+                            self.sync_active_theme_live();
+                        }
+                    }
+                    Err(err) => {
+                        self.theme_editor.set_error(err.to_string());
+                    }
+                }
+            }
+            ThemeEditorMessage::SelectImportedScheme(idx) => {
+                if self.theme_editor.select_pending_scheme(idx) {
+                    self.preview_theme_id = None;
+                    self.sync_active_theme_live();
+                }
+            }
+            ThemeEditorMessage::SelectExportFormat(fmt) => {
+                self.theme_editor.select_export_format(fmt);
+            }
+            ThemeEditorMessage::ConfirmExportFile => {
+                let fmt = self.theme_editor.export_format();
+                let slug = normalize_theme_id(self.theme_editor.draft().name());
+                let filename = fmt.suggested_filename(&slug);
+                let start_dir = Some(self.theme_watcher.themes_dir().to_path_buf());
+                return Task::perform(pick_theme_export_file(start_dir, filename, fmt), |path| {
+                    Message::ThemeEditor(ThemeEditorMessage::ExportFilePicked(path))
+                });
+            }
+            ThemeEditorMessage::ExportFilePicked(Some(path)) => {
+                let fmt = self.theme_editor.export_format();
+                let working = self.theme_editor.draft().working_file();
+                match export_theme(working, fmt) {
+                    Ok(content) => match std::fs::write(&path, content.as_bytes()) {
+                        Ok(()) => {
+                            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("tema");
+                            self.theme_editor.close_io_panel();
+                            self.theme_editor
+                                .set_info(format!("Tema exportado ({}) em {fname}.", fmt.label()));
+                        }
+                        Err(err) => {
+                            self.theme_editor
+                                .set_error(format!("Erro ao gravar arquivo: {err}"));
+                        }
+                    },
+                    Err(err) => {
+                        self.theme_editor
+                            .set_error(format!("Erro ao exportar tema: {err}"));
+                    }
+                }
+            }
+            ThemeEditorMessage::ExportFilePicked(None) => {}
         }
         Task::none()
     }
@@ -8427,6 +8565,44 @@ async fn pick_vault_folder(start_dir: Option<PathBuf>) -> Option<PathBuf> {
     }
     dialog
         .pick_folder()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+async fn pick_theme_import_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title("Importar esquema de cores")
+        .add_filter(
+            "Esquemas de cores",
+            &["json", "itermcolors", "toml", "jsonc"],
+        );
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .pick_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+async fn pick_theme_export_file(
+    start_dir: Option<PathBuf>,
+    suggested_name: String,
+    format: ThemeExportFormat,
+) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(format!("Exportar tema ({})", format.label()))
+        .set_file_name(&suggested_name)
+        .add_filter(format.label(), &[format.extension()]);
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .save_file()
         .await
         .map(|handle| handle.path().to_path_buf())
 }

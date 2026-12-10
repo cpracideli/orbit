@@ -4,6 +4,7 @@ pub mod notes;
 pub mod storage;
 pub mod theme;
 pub mod theme_editor;
+pub mod theme_import;
 
 pub use agent::{
     detect_agents, detect_agents_from_env, detect_agents_in_dirs, is_meaningful_agent_output,
@@ -46,6 +47,11 @@ pub use theme_editor::{
     suggested_copy_name, ContrastWarning, SavedTheme, ThemeColorToken, ThemeDraft,
     ThemeOperationError, ThemeTokenGroup, ALL_THEME_COLOR_TOKENS, ANSI_BRIGHT_TOKENS,
     ANSI_NORMAL_TOKENS, INTERFACE_TOKENS, TERMINAL_TOKENS, WCAG_AA_MIN_CONTRAST,
+};
+pub use theme_import::{
+    export_alacritty_toml, export_theme, export_windows_terminal_json, import_themes_from_path,
+    import_themes_from_str, strip_jsonc, ThemeExportFormat, ThemeImportError, ThemeImportFormat,
+    ThemeImportResult, ALL_EXPORT_FORMATS,
 };
 
 use std::path::PathBuf;

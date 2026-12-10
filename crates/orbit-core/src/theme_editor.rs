@@ -550,6 +550,7 @@ pub fn delete_user_theme(themes_dir: &Path, theme_id: &str) -> Result<(), ThemeO
 pub struct ThemeDraft {
     source_id: String,
     source_is_builtin: bool,
+    is_imported: bool,
     original: ThemeFile,
     working: ThemeFile,
     hex_inputs: BTreeMap<ThemeColorToken, String>,
@@ -564,6 +565,7 @@ impl ThemeDraft {
         let mut draft = Self {
             source_id: resolved.id.clone(),
             source_is_builtin,
+            is_imported: false,
             original: file.clone(),
             working: file,
             hex_inputs: BTreeMap::new(),
@@ -581,8 +583,12 @@ impl ThemeDraft {
         self.source_is_builtin
     }
 
+    pub fn is_imported(&self) -> bool {
+        self.is_imported
+    }
+
     pub fn can_overwrite_source(&self) -> bool {
-        !self.source_is_builtin
+        !self.source_is_builtin && !self.is_imported
     }
 
     pub fn name(&self) -> &str {
@@ -594,7 +600,7 @@ impl ThemeDraft {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.working != self.original
+        self.is_imported || self.working != self.original
     }
 
     pub fn has_errors(&self) -> bool {
@@ -653,9 +659,21 @@ impl ThemeDraft {
         self.hex_errors.remove(&token);
     }
 
+    /// Load an externally imported [`ThemeFile`] as an unsaved live draft.
+    ///
+    /// Preserves `original` so "Descartar" restores the previously active theme, and prevents
+    /// accidental overwrite of the previous theme until saved via "Salvar como novo".
+    pub fn load_imported(&mut self, imported: ThemeFile) {
+        self.working = imported;
+        self.is_imported = true;
+        self.sync_all_hex_inputs();
+        self.hex_errors.clear();
+    }
+
     /// Discard all unsaved edits and revert to the saved source snapshot.
     pub fn discard(&mut self) {
         self.working = self.original.clone();
+        self.is_imported = false;
         self.sync_all_hex_inputs();
         self.hex_errors.clear();
     }
@@ -665,7 +683,7 @@ impl ThemeDraft {
     pub fn reset_to_default(&mut self) {
         let mut default_file = builtin_theme_file(DEFAULT_THEME_ID)
             .expect("orbit-dark built-in definition always exists");
-        if !self.source_is_builtin {
+        if !self.source_is_builtin && !self.is_imported {
             default_file.name = self.working.name.clone();
         }
         self.working = default_file;
@@ -677,6 +695,7 @@ impl ThemeDraft {
     pub fn mark_saved(&mut self, saved_id: String, saved_name: String, is_builtin: bool) {
         self.source_id = saved_id;
         self.source_is_builtin = is_builtin;
+        self.is_imported = false;
         self.working.name = saved_name;
         self.original = self.working.clone();
         self.sync_all_hex_inputs();

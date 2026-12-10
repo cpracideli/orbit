@@ -44,6 +44,8 @@ pub enum Icon {
     Link,
     ExternalLink,
     Globe,
+    Import,
+    Export,
 }
 
 #[cfg(test)]
@@ -86,6 +88,8 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Link,
     Icon::ExternalLink,
     Icon::Globe,
+    Icon::Import,
+    Icon::Export,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -669,6 +673,42 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&meridian, stroke);
                 frame.stroke(&equator, stroke);
             }
+            Icon::Import => {
+                // Arrow pointing down into tray
+                let tray = Path::new(|b| {
+                    b.move_to(p(2.5, 10.2));
+                    b.line_to(p(2.5, 13.0));
+                    b.line_to(p(13.5, 13.0));
+                    b.line_to(p(13.5, 10.2));
+                });
+                let arrow = Path::new(|b| {
+                    b.move_to(p(8.0, 2.5));
+                    b.line_to(p(8.0, 9.8));
+                    b.move_to(p(5.2, 7.2));
+                    b.line_to(p(8.0, 10.0));
+                    b.line_to(p(10.8, 7.2));
+                });
+                frame.stroke(&tray, stroke);
+                frame.stroke(&arrow, stroke);
+            }
+            Icon::Export => {
+                // Arrow pointing up out of tray
+                let tray = Path::new(|b| {
+                    b.move_to(p(2.5, 10.2));
+                    b.line_to(p(2.5, 13.0));
+                    b.line_to(p(13.5, 13.0));
+                    b.line_to(p(13.5, 10.2));
+                });
+                let arrow = Path::new(|b| {
+                    b.move_to(p(8.0, 9.8));
+                    b.line_to(p(8.0, 2.5));
+                    b.move_to(p(5.2, 5.2));
+                    b.line_to(p(8.0, 2.4));
+                    b.line_to(p(10.8, 5.2));
+                });
+                frame.stroke(&tray, stroke);
+                frame.stroke(&arrow, stroke);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -750,7 +790,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 38);
+        assert_eq!(ALL_ICONS.len(), 40);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
