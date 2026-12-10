@@ -57,13 +57,16 @@ impl RemoteSettings {
         config_dir.join(REMOTE_FILE_NAME)
     }
 
-    /// Loads settings, falling back to defaults when missing or corrupt.
-    pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+    /// Loads settings, defaulting only when the file does not exist.
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(err),
+        };
+        serde_json::from_str::<Self>(&raw)
             .map(Self::sanitized)
-            .unwrap_or_default()
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
     }
 
     /// Atomically writes settings and restricts permissions to the owner.
@@ -217,9 +220,18 @@ pub struct RemoteState {
 impl RemoteState {
     pub fn load(config_dir: &Path) -> Self {
         let path = RemoteSettings::path_in(config_dir);
-        let settings = RemoteSettings::load(&path);
+        let (settings, load_error) = match RemoteSettings::load(&path) {
+            Ok(settings) => (settings, None),
+            Err(err) => (
+                RemoteSettings::default(),
+                Some(format!(
+                    "Não foi possível carregar {REMOTE_FILE_NAME}: {err}"
+                )),
+            ),
+        };
         let needs_identity = settings.is_enabled() && settings.identity.is_none();
         let mut state = Self::with_settings(path, settings);
+        state.save_error = load_error;
         if needs_identity {
             // Hand-edited remote.json with only a relay URL: create the identity now.
             state.settings.identity = Some(DesktopIdentity::generate());
@@ -671,7 +683,7 @@ mod tests {
     fn settings_default_off_and_roundtrip_with_restricted_permissions() {
         let dir = temp_dir("roundtrip");
         let path = RemoteSettings::path_in(&dir);
-        let loaded = RemoteSettings::load(&path);
+        let loaded = RemoteSettings::load(&path).unwrap();
         assert!(!loaded.is_enabled());
         assert!(loaded.identity.is_none());
 
@@ -686,7 +698,7 @@ mod tests {
             ],
         };
         settings.save(&path).unwrap();
-        let loaded = RemoteSettings::load(&path);
+        let loaded = RemoteSettings::load(&path).unwrap();
         assert_eq!(loaded.relay_url, "https://relay.example.com");
         assert_eq!(loaded.identity.unwrap().id(), identity.id());
         assert_eq!(loaded.devices.len(), 2);
@@ -700,11 +712,17 @@ mod tests {
         std::fs::write(&path, r#"{"relay_url":"http://127.0.0.1:8787"}"#).unwrap();
         let state = RemoteState::load(&dir);
         let generated = state.settings.identity.as_ref().unwrap().id().to_string();
-        let reloaded = RemoteSettings::load(&path);
+        let reloaded = RemoteSettings::load(&path).unwrap();
         assert_eq!(reloaded.identity.unwrap().id(), generated);
 
         std::fs::write(&path, "{not json").unwrap();
-        assert!(!RemoteSettings::load(&path).is_enabled());
+        assert!(RemoteSettings::load(&path).is_err());
+        let state = RemoteState::load(&dir);
+        assert!(!state.is_enabled());
+        assert!(state
+            .save_error
+            .as_deref()
+            .is_some_and(|message| message.contains(REMOTE_FILE_NAME)));
         let _ = std::fs::remove_dir_all(dir);
     }
 
