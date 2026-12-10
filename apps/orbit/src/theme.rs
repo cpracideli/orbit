@@ -81,6 +81,7 @@ pub fn resolve_ui_font_family(name: &str) -> Family {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemeTokens {
     pub bg_root: Color,
+    pub bg_chrome: Color,
     pub bg_sidebar: Color,
     pub bg_surface: Color,
     pub bg_surface_alt: Color,
@@ -119,6 +120,7 @@ impl ThemeTokens {
     pub fn from_resolved(resolved: &ResolvedTheme) -> Self {
         Self {
             bg_root: hex_to_color(resolved.bg_root),
+            bg_chrome: hex_to_color(resolved.bg_chrome),
             bg_sidebar: hex_to_color(resolved.bg_sidebar),
             bg_surface: hex_to_color(resolved.bg_surface),
             bg_surface_alt: hex_to_color(resolved.bg_surface_alt),
@@ -227,32 +229,33 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 
 /// Fallback Orbit Dark tokens (used when an unregistered Iced `Theme` is passed).
 pub const DARK: ThemeTokens = ThemeTokens {
-    bg_root: rgb(13, 14, 19),
-    bg_sidebar: rgb(18, 19, 26),
-    bg_surface: rgb(25, 27, 36),
-    bg_surface_alt: rgb(34, 37, 51),
-    bg_surface_pressed: rgb(29, 32, 44),
-    bg_input: rgb(15, 16, 23),
-    divider: rgb(30, 33, 46),
-    border_subtle: rgb(38, 41, 56),
-    border_strong: rgb(56, 61, 84),
-    border_active: rgb(124, 109, 242),
-    text_primary: rgb(236, 238, 244),
-    text_secondary: rgb(180, 184, 200),
-    text_muted: rgb(130, 136, 158),
-    accent: rgb(124, 109, 242),
-    accent_hover: rgb(142, 129, 247),
-    accent_pressed: rgb(104, 88, 224),
-    accent_soft: rgb(167, 155, 252),
-    on_accent: rgb(255, 255, 255),
-    success: rgb(52, 211, 153),
-    danger: rgb(248, 113, 113),
-    warning: rgb(245, 158, 11),
-    warning_hover: rgb(251, 191, 36),
-    warning_pressed: rgb(217, 119, 6),
-    on_warning: rgb(13, 14, 19),
-    backdrop: Color::from_rgba(0.025, 0.027, 0.040, 0.72),
-    shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.62),
+    bg_root: rgb(13, 16, 21),
+    bg_chrome: rgb(17, 21, 28),
+    bg_sidebar: rgb(19, 24, 32),
+    bg_surface: rgb(23, 29, 39),
+    bg_surface_alt: rgb(29, 37, 50),
+    bg_surface_pressed: rgb(35, 45, 61),
+    bg_input: rgb(23, 29, 39),
+    divider: rgb(35, 43, 56),
+    border_subtle: rgb(35, 43, 56),
+    border_strong: rgb(50, 61, 80),
+    border_active: rgb(76, 154, 255),
+    text_primary: rgb(230, 237, 243),
+    text_secondary: rgb(155, 166, 181),
+    text_muted: rgb(115, 126, 144),
+    accent: rgb(76, 154, 255),
+    accent_hover: rgb(106, 171, 255),
+    accent_pressed: rgb(59, 134, 232),
+    accent_soft: rgb(121, 192, 255),
+    on_accent: rgb(13, 16, 21),
+    success: rgb(63, 185, 80),
+    danger: rgb(248, 81, 73),
+    warning: rgb(210, 153, 34),
+    warning_hover: rgb(227, 179, 65),
+    warning_pressed: rgb(181, 130, 26),
+    on_warning: rgb(13, 16, 21),
+    backdrop: Color::from_rgba(0.020, 0.031, 0.047, 0.72),
+    shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.63),
     is_light: false,
     radius_base: DEFAULT_THEME_RADIUS,
     ui_font_family: Family::Name(UI_FONT_FAMILY),
@@ -263,32 +266,33 @@ pub const DARK: ThemeTokens = ThemeTokens {
 
 /// Fallback Orbit Light tokens (used when an unregistered light Iced `Theme` is passed).
 pub const LIGHT: ThemeTokens = ThemeTokens {
-    bg_root: rgb(248, 249, 252),
-    bg_sidebar: rgb(240, 242, 247),
+    bg_root: rgb(255, 255, 255),
+    bg_chrome: rgb(244, 246, 249),
+    bg_sidebar: rgb(248, 249, 251),
     bg_surface: rgb(255, 255, 255),
-    bg_surface_alt: rgb(232, 235, 245),
-    bg_surface_pressed: rgb(221, 225, 240),
+    bg_surface_alt: rgb(236, 239, 244),
+    bg_surface_pressed: rgb(228, 234, 243),
     bg_input: rgb(255, 255, 255),
-    divider: rgb(225, 228, 238),
-    border_subtle: rgb(214, 218, 232),
-    border_strong: rgb(186, 192, 214),
-    border_active: rgb(91, 76, 224),
-    text_primary: rgb(22, 24, 34),
-    text_secondary: rgb(60, 65, 84),
-    text_muted: rgb(93, 99, 122),
-    accent: rgb(91, 76, 224),
-    accent_hover: rgb(78, 63, 209),
-    accent_pressed: rgb(65, 51, 184),
-    accent_soft: rgb(118, 104, 240),
+    divider: rgb(226, 231, 239),
+    border_subtle: rgb(226, 231, 239),
+    border_strong: rgb(199, 208, 222),
+    border_active: rgb(37, 99, 235),
+    text_primary: rgb(17, 22, 29),
+    text_secondary: rgb(78, 89, 104),
+    text_muted: rgb(100, 112, 130),
+    accent: rgb(37, 99, 235),
+    accent_hover: rgb(29, 78, 216),
+    accent_pressed: rgb(30, 64, 175),
+    accent_soft: rgb(59, 130, 246),
     on_accent: rgb(255, 255, 255),
-    success: rgb(13, 138, 91),
-    danger: rgb(209, 44, 60),
-    warning: rgb(180, 105, 14),
-    warning_hover: rgb(156, 89, 10),
-    warning_pressed: rgb(133, 74, 8),
+    success: rgb(26, 127, 55),
+    danger: rgb(207, 34, 46),
+    warning: rgb(154, 103, 0),
+    warning_hover: rgb(125, 83, 0),
+    warning_pressed: rgb(102, 67, 0),
     on_warning: rgb(255, 255, 255),
-    backdrop: Color::from_rgba(0.09, 0.10, 0.16, 0.42),
-    shadow: Color::from_rgba(0.08, 0.10, 0.18, 0.18),
+    backdrop: Color::from_rgba(0.067, 0.086, 0.114, 0.40),
+    shadow: Color::from_rgba(0.067, 0.086, 0.114, 0.14),
     is_light: true,
     radius_base: DEFAULT_THEME_RADIUS,
     ui_font_family: Family::Name(UI_FONT_FAMILY),
@@ -318,6 +322,7 @@ fn hash_rgb<H: Hasher>(state: &mut H, c: orbit_term::Rgb) {
 fn tokens_fingerprint(tokens: &ThemeTokens) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     hash_color(&mut hasher, tokens.bg_root);
+    hash_color(&mut hasher, tokens.bg_chrome);
     hash_color(&mut hasher, tokens.bg_sidebar);
     hash_color(&mut hasher, tokens.bg_surface);
     hash_color(&mut hasher, tokens.bg_surface_alt);
@@ -729,7 +734,7 @@ pub fn tab_bar_container(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
         background: Some(Background::Color(with_alpha(
-            t.bg_root,
+            t.bg_chrome,
             t.panel_surface_alpha,
         ))),
         text_color: Some(t.text_primary),
@@ -1590,9 +1595,9 @@ mod tests {
         let updated = raw
             .replace("font = \"Inter\"", "font = \"DejaVu Sans\"")
             .replace("radius = 6.0", "radius = 11.0")
-            .replace("bg = \"#0d0e13\"", "bg = \"#11151f\"")
-            .replace("base = \"#7c6df2\"", "base = \"#22c55e\"")
-            .replace("red = \"#ff7b72\"", "red = \"#ef4444\"");
+            .replace("bg = \"#0d1015\"", "bg = \"#11151f\"")
+            .replace("base = \"#4c9aff\"", "base = \"#22c55e\"")
+            .replace("red = \"#f85149\"", "red = \"#ef4444\"");
         std::fs::write(&path, updated).expect("write modified toml");
 
         assert!(watcher.poll(), "watcher must detect edited toml");

@@ -2,47 +2,47 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
-/// Default Orbit Dark terminal background (`#0d0e13` — deep graphite).
+/// Default Orbit Dark terminal background (`#0d1015` — calm deep slate).
 pub const DEFAULT_BG: Rgb = Rgb {
     r: 13,
-    g: 14,
-    b: 19,
+    g: 16,
+    b: 21,
 };
 
-/// Default Orbit Dark terminal foreground (`#eceef4`).
+/// Default Orbit Dark terminal foreground (`#e6edf3`).
 pub const DEFAULT_FG: Rgb = Rgb {
-    r: 236,
-    g: 238,
-    b: 244,
+    r: 230,
+    g: 237,
+    b: 243,
 };
 
-/// Default Orbit Dark cursor color (`#8e81f7` — Orbit violet/indigo).
+/// Default Orbit Dark cursor color (`#4c9aff` — Orbit cobalt blue).
 pub const DEFAULT_CURSOR: Rgb = Rgb {
-    r: 142,
-    g: 129,
-    b: 247,
+    r: 76,
+    g: 154,
+    b: 255,
 };
 
-/// Default Orbit Dark selection highlight RGB (`#2f2a57`).
+/// Default Orbit Dark selection highlight RGB (`#233856`).
 pub const SELECTION_BG: Rgb = Rgb {
-    r: 47,
-    g: 42,
-    b: 87,
+    r: 35,
+    g: 56,
+    b: 86,
 };
 
 /// 16-color ANSI palette tailored for Orbit Dark (high contrast for shells, vim, htop, claude CLI).
 const ANSI_16: [Rgb; 16] = [
     // Normal 0..8
     Rgb {
-        r: 33,
-        g: 38,
-        b: 45,
-    }, // Black (#21262d)
+        r: 30,
+        g: 36,
+        b: 46,
+    }, // Black (#1e242e)
     Rgb {
-        r: 255,
-        g: 123,
-        b: 114,
-    }, // Red (#ff7b72)
+        r: 248,
+        g: 81,
+        b: 73,
+    }, // Red (#f85149)
     Rgb {
         r: 63,
         g: 185,
@@ -54,36 +54,36 @@ const ANSI_16: [Rgb; 16] = [
         b: 34,
     }, // Yellow (#d29922)
     Rgb {
-        r: 88,
-        g: 166,
+        r: 76,
+        g: 154,
         b: 255,
-    }, // Blue (#58a6ff)
+    }, // Blue (#4c9aff)
     Rgb {
-        r: 188,
-        g: 140,
-        b: 255,
-    }, // Magenta (#bc8cff)
+        r: 163,
+        g: 113,
+        b: 247,
+    }, // Magenta (#a371f7)
     Rgb {
         r: 57,
         g: 197,
         b: 207,
     }, // Cyan (#39c5cf)
     Rgb {
-        r: 177,
-        g: 186,
-        b: 196,
-    }, // White (#b1bac4)
+        r: 201,
+        g: 209,
+        b: 217,
+    }, // White (#c9d1d9)
     // Bright 8..16
     Rgb {
-        r: 110,
-        g: 118,
-        b: 129,
-    }, // Bright Black (#6e7681)
+        r: 104,
+        g: 115,
+        b: 133,
+    }, // Bright Black (#687385)
     Rgb {
         r: 255,
-        g: 161,
-        b: 152,
-    }, // Bright Red (#ffa198)
+        g: 123,
+        b: 114,
+    }, // Bright Red (#ff7b72)
     Rgb {
         r: 86,
         g: 211,
@@ -123,25 +123,25 @@ pub const LIGHT_BG: Rgb = Rgb {
     b: 255,
 };
 
-/// Default Orbit Light terminal foreground (`#161822` — deep graphite ink).
+/// Default Orbit Light terminal foreground (`#11161d` — deep graphite ink).
 pub const LIGHT_FG: Rgb = Rgb {
-    r: 22,
-    g: 24,
-    b: 34,
+    r: 17,
+    g: 22,
+    b: 29,
 };
 
-/// Default Orbit Light cursor color (`#5b4ce0` — Orbit indigo).
+/// Default Orbit Light cursor color (`#2563eb` — Orbit cobalt blue).
 pub const LIGHT_CURSOR: Rgb = Rgb {
-    r: 91,
-    g: 76,
-    b: 224,
+    r: 37,
+    g: 99,
+    b: 235,
 };
 
-/// Default Orbit Light selection highlight RGB (`#dcd8ff`).
+/// Default Orbit Light selection highlight RGB (`#d8e6fd`).
 pub const LIGHT_SELECTION_BG: Rgb = Rgb {
-    r: 220,
-    g: 216,
-    b: 255,
+    r: 216,
+    g: 230,
+    b: 253,
 };
 
 /// 16-color ANSI palette tailored for Orbit Light (high legibility on white background).
@@ -158,30 +158,30 @@ const LIGHT_ANSI_16: [Rgb; 16] = [
         b: 46,
     }, // Red (#cf222e)
     Rgb {
-        r: 17,
-        g: 99,
-        b: 41,
-    }, // Green (#116329)
+        r: 26,
+        g: 127,
+        b: 55,
+    }, // Green (#1a7f37)
     Rgb {
         r: 154,
         g: 103,
         b: 0,
     }, // Yellow (#9a6700)
     Rgb {
-        r: 9,
-        g: 105,
-        b: 218,
-    }, // Blue (#0969da)
+        r: 37,
+        g: 99,
+        b: 235,
+    }, // Blue (#2563eb)
     Rgb {
         r: 130,
         g: 80,
         b: 223,
     }, // Magenta (#8250df)
     Rgb {
-        r: 27,
-        g: 124,
-        b: 131,
-    }, // Cyan (#1b7c83)
+        r: 14,
+        g: 116,
+        b: 144,
+    }, // Cyan (#0e7490)
     Rgb {
         r: 110,
         g: 119,
@@ -199,30 +199,30 @@ const LIGHT_ANSI_16: [Rgb; 16] = [
         b: 38,
     }, // Bright Red (#a40e26)
     Rgb {
-        r: 26,
-        g: 127,
-        b: 55,
-    }, // Bright Green (#1a7f37)
+        r: 17,
+        g: 99,
+        b: 41,
+    }, // Bright Green (#116329)
     Rgb {
         r: 125,
         g: 78,
         b: 0,
     }, // Bright Yellow (#7d4e00)
     Rgb {
-        r: 33,
-        g: 139,
-        b: 255,
-    }, // Bright Blue (#218bff)
+        r: 59,
+        g: 130,
+        b: 246,
+    }, // Bright Blue (#3b82f6)
     Rgb {
         r: 164,
         g: 117,
         b: 249,
     }, // Bright Magenta (#a475f9)
     Rgb {
-        r: 49,
-        g: 146,
-        b: 170,
-    }, // Bright Cyan (#3192aa)
+        r: 27,
+        g: 124,
+        b: 131,
+    }, // Bright Cyan (#1b7c83)
     Rgb {
         r: 140,
         g: 149,

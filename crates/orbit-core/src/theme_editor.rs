@@ -1083,7 +1083,7 @@ mod tests {
         assert_eq!(draft.name(), "My Custom Light");
         let preview = draft.resolve_preview();
         assert!(!preview.is_light);
-        assert_eq!(preview.bg_root, HexColor::rgb(13, 14, 19));
-        assert_eq!(preview.accent, HexColor::rgb(124, 109, 242));
+        assert_eq!(preview.bg_root, HexColor::rgb(13, 16, 21));
+        assert_eq!(preview.accent, HexColor::rgb(76, 154, 255));
     }
 }

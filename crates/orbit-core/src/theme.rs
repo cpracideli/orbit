@@ -365,6 +365,8 @@ impl Default for ThemeUiConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeColorsConfig {
     pub bg: HexColor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<HexColor>,
     pub sidebar: HexColor,
     pub surface: HexColor,
     pub surface_alt: HexColor,
@@ -534,6 +536,7 @@ impl ThemeFile {
             },
             colors: ThemeColorsConfig {
                 bg: resolved.bg_root,
+                chrome: Some(resolved.bg_chrome),
                 sidebar: resolved.bg_sidebar,
                 surface: resolved.bg_surface,
                 surface_alt: resolved.bg_surface_alt,
@@ -651,6 +654,14 @@ impl ThemeFile {
             }
         });
 
+        let bg_chrome = self.colors.chrome.unwrap_or_else(|| {
+            if is_light {
+                bg_sidebar.blend(border_subtle, 0.28)
+            } else {
+                bg_root.blend(bg_sidebar, 0.67)
+            }
+        });
+
         let border_strong = self.colors.border_strong.unwrap_or_else(|| {
             if is_light {
                 bg_root.blend(self.text.muted, 0.36)
@@ -724,6 +735,7 @@ impl ThemeFile {
             ui_font,
             radius_base,
             bg_root,
+            bg_chrome,
             bg_sidebar,
             bg_surface,
             bg_surface_alt,
@@ -769,6 +781,7 @@ pub struct ResolvedTheme {
     pub ui_font: String,
     pub radius_base: f32,
     pub bg_root: HexColor,
+    pub bg_chrome: HexColor,
     pub bg_sidebar: HexColor,
     pub bg_surface: HexColor,
     pub bg_surface_alt: HexColor,
@@ -1093,62 +1106,63 @@ fn builtin_orbit_dark() -> ThemeFile {
             radius: DEFAULT_THEME_RADIUS,
         },
         colors: ThemeColorsConfig {
-            bg: HexColor::rgb(13, 14, 19),          // #0d0e13
-            sidebar: HexColor::rgb(18, 19, 26),     // #12131a
-            surface: HexColor::rgb(25, 27, 36),     // #191b24
-            surface_alt: HexColor::rgb(34, 37, 51), // #222533
-            input: HexColor::rgb(15, 16, 23),       // #0f1017
-            surface_pressed: Some(HexColor::rgb(29, 32, 44)),
-            divider: Some(HexColor::rgb(30, 33, 46)),
-            border_subtle: Some(HexColor::rgb(38, 41, 56)),
-            border_strong: Some(HexColor::rgb(56, 61, 84)),
-            border_active: Some(HexColor::rgb(124, 109, 242)),
-            backdrop: Some(HexColor::rgba(6, 7, 10, 184)),
-            shadow: Some(HexColor::rgba(0, 0, 0, 158)),
+            bg: HexColor::rgb(13, 16, 21),                    // #0d1015
+            chrome: Some(HexColor::rgb(17, 21, 28)),          // #11151c
+            sidebar: HexColor::rgb(19, 24, 32),               // #131820
+            surface: HexColor::rgb(23, 29, 39),               // #171d27
+            surface_alt: HexColor::rgb(29, 37, 50),           // #1d2532 (surface_hover)
+            input: HexColor::rgb(23, 29, 39),                 // #171d27
+            surface_pressed: Some(HexColor::rgb(35, 45, 61)), // #232d3d (surface_active)
+            divider: Some(HexColor::rgb(35, 43, 56)),         // #232b38
+            border_subtle: Some(HexColor::rgb(35, 43, 56)),   // #232b38
+            border_strong: Some(HexColor::rgb(50, 61, 80)),   // #323d50
+            border_active: Some(HexColor::rgb(76, 154, 255)), // #4c9aff
+            backdrop: Some(HexColor::rgba(5, 8, 12, 184)),
+            shadow: Some(HexColor::rgba(0, 0, 0, 160)),
         },
         text: ThemeTextConfig {
-            primary: HexColor::rgb(236, 238, 244),   // #eceef4
-            secondary: HexColor::rgb(180, 184, 200), // #b4b8c8
-            muted: HexColor::rgb(130, 136, 158),     // #82889e
+            primary: HexColor::rgb(230, 237, 243),   // #e6edf3
+            secondary: HexColor::rgb(155, 166, 181), // #9ba6b5
+            muted: HexColor::rgb(115, 126, 144),     // #737e90 (AA >= 4.5 on #0d1015)
         },
         accent: ThemeAccentConfig {
-            base: HexColor::rgb(124, 109, 242),   // #7c6df2
-            hover: HexColor::rgb(142, 129, 247),  // #8e81f7
-            pressed: HexColor::rgb(104, 88, 224), // #6858e0
-            soft: Some(HexColor::rgb(167, 155, 252)),
-            on_accent: Some(HexColor::rgb(255, 255, 255)),
+            base: HexColor::rgb(76, 154, 255),    // #4c9aff
+            hover: HexColor::rgb(106, 171, 255),  // #6aabff
+            pressed: HexColor::rgb(59, 134, 232), // #3b86e8
+            soft: Some(HexColor::rgb(121, 192, 255)),
+            on_accent: Some(HexColor::rgb(13, 16, 21)),
         },
         semantic: ThemeSemanticConfig {
-            success: Some(HexColor::rgb(52, 211, 153)),
-            danger: Some(HexColor::rgb(248, 113, 113)),
-            warning: Some(HexColor::rgb(245, 158, 11)),
-            warning_hover: Some(HexColor::rgb(251, 191, 36)),
-            warning_pressed: Some(HexColor::rgb(217, 119, 6)),
-            on_warning: Some(HexColor::rgb(13, 14, 19)),
+            success: Some(HexColor::rgb(63, 185, 80)),  // #3fb950
+            danger: Some(HexColor::rgb(248, 81, 73)),   // #f85149
+            warning: Some(HexColor::rgb(210, 153, 34)), // #d29922
+            warning_hover: Some(HexColor::rgb(227, 179, 65)),
+            warning_pressed: Some(HexColor::rgb(181, 130, 26)),
+            on_warning: Some(HexColor::rgb(13, 16, 21)),
         },
         terminal: ThemeTerminalConfig {
-            bg: Some(HexColor::rgb(13, 14, 19)),
-            fg: Some(HexColor::rgb(236, 238, 244)),
-            cursor: Some(HexColor::rgb(142, 129, 247)),
-            selection_bg: Some(HexColor::rgb(47, 42, 87)),
+            bg: Some(HexColor::rgb(13, 16, 21)),
+            fg: Some(HexColor::rgb(230, 237, 243)),
+            cursor: Some(HexColor::rgb(76, 154, 255)),
+            selection_bg: Some(HexColor::rgb(35, 56, 86)),
         },
         ansi: ThemeAnsiConfig {
-            black: HexColor::rgb(33, 38, 45),
-            red: HexColor::rgb(255, 123, 114),
-            green: HexColor::rgb(63, 185, 80),
-            yellow: HexColor::rgb(210, 153, 34),
-            blue: HexColor::rgb(88, 166, 255),
-            magenta: HexColor::rgb(188, 140, 255),
-            cyan: HexColor::rgb(57, 197, 207),
-            white: HexColor::rgb(177, 186, 196),
-            bright_black: HexColor::rgb(110, 118, 129),
-            bright_red: HexColor::rgb(255, 161, 152),
-            bright_green: HexColor::rgb(86, 211, 100),
-            bright_yellow: HexColor::rgb(227, 179, 65),
-            bright_blue: HexColor::rgb(121, 192, 255),
-            bright_magenta: HexColor::rgb(210, 168, 255),
-            bright_cyan: HexColor::rgb(86, 212, 221),
-            bright_white: HexColor::rgb(240, 246, 252),
+            black: HexColor::rgb(30, 36, 46),             // #1e242e
+            red: HexColor::rgb(248, 81, 73),              // #f85149
+            green: HexColor::rgb(63, 185, 80),            // #3fb950
+            yellow: HexColor::rgb(210, 153, 34),          // #d29922
+            blue: HexColor::rgb(76, 154, 255),            // #4c9aff
+            magenta: HexColor::rgb(163, 113, 247),        // #a371f7
+            cyan: HexColor::rgb(57, 197, 207),            // #39c5cf
+            white: HexColor::rgb(201, 209, 217),          // #c9d1d9
+            bright_black: HexColor::rgb(104, 115, 133),   // #687385
+            bright_red: HexColor::rgb(255, 123, 114),     // #ff7b72
+            bright_green: HexColor::rgb(86, 211, 100),    // #56d364
+            bright_yellow: HexColor::rgb(227, 179, 65),   // #e3b341
+            bright_blue: HexColor::rgb(121, 192, 255),    // #79c0ff
+            bright_magenta: HexColor::rgb(210, 168, 255), // #d2a8ff
+            bright_cyan: HexColor::rgb(86, 212, 221),     // #56d4dd
+            bright_white: HexColor::rgb(240, 246, 252),   // #f0f6fc
         },
     }
 }
@@ -1162,61 +1176,62 @@ fn builtin_orbit_light() -> ThemeFile {
             radius: DEFAULT_THEME_RADIUS,
         },
         colors: ThemeColorsConfig {
-            bg: HexColor::rgb(248, 249, 252),      // #f8f9fc
-            sidebar: HexColor::rgb(240, 242, 247), // #f0f2f7
-            surface: HexColor::rgb(255, 255, 255), // #ffffff
-            surface_alt: HexColor::rgb(232, 235, 245),
-            input: HexColor::rgb(255, 255, 255),
-            surface_pressed: Some(HexColor::rgb(221, 225, 240)),
-            divider: Some(HexColor::rgb(225, 228, 238)),
-            border_subtle: Some(HexColor::rgb(214, 218, 232)),
-            border_strong: Some(HexColor::rgb(186, 192, 214)),
-            border_active: Some(HexColor::rgb(91, 76, 224)),
-            backdrop: Some(HexColor::rgba(23, 26, 41, 107)),
-            shadow: Some(HexColor::rgba(20, 26, 46, 46)),
+            bg: HexColor::rgb(255, 255, 255),                    // #ffffff
+            chrome: Some(HexColor::rgb(244, 246, 249)),          // #f4f6f9
+            sidebar: HexColor::rgb(248, 249, 251),               // #f8f9fb
+            surface: HexColor::rgb(255, 255, 255),               // #ffffff
+            surface_alt: HexColor::rgb(236, 239, 244),           // #eceff4 (surface_hover)
+            input: HexColor::rgb(255, 255, 255),                 // #ffffff
+            surface_pressed: Some(HexColor::rgb(228, 234, 243)), // #e4eaf3 (surface_active)
+            divider: Some(HexColor::rgb(226, 231, 239)),         // #e2e7ef
+            border_subtle: Some(HexColor::rgb(226, 231, 239)),   // #e2e7ef
+            border_strong: Some(HexColor::rgb(199, 208, 222)),   // #c7d0de
+            border_active: Some(HexColor::rgb(37, 99, 235)),     // #2563eb
+            backdrop: Some(HexColor::rgba(17, 22, 29, 102)),
+            shadow: Some(HexColor::rgba(17, 22, 29, 36)),
         },
         text: ThemeTextConfig {
-            primary: HexColor::rgb(22, 24, 34),   // #161822
-            secondary: HexColor::rgb(60, 65, 84), // #3c4154
-            muted: HexColor::rgb(93, 99, 122),    // #5d637a
+            primary: HexColor::rgb(17, 22, 29),    // #11161d
+            secondary: HexColor::rgb(78, 89, 104), // #4e5968
+            muted: HexColor::rgb(100, 112, 130),   // #647082 (AA >= 4.5 on #ffffff)
         },
         accent: ThemeAccentConfig {
-            base: HexColor::rgb(91, 76, 224),    // #5b4ce0
-            hover: HexColor::rgb(78, 63, 209),   // #4e3fd1
-            pressed: HexColor::rgb(65, 51, 184), // #4133b8
-            soft: Some(HexColor::rgb(118, 104, 240)),
+            base: HexColor::rgb(37, 99, 235),    // #2563eb
+            hover: HexColor::rgb(29, 78, 216),   // #1d4ed8
+            pressed: HexColor::rgb(30, 64, 175), // #1e40af
+            soft: Some(HexColor::rgb(59, 130, 246)),
             on_accent: Some(HexColor::rgb(255, 255, 255)),
         },
         semantic: ThemeSemanticConfig {
-            success: Some(HexColor::rgb(13, 138, 91)),
-            danger: Some(HexColor::rgb(209, 44, 60)),
-            warning: Some(HexColor::rgb(180, 105, 14)),
-            warning_hover: Some(HexColor::rgb(156, 89, 10)),
-            warning_pressed: Some(HexColor::rgb(133, 74, 8)),
+            success: Some(HexColor::rgb(26, 127, 55)), // #1a7f37
+            danger: Some(HexColor::rgb(207, 34, 46)),  // #cf222e
+            warning: Some(HexColor::rgb(154, 103, 0)), // #9a6700
+            warning_hover: Some(HexColor::rgb(125, 83, 0)),
+            warning_pressed: Some(HexColor::rgb(102, 67, 0)),
             on_warning: Some(HexColor::rgb(255, 255, 255)),
         },
         terminal: ThemeTerminalConfig {
             bg: Some(HexColor::rgb(255, 255, 255)),
-            fg: Some(HexColor::rgb(22, 24, 34)),
-            cursor: Some(HexColor::rgb(91, 76, 224)),
-            selection_bg: Some(HexColor::rgb(220, 216, 255)),
+            fg: Some(HexColor::rgb(17, 22, 29)),
+            cursor: Some(HexColor::rgb(37, 99, 235)),
+            selection_bg: Some(HexColor::rgb(216, 230, 253)),
         },
         ansi: ThemeAnsiConfig {
             black: HexColor::rgb(36, 41, 47),
             red: HexColor::rgb(207, 34, 46),
-            green: HexColor::rgb(17, 99, 41),
+            green: HexColor::rgb(26, 127, 55),
             yellow: HexColor::rgb(154, 103, 0),
-            blue: HexColor::rgb(9, 105, 218),
+            blue: HexColor::rgb(37, 99, 235),
             magenta: HexColor::rgb(130, 80, 223),
-            cyan: HexColor::rgb(27, 124, 131),
+            cyan: HexColor::rgb(14, 116, 144),
             white: HexColor::rgb(110, 119, 129),
             bright_black: HexColor::rgb(87, 96, 106),
             bright_red: HexColor::rgb(164, 14, 38),
-            bright_green: HexColor::rgb(26, 127, 55),
+            bright_green: HexColor::rgb(17, 99, 41),
             bright_yellow: HexColor::rgb(125, 78, 0),
-            bright_blue: HexColor::rgb(33, 139, 255),
+            bright_blue: HexColor::rgb(59, 130, 246),
             bright_magenta: HexColor::rgb(164, 117, 249),
-            bright_cyan: HexColor::rgb(49, 146, 170),
+            bright_cyan: HexColor::rgb(27, 124, 131),
             bright_white: HexColor::rgb(140, 149, 159),
         },
     }
@@ -1232,7 +1247,8 @@ fn builtin_nordic_frost() -> ThemeFile {
             radius: DEFAULT_THEME_RADIUS,
         },
         colors: ThemeColorsConfig {
-            bg: HexColor::rgb(36, 41, 51),          // #242933
+            bg: HexColor::rgb(36, 41, 51), // #242933
+            chrome: None,
             sidebar: HexColor::rgb(42, 48, 60),     // #2a303c
             surface: HexColor::rgb(50, 57, 71),     // #323947
             surface_alt: HexColor::rgb(61, 70, 87), // #3d4657
@@ -1302,7 +1318,8 @@ fn builtin_midnight_plum() -> ThemeFile {
             radius: 7.0,
         },
         colors: ThemeColorsConfig {
-            bg: HexColor::rgb(33, 34, 44),          // #21222c
+            bg: HexColor::rgb(33, 34, 44), // #21222c
+            chrome: None,
             sidebar: HexColor::rgb(40, 42, 54),     // #282a36
             surface: HexColor::rgb(49, 52, 68),     // #313444
             surface_alt: HexColor::rgb(62, 66, 86), // #3e4256
@@ -1372,7 +1389,8 @@ fn builtin_solar_dusk() -> ThemeFile {
             radius: 5.0,
         },
         colors: ThemeColorsConfig {
-            bg: HexColor::rgb(0, 35, 44),           // #00232c
+            bg: HexColor::rgb(0, 35, 44), // #00232c
+            chrome: None,
             sidebar: HexColor::rgb(0, 43, 54),      // #002b36
             surface: HexColor::rgb(7, 54, 66),      // #073642
             surface_alt: HexColor::rgb(15, 69, 84), // #0f4554
@@ -1442,7 +1460,8 @@ fn builtin_warm_gruv() -> ThemeFile {
             radius: 4.0,
         },
         colors: ThemeColorsConfig {
-            bg: HexColor::rgb(29, 32, 33),          // #1d2021
+            bg: HexColor::rgb(29, 32, 33), // #1d2021
+            chrome: None,
             sidebar: HexColor::rgb(40, 40, 40),     // #282828
             surface: HexColor::rgb(50, 48, 47),     // #32302f
             surface_alt: HexColor::rgb(60, 56, 54), // #3c3836

@@ -492,6 +492,7 @@ impl ImportedColorInputs {
             ui: ThemeUiConfig::default(),
             colors: ThemeColorsConfig {
                 bg: ui_bg,
+                chrome: None,
                 sidebar: ui_sidebar,
                 surface: ui_surface,
                 surface_alt: ui_surface_alt,
