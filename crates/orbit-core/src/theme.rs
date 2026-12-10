@@ -1,0 +1,1544 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::storage::atomic_write;
+
+/// Default UI font family used when a theme omits `[ui].font`.
+pub const DEFAULT_UI_FONT_FAMILY: &str = "Inter";
+
+/// Default base corner radius (in logical pixels) used when a theme omits `[ui].radius`.
+pub const DEFAULT_THEME_RADIUS: f32 = 6.0;
+pub const MIN_THEME_RADIUS: f32 = 0.0;
+pub const MAX_THEME_RADIUS: f32 = 16.0;
+
+/// Built-in default theme identifier.
+pub const DEFAULT_THEME_ID: &str = "orbit-dark";
+pub const LIGHT_THEME_ID: &str = "orbit-light";
+
+/// Ordered IDs of the 6 built-in themes shipped with Orbit.
+pub const BUILTIN_THEME_IDS: &[&str] = &[
+    "orbit-dark",
+    "orbit-light",
+    "nordic-frost",
+    "midnight-plum",
+    "solar-dusk",
+    "warm-gruv",
+];
+
+/// RGBA color represented as 8-bit channels and serialized as `#rrggbb` or `#rrggbbaa`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HexColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl HexColor {
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b, a: 255 }
+    }
+
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// Parse `#rrggbb` or `#rrggbbaa` (leading `#` required, case-insensitive).
+    pub fn parse_hex(raw: &str) -> Result<Self, String> {
+        let s = raw.trim();
+        let hex = s
+            .strip_prefix('#')
+            .ok_or_else(|| format!("expected hex color starting with '#', got '{raw}'"))?;
+
+        match hex.len() {
+            6 => {
+                let r = parse_hex_byte(&hex[0..2], raw)?;
+                let g = parse_hex_byte(&hex[2..4], raw)?;
+                let b = parse_hex_byte(&hex[4..6], raw)?;
+                Ok(Self::rgb(r, g, b))
+            }
+            8 => {
+                let r = parse_hex_byte(&hex[0..2], raw)?;
+                let g = parse_hex_byte(&hex[2..4], raw)?;
+                let b = parse_hex_byte(&hex[4..6], raw)?;
+                let a = parse_hex_byte(&hex[6..8], raw)?;
+                Ok(Self::rgba(r, g, b, a))
+            }
+            _ => Err(format!(
+                "expected #rrggbb or #rrggbbaa hex color, got '{raw}'"
+            )),
+        }
+    }
+
+    /// Format as lowercase `#rrggbb` (when opaque) or `#rrggbbaa` (when translucent).
+    pub fn to_hex(self) -> String {
+        if self.a == 255 {
+            format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+        } else {
+            format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a)
+        }
+    }
+
+    pub fn with_alpha(self, alpha: f32) -> Self {
+        let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Self { a, ..self }
+    }
+
+    /// Linearly blend `self` toward `other` by `t` in `0.0..=1.0`.
+    pub fn blend(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let inv = 1.0 - t;
+        Self {
+            r: (f32::from(self.r) * inv + f32::from(other.r) * t).round() as u8,
+            g: (f32::from(self.g) * inv + f32::from(other.g) * t).round() as u8,
+            b: (f32::from(self.b) * inv + f32::from(other.b) * t).round() as u8,
+            a: (f32::from(self.a) * inv + f32::from(other.a) * t).round() as u8,
+        }
+    }
+
+    /// WCAG 2.1 relative luminance in `0.0..=1.0`.
+    pub fn relative_luminance(self) -> f32 {
+        fn channel(v: u8) -> f32 {
+            let s = f32::from(v) / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * channel(self.r) + 0.7152 * channel(self.g) + 0.0722 * channel(self.b)
+    }
+
+    /// WCAG 2.1 contrast ratio against `other` (`1.0..=21.0`).
+    pub fn contrast_ratio(self, other: Self) -> f32 {
+        let la = self.relative_luminance();
+        let lb = other.relative_luminance();
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Perceived brightness (Rec. 709 luma in `0.0..=1.0`).
+    pub fn luma(self) -> f32 {
+        (0.2126 * f32::from(self.r) + 0.7152 * f32::from(self.g) + 0.0722 * f32::from(self.b))
+            / 255.0
+    }
+
+    /// Pick the highest-contrast foreground (`#ffffff` or `dark_ink`) against this color.
+    pub fn best_on_color(self, dark_ink: Self) -> Self {
+        let white = Self::rgb(255, 255, 255);
+        if self.contrast_ratio(white) >= self.contrast_ratio(dark_ink) {
+            white
+        } else {
+            dark_ink
+        }
+    }
+}
+
+fn parse_hex_byte(pair: &str, original: &str) -> Result<u8, String> {
+    u8::from_str_radix(pair, 16).map_err(|_| format!("invalid hex digits in color '{original}'"))
+}
+
+impl fmt::Display for HexColor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+impl Serialize for HexColor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for HexColor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        HexColor::parse_hex(&raw).map_err(de::Error::custom)
+    }
+}
+
+/// Persisted theme selection stored in `config.toml` (supports legacy `"dark"`/`"light"`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ThemeSelection(String);
+
+impl ThemeSelection {
+    pub fn new(raw: impl AsRef<str>) -> Self {
+        Self(normalize_theme_id(raw.as_ref()))
+    }
+
+    pub fn dark() -> Self {
+        Self(DEFAULT_THEME_ID.to_string())
+    }
+
+    pub fn light() -> Self {
+        Self(LIGHT_THEME_ID.to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn sanitized(self) -> Self {
+        Self(normalize_theme_id(&self.0))
+    }
+}
+
+impl Default for ThemeSelection {
+    fn default() -> Self {
+        Self::dark()
+    }
+}
+
+impl fmt::Display for ThemeSelection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for ThemeSelection {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<String> for ThemeSelection {
+    fn from(value: String) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<crate::ThemeMode> for ThemeSelection {
+    fn from(mode: crate::ThemeMode) -> Self {
+        match mode {
+            crate::ThemeMode::Dark => Self::dark(),
+            crate::ThemeMode::Light => Self::light(),
+        }
+    }
+}
+
+impl Serialize for ThemeSelection {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ThemeSelection {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::new(raw))
+    }
+}
+
+/// Normalize a theme identifier or legacy name (`"dark"`, `"light"`, `"Orbit Dark"`) to a slug.
+pub fn normalize_theme_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return DEFAULT_THEME_ID.to_string();
+    }
+
+    let lowered = trimmed.to_ascii_lowercase();
+    match lowered.as_str() {
+        "dark" | "orbit-dark" | "orbit dark" | "escuro" => return DEFAULT_THEME_ID.to_string(),
+        "light" | "orbit-light" | "orbit light" | "claro" => return LIGHT_THEME_ID.to_string(),
+        _ => {}
+    }
+
+    let mut slug = String::with_capacity(lowered.len());
+    let mut prev_dash = false;
+    for ch in lowered.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+            prev_dash = false;
+        } else if matches!(ch, '-' | '_' | ' ') && !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+
+    if slug.is_empty() {
+        DEFAULT_THEME_ID.to_string()
+    } else {
+        slug
+    }
+}
+
+/// Light/dark appearance hint in a theme TOML file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeAppearance {
+    Dark,
+    Light,
+}
+
+/// `[ui]` section in a theme TOML file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeUiConfig {
+    /// Optional UI font family (defaults to `"Inter"` when omitted or blank).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// Base corner radius in logical pixels (defaults to `6.0`, clamped to `0.0..=16.0`).
+    pub radius: f32,
+}
+
+impl Default for ThemeUiConfig {
+    fn default() -> Self {
+        Self {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: DEFAULT_THEME_RADIUS,
+        }
+    }
+}
+
+/// `[colors]` section in a theme TOML file: background and surface tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeColorsConfig {
+    pub bg: HexColor,
+    pub sidebar: HexColor,
+    pub surface: HexColor,
+    pub surface_alt: HexColor,
+    pub input: HexColor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_pressed: Option<HexColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub divider: Option<HexColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_subtle: Option<HexColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_strong: Option<HexColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_active: Option<HexColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<HexColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<HexColor>,
+}
+
+/// `[text]` section in a theme TOML file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeTextConfig {
+    pub primary: HexColor,
+    pub secondary: HexColor,
+    pub muted: HexColor,
+}
+
+/// `[accent]` section in a theme TOML file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeAccentConfig {
+    pub base: HexColor,
+    pub hover: HexColor,
+    pub pressed: HexColor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft: Option<HexColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_accent: Option<HexColor>,
+}
+
+/// Optional `[semantic]` overrides in a theme TOML file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeSemanticConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub danger: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning_hover: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning_pressed: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_warning: Option<HexColor>,
+}
+
+/// Optional `[terminal]` overrides in a theme TOML file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeTerminalConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fg: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_bg: Option<HexColor>,
+}
+
+/// `[ansi]` section in a theme TOML file: complete 16-color ANSI terminal palette.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeAnsiConfig {
+    pub black: HexColor,
+    pub red: HexColor,
+    pub green: HexColor,
+    pub yellow: HexColor,
+    pub blue: HexColor,
+    pub magenta: HexColor,
+    pub cyan: HexColor,
+    pub white: HexColor,
+    pub bright_black: HexColor,
+    pub bright_red: HexColor,
+    pub bright_green: HexColor,
+    pub bright_yellow: HexColor,
+    pub bright_blue: HexColor,
+    pub bright_magenta: HexColor,
+    pub bright_cyan: HexColor,
+    pub bright_white: HexColor,
+}
+
+impl ThemeAnsiConfig {
+    pub fn as_array(&self) -> [HexColor; 16] {
+        [
+            self.black,
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+            self.white,
+            self.bright_black,
+            self.bright_red,
+            self.bright_green,
+            self.bright_yellow,
+            self.bright_blue,
+            self.bright_magenta,
+            self.bright_cyan,
+            self.bright_white,
+        ]
+    }
+}
+
+/// Root TOML schema for an Orbit theme file (`themes/<id>.toml`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeFile {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<ThemeAppearance>,
+    #[serde(default)]
+    pub ui: ThemeUiConfig,
+    pub colors: ThemeColorsConfig,
+    pub text: ThemeTextConfig,
+    pub accent: ThemeAccentConfig,
+    #[serde(default)]
+    pub semantic: ThemeSemanticConfig,
+    #[serde(default)]
+    pub terminal: ThemeTerminalConfig,
+    pub ansi: ThemeAnsiConfig,
+}
+
+impl ThemeFile {
+    /// Parse a theme definition from TOML text.
+    pub fn from_toml_str(raw: &str) -> Result<Self, String> {
+        let parsed: Self = toml::from_str(raw).map_err(|err| err.to_string())?;
+        if parsed.name.trim().is_empty() {
+            return Err("theme 'name' must not be empty".to_string());
+        }
+        Ok(parsed)
+    }
+
+    /// Serialize this theme to documented, pretty-printed TOML.
+    pub fn to_documented_toml(&self) -> Result<String, String> {
+        let body = toml::to_string_pretty(self).map_err(|err| err.to_string())?;
+        Ok(format!(
+            "# Orbit custom theme definition\n\
+             # Edit and save this file to hot-reload live in Orbit.\n\
+             # Colors accept #rrggbb or #rrggbbaa hex values.\n\n{body}"
+        ))
+    }
+
+    /// Resolve all required and derived tokens into a ready-to-render [`ResolvedTheme`].
+    pub fn resolve(
+        &self,
+        id: String,
+        is_builtin: bool,
+        source_path: Option<PathBuf>,
+    ) -> ResolvedTheme {
+        let is_light = match self.appearance {
+            Some(ThemeAppearance::Light) => true,
+            Some(ThemeAppearance::Dark) => false,
+            None => self.colors.bg.luma() > 0.5,
+        };
+
+        let ui_font = self
+            .ui
+            .font
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_UI_FONT_FAMILY)
+            .to_string();
+
+        let radius_base = if self.ui.radius.is_finite() {
+            self.ui.radius.clamp(MIN_THEME_RADIUS, MAX_THEME_RADIUS)
+        } else {
+            DEFAULT_THEME_RADIUS
+        };
+
+        let bg_root = self.colors.bg;
+        let bg_sidebar = self.colors.sidebar;
+        let bg_surface = self.colors.surface;
+        let bg_surface_alt = self.colors.surface_alt;
+        let bg_input = self.colors.input;
+
+        let bg_surface_pressed = self.colors.surface_pressed.unwrap_or_else(|| {
+            if is_light {
+                bg_surface_alt.blend(self.text.primary, 0.08)
+            } else {
+                bg_surface.blend(bg_surface_alt, 0.50)
+            }
+        });
+
+        let divider = self.colors.divider.unwrap_or_else(|| {
+            if is_light {
+                bg_root.blend(self.text.muted, 0.14)
+            } else {
+                bg_surface.blend(self.text.muted, 0.14)
+            }
+        });
+
+        let border_subtle = self.colors.border_subtle.unwrap_or_else(|| {
+            if is_light {
+                bg_root.blend(self.text.muted, 0.22)
+            } else {
+                bg_surface.blend(self.text.muted, 0.22)
+            }
+        });
+
+        let border_strong = self.colors.border_strong.unwrap_or_else(|| {
+            if is_light {
+                bg_root.blend(self.text.muted, 0.36)
+            } else {
+                bg_surface.blend(self.text.muted, 0.38)
+            }
+        });
+
+        let border_active = self.colors.border_active.unwrap_or(self.accent.base);
+
+        let accent_soft = self.accent.soft.unwrap_or_else(|| {
+            if is_light {
+                self.accent.base.blend(HexColor::rgb(255, 255, 255), 0.18)
+            } else {
+                self.accent.base.blend(HexColor::rgb(255, 255, 255), 0.28)
+            }
+        });
+
+        let dark_ink = if is_light { self.text.primary } else { bg_root };
+        let on_accent = self
+            .accent
+            .on_accent
+            .unwrap_or_else(|| self.accent.base.best_on_color(dark_ink));
+
+        let success = self.semantic.success.unwrap_or(self.ansi.green);
+        let danger = self.semantic.danger.unwrap_or(self.ansi.red);
+        let warning = self.semantic.warning.unwrap_or(self.ansi.yellow);
+        let warning_hover = self.semantic.warning_hover.unwrap_or_else(|| {
+            if is_light {
+                warning.blend(HexColor::rgb(0, 0, 0), 0.14)
+            } else {
+                warning.blend(HexColor::rgb(255, 255, 255), 0.18)
+            }
+        });
+        let warning_pressed = self.semantic.warning_pressed.unwrap_or_else(|| {
+            warning.blend(HexColor::rgb(0, 0, 0), if is_light { 0.26 } else { 0.16 })
+        });
+        let on_warning = self
+            .semantic
+            .on_warning
+            .unwrap_or_else(|| warning.best_on_color(dark_ink));
+
+        let backdrop = self.colors.backdrop.unwrap_or_else(|| {
+            if is_light {
+                HexColor::rgba(23, 26, 41, 107)
+            } else {
+                HexColor::rgba(6, 7, 10, 184)
+            }
+        });
+        let shadow = self.colors.shadow.unwrap_or_else(|| {
+            if is_light {
+                HexColor::rgba(20, 26, 46, 46)
+            } else {
+                HexColor::rgba(0, 0, 0, 158)
+            }
+        });
+
+        let terminal_bg = self.terminal.bg.unwrap_or(bg_root);
+        let terminal_fg = self.terminal.fg.unwrap_or(self.text.primary);
+        let terminal_cursor = self.terminal.cursor.unwrap_or(self.accent.hover);
+        let terminal_selection_bg = self.terminal.selection_bg.unwrap_or_else(|| {
+            terminal_bg.blend(self.accent.base, if is_light { 0.22 } else { 0.30 })
+        });
+
+        ResolvedTheme {
+            id,
+            name: self.name.trim().to_string(),
+            is_builtin,
+            source_path,
+            is_light,
+            ui_font,
+            radius_base,
+            bg_root,
+            bg_sidebar,
+            bg_surface,
+            bg_surface_alt,
+            bg_surface_pressed,
+            bg_input,
+            divider,
+            border_subtle,
+            border_strong,
+            border_active,
+            text_primary: self.text.primary,
+            text_secondary: self.text.secondary,
+            text_muted: self.text.muted,
+            accent: self.accent.base,
+            accent_hover: self.accent.hover,
+            accent_pressed: self.accent.pressed,
+            accent_soft,
+            on_accent,
+            success,
+            danger,
+            warning,
+            warning_hover,
+            warning_pressed,
+            on_warning,
+            backdrop,
+            shadow,
+            terminal_bg,
+            terminal_fg,
+            terminal_cursor,
+            terminal_selection_bg,
+            ansi_16: self.ansi.as_array(),
+        }
+    }
+}
+
+/// Fully resolved theme tokens (UI colors, typography, corner radius, and 16-color ANSI palette).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedTheme {
+    pub id: String,
+    pub name: String,
+    pub is_builtin: bool,
+    pub source_path: Option<PathBuf>,
+    pub is_light: bool,
+    pub ui_font: String,
+    pub radius_base: f32,
+    pub bg_root: HexColor,
+    pub bg_sidebar: HexColor,
+    pub bg_surface: HexColor,
+    pub bg_surface_alt: HexColor,
+    pub bg_surface_pressed: HexColor,
+    pub bg_input: HexColor,
+    pub divider: HexColor,
+    pub border_subtle: HexColor,
+    pub border_strong: HexColor,
+    pub border_active: HexColor,
+    pub text_primary: HexColor,
+    pub text_secondary: HexColor,
+    pub text_muted: HexColor,
+    pub accent: HexColor,
+    pub accent_hover: HexColor,
+    pub accent_pressed: HexColor,
+    pub accent_soft: HexColor,
+    pub on_accent: HexColor,
+    pub success: HexColor,
+    pub danger: HexColor,
+    pub warning: HexColor,
+    pub warning_hover: HexColor,
+    pub warning_pressed: HexColor,
+    pub on_warning: HexColor,
+    pub backdrop: HexColor,
+    pub shadow: HexColor,
+    pub terminal_bg: HexColor,
+    pub terminal_fg: HexColor,
+    pub terminal_cursor: HexColor,
+    pub terminal_selection_bg: HexColor,
+    pub ansi_16: [HexColor; 16],
+}
+
+/// Non-fatal parse error encountered while loading a `.toml` file from `themes/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeLoadError {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+/// Collection of loaded themes (disk + built-in fallback) along with any parse warnings.
+#[derive(Debug, Clone)]
+pub struct ThemeCatalog {
+    themes: Vec<ResolvedTheme>,
+    errors: Vec<ThemeLoadError>,
+}
+
+impl ThemeCatalog {
+    /// Load themes from `themes_dir`, seeding built-in `.toml` files first if the directory is empty.
+    pub fn load_or_seed(themes_dir: &Path) -> Self {
+        let _ = seed_builtin_themes_if_empty(themes_dir);
+        Self::load_from_dir(themes_dir)
+    }
+
+    /// Load themes from `themes_dir` without modifying files on disk.
+    ///
+    /// Valid `.toml` files in `themes_dir` override built-ins with the same slug and add custom
+    /// user themes. If the directory has no valid themes, built-in themes remain available in memory.
+    pub fn load_from_dir(themes_dir: &Path) -> Self {
+        let mut by_id: BTreeMap<String, ResolvedTheme> = BTreeMap::new();
+        let mut errors = Vec::new();
+        let builtin_set: HashSet<&str> = BUILTIN_THEME_IDS.iter().copied().collect();
+
+        if let Ok(entries) = fs::read_dir(themes_dir) {
+            let mut toml_paths: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| is_toml_file(p))
+                .collect();
+            toml_paths.sort();
+
+            for path in toml_paths {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(DEFAULT_THEME_ID);
+                let id = normalize_theme_id(stem);
+                match fs::read_to_string(&path) {
+                    Ok(raw) => match ThemeFile::from_toml_str(&raw) {
+                        Ok(parsed) => {
+                            let is_builtin = builtin_set.contains(id.as_str());
+                            let resolved = parsed.resolve(id.clone(), is_builtin, Some(path));
+                            by_id.insert(id, resolved);
+                        }
+                        Err(message) => {
+                            errors.push(ThemeLoadError { path, message });
+                        }
+                    },
+                    Err(err) => {
+                        errors.push(ThemeLoadError {
+                            path,
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Ensure Orbit Dark / Orbit Light (and all built-ins when dir is empty) are always
+        // reachable as fallback so the app can never end up with zero themes.
+        if by_id.is_empty() {
+            for (id, file) in builtin_theme_files() {
+                by_id.insert(id.to_string(), file.resolve(id.to_string(), true, None));
+            }
+        } else if !by_id.contains_key(DEFAULT_THEME_ID) {
+            let default_file = builtin_orbit_dark();
+            by_id.insert(
+                DEFAULT_THEME_ID.to_string(),
+                default_file.resolve(DEFAULT_THEME_ID.to_string(), true, None),
+            );
+        }
+
+        let mut ordered = Vec::with_capacity(by_id.len());
+        for &builtin_id in BUILTIN_THEME_IDS {
+            if let Some(theme) = by_id.remove(builtin_id) {
+                ordered.push(theme);
+            }
+        }
+        let mut custom: Vec<ResolvedTheme> = by_id.into_values().collect();
+        custom.sort_by_key(|a| a.name.to_lowercase());
+        ordered.extend(custom);
+
+        Self {
+            themes: ordered,
+            errors,
+        }
+    }
+
+    /// Build a catalog purely from the in-memory built-in themes (useful for tests/fallback).
+    pub fn builtins_only() -> Self {
+        let themes = builtin_theme_files()
+            .into_iter()
+            .map(|(id, file)| file.resolve(id.to_string(), true, None))
+            .collect();
+        Self {
+            themes,
+            errors: Vec::new(),
+        }
+    }
+
+    pub fn themes(&self) -> &[ResolvedTheme] {
+        &self.themes
+    }
+
+    pub fn errors(&self) -> &[ThemeLoadError] {
+        &self.errors
+    }
+
+    pub fn find(&self, id_or_name: &str) -> Option<&ResolvedTheme> {
+        let normalized = normalize_theme_id(id_or_name);
+        self.themes.iter().find(|t| t.id == normalized).or_else(|| {
+            self.themes
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(id_or_name.trim()))
+        })
+    }
+
+    /// Resolve a requested theme ID, falling back to `orbit-dark` or the first available theme.
+    pub fn resolve_or_default(&self, id_or_name: &str) -> &ResolvedTheme {
+        self.find(id_or_name)
+            .or_else(|| self.find(DEFAULT_THEME_ID))
+            .or_else(|| self.themes.first())
+            .expect("ThemeCatalog always contains at least one theme")
+    }
+}
+
+/// Write the 6 built-in themes as `.toml` files into `themes_dir` when the directory does not
+/// exist or contains no `.toml` files yet.
+///
+/// Returns `Ok(true)` if built-in themes were written, or `Ok(false)` if `.toml` files already existed.
+pub fn seed_builtin_themes_if_empty(themes_dir: &Path) -> io::Result<bool> {
+    fs::create_dir_all(themes_dir)?;
+
+    let has_any_toml = fs::read_dir(themes_dir)?
+        .flatten()
+        .any(|entry| is_toml_file(&entry.path()));
+
+    if has_any_toml {
+        return Ok(false);
+    }
+
+    for (id, theme_file) in builtin_theme_files() {
+        let content = theme_file
+            .to_documented_toml()
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let target = themes_dir.join(format!("{id}.toml"));
+        atomic_write(&target, content.as_bytes())?;
+    }
+
+    Ok(true)
+}
+
+/// Lightweight mtime + file-size watcher for `.toml` files in `themes/`.
+#[derive(Debug, Clone)]
+pub struct ThemeWatcher {
+    themes_dir: PathBuf,
+    snapshot: BTreeMap<PathBuf, (Option<SystemTime>, u64)>,
+}
+
+impl ThemeWatcher {
+    pub fn new(themes_dir: impl Into<PathBuf>) -> Self {
+        let themes_dir = themes_dir.into();
+        let snapshot = capture_toml_snapshot(&themes_dir);
+        Self {
+            themes_dir,
+            snapshot,
+        }
+    }
+
+    pub fn themes_dir(&self) -> &Path {
+        &self.themes_dir
+    }
+
+    /// Poll `themes/` for added, removed, or modified `.toml` files.
+    ///
+    /// Returns `true` when any `.toml` file changed since the last poll.
+    pub fn poll(&mut self) -> bool {
+        let next = capture_toml_snapshot(&self.themes_dir);
+        if next != self.snapshot {
+            self.snapshot = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Refresh the internal snapshot without signaling a change.
+    pub fn reset_snapshot(&mut self) {
+        self.snapshot = capture_toml_snapshot(&self.themes_dir);
+    }
+}
+
+fn capture_toml_snapshot(themes_dir: &Path) -> BTreeMap<PathBuf, (Option<SystemTime>, u64)> {
+    let mut map = BTreeMap::new();
+    let Ok(entries) = fs::read_dir(themes_dir) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_toml_file(&path) {
+            continue;
+        }
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() {
+                map.insert(path, (meta.modified().ok(), meta.len()));
+            }
+        }
+    }
+    map
+}
+
+fn is_toml_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+}
+
+/// Return all 6 built-in themes in display order as `(id, ThemeFile)`.
+pub fn builtin_theme_files() -> Vec<(&'static str, ThemeFile)> {
+    vec![
+        ("orbit-dark", builtin_orbit_dark()),
+        ("orbit-light", builtin_orbit_light()),
+        ("nordic-frost", builtin_nordic_frost()),
+        ("midnight-plum", builtin_midnight_plum()),
+        ("solar-dusk", builtin_solar_dusk()),
+        ("warm-gruv", builtin_warm_gruv()),
+    ]
+}
+
+fn builtin_orbit_dark() -> ThemeFile {
+    ThemeFile {
+        name: "Orbit Dark".to_string(),
+        appearance: Some(ThemeAppearance::Dark),
+        ui: ThemeUiConfig {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: DEFAULT_THEME_RADIUS,
+        },
+        colors: ThemeColorsConfig {
+            bg: HexColor::rgb(13, 14, 19),          // #0d0e13
+            sidebar: HexColor::rgb(18, 19, 26),     // #12131a
+            surface: HexColor::rgb(25, 27, 36),     // #191b24
+            surface_alt: HexColor::rgb(34, 37, 51), // #222533
+            input: HexColor::rgb(15, 16, 23),       // #0f1017
+            surface_pressed: Some(HexColor::rgb(29, 32, 44)),
+            divider: Some(HexColor::rgb(30, 33, 46)),
+            border_subtle: Some(HexColor::rgb(38, 41, 56)),
+            border_strong: Some(HexColor::rgb(56, 61, 84)),
+            border_active: Some(HexColor::rgb(124, 109, 242)),
+            backdrop: Some(HexColor::rgba(6, 7, 10, 184)),
+            shadow: Some(HexColor::rgba(0, 0, 0, 158)),
+        },
+        text: ThemeTextConfig {
+            primary: HexColor::rgb(236, 238, 244),   // #eceef4
+            secondary: HexColor::rgb(180, 184, 200), // #b4b8c8
+            muted: HexColor::rgb(130, 136, 158),     // #82889e
+        },
+        accent: ThemeAccentConfig {
+            base: HexColor::rgb(124, 109, 242),   // #7c6df2
+            hover: HexColor::rgb(142, 129, 247),  // #8e81f7
+            pressed: HexColor::rgb(104, 88, 224), // #6858e0
+            soft: Some(HexColor::rgb(167, 155, 252)),
+            on_accent: Some(HexColor::rgb(255, 255, 255)),
+        },
+        semantic: ThemeSemanticConfig {
+            success: Some(HexColor::rgb(52, 211, 153)),
+            danger: Some(HexColor::rgb(248, 113, 113)),
+            warning: Some(HexColor::rgb(245, 158, 11)),
+            warning_hover: Some(HexColor::rgb(251, 191, 36)),
+            warning_pressed: Some(HexColor::rgb(217, 119, 6)),
+            on_warning: Some(HexColor::rgb(13, 14, 19)),
+        },
+        terminal: ThemeTerminalConfig {
+            bg: Some(HexColor::rgb(13, 14, 19)),
+            fg: Some(HexColor::rgb(236, 238, 244)),
+            cursor: Some(HexColor::rgb(142, 129, 247)),
+            selection_bg: Some(HexColor::rgb(47, 42, 87)),
+        },
+        ansi: ThemeAnsiConfig {
+            black: HexColor::rgb(33, 38, 45),
+            red: HexColor::rgb(255, 123, 114),
+            green: HexColor::rgb(63, 185, 80),
+            yellow: HexColor::rgb(210, 153, 34),
+            blue: HexColor::rgb(88, 166, 255),
+            magenta: HexColor::rgb(188, 140, 255),
+            cyan: HexColor::rgb(57, 197, 207),
+            white: HexColor::rgb(177, 186, 196),
+            bright_black: HexColor::rgb(110, 118, 129),
+            bright_red: HexColor::rgb(255, 161, 152),
+            bright_green: HexColor::rgb(86, 211, 100),
+            bright_yellow: HexColor::rgb(227, 179, 65),
+            bright_blue: HexColor::rgb(121, 192, 255),
+            bright_magenta: HexColor::rgb(210, 168, 255),
+            bright_cyan: HexColor::rgb(86, 212, 221),
+            bright_white: HexColor::rgb(240, 246, 252),
+        },
+    }
+}
+
+fn builtin_orbit_light() -> ThemeFile {
+    ThemeFile {
+        name: "Orbit Light".to_string(),
+        appearance: Some(ThemeAppearance::Light),
+        ui: ThemeUiConfig {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: DEFAULT_THEME_RADIUS,
+        },
+        colors: ThemeColorsConfig {
+            bg: HexColor::rgb(248, 249, 252),      // #f8f9fc
+            sidebar: HexColor::rgb(240, 242, 247), // #f0f2f7
+            surface: HexColor::rgb(255, 255, 255), // #ffffff
+            surface_alt: HexColor::rgb(232, 235, 245),
+            input: HexColor::rgb(255, 255, 255),
+            surface_pressed: Some(HexColor::rgb(221, 225, 240)),
+            divider: Some(HexColor::rgb(225, 228, 238)),
+            border_subtle: Some(HexColor::rgb(214, 218, 232)),
+            border_strong: Some(HexColor::rgb(186, 192, 214)),
+            border_active: Some(HexColor::rgb(91, 76, 224)),
+            backdrop: Some(HexColor::rgba(23, 26, 41, 107)),
+            shadow: Some(HexColor::rgba(20, 26, 46, 46)),
+        },
+        text: ThemeTextConfig {
+            primary: HexColor::rgb(22, 24, 34),   // #161822
+            secondary: HexColor::rgb(60, 65, 84), // #3c4154
+            muted: HexColor::rgb(93, 99, 122),    // #5d637a
+        },
+        accent: ThemeAccentConfig {
+            base: HexColor::rgb(91, 76, 224),    // #5b4ce0
+            hover: HexColor::rgb(78, 63, 209),   // #4e3fd1
+            pressed: HexColor::rgb(65, 51, 184), // #4133b8
+            soft: Some(HexColor::rgb(118, 104, 240)),
+            on_accent: Some(HexColor::rgb(255, 255, 255)),
+        },
+        semantic: ThemeSemanticConfig {
+            success: Some(HexColor::rgb(13, 138, 91)),
+            danger: Some(HexColor::rgb(209, 44, 60)),
+            warning: Some(HexColor::rgb(180, 105, 14)),
+            warning_hover: Some(HexColor::rgb(156, 89, 10)),
+            warning_pressed: Some(HexColor::rgb(133, 74, 8)),
+            on_warning: Some(HexColor::rgb(255, 255, 255)),
+        },
+        terminal: ThemeTerminalConfig {
+            bg: Some(HexColor::rgb(255, 255, 255)),
+            fg: Some(HexColor::rgb(22, 24, 34)),
+            cursor: Some(HexColor::rgb(91, 76, 224)),
+            selection_bg: Some(HexColor::rgb(220, 216, 255)),
+        },
+        ansi: ThemeAnsiConfig {
+            black: HexColor::rgb(36, 41, 47),
+            red: HexColor::rgb(207, 34, 46),
+            green: HexColor::rgb(17, 99, 41),
+            yellow: HexColor::rgb(154, 103, 0),
+            blue: HexColor::rgb(9, 105, 218),
+            magenta: HexColor::rgb(130, 80, 223),
+            cyan: HexColor::rgb(27, 124, 131),
+            white: HexColor::rgb(110, 119, 129),
+            bright_black: HexColor::rgb(87, 96, 106),
+            bright_red: HexColor::rgb(164, 14, 38),
+            bright_green: HexColor::rgb(26, 127, 55),
+            bright_yellow: HexColor::rgb(125, 78, 0),
+            bright_blue: HexColor::rgb(33, 139, 255),
+            bright_magenta: HexColor::rgb(164, 117, 249),
+            bright_cyan: HexColor::rgb(49, 146, 170),
+            bright_white: HexColor::rgb(140, 149, 159),
+        },
+    }
+}
+
+/// Arctic slate & glacier blue palette (Nord-inspired).
+fn builtin_nordic_frost() -> ThemeFile {
+    ThemeFile {
+        name: "Nordic Frost".to_string(),
+        appearance: Some(ThemeAppearance::Dark),
+        ui: ThemeUiConfig {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: DEFAULT_THEME_RADIUS,
+        },
+        colors: ThemeColorsConfig {
+            bg: HexColor::rgb(36, 41, 51),          // #242933
+            sidebar: HexColor::rgb(42, 48, 60),     // #2a303c
+            surface: HexColor::rgb(50, 57, 71),     // #323947
+            surface_alt: HexColor::rgb(61, 70, 87), // #3d4657
+            input: HexColor::rgb(32, 37, 46),       // #20252e
+            surface_pressed: None,
+            divider: None,
+            border_subtle: None,
+            border_strong: None,
+            border_active: None,
+            backdrop: None,
+            shadow: None,
+        },
+        text: ThemeTextConfig {
+            primary: HexColor::rgb(236, 239, 244),   // #eceff4
+            secondary: HexColor::rgb(200, 208, 224), // #c8d0e0
+            muted: HexColor::rgb(154, 165, 186),     // #9aa5ba
+        },
+        accent: ThemeAccentConfig {
+            base: HexColor::rgb(136, 192, 208),    // #88c0d0
+            hover: HexColor::rgb(156, 208, 224),   // #9cd0e0
+            pressed: HexColor::rgb(108, 170, 190), // #6caabe
+            soft: Some(HexColor::rgb(167, 214, 228)),
+            on_accent: Some(HexColor::rgb(27, 33, 44)),
+        },
+        semantic: ThemeSemanticConfig {
+            success: Some(HexColor::rgb(163, 190, 140)), // #a3be8c
+            danger: Some(HexColor::rgb(214, 112, 122)),  // #d6707a
+            warning: Some(HexColor::rgb(235, 203, 139)), // #ebcb8b
+            warning_hover: None,
+            warning_pressed: None,
+            on_warning: Some(HexColor::rgb(27, 33, 44)),
+        },
+        terminal: ThemeTerminalConfig {
+            bg: Some(HexColor::rgb(36, 41, 51)),
+            fg: Some(HexColor::rgb(236, 239, 244)),
+            cursor: Some(HexColor::rgb(136, 192, 208)),
+            selection_bg: Some(HexColor::rgb(62, 76, 99)),
+        },
+        ansi: ThemeAnsiConfig {
+            black: HexColor::rgb(59, 66, 82),
+            red: HexColor::rgb(191, 97, 106),
+            green: HexColor::rgb(163, 190, 140),
+            yellow: HexColor::rgb(235, 203, 139),
+            blue: HexColor::rgb(129, 161, 193),
+            magenta: HexColor::rgb(180, 142, 173),
+            cyan: HexColor::rgb(136, 192, 208),
+            white: HexColor::rgb(229, 233, 240),
+            bright_black: HexColor::rgb(97, 110, 136),
+            bright_red: HexColor::rgb(214, 112, 122),
+            bright_green: HexColor::rgb(179, 207, 155),
+            bright_yellow: HexColor::rgb(242, 216, 159),
+            bright_blue: HexColor::rgb(149, 181, 212),
+            bright_magenta: HexColor::rgb(199, 164, 193),
+            bright_cyan: HexColor::rgb(143, 188, 187),
+            bright_white: HexColor::rgb(236, 239, 244),
+        },
+    }
+}
+
+/// Deep nocturnal violet & pastel neon palette (Dracula-inspired).
+fn builtin_midnight_plum() -> ThemeFile {
+    ThemeFile {
+        name: "Midnight Plum".to_string(),
+        appearance: Some(ThemeAppearance::Dark),
+        ui: ThemeUiConfig {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: 7.0,
+        },
+        colors: ThemeColorsConfig {
+            bg: HexColor::rgb(33, 34, 44),          // #21222c
+            sidebar: HexColor::rgb(40, 42, 54),     // #282a36
+            surface: HexColor::rgb(49, 52, 68),     // #313444
+            surface_alt: HexColor::rgb(62, 66, 86), // #3e4256
+            input: HexColor::rgb(28, 29, 38),       // #1c1d26
+            surface_pressed: None,
+            divider: None,
+            border_subtle: None,
+            border_strong: None,
+            border_active: None,
+            backdrop: None,
+            shadow: None,
+        },
+        text: ThemeTextConfig {
+            primary: HexColor::rgb(248, 248, 242),   // #f8f8f2
+            secondary: HexColor::rgb(207, 210, 230), // #cfd2e6
+            muted: HexColor::rgb(154, 163, 196),     // #9aa3c4
+        },
+        accent: ThemeAccentConfig {
+            base: HexColor::rgb(189, 147, 249),    // #bd93f9
+            hover: HexColor::rgb(204, 168, 255),   // #cca8ff
+            pressed: HexColor::rgb(166, 120, 235), // #a678eb
+            soft: Some(HexColor::rgb(212, 182, 255)),
+            on_accent: Some(HexColor::rgb(25, 26, 34)),
+        },
+        semantic: ThemeSemanticConfig {
+            success: Some(HexColor::rgb(80, 250, 123)),  // #50fa7b
+            danger: Some(HexColor::rgb(255, 85, 85)),    // #ff5555
+            warning: Some(HexColor::rgb(255, 184, 108)), // #ffb86c
+            warning_hover: None,
+            warning_pressed: None,
+            on_warning: Some(HexColor::rgb(25, 26, 34)),
+        },
+        terminal: ThemeTerminalConfig {
+            bg: Some(HexColor::rgb(33, 34, 44)),
+            fg: Some(HexColor::rgb(248, 248, 242)),
+            cursor: Some(HexColor::rgb(189, 147, 249)),
+            selection_bg: Some(HexColor::rgb(68, 71, 90)),
+        },
+        ansi: ThemeAnsiConfig {
+            black: HexColor::rgb(40, 42, 54),
+            red: HexColor::rgb(255, 85, 85),
+            green: HexColor::rgb(80, 250, 123),
+            yellow: HexColor::rgb(241, 250, 140),
+            blue: HexColor::rgb(189, 147, 249),
+            magenta: HexColor::rgb(255, 121, 198),
+            cyan: HexColor::rgb(139, 233, 253),
+            white: HexColor::rgb(248, 248, 242),
+            bright_black: HexColor::rgb(98, 114, 164),
+            bright_red: HexColor::rgb(255, 110, 110),
+            bright_green: HexColor::rgb(105, 255, 148),
+            bright_yellow: HexColor::rgb(255, 255, 165),
+            bright_blue: HexColor::rgb(214, 172, 255),
+            bright_magenta: HexColor::rgb(255, 146, 223),
+            bright_cyan: HexColor::rgb(164, 255, 255),
+            bright_white: HexColor::rgb(255, 255, 255),
+        },
+    }
+}
+
+/// Deep petrol-blue & warm parchment palette (Solarized-inspired).
+fn builtin_solar_dusk() -> ThemeFile {
+    ThemeFile {
+        name: "Solar Dusk".to_string(),
+        appearance: Some(ThemeAppearance::Dark),
+        ui: ThemeUiConfig {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: 5.0,
+        },
+        colors: ThemeColorsConfig {
+            bg: HexColor::rgb(0, 35, 44),           // #00232c
+            sidebar: HexColor::rgb(0, 43, 54),      // #002b36
+            surface: HexColor::rgb(7, 54, 66),      // #073642
+            surface_alt: HexColor::rgb(15, 69, 84), // #0f4554
+            input: HexColor::rgb(0, 29, 36),        // #001d24
+            surface_pressed: None,
+            divider: None,
+            border_subtle: None,
+            border_strong: None,
+            border_active: None,
+            backdrop: None,
+            shadow: None,
+        },
+        text: ThemeTextConfig {
+            primary: HexColor::rgb(238, 232, 213),   // #eee8d5
+            secondary: HexColor::rgb(184, 199, 199), // #b8c7c7
+            muted: HexColor::rgb(139, 161, 163),     // #8ba1a3
+        },
+        accent: ThemeAccentConfig {
+            base: HexColor::rgb(42, 161, 152),    // #2aa198
+            hover: HexColor::rgb(54, 181, 171),   // #36b5ab
+            pressed: HexColor::rgb(32, 137, 129), // #208981
+            soft: Some(HexColor::rgb(96, 200, 192)),
+            on_accent: Some(HexColor::rgb(0, 29, 36)),
+        },
+        semantic: ThemeSemanticConfig {
+            success: Some(HexColor::rgb(133, 153, 0)),  // #859900
+            danger: Some(HexColor::rgb(220, 50, 47)),   // #dc322f
+            warning: Some(HexColor::rgb(197, 150, 16)), // #c59610
+            warning_hover: None,
+            warning_pressed: None,
+            on_warning: Some(HexColor::rgb(0, 29, 36)),
+        },
+        terminal: ThemeTerminalConfig {
+            bg: Some(HexColor::rgb(0, 35, 44)),
+            fg: Some(HexColor::rgb(238, 232, 213)),
+            cursor: Some(HexColor::rgb(42, 161, 152)),
+            selection_bg: Some(HexColor::rgb(13, 74, 90)),
+        },
+        ansi: ThemeAnsiConfig {
+            black: HexColor::rgb(7, 54, 66),
+            red: HexColor::rgb(220, 50, 47),
+            green: HexColor::rgb(133, 153, 0),
+            yellow: HexColor::rgb(181, 137, 0),
+            blue: HexColor::rgb(38, 139, 210),
+            magenta: HexColor::rgb(211, 54, 130),
+            cyan: HexColor::rgb(42, 161, 152),
+            white: HexColor::rgb(238, 232, 213),
+            bright_black: HexColor::rgb(88, 110, 117),
+            bright_red: HexColor::rgb(203, 75, 22),
+            bright_green: HexColor::rgb(154, 176, 16),
+            bright_yellow: HexColor::rgb(212, 164, 24),
+            bright_blue: HexColor::rgb(78, 163, 224),
+            bright_magenta: HexColor::rgb(108, 113, 196),
+            bright_cyan: HexColor::rgb(74, 189, 180),
+            bright_white: HexColor::rgb(253, 246, 227),
+        },
+    }
+}
+
+/// Warm charcoal & ochre retro palette (Gruvbox-inspired).
+fn builtin_warm_gruv() -> ThemeFile {
+    ThemeFile {
+        name: "Warm Gruv".to_string(),
+        appearance: Some(ThemeAppearance::Dark),
+        ui: ThemeUiConfig {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: 4.0,
+        },
+        colors: ThemeColorsConfig {
+            bg: HexColor::rgb(29, 32, 33),          // #1d2021
+            sidebar: HexColor::rgb(40, 40, 40),     // #282828
+            surface: HexColor::rgb(50, 48, 47),     // #32302f
+            surface_alt: HexColor::rgb(60, 56, 54), // #3c3836
+            input: HexColor::rgb(24, 26, 27),       // #181a1b
+            surface_pressed: None,
+            divider: None,
+            border_subtle: None,
+            border_strong: None,
+            border_active: None,
+            backdrop: None,
+            shadow: None,
+        },
+        text: ThemeTextConfig {
+            primary: HexColor::rgb(235, 219, 178),   // #ebdbb2
+            secondary: HexColor::rgb(213, 196, 161), // #d5c4a1
+            muted: HexColor::rgb(168, 153, 132),     // #a89984
+        },
+        accent: ThemeAccentConfig {
+            base: HexColor::rgb(215, 153, 33),    // #d79921
+            hover: HexColor::rgb(250, 189, 47),   // #fabd2f
+            pressed: HexColor::rgb(181, 118, 20), // #b57614
+            soft: Some(HexColor::rgb(250, 189, 47)),
+            on_accent: Some(HexColor::rgb(29, 32, 33)),
+        },
+        semantic: ThemeSemanticConfig {
+            success: Some(HexColor::rgb(184, 187, 38)), // #b8bb26
+            danger: Some(HexColor::rgb(251, 73, 52)),   // #fb4934
+            warning: Some(HexColor::rgb(254, 128, 25)), // #fe8019
+            warning_hover: None,
+            warning_pressed: None,
+            on_warning: Some(HexColor::rgb(29, 32, 33)),
+        },
+        terminal: ThemeTerminalConfig {
+            bg: Some(HexColor::rgb(29, 32, 33)),
+            fg: Some(HexColor::rgb(235, 219, 178)),
+            cursor: Some(HexColor::rgb(250, 189, 47)),
+            selection_bg: Some(HexColor::rgb(80, 73, 69)),
+        },
+        ansi: ThemeAnsiConfig {
+            black: HexColor::rgb(40, 40, 40),
+            red: HexColor::rgb(204, 36, 29),
+            green: HexColor::rgb(152, 151, 26),
+            yellow: HexColor::rgb(215, 153, 33),
+            blue: HexColor::rgb(69, 133, 136),
+            magenta: HexColor::rgb(177, 98, 134),
+            cyan: HexColor::rgb(104, 157, 106),
+            white: HexColor::rgb(168, 153, 132),
+            bright_black: HexColor::rgb(146, 131, 116),
+            bright_red: HexColor::rgb(251, 73, 52),
+            bright_green: HexColor::rgb(184, 187, 38),
+            bright_yellow: HexColor::rgb(250, 189, 47),
+            bright_blue: HexColor::rgb(131, 165, 152),
+            bright_magenta: HexColor::rgb(211, 134, 155),
+            bright_cyan: HexColor::rgb(142, 192, 124),
+            bright_white: HexColor::rgb(235, 219, 178),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_themes_dir(label: &str) -> PathBuf {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-themes-test-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn parses_hex_rgb_and_rgba_and_rejects_invalid_strings() {
+        assert_eq!(
+            HexColor::parse_hex("#0d0e13").unwrap(),
+            HexColor::rgb(13, 14, 19)
+        );
+        assert_eq!(
+            HexColor::parse_hex("  #7C6DF280 ").unwrap(),
+            HexColor::rgba(124, 109, 242, 128)
+        );
+        assert_eq!(HexColor::rgb(13, 14, 19).to_hex(), "#0d0e13");
+        assert_eq!(HexColor::rgba(13, 14, 19, 128).to_hex(), "#0d0e1380");
+
+        assert!(HexColor::parse_hex("0d0e13").is_err());
+        assert!(HexColor::parse_hex("#fff").is_err());
+        assert!(HexColor::parse_hex("#zzzzzz").is_err());
+        assert!(HexColor::parse_hex("#1234567").is_err());
+    }
+
+    #[test]
+    fn normalizes_legacy_dark_light_and_custom_theme_ids() {
+        assert_eq!(normalize_theme_id("dark"), "orbit-dark");
+        assert_eq!(normalize_theme_id("Light"), "orbit-light");
+        assert_eq!(normalize_theme_id("Orbit Dark"), "orbit-dark");
+        assert_eq!(normalize_theme_id("  Nordic Frost "), "nordic-frost");
+        assert_eq!(normalize_theme_id("my_custom theme!"), "my-custom-theme");
+        assert_eq!(normalize_theme_id("   "), DEFAULT_THEME_ID);
+    }
+
+    #[test]
+    fn all_six_builtin_themes_round_trip_toml_and_meet_contrast_targets() {
+        let builtins = builtin_theme_files();
+        assert_eq!(builtins.len(), 6);
+
+        for (id, file) in builtins {
+            let toml_text = file.to_documented_toml().expect("serialize builtin theme");
+            let parsed = ThemeFile::from_toml_str(&toml_text).expect("parse builtin theme");
+            assert_eq!(parsed.name, file.name);
+            assert_eq!(parsed.ansi.as_array(), file.ansi.as_array());
+
+            let resolved = parsed.resolve(id.to_string(), true, None);
+            let primary_root = resolved.text_primary.contrast_ratio(resolved.bg_root);
+            assert!(
+                primary_root >= 10.0,
+                "{id}: text_primary on bg_root contrast {primary_root:.2} < 10.0"
+            );
+            let primary_sidebar = resolved.text_primary.contrast_ratio(resolved.bg_sidebar);
+            assert!(
+                primary_sidebar >= 9.0,
+                "{id}: text_primary on bg_sidebar contrast {primary_sidebar:.2} < 9.0"
+            );
+            let muted_root = resolved.text_muted.contrast_ratio(resolved.bg_root);
+            assert!(
+                muted_root >= 4.5,
+                "{id}: text_muted on bg_root contrast {muted_root:.2} < 4.5"
+            );
+            let accent_btn = resolved.on_accent.contrast_ratio(resolved.accent);
+            assert!(
+                accent_btn >= 3.8,
+                "{id}: on_accent on accent contrast {accent_btn:.2} < 3.8"
+            );
+            let warn_btn = resolved.on_warning.contrast_ratio(resolved.warning);
+            assert!(
+                warn_btn >= 4.2,
+                "{id}: on_warning on warning contrast {warn_btn:.2} < 4.2"
+            );
+        }
+    }
+
+    #[test]
+    fn seeds_builtin_themes_only_when_empty_and_preserves_user_edits() {
+        let dir = temp_themes_dir("seed");
+
+        let seeded = seed_builtin_themes_if_empty(&dir).expect("initial seed");
+        assert!(seeded);
+        for id in BUILTIN_THEME_IDS {
+            assert!(
+                dir.join(format!("{id}.toml")).is_file(),
+                "missing {id}.toml"
+            );
+        }
+
+        // Customize one file and remove another: second seed must NOT overwrite or recreate.
+        let custom_path = dir.join("orbit-dark.toml");
+        let original = fs::read_to_string(&custom_path).unwrap();
+        let edited = original.replace("radius = 6.0", "radius = 12.0");
+        fs::write(&custom_path, &edited).unwrap();
+        fs::remove_file(dir.join("warm-gruv.toml")).unwrap();
+
+        let seeded_again = seed_builtin_themes_if_empty(&dir).expect("second seed");
+        assert!(!seeded_again);
+        assert!(!dir.join("warm-gruv.toml").exists());
+
+        let catalog = ThemeCatalog::load_from_dir(&dir);
+        assert!(catalog.errors().is_empty());
+        let dark = catalog.find("orbit-dark").unwrap();
+        assert!((dark.radius_base - 12.0).abs() < 0.01);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loads_minimal_custom_toml_and_gracefully_reports_invalid_files() {
+        let dir = temp_themes_dir("custom-and-invalid");
+        seed_builtin_themes_if_empty(&dir).unwrap();
+
+        let minimal_toml = r##"
+name = "Forest Mint"
+
+[ui]
+font = "DejaVu Sans"
+radius = 10.0
+
+[colors]
+bg = "#101c18"
+sidebar = "#152520"
+surface = "#1d312a"
+surface_alt = "#253e35"
+input = "#0c1613"
+
+[text]
+primary = "#e6f4ee"
+secondary = "#b5d1c6"
+muted = "#7ca395"
+
+[accent]
+base = "#34d399"
+hover = "#4ade80"
+pressed = "#10b981"
+
+[ansi]
+black = "#101c18"
+red = "#f87171"
+green = "#34d399"
+yellow = "#fbbf24"
+blue = "#60a5fa"
+magenta = "#c084fc"
+cyan = "#22d3ee"
+white = "#e6f4ee"
+bright_black = "#4b6b5f"
+bright_red = "#fca5a5"
+bright_green = "#6ee7b7"
+bright_yellow = "#fcd34d"
+bright_blue = "#93c5fd"
+bright_magenta = "#d8b4fe"
+bright_cyan = "#67e8f9"
+bright_white = "#ffffff"
+"##;
+        fs::write(dir.join("forest-mint.toml"), minimal_toml).unwrap();
+        fs::write(dir.join("broken.toml"), "name = [not valid").unwrap();
+
+        let catalog = ThemeCatalog::load_from_dir(&dir);
+        assert_eq!(catalog.errors().len(), 1);
+        assert!(catalog.errors()[0].path.ends_with("broken.toml"));
+
+        let mint = catalog.find("forest-mint").expect("custom theme loaded");
+        assert_eq!(mint.name, "Forest Mint");
+        assert!(!mint.is_builtin);
+        assert!(!mint.is_light);
+        assert_eq!(mint.ui_font, "DejaVu Sans");
+        assert!((mint.radius_base - 10.0).abs() < 0.01);
+        assert_eq!(mint.terminal_bg, HexColor::rgb(16, 28, 24));
+        assert_eq!(mint.ansi_16[2], HexColor::rgb(52, 211, 153));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watcher_detects_new_modified_and_removed_toml_files() {
+        let dir = temp_themes_dir("watcher");
+        seed_builtin_themes_if_empty(&dir).unwrap();
+
+        let mut watcher = ThemeWatcher::new(&dir);
+        assert!(
+            !watcher.poll(),
+            "initial poll with no changes must be false"
+        );
+
+        // Create a new .toml theme
+        let custom_path = dir.join("neon.toml");
+        fs::write(
+            &custom_path,
+            builtin_orbit_dark().to_documented_toml().unwrap(),
+        )
+        .unwrap();
+        assert!(watcher.poll(), "new toml file must trigger reload");
+        assert!(!watcher.poll(), "subsequent unchanged poll must be false");
+
+        // Modify file size/content
+        let mut content = fs::read_to_string(&custom_path).unwrap();
+        content.push_str("\n# hot reload test\n");
+        fs::write(&custom_path, content).unwrap();
+        assert!(watcher.poll(), "modified toml file must trigger reload");
+
+        // Ignore non-toml files
+        fs::write(dir.join("notes.txt"), "ignored").unwrap();
+        assert!(!watcher.poll(), "non-toml files must not trigger reload");
+
+        // Remove .toml file
+        fs::remove_file(&custom_path).unwrap();
+        assert!(watcher.poll(), "removed toml file must trigger reload");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

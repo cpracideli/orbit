@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod storage;
+pub mod theme;
 
 pub use agent::{
     detect_agents, detect_agents_from_env, detect_agents_in_dirs, is_meaningful_agent_output,
@@ -13,7 +14,15 @@ pub use storage::{
     PersistedTab, PersistedWorkspace, ThemeMode, CONFIG_DIR_ENV, CONFIG_FILE_NAME,
     DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE, FONT_SIZE_STEP, MAX_FONT_SIZE,
     MAX_PERSISTED_BLOCKS_PER_SESSION, MAX_PERSISTED_BLOCK_OUTPUT_BYTES, MIN_FONT_SIZE,
-    STATE_FILE_NAME, STATE_SCHEMA_VERSION,
+    STATE_FILE_NAME, STATE_SCHEMA_VERSION, THEMES_DIR_NAME,
+};
+pub use theme::{
+    builtin_theme_files, normalize_theme_id, seed_builtin_themes_if_empty, HexColor, ResolvedTheme,
+    ThemeAccentConfig, ThemeAnsiConfig, ThemeAppearance, ThemeCatalog, ThemeColorsConfig,
+    ThemeFile, ThemeLoadError, ThemeSelection, ThemeSemanticConfig, ThemeTerminalConfig,
+    ThemeTextConfig, ThemeUiConfig, ThemeWatcher, BUILTIN_THEME_IDS, DEFAULT_THEME_ID,
+    DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY, LIGHT_THEME_ID, MAX_THEME_RADIUS,
+    MIN_THEME_RADIUS,
 };
 
 use std::path::PathBuf;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, Utc};
-use directories::{BaseDirs, UserDirs};
+use directories::{BaseDirs, ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
 use crate::{AgentKind, BlockId, BlockStatus, CommandBlock, SessionId, SessionKind, WorkspaceId};
@@ -13,6 +13,7 @@ use crate::{AgentKind, BlockId, BlockStatus, CommandBlock, SessionId, SessionKin
 pub const CONFIG_DIR_ENV: &str = "ORBIT_CONFIG_DIR";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 pub const STATE_FILE_NAME: &str = "state.json";
+pub const THEMES_DIR_NAME: &str = "themes";
 
 pub const DEFAULT_FONT_FAMILY: &str = "JetBrains Mono";
 pub const DEFAULT_FONT_SIZE: f32 = 13.5;
@@ -475,7 +476,19 @@ pub fn resolve_config_dir() -> PathBuf {
     let base_dirs = BaseDirs::new();
     let base_config = base_dirs.as_ref().map(BaseDirs::config_dir);
     let home = base_dirs.as_ref().map(BaseDirs::home_dir);
-    resolve_config_dir_with(env_override.as_deref(), base_config, home, cfg!(windows))
+    if env_override
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || base_config.is_some()
+        || home.is_some()
+    {
+        return resolve_config_dir_with(env_override.as_deref(), base_config, home, cfg!(windows));
+    }
+    if let Some(proj) = ProjectDirs::from("", "", "orbit") {
+        return proj.config_dir().to_path_buf();
+    }
+    resolve_config_dir_with(None, None, None, cfg!(windows))
 }
 
 /// Validate a saved working directory, falling back to `fallback` (or home/current dir)
@@ -528,6 +541,10 @@ impl OrbitStorage {
 
     pub fn state_path(&self) -> PathBuf {
         self.config_dir.join(STATE_FILE_NAME)
+    }
+
+    pub fn themes_dir(&self) -> PathBuf {
+        self.config_dir.join(THEMES_DIR_NAME)
     }
 
     /// Load `config.toml`, gracefully falling back to [`AppConfig::default`] if missing or corrupt.
