@@ -1,0 +1,745 @@
+use std::collections::VecDeque;
+
+use crate::links::normalize_web_url;
+
+/// Maximum number of navigation entries kept in the in-memory browser history.
+pub const MAX_BROWSER_HISTORY: usize = 100;
+
+/// Events emitted asynchronously by the native WebView window back to the Orbit UI.
+#[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserEvent {
+    /// The WebView navigated to a new URL (e.g. user clicked a link inside the page).
+    UrlChanged(String),
+    /// The WebView document title changed.
+    TitleChanged(String),
+    /// The user closed/hid the native WebView window.
+    WindowHidden,
+    /// The native WebView window was shown/focused.
+    WindowShown,
+    /// Non-fatal error reported by the native WebView backend.
+    Error(String),
+}
+
+/// Platform-independent browser panel state, URL normalization and session history.
+///
+/// Always compiled on every target (Linux, Windows, macOS) even when the `browser` Cargo
+/// feature is disabled so the panel UI and unit tests work identically everywhere.
+#[derive(Debug, Clone)]
+pub struct BrowserState {
+    open: bool,
+    pub address_input: String,
+    current_url: Option<String>,
+    page_title: Option<String>,
+    history: Vec<String>,
+    history_index: Option<usize>,
+    native_window_visible: bool,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+}
+
+impl Default for BrowserState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BrowserState {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            address_input: String::new(),
+            current_url: None,
+            page_title: None,
+            history: Vec::new(),
+            history_index: None,
+            native_window_visible: false,
+            error: None,
+            notice: None,
+        }
+    }
+
+    /// Returns `true` when this binary was compiled with the native WebView backend enabled.
+    pub const fn has_native_backend() -> bool {
+        cfg!(all(feature = "browser", target_os = "windows"))
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open;
+    }
+
+    pub fn toggle_open(&mut self) -> bool {
+        self.open = !self.open;
+        self.open
+    }
+
+    pub fn current_url(&self) -> Option<&str> {
+        self.current_url.as_deref()
+    }
+
+    pub fn page_title(&self) -> Option<&str> {
+        self.page_title.as_deref()
+    }
+
+    pub fn is_native_window_visible(&self) -> bool {
+        self.native_window_visible
+    }
+
+    pub fn set_native_window_visible(&mut self, visible: bool) {
+        self.native_window_visible = visible;
+    }
+
+    #[cfg(test)]
+    pub fn history(&self) -> &[String] {
+        &self.history
+    }
+
+    #[cfg(test)]
+    pub fn history_index(&self) -> Option<usize> {
+        self.history_index
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.history_index.is_some_and(|idx| idx > 0)
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.history_index
+            .is_some_and(|idx| idx + 1 < self.history.len())
+    }
+
+    /// Normalize and validate a user-entered address for the browser.
+    pub fn normalize_url(raw: &str) -> Result<String, String> {
+        normalize_web_url(raw)
+    }
+
+    /// Navigate to a user-provided URL, updating `current_url`, `address_input`, and history.
+    pub fn navigate(&mut self, raw_url: &str) -> Result<String, String> {
+        let normalized = Self::normalize_url(raw_url)?;
+        self.push_history_url(&normalized);
+        self.current_url = Some(normalized.clone());
+        self.address_input = normalized.clone();
+        self.page_title = None;
+        self.error = None;
+        Ok(normalized)
+    }
+
+    /// Navigate back one step in session history, returning the target URL if available.
+    pub fn go_back(&mut self) -> Option<String> {
+        let idx = self.history_index?;
+        if idx == 0 {
+            return None;
+        }
+        let next_idx = idx - 1;
+        let url = self.history.get(next_idx)?.clone();
+        self.history_index = Some(next_idx);
+        self.current_url = Some(url.clone());
+        self.address_input = url.clone();
+        self.page_title = None;
+        self.error = None;
+        Some(url)
+    }
+
+    /// Navigate forward one step in session history, returning the target URL if available.
+    pub fn go_forward(&mut self) -> Option<String> {
+        let idx = self.history_index?;
+        let next_idx = idx + 1;
+        let url = self.history.get(next_idx)?.clone();
+        self.history_index = Some(next_idx);
+        self.current_url = Some(url.clone());
+        self.address_input = url.clone();
+        self.page_title = None;
+        self.error = None;
+        Some(url)
+    }
+
+    /// Jump directly to a history entry by index, returning its URL if valid.
+    pub fn jump_to_history(&mut self, index: usize) -> Option<String> {
+        let url = self.history.get(index)?.clone();
+        self.history_index = Some(index);
+        self.current_url = Some(url.clone());
+        self.address_input = url.clone();
+        self.page_title = None;
+        self.error = None;
+        Some(url)
+    }
+
+    /// Record a navigation initiated inside the WebView (e.g. clicking an anchor tag).
+    /// Non-HTTP(S) URLs such as `about:blank` are ignored so the address bar stays clean.
+    pub fn record_webview_navigation(&mut self, raw_url: &str) {
+        let trimmed = raw_url.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+            return;
+        }
+        if self.current_url.as_deref() == Some(trimmed) {
+            return;
+        }
+        self.push_history_url(trimmed);
+        self.current_url = Some(trimmed.to_string());
+        self.address_input = trimmed.to_string();
+        self.error = None;
+    }
+
+    /// Apply an asynchronous event emitted by the native WebView backend.
+    pub fn apply_event(&mut self, event: BrowserEvent) {
+        match event {
+            BrowserEvent::UrlChanged(url) => self.record_webview_navigation(&url),
+            BrowserEvent::TitleChanged(title) => {
+                let trimmed = title.trim();
+                self.page_title = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+            }
+            BrowserEvent::WindowHidden => {
+                self.native_window_visible = false;
+            }
+            BrowserEvent::WindowShown => {
+                self.native_window_visible = true;
+            }
+            BrowserEvent::Error(err) => {
+                self.error = Some(err);
+            }
+        }
+    }
+
+    /// Returns history entries ordered most-recent-first as `(index, url, is_current)`.
+    pub fn recent_history(&self) -> Vec<(usize, &str, bool)> {
+        self.history
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(idx, url)| (idx, url.as_str(), self.history_index == Some(idx)))
+            .collect()
+    }
+
+    fn push_history_url(&mut self, url: &str) {
+        if let Some(idx) = self.history_index {
+            if self.history.get(idx).map(String::as_str) == Some(url) {
+                return;
+            }
+            self.history.truncate(idx + 1);
+        } else {
+            self.history.clear();
+        }
+
+        self.history.push(url.to_string());
+
+        if self.history.len() > MAX_BROWSER_HISTORY {
+            let overflow = self.history.len() - MAX_BROWSER_HISTORY;
+            self.history.drain(0..overflow);
+        }
+
+        self.history_index = self.history.len().checked_sub(1);
+    }
+}
+
+/// Native WebView controller (Windows `tao` + `wry` WebView2 when `feature = "browser"` is active;
+/// no-op fallback stub on other targets or builds without the feature).
+pub struct NativeBrowser {
+    #[cfg(all(feature = "browser", target_os = "windows"))]
+    inner: native_windows::WindowsBrowser,
+    #[cfg(not(all(feature = "browser", target_os = "windows")))]
+    _stub: (),
+}
+
+impl Default for NativeBrowser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NativeBrowser {
+    pub fn new() -> Self {
+        Self {
+            #[cfg(all(feature = "browser", target_os = "windows"))]
+            inner: native_windows::WindowsBrowser::new(),
+            #[cfg(not(all(feature = "browser", target_os = "windows")))]
+            _stub: (),
+        }
+    }
+
+    /// Open (or focus) the native WebView window and load `url`.
+    pub fn open_or_navigate(&mut self, url: &str) -> Result<(), String> {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.inner.open_or_navigate(url)
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            let _ = url;
+            Err("Navegador integrado indisponível neste build".to_string())
+        }
+    }
+
+    /// Reload the active page in the native WebView window.
+    pub fn reload(&self) -> Result<(), String> {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.inner.reload()
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            Err("Navegador integrado indisponível neste build".to_string())
+        }
+    }
+
+    /// Bring the native WebView window to the front if it has been created.
+    pub fn show(&self) -> Result<(), String> {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.inner.show()
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            Err("Navegador integrado indisponível neste build".to_string())
+        }
+    }
+
+    /// Hide the native WebView window without destroying its session.
+    pub fn hide(&self) {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.inner.hide();
+        }
+    }
+
+    /// Returns `true` if a native WebView window thread is currently alive.
+    pub fn is_running(&self) -> bool {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.inner.is_running()
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            false
+        }
+    }
+
+    /// Drain pending asynchronous events from the native WebView window.
+    pub fn drain_events(&self) -> Vec<BrowserEvent> {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.inner.drain_events()
+        }
+        #[cfg(not(all(feature = "browser", target_os = "windows")))]
+        {
+            let _ = VecDeque::<BrowserEvent>::new();
+            Vec::new()
+        }
+    }
+
+    /// Gracefully shut down the native WebView thread when Orbit exits.
+    pub fn shutdown(&mut self) {
+        #[cfg(all(feature = "browser", target_os = "windows"))]
+        {
+            self.inner.shutdown();
+        }
+    }
+}
+
+impl Drop for NativeBrowser {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(all(feature = "browser", target_os = "windows"))]
+mod native_windows {
+    use std::collections::VecDeque;
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+
+    use tao::dpi::LogicalSize;
+    use tao::event::{Event, WindowEvent};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+    use tao::platform::run_return::EventLoopExtRunReturn;
+    use tao::platform::windows::EventLoopBuilderExtWindows;
+    use tao::window::{Icon as TaoIcon, WindowBuilder};
+    use wry::WebViewBuilder;
+
+    use super::BrowserEvent;
+
+    const BROWSER_ICON_RGBA: &[u8] = include_bytes!("../../../assets/icons/orbit-64.rgba");
+    const BROWSER_ICON_DIM: u32 = 64;
+
+    #[derive(Debug, Clone)]
+    enum BrowserCommand {
+        Navigate(String),
+        Reload,
+        Show,
+        Hide,
+        Shutdown,
+    }
+
+    pub struct WindowsBrowser {
+        proxy: Option<EventLoopProxy<BrowserCommand>>,
+        events: Arc<Mutex<VecDeque<BrowserEvent>>>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl WindowsBrowser {
+        pub fn new() -> Self {
+            Self {
+                proxy: None,
+                events: Arc::new(Mutex::new(VecDeque::new())),
+                thread: None,
+            }
+        }
+
+        pub fn is_running(&self) -> bool {
+            self.proxy.is_some()
+        }
+
+        pub fn open_or_navigate(&mut self, url: &str) -> Result<(), String> {
+            if let Some(proxy) = &self.proxy {
+                if proxy
+                    .send_event(BrowserCommand::Navigate(url.to_string()))
+                    .is_ok()
+                {
+                    let _ = proxy.send_event(BrowserCommand::Show);
+                    return Ok(());
+                }
+                // Thread exited unexpectedly; clean up and respawn below.
+                self.proxy = None;
+                self.thread = None;
+            }
+
+            self.spawn(url.to_string())
+        }
+
+        pub fn reload(&self) -> Result<(), String> {
+            let proxy = self
+                .proxy
+                .as_ref()
+                .ok_or_else(|| "Janela do navegador ainda não está aberta".to_string())?;
+            proxy
+                .send_event(BrowserCommand::Reload)
+                .map_err(|_| "Falha ao recarregar navegador integrado".to_string())
+        }
+
+        pub fn show(&self) -> Result<(), String> {
+            let proxy = self
+                .proxy
+                .as_ref()
+                .ok_or_else(|| "Janela do navegador ainda não está aberta".to_string())?;
+            proxy
+                .send_event(BrowserCommand::Show)
+                .map_err(|_| "Falha ao focar janela do navegador".to_string())
+        }
+
+        pub fn hide(&self) {
+            if let Some(proxy) = &self.proxy {
+                let _ = proxy.send_event(BrowserCommand::Hide);
+            }
+        }
+
+        pub fn drain_events(&self) -> Vec<BrowserEvent> {
+            match self.events.lock() {
+                Ok(mut queue) => queue.drain(..).collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+
+        pub fn shutdown(&mut self) {
+            if let Some(proxy) = self.proxy.take() {
+                let _ = proxy.send_event(BrowserCommand::Shutdown);
+            }
+            if let Some(handle) = self.thread.take() {
+                let _ = handle.join();
+            }
+        }
+
+        fn spawn(&mut self, initial_url: String) -> Result<(), String> {
+            let (ready_tx, ready_rx) =
+                mpsc::channel::<Result<EventLoopProxy<BrowserCommand>, String>>();
+            let events = Arc::clone(&self.events);
+
+            let handle = thread::Builder::new()
+                .name("orbit-browser".to_string())
+                .spawn(move || {
+                    run_browser_thread(initial_url, ready_tx, events);
+                })
+                .map_err(|err| format!("Não foi possível iniciar thread do navegador: {err}"))?;
+
+            match ready_rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(Ok(proxy)) => {
+                    self.proxy = Some(proxy);
+                    self.thread = Some(handle);
+                    Ok(())
+                }
+                Ok(Err(err)) => {
+                    let _ = handle.join();
+                    Err(err)
+                }
+                Err(_) => {
+                    let _ = handle.join();
+                    Err("Tempo esgotado ao inicializar WebView2".to_string())
+                }
+            }
+        }
+    }
+
+    fn push_event(events: &Arc<Mutex<VecDeque<BrowserEvent>>>, event: BrowserEvent) {
+        if let Ok(mut queue) = events.lock() {
+            queue.push_back(event);
+        }
+    }
+
+    fn run_browser_thread(
+        initial_url: String,
+        ready_tx: mpsc::Sender<Result<EventLoopProxy<BrowserCommand>, String>>,
+        events: Arc<Mutex<VecDeque<BrowserEvent>>>,
+    ) {
+        let mut event_loop = EventLoopBuilder::<BrowserCommand>::with_user_event()
+            .with_any_thread(true)
+            .build();
+        let proxy = event_loop.create_proxy();
+
+        let icon = TaoIcon::from_rgba(
+            BROWSER_ICON_RGBA.to_vec(),
+            BROWSER_ICON_DIM,
+            BROWSER_ICON_DIM,
+        )
+        .ok();
+
+        let window = match WindowBuilder::new()
+            .with_title("Orbit Browser")
+            .with_inner_size(LogicalSize::new(1100.0, 760.0))
+            .with_window_icon(icon)
+            .build(&event_loop)
+        {
+            Ok(win) => win,
+            Err(err) => {
+                let _ = ready_tx.send(Err(format!("Falha ao criar janela do navegador: {err}")));
+                return;
+            }
+        };
+
+        let nav_events = Arc::clone(&events);
+        let title_events = Arc::clone(&events);
+        let webview = match WebViewBuilder::new()
+            .with_url(&initial_url)
+            .with_navigation_handler(move |url| {
+                push_event(&nav_events, BrowserEvent::UrlChanged(url));
+                true
+            })
+            .with_document_title_changed_handler(move |title| {
+                push_event(&title_events, BrowserEvent::TitleChanged(title));
+            })
+            .build(&window)
+        {
+            Ok(wv) => wv,
+            Err(err) => {
+                let _ = ready_tx.send(Err(format!(
+                    "WebView2 indisponível ({err}); usando navegador do sistema"
+                )));
+                return;
+            }
+        };
+
+        push_event(&events, BrowserEvent::WindowShown);
+        let _ = ready_tx.send(Ok(proxy));
+
+        event_loop.run_return(move |event, _, control_flow| {
+            *control_flow = ControlFlow::Wait;
+
+            match event {
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    ..
+                } => {
+                    // Hide instead of terminating the thread so subsequent link clicks
+                    // reuse the existing WebView2 session instantly.
+                    window.set_visible(false);
+                    push_event(&events, BrowserEvent::WindowHidden);
+                }
+                Event::UserEvent(cmd) => match cmd {
+                    BrowserCommand::Navigate(url) => {
+                        if let Err(err) = webview.load_url(&url) {
+                            push_event(
+                                &events,
+                                BrowserEvent::Error(format!("Falha ao abrir {url}: {err}")),
+                            );
+                        }
+                    }
+                    BrowserCommand::Reload => {
+                        if let Err(err) = webview.reload() {
+                            push_event(
+                                &events,
+                                BrowserEvent::Error(format!("Falha ao recarregar: {err}")),
+                            );
+                        }
+                    }
+                    BrowserCommand::Show => {
+                        window.set_visible(true);
+                        window.set_focus();
+                        push_event(&events, BrowserEvent::WindowShown);
+                    }
+                    BrowserCommand::Hide => {
+                        window.set_visible(false);
+                        push_event(&events, BrowserEvent::WindowHidden);
+                    }
+                    BrowserCommand::Shutdown => {
+                        *control_flow = ControlFlow::Exit;
+                    }
+                },
+                _ => {}
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_urls_and_rejects_unsafe_schemes() {
+        assert_eq!(
+            BrowserState::normalize_url("github.com/cpracideli/orbit").unwrap(),
+            "https://github.com/cpracideli/orbit"
+        );
+        assert_eq!(
+            BrowserState::normalize_url("http://localhost:8080/health").unwrap(),
+            "http://localhost:8080/health"
+        );
+        assert!(BrowserState::normalize_url("").is_err());
+        assert!(BrowserState::normalize_url("   ").is_err());
+        assert!(BrowserState::normalize_url("javascript:alert(1)").is_err());
+        assert!(BrowserState::normalize_url("file:///C:/Windows/win.ini").is_err());
+        assert!(BrowserState::normalize_url("https://example.com/a b").is_err());
+    }
+
+    #[test]
+    fn navigation_back_forward_and_branch_truncation() {
+        let mut state = BrowserState::new();
+        assert!(!state.can_go_back());
+        assert!(!state.can_go_forward());
+        assert_eq!(state.current_url(), None);
+
+        let u1 = state.navigate("example.com/one").unwrap();
+        assert_eq!(u1, "https://example.com/one");
+        assert_eq!(state.current_url(), Some("https://example.com/one"));
+        assert_eq!(state.address_input, "https://example.com/one");
+        assert!(!state.can_go_back());
+        assert!(!state.can_go_forward());
+
+        state.navigate("https://example.com/two").unwrap();
+        state.navigate("https://example.com/three").unwrap();
+        assert_eq!(state.history().len(), 3);
+        assert!(state.can_go_back());
+        assert!(!state.can_go_forward());
+
+        assert_eq!(state.go_back().as_deref(), Some("https://example.com/two"));
+        assert!(state.can_go_back());
+        assert!(state.can_go_forward());
+
+        assert_eq!(state.go_back().as_deref(), Some("https://example.com/one"));
+        assert!(!state.can_go_back());
+        assert!(state.can_go_forward());
+        assert_eq!(state.go_back(), None);
+
+        assert_eq!(
+            state.go_forward().as_deref(),
+            Some("https://example.com/two")
+        );
+
+        // Navigating to a new URL after going back truncates the forward branch.
+        state.navigate("https://example.com/branch").unwrap();
+        assert_eq!(
+            state.history(),
+            &[
+                "https://example.com/one".to_string(),
+                "https://example.com/two".to_string(),
+                "https://example.com/branch".to_string(),
+            ]
+        );
+        assert!(!state.can_go_forward());
+        assert!(state.can_go_back());
+    }
+
+    #[test]
+    fn navigating_to_same_url_does_not_duplicate_history() {
+        let mut state = BrowserState::new();
+        state.navigate("https://example.com").unwrap();
+        state.navigate("https://example.com").unwrap();
+        assert_eq!(state.history().len(), 1);
+        assert_eq!(state.history_index(), Some(0));
+    }
+
+    #[test]
+    fn history_is_bounded_to_max_capacity() {
+        let mut state = BrowserState::new();
+        for i in 0..(MAX_BROWSER_HISTORY + 15) {
+            state.navigate(&format!("https://example.com/{i}")).unwrap();
+        }
+        assert_eq!(state.history().len(), MAX_BROWSER_HISTORY);
+        assert_eq!(state.history_index(), Some(MAX_BROWSER_HISTORY - 1));
+        assert_eq!(
+            state.current_url(),
+            Some(format!("https://example.com/{}", MAX_BROWSER_HISTORY + 14).as_str())
+        );
+        assert_eq!(
+            state.history().first().map(String::as_str),
+            Some("https://example.com/15")
+        );
+    }
+
+    #[test]
+    fn jump_to_history_and_recent_history_ordering() {
+        let mut state = BrowserState::new();
+        state.navigate("https://a.test").unwrap();
+        state.navigate("https://b.test").unwrap();
+        state.navigate("https://c.test").unwrap();
+
+        assert_eq!(state.jump_to_history(0).as_deref(), Some("https://a.test"));
+        assert_eq!(state.jump_to_history(99), None);
+
+        let recent = state.recent_history();
+        assert_eq!(
+            recent,
+            vec![
+                (2, "https://c.test", false),
+                (1, "https://b.test", false),
+                (0, "https://a.test", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn applies_webview_events_and_ignores_non_http_navigations() {
+        let mut state = BrowserState::new();
+        state.apply_event(BrowserEvent::WindowShown);
+        assert!(state.is_native_window_visible());
+
+        state.apply_event(BrowserEvent::UrlChanged("about:blank".to_string()));
+        assert_eq!(state.current_url(), None);
+        assert!(state.history().is_empty());
+
+        state.apply_event(BrowserEvent::UrlChanged(
+            "https://docs.rs/wry/latest".to_string(),
+        ));
+        assert_eq!(state.current_url(), Some("https://docs.rs/wry/latest"));
+        assert_eq!(state.address_input, "https://docs.rs/wry/latest");
+
+        state.apply_event(BrowserEvent::TitleChanged("wry - Rust".to_string()));
+        assert_eq!(state.page_title(), Some("wry - Rust"));
+
+        state.apply_event(BrowserEvent::TitleChanged("   ".to_string()));
+        assert_eq!(state.page_title(), None);
+
+        state.apply_event(BrowserEvent::Error("timeout".to_string()));
+        assert_eq!(state.error.as_deref(), Some("timeout"));
+
+        state.apply_event(BrowserEvent::WindowHidden);
+        assert!(!state.is_native_window_visible());
+    }
+}

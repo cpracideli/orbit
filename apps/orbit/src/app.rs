@@ -28,6 +28,7 @@ use orbit_core::{
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use crate::browser::{BrowserState, NativeBrowser};
 use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
     scan_workspace_files, syntax_theme_for_tokens, EditorDocument, FileFinder, LineNumberGutter,
@@ -204,6 +205,20 @@ pub enum Message {
     NotesCancelCreate,
     NotesRescan,
 
+    // Integrated browser panel & WebView2 bridge
+    ToggleBrowser,
+    BrowserAddressChanged(String),
+    BrowserNavigateSubmit,
+    BrowserNavigateUrl(String),
+    BrowserBack,
+    BrowserForward,
+    BrowserReload,
+    BrowserShowNativeWindow,
+    BrowserHideNativeWindow,
+    BrowserOpenExternalCurrent,
+    BrowserSelectHistory(usize),
+    BrowserEventsTick,
+
     // Terminal & PTY
     Terminal(SessionId, TerminalEvent),
     ClipboardPaste(SessionId, Option<String>),
@@ -242,6 +257,8 @@ pub struct OrbitApp {
     file_finder: FileFinder,
     explorer: FileExplorer,
     notes: NotesPanel,
+    browser: BrowserState,
+    native_browser: NativeBrowser,
     pending_dirty_close: Option<DirtyCloseAction>,
     modifiers: keyboard::Modifiers,
     ptys: HashMap<SessionId, LocalPtySession>,
@@ -470,6 +487,8 @@ impl OrbitApp {
             file_finder: FileFinder::new(),
             explorer,
             notes,
+            browser: BrowserState::new(),
+            native_browser: NativeBrowser::new(),
             pending_dirty_close: None,
             modifiers: keyboard::Modifiers::empty(),
             ptys: HashMap::new(),
@@ -583,13 +602,19 @@ impl OrbitApp {
         let theme_watch_sub =
             iced::time::every(StdDuration::from_millis(1000)).map(|_| Message::ThemeWatchTick);
 
+        let mut subs = vec![pty_sub, event_sub, theme_watch_sub];
         if self.needs_agent_tick() {
-            let tick_sub =
-                iced::time::every(StdDuration::from_millis(500)).map(|_| Message::AgentStatusTick);
-            Subscription::batch([pty_sub, event_sub, theme_watch_sub, tick_sub])
-        } else {
-            Subscription::batch([pty_sub, event_sub, theme_watch_sub])
+            subs.push(
+                iced::time::every(StdDuration::from_millis(500)).map(|_| Message::AgentStatusTick),
+            );
         }
+        if self.native_browser.is_running() {
+            subs.push(
+                iced::time::every(StdDuration::from_millis(250))
+                    .map(|_| Message::BrowserEventsTick),
+            );
+        }
+        Subscription::batch(subs)
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -975,7 +1000,8 @@ impl OrbitApp {
                             if (self.modifiers.control() || self.modifiers.command())
                                 && !self.modifiers.alt()
                             {
-                                return self.open_link_from_editor(file_id);
+                                let external = self.modifiers.shift();
+                                return self.open_link_from_editor(file_id, external);
                             }
                         }
                         text_editor::Action::Drag(_) => {
@@ -1155,7 +1181,8 @@ impl OrbitApp {
                 self.sync_terminal_focus();
             }
             Message::OpenProjectLinkUrl(url) => {
-                self.open_web_url(&url, false);
+                let external = self.modifiers.shift();
+                self.open_web_url(&url, external);
             }
             Message::ProjectLinkNameChanged(name) => {
                 self.project_link_name_input = name;
@@ -1321,7 +1348,8 @@ impl OrbitApp {
                         }
                     }
                 } else {
-                    self.open_web_url(url.as_str(), false);
+                    let external = self.modifiers.shift();
+                    self.open_web_url(url.as_str(), external);
                 }
             }
             Message::NotesOpenProjectNote => {
@@ -1356,6 +1384,97 @@ impl OrbitApp {
                     "{} nota(s) indexada(s)",
                     self.notes.index().notes().len()
                 ));
+            }
+            Message::ToggleBrowser => {
+                let opened = self.browser.toggle_open();
+                self.sync_terminal_focus();
+                if opened {
+                    return text_input::focus(text_input::Id::new("orbit-browser-address-input"));
+                }
+            }
+            Message::BrowserAddressChanged(val) => {
+                self.browser.address_input = val;
+                self.browser.error = None;
+            }
+            Message::BrowserNavigateSubmit => {
+                let raw = self.browser.address_input.clone();
+                let external = self.modifiers.shift();
+                self.open_web_url(&raw, external);
+            }
+            Message::BrowserNavigateUrl(url) => {
+                let external = self.modifiers.shift();
+                self.open_web_url(&url, external);
+            }
+            Message::BrowserBack => {
+                if let Some(url) = self.browser.go_back() {
+                    self.dispatch_browser_url(&url);
+                }
+            }
+            Message::BrowserForward => {
+                if let Some(url) = self.browser.go_forward() {
+                    self.dispatch_browser_url(&url);
+                }
+            }
+            Message::BrowserReload => {
+                if let Some(url) = self.browser.current_url().map(str::to_string) {
+                    if BrowserState::has_native_backend() {
+                        if let Err(err) = self.native_browser.reload() {
+                            // If the native window hasn't been created yet, open it on current URL.
+                            if let Err(open_err) = self.native_browser.open_or_navigate(&url) {
+                                self.browser.error = Some(format!("{err}; {open_err}"));
+                            } else {
+                                self.browser.set_native_window_visible(true);
+                                self.browser.error = None;
+                            }
+                        } else {
+                            self.browser.notice = Some("Página recarregada".to_string());
+                        }
+                    } else {
+                        self.open_web_url(&url, true);
+                    }
+                }
+            }
+            Message::BrowserShowNativeWindow => {
+                if let Some(url) = self.browser.current_url().map(str::to_string) {
+                    if self.native_browser.is_running() {
+                        if let Err(err) = self.native_browser.show() {
+                            self.browser.error = Some(err);
+                        } else {
+                            self.browser.set_native_window_visible(true);
+                        }
+                    } else {
+                        self.dispatch_browser_url(&url);
+                    }
+                } else {
+                    self.browser.error = Some("Digite uma URL para abrir o navegador".to_string());
+                }
+            }
+            Message::BrowserHideNativeWindow => {
+                self.native_browser.hide();
+                self.browser.set_native_window_visible(false);
+            }
+            Message::BrowserOpenExternalCurrent => {
+                if let Some(url) = self.browser.current_url().map(str::to_string) {
+                    self.open_web_url(&url, true);
+                } else if !self.browser.address_input.trim().is_empty() {
+                    let raw = self.browser.address_input.clone();
+                    self.open_web_url(&raw, true);
+                }
+            }
+            Message::BrowserSelectHistory(index) => {
+                let external = self.modifiers.shift();
+                if let Some(url) = self.browser.jump_to_history(index) {
+                    if external {
+                        self.open_web_url(&url, true);
+                    } else {
+                        self.dispatch_browser_url(&url);
+                    }
+                }
+            }
+            Message::BrowserEventsTick => {
+                for ev in self.native_browser.drain_events() {
+                    self.browser.apply_event(ev);
+                }
             }
             Message::Terminal(session_id, term_event) => {
                 return self.handle_terminal_event(session_id, term_event);
@@ -1419,6 +1538,12 @@ impl OrbitApp {
             base_row = base_row
                 .push(vertical_rule(1).style(theme::subtle_rule))
                 .push(self.view_notes_panel());
+        }
+
+        if self.browser.is_open() {
+            base_row = base_row
+                .push(vertical_rule(1).style(theme::subtle_rule))
+                .push(self.view_browser_panel());
         }
 
         let base: Element<'_, Message> = base_row.into();
@@ -2081,6 +2206,35 @@ impl OrbitApp {
         ]
         .spacing(6);
 
+        let browser_btn = button(
+            row![
+                icons::icon(
+                    Icon::Globe,
+                    14.0,
+                    if self.browser.is_open() {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    },
+                ),
+                text("Navegador").size(12).font(tokens.font_medium()),
+                horizontal_space(),
+                container(
+                    ui_text("Ctrl+Shift+O", tokens)
+                        .size(10)
+                        .color(tokens.text_muted),
+                )
+                .padding([1, 5])
+                .style(theme::shortcut_badge),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .style(theme::nav_item_button(self.browser.is_open()))
+        .on_press(Message::ToggleBrowser);
+
         let notes_btn = button(
             row![
                 icons::icon(
@@ -2146,6 +2300,7 @@ impl OrbitApp {
                 .style(theme::subtle_scrollbar),
             new_session_row,
             horizontal_rule(1).style(theme::subtle_rule),
+            browser_btn,
             notes_btn,
             settings_btn,
         ]
@@ -4880,6 +5035,7 @@ impl OrbitApp {
             AppShortcut::FindInFile => self.open_find_in_active_editor(),
             AppShortcut::ToggleExplorer => self.execute_command(Command::ToggleExplorer),
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
+            AppShortcut::ToggleBrowser => self.execute_command(Command::ToggleBrowser),
             AppShortcut::SelectTab(index) => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.select_tab_index(index);
@@ -4984,6 +5140,12 @@ impl OrbitApp {
                 }
                 self.persist_state();
             }
+            Command::ToggleBrowser => {
+                let opened = self.browser.toggle_open();
+                if opened {
+                    task = text_input::focus(text_input::Id::new("orbit-browser-address-input"));
+                }
+            }
             Command::OpenProjectNote => {
                 self.open_project_note_in_panel();
             }
@@ -5002,7 +5164,8 @@ impl OrbitApp {
                 self.reload_link_rules_from_disk();
             }
             Command::OpenProjectLink { url, .. } => {
-                self.open_web_url(&url, false);
+                let external = self.modifiers.shift();
+                self.open_web_url(&url, external);
             }
             Command::OpenWorkspaceFile { path, line } => {
                 task = self.open_file_in_active_workspace(path, line, None);
@@ -5723,8 +5886,8 @@ impl OrbitApp {
                     term.select_block_at_abs_line(abs_line);
                 }
             }
-            TerminalEvent::CtrlClick { col, row } => {
-                return self.open_path_link_from_terminal(session_id, col, row);
+            TerminalEvent::CtrlClick { col, row, shift } => {
+                return self.open_path_link_from_terminal(session_id, col, row, shift);
             }
         }
         Task::none()
@@ -6270,6 +6433,7 @@ impl OrbitApp {
         for pty in self.ptys.values() {
             pty.close();
         }
+        self.native_browser.shutdown();
         window::close(window_id)
     }
 
@@ -6447,11 +6611,13 @@ impl OrbitApp {
 
     /// Ctrl+click in a terminal: open any detected smart link (URL, AB#1234, #123,
     /// owner/repo#123, `path:line[:col]`, `[[note]]`, or custom `links.toml` rule) under the mouse.
+    /// Holding Shift (`Ctrl+Shift+click`) forces opening web URLs in the system browser.
     fn open_path_link_from_terminal(
         &mut self,
         session_id: SessionId,
         col: usize,
         row: usize,
+        external: bool,
     ) -> Task<Message> {
         let Some((line_text, char_col)) = self
             .terminals
@@ -6470,7 +6636,7 @@ impl OrbitApp {
             self.link_detector
                 .detect_at_char_col(&line_text, char_col, &self.active_link_context)
         {
-            return self.open_detected_link(detected.target, &base);
+            return self.open_detected_link(detected.target, &base, external);
         }
 
         // Fallback: allow opening arbitrary existing filenames under the cursor even without
@@ -6489,7 +6655,8 @@ impl OrbitApp {
     }
 
     /// Ctrl+click inside the text editor: open any smart link under the cursor on the clicked line.
-    fn open_link_from_editor(&mut self, file_id: FileId) -> Task<Message> {
+    /// Holding Shift (`Ctrl+Shift+click`) forces opening web URLs in the system browser.
+    fn open_link_from_editor(&mut self, file_id: FileId, external: bool) -> Task<Message> {
         let Some((line_text, col_idx, file_dir)) = self.editors.get(&file_id).map(|doc| {
             let (line_idx, col_idx) = doc.cursor_position();
             let text = doc
@@ -6521,7 +6688,7 @@ impl OrbitApp {
             });
 
         if let Some(link) = detected {
-            return self.open_detected_link(link.target, &file_dir);
+            return self.open_detected_link(link.target, &file_dir, external);
         }
         Task::none()
     }
@@ -6530,10 +6697,11 @@ impl OrbitApp {
         &mut self,
         target: LinkTarget,
         base_dir: &std::path::Path,
+        external: bool,
     ) -> Task<Message> {
         match target {
             LinkTarget::Url(url) => {
-                self.open_web_url(&url, true);
+                self.open_web_url(&url, external);
                 Task::none()
             }
             LinkTarget::File {
@@ -6575,12 +6743,73 @@ impl OrbitApp {
     }
 
     fn open_web_url(&mut self, url: &str, external: bool) {
-        match open_url(url, external) {
+        let normalized = match BrowserState::normalize_url(url) {
+            Ok(u) => u,
+            Err(err) => {
+                self.browser.error = Some(err.clone());
+                self.block_notice = Some(err);
+                return;
+            }
+        };
+
+        if !external && BrowserState::has_native_backend() {
+            if let Err(err) = self.browser.navigate(&normalized) {
+                self.browser.error = Some(err.clone());
+                self.block_notice = Some(err);
+                return;
+            }
+            self.browser.set_open(true);
+            self.dispatch_browser_url(&normalized);
+            return;
+        }
+
+        if !external {
+            let _ = self.browser.navigate(&normalized);
+        }
+
+        match open_url(&normalized, true) {
             Ok(()) => {
-                self.block_notice = Some(format!("Abrindo link: {url}"));
+                let msg = format!("Abrindo no navegador do sistema: {normalized}");
+                self.browser.notice = Some(msg.clone());
+                self.browser.error = None;
+                self.block_notice = Some(msg);
             }
             Err(err) => {
+                self.browser.error = Some(err.clone());
                 self.block_notice = Some(err);
+            }
+        }
+    }
+
+    fn dispatch_browser_url(&mut self, normalized_url: &str) {
+        if BrowserState::has_native_backend() {
+            match self.native_browser.open_or_navigate(normalized_url) {
+                Ok(()) => {
+                    self.browser.set_native_window_visible(true);
+                    self.browser.error = None;
+                    let msg = format!("Abrindo no navegador integrado: {normalized_url}");
+                    self.browser.notice = Some(msg.clone());
+                    self.block_notice = Some(msg);
+                }
+                Err(err) => {
+                    // Fallback to system browser if WebView2 runtime is missing or failed.
+                    let _ = open_url(normalized_url, true);
+                    self.browser.error = Some(err.clone());
+                    self.block_notice = Some(err);
+                }
+            }
+        } else {
+            match open_url(normalized_url, true) {
+                Ok(()) => {
+                    let msg = format!("Abrindo no navegador do sistema: {normalized_url}");
+                    self.browser.notice = Some(msg.clone());
+                    self.browser.error = None;
+                    self.block_notice = Some(msg);
+                }
+                Err(err) => {
+                    self.browser.error = Some(err.clone());
+                    self.block_notice = Some(err);
+                }
             }
         }
     }
@@ -7519,6 +7748,326 @@ impl OrbitApp {
             .into()
     }
 
+    fn view_browser_panel(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let has_native = BrowserState::has_native_backend();
+
+        let mode_badge = container(
+            ui_text(if has_native { "WebView2" } else { "Externo" }, tokens)
+                .size(10)
+                .color(if has_native {
+                    tokens.accent
+                } else {
+                    tokens.text_muted
+                }),
+        )
+        .padding([1, 6])
+        .style(theme::shortcut_badge);
+
+        let header = row![
+            icons::icon(Icon::Globe, 14.0, tokens.accent),
+            text("NAVEGADOR")
+                .size(11)
+                .font(tokens.font_semibold())
+                .color(tokens.text_secondary),
+            mode_badge,
+            horizontal_space(),
+            button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                .padding([4, 5])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::ToggleBrowser),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let back_btn = {
+            let b = button(icons::icon(
+                Icon::ChevronLeft,
+                13.0,
+                if self.browser.can_go_back() {
+                    tokens.text_primary
+                } else {
+                    tokens.text_muted
+                },
+            ))
+            .padding([5, 6])
+            .style(theme::icon_ghost_button);
+            if self.browser.can_go_back() {
+                b.on_press(Message::BrowserBack)
+            } else {
+                b
+            }
+        };
+
+        let forward_btn = {
+            let b = button(icons::icon(
+                Icon::ChevronRight,
+                13.0,
+                if self.browser.can_go_forward() {
+                    tokens.text_primary
+                } else {
+                    tokens.text_muted
+                },
+            ))
+            .padding([5, 6])
+            .style(theme::icon_ghost_button);
+            if self.browser.can_go_forward() {
+                b.on_press(Message::BrowserForward)
+            } else {
+                b
+            }
+        };
+
+        let reload_btn = {
+            let enabled = self.browser.current_url().is_some();
+            let b = button(icons::icon(
+                Icon::Refresh,
+                12.0,
+                if enabled {
+                    tokens.text_primary
+                } else {
+                    tokens.text_muted
+                },
+            ))
+            .padding([5, 6])
+            .style(theme::icon_ghost_button);
+            if enabled {
+                b.on_press(Message::BrowserReload)
+            } else {
+                b
+            }
+        };
+
+        let address_input = text_input("https://...", &self.browser.address_input)
+            .id(text_input::Id::new("orbit-browser-address-input"))
+            .on_input(Message::BrowserAddressChanged)
+            .on_submit(Message::BrowserNavigateSubmit)
+            .padding([5, 8])
+            .size(12)
+            .width(Length::Fill)
+            .style(theme::command_input_style);
+
+        let external_btn = button(icons::icon(Icon::ExternalLink, 12.0, tokens.text_secondary))
+            .padding([5, 6])
+            .style(theme::icon_ghost_button)
+            .on_press(Message::BrowserOpenExternalCurrent);
+
+        let nav_bar = row![
+            back_btn,
+            forward_btn,
+            reload_btn,
+            address_input,
+            external_btn
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
+        let mut body = column![].spacing(10);
+
+        if let Some(ref err) = self.browser.error {
+            body = body.push(
+                container(ui_text(err, tokens).size(11).color(tokens.danger))
+                    .width(Length::Fill)
+                    .padding([6, 8])
+                    .style(theme::settings_section_card),
+            );
+        } else if let Some(ref notice) = self.browser.notice {
+            body = body.push(
+                container(
+                    ui_text(notice, tokens)
+                        .size(11)
+                        .color(tokens.text_secondary),
+                )
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(theme::settings_section_card),
+            );
+        }
+
+        if has_native {
+            let status_title = self
+                .browser
+                .page_title()
+                .or_else(|| self.browser.current_url())
+                .unwrap_or("Nenhuma página aberta");
+            let status_sub = if self.browser.is_native_window_visible() {
+                "Janela nativa WebView2 ativa. Shift+clique abre no navegador do sistema."
+            } else if self.native_browser.is_running() {
+                "Janela WebView2 oculta em segundo plano."
+            } else {
+                "Digite uma URL ou clique em um link para abrir no WebView2."
+            };
+
+            let mut actions = row![].spacing(6);
+            if self.browser.current_url().is_some() {
+                actions = actions.push(
+                    button(ui_text("Focar janela", tokens).size(11))
+                        .padding([4, 9])
+                        .style(theme::primary_button)
+                        .on_press(Message::BrowserShowNativeWindow),
+                );
+                if self.browser.is_native_window_visible() {
+                    actions = actions.push(
+                        button(ui_text("Ocultar", tokens).size(11))
+                            .padding([4, 9])
+                            .style(theme::secondary_button)
+                            .on_press(Message::BrowserHideNativeWindow),
+                    );
+                }
+            }
+
+            body = body.push(
+                container(
+                    column![
+                        text(status_title)
+                            .size(12)
+                            .font(tokens.font_semibold())
+                            .color(tokens.text_primary),
+                        ui_text(status_sub, tokens)
+                            .size(11)
+                            .color(tokens.text_muted),
+                        actions,
+                    ]
+                    .spacing(6),
+                )
+                .width(Length::Fill)
+                .padding(10)
+                .style(theme::settings_section_card),
+            );
+        } else {
+            body = body.push(
+                container(
+                    column![
+                        text("Modo navegador do sistema")
+                            .size(12)
+                            .font(tokens.font_semibold())
+                            .color(tokens.text_primary),
+                        ui_text(
+                            "WebView2 integrado está ativo no build Windows (--features browser). Neste ambiente, URLs abrem no navegador padrão do sistema e ficam registradas no histórico abaixo.",
+                            tokens,
+                        )
+                        .size(11)
+                        .color(tokens.text_muted),
+                    ]
+                    .spacing(5),
+                )
+                .width(Length::Fill)
+                .padding(10)
+                .style(theme::settings_section_card),
+            );
+        }
+
+        // Workspace quick links
+        let ws_links: Vec<(String, String)> = self
+            .active_workspace()
+            .map(|w| {
+                w.project_links
+                    .iter()
+                    .map(|l| (l.name.clone(), l.url.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if !ws_links.is_empty() {
+            let mut links_col = column![text("LINKS DO PROJETO")
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted)]
+            .spacing(4);
+
+            for (name, url) in ws_links {
+                links_col = links_col.push(
+                    button(
+                        row![
+                            icons::icon(Icon::Link, 12.0, tokens.accent),
+                            column![
+                                text(name)
+                                    .size(11)
+                                    .font(tokens.font_medium())
+                                    .color(tokens.text_primary),
+                                ui_text(url.clone(), tokens)
+                                    .size(10)
+                                    .color(tokens.text_muted),
+                            ]
+                            .spacing(1),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .style(theme::nav_item_button(false))
+                    .on_press(Message::BrowserNavigateUrl(url)),
+                );
+            }
+            body = body.push(links_col);
+        }
+
+        // Session navigation history
+        let recent = self.browser.recent_history();
+        let mut hist_col = column![text("HISTÓRICO DA SESSÃO")
+            .size(10)
+            .font(tokens.font_semibold())
+            .color(tokens.text_muted)]
+        .spacing(4);
+
+        if recent.is_empty() {
+            hist_col = hist_col.push(
+                ui_text("Nenhuma página visitada nesta sessão.", tokens)
+                    .size(11)
+                    .color(tokens.text_muted),
+            );
+        } else {
+            for (idx, url, is_current) in recent {
+                hist_col = hist_col.push(
+                    button(
+                        row![
+                            icons::icon(
+                                Icon::Globe,
+                                11.0,
+                                if is_current {
+                                    tokens.accent
+                                } else {
+                                    tokens.text_muted
+                                },
+                            ),
+                            ui_text(url, tokens).size(11).color(if is_current {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_secondary
+                            }),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .style(theme::nav_item_button(is_current))
+                    .on_press(Message::BrowserSelectHistory(idx)),
+                );
+            }
+        }
+        body = body.push(hist_col);
+
+        let content = column![
+            header,
+            nav_bar,
+            horizontal_rule(1).style(theme::subtle_rule),
+            scrollable(body)
+                .height(Length::Fill)
+                .style(theme::subtle_scrollbar),
+        ]
+        .spacing(8)
+        .padding(12)
+        .height(Length::Fill);
+
+        container(content)
+            .width(Length::Fixed(340.0))
+            .height(Length::Fill)
+            .style(theme::sidebar_container)
+            .into()
+    }
+
     fn active_workspace(&self) -> Option<&Workspace> {
         self.workspaces
             .iter()
@@ -7575,6 +8124,7 @@ impl Drop for OrbitApp {
         for pty in self.ptys.values() {
             pty.close();
         }
+        self.native_browser.shutdown();
     }
 }
 

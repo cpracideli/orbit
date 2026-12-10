@@ -56,6 +56,7 @@ pub enum TerminalEvent {
     CtrlClick {
         col: usize,
         row: usize,
+        shift: bool,
     },
 }
 
@@ -237,7 +238,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     {
                         shell.publish((self.on_event)(
                             session_id,
-                            TerminalEvent::CtrlClick { col, row },
+                            TerminalEvent::CtrlClick {
+                                col,
+                                row,
+                                shift: state.modifiers.shift(),
+                            },
                         ));
                         return event::Status::Captured;
                     }

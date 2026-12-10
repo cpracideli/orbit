@@ -43,6 +43,7 @@ pub enum Icon {
     Sidebar,
     Link,
     ExternalLink,
+    Globe,
 }
 
 #[cfg(test)]
@@ -84,6 +85,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Sidebar,
     Icon::Link,
     Icon::ExternalLink,
+    Icon::Globe,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -648,6 +650,25 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&box_path, stroke);
                 frame.stroke(&arrow, stroke);
             }
+            Icon::Globe => {
+                let circle = Path::circle(p(8.0, 8.0), 5.6 * scale);
+                let meridian = Path::new(|b| {
+                    b.ellipse(path::arc::Elliptical {
+                        center: p(8.0, 8.0),
+                        radii: Vector::new(2.5 * scale, 5.6 * scale),
+                        rotation: Radians(0.0),
+                        start_angle: Radians(0.0),
+                        end_angle: Radians(std::f32::consts::TAU),
+                    });
+                });
+                let equator = Path::new(|b| {
+                    b.move_to(p(2.6, 8.0));
+                    b.line_to(p(13.4, 8.0));
+                });
+                frame.stroke(&circle, stroke);
+                frame.stroke(&meridian, stroke);
+                frame.stroke(&equator, stroke);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -729,7 +750,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 37);
+        assert_eq!(ALL_ICONS.len(), 38);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

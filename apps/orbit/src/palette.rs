@@ -39,6 +39,7 @@ pub enum Command {
     FindInFile,
     ToggleExplorer,
     ToggleNotes,
+    ToggleBrowser,
     OpenProjectNote,
     OpenDailyNote,
     CreateNote,
@@ -252,6 +253,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Notes",
         shortcut: Some("Ctrl+Shift+N"),
         keywords: "notes notas vault obsidian markdown wikilink backlinks tags painel",
+    },
+    StaticCommand {
+        command: Command::ToggleBrowser,
+        title: "Alternar navegador integrado",
+        category: "Browser",
+        shortcut: Some("Ctrl+Shift+O"),
+        keywords: "browser navegador web webview2 url links abrir painel",
     },
     StaticCommand {
         command: Command::OpenProjectNote,

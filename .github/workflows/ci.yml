@@ -62,8 +62,11 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Check Windows with browser feature
+        run: cargo check --package orbit --features browser
+
       - name: Build release binary
-        run: cargo build --release --package orbit
+        run: cargo build --release --package orbit --features browser
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v6
