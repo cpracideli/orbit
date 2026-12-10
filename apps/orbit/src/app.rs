@@ -25,10 +25,11 @@ use orbit_core::{
     save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
     BackgroundScope, BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo,
     HexColor, LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession,
-    PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, ResolvedTheme,
-    Session, SessionId, SessionKind, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher,
-    Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
+    PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink,
+    RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog,
+    ThemeExportFormat, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext,
+    DEFAULT_THEME_ID, LIGHT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME,
+    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -47,7 +48,7 @@ use crate::icons::{self, Icon};
 use crate::links::{normalize_web_url, open_url};
 use crate::notes_panel::NotesPanel;
 use crate::palette::{Command, CommandPalette};
-use crate::remote::{RemoteMsg, RemoteState};
+use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab};
 use crate::terminal::{
@@ -57,6 +58,7 @@ use crate::theme::{self, ThemeTokens};
 use crate::theme_editor::{
     ThemeEditorInlineAction, ThemeEditorMessage, ThemeEditorState, ThemeIoPanel,
 };
+use orbit_remote_client::DesktopEvent;
 
 /// Top padding (px) inside the editor widget; the line-number gutter mirrors it.
 const EDITOR_PADDING_TOP: f32 = 10.0;
@@ -352,8 +354,17 @@ struct PendingSessionRestore {
 impl OrbitApp {
     pub fn new() -> (Self, Task<Message>) {
         let storage = OrbitStorage::default_store();
-        let config = storage.load_config();
-        let remote = RemoteState::load(storage.config_dir());
+        let mut config = storage.load_config();
+        let mut remote = RemoteState::load(storage.config_dir());
+        if config.remote.relay_url.is_empty() && !remote.settings.relay_url.is_empty() {
+            config.remote.relay_url = remote.settings.relay_url.clone();
+            if let Err(err) = storage.save_config(&config) {
+                remote.save_error = Some(format!(
+                    "Não foi possível migrar config.toml do Remoto: {err}"
+                ));
+            }
+        }
+        remote.configure(&config.remote);
         let themes_dir = storage.themes_dir();
         let theme_catalog = ThemeCatalog::load_or_seed(&themes_dir);
         let theme_watcher = ThemeWatcher::new(&themes_dir);
@@ -882,13 +893,45 @@ impl OrbitApp {
                 return self.handle_theme_editor_message(editor_msg);
             }
             Message::Remote(msg) => {
+                if matches!(msg, RemoteMsg::OpenSettings) {
+                    self.settings_open = true;
+                    self.sync_terminal_focus();
+                    return Task::none();
+                }
+                if matches!(msg, RemoteMsg::CopyPairingLink) {
+                    if let crate::remote::PairingUi::Showing { offer, .. } = &self.remote.pairing {
+                        return iced::clipboard::write(offer.pairing_url.clone());
+                    }
+                }
+                let protocol_message = match &msg {
+                    RemoteMsg::Worker(
+                        generation,
+                        WorkerEvent::Event(DesktopEvent::MessageReceived { device_id, message }),
+                    ) if self.remote.accepts_generation(*generation) => {
+                        Some((device_id.clone(), message.clone()))
+                    }
+                    _ => None,
+                };
                 let (workspaces, trackers) = (&self.workspaces, &self.agent_trackers);
                 let snapshot = || {
                     crate::remote::workspace_summaries(workspaces, |id| {
                         trackers.get(&id).map(AgentStateMachine::status)
                     })
                 };
-                return self.remote.update(msg, snapshot).map(Message::Remote);
+                let old_url = self.config.remote.relay_url.clone();
+                let mut tasks = vec![self.remote.update(msg, snapshot).map(Message::Remote)];
+                let next_url = self.remote.settings.relay_url.clone();
+                if next_url != old_url {
+                    self.config.remote.relay_url = next_url;
+                    if let Err(err) = self.storage.save_config(&self.config) {
+                        self.remote.save_error =
+                            Some(format!("Não foi possível salvar config.toml: {err}"));
+                    }
+                }
+                if let Some((device_id, message)) = protocol_message {
+                    tasks.push(self.handle_remote_message(device_id, message));
+                }
+                return Task::batch(tasks);
             }
             Message::BackgroundImage(bg_msg) => {
                 return self.handle_background_image_message(bg_msg);
@@ -1012,6 +1055,31 @@ impl OrbitApp {
             }
             Message::AgentStatusTick => {
                 self.tick_agent_statuses();
+                let mut remote_tasks = Vec::new();
+                let statuses: Vec<(String, RemoteAgentStatus)> = self
+                    .agent_trackers
+                    .iter()
+                    .map(|(session_id, tracker)| {
+                        (
+                            session_id.to_string(),
+                            RemoteAgentStatus::from(tracker.status()),
+                        )
+                    })
+                    .collect();
+                for (session_id, status) in statuses {
+                    for (device_id, message) in
+                        self.remote.status_notifications(&session_id, status)
+                    {
+                        remote_tasks.push(
+                            self.remote
+                                .send_task(device_id, message)
+                                .map(Message::Remote),
+                        );
+                    }
+                }
+                if !remote_tasks.is_empty() {
+                    return Task::batch(remote_tasks);
+                }
             }
             Message::FocusAgentNotification(session_id) => {
                 self.focus_session_anywhere(session_id);
@@ -2978,9 +3046,12 @@ impl OrbitApp {
         .style(theme::status_bar_button)
         .on_press(Message::PaletteOpen);
 
-        let right_group = row![ai_item, agents_item, palette_hint]
+        let mut right_group = row![ai_item, agents_item, palette_hint]
             .spacing(10)
             .align_y(Alignment::Center);
+        if let Some(remote_item) = crate::remote_settings::status_indicator(&self.remote, tokens) {
+            right_group = right_group.push(remote_item.map(Message::Remote));
+        }
 
         let content = row![left_group, horizontal_space(), right_group]
             .width(Length::Fill)
@@ -6499,6 +6570,230 @@ impl OrbitApp {
         }
     }
 
+    fn handle_remote_message(
+        &mut self,
+        device_id: String,
+        message: RemoteMessage,
+    ) -> Task<Message> {
+        match message {
+            RemoteMessage::Hello { .. } => self.send_remote_message(
+                device_id,
+                RemoteMessage::Hello {
+                    version: orbit_core::remote::PROTOCOL_VERSION,
+                    device_name: self
+                        .config
+                        .remote
+                        .desktop_name
+                        .clone()
+                        .unwrap_or_else(|| "Orbit Desktop".to_string()),
+                },
+            ),
+            RemoteMessage::Ping { nonce } => {
+                self.send_remote_message(device_id, RemoteMessage::Pong { nonce })
+            }
+            RemoteMessage::ListWorkspaces => {
+                let workspaces = crate::remote::workspace_summaries(&self.workspaces, |id| {
+                    self.agent_trackers.get(&id).map(AgentStateMachine::status)
+                });
+                self.send_remote_message(device_id, RemoteMessage::Workspaces { workspaces })
+            }
+            RemoteMessage::Subscribe { session_id, window } => {
+                let parsed = session_id.parse::<SessionId>().ok();
+                if parsed
+                    .is_some_and(|id| self.session_ref(id).is_some() && self.ptys.contains_key(&id))
+                {
+                    self.remote
+                        .subscribe_terminal(&device_id, &session_id, window);
+                    Task::none()
+                } else {
+                    self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::SESSION_NOT_FOUND.to_string(),
+                            message: "The requested session is not running.".to_string(),
+                        },
+                    )
+                }
+            }
+            RemoteMessage::Ack { session_id, seq } => {
+                let tasks: Vec<Task<Message>> = self
+                    .remote
+                    .acknowledge_terminal(&device_id, &session_id, seq)
+                    .into_iter()
+                    .map(|message| self.send_remote_message(device_id.clone(), message))
+                    .collect();
+                Task::batch(tasks)
+            }
+            RemoteMessage::Input { session_id, data } => {
+                if data.len() > 64 * 1024 {
+                    return self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
+                            message: "Terminal input exceeds 64 KiB.".to_string(),
+                        },
+                    );
+                }
+                let parsed = session_id.parse::<SessionId>().ok();
+                if let Some(id) = parsed
+                    .filter(|id| self.session_ref(*id).is_some() && self.ptys.contains_key(id))
+                {
+                    self.write_to_pty(id, data.as_bytes());
+                    Task::none()
+                } else {
+                    self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::SESSION_NOT_FOUND.to_string(),
+                            message: "The requested session is not running.".to_string(),
+                        },
+                    )
+                }
+            }
+            RemoteMessage::StartAgent {
+                workspace_id,
+                prompt,
+                provider,
+            } => {
+                if prompt.trim().is_empty() || prompt.len() > 8192 {
+                    return self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
+                            message: "Agent prompt must contain 1 to 8192 bytes.".to_string(),
+                        },
+                    );
+                }
+                let Some(workspace_id) = workspace_id.parse::<WorkspaceId>().ok() else {
+                    return self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND.to_string(),
+                            message: "The requested workspace does not exist.".to_string(),
+                        },
+                    );
+                };
+                let provider = provider.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let agent = self.detected_agents.iter().find(|agent| {
+                    agent.is_available()
+                        && provider.is_some_and(|value| {
+                            agent.name.eq_ignore_ascii_case(value)
+                                || agent.kind.binary().eq_ignore_ascii_case(value)
+                                || agent.kind.tab_title().eq_ignore_ascii_case(value)
+                        })
+                });
+                let kind = match (provider, agent) {
+                    (Some(_), Some(agent)) => agent.kind,
+                    (Some(_), None) => {
+                        return self.send_remote_message(
+                            device_id,
+                            RemoteMessage::Error {
+                                code: orbit_core::remote::error_codes::INVALID_PAYLOAD.to_string(),
+                                message: "The requested agent provider is unavailable.".to_string(),
+                            },
+                        );
+                    }
+                    (None, _) => {
+                        let Some(agent) = self
+                            .detected_agents
+                            .iter()
+                            .find(|agent| agent.is_available())
+                        else {
+                            return self.send_remote_message(
+                                device_id,
+                                RemoteMessage::Error {
+                                    code: orbit_core::remote::error_codes::INTERNAL_ERROR
+                                        .to_string(),
+                                    message: "No agent provider is available.".to_string(),
+                                },
+                            );
+                        };
+                        agent.kind
+                    }
+                };
+                match self.start_remote_agent(workspace_id, kind, &prompt) {
+                    Ok(session_id) => self.send_remote_message(
+                        device_id,
+                        RemoteMessage::AgentStatus {
+                            session_id: session_id.to_string(),
+                            status: RemoteAgentStatus::Running,
+                            detail: Some("Agent session started".to_string()),
+                        },
+                    ),
+                    Err(message) => self.send_remote_message(
+                        device_id,
+                        RemoteMessage::Error {
+                            code: orbit_core::remote::error_codes::INTERNAL_ERROR.to_string(),
+                            message,
+                        },
+                    ),
+                }
+            }
+            RemoteMessage::ApprovalDecision { id, .. } => self.send_remote_message(
+                device_id,
+                RemoteMessage::Error {
+                    code: orbit_core::remote::error_codes::APPROVAL_NOT_FOUND.to_string(),
+                    message: format!("No pending approval exists for {id}."),
+                },
+            ),
+            _ => Task::none(),
+        }
+    }
+
+    fn send_remote_message(&self, device_id: String, message: RemoteMessage) -> Task<Message> {
+        self.remote
+            .send_task(device_id, message)
+            .map(Message::Remote)
+    }
+
+    fn start_remote_agent(
+        &mut self,
+        workspace_id: WorkspaceId,
+        kind: AgentKind,
+        prompt: &str,
+    ) -> Result<SessionId, String> {
+        let binary_path = self
+            .detected_agents
+            .iter()
+            .find(|agent| agent.kind == kind && agent.is_available())
+            .and_then(|agent| agent.resolved_path.clone())
+            .ok_or_else(|| format!("Agent '{}' is unavailable.", kind.binary()))?;
+        let (session_id, cwd) = {
+            let workspace = self
+                .workspaces
+                .iter_mut()
+                .find(|workspace| workspace.id == workspace_id)
+                .ok_or_else(|| "The requested workspace does not exist.".to_string())?;
+            let cwd = workspace.cwd.clone();
+            let session_id = workspace.add_agent_session(kind);
+            (session_id, cwd)
+        };
+        self.session_display_modes
+            .insert(session_id, DisplayMode::Raw);
+        self.init_agent_runtime(session_id, kind, binary_path, cwd);
+        if !self.ptys.contains_key(&session_id) {
+            self.agent_trackers.remove(&session_id);
+            self.session_display_modes.remove(&session_id);
+            self.session_status.remove(&session_id);
+            self.terminals.remove(&session_id);
+            if let Some(workspace) = self
+                .workspaces
+                .iter_mut()
+                .find(|workspace| workspace.id == workspace_id)
+            {
+                workspace.remove_session(session_id);
+            }
+            return Err(format!("Could not start agent '{}'.", kind.binary()));
+        }
+        self.workspace_tabs
+            .entry(workspace_id)
+            .or_default()
+            .open_tab(session_id, kind.tab_title());
+        self.write_to_pty(session_id, format!("{}\n", prompt.trim()).as_bytes());
+        self.persist_state();
+        Ok(session_id)
+    }
+
     fn persist_config(&self) {
         let _ = self.storage.save_config(&self.config);
     }
@@ -7225,6 +7520,17 @@ impl OrbitApp {
             }
 
             if !raw_bytes.is_empty() {
+                let session_key = session_id.to_string();
+                for (device_id, message) in self
+                    .remote
+                    .publish_terminal_output(&session_key, &raw_bytes)
+                {
+                    tasks.push(
+                        self.remote
+                            .send_task(device_id, message)
+                            .map(Message::Remote),
+                    );
+                }
                 if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
                     tracker.on_output(&raw_bytes, Utc::now());
                 }

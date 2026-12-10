@@ -23,6 +23,7 @@ fn status_color(status: &ConnectionStatus, tokens: ThemeTokens) -> Color {
         ConnectionStatus::Off => tokens.text_muted,
         ConnectionStatus::Connecting { .. } => tokens.text_secondary,
         ConnectionStatus::Connected => tokens.success,
+        ConnectionStatus::Reconnecting { .. } => tokens.text_secondary,
         ConnectionStatus::Error { .. } => tokens.warning,
     }
 }
@@ -54,24 +55,27 @@ pub fn status_indicator<'a>(
         ConnectionStatus::Connected => tokens.text_secondary,
         _ => color,
     };
-    let mut content = row![
+    let remote_label = if state.status == ConnectionStatus::Connected {
+        format!("Remoto ({})", state.connected_count())
+    } else {
+        "Remoto".to_string()
+    };
+    let content = row![
         dot(dot_color, 6.0),
-        text("Remoto").size(11).font(tokens.font_medium()),
+        text(remote_label).size(11).font(tokens.font_medium()),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    if state.status == ConnectionStatus::Connected {
-        content = content.push(
-            text(state.connected_count().to_string())
-                .size(11)
-                .font(tokens.font_medium()),
-        );
-    }
     Some(
-        container(content)
-            .padding([3, 8])
-            .style(theme::status_badge(color))
-            .into(),
+        button(
+            container(content)
+                .padding([3, 8])
+                .style(theme::status_badge(color)),
+        )
+        .padding(0)
+        .style(theme::status_bar_button)
+        .on_press(RemoteMsg::OpenSettings)
+        .into(),
     )
 }
 
@@ -79,16 +83,24 @@ pub fn status_indicator<'a>(
 pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
     let color = status_color(&state.status, tokens);
     let header = row![
-        text("REMOTO")
+        text("ACESSO REMOTO")
             .size(10)
             .font(tokens.font_semibold())
             .color(tokens.text_muted),
         container(
             row![
                 dot(color, 6.0),
-                text(state.status.label())
-                    .size(10)
-                    .font(tokens.font_medium()),
+                text(format!(
+                    "{}{}",
+                    state.status.label(),
+                    if state.status == ConnectionStatus::Connected {
+                        format!(" · {} dispositivo(s)", state.connected_count())
+                    } else {
+                        String::new()
+                    }
+                ))
+                .size(10)
+                .font(tokens.font_medium()),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -100,20 +112,37 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
     .spacing(6)
     .align_y(Alignment::Center);
 
-    let url_input = text_input("https://relay.exemplo.com", &state.url_input)
-        .id(text_input::Id::new("orbit-settings-remote-url"))
-        .on_input(RemoteMsg::UrlInputChanged)
-        .on_submit(RemoteMsg::ApplyUrl)
-        .font(tokens.font_regular())
-        .padding([7, 10])
-        .size(13)
-        .style(theme::command_input_style);
+    let url_input = text_input(
+        "https://relay.seu-dominio.com (vazio = desligado)",
+        &state.url_input,
+    )
+    .id(text_input::Id::new("orbit-settings-remote-url"))
+    .on_input(RemoteMsg::UrlInputChanged)
+    .on_submit(RemoteMsg::ApplyUrl)
+    .font(tokens.font_regular())
+    .padding([7, 10])
+    .size(13)
+    .style(theme::command_input_style);
     let url_row = row![
         url_input,
         button(label("Aplicar", tokens).size(12))
             .padding([7, 12])
             .style(theme::secondary_button)
             .on_press(RemoteMsg::ApplyUrl),
+        button(
+            label(
+                if state.is_enabled() {
+                    "Desligar"
+                } else {
+                    "Limpar"
+                },
+                tokens
+            )
+            .size(12)
+        )
+        .padding([7, 10])
+        .style(theme::secondary_button)
+        .on_press(RemoteMsg::ClearUrl),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -210,6 +239,22 @@ fn view_pairing<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, 
                     } else {
                         tokens.text_secondary
                     }),
+                label(
+                    format!(
+                        "Até {}",
+                        offer
+                            .expires_at
+                            .with_timezone(&chrono::Local)
+                            .format("%H:%M:%S")
+                    ),
+                    tokens,
+                )
+                .size(10)
+                .color(tokens.text_muted),
+                button(label("Copiar link", tokens).size(12))
+                    .padding([6, 12])
+                    .style(theme::secondary_button)
+                    .on_press(RemoteMsg::CopyPairingLink),
                 button(label("Cancelar", tokens).size(12))
                     .padding([6, 12])
                     .style(theme::secondary_button)
@@ -289,10 +334,11 @@ fn device_row<'a>(
         .paired_at
         .with_timezone(&chrono::Local)
         .format("%d/%m/%Y %H:%M");
+    let short_id = device.device_id.chars().take(8).collect::<String>();
     let subtitle = if online {
-        format!("Conectado · pareado em {paired}")
+        format!("{short_id} · Conectado · pareado em {paired}")
     } else {
-        format!("Pareado em {paired}")
+        format!("{short_id} · Pareado em {paired}")
     };
     row![
         dot(

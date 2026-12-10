@@ -8,21 +8,24 @@
 //! status, approvals and StartAgent. For now only Hello, Ping and
 //! ListWorkspaces are answered; every other message is logged and ignored.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine;
 use chrono::{DateTime, Utc};
 use iced::futures::{SinkExt, Stream};
 use iced::{Subscription, Task};
+#[cfg(test)]
+use orbit_core::remote::PROTOCOL_VERSION;
 use orbit_core::remote::{
-    RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,
-    RemoteWorkspaceSummary, PROTOCOL_VERSION,
+    CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,
+    RemoteWorkspaceSummary,
 };
-use orbit_core::{AgentStatus, SessionId, Workspace};
+use orbit_core::{AgentStatus, RemoteConfig, SessionId, Workspace};
 use orbit_remote_client::{
     to_ws_endpoint, ClientError, DesktopEvent, DesktopHandle, DesktopIdentity, PairedDevice,
     PairingOffer,
@@ -33,16 +36,20 @@ use serde::{Deserialize, Serialize};
 /// File (inside the Orbit config dir) holding relay URL, identity and devices.
 pub const REMOTE_FILE_NAME: &str = "remote.json";
 /// Name the desktop announces in `Hello` replies.
+#[cfg(test)]
 const DESKTOP_HELLO_NAME: &str = "Orbit Desktop";
 const MAX_BACKOFF_SECS: u64 = 30;
 const MAX_ERROR_CHARS: usize = 90;
+const MAX_TERMINAL_QUEUE: usize = 256;
+const MAX_TERMINAL_CHUNK: usize = 8 * 1024;
 
 /// Persisted Orbit Remote settings (`remote.json`, mode 0600 on Unix because
 /// it contains the desktop's static private key).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RemoteSettings {
-    /// Relay base URL (`https://...`); empty means Orbit Remote is off.
-    #[serde(default)]
+    /// Legacy-only field, read for migration from earlier Orbit Remote builds.
+    /// The relay URL now belongs in `config.toml` (`AppConfig.remote`).
+    #[serde(default, skip_serializing)]
     pub relay_url: String,
     /// Desktop static identity, generated the first time a relay is set.
     #[serde(default)]
@@ -59,27 +66,18 @@ impl RemoteSettings {
 
     /// Loads settings, defaulting only when the file does not exist.
     pub fn load(path: &Path) -> io::Result<Self> {
-        let raw = match std::fs::read_to_string(path) {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(err) => return Err(err),
-        };
-        serde_json::from_str::<Self>(&raw)
-            .map(Self::sanitized)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let storage = orbit_core::OrbitStorage::new(parent);
+        match storage.load_remote::<Self>()? {
+            Some(settings) => Ok(settings.sanitized()),
+            None => Ok(Self::default()),
+        }
     }
 
     /// Atomically writes settings and restricts permissions to the owner.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(self)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
-        orbit_core::atomic_write(path, &bytes)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
-        Ok(())
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        orbit_core::OrbitStorage::new(parent).save_remote(self)
     }
 
     fn sanitized(mut self) -> Self {
@@ -121,6 +119,7 @@ pub enum ConnectionStatus {
     Off,
     Connecting { attempt: u32 },
     Connected,
+    Reconnecting { attempt: u32 },
     Error { message: String },
 }
 
@@ -130,6 +129,7 @@ impl ConnectionStatus {
             Self::Off => "Desligado",
             Self::Connecting { .. } => "Conectando",
             Self::Connected => "Conectado",
+            Self::Reconnecting { .. } => "Reconectando",
             Self::Error { .. } => "Erro",
         }
     }
@@ -192,6 +192,9 @@ pub enum WorkerEvent {
 pub enum RemoteMsg {
     UrlInputChanged(String),
     ApplyUrl,
+    ClearUrl,
+    CopyPairingLink,
+    OpenSettings,
     Worker(u64, WorkerEvent),
     RequestPairing,
     PairingReady(u64, Result<PairingOffer, String>),
@@ -215,6 +218,8 @@ pub struct RemoteState {
     pub(crate) connected: BTreeSet<String>,
     pub(crate) pairing: PairingUi,
     pub(crate) now: DateTime<Utc>,
+    output_windows: HashMap<(String, String), CreditWindow>,
+    reported_agent_status: HashMap<String, RemoteAgentStatus>,
 }
 
 impl RemoteState {
@@ -230,11 +235,14 @@ impl RemoteState {
             ),
         };
         let needs_identity = settings.is_enabled() && settings.identity.is_none();
+        let migrate_legacy_url = !settings.relay_url.is_empty();
         let mut state = Self::with_settings(path, settings);
         state.save_error = load_error;
         if needs_identity {
             // Hand-edited remote.json with only a relay URL: create the identity now.
             state.settings.identity = Some(DesktopIdentity::generate());
+        }
+        if needs_identity || migrate_legacy_url {
             state.persist();
         }
         state
@@ -259,7 +267,23 @@ impl RemoteState {
             connected: BTreeSet::new(),
             pairing: PairingUi::Idle,
             now: Utc::now(),
+            output_windows: HashMap::new(),
+            reported_agent_status: HashMap::new(),
         }
+    }
+
+    pub fn configure(&mut self, config: &RemoteConfig) {
+        self.settings.relay_url = config.relay_url.clone();
+        self.url_input = self.settings.relay_url.clone();
+        if self.settings.is_enabled() && self.settings.identity.is_none() {
+            self.settings.identity = Some(DesktopIdentity::generate());
+            self.persist();
+        }
+        self.status = if self.settings.is_enabled() {
+            ConnectionStatus::Connecting { attempt: 0 }
+        } else {
+            ConnectionStatus::Off
+        };
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -272,6 +296,104 @@ impl RemoteState {
 
     pub fn connected_count(&self) -> usize {
         self.connected.len()
+    }
+
+    pub fn accepts_generation(&self, generation: u64) -> bool {
+        generation == self.generation
+    }
+
+    pub fn subscribe_terminal(&mut self, device_id: &str, session_id: &str, window: u32) {
+        let window = window.clamp(1, 128);
+        self.output_windows.insert(
+            (device_id.to_string(), session_id.to_string()),
+            CreditWindow::new(window),
+        );
+    }
+
+    pub fn acknowledge_terminal(
+        &mut self,
+        device_id: &str,
+        session_id: &str,
+        seq: u64,
+    ) -> Vec<RemoteMessage> {
+        let key = (device_id.to_string(), session_id.to_string());
+        self.output_windows
+            .get_mut(&key)
+            .map(|window| {
+                window
+                    .on_ack(seq)
+                    .into_iter()
+                    .map(|chunk| {
+                        terminal_output(session_id, chunk.seq, chunk.data, chunk.is_base64)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn publish_terminal_output(
+        &mut self,
+        session_id: &str,
+        data: &[u8],
+    ) -> Vec<(String, RemoteMessage)> {
+        let mut ready = Vec::new();
+        for ((device_id, subscribed_session), window) in &mut self.output_windows {
+            if subscribed_session != session_id {
+                continue;
+            }
+            for bytes in data.chunks(MAX_TERMINAL_CHUNK) {
+                let part = base64::engine::general_purpose::STANDARD.encode(bytes);
+                let (chunk, _) = window.push_chunk_bounded(part, true, MAX_TERMINAL_QUEUE);
+                if let Some(chunk) = chunk {
+                    ready.push((
+                        device_id.clone(),
+                        terminal_output(session_id, chunk.seq, chunk.data, chunk.is_base64),
+                    ));
+                }
+            }
+        }
+        ready
+    }
+
+    pub fn status_notifications(
+        &mut self,
+        session_id: &str,
+        status: RemoteAgentStatus,
+    ) -> Vec<(String, RemoteMessage)> {
+        if self.reported_agent_status.get(session_id) == Some(&status) {
+            return Vec::new();
+        }
+        self.reported_agent_status
+            .insert(session_id.to_string(), status);
+        self.connected
+            .iter()
+            .map(|device_id| {
+                (
+                    device_id.clone(),
+                    RemoteMessage::AgentStatus {
+                        session_id: session_id.to_string(),
+                        status,
+                        detail: None,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn send_task(&self, device_id: String, message: RemoteMessage) -> Task<RemoteMsg> {
+        let Some(handle) = self.handle.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                handle
+                    .0
+                    .send(&device_id, message)
+                    .await
+                    .map_err(short_error)
+            },
+            RemoteMsg::Sent,
+        )
     }
 
     pub fn can_pair(&self) -> bool {
@@ -319,6 +441,12 @@ impl RemoteState {
                 self.url_error = None;
             }
             RemoteMsg::ApplyUrl => self.apply_url(),
+            RemoteMsg::ClearUrl => {
+                self.url_input.clear();
+                self.apply_url();
+            }
+            RemoteMsg::CopyPairingLink => {}
+            RemoteMsg::OpenSettings => {}
             RemoteMsg::Worker(generation, event) => {
                 if generation == self.generation {
                     return self.on_worker_event(event, workspaces);
@@ -390,6 +518,7 @@ impl RemoteState {
         self.generation = self.generation.wrapping_add(1);
         self.handle = None;
         self.connected.clear();
+        self.output_windows.clear();
         self.pairing = PairingUi::Idle;
         self.status = if self.is_enabled() {
             ConnectionStatus::Connecting { attempt: 0 }
@@ -412,6 +541,8 @@ impl RemoteState {
             return Task::none();
         }
         self.connected.remove(&device_id);
+        self.output_windows
+            .retain(|(subscribed_device, _), _| subscribed_device != &device_id);
         self.sync_shared_devices();
         self.persist();
         match self.handle.clone() {
@@ -434,9 +565,11 @@ impl RemoteState {
     ) -> Task<RemoteMsg> {
         match event {
             WorkerEvent::Connecting { attempt } => {
-                if !matches!(self.status, ConnectionStatus::Error { .. }) || attempt == 0 {
-                    self.status = ConnectionStatus::Connecting { attempt };
-                }
+                self.status = if attempt == 0 {
+                    ConnectionStatus::Connecting { attempt }
+                } else {
+                    ConnectionStatus::Reconnecting { attempt }
+                };
             }
             WorkerEvent::Connected(handle) => {
                 self.handle = Some(handle);
@@ -445,6 +578,7 @@ impl RemoteState {
             WorkerEvent::Lost { message } => {
                 self.handle = None;
                 self.connected.clear();
+                self.output_windows.clear();
                 if matches!(
                     self.pairing,
                     PairingUi::Showing { .. } | PairingUi::Requesting
@@ -461,7 +595,7 @@ impl RemoteState {
     fn on_desktop_event(
         &mut self,
         event: DesktopEvent,
-        workspaces: impl FnOnce() -> Vec<RemoteWorkspaceSummary>,
+        _workspaces: impl FnOnce() -> Vec<RemoteWorkspaceSummary>,
     ) -> Task<RemoteMsg> {
         match event {
             DesktopEvent::DevicePaired(device) => {
@@ -482,22 +616,11 @@ impl RemoteState {
             }
             DesktopEvent::DeviceDisconnected { device_id } => {
                 self.connected.remove(&device_id);
+                self.output_windows
+                    .retain(|(subscribed_device, _), _| subscribed_device != &device_id);
             }
-            DesktopEvent::MessageReceived { device_id, message } => {
-                let Some(reply) = reply_for(&message, workspaces) else {
-                    eprintln!(
-                        "orbit remote: ignoring {} from {device_id} (Fase B)",
-                        message_kind(&message)
-                    );
-                    return Task::none();
-                };
-                if let Some(handle) = self.handle.clone() {
-                    return Task::perform(
-                        async move { handle.0.send(&device_id, reply).await.map_err(short_error) },
-                        RemoteMsg::Sent,
-                    );
-                }
-            }
+
+            DesktopEvent::MessageReceived { .. } => {}
             DesktopEvent::Error(message) => eprintln!("orbit remote: {message}"),
             // The worker turns the closed channel into `WorkerEvent::Lost`.
             DesktopEvent::Disconnected => {}
@@ -520,41 +643,40 @@ impl RemoteState {
     }
 }
 
-/// Builds the minimal reply for a device message (Fase A).
+fn terminal_output(session_id: &str, seq: u64, data: String, is_base64: bool) -> RemoteMessage {
+    RemoteMessage::TerminalOutput {
+        session_id: session_id.to_string(),
+        seq,
+        data,
+        is_base64,
+    }
+}
+
+/// Builds the simple protocol replies used by unit tests.
+#[cfg(test)]
 pub fn reply_for(
     message: &RemoteMessage,
     workspaces: impl FnOnce() -> Vec<RemoteWorkspaceSummary>,
+) -> Option<RemoteMessage> {
+    reply_for_with_name(message, workspaces, None)
+}
+
+#[cfg(test)]
+fn reply_for_with_name(
+    message: &RemoteMessage,
+    workspaces: impl FnOnce() -> Vec<RemoteWorkspaceSummary>,
+    desktop_name: Option<&str>,
 ) -> Option<RemoteMessage> {
     match message {
         RemoteMessage::Ping { nonce } => Some(RemoteMessage::Pong { nonce: *nonce }),
         RemoteMessage::Hello { .. } => Some(RemoteMessage::Hello {
             version: PROTOCOL_VERSION,
-            device_name: DESKTOP_HELLO_NAME.to_string(),
+            device_name: desktop_name.unwrap_or(DESKTOP_HELLO_NAME).to_string(),
         }),
         RemoteMessage::ListWorkspaces => Some(RemoteMessage::Workspaces {
             workspaces: workspaces(),
         }),
-        // TODO(Fase B): Subscribe/Ack/Input/ApprovalDecision/StartAgent.
         _ => None,
-    }
-}
-
-fn message_kind(message: &RemoteMessage) -> &'static str {
-    match message {
-        RemoteMessage::Hello { .. } => "hello",
-        RemoteMessage::Ping { .. } => "ping",
-        RemoteMessage::Pong { .. } => "pong",
-        RemoteMessage::ListWorkspaces => "list_workspaces",
-        RemoteMessage::Workspaces { .. } => "workspaces",
-        RemoteMessage::AgentStatus { .. } => "agent_status",
-        RemoteMessage::Subscribe { .. } => "subscribe",
-        RemoteMessage::Ack { .. } => "ack",
-        RemoteMessage::TerminalOutput { .. } => "terminal_output",
-        RemoteMessage::Input { .. } => "input",
-        RemoteMessage::ApprovalRequest { .. } => "approval_request",
-        RemoteMessage::ApprovalDecision { .. } => "approval_decision",
-        RemoteMessage::StartAgent { .. } => "start_agent",
-        RemoteMessage::Error { .. } => "error",
     }
 }
 
@@ -699,7 +821,10 @@ mod tests {
         };
         settings.save(&path).unwrap();
         let loaded = RemoteSettings::load(&path).unwrap();
-        assert_eq!(loaded.relay_url, "https://relay.example.com");
+        assert_eq!(loaded.relay_url, "");
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("relay_url"));
         assert_eq!(loaded.identity.unwrap().id(), identity.id());
         assert_eq!(loaded.devices.len(), 2);
         #[cfg(unix)]
@@ -758,7 +883,11 @@ mod tests {
         assert_eq!(state.status, ConnectionStatus::Connecting { attempt: 0 });
         let id = state.settings.identity.as_ref().unwrap().id().to_string();
 
-        let reloaded = RemoteState::load(&dir);
+        let mut reloaded = RemoteState::load(&dir);
+        reloaded.configure(&RemoteConfig {
+            relay_url: "https://relay.example.com".to_string(),
+            desktop_name: None,
+        });
         assert_eq!(reloaded.settings.relay_url, "https://relay.example.com");
         assert_eq!(reloaded.settings.identity.as_ref().unwrap().id(), id);
 
@@ -772,6 +901,24 @@ mod tests {
         );
         let _ = state.update(RemoteMsg::ApplyUrl, Vec::new);
         assert_eq!(state.settings.identity.as_ref().unwrap().id(), id);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn configured_relay_bootstraps_identity_and_prepopulates_url_field() {
+        let dir = temp_dir("configured-relay");
+        let mut state = RemoteState::load(&dir);
+        state.configure(&RemoteConfig {
+            relay_url: "https://relay.example.com".to_string(),
+            desktop_name: Some("Workstation".to_string()),
+        });
+        assert_eq!(state.url_input, "https://relay.example.com");
+        assert!(state.settings.identity.is_some());
+        assert_eq!(state.status, ConnectionStatus::Connecting { attempt: 0 });
+        assert!(RemoteSettings::load(&RemoteSettings::path_in(&dir))
+            .unwrap()
+            .identity
+            .is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -862,6 +1009,70 @@ mod tests {
 
         let _ = state.update(RemoteMsg::CancelPairing, Vec::new);
         assert_eq!(state.pairing, PairingUi::Idle);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn terminal_credit_window_encodes_bytes_and_drains_only_after_ack() {
+        let dir = temp_dir("terminal-window");
+        let mut state = RemoteState::load(&dir);
+        state.subscribe_terminal("device-a", "session-a", 1);
+        let data = vec![b'x'; MAX_TERMINAL_CHUNK + 1];
+        let first = state.publish_terminal_output("session-a", &data);
+        assert_eq!(first.len(), 1);
+        match &first[0].1 {
+            RemoteMessage::TerminalOutput {
+                seq,
+                data,
+                is_base64,
+                ..
+            } => {
+                assert_eq!(*seq, 1);
+                assert!(*is_base64);
+                assert_eq!(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .unwrap(),
+                    vec![b'x'; MAX_TERMINAL_CHUNK]
+                );
+            }
+            other => panic!("unexpected message {other:?}"),
+        }
+        let drained = state.acknowledge_terminal("device-a", "session-a", 1);
+        assert_eq!(drained.len(), 1);
+        assert!(matches!(
+            &drained[0],
+            RemoteMessage::TerminalOutput {
+                seq: 2,
+                is_base64: true,
+                ..
+            }
+        ));
+        assert!(state
+            .publish_terminal_output("other-session", b"ignored")
+            .is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn agent_status_only_broadcasts_transitions_to_connected_devices() {
+        let dir = temp_dir("agent-status");
+        let mut state = RemoteState::load(&dir);
+        state.connected.insert("device-a".to_string());
+        let first = state.status_notifications("session-a", RemoteAgentStatus::Running);
+        assert_eq!(first.len(), 1);
+        assert!(matches!(
+            &first[0].1,
+            RemoteMessage::AgentStatus {
+                status: RemoteAgentStatus::Running,
+                ..
+            }
+        ));
+        assert!(state
+            .status_notifications("session-a", RemoteAgentStatus::Running)
+            .is_empty());
+        let changed = state.status_notifications("session-a", RemoteAgentStatus::Done);
+        assert_eq!(changed.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
