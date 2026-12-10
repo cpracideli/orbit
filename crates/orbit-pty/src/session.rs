@@ -48,6 +48,26 @@ impl ShellConfig {
         }
     }
 
+    /// Build a raw PTY launch configuration for a local agent CLI binary.
+    ///
+    /// Never injects shell integration scripts (`shell_integration = false`) so the
+    /// agent CLI receives clean arguments and environment. On Windows, `.cmd`/`.bat`
+    /// shims (such as global npm CLIs) are wrapped via `cmd.exe /C`.
+    pub fn for_agent(program: impl Into<String>, cwd: impl Into<PathBuf>) -> Self {
+        let raw_program = program.into();
+        let comspec = std::env::var("COMSPEC").ok();
+        let (resolved_program, args) =
+            resolve_agent_launch(&raw_program, &[], cfg!(windows), comspec.as_deref());
+        Self {
+            program: resolved_program,
+            args,
+            cwd: cwd.into(),
+            cols: 120,
+            rows: 32,
+            shell_integration: false,
+        }
+    }
+
     pub fn with_size(mut self, cols: u16, rows: u16) -> Self {
         self.cols = cols.max(2);
         self.rows = rows.max(1);
@@ -58,6 +78,34 @@ impl ShellConfig {
         self.shell_integration = enabled;
         self
     }
+}
+
+/// Resolve the final executable and argument vector for launching a local agent CLI.
+///
+/// On Windows, `.cmd` and `.bat` shims cannot be launched directly by `CreateProcessW`,
+/// so they are executed through `COMSPEC` / `cmd.exe /C <shim> ...`.
+pub fn resolve_agent_launch(
+    program: &str,
+    args: &[String],
+    is_windows: bool,
+    comspec: Option<&str>,
+) -> (String, Vec<String>) {
+    if is_windows {
+        let lower = program.trim().to_ascii_lowercase();
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            let shell = comspec
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("cmd.exe")
+                .to_string();
+            let mut wrapped = Vec::with_capacity(args.len() + 2);
+            wrapped.push("/C".to_string());
+            wrapped.push(program.to_string());
+            wrapped.extend(args.iter().cloned());
+            return (shell, wrapped);
+        }
+    }
+    (program.to_string(), args.to_vec())
 }
 
 pub type PtyWaker = Arc<dyn Fn() + Send + Sync>;
@@ -105,18 +153,14 @@ impl LocalPtySession {
             })
             .map_err(|err| PtyError::Open(err.to_string()))?;
 
-        let integration_dir = default_integration_dir();
-        let launch_plan = prepare_shell_launch(
-            &config.program,
-            &config.args,
-            &integration_dir,
-            config.shell_integration,
-        )
-        .ok();
-
-        let (program, args, extra_env) = match launch_plan {
-            Some(plan) => (plan.program, plan.args, plan.env),
-            None => (config.program.clone(), config.args.clone(), Vec::new()),
+        let (program, args, extra_env) = if config.shell_integration {
+            let integration_dir = default_integration_dir();
+            match prepare_shell_launch(&config.program, &config.args, &integration_dir, true) {
+                Ok(plan) => (plan.program, plan.args, plan.env),
+                Err(_) => (config.program.clone(), config.args.clone(), Vec::new()),
+            }
+        } else {
+            (config.program.clone(), config.args.clone(), Vec::new())
         };
 
         let mut cmd = CommandBuilder::new(&program);
@@ -337,6 +381,105 @@ mod tests {
         let normal = ShellConfig::for_cwd(".").with_size(132, 42);
         assert_eq!(normal.cols, 132);
         assert_eq!(normal.rows, 42);
+    }
+
+    #[test]
+    fn agent_config_disables_shell_integration_and_wraps_windows_cmd_shims() {
+        let cfg = ShellConfig::for_agent("/usr/local/bin/claude", "/tmp");
+        assert!(!cfg.shell_integration);
+
+        let (unix_prog, unix_args) =
+            resolve_agent_launch("/usr/local/bin/claude", &[], false, None);
+        assert_eq!(unix_prog, "/usr/local/bin/claude");
+        assert!(unix_args.is_empty());
+
+        let (win_exe, win_exe_args) = resolve_agent_launch(
+            r"C:\tools\codex.exe",
+            &["--version".to_string()],
+            true,
+            None,
+        );
+        assert_eq!(win_exe, r"C:\tools\codex.exe");
+        assert_eq!(win_exe_args, vec!["--version"]);
+
+        let (win_cmd, win_cmd_args) = resolve_agent_launch(
+            r"C:\Users\dev\AppData\Roaming\npm\claude.cmd",
+            &[],
+            true,
+            Some(r"C:\Windows\System32\cmd.exe"),
+        );
+        assert_eq!(win_cmd, r"C:\Windows\System32\cmd.exe");
+        assert_eq!(
+            win_cmd_args,
+            vec!["/C", r"C:\Users\dev\AppData\Roaming\npm\claude.cmd"]
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn agent_pty_spawns_binary_directly_in_cwd_without_shell_integration() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("orbit-agent-pty-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp cwd");
+
+        let script_path = temp_dir.join("fake-agent");
+        std::fs::write(
+            &script_path,
+            b"#!/bin/sh\nprintf 'AGENT_CWD=%s|ARGS=%s|ZDOT=%s\\n' \"$PWD\" \"$#\" \"${ZDOTDIR:-none}\"\n",
+        )
+        .expect("write fake agent script");
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake agent");
+
+        let cfg = ShellConfig::for_agent(script_path.to_string_lossy().into_owned(), &temp_dir)
+            .with_size(80, 24);
+        assert!(!cfg.shell_integration);
+
+        let session = LocalPtySession::spawn(cfg).expect("spawn fake agent in PTY");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut output = String::new();
+        let mut saw_exited = false;
+
+        while std::time::Instant::now() < deadline {
+            for ev in session.drain_events() {
+                match ev {
+                    PtyEvent::Output(bytes) => {
+                        output.push_str(&String::from_utf8_lossy(&bytes));
+                    }
+                    PtyEvent::Exited => {
+                        saw_exited = true;
+                    }
+                    _ => {}
+                }
+            }
+            if saw_exited {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        assert!(
+            saw_exited,
+            "expected PtyEvent::Exited, output was: {output:?}"
+        );
+        assert!(
+            output.contains("ARGS=0"),
+            "expected no injected arguments, got: {output:?}"
+        );
+        assert!(
+            output.contains("ZDOT=none"),
+            "expected no injected ZDOTDIR, got: {output:?}"
+        );
+        let expected_dir_name = temp_dir.file_name().unwrap().to_string_lossy();
+        assert!(
+            output.contains(&*expected_dir_name),
+            "expected cwd to contain {expected_dir_name}, got: {output:?}"
+        );
     }
 
     #[test]

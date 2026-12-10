@@ -1,3 +1,11 @@
+pub mod agent;
+
+pub use agent::{
+    detect_agents, detect_agents_from_env, detect_agents_in_dirs, is_meaningful_agent_output,
+    parse_windows_pathext, split_path_entries, AgentKind, AgentStateMachine, AgentStatus,
+    DetectedAgent, DEFAULT_WAITING_INPUT_MS,
+};
+
 use std::path::PathBuf;
 
 use chrono::{DateTime, Duration, Utc};
@@ -163,6 +171,8 @@ pub struct Session {
     pub workspace_id: WorkspaceId,
     pub title: String,
     pub kind: SessionKind,
+    #[serde(default)]
+    pub agent_kind: Option<AgentKind>,
     pub cwd: PathBuf,
     pub blocks: Vec<CommandBlock>,
     pub active_block_id: Option<BlockId>,
@@ -181,6 +191,25 @@ impl Session {
             workspace_id,
             title: title.into(),
             kind,
+            agent_kind: None,
+            cwd: cwd.into(),
+            blocks: Vec::new(),
+            active_block_id: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    pub fn new_agent(
+        workspace_id: WorkspaceId,
+        agent_kind: AgentKind,
+        cwd: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            workspace_id,
+            title: agent_kind.tab_title().to_string(),
+            kind: SessionKind::Agent,
+            agent_kind: Some(agent_kind),
             cwd: cwd.into(),
             blocks: Vec::new(),
             active_block_id: None,
@@ -317,6 +346,13 @@ impl Workspace {
 
     pub fn add_session(&mut self, title: impl Into<String>, kind: SessionKind) -> SessionId {
         let session = Session::new(self.id, title, kind, self.cwd.clone());
+        let id = session.id;
+        self.sessions.push(session);
+        id
+    }
+
+    pub fn add_agent_session(&mut self, agent_kind: AgentKind) -> SessionId {
+        let session = Session::new_agent(self.id, agent_kind, self.cwd.clone());
         let id = session.id;
         self.sessions.push(session);
         id

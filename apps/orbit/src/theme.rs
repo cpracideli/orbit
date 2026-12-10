@@ -194,23 +194,6 @@ pub fn tab_bar_container(_theme: &Theme) -> container::Style {
     }
 }
 
-pub fn tab_pill_container(active: bool) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(Background::Color(if active {
-            BG_SURFACE_ALT
-        } else {
-            BG_SIDEBAR
-        })),
-        border: Border {
-            color: if active { BORDER_ACTIVE } else { BORDER_SUBTLE },
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        text_color: Some(if active { TEXT_PRIMARY } else { TEXT_MUTED }),
-        ..Default::default()
-    }
-}
-
 pub fn tab_select_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let text_color = if active {
@@ -450,5 +433,199 @@ pub fn mode_badge_button(color: Color) -> impl Fn(&Theme, button::Status) -> but
             },
             ..Default::default()
         }
+    }
+}
+
+/// Solid geometric circle dot for status indicators (zero emojis).
+pub fn status_dot(color: Color, size: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(color)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: (size / 2.0).into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn nav_item_button_with_alert(
+    active: bool,
+    alert: bool,
+    pulse: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let bg = if active {
+            BG_SURFACE_ALT
+        } else if alert {
+            let alpha = if pulse { 0.16 } else { 0.10 };
+            Color::from_rgba(WARNING.r, WARNING.g, WARNING.b, alpha)
+        } else {
+            match status {
+                button::Status::Hovered => BG_SURFACE,
+                _ => Color::TRANSPARENT,
+            }
+        };
+
+        let (border_color, border_width) = if alert {
+            let alpha = if pulse { 0.90 } else { 0.50 };
+            (
+                Color::from_rgba(WARNING.r, WARNING.g, WARNING.b, alpha),
+                1.0,
+            )
+        } else if active {
+            (BORDER_ACTIVE, 1.0)
+        } else {
+            (Color::TRANSPARENT, 0.0)
+        };
+
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if active || alert {
+                TEXT_PRIMARY
+            } else {
+                TEXT_MUTED
+            },
+            border: Border {
+                color: border_color,
+                width: border_width,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn tab_pill_container_with_alert(
+    active: bool,
+    alert: bool,
+    pulse: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let bg = if active {
+            BG_SURFACE_ALT
+        } else if alert {
+            let alpha = if pulse { 0.18 } else { 0.10 };
+            Color::from_rgba(WARNING.r, WARNING.g, WARNING.b, alpha)
+        } else {
+            BG_SIDEBAR
+        };
+
+        let border_color = if alert {
+            let alpha = if pulse { 0.95 } else { 0.55 };
+            Color::from_rgba(WARNING.r, WARNING.g, WARNING.b, alpha)
+        } else if active {
+            BORDER_ACTIVE
+        } else {
+            BORDER_SUBTLE
+        };
+
+        container::Style {
+            background: Some(Background::Color(bg)),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            text_color: Some(if active || alert {
+                TEXT_PRIMARY
+            } else {
+                TEXT_MUTED
+            }),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn agent_picker_item_button(
+    selected: bool,
+    available: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        if !available {
+            return button::Style {
+                background: Some(Background::Color(Color::from_rgba(
+                    BG_SURFACE.r,
+                    BG_SURFACE.g,
+                    BG_SURFACE.b,
+                    0.45,
+                ))),
+                text_color: TEXT_MUTED,
+                border: Border {
+                    color: BORDER_SUBTLE,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            };
+        }
+
+        let bg = if selected {
+            BG_SURFACE_ALT
+        } else {
+            match status {
+                button::Status::Hovered => BG_SURFACE,
+                button::Status::Pressed => BG_SURFACE_ALT,
+                _ => BG_ROOT,
+            }
+        };
+
+        let border_color = if selected {
+            BORDER_ACTIVE
+        } else {
+            match status {
+                button::Status::Hovered => BORDER_ACTIVE,
+                _ => BORDER_SUBTLE,
+            }
+        };
+
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: TEXT_PRIMARY,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn notification_banner_container(pulse: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| {
+        let bg_alpha = if pulse { 0.20 } else { 0.13 };
+        let border_alpha = if pulse { 0.90 } else { 0.55 };
+        container::Style {
+            background: Some(Background::Color(Color::from_rgba(
+                WARNING.r, WARNING.g, WARNING.b, bg_alpha,
+            ))),
+            border: Border {
+                color: Color::from_rgba(WARNING.r, WARNING.g, WARNING.b, border_alpha),
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            text_color: Some(TEXT_PRIMARY),
+            ..Default::default()
+        }
+    }
+}
+
+pub fn warning_action_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered => Color::from_rgb(0.900, 0.675, 0.200),
+        button::Status::Pressed => Color::from_rgb(0.730, 0.520, 0.100),
+        _ => WARNING,
+    };
+
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: BG_ROOT,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 5.0.into(),
+        },
+        ..Default::default()
     }
 }

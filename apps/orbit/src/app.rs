@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration as StdDuration;
 
 use chrono::Utc;
 use iced::event::{self, Event};
@@ -10,11 +11,12 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, mouse_area, pane_grid, row,
-    scrollable, stack, text, text_input, vertical_rule,
+    scrollable, stack, text, text_input, vertical_rule, Space,
 };
-use iced::{window, Alignment, Element, Length, Padding, Subscription, Task, Theme};
+use iced::{window, Alignment, Color, Element, Length, Padding, Subscription, Task, Theme};
 use orbit_core::{
-    BlockId, BlockStatus, CommandBlock, Session, SessionId, SessionKind, Workspace, WorkspaceId,
+    detect_agents, AgentKind, AgentStateMachine, AgentStatus, BlockId, BlockStatus, CommandBlock,
+    DetectedAgent, Session, SessionId, SessionKind, Workspace, WorkspaceId,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -61,6 +63,17 @@ pub enum Message {
     CopyBlockOutput(SessionId, BlockId),
     RerunBlock(SessionId, BlockId),
 
+    // Local Agents
+    OpenAgentPicker,
+    CloseAgentPicker,
+    RescanAgents,
+    AgentPickerMoveSelection(isize),
+    AgentPickerLaunchSelected,
+    LaunchAgent(AgentKind),
+    AgentStatusTick,
+    FocusAgentNotification(SessionId),
+    DismissAgentNotification(SessionId),
+
     // Terminal & PTY
     Terminal(SessionId, TerminalEvent),
     ClipboardPaste(SessionId, Option<String>),
@@ -86,6 +99,11 @@ pub struct OrbitApp {
     blocks_mode: bool,
     block_notice: Option<String>,
     palette: CommandPalette,
+    detected_agents: Vec<DetectedAgent>,
+    agent_trackers: HashMap<SessionId, AgentStateMachine>,
+    agent_picker_open: bool,
+    agent_picker_selected: usize,
+    pulse_phase: bool,
     pty_wakeup_tx: Arc<Mutex<Option<mpsc::UnboundedSender<()>>>>,
 }
 
@@ -107,6 +125,11 @@ impl OrbitApp {
         let mut workspace_tabs = HashMap::new();
         workspace_tabs.insert(workspace_id, tabs);
 
+        let detected_agents = detect_agents();
+        let mut palette = CommandPalette::new();
+        palette.set_detected_agents(&detected_agents);
+        let initial_agent_sel = first_available_agent_index(&detected_agents);
+
         let mut app = Self {
             workspaces: vec![workspace],
             active_workspace: workspace_id,
@@ -122,7 +145,12 @@ impl OrbitApp {
             session_counter: 1,
             blocks_mode: true,
             block_notice: None,
-            palette: CommandPalette::new(),
+            palette,
+            detected_agents,
+            agent_trackers: HashMap::new(),
+            agent_picker_open: false,
+            agent_picker_selected: initial_agent_sel,
+            pulse_phase: false,
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
         };
 
@@ -137,12 +165,21 @@ impl OrbitApp {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let pty_sub = Subscription::run(pty_wakeup_stream);
-        let event_sub = if self.palette.is_open() {
+        let event_sub = if self.agent_picker_open {
+            event::listen_with(listen_agent_picker_events)
+        } else if self.palette.is_open() {
             event::listen_with(listen_palette_events)
         } else {
             event::listen_with(listen_app_events)
         };
-        Subscription::batch([pty_sub, event_sub])
+
+        if self.needs_agent_tick() {
+            let tick_sub =
+                iced::time::every(StdDuration::from_millis(500)).map(|_| Message::AgentStatusTick);
+            Subscription::batch([pty_sub, event_sub, tick_sub])
+        } else {
+            Subscription::batch([pty_sub, event_sub])
+        }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -150,6 +187,7 @@ impl OrbitApp {
             Message::SelectWorkspace(workspace_id) => {
                 if self.workspaces.iter().any(|w| w.id == workspace_id) {
                     self.active_workspace = workspace_id;
+                    self.acknowledge_focused_agent();
                     self.sync_terminal_focus();
                 }
             }
@@ -160,11 +198,13 @@ impl OrbitApp {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.focus_session(session_id);
                 }
+                self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
             }
-            Message::NewSession(kind) => {
-                self.open_new_tab(kind);
-            }
+            Message::NewSession(kind) => match kind {
+                SessionKind::Shell => self.open_new_tab(SessionKind::Shell),
+                SessionKind::Agent => self.open_agent_picker(),
+            },
             Message::NewTab => {
                 self.open_new_tab(SessionKind::Shell);
             }
@@ -172,6 +212,7 @@ impl OrbitApp {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.select_tab(tab_id);
                 }
+                self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
             }
             Message::CloseTab(tab_id) => {
@@ -187,6 +228,7 @@ impl OrbitApp {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.focus_pane(pane);
                 }
+                self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
             }
             Message::ResizePane(event) => {
@@ -204,6 +246,7 @@ impl OrbitApp {
                 return self.execute_command(command);
             }
             Message::PaletteOpen => {
+                self.agent_picker_open = false;
                 self.palette.open();
                 self.sync_terminal_focus();
                 return text_input::focus(self.palette.input_id());
@@ -254,6 +297,41 @@ impl OrbitApp {
             Message::RerunBlock(session_id, block_id) => {
                 self.rerun_block(session_id, block_id);
             }
+            Message::OpenAgentPicker => {
+                self.open_agent_picker();
+            }
+            Message::CloseAgentPicker => {
+                self.agent_picker_open = false;
+                self.sync_terminal_focus();
+            }
+            Message::RescanAgents => {
+                self.rescan_agents();
+            }
+            Message::AgentPickerMoveSelection(delta) => {
+                self.move_agent_picker_selection(delta);
+            }
+            Message::AgentPickerLaunchSelected => {
+                if let Some(agent) = self.detected_agents.get(self.agent_picker_selected) {
+                    if agent.is_available() {
+                        let kind = agent.kind;
+                        self.launch_agent(kind);
+                    }
+                }
+            }
+            Message::LaunchAgent(kind) => {
+                self.launch_agent(kind);
+            }
+            Message::AgentStatusTick => {
+                self.tick_agent_statuses();
+            }
+            Message::FocusAgentNotification(session_id) => {
+                self.focus_session_anywhere(session_id);
+            }
+            Message::DismissAgentNotification(session_id) => {
+                if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+                    tracker.dismiss_notification();
+                }
+            }
             Message::Terminal(session_id, term_event) => {
                 return self.handle_terminal_event(session_id, term_event);
             }
@@ -268,6 +346,9 @@ impl OrbitApp {
                     if let Some(term) = self.terminals.get_mut(&session_id) {
                         term.scroll_to_bottom();
                         term.clear_selection();
+                    }
+                    if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+                        tracker.on_user_input();
                     }
                     self.write_to_pty(session_id, &payload);
                 }
@@ -302,7 +383,31 @@ impl OrbitApp {
             .width(Length::Fill)
             .into();
 
-        if self.palette.is_open() {
+        if self.agent_picker_open {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::CloseAgentPicker);
+
+            let overlay = container(self.view_agent_picker())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 72.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.palette.is_open() {
             let backdrop = mouse_area(
                 container(horizontal_space())
                     .width(Length::Fill)
@@ -368,13 +473,58 @@ impl OrbitApp {
             for session in &ws.sessions {
                 let active = Some(session.id) == active_session;
                 let title = self.session_display_title(session.id, &session.title);
-                let label = format!("[{}] {}", session.kind.badge(), title);
-                let btn = button(text(label).size(13))
-                    .width(Length::Fill)
-                    .padding([8, 10])
-                    .style(theme::nav_item_button(active))
-                    .on_press(Message::SelectSession(session.id));
-                session_list = session_list.push(btn);
+
+                if session.kind == SessionKind::Agent {
+                    let status = self.agent_status(session.id);
+                    let status_color = agent_status_color(status);
+                    let is_waiting = status.is_waiting_input();
+                    let dot_color = if is_waiting && !self.pulse_phase {
+                        Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.40)
+                    } else {
+                        status_color
+                    };
+
+                    let top_row = row![
+                        container(text(session.kind.badge()).size(10))
+                            .padding([1, 5])
+                            .style(theme::status_badge(status_color)),
+                        text(title).size(13).color(if active || is_waiting {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_MUTED
+                        }),
+                        horizontal_space(),
+                        status_dot(dot_color, 8.0),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+
+                    let status_row = row![
+                        status_dot(status_color, 6.0),
+                        text(status.label()).size(11).color(status_color),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center);
+
+                    let btn = button(column![top_row, status_row].spacing(4))
+                        .width(Length::Fill)
+                        .padding([7, 10])
+                        .style(theme::nav_item_button_with_alert(
+                            active,
+                            is_waiting,
+                            self.pulse_phase,
+                        ))
+                        .on_press(Message::SelectSession(session.id));
+                    session_list = session_list.push(btn);
+                } else {
+                    let label = format!("[{}] {}", session.kind.badge(), title);
+                    let btn = button(text(label).size(13))
+                        .width(Length::Fill)
+                        .padding([8, 10])
+                        .style(theme::nav_item_button(active))
+                        .on_press(Message::SelectSession(session.id));
+                    session_list = session_list.push(btn);
+                }
             }
         }
 
@@ -384,11 +534,11 @@ impl OrbitApp {
                 .padding([6, 8])
                 .style(theme::secondary_button)
                 .on_press(Message::NewSession(SessionKind::Shell)),
-            button(text("+ Agent").size(12))
+            button(text("+ Novo agente").size(12))
                 .width(Length::Fill)
                 .padding([6, 8])
                 .style(theme::secondary_button)
-                .on_press(Message::NewSession(SessionKind::Agent)),
+                .on_press(Message::OpenAgentPicker),
         ]
         .spacing(6);
 
@@ -424,16 +574,17 @@ impl OrbitApp {
             self.view_empty_state()
         };
 
-        column![
-            tab_bar,
-            horizontal_rule(1),
-            status_bar,
-            horizontal_rule(1),
-            container(body).height(Length::Fill).width(Length::Fill),
-        ]
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .into()
+        let mut pane_col = column![tab_bar, horizontal_rule(1), status_bar, horizontal_rule(1),]
+            .height(Length::Fill)
+            .width(Length::Fill);
+
+        if let Some(notifications) = self.view_agent_notifications() {
+            pane_col = pane_col.push(notifications);
+        }
+
+        pane_col = pane_col.push(container(body).height(Length::Fill).width(Length::Fill));
+
+        pane_col.into()
     }
 
     fn view_tab_bar(&self) -> Element<'_, Message> {
@@ -445,10 +596,26 @@ impl OrbitApp {
                 let is_active = active_idx == Some(idx);
                 let title = self.tab_display_title(tab);
                 let pane_count = tab.pane_count();
+                let agent_status = self.tab_agent_status(tab);
+                let is_waiting = agent_status.is_some_and(AgentStatus::is_waiting_input);
 
-                let mut label_row = row![text(title).size(12)]
-                    .spacing(6)
-                    .align_y(Alignment::Center);
+                let mut label_row = row![].spacing(6).align_y(Alignment::Center);
+
+                if let Some(status) = agent_status {
+                    let color = agent_status_color(status);
+                    let dot_color = if is_waiting && !self.pulse_phase {
+                        Color::from_rgba(color.r, color.g, color.b, 0.35)
+                    } else {
+                        color
+                    };
+                    label_row = label_row.push(status_dot(dot_color, 7.0)).push(
+                        container(text("AG").size(9))
+                            .padding([1, 4])
+                            .style(theme::status_badge(color)),
+                    );
+                }
+
+                label_row = label_row.push(text(title).size(12));
 
                 if pane_count > 1 {
                     label_row = label_row.push(
@@ -474,7 +641,11 @@ impl OrbitApp {
                         .align_y(Alignment::Center),
                 )
                 .padding([2, 4])
-                .style(theme::tab_pill_container(is_active));
+                .style(theme::tab_pill_container_with_alert(
+                    is_active,
+                    is_waiting,
+                    self.pulse_phase,
+                ));
 
                 tabs_row = tabs_row.push(pill);
             }
@@ -493,6 +664,11 @@ impl OrbitApp {
             ))
             .width(Length::Fill);
 
+        let new_agent_btn = button(text("+ Novo agente").size(11))
+            .padding([5, 9])
+            .style(theme::secondary_button)
+            .on_press(Message::OpenAgentPicker);
+
         let split_v_btn = button(text("Split V").size(11))
             .padding([5, 8])
             .style(theme::secondary_button)
@@ -508,9 +684,15 @@ impl OrbitApp {
             .style(theme::secondary_button)
             .on_press(Message::PaletteOpen);
 
-        let bar = row![tabs_scroll, split_v_btn, split_h_btn, palette_btn]
-            .spacing(6)
-            .align_y(Alignment::Center);
+        let bar = row![
+            tabs_scroll,
+            new_agent_btn,
+            split_v_btn,
+            split_h_btn,
+            palette_btn
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
 
         container(bar)
             .padding([6, 12])
@@ -539,13 +721,23 @@ impl OrbitApp {
             _ => format!("{ws_name} / No active tab"),
         };
 
-        let status_text = active_session_id
-            .and_then(|id| self.session_status.get(&id).cloned())
-            .unwrap_or_else(|| "Idle".to_string());
+        let active_agent_status = active_session_id
+            .filter(|&id| self.is_agent_session(id))
+            .map(|id| self.agent_status(id));
+
+        let status_text = if let Some(agent_status) = active_agent_status {
+            agent_status.description().to_string()
+        } else {
+            active_session_id
+                .and_then(|id| self.session_status.get(&id).cloned())
+                .unwrap_or_else(|| "Idle".to_string())
+        };
         let is_online = active_session_id
             .map(|id| self.ptys.contains_key(&id))
             .unwrap_or(false);
-        let status_color = if is_online {
+        let status_color = if let Some(agent_status) = active_agent_status {
+            agent_status_color(agent_status)
+        } else if is_online {
             theme::SUCCESS
         } else if active_session_id.is_some() {
             theme::DANGER
@@ -580,7 +772,13 @@ impl OrbitApp {
                         .style(theme::status_badge(theme::SUCCESS)),
                 );
             }
-            if self.blocks_mode && term.is_alt_screen() {
+            if active_agent_status.is_some() {
+                bar_row = bar_row.push(
+                    container(text("RAW (AGENT)").size(11))
+                        .padding([3, 8])
+                        .style(theme::status_badge(theme::TEXT_MUTED)),
+                );
+            } else if self.blocks_mode && term.is_alt_screen() {
                 bar_row = bar_row.push(
                     container(text("RAW (ALT)").size(11))
                         .padding([3, 8])
@@ -607,8 +805,17 @@ impl OrbitApp {
             );
         }
 
+        let status_badge_content: Element<'_, Message> = if active_agent_status.is_some() {
+            row![status_dot(status_color, 7.0), text(status_text).size(11)]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            text(status_text).size(11).into()
+        };
+
         bar_row = bar_row.push(
-            container(text(status_text).size(11))
+            container(status_badge_content)
                 .padding([3, 8])
                 .style(theme::status_badge(status_color)),
         );
@@ -638,21 +845,18 @@ impl OrbitApp {
 
     fn view_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
         let multi_pane = tab.pane_count() > 1;
-        let palette_open = self.palette.is_open();
+        let overlay_open = self.palette.is_open() || self.agent_picker_open;
 
         let grid = pane_grid::PaneGrid::new(&tab.panes, |pane, &session_id, _is_maximized| {
             let is_focused = pane == tab.focused_pane;
-            let accepts_keyboard = is_focused && !palette_open;
+            let accepts_keyboard = is_focused && !overlay_open;
+            let blocks_enabled = self.session_blocks_enabled(session_id);
 
             let body: Element<'a, Message> = if let Some(term) = self.terminals.get(&session_id) {
-                let effective_blocks = self.blocks_mode && !term.is_alt_screen();
-                let term_widget: Element<'a, Message> = TerminalWidget::new(
-                    term,
-                    accepts_keyboard,
-                    self.blocks_mode,
-                    Message::Terminal,
-                )
-                .into();
+                let effective_blocks = blocks_enabled && !term.is_alt_screen();
+                let term_widget: Element<'a, Message> =
+                    TerminalWidget::new(term, accepts_keyboard, blocks_enabled, Message::Terminal)
+                        .into();
 
                 if effective_blocks {
                     if let Some(block) = term.blocks().selected_block() {
@@ -749,6 +953,10 @@ impl OrbitApp {
                         .padding([8, 14])
                         .style(theme::primary_button)
                         .on_press(Message::NewTab),
+                    button(text("+ Novo agente (Ctrl+Shift+A)").size(13))
+                        .padding([8, 14])
+                        .style(theme::secondary_button)
+                        .on_press(Message::OpenAgentPicker),
                     button(text("Commands (Ctrl+K)").size(13))
                         .padding([8, 14])
                         .style(theme::secondary_button)
@@ -853,6 +1061,201 @@ impl OrbitApp {
         mouse_area(card).on_press(Message::Noop).into()
     }
 
+    fn view_agent_picker(&self) -> Element<'_, Message> {
+        let active_cwd = self
+            .active_workspace()
+            .map(|w| shorten_cwd(&w.cwd.display().to_string()))
+            .unwrap_or_else(|| ".".to_string());
+
+        let available_count = self
+            .detected_agents
+            .iter()
+            .filter(|a| a.is_available())
+            .count();
+
+        let header = row![
+            column![
+                text("Novo agente").size(16).color(theme::TEXT_PRIMARY),
+                text(format!("Diretório de trabalho: {active_cwd}"))
+                    .size(11)
+                    .color(theme::TEXT_MUTED),
+            ]
+            .spacing(2),
+            horizontal_space(),
+            button(text("Reescanear PATH").size(11))
+                .padding([5, 10])
+                .style(theme::secondary_button)
+                .on_press(Message::RescanAgents),
+            button(text("x").size(12))
+                .padding([4, 8])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::CloseAgentPicker),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut list = column![].spacing(6);
+        for (idx, agent) in self.detected_agents.iter().enumerate() {
+            let available = agent.is_available();
+            let is_selected = available && idx == self.agent_picker_selected;
+            let dot_color = if available {
+                theme::SUCCESS
+            } else {
+                theme::TEXT_MUTED
+            };
+
+            let path_label = agent
+                .short_path()
+                .unwrap_or_else(|| "Não encontrado no PATH".to_string());
+            let availability_badge = if available {
+                container(text("Disponível").size(10))
+                    .padding([2, 7])
+                    .style(theme::status_badge(theme::SUCCESS))
+            } else {
+                container(text("Ausente").size(10))
+                    .padding([2, 7])
+                    .style(theme::status_badge(theme::TEXT_MUTED))
+            };
+
+            let title_line = row![
+                status_dot(dot_color, 8.0),
+                text(&agent.name).size(13).color(if available {
+                    theme::TEXT_PRIMARY
+                } else {
+                    theme::TEXT_MUTED
+                }),
+                container(text(&agent.binary).size(10).font(FONT_REGULAR))
+                    .padding([1, 6])
+                    .style(theme::shortcut_badge),
+                horizontal_space(),
+                availability_badge,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            let detail_line = text(path_label)
+                .size(11)
+                .font(FONT_REGULAR)
+                .color(theme::TEXT_MUTED);
+
+            let mut item_btn = button(column![title_line, detail_line].spacing(4))
+                .width(Length::Fill)
+                .padding([10, 12])
+                .style(theme::agent_picker_item_button(is_selected, available));
+
+            if available {
+                item_btn = item_btn.on_press(Message::LaunchAgent(agent.kind));
+            }
+
+            list = list.push(item_btn);
+        }
+
+        let footer = row![
+            text("Up/Down: Navegar").size(11).color(theme::TEXT_MUTED),
+            text("Enter: Abrir").size(11).color(theme::TEXT_MUTED),
+            text("R: Reescanear").size(11).color(theme::TEXT_MUTED),
+            text("Esc: Fechar").size(11).color(theme::TEXT_MUTED),
+            horizontal_space(),
+            text(format!(
+                "{available_count}/{} detectados",
+                self.detected_agents.len()
+            ))
+            .size(11)
+            .color(theme::TEXT_MUTED),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+
+        let card = container(
+            column![header, horizontal_rule(1), list, horizontal_rule(1), footer,].spacing(10),
+        )
+        .padding(16)
+        .width(Length::Fixed(560.0))
+        .style(theme::palette_card);
+
+        mouse_area(card).on_press(Message::Noop).into()
+    }
+
+    fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
+        let mut pending: Vec<(SessionId, String, Option<String>)> = Vec::new();
+        for ws in &self.workspaces {
+            for session in &ws.sessions {
+                if let Some(tracker) = self.agent_trackers.get(&session.id) {
+                    if tracker.has_pending_notification() {
+                        let ws_label = (ws.id != self.active_workspace).then(|| ws.name.clone());
+                        let title = self.session_display_title(session.id, &session.title);
+                        pending.push((session.id, title, ws_label));
+                    }
+                }
+            }
+        }
+
+        if pending.is_empty() {
+            return None;
+        }
+
+        let mut stack_col = column![].spacing(6);
+        let visible_limit = 3;
+        let extra = pending.len().saturating_sub(visible_limit);
+
+        for (session_id, title, ws_label) in pending.into_iter().take(visible_limit) {
+            let dot_color = if self.pulse_phase {
+                theme::WARNING
+            } else {
+                Color::from_rgba(theme::WARNING.r, theme::WARNING.g, theme::WARNING.b, 0.45)
+            };
+
+            let summary = match ws_label {
+                Some(ws_name) => {
+                    format!("Agente {title} ({ws_name}) aguardando entrada")
+                }
+                None => format!("Agente {title} aguardando entrada"),
+            };
+
+            let banner_row = row![
+                status_dot(dot_color, 9.0),
+                container(text("AG").size(10))
+                    .padding([1, 5])
+                    .style(theme::status_badge(theme::WARNING)),
+                text(summary).size(12).color(theme::TEXT_PRIMARY),
+                horizontal_space(),
+                button(text("Ir para sessão").size(11))
+                    .padding([4, 10])
+                    .style(theme::warning_action_button)
+                    .on_press(Message::FocusAgentNotification(session_id)),
+                button(text("x").size(11))
+                    .padding([3, 7])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::DismissAgentNotification(session_id)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            stack_col = stack_col.push(
+                container(banner_row)
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(theme::notification_banner_container(self.pulse_phase)),
+            );
+        }
+
+        if extra > 0 {
+            stack_col = stack_col.push(
+                text(format!("+{extra} outro(s) agente(s) aguardando entrada"))
+                    .size(11)
+                    .color(theme::WARNING),
+            );
+        }
+
+        Some(
+            container(stack_col)
+                .padding([6, 12])
+                .width(Length::Fill)
+                .style(theme::tab_bar_container)
+                .into(),
+        )
+    }
+
     fn view_block_bar<'a>(
         &'a self,
         session_id: SessionId,
@@ -936,11 +1339,21 @@ impl OrbitApp {
     fn handle_shortcut(&mut self, shortcut: AppShortcut) -> Task<Message> {
         match shortcut {
             AppShortcut::ToggleCommandPalette => {
+                self.agent_picker_open = false;
                 if self.palette.toggle() {
                     self.sync_terminal_focus();
                     return text_input::focus(self.palette.input_id());
                 }
                 self.sync_terminal_focus();
+                Task::none()
+            }
+            AppShortcut::OpenAgentPicker => {
+                if self.agent_picker_open {
+                    self.agent_picker_open = false;
+                    self.sync_terminal_focus();
+                } else {
+                    self.open_agent_picker();
+                }
                 Task::none()
             }
             AppShortcut::NewTab => self.execute_command(Command::NewTab),
@@ -966,6 +1379,7 @@ impl OrbitApp {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.select_tab_index(index);
                 }
+                self.acknowledge_focused_agent();
                 self.sync_terminal_focus();
                 Task::none()
             }
@@ -980,6 +1394,9 @@ impl OrbitApp {
         let mut task = Task::none();
         match command {
             Command::NewTab => self.open_new_tab(SessionKind::Shell),
+            Command::OpenAgentPicker => self.open_agent_picker(),
+            Command::LaunchAgent(kind) => self.launch_agent(kind),
+            Command::RescanAgents => self.rescan_agents(),
             Command::ClosePane => self.close_focused_pane(),
             Command::SplitVertical => self.split_active_pane(pane_grid::Axis::Vertical),
             Command::SplitHorizontal => self.split_active_pane(pane_grid::Axis::Horizontal),
@@ -987,16 +1404,19 @@ impl OrbitApp {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.next_tab();
                 }
+                self.acknowledge_focused_agent();
             }
             Command::PrevTab => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.prev_tab();
                 }
+                self.acknowledge_focused_agent();
             }
             Command::FocusNextPane => {
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.focus_next_pane();
                 }
+                self.acknowledge_focused_agent();
             }
             Command::ToggleBlocksMode => self.toggle_blocks_mode(),
             Command::SelectPrevBlock => {
@@ -1047,12 +1467,22 @@ impl OrbitApp {
         }
     }
 
-    fn active_effective_blocks_mode(&self) -> bool {
-        if !self.blocks_mode {
+    fn session_blocks_enabled(&self, session_id: SessionId) -> bool {
+        if self.is_agent_session(session_id) {
             return false;
         }
-        self.active_session_id()
-            .and_then(|sid| self.terminals.get(&sid))
+        self.blocks_mode
+    }
+
+    fn active_effective_blocks_mode(&self) -> bool {
+        let Some(sid) = self.active_session_id() else {
+            return false;
+        };
+        if !self.session_blocks_enabled(sid) {
+            return false;
+        }
+        self.terminals
+            .get(&sid)
             .map(|t| !t.is_alt_screen())
             .unwrap_or(false)
     }
@@ -1250,6 +1680,7 @@ impl OrbitApp {
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
             self.session_shells.remove(&sid);
+            self.agent_trackers.remove(&sid);
             for ws in &mut self.workspaces {
                 if ws.remove_session(sid).is_some() {
                     break;
@@ -1260,6 +1691,9 @@ impl OrbitApp {
 
     fn send_interrupt_to_active(&mut self) {
         if let Some(session_id) = self.active_session_id() {
+            if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+                tracker.on_user_input();
+            }
             if let Some(pty) = self.ptys.get(&session_id) {
                 let _ = pty.send_interrupt();
             }
@@ -1290,6 +1724,9 @@ impl OrbitApp {
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     term.scroll_to_bottom();
                     term.clear_selection();
+                }
+                if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+                    tracker.on_user_input();
                 }
                 self.write_to_pty(session_id, &bytes);
             }
@@ -1343,11 +1780,12 @@ impl OrbitApp {
     }
 
     fn sync_terminal_focus(&mut self) {
-        let focused_session = if self.window_focused && !self.palette.is_open() {
-            self.active_session_id()
-        } else {
-            None
-        };
+        let focused_session =
+            if self.window_focused && !self.palette.is_open() && !self.agent_picker_open {
+                self.active_session_id()
+            } else {
+                None
+            };
 
         for (&sid, term) in &mut self.terminals {
             term.set_focused(Some(sid) == focused_session);
@@ -1447,7 +1885,14 @@ impl OrbitApp {
                     }
                     PtyEvent::Osc133(osc_event) => {
                         // Feed OSC 133 events in parallel to orbit-core blocks (used by M2).
-                        if let Some(session) = self.session_mut(session_id) {
+                        // Agent sessions run in raw mode: only track CWD updates if emitted.
+                        if self.is_agent_session(session_id) {
+                            if let Osc133Event::CwdChanged(cwd) = osc_event {
+                                if let Some(session) = self.session_mut(session_id) {
+                                    session.cwd = PathBuf::from(cwd);
+                                }
+                            }
+                        } else if let Some(session) = self.session_mut(session_id) {
                             apply_osc133_to_session(session, osc_event);
                         }
                     }
@@ -1469,6 +1914,9 @@ impl OrbitApp {
             }
 
             if !raw_bytes.is_empty() {
+                if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+                    tracker.on_output(&raw_bytes, Utc::now());
+                }
                 let mut updated_cwd: Option<String> = None;
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     let feed_res = term.feed(&raw_bytes);
@@ -1501,9 +1949,20 @@ impl OrbitApp {
             }
         }
 
-        // Automatically close panes whose shell process exited cleanly.
+        // Shell panes close automatically on exit; agent sessions stay open with Exited status.
         for id in exited_sessions {
-            self.close_exited_session(id);
+            if self.is_agent_session(id) {
+                if let Some(pty) = self.ptys.remove(&id) {
+                    pty.close();
+                }
+                if let Some(tracker) = self.agent_trackers.get_mut(&id) {
+                    tracker.on_exit();
+                }
+                self.session_status
+                    .insert(id, AgentStatus::Exited.description().to_string());
+            } else {
+                self.close_exited_session(id);
+            }
         }
 
         if tasks.is_empty() {
@@ -1521,10 +1980,228 @@ impl OrbitApp {
     }
 
     fn session_display_title(&self, session_id: SessionId, fallback: &str) -> String {
+        if let Some(session) = self.session_ref(session_id) {
+            if session.kind == SessionKind::Agent {
+                return session.title.clone();
+            }
+        }
         let osc = self.session_titles.get(&session_id).map(String::as_str);
         let shell = self.session_shells.get(&session_id).map(String::as_str);
         let cwd = self.session_ref(session_id).map(|s| s.cwd.as_path());
         resolve_tab_title(osc, shell, cwd, fallback)
+    }
+
+    fn open_agent_picker(&mut self) {
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        self.rescan_agents();
+        self.agent_picker_open = true;
+        self.sync_terminal_focus();
+    }
+
+    fn rescan_agents(&mut self) {
+        self.detected_agents = detect_agents();
+        self.palette.set_detected_agents(&self.detected_agents);
+        if !self
+            .detected_agents
+            .get(self.agent_picker_selected)
+            .is_some_and(DetectedAgent::is_available)
+        {
+            self.agent_picker_selected = first_available_agent_index(&self.detected_agents);
+        }
+    }
+
+    fn move_agent_picker_selection(&mut self, delta: isize) {
+        let available_indices: Vec<usize> = self
+            .detected_agents
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| a.is_available().then_some(i))
+            .collect();
+        if available_indices.is_empty() {
+            return;
+        }
+        let current_pos = available_indices
+            .iter()
+            .position(|&i| i == self.agent_picker_selected)
+            .unwrap_or(0) as isize;
+        let next_pos = (current_pos + delta).rem_euclid(available_indices.len() as isize) as usize;
+        self.agent_picker_selected = available_indices[next_pos];
+    }
+
+    fn launch_agent(&mut self, kind: AgentKind) {
+        self.agent_picker_open = false;
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+
+        let resolved_path = self
+            .detected_agents
+            .iter()
+            .find(|a| a.kind == kind)
+            .and_then(|a| a.resolved_path.clone())
+            .or_else(|| {
+                self.rescan_agents();
+                self.detected_agents
+                    .iter()
+                    .find(|a| a.kind == kind)
+                    .and_then(|a| a.resolved_path.clone())
+            });
+
+        let Some(binary_path) = resolved_path else {
+            self.block_notice = Some(format!("Agente '{}' não encontrado no PATH", kind.binary()));
+            self.sync_terminal_focus();
+            return;
+        };
+
+        let (session_id, cwd) = {
+            let Some(ws) = self.active_workspace_mut() else {
+                return;
+            };
+            let cwd = ws.cwd.clone();
+            let id = ws.add_agent_session(kind);
+            (id, cwd)
+        };
+
+        self.init_agent_runtime(session_id, kind, binary_path, cwd);
+
+        let ws_id = self.active_workspace;
+        let tabs = self.workspace_tabs.entry(ws_id).or_default();
+        tabs.open_tab(session_id, kind.tab_title());
+        self.sync_terminal_focus();
+    }
+
+    fn init_agent_runtime(
+        &mut self,
+        session_id: SessionId,
+        kind: AgentKind,
+        binary_path: PathBuf,
+        cwd: PathBuf,
+    ) {
+        let size = self.last_grid_size;
+        let term = TerminalSession::new(session_id, size.cols, size.rows);
+        self.terminals.insert(session_id, term);
+
+        let now = Utc::now();
+        let mut tracker = AgentStateMachine::new(kind, now);
+
+        let program_str = binary_path.to_string_lossy().into_owned();
+        let config = ShellConfig::for_agent(program_str, cwd).with_size(size.cols, size.rows);
+        let waker = self.make_pty_waker();
+
+        match LocalPtySession::spawn_with_waker(config, Some(waker)) {
+            Ok(pty) => {
+                self.session_shells
+                    .insert(session_id, kind.tab_title().to_string());
+                self.session_status
+                    .insert(session_id, tracker.status().description().to_string());
+                self.ptys.insert(session_id, pty);
+            }
+            Err(err) => {
+                tracker.on_exit();
+                self.session_status
+                    .insert(session_id, AgentStatus::Exited.description().to_string());
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    let _ = term.feed(
+                        format!("[agent spawn error ({})] {err}\r\n", kind.binary()).as_bytes(),
+                    );
+                }
+            }
+        }
+
+        self.agent_trackers.insert(session_id, tracker);
+    }
+
+    fn is_agent_session(&self, session_id: SessionId) -> bool {
+        self.agent_trackers.contains_key(&session_id)
+            || self
+                .session_ref(session_id)
+                .is_some_and(|s| s.kind == SessionKind::Agent)
+    }
+
+    fn agent_status(&self, session_id: SessionId) -> AgentStatus {
+        self.agent_trackers
+            .get(&session_id)
+            .map(AgentStateMachine::status)
+            .unwrap_or(AgentStatus::Idle)
+    }
+
+    fn tab_agent_status(&self, tab: &TerminalTab) -> Option<AgentStatus> {
+        let sids = tab.session_ids();
+        // Prioritize WaitingInput across any split pane in this tab so alerts are never hidden.
+        for &sid in &sids {
+            if self.is_agent_session(sid) && self.agent_status(sid).is_waiting_input() {
+                return Some(AgentStatus::WaitingInput);
+            }
+        }
+        if let Some(focused) = tab.focused_session() {
+            if self.is_agent_session(focused) {
+                return Some(self.agent_status(focused));
+            }
+        }
+        sids.into_iter()
+            .find(|&sid| self.is_agent_session(sid))
+            .map(|sid| self.agent_status(sid))
+    }
+
+    fn needs_agent_tick(&self) -> bool {
+        self.agent_trackers.values().any(|t| {
+            matches!(t.status(), AgentStatus::Running | AgentStatus::WaitingInput)
+                || t.has_pending_notification()
+        })
+    }
+
+    fn tick_agent_statuses(&mut self) {
+        let now = Utc::now();
+        let mut any_waiting = false;
+        for (&sid, tracker) in &mut self.agent_trackers {
+            tracker.tick(now);
+            let status = tracker.status();
+            self.session_status
+                .insert(sid, status.description().to_string());
+            if status.is_waiting_input() || tracker.has_pending_notification() {
+                any_waiting = true;
+            }
+        }
+        if any_waiting {
+            self.pulse_phase = !self.pulse_phase;
+        } else {
+            self.pulse_phase = false;
+        }
+    }
+
+    fn acknowledge_focused_agent(&mut self) {
+        if let Some(sid) = self.active_session_id() {
+            if let Some(tracker) = self.agent_trackers.get_mut(&sid) {
+                tracker.on_focus();
+                self.session_status
+                    .insert(sid, tracker.status().description().to_string());
+            }
+        }
+    }
+
+    fn focus_session_anywhere(&mut self, session_id: SessionId) {
+        let target_ws = self
+            .workspaces
+            .iter()
+            .find(|ws| ws.session(session_id).is_some())
+            .map(|ws| ws.id);
+
+        if let Some(ws_id) = target_ws {
+            self.active_workspace = ws_id;
+            if let Some(tabs) = self.workspace_tabs.get_mut(&ws_id) {
+                tabs.focus_session(session_id);
+            }
+        }
+
+        if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+            tracker.on_focus();
+            self.session_status
+                .insert(session_id, tracker.status().description().to_string());
+        }
+
+        self.sync_terminal_focus();
     }
 
     fn active_workspace(&self) -> Option<&Workspace> {
@@ -1609,6 +2286,66 @@ fn listen_palette_events(
         }
         _ => None,
     }
+}
+
+fn listen_agent_picker_events(
+    event: Event,
+    _status: event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    match event {
+        Event::Window(window::Event::Focused) => Some(Message::WindowFocusChanged(true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::WindowFocusChanged(false)),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => {
+            if match_shortcut(&key, &modified_key, modifiers) == Some(AppShortcut::OpenAgentPicker)
+            {
+                return Some(Message::CloseAgentPicker);
+            }
+            match key {
+                Key::Named(Named::Escape) => Some(Message::CloseAgentPicker),
+                Key::Named(Named::ArrowUp) => Some(Message::AgentPickerMoveSelection(-1)),
+                Key::Named(Named::ArrowDown) => Some(Message::AgentPickerMoveSelection(1)),
+                Key::Named(Named::Enter) => Some(Message::AgentPickerLaunchSelected),
+                Key::Character(ref s)
+                    if !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo()
+                        && s.eq_ignore_ascii_case("r") =>
+                {
+                    Some(Message::RescanAgents)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn first_available_agent_index(agents: &[DetectedAgent]) -> usize {
+    agents
+        .iter()
+        .position(DetectedAgent::is_available)
+        .unwrap_or(0)
+}
+
+fn agent_status_color(status: AgentStatus) -> Color {
+    match status {
+        AgentStatus::Running => theme::ACCENT,
+        AgentStatus::Idle => theme::SUCCESS,
+        AgentStatus::WaitingInput => theme::WARNING,
+        AgentStatus::Exited => theme::TEXT_MUTED,
+    }
+}
+
+fn status_dot<'a>(color: Color, size: f32) -> Element<'a, Message> {
+    container(Space::new(Length::Fixed(size), Length::Fixed(size)))
+        .style(theme::status_dot(color, size))
+        .into()
 }
 
 fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {

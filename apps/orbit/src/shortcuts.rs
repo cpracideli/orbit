@@ -13,6 +13,7 @@ pub enum AppShortcut {
     /// Switch to the tab at the given 0-based index (`Ctrl+1` => `0` .. `Ctrl+9` => `8`).
     SelectTab(usize),
     ToggleCommandPalette,
+    OpenAgentPicker,
     ToggleBlocksMode,
     SelectPrevBlock,
     SelectNextBlock,
@@ -51,8 +52,12 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
         });
     }
 
-    // Split & mode shortcuts: Ctrl+Shift+D (vertical), Ctrl+Shift+E (horizontal), Ctrl+Shift+B (blocks mode)
+    // Split, agent & mode shortcuts:
+    // Ctrl+Shift+A (new agent), Ctrl+Shift+D (vertical), Ctrl+Shift+E (horizontal), Ctrl+Shift+B (blocks mode)
     if shift {
+        if is_char_key(key, modified_key, 'a') {
+            return Some(AppShortcut::OpenAgentPicker);
+        }
         if is_char_key(key, modified_key, 'd') {
             return Some(AppShortcut::SplitVertical);
         }
@@ -167,6 +172,10 @@ mod tests {
         assert_eq!(
             match_shortcut(&char_key("b"), &char_key("B"), ctrl_shift),
             Some(AppShortcut::ToggleBlocksMode)
+        );
+        assert_eq!(
+            match_shortcut(&char_key("a"), &char_key("A"), ctrl_shift),
+            Some(AppShortcut::OpenAgentPicker)
         );
         assert_eq!(
             match_shortcut(

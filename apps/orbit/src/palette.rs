@@ -1,4 +1,5 @@
 use iced::widget::text_input;
+use orbit_core::{AgentKind, DetectedAgent};
 
 /// Extensible command catalog for Orbit's Command Palette (`Ctrl+K`) and shortcuts.
 ///
@@ -7,6 +8,9 @@ use iced::widget::text_input;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     NewTab,
+    OpenAgentPicker,
+    LaunchAgent(AgentKind),
+    RescanAgents,
     ClosePane,
     SplitVertical,
     SplitHorizontal,
@@ -40,6 +44,20 @@ pub const COMMANDS: &[CommandDescriptor] = &[
         category: "Tabs",
         shortcut: Some("Ctrl+T"),
         keywords: "nova aba open shell terminal create",
+    },
+    CommandDescriptor {
+        command: Command::OpenAgentPicker,
+        title: "Novo agente...",
+        category: "Agents",
+        shortcut: Some("Ctrl+Shift+A"),
+        keywords: "new agent novo agente launch ai cli claude codex gemini agy",
+    },
+    CommandDescriptor {
+        command: Command::RescanAgents,
+        title: "Reescanear agentes no PATH",
+        category: "Agents",
+        shortcut: None,
+        keywords: "rescan refresh path detectar agentes claude codex gemini agy",
     },
     CommandDescriptor {
         command: Command::ClosePane,
@@ -147,6 +165,55 @@ pub const COMMANDS: &[CommandDescriptor] = &[
         keywords: "novo workspace projeto folder",
     },
 ];
+
+/// Build the command descriptor for launching a specific detected local agent.
+pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
+    match kind {
+        AgentKind::Claude => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::Claude),
+            title: "Abrir agente: claude",
+            category: "Agents",
+            shortcut: None,
+            keywords: "open launch agent claude code anthropic ai iniciar",
+        },
+        AgentKind::Codex => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::Codex),
+            title: "Abrir agente: codex",
+            category: "Agents",
+            shortcut: None,
+            keywords: "open launch agent codex openai ai iniciar",
+        },
+        AgentKind::Gemini => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::Gemini),
+            title: "Abrir agente: gemini",
+            category: "Agents",
+            shortcut: None,
+            keywords: "open launch agent gemini google ai iniciar",
+        },
+        AgentKind::Agy => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::Agy),
+            title: "Abrir agente: agy",
+            category: "Agents",
+            shortcut: None,
+            keywords: "open launch agent agy antigravity ai iniciar",
+        },
+    }
+}
+
+/// Build the full command list combining built-in commands with direct launchers
+/// for every local agent currently detected on `PATH`.
+pub fn build_commands(detected_agents: &[DetectedAgent]) -> Vec<CommandDescriptor> {
+    let mut commands = Vec::with_capacity(COMMANDS.len() + detected_agents.len());
+    for desc in COMMANDS {
+        commands.push(*desc);
+        if desc.command == Command::OpenAgentPicker {
+            for agent in detected_agents.iter().filter(|a| a.is_available()) {
+                commands.push(agent_launch_descriptor(agent.kind));
+            }
+        }
+    }
+    commands
+}
 
 /// Score a fuzzy query against a candidate string.
 ///
@@ -344,6 +411,7 @@ pub struct CommandPalette {
     query: String,
     selected_index: usize,
     input_id: text_input::Id,
+    commands: Vec<CommandDescriptor>,
 }
 
 impl Default for CommandPalette {
@@ -359,6 +427,17 @@ impl CommandPalette {
             query: String::new(),
             selected_index: 0,
             input_id: text_input::Id::unique(),
+            commands: COMMANDS.to_vec(),
+        }
+    }
+
+    pub fn set_detected_agents(&mut self, detected_agents: &[DetectedAgent]) {
+        self.commands = build_commands(detected_agents);
+        let len = self.filtered_commands().len();
+        if len == 0 {
+            self.selected_index = 0;
+        } else if self.selected_index >= len {
+            self.selected_index = len - 1;
         }
     }
 
@@ -406,8 +485,8 @@ impl CommandPalette {
         self.selected_index = 0;
     }
 
-    pub fn filtered_commands(&self) -> Vec<&'static CommandDescriptor> {
-        filter_commands(COMMANDS, &self.query)
+    pub fn filtered_commands(&self) -> Vec<&CommandDescriptor> {
+        filter_commands(&self.commands, &self.query)
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -515,5 +594,49 @@ mod tests {
         palette.close();
         assert!(!palette.is_open());
         assert!(palette.query().is_empty());
+    }
+
+    #[test]
+    fn palette_includes_agent_picker_and_direct_detected_agent_launchers() {
+        use std::path::PathBuf;
+
+        let detected = vec![
+            DetectedAgent::new(AgentKind::Claude, Some(PathBuf::from("/usr/bin/claude"))),
+            DetectedAgent::new(AgentKind::Codex, None),
+            DetectedAgent::new(AgentKind::Gemini, Some(PathBuf::from("/usr/bin/gemini"))),
+            DetectedAgent::new(AgentKind::Agy, None),
+        ];
+
+        let mut palette = CommandPalette::new();
+        palette.set_detected_agents(&detected);
+
+        // "Novo agente..." is always present
+        palette.set_query("novo agente".to_string());
+        assert_eq!(palette.selected_command(), Some(Command::OpenAgentPicker));
+
+        // Detected agents have direct actions
+        palette.set_query("abrir agente claude".to_string());
+        assert_eq!(
+            palette.selected_command(),
+            Some(Command::LaunchAgent(AgentKind::Claude))
+        );
+
+        palette.set_query("abrir agente gemini".to_string());
+        assert_eq!(
+            palette.selected_command(),
+            Some(Command::LaunchAgent(AgentKind::Gemini))
+        );
+
+        // Missing agents should NOT appear as direct LaunchAgent actions
+        palette.set_query(String::new());
+        let cmds: Vec<Command> = palette
+            .filtered_commands()
+            .into_iter()
+            .map(|d| d.command)
+            .collect();
+        assert!(cmds.contains(&Command::LaunchAgent(AgentKind::Claude)));
+        assert!(cmds.contains(&Command::LaunchAgent(AgentKind::Gemini)));
+        assert!(!cmds.contains(&Command::LaunchAgent(AgentKind::Codex)));
+        assert!(!cmds.contains(&Command::LaunchAgent(AgentKind::Agy)));
     }
 }
