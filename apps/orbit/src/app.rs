@@ -5768,7 +5768,7 @@ impl OrbitApp {
         line: Option<usize>,
         col: Option<usize>,
     ) -> Task<Message> {
-        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let path = dunce::canonicalize(&path).unwrap_or(path);
         let existing = self.active_tabs().and_then(|tabs| {
             tabs.file_ids()
                 .into_iter()

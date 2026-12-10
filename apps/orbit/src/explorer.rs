@@ -186,7 +186,7 @@ pub fn load_git_status(root: &Path) -> HashMap<PathBuf, GitFileStatus> {
     let top_level = run_git_command(root, &["rev-parse", "--show-toplevel"])
         .map(|s| PathBuf::from(s.trim()))
         .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| fs::canonicalize(&p).unwrap_or(p));
+        .map(|p| dunce::canonicalize(&p).unwrap_or(p));
 
     let Some(repo_root) = top_level else {
         return HashMap::new();
@@ -396,7 +396,7 @@ pub struct FileExplorer {
 
 impl FileExplorer {
     pub fn new(root: PathBuf, open: bool) -> Self {
-        let canonical_root = fs::canonicalize(&root).unwrap_or(root);
+        let canonical_root = dunce::canonicalize(&root).unwrap_or(root);
         let mut explorer = Self {
             root: canonical_root,
             open,
@@ -477,7 +477,7 @@ impl FileExplorer {
 
     /// Switch the explorer root (e.g. when switching active workspace).
     pub fn set_root(&mut self, root: PathBuf) {
-        let canonical = fs::canonicalize(&root).unwrap_or(root);
+        let canonical = dunce::canonicalize(&root).unwrap_or(root);
         if self.root == canonical {
             return;
         }
@@ -764,7 +764,7 @@ mod tests {
             nanos
         ));
         fs::create_dir_all(&dir).unwrap();
-        fs::canonicalize(&dir).unwrap_or(dir)
+        dunce::canonicalize(&dir).unwrap_or(dir)
     }
 
     #[test]

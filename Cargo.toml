@@ -21,6 +21,7 @@ alacritty_terminal = "0.26"
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
 iced = { version = "0.13", features = ["tokio", "canvas", "advanced", "highlighter"] }
+dunce = "1"
 ignore = "0.4"
 portable-pty = "0.8"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
