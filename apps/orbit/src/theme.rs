@@ -542,6 +542,51 @@ pub fn tooltip_box(theme: &Theme) -> container::Style {
     }
 }
 
+pub fn status_bar_container(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(with_alpha(
+            t.bg_chrome,
+            t.panel_surface_alpha,
+        ))),
+        text_color: Some(t.text_secondary),
+        ..Default::default()
+    }
+}
+
+pub fn status_bar_button(theme: &Theme, status: button::Status) -> button::Style {
+    let t = tokens_from_theme(theme);
+    let (bg, text_color) = match status {
+        button::Status::Hovered => (t.bg_surface_alt, t.text_primary),
+        button::Status::Pressed => (t.bg_surface_pressed, t.text_primary),
+        _ => (Color::TRANSPARENT, t.text_secondary),
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: t.radius_xs().into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn status_bar_kbd_badge(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.bg_surface)),
+        border: Border {
+            color: t.border_subtle,
+            width: 1.0,
+            radius: t.radius_xs().into(),
+        },
+        text_color: Some(t.text_muted),
+        ..Default::default()
+    }
+}
+
 pub fn topbar_container(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {

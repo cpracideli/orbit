@@ -324,6 +324,7 @@ pub struct OrbitApp {
     new_workspace_name_input_id: text_input::Id,
     link_detector: LinkDetector,
     workspace_remotes: HashMap<WorkspaceId, Option<GitRemoteInfo>>,
+    workspace_git_branches: HashMap<WorkspaceId, Option<String>>,
     active_link_context: WorkspaceLinkContext,
     project_links_open: bool,
     project_link_name_input: String,
@@ -560,6 +561,7 @@ impl OrbitApp {
             new_workspace_name_input_id: text_input::Id::unique(),
             link_detector,
             workspace_remotes: HashMap::new(),
+            workspace_git_branches: HashMap::new(),
             active_link_context: WorkspaceLinkContext::default(),
             project_links_open: false,
             project_link_name_input: String::new(),
@@ -1685,7 +1687,15 @@ impl OrbitApp {
                 .push(self.view_browser_panel());
         }
 
-        let mut base: Element<'_, Message> = base_row.into();
+        let shell_col = column![
+            base_row,
+            horizontal_rule(1).style(theme::subtle_rule),
+            self.view_status_bar(),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let mut base: Element<'_, Message> = shell_col.into();
         if self.config.background.scope == BackgroundScope::Window {
             let term_bg = self.active_tokens.terminal_palette.default_bg;
             let base_color = Color::from_rgb8(term_bg.r, term_bg.g, term_bg.b);
@@ -2858,9 +2868,146 @@ impl OrbitApp {
             .into()
     }
 
+    fn view_status_bar(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let ws = self.active_workspace();
+        let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
+        let git_branch = ws
+            .and_then(|w| self.workspace_git_branches.get(&w.id))
+            .and_then(|b| b.as_deref());
+
+        // Left group (max 2 items): active workspace + active Git branch (when present)
+        let mut left_group = row![row![
+            icons::icon(Icon::Folder, 13.0, tokens.text_muted),
+            text(truncate_single_line(ws_name, 28))
+                .size(11)
+                .font(tokens.font_medium())
+                .color(tokens.text_secondary)
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center)]
+        .spacing(14)
+        .align_y(Alignment::Center);
+
+        if let Some(branch) = git_branch {
+            left_group = left_group.push(
+                row![
+                    icons::icon(Icon::GitBranch, 13.0, tokens.text_muted),
+                    text(truncate_single_line(branch, 28))
+                        .size(11)
+                        .font(FONT_REGULAR)
+                        .color(tokens.text_secondary)
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        // Right group (max 3 items): active AI mode/provider, agents status, clickable Ctrl+K
+        let ai_label = self.status_bar_ai_label();
+        let (running_agents, waiting_agents) = self.status_bar_agent_counts();
+        let active_agents = running_agents + waiting_agents;
+        let agents_label = format_status_bar_agents_label(running_agents, waiting_agents);
+
+        let ai_item = button(
+            text(ai_label)
+                .size(11)
+                .font(tokens.font_medium())
+                .wrapping(Wrapping::None),
+        )
+        .padding([2, 6])
+        .style(theme::status_bar_button)
+        .on_press(Message::OpenAgentPicker);
+
+        let mut agents_row = row![].spacing(6).align_y(Alignment::Center);
+        if active_agents > 0 {
+            agents_row = agents_row.push(status_dot(tokens.accent, 6.0));
+        }
+        agents_row = agents_row.push(
+            text(agents_label)
+                .size(11)
+                .font(if active_agents > 0 {
+                    tokens.font_medium()
+                } else {
+                    tokens.font_regular()
+                })
+                .color(if active_agents > 0 {
+                    tokens.text_primary
+                } else {
+                    tokens.text_muted
+                })
+                .wrapping(Wrapping::None),
+        );
+
+        let agents_item = button(agents_row)
+            .padding([2, 6])
+            .style(theme::status_bar_button)
+            .on_press(Message::OpenAgentPicker);
+
+        let palette_hint = button(
+            container(
+                text("Ctrl+K")
+                    .size(10)
+                    .font(FONT_REGULAR)
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
+            )
+            .padding([1, 6])
+            .style(theme::status_bar_kbd_badge),
+        )
+        .padding([1, 2])
+        .style(theme::status_bar_button)
+        .on_press(Message::PaletteOpen);
+
+        let right_group = row![ai_item, agents_item, palette_hint]
+            .spacing(10)
+            .align_y(Alignment::Center);
+
+        let content = row![left_group, horizontal_space(), right_group]
+            .width(Length::Fill)
+            .height(Length::Fixed(STATUS_BAR_HEIGHT))
+            .padding([0, 12])
+            .align_y(Alignment::Center);
+
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fixed(STATUS_BAR_HEIGHT))
+            .style(theme::status_bar_container)
+            .into()
+    }
+
+    fn status_bar_ai_label(&self) -> String {
+        if let Some(sid) = self.active_session_id() {
+            if let Some(session) = self.session_ref(sid) {
+                if let Some(kind) = session.agent_kind {
+                    return format!("IA · {}", kind.display_name());
+                }
+            }
+        }
+        if let Some(first) = self.detected_agents.iter().find(|a| a.is_available()) {
+            return format!("IA · {}", first.name);
+        }
+        "IA · Local".to_string()
+    }
+
+    fn status_bar_agent_counts(&self) -> (usize, usize) {
+        let mut running = 0usize;
+        let mut waiting = 0usize;
+        for machine in self.agent_trackers.values() {
+            match machine.status() {
+                AgentStatus::Running => running += 1,
+                AgentStatus::WaitingInput => waiting += 1,
+                AgentStatus::Idle | AgentStatus::Exited => {}
+            }
+        }
+        (running, waiting)
+    }
+
     fn view_main_pane(&self) -> Element<'_, Message> {
         let tab_bar = self.view_tab_bar();
-        let status_bar = self.view_status_bar();
+        let pane_header = self.view_pane_header();
 
         let body: Element<'_, Message> = if let Some(tab) = self.active_tab() {
             if let Some(file_id) = tab.file_id() {
@@ -2875,7 +3022,7 @@ impl OrbitApp {
         let mut pane_col = column![
             tab_bar,
             horizontal_rule(1).style(theme::subtle_rule),
-            status_bar,
+            pane_header,
             horizontal_rule(1).style(theme::subtle_rule),
         ]
         .height(Length::Fill)
@@ -3124,7 +3271,7 @@ impl OrbitApp {
             .into()
     }
 
-    fn view_status_bar(&self) -> Element<'_, Message> {
+    fn view_pane_header(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let ws = self.active_workspace();
         let main_pane = self.panel_widths().main_pane;
@@ -7852,6 +7999,9 @@ impl OrbitApp {
             .or_insert_with(|| detect_git_remote_in_dir(&ws_cwd))
             .clone();
 
+        self.workspace_git_branches
+            .insert(ws_id, detect_git_branch_in_dir(&ws_cwd));
+
         self.active_link_context =
             WorkspaceLinkContext::from_workspace(&azure_cfg, remote.as_ref());
 
@@ -9631,6 +9781,7 @@ fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {
 }
 
 const ACTIVITY_BAR_WIDTH: f32 = 48.0;
+const STATUS_BAR_HEIGHT: f32 = 28.0;
 const SIDEBAR_PREFERRED_WIDTH: f32 = 244.0;
 const SIDEBAR_MIN_WIDTH: f32 = 196.0;
 const EXPLORER_PREFERRED_WIDTH: f32 = 236.0;
@@ -9746,6 +9897,79 @@ fn compute_panel_widths_with_sidebar(
         browser,
         main_pane,
     }
+}
+
+fn format_status_bar_agents_label(running: usize, waiting: usize) -> String {
+    let active = running + waiting;
+    if active == 0 {
+        return "0 agentes".to_string();
+    }
+    if running > 0 {
+        if running == 1 {
+            "1 agente rodando".to_string()
+        } else {
+            format!("{running} agentes rodando")
+        }
+    } else if waiting == 1 {
+        "1 agente aguardando".to_string()
+    } else {
+        format!("{waiting} agentes aguardando")
+    }
+}
+
+/// Detect the active Git branch (or short detached commit hash) by reading `.git/HEAD`
+/// from `start_dir` or its ancestors, supporting standard repos and worktrees.
+fn detect_git_branch_in_dir(start_dir: &std::path::Path) -> Option<String> {
+    let mut current = Some(start_dir);
+    while let Some(dir) = current {
+        let dot_git = dir.join(".git");
+        let head_path = if dot_git.is_dir() {
+            Some(dot_git.join("HEAD"))
+        } else if dot_git.is_file() {
+            std::fs::read_to_string(&dot_git).ok().and_then(|raw| {
+                let first_line = raw.lines().next()?.trim();
+                let gitdir = first_line.strip_prefix("gitdir:")?.trim();
+                let resolved = PathBuf::from(gitdir);
+                let full = if resolved.is_absolute() {
+                    resolved
+                } else {
+                    dir.join(resolved)
+                };
+                Some(full.join("HEAD"))
+            })
+        } else {
+            None
+        };
+
+        if let Some(head_file) = head_path {
+            if let Ok(content) = std::fs::read_to_string(head_file) {
+                return parse_git_head_content(&content);
+            }
+            return None;
+        }
+        current = dir.parent();
+    }
+    None
+}
+
+fn parse_git_head_content(raw: &str) -> Option<String> {
+    let line = raw.lines().next()?.trim();
+    if line.is_empty() {
+        return None;
+    }
+    if let Some(branch) = line.strip_prefix("ref: refs/heads/") {
+        let branch = branch.trim();
+        return (!branch.is_empty()).then(|| branch.to_string());
+    }
+    if let Some(ref_rest) = line.strip_prefix("ref: ") {
+        let trimmed = ref_rest.trim();
+        let short = trimmed.rsplit('/').next().unwrap_or(trimmed);
+        return (!short.is_empty()).then(|| short.to_string());
+    }
+    if line.len() >= 7 && line.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(line[..7].to_string());
+    }
+    None
 }
 
 fn compact_status_text(raw: &str, compact: bool) -> String {
@@ -9976,5 +10200,58 @@ mod tests {
             compute_panel_widths_with_sidebar(content_width, false, false, false, false);
         assert_eq!(collapsed.sidebar, 0.0);
         assert_eq!(collapsed.main_pane, content_width);
+    }
+
+    #[test]
+    fn detects_git_branch_from_repo_worktree_and_detached_head() {
+        let base =
+            std::env::temp_dir().join(format!("orbit-git-branch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // Standard repo with nested subdir
+        let repo = base.join("repo");
+        let nested = repo.join("src").join("nested");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(detect_git_branch_in_dir(&nested).as_deref(), Some("main"));
+
+        // Worktree pointing via .git file
+        let wt_gitdir = base.join("wt-meta");
+        let wt = base.join("worktree");
+        std::fs::create_dir_all(&wt_gitdir).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/feat/remote\n").unwrap();
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            detect_git_branch_in_dir(&wt).as_deref(),
+            Some("feat/remote")
+        );
+
+        // Detached HEAD returns 7-char short sha
+        assert_eq!(
+            parse_git_head_content("9218a8f4d5e7c8901234567890abcdef12345678\n").as_deref(),
+            Some("9218a8f")
+        );
+
+        // Non-git isolated folder returns None
+        let plain = base.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(detect_git_branch_in_dir(&plain), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn formats_status_bar_agents_labels_cleanly() {
+        assert_eq!(format_status_bar_agents_label(0, 0), "0 agentes");
+        assert_eq!(format_status_bar_agents_label(1, 0), "1 agente rodando");
+        assert_eq!(format_status_bar_agents_label(2, 1), "2 agentes rodando");
+        assert_eq!(format_status_bar_agents_label(0, 1), "1 agente aguardando");
+        assert_eq!(format_status_bar_agents_label(0, 3), "3 agentes aguardando");
     }
 }

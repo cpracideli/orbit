@@ -50,6 +50,7 @@ pub enum Icon {
     FolderTree,
     FileText,
     GitFork,
+    GitBranch,
 }
 
 #[cfg(test)]
@@ -98,6 +99,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::FolderTree,
     Icon::FileText,
     Icon::GitFork,
+    Icon::GitBranch,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -792,6 +794,21 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&stems, stroke);
             }
+            Icon::GitBranch => {
+                // Lucide-style git-branch: left trunk + curved branch to upper-right node
+                let r = 1.75 * scale;
+                frame.stroke(&Path::circle(p(4.4, 3.6), r), stroke);
+                frame.stroke(&Path::circle(p(4.4, 12.4), r), stroke);
+                frame.stroke(&Path::circle(p(11.8, 5.0), r), stroke);
+
+                let lines = Path::new(|b| {
+                    b.move_to(p(4.4, 5.4));
+                    b.line_to(p(4.4, 10.6));
+                    b.move_to(p(11.8, 6.8));
+                    b.quadratic_curve_to(p(11.8, 11.0), p(6.2, 11.8));
+                });
+                frame.stroke(&lines, stroke);
+            }
         }
 
         vec![frame.into_geometry()]
@@ -873,7 +890,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 44);
+        assert_eq!(ALL_ICONS.len(), 45);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
