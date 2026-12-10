@@ -13,7 +13,7 @@ Orbit is a native, 100% Rust desktop terminal and local AI agent workspace manag
 - **Warp-Style Command Blocks & Shell Integration**: automatic OSC 133 / OSC 633 / OSC 7 shell integration for Bash, Zsh, and PowerShell with exit codes, durations, per-block navigation (`Ctrl+Up` / `Ctrl+Down`), Copy Cmd / Copy Output / Rerun controls, and instant `BLOCKS` / `RAW` mode toggle (`Ctrl+Shift+B`, automatically disabled in alt-screen).
 - **Tabs, Resizable Splits & Command Palette**: native tab bar and `pane_grid` splits (`Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+D`, `Ctrl+Shift+E`, `Ctrl+Tab`, `Ctrl+1..9`) plus fuzzy-searchable Command Palette (`Ctrl+K`).
 - **Local AI Agent Launcher (`Ctrl+Shift+A`)**: automatically detects local CLI agents on `PATH` (`claude`, `codex`, `gemini`, `agy`), tracks live agent states (`Running`, `WaitingInput`, `Idle`, `Exited`), and surfaces pulsing waiting-for-input notification banners.
-- **Persistent Workspaces & Settings (`Ctrl+,`)**: saves preferences (`config.toml`) and workspaces/tabs/splits/block history (`state.json`) atomically, with live theme switching (Dark / Light), terminal font family & size preview, and default shell override.
+- **Persistent Workspaces, Custom TOML Themes & Settings (`Ctrl+,`)**: saves preferences (`config.toml`) and workspaces/tabs/splits/block history (`state.json`) atomically, ships 6 built-in TOML themes seeded to `themes/` with live hover preview, `Tema: <nome>` Command Palette entries, automatic hot-reload, terminal font family & size preview, and default shell override. See [docs/THEMES.md](docs/THEMES.md).
 - **Native Visual Polish**: deep graphite dark theme with violet/indigo Orbit accent and high-contrast light theme, embedded **Inter** UI typography and **JetBrains Mono** terminal font (SIL OFL 1.1), vector canvas icons (zero emojis), Welcome screen with shortcuts, dynamic window title, and native Windows icon (`orbit.ico`) without a background console window in release builds.
 
 ## Screenshots
@@ -85,4 +85,5 @@ The compiled executable is placed at `target/release/orbit` (Linux/macOS) or `ta
 ## Architecture & Changelog
 
 - See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for crate boundaries and the remote-ready design.
+- See [docs/THEMES.md](docs/THEMES.md) for the custom TOML theme specification and hot-reload workflow.
 - See [CHANGELOG.md](CHANGELOG.md) for full release notes.
