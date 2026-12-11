@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-11
+
+### Added
+- **Configurações › Aparência (minimalista v2)**: navegação em coluna vertical de 220px com o item atual em fundo `sel` e os demais em texto secundário, hairline separando nav e corpo, seções em linhas, miniaturas de tema 112x72 com anel no tema ativo, círculos de acento, seleção de fonte e stepper de tamanho no novo estilo.
+- **Editor (minimalista v2)**: breadcrumb com chevrons, gutter em tom discreto com destaque da linha atual e indicador `Ln X, Col Y`.
+
 ## [0.10.0] - 2026-12-11
 
 ### Added
