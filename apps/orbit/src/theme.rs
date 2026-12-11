@@ -1110,6 +1110,28 @@ pub fn primary_button(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// Discreet filled button: `sel` background, brighter on hover, radius 8.
+pub fn sel_button(theme: &Theme, status: button::Status) -> button::Style {
+    let t = tokens_from_theme(theme);
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => Color {
+            a: (t.sel.a * 2.0).min(1.0),
+            ..t.sel
+        },
+        _ => t.sel,
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: t.text_secondary,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
 pub fn secondary_button(theme: &Theme, status: button::Status) -> button::Style {
     let t = tokens_from_theme(theme);
     let (bg, border_color, text_color) = match status {

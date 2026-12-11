@@ -206,6 +206,7 @@ pub enum Message {
     OrchestratorStart,
     OrchestratorTick,
     OrchestratorSelect(String),
+    OrchestratorGraphView(crate::orchestrator_ui::GraphView),
     OrchestratorStop,
     OrchestratorRerun,
     OrchestratorOpenRun(String),
@@ -1183,6 +1184,9 @@ impl OrbitApp {
             }
             Message::OrchestratorSelect(id) => {
                 self.orchestrator.selected = Some(id);
+            }
+            Message::OrchestratorGraphView(v) => {
+                self.orchestrator.graph_view = v;
             }
             Message::OrchestratorStop => {
                 self.orchestrator.stop();
@@ -4199,6 +4203,7 @@ impl OrbitApp {
             crate::terminal::FONT_REGULAR,
             now,
             Message::OrchestratorSelect,
+            Message::OrchestratorGraphView,
         );
         let center: Element<'_, Message> = match graph {
             Some(g) => {
@@ -4398,14 +4403,10 @@ impl OrbitApp {
                 .is_some()
             {
                 details = details.push(
-                    button(
-                        ui_text("Restaurar padrão do perfil", tokens)
-                            .size(11.5)
-                            .color(tokens.text_secondary),
-                    )
-                    .padding([3, 6])
-                    .style(theme::chrome_ghost_button)
-                    .on_press(Message::OrchestratorOverrideClear(sub.id.clone())),
+                    button(ui_text("Restaurar padrão do perfil", tokens).size(12))
+                        .padding([6, 12])
+                        .style(theme::sel_button)
+                        .on_press(Message::OrchestratorOverrideClear(sub.id.clone())),
                 );
             }
         } else {

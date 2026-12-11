@@ -34,6 +34,9 @@ pub struct SubtaskRecord {
     pub output_tail: Option<String>,
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    /// Start offset from the beginning of the run (waterfall timeline).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ms: Option<u64>,
     /// Extra fields needed to rebuild the graph.
     #[serde(default)]
     pub depends_on: Vec<String>,
@@ -248,6 +251,7 @@ mod tests {
             state,
             output_tail: Some("ok".into()),
             duration_ms: Some(1200),
+            start_ms: None,
             depends_on: vec![],
             reason: String::new(),
             provider: None,

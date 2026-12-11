@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Frame, Geometry, LineDash, Path as CanvasPath, Stroke};
 use iced::widget::text_editor;
-use iced::{alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme};
+use iced::{
+    alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
+};
 use orbit_core::orchestrator_history::{
     history_dir, prune_runs_in, save_run_in, OrchestratorRunRecord, SubtaskRecord,
 };
@@ -535,6 +537,8 @@ pub struct OrchestratorState {
     pub history: Vec<OrchestratorRunRecord>,
     /// Id of the past run open in read-only mode.
     pub viewing: Option<String>,
+    /// Zoom/pan of the graph (in memory only).
+    pub graph_view: GraphView,
     /// Where finished runs are written (overridable in tests).
     pub history_dir: PathBuf,
     view_models: HashMap<String, String>,
@@ -567,6 +571,7 @@ impl Default for OrchestratorState {
             finished_at: None,
             history: Vec::new(),
             viewing: None,
+            graph_view: GraphView::FIT,
             // Unit tests never touch the user's real history.
             history_dir: if cfg!(test) {
                 std::env::temp_dir().join(format!("orbit-orch-hist-{}", std::process::id()))
@@ -682,6 +687,7 @@ impl OrchestratorState {
         }
         self.new_generation();
         self.viewing = None;
+        self.graph_view = GraphView::FIT;
         self.view_models.clear();
         self.view_providers.clear();
         self.view_provider.clear();
@@ -736,6 +742,8 @@ impl OrchestratorState {
                 })
                 .collect(),
         };
+        let total = Duration::from_millis(rec.total_duration_ms().unwrap_or(0));
+        let run_start = now.checked_sub(total).unwrap_or(now);
         self.runs = plan
             .subtasks
             .iter()
@@ -745,6 +753,9 @@ impl OrchestratorState {
                 r.state = s.state;
                 r.output_tail = s.output_tail.clone().unwrap_or_default();
                 r.duration = s.duration_ms.map(Duration::from_millis);
+                if let (Some(off), Some(_)) = (s.start_ms, s.duration_ms) {
+                    r.started_at = Some(run_start + Duration::from_millis(off));
+                }
                 r
             })
             .collect();
@@ -760,10 +771,10 @@ impl OrchestratorState {
         } else {
             Phase::Finished
         };
-        let total = Duration::from_millis(rec.total_duration_ms().unwrap_or(0));
         self.finished_at = Some(now);
-        self.started_at = Some(now.checked_sub(total).unwrap_or(now));
+        self.started_at = Some(run_start);
         self.viewing = Some(rec.id.clone());
+        self.graph_view = GraphView::FIT;
     }
 
     /// Snapshot of the current run for persistence.
@@ -790,6 +801,11 @@ impl OrchestratorState {
                     duration_ms: run
                         .and_then(|r| r.duration)
                         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                    start_ms: run.and_then(|r| r.started_at).and_then(|st| {
+                        let base = self.started_at?;
+                        let d = st.saturating_duration_since(base);
+                        Some(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+                    }),
                     depends_on: t.depends_on.clone(),
                     reason: t.reason.clone(),
                 }
@@ -1059,11 +1075,135 @@ pub fn state_color(state: SubtaskState, t: &ThemeTokens) -> Color {
 pub struct GraphNode {
     pub id: String,
     pub title: String,
-    pub meta: String,
+    /// Short model label (no effort suffix), shown on the second line.
+    pub model: String,
+    /// Formatted duration, drawn right-aligned on the title line.
+    pub duration: Option<String>,
     pub state: SubtaskState,
 }
 
-/// Graph canvas: dot grid, Bézier edges and 196x60 nodes; click selects.
+/// Zoom/pan of the graph canvas. `scale == 1.0` with a zero offset is the
+/// automatic framing ("fit"): `screen = offset + scale * world`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GraphView {
+    pub scale: f32,
+    pub offset: Vector,
+}
+
+pub const ZOOM_MIN: f32 = 0.5;
+pub const ZOOM_MAX: f32 = 2.0;
+
+impl GraphView {
+    pub const FIT: GraphView = GraphView {
+        scale: 1.0,
+        offset: Vector { x: 0.0, y: 0.0 },
+    };
+
+    pub fn to_world(self, p: Point) -> Point {
+        Point::new(
+            (p.x - self.offset.x) / self.scale,
+            (p.y - self.offset.y) / self.scale,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn to_screen(self, p: Point) -> Point {
+        Point::new(
+            p.x * self.scale + self.offset.x,
+            p.y * self.scale + self.offset.y,
+        )
+    }
+
+    /// Zoom by `factor` keeping the world point under `cursor` fixed.
+    pub fn zoom_at(self, cursor: Point, factor: f32) -> Self {
+        let scale = (self.scale * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+        let k = scale / self.scale;
+        Self {
+            scale,
+            offset: Vector::new(
+                cursor.x - (cursor.x - self.offset.x) * k,
+                cursor.y - (cursor.y - self.offset.y) * k,
+            ),
+        }
+    }
+
+    pub fn panned(self, by: Vector) -> Self {
+        Self {
+            offset: self.offset + by,
+            ..self
+        }
+    }
+
+    pub fn is_fit(self) -> bool {
+        self == Self::FIT
+    }
+}
+
+impl Default for GraphView {
+    fn default() -> Self {
+        Self::FIT
+    }
+}
+
+/// One waterfall bar: node index and the [start, end] span from run start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WfBar {
+    pub node: usize,
+    pub start: Duration,
+    pub end: Duration,
+}
+
+pub const WF_H: f32 = 64.0;
+const WF_LABEL_W: f32 = 140.0;
+const WF_PAD: f32 = 16.0;
+const WF_TOP: f32 = 8.0;
+const WF_BAR_H: f32 = 6.0;
+
+/// Horizontal geometry `(x, width)` of a bar inside `[x0, x0 + width]` for a
+/// run lasting `total`. A zero total yields a minimal bar at the origin.
+pub fn waterfall_span(
+    start: Duration,
+    end: Duration,
+    total: Duration,
+    x0: f32,
+    width: f32,
+) -> (f32, f32) {
+    let t = total.as_secs_f32();
+    if t <= 0.0 {
+        return (x0, 2.0_f32.min(width));
+    }
+    let a = (start.as_secs_f32() / t).clamp(0.0, 1.0);
+    let b = (end.as_secs_f32() / t).clamp(a, 1.0);
+    (x0 + a * width, ((b - a) * width).max(2.0).min(width))
+}
+
+/// Vertical pitch between waterfall rows for `n` bars.
+fn waterfall_pitch(n: usize) -> f32 {
+    ((WF_H - WF_TOP - 4.0) / n.max(1) as f32).clamp(7.0, 16.0)
+}
+
+/// Row under `y` (relative to the waterfall top), if any.
+pub fn waterfall_row_at(y: f32, n: usize) -> Option<usize> {
+    let rel = y - WF_TOP;
+    if rel < 0.0 {
+        return None;
+    }
+    let row = (rel / waterfall_pitch(n)) as usize;
+    (row < n).then_some(row)
+}
+
+/// Short model label: drops the effort suffix and a trailing date stamp.
+pub fn short_model(label: &str) -> String {
+    let base = label.split(" (").next().unwrap_or(label).trim();
+    let base = match base.rsplit_once('-') {
+        Some((head, tail)) if tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit()) => head,
+        _ => base,
+    };
+    truncate_chars(base, 22)
+}
+
+/// Graph canvas: dot grid, Bézier edges and 196x60 nodes; click selects,
+/// wheel zooms, dragging the background pans; a waterfall sits at the base.
 pub struct GraphCanvas<Message> {
     pub nodes: Vec<GraphNode>,
     pub levels: Vec<usize>,
@@ -1074,13 +1214,21 @@ pub struct GraphCanvas<Message> {
     pub ui_font: Font,
     pub mono_font: Font,
     pub dash_offset: usize,
+    pub view: GraphView,
+    pub bars: Vec<WfBar>,
+    pub total: Duration,
     pub on_select: fn(String) -> Message,
+    pub on_view: fn(GraphView) -> Message,
 }
 
 pub const NODE_W: f32 = 196.0;
 pub const NODE_H: f32 = 60.0;
 const COL_GAP: f32 = 56.0;
 const ROW_GAP: f32 = 26.0;
+const FIT_BTN: Size = Size {
+    width: 84.0,
+    height: 22.0,
+};
 
 impl<Message> GraphCanvas<Message> {
     pub fn from_state(
@@ -1090,6 +1238,7 @@ impl<Message> GraphCanvas<Message> {
         mono_font: Font,
         now: Instant,
         on_select: fn(String) -> Message,
+        on_view: fn(GraphView) -> Message,
     ) -> Option<Self> {
         let plan = st.plan.as_ref()?;
         let index: HashMap<&str, usize> = plan
@@ -1104,14 +1253,11 @@ impl<Message> GraphCanvas<Message> {
             .map(|t| {
                 let run = st.runs.iter().find(|r| r.id == t.id);
                 let state = run.map_or(SubtaskState::Pending, |r| r.state);
-                let mut meta = st.model_label(&t.id, t.tier);
-                if let Some(d) = run.and_then(|r| r.elapsed(now)) {
-                    meta = format!("{meta} · {}", format_duration(d));
-                }
                 GraphNode {
                     id: t.id.clone(),
                     title: run.map_or_else(|| t.title.clone(), |r| r.title.clone()),
-                    meta,
+                    model: short_model(&st.model_label(&t.id, t.tier)),
+                    duration: run.and_then(|r| r.elapsed(now)).map(format_duration),
                     state,
                 }
             })
@@ -1132,6 +1278,24 @@ impl<Message> GraphCanvas<Message> {
             .as_ref()
             .and_then(|id| index.get(id.as_str()).copied());
         let dash_offset = (now_millis() / 80) % 8;
+        let mut bars = Vec::new();
+        if let Some(base) = st.started_at {
+            for (i, t) in plan.subtasks.iter().enumerate() {
+                let Some(run) = st.runs.iter().find(|r| r.id == t.id) else {
+                    continue;
+                };
+                let (Some(s), Some(d)) = (run.started_at, run.elapsed(now)) else {
+                    continue;
+                };
+                let start = s.saturating_duration_since(base);
+                bars.push(WfBar {
+                    node: i,
+                    start,
+                    end: start + d,
+                });
+            }
+        }
+        let total = bars.iter().map(|b| b.end).max().unwrap_or_default();
         Some(Self {
             nodes,
             levels: dependency_levels(plan),
@@ -1141,8 +1305,36 @@ impl<Message> GraphCanvas<Message> {
             ui_font,
             mono_font,
             dash_offset,
+            view: st.graph_view,
+            bars,
+            total,
             on_select,
+            on_view,
         })
+    }
+
+    fn wf_height(&self) -> f32 {
+        if self.bars.is_empty() {
+            0.0
+        } else {
+            WF_H
+        }
+    }
+
+    /// Area occupied by the graph (above the waterfall).
+    fn graph_size(&self, bounds: Size) -> Size {
+        Size::new(bounds.width, (bounds.height - self.wf_height()).max(1.0))
+    }
+
+    fn fit_button(&self, bounds: Size) -> Rectangle {
+        let g = self.graph_size(bounds);
+        Rectangle::new(
+            Point::new(
+                g.width - FIT_BTN.width - 8.0,
+                g.height - FIT_BTN.height - 8.0,
+            ),
+            FIT_BTN,
+        )
     }
 
     /// Node rectangles laid out in dependency columns, centered in `size`.
@@ -1171,11 +1363,56 @@ impl<Message> GraphCanvas<Message> {
         rects
     }
 
-    fn hit(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<usize> {
-        let p = cursor.position_in(bounds)?;
-        self.layout(bounds.size())
-            .iter()
-            .position(|r| r.contains(p))
+    /// Automatic framing: shrink (never enlarge) around the area center so the
+    /// whole graph fits, expressed as a view.
+    fn base_view(&self, size: Size) -> GraphView {
+        let rects = self.layout(size);
+        if rects.is_empty() {
+            return GraphView::FIT;
+        }
+        let (mut min_x, mut min_y) = (f32::MAX, f32::MAX);
+        let (mut max_x, mut max_y) = (f32::MIN, f32::MIN);
+        for r in &rects {
+            min_x = min_x.min(r.x);
+            min_y = min_y.min(r.y);
+            max_x = max_x.max(r.x + r.width);
+            max_y = max_y.max(r.y + r.height);
+        }
+        let (cw, ch) = ((max_x - min_x).max(1.0), (max_y - min_y).max(1.0));
+        let scale = ((size.width - 48.0) / cw)
+            .min((size.height - 48.0) / ch)
+            .clamp(0.3, 1.0);
+        if scale >= 1.0 {
+            return GraphView::FIT;
+        }
+        // Map the content center to the area center.
+        let (cx, cy) = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
+        GraphView {
+            scale,
+            offset: Vector::new(
+                size.width / 2.0 - scale * cx,
+                size.height / 2.0 - scale * cy,
+            ),
+        }
+    }
+
+    /// Base framing composed with the user's zoom/pan.
+    fn effective_view(&self, size: Size) -> GraphView {
+        let b = self.base_view(size);
+        GraphView {
+            scale: self.view.scale * b.scale,
+            offset: self.view.offset + b.offset * self.view.scale,
+        }
+    }
+
+    /// Node under the screen point `p` (relative to the canvas), honoring zoom/pan.
+    fn hit_at(&self, bounds: Size, p: Point) -> Option<usize> {
+        let g = self.graph_size(bounds);
+        if p.y >= g.height {
+            return None;
+        }
+        let w = self.effective_view(g).to_world(p);
+        self.layout(g).iter().position(|r| r.contains(w))
     }
 }
 
@@ -1200,34 +1437,124 @@ pub fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
+/// Interaction state kept by the canvas widget between events.
+#[derive(Default)]
+pub struct GraphInteraction {
+    /// Drag in progress: cursor start and the view at that moment.
+    drag: Option<(Point, GraphView)>,
+    last_click: Option<Instant>,
+}
+
 impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
-    type State = ();
+    type State = GraphInteraction;
 
     fn update(
         &self,
-        _state: &mut (),
+        state: &mut GraphInteraction,
         event: canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> (canvas::event::Status, Option<Message>) {
-        if let canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
-            if let Some(i) = self.hit(bounds, cursor) {
-                return (
-                    canvas::event::Status::Captured,
-                    Some((self.on_select)(self.nodes[i].id.clone())),
-                );
+        use canvas::event::Status::{Captured, Ignored};
+        let size = bounds.size();
+        let g = self.graph_size(size);
+        let canvas::Event::Mouse(ev) = event else {
+            return (Ignored, None);
+        };
+        match ev {
+            mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                let Some(p) = cursor.position_in(bounds) else {
+                    return (Ignored, None);
+                };
+                if p.y >= g.height {
+                    let row = waterfall_row_at(p.y - g.height, self.bars.len());
+                    return match row {
+                        Some(r) => (
+                            Captured,
+                            Some((self.on_select)(self.nodes[self.bars[r].node].id.clone())),
+                        ),
+                        None => (Ignored, None),
+                    };
+                }
+                if !self.view.is_fit() && self.fit_button(size).contains(p) {
+                    state.drag = None;
+                    return (Captured, Some((self.on_view)(GraphView::FIT)));
+                }
+                if let Some(i) = self.hit_at(size, p) {
+                    return (Captured, Some((self.on_select)(self.nodes[i].id.clone())));
+                }
+                // Background: double click re-fits, otherwise start panning.
+                let now = Instant::now();
+                let double = state
+                    .last_click
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(350));
+                if double {
+                    state.last_click = None;
+                    state.drag = None;
+                    return (Captured, Some((self.on_view)(GraphView::FIT)));
+                }
+                state.last_click = Some(now);
+                state.drag = Some((p, self.view));
+                (Captured, None)
             }
+            mouse::Event::CursorMoved { .. } => {
+                let Some((start, view0)) = state.drag else {
+                    return (Ignored, None);
+                };
+                let Some(pos) = cursor.position() else {
+                    return (Ignored, None);
+                };
+                let p = Point::new(pos.x - bounds.x, pos.y - bounds.y);
+                let delta = Vector::new(p.x - start.x, p.y - start.y);
+                (Captured, Some((self.on_view)(view0.panned(delta))))
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+                if state.drag.take().is_some() {
+                    (Captured, None)
+                } else {
+                    (Ignored, None)
+                }
+            }
+            mouse::Event::WheelScrolled { delta } => {
+                let Some(p) = cursor.position_in(bounds) else {
+                    return (Ignored, None);
+                };
+                if p.y >= g.height {
+                    return (Ignored, None);
+                }
+                let y = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y,
+                    mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+                };
+                if y == 0.0 {
+                    return (Ignored, None);
+                }
+                let view = self.view.zoom_at(p, 1.12_f32.powf(y));
+                (Captured, Some((self.on_view)(view)))
+            }
+            _ => (Ignored, None),
         }
-        (canvas::event::Status::Ignored, None)
     }
 
     fn mouse_interaction(
         &self,
-        _state: &(),
+        state: &GraphInteraction,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if self.hit(bounds, cursor).is_some() {
+        if state.drag.is_some() {
+            return mouse::Interaction::Grabbing;
+        }
+        let Some(p) = cursor.position_in(bounds) else {
+            return mouse::Interaction::default();
+        };
+        let g = self.graph_size(bounds.size());
+        let over_bar =
+            p.y >= g.height && waterfall_row_at(p.y - g.height, self.bars.len()).is_some();
+        if over_bar
+            || self.fit_button(bounds.size()).contains(p)
+            || self.hit_at(bounds.size(), p).is_some()
+        {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::default()
@@ -1236,28 +1563,60 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
 
     fn draw(
         &self,
-        _state: &(),
+        _state: &GraphInteraction,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let t = self.tokens;
+        let g = self.graph_size(bounds.size());
         let mut frame = Frame::new(renderer, bounds.size());
 
-        // Dot grid every 24px.
+        // Dot grid every 24px (screen space, fixed).
         let mut y = 12.0;
-        while y < bounds.height {
+        while y < g.height {
             let mut x = 12.0;
-            while x < bounds.width {
+            while x < g.width {
                 frame.fill_rectangle(Point::new(x, y), Size::new(1.2, 1.2), t.line2);
                 x += 24.0;
             }
             y += 24.0;
         }
 
-        let rects = self.layout(bounds.size());
+        let rects = self.layout(g);
+        let view = self.effective_view(g);
+        frame.with_clip(Rectangle::new(Point::ORIGIN, g), |frame| {
+            frame.translate(view.offset);
+            frame.scale(view.scale);
+            self.draw_graph(frame, &rects);
+        });
 
+        // "Centralizar": discreet text button in the bottom-right corner.
+        let btn = self.fit_button(bounds.size());
+        if !self.view.is_fit() {
+            frame.fill_text(canvas::Text {
+                content: "Centralizar".to_string(),
+                position: Point::new(btn.x + btn.width - 8.0, btn.y + btn.height / 2.0),
+                color: t.text_muted,
+                size: Pixels(11.5),
+                font: self.ui_font,
+                horizontal_alignment: alignment::Horizontal::Right,
+                vertical_alignment: alignment::Vertical::Center,
+                ..canvas::Text::default()
+            });
+        }
+
+        if !self.bars.is_empty() {
+            self.draw_waterfall(&mut frame, g, bounds.width);
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+impl<Message> GraphCanvas<Message> {
+    fn draw_graph(&self, frame: &mut Frame, rects: &[Rectangle]) {
+        let t = self.tokens;
         // Edges: Bézier from the right edge of the dependency to the left
         // edge of the dependent. Edges into a running node are dashed accent.
         for &(from, to) in &self.edges {
@@ -1284,7 +1643,7 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
             frame.stroke(&path, stroke);
         }
 
-        for (i, (node, r)) in self.nodes.iter().zip(&rects).enumerate() {
+        for (i, (node, r)) in self.nodes.iter().zip(rects).enumerate() {
             let alpha = if node.state == SubtaskState::Pending {
                 0.55
             } else {
@@ -1303,8 +1662,10 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
                 &CanvasPath::circle(Point::new(r.x + 16.0, r.y + 21.0), 3.0),
                 fade(state_color(node.state, &t), alpha),
             );
+            // Title (shortened when a duration shares the line).
+            let max_title = if node.duration.is_some() { 17 } else { 24 };
             frame.fill_text(canvas::Text {
-                content: truncate_chars(&node.title, 24),
+                content: truncate_chars(&node.title, max_title),
                 position: Point::new(r.x + 27.0, r.y + 21.0),
                 color: fade(t.text_primary, alpha),
                 size: Pixels(13.0),
@@ -1312,8 +1673,20 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
                 vertical_alignment: alignment::Vertical::Center,
                 ..canvas::Text::default()
             });
+            if let Some(d) = &node.duration {
+                frame.fill_text(canvas::Text {
+                    content: d.clone(),
+                    position: Point::new(r.x + r.width - 12.0, r.y + 21.0),
+                    color: fade(t.text_muted, alpha),
+                    size: Pixels(11.5),
+                    font: self.mono_font,
+                    horizontal_alignment: alignment::Horizontal::Right,
+                    vertical_alignment: alignment::Vertical::Center,
+                    ..canvas::Text::default()
+                });
+            }
             frame.fill_text(canvas::Text {
-                content: truncate_chars(&node.meta, 26),
+                content: node.model.clone(),
                 position: Point::new(r.x + 27.0, r.y + 41.0),
                 color: fade(t.text_muted, alpha),
                 size: Pixels(11.5),
@@ -1322,7 +1695,43 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
                 ..canvas::Text::default()
             });
         }
-        vec![frame.into_geometry()]
+    }
+
+    fn draw_waterfall(&self, frame: &mut Frame, g: Size, width: f32) {
+        let t = self.tokens;
+        let top = g.height;
+        frame.fill_rectangle(Point::new(0.0, top), Size::new(width, 1.0), t.line2);
+        let pitch = waterfall_pitch(self.bars.len());
+        let x0 = WF_PAD + WF_LABEL_W;
+        let track_w = (width - x0 - WF_PAD).max(1.0);
+        for (row, bar) in self.bars.iter().enumerate() {
+            let cy = top + WF_TOP + row as f32 * pitch + pitch / 2.0;
+            if cy + WF_BAR_H / 2.0 > top + WF_H {
+                break;
+            }
+            let node = &self.nodes[bar.node];
+            let selected = self.selected == Some(bar.node);
+            frame.fill_text(canvas::Text {
+                content: truncate_chars(&node.title, 19),
+                position: Point::new(WF_PAD, cy),
+                color: if selected {
+                    t.text_primary
+                } else {
+                    t.text_muted
+                },
+                size: Pixels(11.0),
+                font: self.mono_font,
+                vertical_alignment: alignment::Vertical::Center,
+                ..canvas::Text::default()
+            });
+            let (x, w) = waterfall_span(bar.start, bar.end, self.total, x0, track_w);
+            let shape = CanvasPath::rounded_rectangle(
+                Point::new(x, cy - WF_BAR_H / 2.0),
+                Size::new(w, WF_BAR_H),
+                3.0.into(),
+            );
+            frame.fill(&shape, state_color(node.state, &t));
+        }
     }
 }
 
@@ -1642,6 +2051,7 @@ mod tests {
             Font::DEFAULT,
             Font::DEFAULT,
             Instant::now(),
+            |_| (),
             |_| ()
         )
         .is_some());
@@ -1820,5 +2230,65 @@ mod tests {
         assert_eq!(again, repo);
         assert!(notes.lock().unwrap().iter().any(|n| n.contains("aviso")));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zoom_keeps_point_under_cursor_fixed() {
+        let v = GraphView {
+            scale: 1.0,
+            offset: Vector::new(30.0, -12.0),
+        };
+        let cursor = Point::new(400.0, 250.0);
+        let world = v.to_world(cursor);
+        for f in [1.12, 0.8, 1.5] {
+            let z = v.zoom_at(cursor, f);
+            let back = z.to_screen(world);
+            assert!((back.x - cursor.x).abs() < 1e-3 && (back.y - cursor.y).abs() < 1e-3);
+        }
+        // Clamped at both ends.
+        assert_eq!(v.zoom_at(cursor, 100.0).scale, ZOOM_MAX);
+        assert_eq!(v.zoom_at(cursor, 0.001).scale, ZOOM_MIN);
+    }
+
+    #[test]
+    fn fit_restores_scale_one_and_zero_offset() {
+        let v = GraphView::FIT
+            .zoom_at(Point::new(100.0, 80.0), 1.7)
+            .panned(Vector::new(40.0, 9.0));
+        assert!(!v.is_fit());
+        assert_eq!(GraphView::default(), GraphView::FIT);
+        assert_eq!(GraphView::FIT.scale, 1.0);
+        assert_eq!(GraphView::FIT.offset, Vector::new(0.0, 0.0));
+    }
+
+    #[test]
+    fn waterfall_maps_span_to_total_interval() {
+        let ms = Duration::from_millis;
+        let (x, w) = waterfall_span(ms(0), ms(1000), ms(1000), 100.0, 400.0);
+        assert_eq!((x, w), (100.0, 400.0));
+        let (x, w) = waterfall_span(ms(250), ms(750), ms(1000), 100.0, 400.0);
+        assert!((x - 200.0).abs() < 1e-3 && (w - 200.0).abs() < 1e-3);
+        // Zero total: minimal bar at the origin.
+        let (x, w) = waterfall_span(ms(0), ms(0), ms(0), 100.0, 400.0);
+        assert_eq!((x, w), (100.0, 2.0));
+        // Instant subtask still gets a visible bar.
+        let (_, w) = waterfall_span(ms(500), ms(500), ms(1000), 0.0, 400.0);
+        assert_eq!(w, 2.0);
+    }
+
+    #[test]
+    fn waterfall_rows_and_short_model() {
+        assert_eq!(waterfall_row_at(2.0, 3), None);
+        assert_eq!(waterfall_row_at(WF_TOP + 1.0, 3), Some(0));
+        assert_eq!(waterfall_row_at(WF_H + 40.0, 3), None);
+        assert_eq!(
+            short_model("gemini-omni-1.2-flash (medium)"),
+            "gemini-omni-1.2-flash"
+        );
+        assert_eq!(
+            short_model("claude-sonnet-4-5-20250929"),
+            "claude-sonnet-4-5"
+        );
+        assert!(!short_model("modelo-com-nome-extremamente-longo (high)").contains('('));
     }
 }
