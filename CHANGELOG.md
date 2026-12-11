@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
+### Added
+- **Modo AUTO, execução das subtarefas (fatia 13b, parte 2)**: o motor "Planejar e executar" despacha subtarefas headless com dependências e paralelismo de até 3, isola em git worktree quando a subtarefa altera código, consolida o resultado e mostra o grafo §4.7 na aba Orquestrador (nós 196x60, arestas Bézier, inspetor de 300px com status, provider, modelo, tier, duração, motivo e última saída, com Parar/Reexecutar).
+- **Histórico de execuções persistido e reabrível (fatia 13c)**: cada execução do Orquestrador é gravada em disco (com poda das mais antigas, limite de 100) e a barra lateral "Execuções" lista o histórico, permitindo reabrir o grafo e reexecutar. Gravação em thread separada, sem bloquear a interface.
+
 ## [0.13.0] - 2026-12-11
 
 ### Added
