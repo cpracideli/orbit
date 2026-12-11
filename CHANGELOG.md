@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-11
+
+### Added
+- **Nucleo do cliente LSP no editor (fatia 25)**: `crates/orbit-core/lsp.rs` implementa um cliente LSP leve por JSON-RPC sobre stdio, sem dependencias novas. Handshake `initialize`/`initialized`, `didOpen`/`didChange` com debounce de 300 ms e `didClose`, recebendo `publishDiagnostics` e guardando diagnosticos por URI em memoria. Cada linguagem (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) tem um servidor proprio, iniciado sob demanda ao abrir o primeiro arquivo daquela linguagem e reaproveitado entre arquivos, com `shutdown`+`exit` no fechamento. Pedidos do servidor (`workspace/configuration` e outros) sao respondidos. Sem LSP instalado o editor segue igual.
+- **Grafo do Orquestrador no Orbit Remoto mobile (fatia 24)**: a visao remota ganha o grafo orquestrador -> subtarefas -> execucoes com status ao vivo, modelo/provider, duracao e painel de inspecao do no.
+
 ## [0.18.1] - 2026-12-11
 
 ### Fixed
