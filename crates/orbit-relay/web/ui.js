@@ -101,3 +101,104 @@ export function parseBlocks(text = "", limit = 300) {
     failed: block.exit !== null && block.exit !== 0,
   }));
 }
+
+// Orchestrator graph ------------------------------------------------------
+
+const RUN_STATUS = {
+  ok: { label: "Concluída", tone: "ok" },
+  failed: { label: "Falhou", tone: "err" },
+  stopped: { label: "Parada", tone: "muted" },
+};
+
+const SUBTASK_STATE = {
+  pending: { label: "Pendente", tone: "muted" },
+  running: { label: "Rodando", tone: "accent" },
+  done: { label: "Concluída", tone: "ok" },
+  failed: { label: "Falhou", tone: "err" },
+  skipped: { label: "Pulada", tone: "muted" },
+};
+
+const TIER_LABEL = { light: "Leve", standard: "Padrão", heavy: "Pesado" };
+
+export function subtaskStateInfo(state) {
+  return SUBTASK_STATE[state] ?? SUBTASK_STATE.pending;
+}
+
+export function tierLabel(tier) {
+  return TIER_LABEL[tier] ?? String(tier ?? "");
+}
+
+// A run still running has no finished_at and no failed/stopped marker; the
+// desktop reports "failed" for any non-all-done run, so check subtasks too.
+export function runStatusInfo(run = {}) {
+  const subtasks = run.subtasks ?? [];
+  if (!run.stopped && !run.finished_at && subtasks.some((task) => task.state === "running" || task.state === "pending")) {
+    return { label: "Rodando", tone: "accent", running: true };
+  }
+  return { ...(RUN_STATUS[run.status] ?? RUN_STATUS.failed), running: false };
+}
+
+export function runProgress(run = {}) {
+  const subtasks = run.subtasks ?? [];
+  return { done: subtasks.filter((task) => task.state === "done").length, total: subtasks.length };
+}
+
+export function truncate(text = "", max = 24) {
+  const chars = Array.from(String(text));
+  return chars.length <= max ? chars.join("") : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
+}
+
+export const GRAPH = { column: 168, nodeWidth: 152, nodeHeight: 44, gap: 16, titleChars: 18 };
+
+// Lays subtasks out in columns by dependency depth (depth = 1 + deepest
+// dependency, like dependency_levels on the desktop). Unknown dependencies are
+// ignored and cycles are cut defensively, so it always terminates.
+export function layoutGraph(subtasks = [], options = {}) {
+  const { column, nodeWidth, nodeHeight, gap, titleChars } = { ...GRAPH, ...options };
+  const list = (Array.isArray(subtasks) ? subtasks : []).filter((task) => task && task.id != null);
+  const byId = new Map();
+  for (const task of list) if (!byId.has(String(task.id))) byId.set(String(task.id), task);
+  const depth = new Map();
+  const visiting = new Set();
+  const depthOf = (id) => {
+    if (depth.has(id)) return depth.get(id);
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    const deps = (byId.get(id).depends_on ?? []).map(String).filter((dep) => dep !== id && byId.has(dep));
+    const value = deps.length ? 1 + Math.max(...deps.map(depthOf)) : 0;
+    visiting.delete(id);
+    depth.set(id, value);
+    return value;
+  };
+  const rows = new Map();
+  const nodes = [];
+  for (const [id, task] of byId) {
+    const level = depthOf(id);
+    const row = rows.get(level) ?? 0;
+    rows.set(level, row + 1);
+    const label = String(task.title ?? "").trim() || id;
+    nodes.push({
+      id,
+      title: truncate(label, titleChars),
+      fullTitle: label,
+      state: task.state ?? "pending",
+      tier: task.tier ?? "",
+      dependsOn: (task.depends_on ?? []).map(String).filter((dep) => byId.has(dep) && dep !== id),
+      depth: level,
+      x: level * column,
+      y: row * (nodeHeight + gap),
+    });
+  }
+  const edges = [];
+  for (const node of nodes) {
+    for (const dep of node.dependsOn) edges.push({ from: dep, to: node.id });
+  }
+  const columns = nodes.length ? Math.max(...nodes.map((node) => node.depth)) + 1 : 0;
+  const maxRows = nodes.length ? Math.max(...rows.values()) : 0;
+  return {
+    nodes,
+    edges,
+    width: columns ? (columns - 1) * column + nodeWidth : 0,
+    height: maxRows ? maxRows * nodeHeight + (maxRows - 1) * gap : 0,
+  };
+}

@@ -64,8 +64,9 @@ pub use orchestrator_run::{
 pub use os_theme::system_prefers_dark;
 pub use project_tasks::{detect_tasks, ProjectTask, TaskSource, MAX_PROJECT_TASKS};
 pub use remote::{
-    CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,
-    RemoteWorkspaceSummary, SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,
+    CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteOrchestratorRun, RemoteSessionKind,
+    RemoteSessionSummary, RemoteSubtask, RemoteSubtaskState, RemoteWorkspaceSummary,
+    SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,
 };
 pub use storage::{
     atomic_write, atomic_write_private, persist_blocks, resolve_config_dir,

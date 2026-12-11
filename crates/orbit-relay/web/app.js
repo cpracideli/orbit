@@ -18,12 +18,18 @@ import {
   sameKey,
 } from "./push.js";
 import {
+  GRAPH,
   KEY_SEQUENCES,
   extractPairingUrl,
   flattenSessions,
+  layoutGraph,
   parseBlocks,
   relativeTime,
+  runProgress,
+  runStatusInfo,
   statusInfo,
+  subtaskStateInfo,
+  tierLabel,
 } from "./ui.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -55,7 +61,16 @@ const state = {
   scanning: false,
   scanHint: "",
   menuOpen: false,
+  orchestratorRuns: [],
+  orchestratorLoaded: false,
+  runsExpanded: false,
+  graphRunId: null,
+  graphNode: null,
 };
+
+const ORCHESTRATOR_POLL_MS = 5000;
+const ORCHESTRATOR_LIMIT = 20;
+const HOME_RUNS = 5;
 
 const icons = {
   orbit: '<circle cx="12" cy="12" r="8.5" stroke-dasharray="40 14"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><circle cx="18.2" cy="6.2" r="1.8" fill="currentColor" stroke="none"/>',
@@ -77,6 +92,7 @@ const icons = {
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   "arrow-up": '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
   "arrow-down": '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+  graph: '<circle cx="5" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 6h4a3 3 0 0 1 3 3v0a3 3 0 0 0 3 3M7 18h4a3 3 0 0 0 3-3v0a3 3 0 0 1 3-3"/>',
   monitor: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
 };
 
@@ -472,6 +488,14 @@ function handleRemoteMessage(message) {
       state.error = `${message.code}: ${message.message}`;
       render();
       break;
+    case "orchestrator_runs": {
+      const runs = Array.isArray(message.runs) ? message.runs : [];
+      const changed = !state.orchestratorLoaded || JSON.stringify(runs) !== JSON.stringify(state.orchestratorRuns);
+      state.orchestratorRuns = runs;
+      state.orchestratorLoaded = true;
+      if (changed && (state.screen === "home" || state.screen === "graph")) render();
+      break;
+    }
     case "pong":
       break;
     default:
@@ -625,8 +649,123 @@ function renderHome() {
       <p class="label">Sessões</p>
       ${rows.length ? rows.map(renderSessionRow).join("") : '<p class="empty-note">Nenhuma sessão ativa. Inicie um agente na aba Agentes.</p>'}
     </section>
+    ${renderOrchestratorSection()}
   </main>
   ${renderNav("home")}`;
+}
+
+function renderRunRow(run) {
+  const info = runStatusInfo(run);
+  const { done, total } = runProgress(run);
+  const tone = info.tone === "muted" ? "" : info.tone;
+  const when = relativeTime(Date.parse(run.started_at));
+  return `<button class="session-row run-row" data-run="${escapeHtml(run.id)}" aria-label="${escapeHtml(`${run.task} · ${info.label}`)}">
+    <span class="dot ${tone} ${info.running ? "pulse" : ""}"></span>
+    <span class="session-copy"><strong>${escapeHtml(run.task || run.id)}</strong><small>${escapeHtml(run.provider)} · ${done} de ${total}</small></span>
+    ${when ? `<time>${escapeHtml(when)}</time>` : ""}
+  </button>`;
+}
+
+function renderOrchestratorSection() {
+  const runs = state.orchestratorRuns;
+  const visible = state.runsExpanded ? runs : runs.slice(0, HOME_RUNS);
+  const more = runs.length > HOME_RUNS
+    ? `<button class="text-button more-button" data-action="runs-more">${state.runsExpanded ? "Mostrar menos" : `Ver todas (${runs.length})`}</button>`
+    : "";
+  return `<section class="section" id="orchestrator-section">
+    <p class="label">Orquestrador</p>
+    ${visible.length ? visible.map(renderRunRow).join("") + more : '<p class="empty-note">Nenhuma execução do Orquestrador ainda.</p>'}
+  </section>`;
+}
+
+function edgePath(from, to) {
+  const half = GRAPH.nodeHeight / 2;
+  const x1 = from.x + GRAPH.nodeWidth;
+  const y1 = from.y + half;
+  const x2 = to.x;
+  const y2 = to.y + half;
+  const bend = Math.max(12, (x2 - x1) / 2);
+  return `M${x1} ${y1} C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`;
+}
+
+function renderGraphDetail(graph) {
+  const node = graph.nodes.find((item) => item.id === state.graphNode);
+  if (!node) return "";
+  const info = subtaskStateInfo(node.state);
+  const titles = new Map(graph.nodes.map((item) => [item.id, item.fullTitle]));
+  const deps = node.dependsOn.length ? node.dependsOn.map((id) => titles.get(id) ?? id).join(", ") : "Nenhuma";
+  return `<section class="node-detail" id="node-detail" aria-label="Detalhe da subtarefa">
+    <div class="node-detail-head"><p class="label">Subtarefa</p><button class="icon-button" data-action="node-close" aria-label="Fechar detalhe">${icon("x", "icon-sm")}</button></div>
+    <strong class="node-detail-title">${escapeHtml(node.fullTitle)}</strong>
+    <dl class="node-facts">
+      <div><dt>Estado</dt><dd><span class="dot ${info.tone === "muted" ? "" : info.tone}"></span>${escapeHtml(info.label)}</dd></div>
+      <div><dt>Nível</dt><dd>${escapeHtml(tierLabel(node.tier) || "—")}</dd></div>
+      <div><dt>Depende de</dt><dd>${escapeHtml(deps)}</dd></div>
+    </dl>
+  </section>`;
+}
+
+function renderGraph() {
+  const run = state.orchestratorRuns.find((item) => item.id === state.graphRunId);
+  const head = (title, meta) => `<header class="term-head graph-head">
+      <button class="icon-button" data-screen="home" aria-label="Voltar">${icon("back")}</button>
+      <div class="term-title"><strong class="graph-task">${escapeHtml(title)}</strong>${meta}</div>
+    </header>`;
+  if (!run) {
+    return `<div class="graph-screen">${head("Orquestrador", "")}<p class="empty-note graph-empty">${state.orchestratorLoaded ? "Execução não encontrada." : "Carregando…"}</p></div>`;
+  }
+  const info = runStatusInfo(run);
+  const { done, total } = runProgress(run);
+  const graph = layoutGraph(run.subtasks);
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  const selected = state.graphNode;
+  const edges = graph.edges.map((edge) => {
+    const active = selected && (edge.from === selected || edge.to === selected);
+    return `<path class="graph-edge${active ? " active" : ""}" data-edge="${escapeHtml(`${edge.from}>${edge.to}`)}" d="${edgePath(byId.get(edge.from), byId.get(edge.to))}"/>`;
+  }).join("");
+  const nodes = graph.nodes.map((node) => {
+    const tone = subtaskStateInfo(node.state).tone;
+    return `<button class="graph-node${node.id === selected ? " selected" : ""}${node.state === "skipped" ? " skipped" : ""}" data-node="${escapeHtml(node.id)}" style="left:${node.x}px;top:${node.y}px;width:${GRAPH.nodeWidth}px;height:${GRAPH.nodeHeight}px" aria-pressed="${node.id === selected}" aria-label="${escapeHtml(`${node.fullTitle} · ${subtaskStateInfo(node.state).label}`)}">
+      <span class="dot ${tone === "muted" ? "" : tone} ${node.state === "running" ? "pulse" : ""}"></span><span class="graph-node-title">${escapeHtml(node.title)}</span>
+    </button>`;
+  }).join("");
+  const meta = `<small><span class="dot ${info.tone === "muted" ? "" : info.tone}"></span>${escapeHtml(run.provider)} · ${done} de ${total} · ${escapeHtml(info.label.toLowerCase())}</small>`;
+  return `<div class="graph-screen">
+    ${head(run.task || run.id, meta)}
+    ${state.error ? `<p class="notice" style="margin:0 20px 8px">${escapeHtml(state.error)}</p>` : ""}
+    <p class="label graph-label">Subtarefas</p>
+    ${graph.nodes.length ? `<div class="graph-scroll" id="graph-scroll"><div class="graph-pad"><div class="graph-canvas" id="graph-canvas" style="width:${graph.width}px;height:${graph.height}px">
+      <svg class="graph-edges" width="${graph.width}" height="${graph.height}" viewBox="0 0 ${graph.width} ${graph.height}" aria-hidden="true">${edges}</svg>
+      ${nodes}
+    </div></div></div>` : '<p class="empty-note graph-empty">Esta execução não tem subtarefas.</p>'}
+    ${renderGraphDetail(graph)}
+  </div>`;
+}
+
+const orchestratorPoll = { timer: null };
+
+function requestOrchestratorRuns() {
+  if (!connected() || !state.session || !state.desktop) return;
+  try {
+    sendApp({ type: "list_orchestrator_runs", limit: ORCHESTRATOR_LIMIT });
+  } catch (error) {
+    console.warn("list_orchestrator_runs failed", error);
+  }
+}
+
+// Polls the run list only while Início or the graph is on screen.
+function syncOrchestratorPolling() {
+  const wanted = (state.screen === "home" || state.screen === "graph")
+    && connected()
+    && document.visibilityState !== "hidden";
+  if (wanted && !orchestratorPoll.timer) {
+    // Deferred so hello/list_workspaces from the connect path go first.
+    setTimeout(requestOrchestratorRuns, 0);
+    orchestratorPoll.timer = setInterval(requestOrchestratorRuns, ORCHESTRATOR_POLL_MS);
+  } else if (!wanted && orchestratorPoll.timer) {
+    clearInterval(orchestratorPoll.timer);
+    orchestratorPoll.timer = null;
+  }
 }
 
 function renderPushControl() {
@@ -735,17 +874,23 @@ function render() {
     content = renderNewAgent();
   } else if (state.screen === "settings") {
     content = renderSettings();
+  } else if (state.screen === "graph") {
+    content = renderGraph();
   } else {
     content = renderHome();
   }
   const approvalOverlay = state.screen !== "pairing" && state.approvals.size
     ? `<div class="approval-overlay" role="dialog" aria-modal="true" aria-label="Aprovação pendente">${renderApprovals()}</div>`
     : "";
+  const graphScroll = $("#graph-scroll")?.scrollLeft ?? 0;
   app.innerHTML = content + approvalOverlay;
   bindEvents();
   attachScan();
   const output = $("#terminal-output");
   if (output) output.scrollTop = output.scrollHeight;
+  const scroller = $("#graph-scroll");
+  if (scroller) scroller.scrollLeft = graphScroll;
+  syncOrchestratorPolling();
 }
 
 const scanner = { stream: null, timer: null, detector: null, busy: false };
@@ -877,6 +1022,27 @@ function bindEvents() {
   app.querySelectorAll("[data-screen]").forEach((button) => {
     button.addEventListener("click", () => setScreen(button.dataset.screen));
   });
+  app.querySelectorAll("[data-run]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.graphRunId = button.dataset.run;
+      state.graphNode = null;
+      setScreen("graph");
+      window.scrollTo(0, 0);
+    });
+  });
+  app.querySelectorAll("[data-node]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.graphNode = state.graphNode === button.dataset.node ? null : button.dataset.node;
+      render();
+      if (state.graphNode) $("#node-detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+  });
+  app.querySelectorAll('[data-action="node-close"]').forEach((button) => {
+    button.addEventListener("click", () => { state.graphNode = null; render(); });
+  });
+  app.querySelectorAll('[data-action="runs-more"]').forEach((button) => {
+    button.addEventListener("click", () => { state.runsExpanded = !state.runsExpanded; render(); });
+  });
   app.querySelectorAll('[data-action="pair"]').forEach((button) => {
     button.addEventListener("click", () => setScreen("pairing"));
   });
@@ -951,6 +1117,8 @@ async function start() {
     render();
   }
 }
+
+document.addEventListener("visibilitychange", () => syncOrchestratorPolling());
 
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   navigator.serviceWorker.register("./sw.js").catch((error) => {

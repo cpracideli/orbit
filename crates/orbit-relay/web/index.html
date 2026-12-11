@@ -201,6 +201,35 @@
     .composer input::placeholder { color: var(--fg-3); }
     .send-button { width: 44px; height: 44px; flex: none; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; }
 
+    /* Orquestrador */
+    .run-row .session-copy strong { font-family: var(--font-ui); font-size: 14px; }
+    .more-button { width: 100%; justify-content: flex-start; padding: 0 2px; border-top: 1px solid var(--line); text-align: left; color: var(--accent); }
+    .graph-screen { min-height: 100dvh; padding-bottom: calc(var(--safe-bottom) + 24px); }
+    .graph-head { position: sticky; top: 0; z-index: 2; background: var(--bg); }
+    .graph-task { font-family: var(--font-ui) !important; font-weight: 600 !important; font-size: 15px !important; }
+    .graph-label { padding: 12px 20px 8px; }
+    .graph-empty { padding: 20px; }
+    .graph-scroll { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+    .graph-pad { display: inline-block; padding: 4px 20px 16px; vertical-align: top; }
+    .graph-scroll::-webkit-scrollbar { display: none; }
+    .graph-canvas { position: relative; }
+    .graph-edges { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+    .graph-edge { fill: none; stroke: var(--line-2); stroke-width: 1; }
+    .graph-edge.active { stroke: var(--fg-3); }
+    .graph-node { position: absolute; padding: 0 10px; border: 0; border-radius: 10px; background: var(--sel); color: var(--fg); display: flex; align-items: center; gap: 8px; text-align: left; transition: transform 120ms ease-out, box-shadow 120ms; }
+    .graph-node:active { transform: scale(.97); }
+    .graph-node.selected { box-shadow: 0 0 0 1.5px var(--accent); }
+    .graph-node.skipped { color: var(--fg-3); }
+    .graph-node-title { min-width: 0; overflow: hidden; font-size: 12.5px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+    .node-detail { margin: 4px 20px 0; padding-top: 12px; border-top: 1px solid var(--line); }
+    .node-detail-head { display: flex; align-items: center; justify-content: space-between; margin: -10px -10px 0 0; }
+    .node-detail-title { display: block; font-size: 15px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+    .node-facts { margin: 10px 0 0; }
+    .node-facts > div { min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-top: 1px solid var(--line); }
+    .node-facts > div:first-child { border-top: 0; }
+    .node-facts dt { flex: none; color: var(--fg-3); font-size: 12.5px; white-space: nowrap; }
+    .node-facts dd { margin: 0; display: flex; align-items: center; gap: 8px; color: var(--fg-2); font-size: 13px; text-align: right; overflow-wrap: anywhere; }
+
     @media (min-width: 700px) {
       .tab-bar { left: 0; right: 0; }
     }

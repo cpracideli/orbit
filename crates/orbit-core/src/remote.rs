@@ -23,6 +23,8 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
+use crate::orchestrator_history::{OrchestratorRunRecord, RunOutcome, SubtaskRecord};
+use crate::orchestrator_run::SubtaskState;
 use crate::{AgentStatus, SessionKind};
 
 /// Current Orbit Remote application protocol version.
@@ -101,6 +103,95 @@ pub struct RemoteWorkspaceSummary {
     pub sessions: Vec<RemoteSessionSummary>,
 }
 
+/// State of one Orchestrator subtask as seen by the mobile client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteSubtaskState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    Skipped,
+}
+
+impl From<SubtaskState> for RemoteSubtaskState {
+    fn from(value: SubtaskState) -> Self {
+        match value {
+            SubtaskState::Pending => Self::Pending,
+            SubtaskState::Running => Self::Running,
+            SubtaskState::Done => Self::Done,
+            SubtaskState::Failed => Self::Failed,
+            SubtaskState::Skipped => Self::Skipped,
+        }
+    }
+}
+
+/// One node of an Orchestrator run graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSubtask {
+    pub id: String,
+    pub title: String,
+    /// Model tier id (`light`, `standard`, `heavy`).
+    pub tier: String,
+    pub state: RemoteSubtaskState,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+}
+
+impl From<&SubtaskRecord> for RemoteSubtask {
+    fn from(value: &SubtaskRecord) -> Self {
+        Self {
+            id: value.id.clone(),
+            title: value.title.clone(),
+            tier: value.tier.to_id(),
+            state: value.state.into(),
+            depends_on: value.depends_on.clone(),
+        }
+    }
+}
+
+/// Summary of a persisted Orchestrator run (history entry).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteOrchestratorRun {
+    pub id: String,
+    pub task: String,
+    pub provider: String,
+    /// RFC 3339.
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub stopped: bool,
+    /// Overall outcome: `ok`, `failed` or `stopped`.
+    pub status: String,
+    #[serde(default)]
+    pub subtasks: Vec<RemoteSubtask>,
+}
+
+/// Wire id for a [`RunOutcome`].
+pub fn run_outcome_id(outcome: RunOutcome) -> &'static str {
+    match outcome {
+        RunOutcome::Ok => "ok",
+        RunOutcome::Failed => "failed",
+        RunOutcome::Stopped => "stopped",
+    }
+}
+
+impl From<&OrchestratorRunRecord> for RemoteOrchestratorRun {
+    fn from(value: &OrchestratorRunRecord) -> Self {
+        Self {
+            id: value.id.clone(),
+            task: value.task.clone(),
+            provider: value.provider.clone(),
+            started_at: value.started_at.clone(),
+            finished_at: value.finished_at.clone(),
+            stopped: value.stopped,
+            status: run_outcome_id(value.outcome()).to_string(),
+            subtasks: value.subtasks.iter().map(RemoteSubtask::from).collect(),
+        }
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -165,6 +256,17 @@ pub enum RemoteMessage {
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider: Option<String>,
+    },
+    /// Request recent Orchestrator runs (newest first). `limit` defaults to
+    /// 20 on the desktop and is capped at 50.
+    ListOrchestratorRuns {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Snapshot of recent Orchestrator runs, newest first.
+    OrchestratorRuns {
+        #[serde(default)]
+        runs: Vec<RemoteOrchestratorRun>,
     },
     /// Structured application-level error.
     Error { code: String, message: String },
@@ -433,6 +535,36 @@ mod tests {
                 prompt: "Run tests".to_string(),
                 provider: None,
             },
+            RemoteMessage::ListOrchestratorRuns { limit: Some(20) },
+            RemoteMessage::ListOrchestratorRuns { limit: None },
+            RemoteMessage::OrchestratorRuns {
+                runs: vec![RemoteOrchestratorRun {
+                    id: "run-1".to_string(),
+                    task: "Refatorar parser".to_string(),
+                    provider: "claude".to_string(),
+                    started_at: "2026-12-11T10:00:00-03:00".to_string(),
+                    finished_at: None,
+                    stopped: false,
+                    status: "failed".to_string(),
+                    subtasks: vec![
+                        RemoteSubtask {
+                            id: "a".to_string(),
+                            title: "Ler".to_string(),
+                            tier: "light".to_string(),
+                            state: RemoteSubtaskState::Done,
+                            depends_on: vec![],
+                        },
+                        RemoteSubtask {
+                            id: "b".to_string(),
+                            title: "Editar".to_string(),
+                            tier: "heavy".to_string(),
+                            state: RemoteSubtaskState::Running,
+                            depends_on: vec!["a".to_string()],
+                        },
+                    ],
+                }],
+            },
+            RemoteMessage::OrchestratorRuns { runs: vec![] },
             RemoteMessage::Error {
                 code: error_codes::SESSION_NOT_FOUND.to_string(),
                 message: "Session does not exist".to_string(),
@@ -488,6 +620,93 @@ mod tests {
                 provider: None,
             }
         );
+    }
+
+    #[test]
+    fn orchestrator_messages_match_wire_contract() {
+        let parsed: RemoteMessage =
+            serde_json::from_str(r#"{"type":"list_orchestrator_runs"}"#).unwrap();
+        assert_eq!(parsed, RemoteMessage::ListOrchestratorRuns { limit: None });
+        let parsed: RemoteMessage =
+            serde_json::from_str(r#"{"type":"list_orchestrator_runs","limit":5}"#).unwrap();
+        assert_eq!(
+            parsed,
+            RemoteMessage::ListOrchestratorRuns { limit: Some(5) }
+        );
+
+        // Optional fields may be omitted by older/newer peers.
+        let parsed: RemoteMessage = serde_json::from_str(
+            r#"{"type":"orchestrator_runs","runs":[{"id":"r","task":"t","provider":"codex",
+                "started_at":"2026-12-11T10:00:00Z","status":"ok",
+                "subtasks":[{"id":"a","title":"x","tier":"light","state":"skipped"}]}]}"#,
+        )
+        .unwrap();
+        let RemoteMessage::OrchestratorRuns { runs } = parsed else {
+            panic!("wrong variant");
+        };
+        assert_eq!(runs[0].finished_at, None);
+        assert!(!runs[0].stopped);
+        assert_eq!(runs[0].subtasks[0].state, RemoteSubtaskState::Skipped);
+        assert!(runs[0].subtasks[0].depends_on.is_empty());
+
+        let v = serde_json::to_value(RemoteMessage::OrchestratorRuns { runs }).unwrap();
+        assert_eq!(v["type"], "orchestrator_runs");
+        assert_eq!(v["runs"][0]["subtasks"][0]["state"], "skipped");
+    }
+
+    #[test]
+    fn orchestrator_record_conversion() {
+        use crate::orchestrator_plan::TaskTier;
+        let sub = |id: &str, state: SubtaskState, deps: &[&str]| SubtaskRecord {
+            id: id.to_string(),
+            title: format!("t-{id}"),
+            tier: TaskTier::Standard,
+            model: "sonnet".to_string(),
+            changes_code: false,
+            state,
+            output_tail: None,
+            duration_ms: None,
+            start_ms: None,
+            depends_on: deps.iter().map(|d| d.to_string()).collect(),
+            reason: String::new(),
+            provider: None,
+        };
+        let mut rec = OrchestratorRunRecord {
+            id: "run-9".to_string(),
+            task: "Tarefa".to_string(),
+            provider: "gemini".to_string(),
+            started_at: "2026-12-11T10:00:00Z".to_string(),
+            finished_at: Some("2026-12-11T10:05:00Z".to_string()),
+            summary: Some("ok".to_string()),
+            subtasks: vec![
+                sub("a", SubtaskState::Done, &[]),
+                sub("b", SubtaskState::Done, &["a"]),
+            ],
+            stopped: false,
+        };
+        let run = RemoteOrchestratorRun::from(&rec);
+        assert_eq!(run.status, "ok");
+        assert_eq!(run.subtasks[1].tier, "standard");
+        assert_eq!(run.subtasks[1].depends_on, vec!["a".to_string()]);
+        assert_eq!(run.finished_at.as_deref(), Some("2026-12-11T10:05:00Z"));
+
+        rec.subtasks[1].state = SubtaskState::Failed;
+        assert_eq!(RemoteOrchestratorRun::from(&rec).status, "failed");
+        rec.stopped = true;
+        let run = RemoteOrchestratorRun::from(&rec);
+        assert_eq!(run.status, "stopped");
+        assert!(run.stopped);
+
+        for (core, wire) in [
+            (SubtaskState::Pending, "pending"),
+            (SubtaskState::Running, "running"),
+            (SubtaskState::Done, "done"),
+            (SubtaskState::Failed, "failed"),
+            (SubtaskState::Skipped, "skipped"),
+        ] {
+            let remote = RemoteSubtaskState::from(core);
+            assert_eq!(serde_json::to_value(remote).unwrap(), wire);
+        }
     }
 
     #[test]

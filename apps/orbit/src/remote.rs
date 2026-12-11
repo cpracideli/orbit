@@ -19,11 +19,12 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use iced::futures::{SinkExt, Stream};
 use iced::{Subscription, Task};
+use orbit_core::orchestrator_history::OrchestratorRunRecord;
 #[cfg(test)]
 use orbit_core::remote::PROTOCOL_VERSION;
 use orbit_core::remote::{
-    CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,
-    RemoteWorkspaceSummary,
+    CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteOrchestratorRun, RemoteSessionKind,
+    RemoteSessionSummary, RemoteWorkspaceSummary,
 };
 use orbit_core::{AgentStatus, RemoteConfig, SessionId, Workspace};
 use orbit_remote_client::{
@@ -42,6 +43,10 @@ const MAX_BACKOFF_SECS: u64 = 30;
 const MAX_ERROR_CHARS: usize = 90;
 const MAX_TERMINAL_QUEUE: usize = 256;
 const MAX_TERMINAL_CHUNK: usize = 8 * 1024;
+/// Runs returned by `ListOrchestratorRuns` when the phone sends no limit.
+pub const DEFAULT_ORCHESTRATOR_RUNS: usize = 20;
+/// Upper bound for `ListOrchestratorRuns.limit`.
+pub const MAX_ORCHESTRATOR_RUNS: usize = 50;
 
 /// Persisted Orbit Remote settings (`remote.json`, mode 0600 on Unix because
 /// it contains the desktop's static private key).
@@ -761,7 +766,38 @@ fn reply_for_with_name(
         RemoteMessage::ListWorkspaces => Some(RemoteMessage::Workspaces {
             workspaces: workspaces(),
         }),
+        RemoteMessage::ListOrchestratorRuns { limit } => Some(orchestrator_runs_message(
+            &orbit_core::orchestrator_history::load_runs(),
+            orchestrator_runs_limit(*limit),
+        )),
         _ => None,
+    }
+}
+
+/// Effective run count for a `ListOrchestratorRuns { limit }` request.
+pub fn orchestrator_runs_limit(limit: Option<u32>) -> usize {
+    limit
+        .map(|n| usize::try_from(n).unwrap_or(MAX_ORCHESTRATOR_RUNS))
+        .unwrap_or(DEFAULT_ORCHESTRATOR_RUNS)
+        .min(MAX_ORCHESTRATOR_RUNS)
+}
+
+/// `OrchestratorRuns` reply for persisted `records`: newest first, at most
+/// `limit` runs (pure, no disk access).
+pub fn orchestrator_runs_message(records: &[OrchestratorRunRecord], limit: usize) -> RemoteMessage {
+    let mut sorted: Vec<&OrchestratorRunRecord> = records.iter().collect();
+    sorted.sort_by(|a, b| {
+        let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok();
+        parse(&b.started_at)
+            .cmp(&parse(&a.started_at))
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    RemoteMessage::OrchestratorRuns {
+        runs: sorted
+            .into_iter()
+            .take(limit)
+            .map(RemoteOrchestratorRun::from)
+            .collect(),
     }
 }
 
@@ -884,6 +920,85 @@ mod tests {
             name: name.to_string(),
             paired_at: Utc::now(),
         }
+    }
+
+    fn orchestrator_record(id: &str, started_at: &str, states: &[&str]) -> OrchestratorRunRecord {
+        let subtasks: Vec<serde_json::Value> = states
+            .iter()
+            .enumerate()
+            .map(|(i, state)| {
+                serde_json::json!({
+                    "id": format!("s{i}"),
+                    "title": format!("Passo {i}"),
+                    "tier": "standard",
+                    "model": "sonnet",
+                    "state": state,
+                    "depends_on": if i == 0 { vec![] } else { vec![format!("s{}", i - 1)] },
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "task": format!("Tarefa {id}"),
+            "provider": "claude",
+            "started_at": started_at,
+            "subtasks": subtasks,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn orchestrator_runs_message_orders_limits_and_maps_states() {
+        use orbit_core::remote::RemoteSubtaskState;
+        let mut stopped = orchestrator_record("run-b", "2026-12-11T12:00:00Z", &["done"]);
+        stopped.stopped = true;
+        let records = vec![
+            orchestrator_record("run-a", "2026-12-10T09:00:00Z", &["done", "done"]),
+            stopped,
+            orchestrator_record(
+                "run-c",
+                "2026-12-11T15:00:00-03:00",
+                &["done", "running", "pending", "failed", "skipped"],
+            ),
+        ];
+
+        let RemoteMessage::OrchestratorRuns { runs } = orchestrator_runs_message(&records, 20)
+        else {
+            panic!("expected orchestrator_runs");
+        };
+        let ids: Vec<&str> = runs.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["run-c", "run-b", "run-a"]);
+        assert_eq!(runs[0].status, "failed");
+        assert_eq!(runs[1].status, "stopped");
+        assert_eq!(runs[2].status, "ok");
+        let states: Vec<RemoteSubtaskState> = runs[0].subtasks.iter().map(|s| s.state).collect();
+        assert_eq!(
+            states,
+            [
+                RemoteSubtaskState::Done,
+                RemoteSubtaskState::Running,
+                RemoteSubtaskState::Pending,
+                RemoteSubtaskState::Failed,
+                RemoteSubtaskState::Skipped,
+            ]
+        );
+        assert_eq!(runs[0].subtasks[2].depends_on, vec!["s1".to_string()]);
+
+        let RemoteMessage::OrchestratorRuns { runs } = orchestrator_runs_message(&records, 1)
+        else {
+            panic!("expected orchestrator_runs");
+        };
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, "run-c");
+        assert_eq!(
+            orchestrator_runs_message(&[], 20),
+            RemoteMessage::OrchestratorRuns { runs: vec![] }
+        );
+
+        assert_eq!(orchestrator_runs_limit(None), DEFAULT_ORCHESTRATOR_RUNS);
+        assert_eq!(orchestrator_runs_limit(Some(5)), 5);
+        assert_eq!(orchestrator_runs_limit(Some(0)), 0);
+        assert_eq!(orchestrator_runs_limit(Some(999)), MAX_ORCHESTRATOR_RUNS);
     }
 
     #[test]

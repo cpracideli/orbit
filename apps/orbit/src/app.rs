@@ -8153,6 +8153,13 @@ impl OrbitApp {
                 });
                 self.send_remote_message(device_id, RemoteMessage::Workspaces { workspaces })
             }
+            RemoteMessage::ListOrchestratorRuns { limit } => {
+                let reply = crate::remote::orchestrator_runs_message(
+                    &orbit_core::orchestrator_history::load_runs(),
+                    crate::remote::orchestrator_runs_limit(limit),
+                );
+                self.send_remote_message(device_id, reply)
+            }
             RemoteMessage::Subscribe { session_id, window } => {
                 let parsed = session_id.parse::<SessionId>().ok();
                 if parsed

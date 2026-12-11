@@ -112,6 +112,7 @@ class MockRelay {
   constructor() {
     this.received = [];
     this.pushFrames = [];
+    this.orchestratorRuns = null;
     this.peer = null;
     this.session = null;
     this.deviceEphPublic = null;
@@ -250,6 +251,9 @@ class MockRelay {
           }],
         });
       }
+      if (remote.type === "list_orchestrator_runs" && this.orchestratorRuns) {
+        this.sendRemote({ type: "orchestrator_runs", runs: this.orchestratorRuns });
+      }
     }
   }
 
@@ -343,6 +347,8 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     await page.getByRole("heading", { name: "Orbit", exact: true }).waitFor();
     await page.locator('[data-session="session-1"]').waitFor();
     assert.equal(await page.locator("#pairing-url").count(), 0);
+    // A desktop without Orchestrator history keeps the empty state.
+    await page.getByText("Nenhuma execução do Orquestrador ainda.").waitFor();
 
     await page.locator('[data-session="session-1"]').click();
     await page.locator("#terminal-output").waitFor();
@@ -528,7 +534,147 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
     assert.equal(shown[0].options.icon, "./icon-192.png");
     assert.equal(shown[0].options.data.url, "/index.html");
     const caches = await page.evaluate(() => caches.keys());
-    assert.ok(caches.includes("orbit-remote-shell-v3"));
+    assert.ok(caches.includes("orbit-remote-shell-v4"));
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone lists Orchestrator runs and draws the subtask graph", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  relay.orchestratorRuns = [
+    {
+      id: "run-1",
+      task: "Refatorar o parser de tarefas do projeto",
+      provider: "claude",
+      started_at: minutesAgo(3),
+      finished_at: null,
+      stopped: false,
+      status: "failed",
+      subtasks: [
+        { id: "a", title: "Mapear o parser atual", tier: "light", state: "done", depends_on: [] },
+        { id: "b", title: "Reescrever a tokenização", tier: "heavy", state: "done", depends_on: ["a"] },
+        { id: "c", title: "Adicionar testes de regressão", tier: "standard", state: "running", depends_on: ["a"] },
+        { id: "d", title: "Revisar e integrar", tier: "standard", state: "pending", depends_on: ["b", "c"] },
+      ],
+    },
+    {
+      id: "run-2",
+      task: "Atualizar dependências",
+      provider: "codex",
+      started_at: minutesAgo(130),
+      finished_at: minutesAgo(120),
+      stopped: false,
+      status: "ok",
+      subtasks: [
+        { id: "x", title: "Atualizar Cargo.lock", tier: "light", state: "done", depends_on: [] },
+        { id: "y", title: "Rodar testes", tier: "standard", state: "done", depends_on: ["x"] },
+      ],
+    },
+  ];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR ?? "/home/node/orbit-night/shots";
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+      colorScheme: "dark",
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: "Conectar", exact: true }).click();
+    await page.getByRole("heading", { name: "Orbit", exact: true }).waitFor();
+
+    const request = await relay.waitForMessage("list_orchestrator_runs");
+    assert.equal(request.limit, 20);
+    const firstApp = relay.received.findIndex((message) => message.type === "list_orchestrator_runs");
+    assert.ok(firstApp > relay.received.findIndex((message) => message.type === "hello"));
+
+    const section = page.locator("#orchestrator-section");
+    await section.getByText("Orquestrador", { exact: true }).waitFor();
+    const row = page.locator('[data-run="run-1"]');
+    await row.waitFor();
+    assert.match(await row.textContent(), /claude · 2 de 4/);
+    assert.match(await row.textContent(), /3 min/);
+    assert.ok(await row.locator(".dot.accent.pulse").count());
+    assert.match(await page.locator('[data-run="run-2"]').textContent(), /codex · 2 de 2/);
+    assert.ok(await page.locator('[data-run="run-2"] .dot.ok').count());
+    const box = await row.boundingBox();
+    assert.ok(box.height >= 44);
+    await page.locator('[data-session="session-1"]').waitFor();
+    await page.screenshot({ path: join(shots, "f24-mobile-inicio.png") });
+
+    await row.click();
+    await page.locator(".graph-screen").waitFor();
+    await page.getByText("Refatorar o parser de tarefas do projeto").waitFor();
+    assert.match(await page.locator(".graph-head small").textContent(), /claude · 2 de 4 · rodando/);
+    assert.equal(await page.locator(".graph-node").count(), 4);
+    assert.deepEqual(
+      (await page.locator(".graph-edge").evaluateAll((paths) => paths.map((path) => path.dataset.edge))).sort(),
+      ["a>b", "a>c", "b>d", "c>d"],
+    );
+    const nodeBox = async (id) => page.locator(`[data-node="${id}"]`).boundingBox();
+    const [a, b, c, d] = [await nodeBox("a"), await nodeBox("b"), await nodeBox("c"), await nodeBox("d")];
+    assert.ok(b.x > a.x && Math.abs(b.x - c.x) < 1 && d.x > b.x);
+    assert.ok(a.height >= 44);
+    assert.ok(await page.locator('[data-node="c"] .dot.accent').count());
+    assert.ok(await page.locator('[data-node="a"] .dot.ok').count());
+    await page.screenshot({ path: join(shots, "f24-mobile-grafo.png") });
+
+    await page.locator('[data-node="d"]').click();
+    const detail = page.locator("#node-detail");
+    await detail.waitFor();
+    const detailText = await detail.textContent();
+    assert.match(detailText, /Revisar e integrar/);
+    assert.match(detailText, /Pendente/);
+    assert.match(detailText, /Padrão/);
+    assert.match(detailText, /Reescrever a tokenização, Adicionar testes de regressão/);
+    assert.equal(await page.locator(".graph-edge.active").count(), 2);
+    // Right padding is part of the scroll area, so the last column never touches the edge.
+    const scrollWidth = await page.locator("#graph-scroll").evaluate((element) => {
+      element.scrollLeft = element.scrollWidth;
+      return element.scrollWidth;
+    });
+    assert.equal(scrollWidth, 168 * 2 + 152 + 40);
+    await page.screenshot({ path: join(shots, "f24-mobile-detalhe.png") });
+
+    // Polls every 5 s while the graph is visible and stops after leaving it.
+    const count = () => relay.received.filter((message) => message.type === "list_orchestrator_runs").length;
+    const before = count();
+    await new Promise((resolveWait) => setTimeout(resolveWait, 5600));
+    assert.ok(count() > before, "expected a refresh while the graph is open");
+    await page.locator('[data-action="node-close"]').click();
+    assert.equal(await page.locator("#node-detail").count(), 0);
+    await page.locator('.graph-head [data-screen="home"]').click();
+    await page.locator('.tab-item[data-screen="settings"]').click();
+    await new Promise((resolveWait) => setTimeout(resolveWait, 300));
+    const idle = count();
+    await new Promise((resolveWait) => setTimeout(resolveWait, 5600));
+    assert.equal(count(), idle, "polling must stop outside Início/graph");
   } finally {
     await browser.close();
     await relay.close();

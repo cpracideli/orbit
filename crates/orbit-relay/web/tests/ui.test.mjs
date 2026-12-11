@@ -5,9 +5,15 @@ import {
   extractPairingUrl,
   flattenSessions,
   folderName,
+  layoutGraph,
   parseBlocks,
   relativeTime,
+  runProgress,
+  runStatusInfo,
   statusInfo,
+  subtaskStateInfo,
+  tierLabel,
+  truncate,
 } from "../ui.js";
 
 test("statusInfo maps agent states and falls back to idle", () => {
@@ -67,4 +73,75 @@ test("parseBlocks keeps output without a prompt and respects the limit", () => {
   assert.equal(parseBlocks("remote$ ready\n")[0].command, "remote$ ready");
   const many = Array.from({ length: 10 }, (_, i) => `$ c${i}`).join("\n");
   assert.equal(parseBlocks(many, 3).length, 3);
+});
+
+test("layoutGraph places a linear chain in successive columns", () => {
+  const graph = layoutGraph([
+    { id: "a", title: "Ler código", state: "done", tier: "light" },
+    { id: "b", title: "Editar", state: "running", tier: "heavy", depends_on: ["a"] },
+    { id: "c", title: "Testar", state: "pending", tier: "standard", depends_on: ["b"] },
+  ]);
+  assert.deepEqual(graph.nodes.map((node) => [node.id, node.depth, node.x, node.y]), [
+    ["a", 0, 0, 0], ["b", 1, 168, 0], ["c", 2, 336, 0],
+  ]);
+  assert.deepEqual(graph.edges, [{ from: "a", to: "b" }, { from: "b", to: "c" }]);
+  assert.equal(graph.width, 336 + 152);
+  assert.equal(graph.height, 44);
+  assert.equal(graph.nodes[1].state, "running");
+  assert.equal(graph.nodes[1].tier, "heavy");
+});
+
+test("layoutGraph uses the deepest dependency and stacks rows with a 16px gap", () => {
+  const graph = layoutGraph([
+    { id: "a", title: "A" },
+    { id: "b", title: "B" },
+    { id: "c", title: "C", depends_on: ["a"] },
+    { id: "d", title: "D", depends_on: ["b", "c", "missing"] },
+  ]);
+  const byId = Object.fromEntries(graph.nodes.map((node) => [node.id, node]));
+  assert.equal(byId.a.depth, 0);
+  assert.equal(byId.b.depth, 0);
+  assert.equal(byId.b.y, 60);
+  assert.equal(byId.c.depth, 1);
+  assert.equal(byId.d.depth, 2);
+  assert.deepEqual(graph.edges.filter((edge) => edge.to === "d"), [{ from: "b", to: "d" }, { from: "c", to: "d" }]);
+  assert.equal(graph.height, 44 * 2 + 16);
+});
+
+test("layoutGraph survives cycles and self references", () => {
+  const graph = layoutGraph([
+    { id: "a", title: "A", depends_on: ["b"] },
+    { id: "b", title: "B", depends_on: ["a"] },
+    { id: "c", title: "C", depends_on: ["c"] },
+  ]);
+  assert.equal(graph.nodes.length, 3);
+  assert.ok(graph.nodes.every((node) => Number.isFinite(node.depth) && node.depth <= 2));
+  assert.equal(graph.nodes.find((node) => node.id === "c").depth, 0);
+  assert.deepEqual(layoutGraph([]), { nodes: [], edges: [], width: 0, height: 0 });
+  assert.deepEqual(layoutGraph(null).nodes, []);
+});
+
+test("layoutGraph falls back to the id and truncates long titles", () => {
+  const graph = layoutGraph([
+    { id: "sem-titulo", title: "  " },
+    { id: "longo", title: "Um título muito longo para caber no nó do grafo" },
+  ]);
+  assert.equal(graph.nodes[0].title, "sem-titulo");
+  assert.equal(graph.nodes[0].state, "pending");
+  assert.equal(Array.from(graph.nodes[1].title).length, 18);
+  assert.ok(graph.nodes[1].title.endsWith("…"));
+  assert.equal(graph.nodes[1].fullTitle, "Um título muito longo para caber no nó do grafo");
+  assert.equal(truncate("abc", 24), "abc");
+});
+
+test("run helpers report progress and a live status", () => {
+  const live = { status: "failed", subtasks: [{ state: "done" }, { state: "running" }, { state: "pending" }] };
+  assert.deepEqual(runProgress(live), { done: 1, total: 3 });
+  assert.equal(runStatusInfo(live).tone, "accent");
+  assert.equal(runStatusInfo({ ...live, finished_at: "2026-12-11T10:00:00Z" }).tone, "err");
+  assert.equal(runStatusInfo({ status: "ok", finished_at: "x", subtasks: [] }).tone, "ok");
+  assert.equal(runStatusInfo({ status: "stopped", stopped: true, subtasks: [{ state: "pending" }] }).tone, "muted");
+  assert.equal(subtaskStateInfo("skipped").label, "Pulada");
+  assert.equal(subtaskStateInfo("???").label, "Pendente");
+  assert.equal(tierLabel("heavy"), "Pesado");
 });
