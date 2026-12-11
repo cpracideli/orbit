@@ -3,6 +3,7 @@ pub mod background;
 pub mod links;
 pub mod notes;
 pub mod orchestrator;
+pub mod orchestrator_history;
 pub mod orchestrator_plan;
 pub mod orchestrator_run;
 pub mod remote;
@@ -40,6 +41,10 @@ pub use notes::{
     VaultIndex, WikiLink, ORBIT_NOTE_SCHEME,
 };
 pub use orchestrator::{orchestrator_providers, resolve_active_provider, OrchestratorProvider};
+pub use orchestrator_history::{
+    history_dir, load_run, load_runs, prune_runs, relative_time, save_run, OrchestratorRunRecord,
+    RunOutcome, SubtaskRecord,
+};
 pub use orchestrator_plan::{
     headless_command, model_for, parse_plan, planning_prompt, ModelChoice, Plan, PlanError,
     PlanSubtask, TaskTier,

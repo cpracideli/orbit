@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 use iced::widget::canvas::{self, Frame, Geometry, LineDash, Path as CanvasPath, Stroke};
 use iced::widget::text_editor;
 use iced::{alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme};
+use orbit_core::orchestrator_history::{
+    history_dir, prune_runs_in, save_run_in, OrchestratorRunRecord, SubtaskRecord,
+};
 use orbit_core::{
     consolidate_results, dependency_levels, display_output_line, format_duration, headless_command,
     headless_result_text, initial_runs, is_finished, mark_skips, model_for, parse_plan,
@@ -430,11 +433,24 @@ pub struct OrchestratorState {
     pub cfg: Option<RunnerConfig>,
     pub started_at: Option<Instant>,
     pub finished_at: Option<Instant>,
+    /// Persisted past runs, newest first.
+    pub history: Vec<OrchestratorRunRecord>,
+    /// Id of the past run open in read-only mode.
+    pub viewing: Option<String>,
+    /// Where finished runs are written (overridable in tests).
+    pub history_dir: PathBuf,
+    view_models: HashMap<String, String>,
+    view_provider: String,
+    started_rfc: String,
+    stopped: bool,
     run_id: String,
     generation: u64,
     queue: Queue,
     cancel: Arc<AtomicBool>,
 }
+
+/// Runs kept on disk.
+pub const HISTORY_KEEP: usize = 100;
 
 impl Default for OrchestratorState {
     fn default() -> Self {
@@ -450,6 +466,18 @@ impl Default for OrchestratorState {
             cfg: None,
             started_at: None,
             finished_at: None,
+            history: Vec::new(),
+            viewing: None,
+            // Unit tests never touch the user's real history.
+            history_dir: if cfg!(test) {
+                std::env::temp_dir().join(format!("orbit-orch-hist-{}", std::process::id()))
+            } else {
+                history_dir()
+            },
+            view_models: HashMap::new(),
+            view_provider: String::new(),
+            started_rfc: String::new(),
+            stopped: false,
             run_id: String::new(),
             generation: 0,
             queue: Arc::new(Mutex::new(Vec::new())),
@@ -461,6 +489,176 @@ impl Default for OrchestratorState {
 impl OrchestratorState {
     pub fn is_active(&self) -> bool {
         matches!(self.phase, Phase::Planning | Phase::Running)
+    }
+
+    /// Load persisted runs from `history_dir`.
+    pub fn load_history(&mut self) {
+        self.history = orbit_core::orchestrator_history::load_runs_in(&self.history_dir);
+    }
+
+    /// Read-only view of a past run?
+    pub fn is_viewing(&self) -> bool {
+        self.viewing.is_some()
+    }
+
+    pub fn provider_name(&self) -> String {
+        match &self.cfg {
+            Some(c) => c.provider_name.clone(),
+            None => self.view_provider.clone(),
+        }
+    }
+
+    /// Model label shown for a subtask (live config or stored record).
+    pub fn model_label(&self, id: &str, tier: TaskTier) -> String {
+        if let Some(m) = self.view_models.get(id) {
+            return m.clone();
+        }
+        self.cfg
+            .as_ref()
+            .map_or_else(String::new, |c| c.model_label(tier))
+    }
+
+    /// Id of the run highlighted in the sidebar.
+    pub fn current_run_id(&self) -> Option<&str> {
+        if let Some(v) = &self.viewing {
+            return Some(v);
+        }
+        matches!(self.phase, Phase::Finished | Phase::Stopped).then_some(self.run_id.as_str())
+    }
+
+    /// Back to the planning state ("Nova").
+    pub fn reset(&mut self) {
+        if self.is_active() {
+            return;
+        }
+        self.new_generation();
+        self.viewing = None;
+        self.view_models.clear();
+        self.view_provider.clear();
+        self.task_input.clear();
+        self.task.clear();
+        self.plan = None;
+        self.runs.clear();
+        self.selected = None;
+        self.set_summary(None);
+        self.phase = Phase::Idle;
+        self.started_at = None;
+        self.finished_at = None;
+        self.stopped = false;
+    }
+
+    /// Open a stored run read-only: rebuilds graph, inspector and summary
+    /// without dispatching any process.
+    pub fn open_record(&mut self, rec: &OrchestratorRunRecord, now: Instant) {
+        if self.is_active() || rec.subtasks.is_empty() {
+            return;
+        }
+        self.new_generation();
+        self.view_models = rec
+            .subtasks
+            .iter()
+            .map(|s| (s.id.clone(), s.model.clone()))
+            .collect();
+        self.view_provider = orbit_core::orchestrator_providers(&[])
+            .iter()
+            .find(|p| p.id == rec.provider)
+            .map_or_else(|| rec.provider.clone(), |p| p.name.clone());
+        let plan = Plan {
+            subtasks: rec
+                .subtasks
+                .iter()
+                .map(|s| PlanSubtask {
+                    id: s.id.clone(),
+                    title: s.title.clone(),
+                    prompt: String::new(),
+                    tier: s.tier,
+                    reason: s.reason.clone(),
+                    depends_on: s.depends_on.clone(),
+                    changes_code: s.changes_code,
+                })
+                .collect(),
+        };
+        self.runs = plan
+            .subtasks
+            .iter()
+            .zip(&rec.subtasks)
+            .map(|(t, s)| {
+                let mut r = SubtaskRun::from_subtask(t);
+                r.state = s.state;
+                r.output_tail = s.output_tail.clone().unwrap_or_default();
+                r.duration = s.duration_ms.map(Duration::from_millis);
+                r
+            })
+            .collect();
+        self.selected = plan.subtasks.first().map(|t| t.id.clone());
+        self.plan = Some(plan);
+        self.task = rec.task.clone();
+        self.task_input = rec.task.clone();
+        self.set_summary(rec.summary.clone());
+        self.cfg = None;
+        self.stopped = rec.stopped;
+        self.phase = if rec.stopped {
+            Phase::Stopped
+        } else {
+            Phase::Finished
+        };
+        let total = Duration::from_millis(rec.total_duration_ms().unwrap_or(0));
+        self.finished_at = Some(now);
+        self.started_at = Some(now.checked_sub(total).unwrap_or(now));
+        self.viewing = Some(rec.id.clone());
+    }
+
+    /// Snapshot of the current run for persistence.
+    pub fn to_record(&self) -> Option<OrchestratorRunRecord> {
+        let plan = self.plan.as_ref()?;
+        let cfg = self.cfg.as_ref()?;
+        let subtasks = plan
+            .subtasks
+            .iter()
+            .map(|t| {
+                let run = self.runs.iter().find(|r| r.id == t.id);
+                SubtaskRecord {
+                    id: t.id.clone(),
+                    title: run.map_or_else(|| t.title.clone(), |r| r.title.clone()),
+                    tier: t.tier,
+                    model: cfg.model_label(t.tier),
+                    changes_code: t.changes_code,
+                    state: run.map_or(SubtaskState::Pending, |r| r.state),
+                    output_tail: run.map(|r| r.output_tail.clone()).filter(|o| !o.is_empty()),
+                    duration_ms: run
+                        .and_then(|r| r.duration)
+                        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                    depends_on: t.depends_on.clone(),
+                    reason: t.reason.clone(),
+                }
+            })
+            .collect();
+        Some(OrchestratorRunRecord {
+            id: self.run_id.clone(),
+            task: self.task.clone(),
+            provider: cfg.kind.id().to_string(),
+            started_at: self.started_rfc.clone(),
+            finished_at: Some(chrono::Local::now().to_rfc3339()),
+            summary: self.summary.clone(),
+            subtasks,
+            stopped: self.stopped,
+        })
+    }
+
+    /// Persist the finished run (background thread) and list it in the sidebar.
+    fn finalize(&mut self) {
+        let Some(rec) = self.to_record() else {
+            return;
+        };
+        self.history.retain(|r| r.id != rec.id);
+        self.history.insert(0, rec.clone());
+        self.history.truncate(HISTORY_KEEP);
+        let dir = self.history_dir.clone();
+        std::thread::spawn(move || {
+            if save_run_in(&dir, &rec).is_ok() {
+                prune_runs_in(&dir, HISTORY_KEEP);
+            }
+        });
     }
 
     fn new_generation(&mut self) {
@@ -477,6 +675,11 @@ impl OrchestratorState {
     /// Start planning + execution for `task` in the background.
     pub fn start(&mut self, cfg: RunnerConfig, task: String, providers: Vec<OrchestratorProvider>) {
         self.new_generation();
+        self.viewing = None;
+        self.view_models.clear();
+        self.view_provider.clear();
+        self.stopped = false;
+        self.started_rfc = chrono::Local::now().to_rfc3339();
         self.task = task.clone();
         self.plan = None;
         self.runs.clear();
@@ -502,6 +705,8 @@ impl OrchestratorState {
             return;
         };
         self.new_generation();
+        self.stopped = false;
+        self.started_rfc = chrono::Local::now().to_rfc3339();
         self.runs = initial_runs(&plan);
         self.set_summary(None);
         self.phase = Phase::Running;
@@ -530,10 +735,12 @@ impl OrchestratorState {
             }
         }
         self.phase = Phase::Stopped;
+        self.stopped = true;
         self.finished_at = Some(now);
         if !self.runs.is_empty() {
             let md = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
             self.set_summary(Some(md));
+            self.finalize();
         }
     }
 
@@ -569,6 +776,7 @@ impl OrchestratorState {
             self.finished_at = Some(now);
             let md = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
             self.set_summary(Some(md));
+            self.finalize();
         }
     }
 
@@ -699,7 +907,6 @@ impl<Message> GraphCanvas<Message> {
         on_select: fn(String) -> Message,
     ) -> Option<Self> {
         let plan = st.plan.as_ref()?;
-        let cfg = st.cfg.as_ref()?;
         let index: HashMap<&str, usize> = plan
             .subtasks
             .iter()
@@ -712,7 +919,7 @@ impl<Message> GraphCanvas<Message> {
             .map(|t| {
                 let run = st.runs.iter().find(|r| r.id == t.id);
                 let state = run.map_or(SubtaskState::Pending, |r| r.state);
-                let mut meta = cfg.model_label(t.tier);
+                let mut meta = st.model_label(&t.id, t.tier);
                 if let Some(d) = run.and_then(|r| r.elapsed(now)) {
                     meta = format!("{meta} · {}", format_duration(d));
                 }
@@ -798,7 +1005,7 @@ fn fade(c: Color, a: f32) -> Color {
     Color { a: c.a * a, ..c }
 }
 
-fn truncate_chars(s: &str, max: usize) -> String {
+pub fn truncate_chars(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
@@ -962,6 +1169,13 @@ mod tests {
         }
     }
 
+    fn state_in(history_dir: PathBuf) -> OrchestratorState {
+        OrchestratorState {
+            history_dir,
+            ..OrchestratorState::default()
+        }
+    }
+
     fn write_plan(name: &str, json: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("orbit-orch-{name}-{}.json", std::process::id()));
         std::fs::write(&p, json).unwrap();
@@ -1012,6 +1226,79 @@ mod tests {
             Arc::new(|_, _| {}),
         );
         assert_eq!(code, None);
+    }
+
+    #[test]
+    fn finished_run_is_persisted_and_reopens_read_only() {
+        let plan = write_plan(
+            "hist",
+            r#"{"subtasks":[
+                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Dois","prompt":"p2","tier":"heavy","depends_on":["1"],"reason":"porque"}
+            ]}"#,
+        );
+        let dir = std::env::temp_dir().join(format!("orbit-orch-hist-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut st = state_in(dir.clone());
+        assert!(st.history.is_empty());
+        st.start(
+            fake_cfg(r#"echo "feito $ORBIT_SUBTASK_ID""#, &plan),
+            "minha tarefa".into(),
+            Vec::new(),
+        );
+        wait_until(&mut st, |s| !s.is_active());
+        assert_eq!(st.history.len(), 1);
+        // Saved on a background thread.
+        let t0 = Instant::now();
+        while orbit_core::orchestrator_history::load_runs_in(&dir).is_empty() {
+            assert!(t0.elapsed() < Duration::from_secs(5), "arquivo nao gravado");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // "Reload": fresh state reads the file and rebuilds graph + inspector.
+        let mut fresh = state_in(dir.clone());
+        fresh.load_history();
+        assert_eq!(fresh.history.len(), 1);
+        let rec = fresh.history[0].clone();
+        assert_eq!(rec.task, "minha tarefa");
+        assert_eq!(rec.subtasks[1].depends_on, ["1"]);
+        fresh.open_record(&rec, Instant::now());
+        assert!(fresh.is_viewing());
+        assert_eq!(fresh.phase, Phase::Finished);
+        assert!(!fresh.is_active());
+        assert_eq!(fresh.runs.len(), 2);
+        assert_eq!(fresh.runs[0].state, SubtaskState::Done);
+        assert!(fresh.runs[0].output_tail.contains("feito 1"));
+        assert_eq!(fresh.selected_subtask().unwrap().id, "1");
+        assert_eq!(fresh.progress(), (2, 2));
+        assert!(fresh.summary.is_some());
+        assert_eq!(
+            fresh.model_label("2", TaskTier::Heavy),
+            rec.subtasks[1].model
+        );
+        assert!(GraphCanvas::<()>::from_state(
+            &fresh,
+            crate::theme::tokens_from_theme(&Theme::Dark),
+            Font::DEFAULT,
+            Font::DEFAULT,
+            Instant::now(),
+            |_| ()
+        )
+        .is_some());
+
+        fresh.reset();
+        assert_eq!(fresh.phase, Phase::Idle);
+        assert!(!fresh.is_viewing() && fresh.plan.is_none() && fresh.task_input.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(plan);
+    }
+
+    #[test]
+    fn empty_history_loads_empty() {
+        let mut st = state_in(std::env::temp_dir().join("orbit-orch-nao-existe-xyz"));
+        st.load_history();
+        assert!(st.history.is_empty());
+        assert!(st.current_run_id().is_none());
     }
 
     #[test]

@@ -198,6 +198,8 @@ pub enum Message {
     OrchestratorSelect(String),
     OrchestratorStop,
     OrchestratorRerun,
+    OrchestratorOpenRun(String),
+    OrchestratorNew,
     OrchestratorSummaryAction(text_editor::Action),
     CloseAgentPicker,
     RescanAgents,
@@ -665,7 +667,11 @@ impl OrbitApp {
             pulse_phase: false,
             settings_open: false,
             orchestrator_menu_open: false,
-            orchestrator: OrchestratorState::default(),
+            orchestrator: {
+                let mut st = OrchestratorState::default();
+                st.load_history();
+                st
+            },
             settings_section: SettingsSection::default(),
             settings_font_input,
             settings_shell_input,
@@ -1109,9 +1115,28 @@ impl OrbitApp {
                 self.orchestrator.stop();
             }
             Message::OrchestratorRerun => {
+                if self.orchestrator.is_viewing() {
+                    // Past run: dispatch a fresh run with the same task.
+                    self.orchestrator.task_input = self.orchestrator.task.clone();
+                    return self.update(Message::OrchestratorStart);
+                }
                 if !self.orchestrator.is_active() {
                     self.orchestrator.rerun();
                 }
+            }
+            Message::OrchestratorOpenRun(id) => {
+                if let Some(rec) = self
+                    .orchestrator
+                    .history
+                    .iter()
+                    .find(|r| r.id == id)
+                    .cloned()
+                {
+                    self.orchestrator.open_record(&rec, Instant::now());
+                }
+            }
+            Message::OrchestratorNew => {
+                self.orchestrator.reset();
             }
             Message::OrchestratorSummaryAction(action) => {
                 // Read-only: allow selection/scroll, never edits.
@@ -2037,6 +2062,10 @@ impl OrbitApp {
 
     fn view_orchestrator_sidebar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
+        let orch = &self.orchestrator;
+        if !orch.history.is_empty() || orch.is_active() {
+            return self.view_orchestrator_runs();
+        }
         let content = column![
             row![
                 icons::icon(Icon::GitFork, 15.0, tokens.accent),
@@ -2081,6 +2110,114 @@ impl OrbitApp {
             vertical_space(),
         ]
         .spacing(10)
+        .padding(12)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        container(content)
+            .width(Length::Fixed(248.0))
+            .height(Length::Fill)
+            .style(theme::sidebar_container)
+            .into()
+    }
+
+    /// Sidebar list of runs: live run on top, then persisted history.
+    fn view_orchestrator_runs(&self) -> Element<'_, Message> {
+        use orbit_core::orchestrator_history::{relative_time, RunOutcome};
+        let tokens = self.active_tokens;
+        let orch = &self.orchestrator;
+        let now = chrono::Local::now().fixed_offset();
+        let current = orch.current_run_id();
+
+        let item = |dot: Color,
+                    title: String,
+                    meta: String,
+                    active: bool,
+                    msg: Option<Message>|
+         -> Element<'_, Message> {
+            button(
+                row![
+                    container(Space::new(6, 6)).style(theme::status_dot(dot, 6.0)),
+                    column![
+                        text(crate::orchestrator_ui::truncate_chars(&title, 24))
+                            .size(12.5)
+                            .font(tokens.font_medium())
+                            .color(tokens.text_primary)
+                            .wrapping(Wrapping::None),
+                        ui_text(meta, tokens).size(11).color(tokens.text_muted),
+                    ]
+                    .spacing(3),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([9, 10])
+            .style(theme::explorer_row_button(active))
+            .on_press_maybe(msg)
+            .into()
+        };
+
+        let mut list = column![].spacing(0);
+        if orch.is_active() {
+            let (done, total) = orch.progress();
+            let meta = if total == 0 {
+                "planejando".to_string()
+            } else {
+                format!("em andamento · {done} de {total} etapas")
+            };
+            list = list.push(item(tokens.accent, orch.task.clone(), meta, true, None));
+            list = list.push(horizontal_rule(1).style(theme::hairline_rule));
+        }
+        for rec in &orch.history {
+            let (done, total) = rec.progress();
+            let dot = match rec.outcome() {
+                RunOutcome::Ok => tokens.success,
+                RunOutcome::Failed => tokens.danger,
+                RunOutcome::Stopped => tokens.warning,
+            };
+            let meta = format!(
+                "{} · {done} de {total} etapas",
+                relative_time(&rec.started_at, now)
+            );
+            list = list.push(item(
+                dot,
+                rec.task.clone(),
+                meta,
+                current == Some(rec.id.as_str()),
+                (!orch.is_active()).then(|| Message::OrchestratorOpenRun(rec.id.clone())),
+            ));
+            list = list.push(horizontal_rule(1).style(theme::hairline_rule));
+        }
+
+        let new_button = button(
+            row![
+                icons::icon(Icon::Plus, 12.0, tokens.text_secondary),
+                ui_text("Nova", tokens)
+                    .size(12)
+                    .color(tokens.text_secondary),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 8])
+        .style(theme::chrome_ghost_button)
+        .on_press_maybe((!orch.is_active()).then_some(Message::OrchestratorNew));
+
+        let content = column![
+            row![
+                ui_text("Execuções", tokens)
+                    .size(11.5)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_muted)
+                    .width(Length::Fill),
+                new_button,
+            ]
+            .align_y(Alignment::Center)
+            .padding([0, 4]),
+            scrollable(list).height(Length::Fill),
+        ]
+        .spacing(8)
         .padding(12)
         .width(Length::Fill)
         .height(Length::Fill);
@@ -4005,7 +4142,6 @@ impl OrbitApp {
         let orch = &self.orchestrator;
         let run = orch.selected_run()?;
         let sub = orch.selected_subtask()?;
-        let cfg = orch.cfg.as_ref()?;
         let now = Instant::now();
         let kv = |k: &'static str, v: String, mono: bool| -> Element<'_, Message> {
             let value = text(v).size(12.5).color(tokens.text_primary).font(if mono {
@@ -4049,8 +4185,8 @@ impl OrbitApp {
             .align_y(Alignment::Center),
             column![
                 kv("Status", status, false),
-                kv("Provider", cfg.provider_name.clone(), false),
-                kv("Modelo", cfg.model_label(sub.tier), true),
+                kv("Provider", orch.provider_name(), false),
+                kv("Modelo", orch.model_label(&sub.id, sub.tier), true),
                 kv("Tier", sub.tier.display_name().to_string(), false),
                 kv("Duração", duration, false),
             ]
