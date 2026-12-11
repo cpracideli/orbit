@@ -7,6 +7,7 @@ pub mod orchestrator_history;
 pub mod orchestrator_manual;
 pub mod orchestrator_plan;
 pub mod orchestrator_run;
+pub mod os_theme;
 pub mod remote;
 pub mod storage;
 pub mod theme;
@@ -59,6 +60,7 @@ pub use orchestrator_run::{
     tail_lines, worktree_plan, PlanStatus, SubtaskRun, SubtaskState, WorktreePlan,
     MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
+pub use os_theme::system_prefers_dark;
 pub use remote::{
     CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,
     RemoteWorkspaceSummary, SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,
@@ -80,7 +82,7 @@ pub use theme::{
     ThemeColorsConfig, ThemeFile, ThemeLoadError, ThemeSelection, ThemeSemanticConfig,
     ThemeTerminalConfig, ThemeTextConfig, ThemeUiConfig, ThemeWatcher, ACCENT_PRESETS,
     BUILTIN_THEME_IDS, DEFAULT_THEME_ID, DEFAULT_THEME_RADIUS, DEFAULT_UI_FONT_FAMILY,
-    LIGHT_THEME_ID, MAX_THEME_RADIUS, MIN_THEME_RADIUS,
+    LIGHT_THEME_ID, MAX_THEME_RADIUS, MIN_THEME_RADIUS, SYSTEM_THEME_ID,
 };
 pub use theme_editor::{
     collect_disk_theme_ids, delete_user_theme, duplicate_theme, load_theme_file, rename_user_theme,

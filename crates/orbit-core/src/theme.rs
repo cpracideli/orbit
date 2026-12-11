@@ -19,6 +19,8 @@ pub const MAX_THEME_RADIUS: f32 = 16.0;
 
 /// Built-in default theme identifier.
 pub const DEFAULT_THEME_ID: &str = "orbit-dark";
+/// Reserved selection id: follow the OS light/dark preference.
+pub const SYSTEM_THEME_ID: &str = "system";
 pub const LIGHT_THEME_ID: &str = "orbit-light";
 
 /// Ordered IDs of the 6 built-in themes shipped with Orbit.
@@ -242,6 +244,27 @@ impl ThemeSelection {
         Self(LIGHT_THEME_ID.to_string())
     }
 
+    pub fn system() -> Self {
+        Self(SYSTEM_THEME_ID.to_string())
+    }
+
+    pub fn is_system(&self) -> bool {
+        self.0 == SYSTEM_THEME_ID
+    }
+
+    /// Concrete catalog theme id: maps `system` to light/dark by the OS preference.
+    pub fn resolved_id(&self, os_dark: bool) -> &str {
+        if self.is_system() {
+            if os_dark {
+                DEFAULT_THEME_ID
+            } else {
+                LIGHT_THEME_ID
+            }
+        } else {
+            &self.0
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -308,6 +331,7 @@ pub fn normalize_theme_id(raw: &str) -> String {
     match lowered.as_str() {
         "dark" | "orbit-dark" | "orbit dark" | "escuro" => return DEFAULT_THEME_ID.to_string(),
         "light" | "orbit-light" | "orbit light" | "claro" => return LIGHT_THEME_ID.to_string(),
+        "system" | "sistema" => return SYSTEM_THEME_ID.to_string(),
         _ => {}
     }
 
@@ -1831,6 +1855,19 @@ fn builtin_warm_gruv() -> ThemeFile {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_selection_resolves_by_os_preference() {
+        let sel = ThemeSelection::new("Sistema");
+        assert!(sel.is_system());
+        assert_eq!(sel.as_str(), SYSTEM_THEME_ID);
+        assert_eq!(sel.resolved_id(true), DEFAULT_THEME_ID);
+        assert_eq!(sel.resolved_id(false), LIGHT_THEME_ID);
+        assert_eq!(ThemeSelection::light().resolved_id(true), LIGHT_THEME_ID);
+        assert_eq!(
+            ThemeSelection::system().sanitized(),
+            ThemeSelection::system()
+        );
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;

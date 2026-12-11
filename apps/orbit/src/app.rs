@@ -178,6 +178,8 @@ pub enum Message {
     PreviewThemeExit(String),
     ReloadThemesNow,
     ThemeWatchTick,
+    SystemThemeTick,
+    SystemThemeDetected(bool),
     ThemeEditor(ThemeEditorMessage),
     BackgroundImage(BackgroundImageMessage),
     SetFontFamilyInput(String),
@@ -374,6 +376,8 @@ pub struct OrbitApp {
     theme_catalog: ThemeCatalog,
     theme_watcher: ThemeWatcher,
     active_theme_id: String,
+    /// Last detected OS preference (only refreshed while the "system" theme is selected).
+    os_dark: bool,
     active_theme_name: String,
     active_tokens: ThemeTokens,
     preview_theme_id: Option<String>,
@@ -480,7 +484,12 @@ impl OrbitApp {
         let theme_catalog = ThemeCatalog::load_or_seed(&themes_dir);
         let theme_watcher = ThemeWatcher::new(&themes_dir);
         let (link_detector, _link_warnings) = LinkDetector::load_or_seed(&storage.links_path());
-        let initial_theme = theme_catalog.resolve_or_default(config.theme.as_str());
+        let os_dark = if config.theme.is_system() {
+            orbit_core::system_prefers_dark()
+        } else {
+            true
+        };
+        let initial_theme = theme_catalog.resolve_or_default(config.theme.resolved_id(os_dark));
         let active_theme_id = initial_theme.id.clone();
         let active_theme_name = initial_theme.name.clone();
         let active_tokens =
@@ -632,6 +641,7 @@ impl OrbitApp {
             theme_catalog,
             theme_watcher,
             active_theme_id,
+            os_dark,
             active_theme_name,
             active_tokens,
             preview_theme_id: None,
@@ -792,6 +802,11 @@ impl OrbitApp {
             iced::time::every(StdDuration::from_millis(1000)).map(|_| Message::ThemeWatchTick);
 
         let mut subs = vec![pty_sub, event_sub, theme_watch_sub];
+        if self.config.theme.is_system() {
+            subs.push(
+                iced::time::every(StdDuration::from_secs(3)).map(|_| Message::SystemThemeTick),
+            );
+        }
         if self.needs_agent_tick() {
             subs.push(
                 iced::time::every(StdDuration::from_millis(500)).map(|_| Message::AgentStatusTick),
@@ -1297,6 +1312,19 @@ impl OrbitApp {
             Message::ReloadThemesNow => {
                 self.reload_themes_from_disk();
             }
+            Message::SystemThemeTick => {
+                if self.config.theme.is_system() {
+                    return Task::perform(async { orbit_core::system_prefers_dark() }, |dark| {
+                        Message::SystemThemeDetected(dark)
+                    });
+                }
+            }
+            Message::SystemThemeDetected(dark) => {
+                if self.config.theme.is_system() && self.os_dark != dark {
+                    self.os_dark = dark;
+                    self.sync_active_theme_live();
+                }
+            }
             Message::ThemeWatchTick => {
                 if self.theme_watcher.poll() {
                     self.reload_themes_from_disk();
@@ -1413,7 +1441,7 @@ impl OrbitApp {
                 self.preview_theme_id = None;
                 let default_theme = self
                     .theme_catalog
-                    .resolve_or_default(self.config.theme.as_str())
+                    .resolve_or_default(self.base_theme_id())
                     .clone();
                 self.theme_editor.sync_to_theme(&default_theme);
                 self.background_image.clear();
@@ -6071,21 +6099,14 @@ impl OrbitApp {
         let export_open = self.theme_editor.io_panel() == ThemeIoPanel::Export;
 
         let themes = self.theme_catalog.themes();
-        let current_theme_id = self.config.theme.as_str();
-        let mut thumb_ids: Vec<&str> = vec!["orbit-dark", "orbit-light"];
-        let third = themes
-            .iter()
-            .find(|t| t.id == current_theme_id && !thumb_ids.contains(&t.id.as_str()))
-            .or_else(|| themes.iter().find(|t| !thumb_ids.contains(&t.id.as_str())));
-        if let Some(third) = third {
-            thumb_ids.push(third.id.as_str());
-        }
+        let thumb_ids: Vec<&str> = vec!["orbit-dark", "orbit-light"];
         let mut thumbs = row![].spacing(12);
         for id in &thumb_ids {
             if let Some(entry) = themes.iter().find(|t| t.id == *id) {
                 thumbs = thumbs.push(self.view_theme_thumb(entry, tokens));
             }
         }
+        thumbs = thumbs.push(self.view_system_theme_thumb(tokens));
         let other_themes: Vec<ThemeChoice> = themes
             .iter()
             .filter(|t| !thumb_ids.contains(&t.id.as_str()))
@@ -6865,6 +6886,78 @@ impl OrbitApp {
             .into()
     }
 
+    /// "Sistema" thumbnail: left half dark theme, right half light theme, ring when active.
+    fn view_system_theme_thumb<'a>(&'a self, tokens: ThemeTokens) -> Element<'a, Message> {
+        let ring_on = self.config.theme.is_system();
+        let half = |id: &str, left: bool| -> Element<'a, Message> {
+            let entry = self.theme_catalog.resolve_or_default(id);
+            let bg = theme::hex_to_color(entry.bg_root);
+            let side = theme::hex_to_color(entry.bg_sidebar);
+            let accent = theme::hex_to_color(entry.accent);
+            let text_a = theme::with_alpha(theme::hex_to_color(entry.text_primary), 0.55);
+            let text_b = theme::with_alpha(theme::hex_to_color(entry.text_secondary), 0.35);
+            let block = |w: f32, h: f32, color: Color, radius: f32| {
+                container(Space::new(Length::Fixed(w), Length::Fixed(h)))
+                    .style(theme::settings_thumb_block(color, radius))
+            };
+            let content: Element<'a, Message> = if left {
+                row![
+                    block(20.0, 62.0, side, 5.0),
+                    container(column![block(26.0, 4.0, accent, 2.0)].spacing(6)).padding([12, 6]),
+                ]
+                .into()
+            } else {
+                container(
+                    column![block(26.0, 3.0, text_a, 1.5), block(18.0, 3.0, text_b, 1.5),]
+                        .spacing(6),
+                )
+                .padding([22, 8])
+                .into()
+            };
+            container(content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(theme::settings_thumb_block(bg, 0.0))
+                .into()
+        };
+        let frame = container(row![half("orbit-dark", true), half("orbit-light", false)])
+            .padding(3)
+            .width(Length::Fixed(112.0))
+            .height(Length::Fixed(72.0))
+            .clip(true)
+            .style(theme::settings_theme_thumb(
+                Color::TRANSPARENT,
+                tokens.accent,
+                ring_on,
+                tokens.line2,
+            ));
+        let thumb_btn = button(
+            column![
+                frame,
+                text("Sistema")
+                    .size(11.5)
+                    .font(if ring_on {
+                        tokens.font_medium()
+                    } else {
+                        tokens.font_regular()
+                    })
+                    .color(if ring_on {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_muted
+                    }),
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center),
+        )
+        .padding(0)
+        .style(theme::bare_button)
+        .on_press(Message::SelectTheme(
+            orbit_core::SYSTEM_THEME_ID.to_string(),
+        ));
+        thumb_btn.into()
+    }
+
     fn view_agent_picker(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let active_cwd = self
@@ -7400,7 +7493,7 @@ impl OrbitApp {
         self.reload_themes_from_disk();
         let active_theme = self
             .theme_catalog
-            .resolve_or_default(self.config.theme.as_str())
+            .resolve_or_default(self.base_theme_id())
             .clone();
         self.theme_editor.sync_to_theme(&active_theme);
         self.settings_font_input = self.config.font_family.clone();
@@ -7418,7 +7511,7 @@ impl OrbitApp {
         self.settings_open = false;
         let saved_theme = self
             .theme_catalog
-            .resolve_or_default(self.config.theme.as_str())
+            .resolve_or_default(self.base_theme_id())
             .clone();
         self.theme_editor.close_and_discard(&saved_theme);
         self.preview_theme_id = None;
@@ -7426,7 +7519,27 @@ impl OrbitApp {
         self.sync_terminal_focus();
     }
 
+    fn select_system_theme(&mut self) {
+        let changed = !self.config.theme.is_system();
+        self.config.theme = ThemeSelection::system();
+        self.os_dark = orbit_core::system_prefers_dark();
+        self.preview_theme_id = None;
+        let resolved = self
+            .theme_catalog
+            .resolve_or_default(self.base_theme_id())
+            .clone();
+        self.theme_editor.sync_to_theme(&resolved);
+        self.sync_active_theme_live();
+        if changed {
+            self.persist_config();
+        }
+    }
+
     fn select_theme(&mut self, theme_id: &str) {
+        if theme_id == orbit_core::SYSTEM_THEME_ID {
+            self.select_system_theme();
+            return;
+        }
         let resolved = self.theme_catalog.resolve_or_default(theme_id).clone();
         let next = ThemeSelection::new(&resolved.id);
         let changed = self.config.theme != next;
@@ -7471,7 +7584,7 @@ impl OrbitApp {
         if !self.theme_editor.is_dirty() {
             let active = self
                 .theme_catalog
-                .resolve_or_default(self.config.theme.as_str())
+                .resolve_or_default(self.base_theme_id())
                 .clone();
             self.theme_editor.sync_to_theme(&active);
         }
@@ -7491,7 +7604,7 @@ impl OrbitApp {
             ThemeEditorMessage::ToggleOpen => {
                 let current = self
                     .theme_catalog
-                    .resolve_or_default(self.config.theme.as_str())
+                    .resolve_or_default(self.base_theme_id())
                     .clone();
                 self.preview_theme_id = None;
                 self.theme_editor.toggle_open(&current);
@@ -7914,6 +8027,11 @@ impl OrbitApp {
         Task::none()
     }
 
+    /// Catalog theme id behind the saved selection (resolves "system" via the OS preference).
+    fn base_theme_id(&self) -> &str {
+        self.config.theme.resolved_id(self.os_dark)
+    }
+
     fn effective_active_theme(&self) -> ResolvedTheme {
         if self.settings_open && self.theme_editor.has_live_draft() {
             return self.theme_editor.draft().resolve_preview();
@@ -7921,7 +8039,7 @@ impl OrbitApp {
         let target_id = self
             .preview_theme_id
             .as_deref()
-            .unwrap_or(self.config.theme.as_str());
+            .unwrap_or_else(|| self.base_theme_id());
         self.theme_catalog.resolve_or_default(target_id).clone()
     }
 

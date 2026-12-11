@@ -1271,6 +1271,18 @@ theme = "dark"
     }
 
     #[test]
+    fn system_theme_persists_across_reload() {
+        let dir = temp_test_dir("system-theme");
+        let store = OrbitStorage::new(&dir);
+        let config = AppConfig {
+            theme: ThemeSelection::system(),
+            ..AppConfig::default()
+        };
+        store.save_config(&config).unwrap();
+        assert!(store.load_config().theme.is_system());
+    }
+
+    #[test]
     fn falls_back_gracefully_for_missing_or_corrupted_files() {
         let dir = temp_test_dir("corrupt-fallback");
         let store = OrbitStorage::new(&dir);
