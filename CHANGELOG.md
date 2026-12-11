@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-11
+
+### Added
+- **Nova aba/split herda a pasta atual (fatia 29)**: ao abrir aba ou split, o shell inicia no diretorio vivo da sessao ativa (OSC 7), com fallback pelo cwd do processo no Linux quando o shell ainda nao emitiu a marca. Duas opcoes novas em Configuracoes > Terminal: "Nova aba herda a pasta atual" e "Novo split herda a pasta atual", ambas ligadas por padrao.
+- **Compositor de prompt multilinha (fatia 28)**: Ctrl+Shift+I abre um overlay multilinha ancorado ao painel de terminal; Ctrl+Enter envia o texto inteiro como bracketed paste seguido de Enter, numa unica submissao. Esc fecha mantendo o rascunho por sessao.
+
 ## [0.20.0] - 2026-12-11
 
 ### Added
