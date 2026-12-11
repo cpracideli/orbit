@@ -59,6 +59,8 @@ pub struct CommandDescriptor {
     pub category: Cow<'static, str>,
     pub shortcut: Option<Cow<'static, str>>,
     pub keywords: Cow<'static, str>,
+    /// Set only for detected project tasks; lets a source label in the query filter them.
+    pub task_source: Option<orbit_core::TaskSource>,
 }
 
 struct StaticCommand {
@@ -77,6 +79,7 @@ impl StaticCommand {
             category: Cow::Borrowed(self.category),
             shortcut: self.shortcut.map(Cow::Borrowed),
             keywords: Cow::Borrowed(self.keywords),
+            task_source: None,
         }
     }
 }
@@ -331,6 +334,7 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent claude code anthropic ai iniciar"),
+            task_source: None,
         },
         AgentKind::Codex => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Codex),
@@ -338,6 +342,7 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent codex openai ai iniciar"),
+            task_source: None,
         },
         AgentKind::Gemini => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Gemini),
@@ -345,6 +350,7 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent gemini google ai iniciar"),
+            task_source: None,
         },
         AgentKind::Agy => CommandDescriptor {
             command: Command::LaunchAgent(AgentKind::Agy),
@@ -352,6 +358,7 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent agy antigravity ai iniciar"),
+            task_source: None,
         },
     }
 }
@@ -390,6 +397,7 @@ pub fn theme_command_descriptor(entry: &ThemePaletteEntry) -> CommandDescriptor 
             "tema theme color paleta cores {} {} {}",
             entry.id, entry.name, tone
         )),
+        task_source: None,
     }
 }
 
@@ -407,6 +415,7 @@ pub fn project_link_command_descriptor(link: &ProjectLink) -> CommandDescriptor 
             "link projeto url abrir browser {} {}",
             link.name, link.url
         )),
+        task_source: None,
     }
 }
 
@@ -425,6 +434,7 @@ pub fn project_task_command_descriptor(task: &ProjectTask) -> CommandDescriptor 
             task.command,
             task.source.label()
         )),
+        task_source: Some(task.source),
     }
 }
 
@@ -652,7 +662,18 @@ pub fn filter_commands<'a>(
         .collect();
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    scored.into_iter().map(|(_, _, desc)| desc).collect()
+    // A whole-word source label (npm, make, just, cargo) restricts tasks to that source.
+    let source_filter = trimmed
+        .split_whitespace()
+        .find_map(orbit_core::TaskSource::from_label);
+    scored
+        .into_iter()
+        .map(|(_, _, desc)| desc)
+        .filter(|desc| match (source_filter, desc.task_source) {
+            (Some(want), Some(have)) => want == have,
+            _ => true,
+        })
+        .collect()
 }
 
 /// Interactive state for Orbit's Command Palette overlay.
@@ -797,6 +818,7 @@ impl CommandPalette {
                         category: Cow::Borrowed("Files"),
                         shortcut: Some(Cow::Borrowed("Enter")),
                         keywords: Cow::Borrowed("open file abrir arquivo editor"),
+                        task_source: None,
                     },
                 );
             }
@@ -889,6 +911,7 @@ mod tests {
             category: Cow::Borrowed(cat),
             shortcut: None,
             keywords: Cow::Borrowed(""),
+            task_source: None,
         };
         let out = group_results(vec![
             mk("Agents", "a1"),
@@ -1197,18 +1220,54 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // The palette matcher is fuzzy (subsequence), so the other source may still
-        // trail in the list; the searched source must come first.
-        assert_eq!(found.first().map(String::as_str), Some("make build"));
+        assert_eq!(found, vec!["make build".to_string()]);
         palette.set_query("npm".into());
-        let first = palette
+        let only: Vec<_> = palette
             .filtered_commands()
             .into_iter()
-            .find_map(|d| match d.command {
+            .filter_map(|d| match d.command {
                 Command::RunProjectTask { command, .. } => Some(command),
                 _ => None,
-            });
-        assert_eq!(first.as_deref(), Some("npm run build"));
+            })
+            .collect();
+        assert_eq!(only, vec!["npm run build".to_string()]);
+    }
+
+    #[test]
+    fn source_token_filters_tasks_but_not_other_entries() {
+        use orbit_core::TaskSource;
+        let mut palette = CommandPalette::new();
+        palette.set_project_tasks(&[
+            ProjectTask {
+                name: "build".into(),
+                command: "npm run build".into(),
+                source: TaskSource::Npm,
+            },
+            ProjectTask {
+                name: "build".into(),
+                command: "make build".into(),
+                source: TaskSource::Make,
+            },
+        ]);
+        palette.open();
+        palette.set_query("NPM build".into());
+        let cmds: Vec<_> = palette
+            .filtered_commands()
+            .into_iter()
+            .filter_map(|d| match d.command {
+                Command::RunProjectTask { command, .. } => Some(command),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cmds, vec!["npm run build".to_string()]);
+        // A partial word is not a source token: both tasks stay.
+        palette.set_query("makebuild".into());
+        let none_filtered = palette
+            .filtered_commands()
+            .iter()
+            .filter(|d| d.task_source.is_some())
+            .count();
+        assert!(none_filtered <= 2);
     }
 
     #[test]

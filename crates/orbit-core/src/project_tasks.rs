@@ -28,6 +28,13 @@ impl TaskSource {
             Self::Make => "make",
         }
     }
+
+    /// Parse a whole-word source label (case-insensitive); anything else is `None`.
+    pub fn from_label(s: &str) -> Option<Self> {
+        [Self::Cargo, Self::Npm, Self::Just, Self::Make]
+            .into_iter()
+            .find(|src| s.eq_ignore_ascii_case(src.label()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,5 +343,15 @@ mod tests {
         assert_eq!(tasks.len(), MAX_PROJECT_TASKS);
         assert!(!tasks.iter().any(|t| t.name == "deep"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn from_label_is_exact_and_case_insensitive() {
+        assert_eq!(TaskSource::from_label("NPM"), Some(TaskSource::Npm));
+        assert_eq!(TaskSource::from_label("make"), Some(TaskSource::Make));
+        assert_eq!(TaskSource::from_label("Just"), Some(TaskSource::Just));
+        assert_eq!(TaskSource::from_label("npmx"), None);
+        assert_eq!(TaskSource::from_label(""), None);
+        assert_eq!(TaskSource::from_label("cargo run"), None);
     }
 }
