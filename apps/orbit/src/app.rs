@@ -4207,11 +4207,26 @@ impl OrbitApp {
         );
         let center: Element<'_, Message> = match graph {
             Some(g) => {
+                let waterfall = g.waterfall();
                 let mut col = column![iced::widget::Canvas::new(g)
                     .width(Length::Fill)
                     .height(Length::Fill)]
                 .spacing(10)
                 .height(Length::Fill);
+                if let Some(w) = waterfall {
+                    let h = w.visible_height();
+                    let ch = w.content_height();
+                    col = col.push(horizontal_rule(1).style(theme::hairline_rule));
+                    col = col.push(
+                        scrollable(
+                            iced::widget::Canvas::new(w)
+                                .width(Length::Fill)
+                                .height(Length::Fixed(ch)),
+                        )
+                        .height(Length::Fixed(h))
+                        .style(theme::subtle_scrollbar),
+                    );
+                }
                 if orch.summary.is_some() {
                     col = col.push(
                         column![

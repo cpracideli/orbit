@@ -1153,10 +1153,13 @@ pub struct WfBar {
     pub end: Duration,
 }
 
-pub const WF_H: f32 = 64.0;
+/// Fixed vertical step between waterfall rows.
+pub const WF_ROW: f32 = 16.0;
+/// Largest visible waterfall area; taller content scrolls.
+pub const WF_VISIBLE_H: f32 = 100.0;
 const WF_LABEL_W: f32 = 140.0;
 const WF_PAD: f32 = 16.0;
-const WF_TOP: f32 = 8.0;
+const WF_TOP: f32 = 4.0;
 const WF_BAR_H: f32 = 6.0;
 
 /// Horizontal geometry `(x, width)` of a bar inside `[x0, x0 + width]` for a
@@ -1177,18 +1180,24 @@ pub fn waterfall_span(
     (x0 + a * width, ((b - a) * width).max(2.0).min(width))
 }
 
-/// Vertical pitch between waterfall rows for `n` bars.
-fn waterfall_pitch(n: usize) -> f32 {
-    ((WF_H - WF_TOP - 4.0) / n.max(1) as f32).clamp(7.0, 16.0)
+/// Total scrollable content height for `n` waterfall rows.
+pub fn waterfall_content_height(n: usize) -> f32 {
+    n as f32 * WF_ROW + WF_TOP
 }
 
-/// Row under `y` (relative to the waterfall top), if any.
+/// Height of the waterfall viewport: no empty space up to six rows, then it
+/// stops growing and the content scrolls.
+pub fn waterfall_visible_height(n: usize) -> f32 {
+    waterfall_content_height(n).min(WF_VISIBLE_H)
+}
+
+/// Row under `y` (relative to the top of the scrolled content), if any.
 pub fn waterfall_row_at(y: f32, n: usize) -> Option<usize> {
     let rel = y - WF_TOP;
     if rel < 0.0 {
         return None;
     }
-    let row = (rel / waterfall_pitch(n)) as usize;
+    let row = (rel / WF_ROW) as usize;
     (row < n).then_some(row)
 }
 
@@ -1313,17 +1322,37 @@ impl<Message> GraphCanvas<Message> {
         })
     }
 
-    fn wf_height(&self) -> f32 {
-        if self.bars.is_empty() {
-            0.0
-        } else {
-            WF_H
-        }
+    /// Area occupied by the graph (the whole canvas).
+    fn graph_size(&self, bounds: Size) -> Size {
+        Size::new(bounds.width.max(1.0), bounds.height.max(1.0))
     }
 
-    /// Area occupied by the graph (above the waterfall).
-    fn graph_size(&self, bounds: Size) -> Size {
-        Size::new(bounds.width, (bounds.height - self.wf_height()).max(1.0))
+    /// Detach the waterfall data into its own scrollable widget.
+    pub fn waterfall(&self) -> Option<WaterfallCanvas<Message>> {
+        if self.bars.is_empty() {
+            return None;
+        }
+        Some(WaterfallCanvas {
+            rows: self
+                .bars
+                .iter()
+                .map(|b| {
+                    let n = &self.nodes[b.node];
+                    WfRow {
+                        id: n.id.clone(),
+                        title: n.title.clone(),
+                        state: n.state,
+                        selected: self.selected == Some(b.node),
+                        start: b.start,
+                        end: b.end,
+                    }
+                })
+                .collect(),
+            total: self.total,
+            tokens: self.tokens,
+            mono_font: self.mono_font,
+            on_select: self.on_select,
+        })
     }
 
     fn fit_button(&self, bounds: Size) -> Rectangle {
@@ -1466,16 +1495,6 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
                 let Some(p) = cursor.position_in(bounds) else {
                     return (Ignored, None);
                 };
-                if p.y >= g.height {
-                    let row = waterfall_row_at(p.y - g.height, self.bars.len());
-                    return match row {
-                        Some(r) => (
-                            Captured,
-                            Some((self.on_select)(self.nodes[self.bars[r].node].id.clone())),
-                        ),
-                        None => (Ignored, None),
-                    };
-                }
                 if !self.view.is_fit() && self.fit_button(size).contains(p) {
                     state.drag = None;
                     return (Captured, Some((self.on_view)(GraphView::FIT)));
@@ -1548,13 +1567,7 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
         let Some(p) = cursor.position_in(bounds) else {
             return mouse::Interaction::default();
         };
-        let g = self.graph_size(bounds.size());
-        let over_bar =
-            p.y >= g.height && waterfall_row_at(p.y - g.height, self.bars.len()).is_some();
-        if over_bar
-            || self.fit_button(bounds.size()).contains(p)
-            || self.hit_at(bounds.size(), p).is_some()
-        {
+        if self.fit_button(bounds.size()).contains(p) || self.hit_at(bounds.size(), p).is_some() {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::default()
@@ -1607,9 +1620,6 @@ impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
             });
         }
 
-        if !self.bars.is_empty() {
-            self.draw_waterfall(&mut frame, g, bounds.width);
-        }
         vec![frame.into_geometry()]
     }
 }
@@ -1696,25 +1706,94 @@ impl<Message> GraphCanvas<Message> {
             });
         }
     }
+}
 
-    fn draw_waterfall(&self, frame: &mut Frame, g: Size, width: f32) {
-        let t = self.tokens;
-        let top = g.height;
-        frame.fill_rectangle(Point::new(0.0, top), Size::new(width, 1.0), t.line2);
-        let pitch = waterfall_pitch(self.bars.len());
-        let x0 = WF_PAD + WF_LABEL_W;
-        let track_w = (width - x0 - WF_PAD).max(1.0);
-        for (row, bar) in self.bars.iter().enumerate() {
-            let cy = top + WF_TOP + row as f32 * pitch + pitch / 2.0;
-            if cy + WF_BAR_H / 2.0 > top + WF_H {
-                break;
+/// One waterfall row.
+#[derive(Debug, Clone)]
+pub struct WfRow {
+    pub id: String,
+    pub title: String,
+    pub state: SubtaskState,
+    pub selected: bool,
+    pub start: Duration,
+    pub end: Duration,
+}
+
+/// Waterfall timeline drawn inside a vertical `Scrollable`; the canvas is as
+/// tall as its content so the cursor position is already scroll-relative.
+pub struct WaterfallCanvas<Message> {
+    pub rows: Vec<WfRow>,
+    pub total: Duration,
+    pub tokens: ThemeTokens,
+    pub mono_font: Font,
+    pub on_select: fn(String) -> Message,
+}
+
+impl<Message> WaterfallCanvas<Message> {
+    pub fn content_height(&self) -> f32 {
+        waterfall_content_height(self.rows.len())
+    }
+
+    pub fn visible_height(&self) -> f32 {
+        waterfall_visible_height(self.rows.len())
+    }
+}
+
+impl<Message> canvas::Program<Message> for WaterfallCanvas<Message> {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut (),
+        event: canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> (canvas::event::Status, Option<Message>) {
+        if let canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
+            if let Some(p) = cursor.position_in(bounds) {
+                if let Some(r) = waterfall_row_at(p.y, self.rows.len()) {
+                    return (
+                        canvas::event::Status::Captured,
+                        Some((self.on_select)(self.rows[r].id.clone())),
+                    );
+                }
             }
-            let node = &self.nodes[bar.node];
-            let selected = self.selected == Some(bar.node);
+        }
+        (canvas::event::Status::Ignored, None)
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &(),
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        match cursor.position_in(bounds) {
+            Some(p) if waterfall_row_at(p.y, self.rows.len()).is_some() => {
+                mouse::Interaction::Pointer
+            }
+            _ => mouse::Interaction::default(),
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let t = self.tokens;
+        let mut frame = Frame::new(renderer, bounds.size());
+        let x0 = WF_PAD + WF_LABEL_W;
+        let track_w = (bounds.width - x0 - WF_PAD).max(1.0);
+        for (row, bar) in self.rows.iter().enumerate() {
+            let cy = WF_TOP + row as f32 * WF_ROW + WF_ROW / 2.0;
             frame.fill_text(canvas::Text {
-                content: truncate_chars(&node.title, 19),
+                content: truncate_chars(&bar.title, 19),
                 position: Point::new(WF_PAD, cy),
-                color: if selected {
+                color: if bar.selected {
                     t.text_primary
                 } else {
                     t.text_muted
@@ -1730,8 +1809,9 @@ impl<Message> GraphCanvas<Message> {
                 Size::new(w, WF_BAR_H),
                 3.0.into(),
             );
-            frame.fill(&shape, state_color(node.state, &t));
+            frame.fill(&shape, state_color(bar.state, &t));
         }
+        vec![frame.into_geometry()]
     }
 }
 
@@ -2277,10 +2357,30 @@ mod tests {
     }
 
     #[test]
-    fn waterfall_rows_and_short_model() {
+    fn waterfall_fixed_pitch_and_scrolled_hit_test() {
+        for n in [1usize, 4, 6, 12, 40] {
+            assert_eq!(waterfall_content_height(n), n as f32 * 16.0 + WF_TOP);
+        }
+        assert_eq!(waterfall_row_at(WF_TOP + 1.0, 12), Some(0));
+        assert_eq!(waterfall_row_at(WF_TOP + 16.0 + 1.0, 12), Some(1));
+        // y is content-relative: a 100 px scroll lands on later rows.
+        assert_eq!(waterfall_row_at(100.0 + WF_TOP + 1.0, 12), Some(6));
+        assert_eq!(waterfall_row_at(WF_TOP + 11.0 * 16.0 + 15.0, 12), Some(11));
+        assert_eq!(waterfall_row_at(WF_TOP + 12.0 * 16.0, 12), None);
         assert_eq!(waterfall_row_at(2.0, 3), None);
-        assert_eq!(waterfall_row_at(WF_TOP + 1.0, 3), Some(0));
-        assert_eq!(waterfall_row_at(WF_H + 40.0, 3), None);
+    }
+
+    #[test]
+    fn waterfall_visible_height_scrolls_after_six_rows() {
+        for n in 1..=6 {
+            assert_eq!(waterfall_visible_height(n), waterfall_content_height(n));
+        }
+        assert_eq!(waterfall_visible_height(7), WF_VISIBLE_H);
+        assert!(waterfall_content_height(12) > waterfall_visible_height(12));
+    }
+
+    #[test]
+    fn short_model_drops_effort_and_date() {
         assert_eq!(
             short_model("gemini-omni-1.2-flash (medium)"),
             "gemini-omni-1.2-flash"
