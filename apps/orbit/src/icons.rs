@@ -11,6 +11,7 @@ pub enum Icon {
     Agent,
     Folder,
     Plus,
+    Minus,
     Close,
     Command,
     Settings,
@@ -18,8 +19,6 @@ pub enum Icon {
     ChevronRight,
     Copy,
     Refresh,
-    Sun,
-    Moon,
     Interrupt,
     Clear,
     Blocks,
@@ -60,6 +59,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Agent,
     Icon::Folder,
     Icon::Plus,
+    Icon::Minus,
     Icon::Close,
     Icon::Command,
     Icon::Settings,
@@ -67,8 +67,6 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::ChevronRight,
     Icon::Copy,
     Icon::Refresh,
-    Icon::Sun,
-    Icon::Moon,
     Icon::Interrupt,
     Icon::Clear,
     Icon::Blocks,
@@ -397,6 +395,13 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&plus, stroke);
             }
+            Icon::Minus => {
+                let minus = Path::new(|b| {
+                    b.move_to(p(3.2, 8.0));
+                    b.line_to(p(12.8, 8.0));
+                });
+                frame.stroke(&minus, stroke);
+            }
             Icon::Close => {
                 let x_path = Path::new(|b| {
                     b.move_to(p(4.2, 4.2));
@@ -475,39 +480,6 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                     b.line_to(p(9.5, 5.5));
                 });
                 frame.stroke(&head, stroke);
-            }
-            Icon::Sun => {
-                frame.stroke(&Path::circle(p(8.0, 8.0), 2.8 * scale), stroke);
-                let rays = Path::new(|b| {
-                    b.move_to(p(8.0, 1.8));
-                    b.line_to(p(8.0, 3.3));
-                    b.move_to(p(8.0, 12.7));
-                    b.line_to(p(8.0, 14.2));
-                    b.move_to(p(1.8, 8.0));
-                    b.line_to(p(3.3, 8.0));
-                    b.move_to(p(12.7, 8.0));
-                    b.line_to(p(14.2, 8.0));
-                    b.move_to(p(3.6, 3.6));
-                    b.line_to(p(4.7, 4.7));
-                    b.move_to(p(11.3, 11.3));
-                    b.line_to(p(12.4, 12.4));
-                    b.move_to(p(12.4, 3.6));
-                    b.line_to(p(11.3, 4.7));
-                    b.move_to(p(4.7, 11.3));
-                    b.line_to(p(3.6, 12.4));
-                });
-                frame.stroke(&rays, stroke);
-            }
-            Icon::Moon => {
-                let moon = Path::new(|b| {
-                    b.move_to(p(12.8, 9.8));
-                    b.quadratic_curve_to(p(7.2, 10.4), p(6.6, 3.0));
-                    b.quadratic_curve_to(p(2.2, 5.2), p(3.0, 9.8));
-                    b.quadratic_curve_to(p(4.2, 13.8), p(9.2, 13.4));
-                    b.quadratic_curve_to(p(11.6, 13.0), p(12.8, 9.8));
-                    b.close();
-                });
-                frame.stroke(&moon, stroke);
             }
             Icon::Interrupt => {
                 // Stop square inside ring
@@ -1103,7 +1075,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 45);
+        assert_eq!(ALL_ICONS.len(), 44);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

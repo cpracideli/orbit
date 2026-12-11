@@ -296,83 +296,123 @@ impl BackgroundImageState {
         &'a self,
         config: &'a BackgroundImageConfig,
         tokens: ThemeTokens,
+        narrow: bool,
     ) -> Element<'a, BackgroundImageMessage> {
         let is_open = self.section_open;
         let has_path = config.is_enabled();
         let assessment = self.contrast_assessment(config, &tokens);
 
-        let chevron = if is_open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
+        // Thumbnail (also the "choose image" button).
+        let thumb_inner: Element<'a, BackgroundImageMessage> =
+            if let Some(decoded) = self.active_decoded(config) {
+                iced::widget::image(decoded.handle.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(iced::ContentFit::Cover)
+                    .into()
+            } else {
+                container(icons::icon(Icon::Image, 14.0, tokens.fg4))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .into()
+            };
+        let thumb = button(
+            container(thumb_inner)
+                .width(Length::Fixed(72.0))
+                .height(Length::Fixed(46.0))
+                .clip(true)
+                .style(theme::settings_theme_thumb(
+                    tokens.sel,
+                    tokens.accent,
+                    false,
+                    tokens.line,
+                )),
+        )
+        .padding(0)
+        .style(theme::bare_button)
+        .on_press(BackgroundImageMessage::PickFile);
 
-        let mut header_row = row![
-            icons::icon(chevron, 12.0, tokens.text_muted),
-            icons::icon(
-                Icon::Image,
-                13.0,
-                if has_path {
-                    tokens.accent
-                } else {
-                    tokens.text_secondary
-                },
-            ),
-            text("Imagem de fundo")
-                .size(12)
-                .font(tokens.font_medium())
-                .color(tokens.text_primary),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center);
-
-        if self.loading {
-            header_row = header_row.push(
-                container(text("Carregando...").size(10).font(tokens.font_medium()))
-                    .padding([2, 7])
-                    .style(theme::status_badge(tokens.accent)),
-            );
+        let description: String = if self.loading {
+            "Carregando...".to_string()
         } else if self.error.is_some() {
-            header_row = header_row.push(
-                container(text("Indisponível").size(10).font(tokens.font_medium()))
-                    .padding([2, 7])
-                    .style(theme::status_badge(tokens.warning)),
-            );
+            "Indisponível: usando o fundo sólido do tema.".to_string()
         } else if let Some(path) = config.normalized_path() {
             let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Ativa");
-            let label = truncate_label(file_name, 26);
-            header_row = header_row.push(
-                container(text(label).size(10).font(tokens.font_medium()))
-                    .padding([2, 7])
-                    .style(theme::status_badge(tokens.accent)),
-            );
+            let mut label = truncate_label(file_name, 30);
+            if assessment.is_some_and(|a| a.is_low_contrast) {
+                label.push_str(" · contraste baixo");
+            }
+            label
         } else {
-            header_row = header_row.push(
-                text("Nenhuma")
-                    .size(11)
-                    .font(tokens.font_regular())
-                    .color(tokens.text_muted),
+            "Aparece atrás do terminal com opacidade baixa.".to_string()
+        };
+
+        let opacity_pct = (config.opacity * 100.0).round();
+        let mut control = row![thumb].spacing(12).align_y(Alignment::Center);
+        if has_path {
+            control = control.push(
+                column![
+                    row![
+                        text("Opacidade")
+                            .size(11.5)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_muted),
+                        horizontal_space(),
+                        text(format!("{opacity_pct:.0}%"))
+                            .size(11.5)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_muted),
+                    ],
+                    slider(
+                        0.0..=100.0,
+                        opacity_pct,
+                        BackgroundImageMessage::OpacityChanged
+                    )
+                    .step(1.0_f32)
+                    .width(Length::Fill)
+                    .style(theme::settings_row_slider(tokens.accent)),
+                ]
+                .spacing(4)
+                .width(Length::Fixed(160.0)),
             );
         }
 
-        if assessment.is_some_and(|a| a.is_low_contrast) {
-            header_row = header_row.push(
-                container(text("Contraste baixo").size(10).font(tokens.font_medium()))
-                    .padding([2, 7])
-                    .style(theme::status_badge(tokens.warning)),
-            );
-        }
+        let main_row = crate::settings_ui::settings_row(
+            "Arquivo e opacidade",
+            description,
+            control.into(),
+            narrow,
+            tokens,
+        );
 
-        header_row = header_row.push(horizontal_space());
-
-        let header_btn = button(header_row)
-            .width(Length::Fill)
-            .padding([6, 8])
-            .style(theme::nav_item_button(is_open))
-            .on_press(BackgroundImageMessage::ToggleSection);
+        let toggle = button(
+            row![
+                icons::icon(
+                    if is_open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    11.0,
+                    tokens.text_muted,
+                ),
+                text(if is_open {
+                    "Ocultar ajustes"
+                } else {
+                    "Mais ajustes"
+                })
+                .size(11.5)
+                .font(tokens.font_regular()),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 8])
+        .style(theme::settings_text_action(false))
+        .on_press(BackgroundImageMessage::ToggleSection);
 
         if !is_open {
-            return header_btn.into();
+            return column![main_row, toggle].spacing(2).into();
         }
 
         // File picker + remove action row
@@ -397,13 +437,9 @@ impl BackgroundImageState {
 
         let mut file_row = row![
             text(file_desc)
-                .size(11)
+                .size(11.5)
                 .font(tokens.font_regular())
-                .color(if has_path {
-                    tokens.text_secondary
-                } else {
-                    tokens.text_muted
-                }),
+                .color(tokens.text_muted),
             horizontal_space(),
             button(
                 row![
@@ -547,31 +583,7 @@ impl BackgroundImageState {
             .push(mode_row)
             .push(scope_row);
 
-        // Sliders: Opacity, Overlay (scrim), Blur
-        let opacity_pct = (config.opacity * 100.0).round();
-        let opacity_row = row![
-            text("Opacidade")
-                .size(11)
-                .font(tokens.font_medium())
-                .color(tokens.text_secondary)
-                .width(Length::Fixed(78.0)),
-            slider(
-                0.0..=100.0,
-                opacity_pct,
-                BackgroundImageMessage::OpacityChanged
-            )
-            .step(1.0_f32)
-            .width(Length::Fill)
-            .style(theme::channel_slider_style(tokens.accent)),
-            text(format!("{opacity_pct:.0}%"))
-                .size(11)
-                .font(tokens.font_medium())
-                .color(tokens.text_primary)
-                .width(Length::Fixed(42.0)),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
+        // Sliders: Overlay (scrim), Blur (opacity lives in the main row)
         let overlay_pct = (config.overlay * 100.0).round();
         let overlay_row = row![
             text("Overlay")
@@ -586,7 +598,7 @@ impl BackgroundImageState {
             )
             .step(1.0_f32)
             .width(Length::Fill)
-            .style(theme::channel_slider_style(tokens.accent)),
+            .style(theme::settings_row_slider(tokens.accent)),
             text(format!("{overlay_pct:.0}%"))
                 .size(11)
                 .font(tokens.font_medium())
@@ -616,7 +628,7 @@ impl BackgroundImageState {
             .step(1.0_f32)
             .on_release(BackgroundImageMessage::BlurReleased)
             .width(Length::Fill)
-            .style(theme::channel_slider_style(tokens.accent)),
+            .style(theme::settings_row_slider(tokens.accent)),
             text(blur_label)
                 .size(11)
                 .font(tokens.font_medium())
@@ -628,7 +640,6 @@ impl BackgroundImageState {
 
         body = body
             .push(horizontal_rule(1).style(theme::subtle_rule))
-            .push(opacity_row)
             .push(overlay_row)
             .push(blur_row);
 
@@ -648,12 +659,9 @@ impl BackgroundImageState {
                 .color(tokens.text_muted),
         );
 
-        let panel = container(body)
-            .padding(10)
-            .width(Length::Fill)
-            .style(theme::theme_editor_subcard);
-
-        column![header_btn, panel].spacing(8).into()
+        column![main_row, toggle, container(body).padding([8, 0])]
+            .spacing(2)
+            .into()
     }
 }
 

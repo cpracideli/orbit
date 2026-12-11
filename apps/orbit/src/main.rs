@@ -11,6 +11,7 @@ mod notes_panel;
 mod palette;
 mod remote;
 mod remote_settings;
+mod settings_ui;
 mod shortcuts;
 mod tabs;
 mod terminal;

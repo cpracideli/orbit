@@ -13,8 +13,8 @@ use iced::keyboard::{self, Key};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, markdown, mouse_area, pane_grid,
-    row, scrollable, stack, text, text_editor, text_input, tooltip, vertical_rule, vertical_space,
-    Space,
+    pick_list, row, scrollable, stack, text, text_editor, text_input, tooltip, vertical_rule,
+    vertical_space, Space,
 };
 use iced::{
     alignment, window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription,
@@ -51,6 +51,7 @@ use crate::links::{normalize_web_url, open_url};
 use crate::notes_panel::NotesPanel;
 use crate::palette::{Command, CommandPalette, PaletteGroup};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
+use crate::settings_ui;
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
 use crate::terminal::{
@@ -91,6 +92,15 @@ impl SettingsSection {
             SettingsSection::Terminal => "Terminal",
             SettingsSection::Notes => "Notas",
             SettingsSection::Remote => "Remoto",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Tudo aqui é aplicado na hora.",
+            SettingsSection::Terminal => "Shell padrão e arquivos de configuração.",
+            SettingsSection::Notes => "Vaults Obsidian usados em notas e daily notes.",
+            SettingsSection::Remote => "Orbit Remoto: parear e controlar o celular.",
         }
     }
 }
@@ -5026,7 +5036,14 @@ impl OrbitApp {
         .spacing(10)
         .align_y(Alignment::Center);
 
-        // Theme section with live hover preview, inline color editor, and TOML hot-reload
+        // Layout metrics: nav column + body column (max 660) inside the modal.
+        let modal_w = (self.window_size.width - 48.0).clamp(360.0, 960.0);
+        let nav_w = if modal_w < 640.0 { 150.0 } else { 220.0 };
+        let body_w = (modal_w - 32.0 - nav_w - 1.0 - 38.0).min(settings_ui::BODY_MAX_WIDTH);
+        let narrow = body_w < settings_ui::STACK_BELOW;
+
+        // Theme block: three thumbnails + other themes in a pick list, live hover preview,
+        // inline color editor, import/export and TOML hot-reload.
         let is_draft_preview = self.theme_editor.has_live_draft();
         let theme_status_label = if is_draft_preview {
             format!("Rascunho ao vivo: {}", self.active_theme_name)
@@ -5037,136 +5054,111 @@ impl OrbitApp {
         };
 
         let editor_open = self.theme_editor.is_open();
-        let theme_header = row![
-            text("TEMA")
-                .size(10)
-                .font(tokens.font_semibold())
-                .color(tokens.text_muted),
-            container(text(theme_status_label).size(10).font(tokens.font_medium()),)
-                .padding([2, 7])
-                .style(theme::status_badge(
-                    if is_draft_preview || self.preview_theme_id.is_some() {
-                        tokens.warning
-                    } else {
-                        tokens.accent
-                    }
-                )),
-            horizontal_space(),
-            button(
-                row![
-                    icons::icon(
-                        Icon::Edit,
-                        11.0,
-                        if editor_open {
-                            tokens.accent
-                        } else {
-                            tokens.text_secondary
-                        },
-                    ),
-                    ui_text(
-                        if editor_open {
-                            "Fechar editor"
-                        } else {
-                            "Personalizar"
-                        },
-                        tokens,
-                    )
-                    .size(11),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 8])
-            .style(theme::choice_button(editor_open))
-            .on_press(Message::ThemeEditor(ThemeEditorMessage::ToggleOpen)),
-            button(
-                row![
-                    icons::icon(Icon::Refresh, 11.0, tokens.text_secondary),
-                    ui_text("Recarregar", tokens).size(11),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 8])
-            .style(theme::secondary_button)
-            .on_press(Message::ReloadThemesNow),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        let themes = self.theme_catalog.themes();
-        let mut theme_grid = column![].spacing(8);
-        for chunk in themes.chunks(2) {
-            let mut grid_row = row![].spacing(8);
-            for entry in chunk {
-                grid_row = grid_row.push(self.view_theme_card(entry, tokens));
-            }
-            if chunk.len() == 1 {
-                grid_row = grid_row.push(Space::new(Length::Fill, Length::Shrink));
-            }
-            theme_grid = theme_grid.push(grid_row);
-        }
-
         let import_open = self.theme_editor.io_panel() == ThemeIoPanel::Import;
         let export_open = self.theme_editor.io_panel() == ThemeIoPanel::Export;
+
+        let themes = self.theme_catalog.themes();
+        let current_theme_id = self.config.theme.as_str();
+        let mut thumb_ids: Vec<&str> = vec!["orbit-dark", "orbit-light"];
+        let third = themes
+            .iter()
+            .find(|t| t.id == current_theme_id && !thumb_ids.contains(&t.id.as_str()))
+            .or_else(|| themes.iter().find(|t| !thumb_ids.contains(&t.id.as_str())));
+        if let Some(third) = third {
+            thumb_ids.push(third.id.as_str());
+        }
+        let mut thumbs = row![].spacing(12);
+        for id in &thumb_ids {
+            if let Some(entry) = themes.iter().find(|t| t.id == *id) {
+                thumbs = thumbs.push(self.view_theme_thumb(entry, tokens));
+            }
+        }
+        let other_themes: Vec<ThemeChoice> = themes
+            .iter()
+            .filter(|t| !thumb_ids.contains(&t.id.as_str()))
+            .map(|t| ThemeChoice {
+                id: t.id.clone(),
+                name: t.name.clone(),
+            })
+            .collect();
+
+        let mut theme_title_row = row![settings_ui::section_title("Tema", tokens)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        theme_title_row = theme_title_row.push(horizontal_space());
+        if !other_themes.is_empty() {
+            theme_title_row = theme_title_row.push(
+                pick_list(other_themes, None::<ThemeChoice>, |choice| {
+                    Message::SelectTheme(choice.id)
+                })
+                .placeholder("Outros temas")
+                .text_size(12)
+                .padding([4, 10])
+                .font(tokens.font_regular())
+                .style(theme::settings_pick_list)
+                .menu_style(theme::settings_pick_menu),
+            );
+        }
+
+        let theme_action = |label: &'static str, icon: Icon, active: bool, msg: Message| {
+            button(
+                row![
+                    icons::icon(
+                        icon,
+                        11.0,
+                        if active {
+                            tokens.accent
+                        } else {
+                            tokens.text_muted
+                        }
+                    ),
+                    ui_text(label, tokens).size(11.5).wrapping(Wrapping::None),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8])
+            .style(theme::settings_text_action(active))
+            .on_press(msg)
+        };
+        let theme_actions = row![
+            theme_action(
+                if editor_open {
+                    "Fechar editor"
+                } else {
+                    "Personalizar"
+                },
+                Icon::Edit,
+                editor_open,
+                Message::ThemeEditor(ThemeEditorMessage::ToggleOpen),
+            ),
+            theme_action("Recarregar", Icon::Refresh, false, Message::ReloadThemesNow),
+            theme_action(
+                "Importar...",
+                Icon::Import,
+                import_open,
+                Message::ThemeEditor(ThemeEditorMessage::ToggleImportPanel),
+            ),
+            theme_action(
+                "Exportar...",
+                Icon::Export,
+                export_open,
+                Message::ThemeEditor(ThemeEditorMessage::ToggleExportPanel),
+            ),
+        ]
+        .spacing(2);
+
         let theme_hint = ui_text(
-            "Passe o cursor para pré-visualizar ao vivo. Edite arquivos .toml em themes/ para hot-reload.",
+            "Passe o cursor sobre um tema para pré-visualizar. Edite arquivos .toml em themes/ para hot-reload.",
             tokens,
         )
-        .size(10)
+        .size(11)
         .color(tokens.text_muted);
-        let theme_io_bar = row![
-            horizontal_space(),
-            button(
-                row![
-                    icons::icon(
-                        Icon::Import,
-                        11.0,
-                        if import_open {
-                            tokens.accent
-                        } else {
-                            tokens.text_secondary
-                        },
-                    ),
-                    ui_text("Importar...", tokens)
-                        .size(11)
-                        .wrapping(Wrapping::None),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 8])
-            .style(theme::choice_button(import_open))
-            .on_press(Message::ThemeEditor(ThemeEditorMessage::ToggleImportPanel)),
-            button(
-                row![
-                    icons::icon(
-                        Icon::Export,
-                        11.0,
-                        if export_open {
-                            tokens.accent
-                        } else {
-                            tokens.text_secondary
-                        },
-                    ),
-                    ui_text("Exportar...", tokens)
-                        .size(11)
-                        .wrapping(Wrapping::None),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 8])
-            .style(theme::choice_button(export_open))
-            .on_press(Message::ThemeEditor(ThemeEditorMessage::ToggleExportPanel)),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
 
-        let mut theme_col = column![theme_header, theme_grid, theme_hint, theme_io_bar].spacing(8);
+        let mut theme_extra = column![theme_actions, theme_hint].spacing(8);
 
         if let Some(io_panel) = self.theme_editor.view_io_panel(tokens) {
-            theme_col = theme_col.push(io_panel.map(Message::ThemeEditor));
+            theme_extra = theme_extra.push(io_panel.map(Message::ThemeEditor));
         }
 
         if let Some(first_err) = self.theme_catalog.errors().first() {
@@ -5187,7 +5179,7 @@ impl OrbitApp {
                     truncate_single_line(&first_err.message, 90)
                 )
             };
-            theme_col = theme_col.push(
+            theme_extra = theme_extra.push(
                 container(
                     row![
                         icons::icon(Icon::Alert, 13.0, tokens.warning),
@@ -5203,23 +5195,18 @@ impl OrbitApp {
         }
 
         if self.theme_editor.is_open() {
-            theme_col = theme_col
-                .push(horizontal_rule(1).style(theme::subtle_rule))
+            theme_extra = theme_extra
+                .push(settings_ui::hairline())
                 .push(self.theme_editor.view(tokens).map(Message::ThemeEditor));
         }
 
-        theme_col = theme_col
-            .push(horizontal_rule(1).style(theme::subtle_rule))
-            .push(
-                self.background_image
-                    .view_settings_subsection(&self.config.background, tokens)
-                    .map(Message::BackgroundImage),
-            );
-
-        let theme_section = container(theme_col)
-            .padding(12)
-            .width(Length::Fill)
-            .style(theme::settings_section_card);
+        let theme_block = column![
+            theme_title_row,
+            settings_ui::hairline(),
+            settings_ui::settings_row("Tema", theme_status_label, thumbs.into(), narrow, tokens),
+            container(theme_extra).padding([0, 0]),
+        ]
+        .spacing(0);
 
         // Accent color (DESIGN-MINIMAL 2.3): six presets, selected with a double ring.
         let active_accent = self
@@ -5228,7 +5215,7 @@ impl OrbitApp {
             .as_deref()
             .and_then(orbit_core::accent_preset)
             .map(|preset| preset.id);
-        let mut accent_row = row![].spacing(10).align_y(Alignment::Center);
+        let mut accent_row = row![].spacing(6).align_y(Alignment::Center);
         for preset in orbit_core::ACCENT_PRESETS.iter() {
             let color = theme::hex_to_color(preset.for_appearance(tokens.is_light));
             let selected = active_accent == Some(preset.id);
@@ -5250,97 +5237,99 @@ impl OrbitApp {
             ));
         }
         accent_row = accent_row.push(
-            button(ui_text("Do tema", tokens).size(11))
-                .padding([4, 9])
-                .style(theme::choice_button(self.config.accent.is_none()))
-                .on_press(Message::SetAccent(None)),
+            button(
+                ui_text("Do tema", tokens)
+                    .size(11.5)
+                    .wrapping(Wrapping::None),
+            )
+            .padding([4, 9])
+            .style(theme::settings_text_action(self.config.accent.is_none()))
+            .on_press(Message::SetAccent(None)),
         );
-        let accent_section = container(
-            column![
-                text("Cor de destaque")
-                    .size(theme::type_scale::BODY)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_primary),
-                ui_text(
-                    "Foco, seleção, item ativo e ação primária. Vale para qualquer tema.",
-                    tokens,
-                )
-                .size(theme::type_scale::META)
-                .color(tokens.text_muted),
-                accent_row,
-            ]
-            .spacing(8),
-        )
-        .padding(12)
-        .width(Length::Fill)
-        .style(theme::settings_section_card);
+        let accent_block = column![
+            settings_ui::section_title("Cor de destaque", tokens),
+            settings_ui::hairline(),
+            settings_ui::settings_row(
+                "Acento",
+                "Foco, seleção, item ativo e ação primária. Vale para qualquer tema.",
+                accent_row.into(),
+                narrow,
+                tokens,
+            ),
+        ];
 
-        // Font family & size section
+        // Fonts: pick list without border + size stepper, free-text family, live preview.
+        let mut font_options: Vec<String> = FONT_PRESETS.iter().map(|f| f.to_string()).collect();
+        if !font_options
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(&self.config.font_family))
+        {
+            font_options.insert(0, self.config.font_family.clone());
+        }
+        let font_selected = font_options
+            .iter()
+            .find(|f| f.eq_ignore_ascii_case(&self.config.font_family))
+            .cloned();
+        let font_pick = pick_list(font_options, font_selected, Message::SelectFontPreset)
+            .text_size(12)
+            .padding([5, 10])
+            .font(FONT_REGULAR)
+            .width(Length::Fixed(170.0))
+            .style(theme::settings_pick_list)
+            .menu_style(theme::settings_pick_menu);
+
+        let can_decrease = self.config.font_size > MIN_FONT_SIZE + 0.01;
+        let can_increase = self.config.font_size < MAX_FONT_SIZE - 0.01;
+        let mut dec_btn = button(
+            container(icons::icon(Icon::Minus, 12.0, tokens.text_primary))
+                .center_x(Length::Fixed(18.0)),
+        )
+        .padding([6, 6])
+        .style(theme::settings_stepper_button);
+        if can_decrease {
+            dec_btn = dec_btn.on_press(Message::DecreaseFontSize);
+        }
+        let mut inc_btn = button(
+            container(icons::icon(Icon::Plus, 12.0, tokens.text_primary))
+                .center_x(Length::Fixed(18.0)),
+        )
+        .padding([6, 6])
+        .style(theme::settings_stepper_button);
+        if can_increase {
+            inc_btn = inc_btn.on_press(Message::IncreaseFontSize);
+        }
+        let size_label = if (self.config.font_size.fract()).abs() < 0.05 {
+            format!("{:.0}", self.config.font_size)
+        } else {
+            format!("{:.1}", self.config.font_size)
+        };
+        let font_control = row![
+            font_pick,
+            row![
+                dec_btn,
+                container(
+                    text(size_label)
+                        .size(12)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_primary),
+                )
+                .center_x(Length::Fixed(30.0)),
+                inc_btn,
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
         let font_input = text_input("JetBrains Mono", &self.settings_font_input)
             .id(text_input::Id::new("orbit-settings-font"))
             .on_input(Message::SetFontFamilyInput)
             .font(tokens.font_regular())
-            .padding([7, 10])
-            .size(13)
+            .padding([5, 10])
+            .size(12)
+            .width(Length::Fixed(210.0))
             .style(theme::command_input_style);
-
-        let mut font_preset_row_1 = row![].spacing(6);
-        let mut font_preset_row_2 = row![].spacing(6);
-        for (idx, &preset) in FONT_PRESETS.iter().enumerate() {
-            let selected = self.config.font_family.eq_ignore_ascii_case(preset);
-            let btn = button(ui_text(preset, tokens).size(11))
-                .padding([4, 9])
-                .style(theme::choice_button(selected))
-                .on_press(Message::SelectFontPreset(preset.to_string()));
-            if idx < 3 {
-                font_preset_row_1 = font_preset_row_1.push(btn);
-            } else {
-                font_preset_row_2 = font_preset_row_2.push(btn);
-            }
-        }
-
-        let can_decrease = self.config.font_size > MIN_FONT_SIZE + 0.01;
-        let can_increase = self.config.font_size < MAX_FONT_SIZE - 0.01;
-
-        let mut dec_btn = button(text("-").size(14).font(tokens.font_medium()))
-            .padding([5, 12])
-            .style(theme::secondary_button);
-        if can_decrease {
-            dec_btn = dec_btn.on_press(Message::DecreaseFontSize);
-        }
-
-        let mut inc_btn = button(text("+").size(14).font(tokens.font_medium()))
-            .padding([5, 12])
-            .style(theme::secondary_button);
-        if can_increase {
-            inc_btn = inc_btn.on_press(Message::IncreaseFontSize);
-        }
-
-        let size_controls = row![
-            text("Tamanho da fonte")
-                .size(12)
-                .font(tokens.font_medium())
-                .color(tokens.text_primary),
-            horizontal_space(),
-            dec_btn,
-            container(
-                text(format!("{:.1} px", self.config.font_size))
-                    .size(13)
-                    .font(FONT_REGULAR)
-                    .color(tokens.text_primary),
-            )
-            .padding([5, 12])
-            .style(theme::shortcut_badge),
-            inc_btn,
-            ui_text(
-                format!("{MIN_FONT_SIZE:.0} - {MAX_FONT_SIZE:.0} px"),
-                tokens
-            )
-            .size(11)
-            .color(tokens.text_muted),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
 
         let font_preview = container(
             column![
@@ -5359,24 +5348,37 @@ impl OrbitApp {
         .width(Length::Fill)
         .style(theme::settings_preview_box);
 
-        let font_section = container(
-            column![
-                text("FONTE DO TERMINAL")
-                    .size(10)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_muted),
-                font_input,
-                font_preset_row_1,
-                font_preset_row_2,
-                horizontal_rule(1).style(theme::subtle_rule),
-                size_controls,
-                font_preview,
-            ]
-            .spacing(8),
-        )
-        .padding(12)
-        .width(Length::Fill)
-        .style(theme::settings_section_card);
+        let font_block = column![
+            settings_ui::section_title("Fontes", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![
+                settings_ui::settings_row(
+                    "Fonte do terminal",
+                    format!(
+                        "Tamanho {MIN_FONT_SIZE:.0} a {MAX_FONT_SIZE:.0} px; vale para terminal e editor.",
+                    ),
+                    font_control.into(),
+                    narrow,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    "Outra fonte",
+                    "Nome de qualquer fonte monoespaçada instalada.",
+                    font_input.into(),
+                    narrow,
+                    tokens,
+                ),
+                container(font_preview).padding([14, 0]).into(),
+            ]),
+        ];
+
+        let background_block = column![
+            settings_ui::section_title("Imagem de fundo", tokens),
+            settings_ui::hairline(),
+            self.background_image
+                .view_settings_subsection(&self.config.background, tokens, narrow)
+                .map(Message::BackgroundImage),
+        ];
 
         // Default shell section
         let shell_input = text_input("Automático (padrão do SO)", &self.settings_shell_input)
@@ -5592,11 +5594,11 @@ impl OrbitApp {
 
         let section_content: Element<'_, Message> = match self.settings_section {
             SettingsSection::Appearance => {
-                column![accent_section, theme_section].spacing(10).into()
+                column![theme_block, accent_block, font_block, background_block]
+                    .spacing(26)
+                    .into()
             }
-            SettingsSection::Terminal => column![font_section, shell_section, storage_section]
-                .spacing(10)
-                .into(),
+            SettingsSection::Terminal => column![shell_section, storage_section].spacing(10).into(),
             SettingsSection::Notes => column![vaults_section].spacing(10).into(),
             SettingsSection::Remote => column![container(
                 crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
@@ -5608,13 +5610,13 @@ impl OrbitApp {
             .into(),
         };
 
-        let mut section_tabs = row![].spacing(4);
+        let mut section_nav = column![].spacing(2);
         for section in SettingsSection::ALL {
             let selected = self.settings_section == section;
-            section_tabs = section_tabs.push(
+            section_nav = section_nav.push(
                 button(
                     ui_text(section.label(), tokens)
-                        .size(12)
+                        .size(13)
                         .font(if selected {
                             tokens.font_medium()
                         } else {
@@ -5622,22 +5624,42 @@ impl OrbitApp {
                         })
                         .wrapping(Wrapping::None),
                 )
-                .padding([5, 14])
-                .style(theme::nav_item_button(selected))
+                .width(Length::Fill)
+                .padding([7, 12])
+                .style(theme::settings_nav_button(selected))
                 .on_press(Message::SettingsSelectSection(section)),
             );
         }
-        let section_bar = container(section_tabs)
-            .padding(3)
-            .style(theme::shortcut_badge);
+        let section_bar = container(section_nav)
+            .width(Length::Fixed(nav_w))
+            .padding(Padding {
+                right: 10.0,
+                ..Padding::ZERO
+            });
+
+        let page_header = column![
+            text(self.settings_section.label())
+                .size(18)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            ui_text(self.settings_section.subtitle(), tokens)
+                .size(12)
+                .color(tokens.text_muted),
+        ]
+        .spacing(4);
 
         let body = scrollable(
-            container(section_content)
-                .padding(Padding {
-                    right: 14.0,
-                    ..Padding::ZERO
-                })
-                .width(Length::Fill),
+            container(
+                container(column![page_header, section_content].spacing(22))
+                    .width(Length::Fill)
+                    .max_width(settings_ui::BODY_MAX_WIDTH),
+            )
+            .padding(Padding {
+                left: 24.0,
+                right: 14.0,
+                ..Padding::ZERO
+            })
+            .width(Length::Fill),
         )
         .height(Length::Fill)
         .width(Length::Fill)
@@ -5660,20 +5682,26 @@ impl OrbitApp {
         .spacing(10)
         .align_y(Alignment::Center);
 
+        let main_area = row![
+            section_bar,
+            vertical_rule(1).style(theme::hairline_rule),
+            body,
+        ]
+        .height(Length::Fill);
+
         let card = container(
             column![
                 header,
-                section_bar,
-                body,
+                main_area,
                 horizontal_rule(1).style(theme::subtle_rule),
                 footer,
             ]
             .spacing(12),
         )
         .padding(16)
-        .width(Length::Fixed(640.0))
+        .width(Length::Fixed(modal_w))
         // Fixed (not max) height: the scrollable body fills what is left between the pinned
-        // header/tabs and the footer, so "Restaurar padrões"/"Fechar" never get pushed out
+        // header and the footer, so "Restaurar padrões"/"Fechar" never get pushed out
         // when the theme editor or background section expands.
         .height(Length::Fixed(
             (self.window_size.height - 44.0 - 24.0).clamp(320.0, 640.0),
@@ -5683,84 +5711,81 @@ impl OrbitApp {
         mouse_area(card).on_press(Message::Noop).into()
     }
 
-    fn view_theme_card<'a>(
+    /// Theme thumbnail (112x72): real preview of the theme (background, sidebar, accent and two
+    /// "text" lines), 2px accent ring when selected or being previewed. Hover previews live.
+    fn view_theme_thumb<'a>(
         &'a self,
         entry: &'a ResolvedTheme,
         tokens: ThemeTokens,
     ) -> Element<'a, Message> {
         let is_selected = self.config.theme.as_str() == entry.id;
         let is_previewing = self.preview_theme_id.as_deref() == Some(entry.id.as_str());
-        let icon_kind = if entry.is_light {
-            Icon::Sun
-        } else {
-            Icon::Moon
+        let ring_on = is_selected || is_previewing;
+
+        let bg = theme::hex_to_color(entry.bg_root);
+        let side = theme::hex_to_color(entry.bg_sidebar);
+        let accent = theme::hex_to_color(entry.accent);
+        let text_a = theme::with_alpha(theme::hex_to_color(entry.text_primary), 0.55);
+        let text_b = theme::with_alpha(theme::hex_to_color(entry.text_secondary), 0.35);
+
+        let block = |w: f32, h: f32, color: Color, radius: f32| {
+            container(Space::new(Length::Fixed(w), Length::Fixed(h)))
+                .style(theme::settings_thumb_block(color, radius))
         };
-
-        let mut top_row = row![
-            icons::icon(
-                icon_kind,
-                13.0,
-                if is_selected || is_previewing {
-                    tokens.accent
-                } else {
-                    tokens.text_muted
-                },
-            ),
-            text(&entry.name)
-                .size(12)
-                .font(if is_selected || is_previewing {
-                    tokens.font_semibold()
-                } else {
-                    tokens.font_medium()
-                })
-                .color(tokens.text_primary),
-            horizontal_space(),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        if is_selected {
-            top_row = top_row.push(
-                container(text("Ativo").size(9).font(tokens.font_medium()))
-                    .padding([1, 5])
-                    .style(theme::status_badge(tokens.accent)),
-            );
-        } else if !entry.is_builtin {
-            top_row = top_row.push(
-                container(ui_text("Custom", tokens).size(9))
-                    .padding([1, 5])
-                    .style(theme::status_badge(tokens.text_muted)),
-            );
-        }
-
-        let swatches = row![
-            theme_swatch_dot(entry.bg_root, entry.border_strong),
-            theme_swatch_dot(entry.bg_surface, entry.border_strong),
-            theme_swatch_dot(entry.accent, entry.accent),
-            theme_swatch_dot(entry.text_primary, entry.border_subtle),
-            Space::new(Length::Fixed(4.0), Length::Fixed(1.0)),
-            theme_swatch_dot(entry.ansi_16[1], entry.border_subtle),
-            theme_swatch_dot(entry.ansi_16[2], entry.border_subtle),
-            theme_swatch_dot(entry.ansi_16[3], entry.border_subtle),
-            theme_swatch_dot(entry.ansi_16[4], entry.border_subtle),
-            horizontal_space(),
-            ui_text(
-                format!("{} · {:.0}px", entry.ui_font, entry.radius_base),
-                tokens,
+        let preview = row![
+            block(20.0, 62.0, side, 5.0),
+            container(
+                column![
+                    block(26.0, 4.0, accent, 2.0),
+                    Space::new(Length::Fixed(1.0), Length::Fixed(2.0)),
+                    block(54.0, 3.0, text_a, 1.5),
+                    block(38.0, 3.0, text_b, 1.5),
+                ]
+                .spacing(6),
             )
-            .size(10)
-            .color(tokens.text_muted),
-        ]
-        .spacing(3)
-        .align_y(Alignment::Center);
+            .padding([12, 10]),
+        ];
+        let frame = container(preview)
+            .padding(3)
+            .width(Length::Fixed(112.0))
+            .height(Length::Fixed(72.0))
+            .clip(true)
+            .style(theme::settings_theme_thumb(
+                bg,
+                tokens.accent,
+                ring_on,
+                tokens.line2,
+            ));
 
-        let card_btn = button(column![top_row, swatches].spacing(6))
-            .width(Length::Fill)
-            .padding([8, 10])
-            .style(theme::choice_button(is_selected || is_previewing))
-            .on_press(Message::SelectTheme(entry.id.clone()));
+        let label = match entry.id.as_str() {
+            "orbit-dark" => "Escuro".to_string(),
+            "orbit-light" => "Claro".to_string(),
+            _ => truncate_single_line(&entry.name, 14),
+        };
+        let thumb_btn = button(
+            column![
+                frame,
+                text(label)
+                    .size(11.5)
+                    .font(if ring_on {
+                        tokens.font_medium()
+                    } else {
+                        tokens.font_regular()
+                    })
+                    .color(if ring_on {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_muted
+                    }),
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center),
+        )
+        .padding(0)
+        .style(theme::bare_button)
+        .on_press(Message::SelectTheme(entry.id.clone()));
 
-        mouse_area(card_btn)
+        mouse_area(thumb_btn)
             .on_enter(Message::PreviewThemeEnter(entry.id.clone()))
             .on_exit(Message::PreviewThemeExit(entry.id.clone()))
             .into()
@@ -10668,6 +10693,19 @@ fn agent_status_color(status: AgentStatus, tokens: &theme::ThemeTokens) -> Color
 
 fn ui_text<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
     text(content).font(tokens.font_regular())
+}
+
+/// Entry in the "Outros temas" pick list.
+#[derive(Debug, Clone, PartialEq)]
+struct ThemeChoice {
+    id: String,
+    name: String,
+}
+
+impl std::fmt::Display for ThemeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
 }
 
 fn theme_swatch_dot<'a>(
