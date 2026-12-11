@@ -1916,6 +1916,177 @@ pub fn welcome_row_button(focused: bool) -> impl Fn(&Theme, button::Status) -> b
     }
 }
 
+// ---- Settings (minimal layout v2, DESIGN-MINIMAL 4.8) ----
+
+/// Text-only vertical navigation item: current item `sel` (radius 8), others `fg-3`.
+pub fn settings_nav_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if active {
+            Some(Background::Color(t.sel))
+        } else if hovered {
+            Some(Background::Color(t.hover))
+        } else {
+            None
+        };
+        button::Style {
+            background: bg,
+            text_color: if active || hovered {
+                t.text_primary
+            } else {
+                t.text_muted
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Theme thumbnail frame: 2px accent ring when selected, 1px `line` otherwise.
+pub fn settings_theme_thumb(
+    fill: Color,
+    ring: Color,
+    selected: bool,
+    line: Color,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(fill)),
+        border: Border {
+            color: if selected { ring } else { line },
+            width: if selected { 2.0 } else { 1.0 },
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Plain filled block used to draw the "text lines" inside a theme thumbnail.
+pub fn settings_thumb_block(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(Background::Color(color)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: radius.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Borderless control (`sel` background) used by pick lists and steppers.
+pub fn settings_pick_list(
+    theme: &Theme,
+    status: iced::widget::pick_list::Status,
+) -> iced::widget::pick_list::Style {
+    let t = tokens_from_theme(theme);
+    let hovered = !matches!(status, iced::widget::pick_list::Status::Active);
+    iced::widget::pick_list::Style {
+        text_color: t.text_primary,
+        placeholder_color: t.text_muted,
+        handle_color: t.text_muted,
+        background: Background::Color(if hovered { t.line2 } else { t.sel }),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0.into(),
+        },
+    }
+}
+
+pub fn settings_pick_menu(theme: &Theme) -> iced::overlay::menu::Style {
+    let t = tokens_from_theme(theme);
+    iced::overlay::menu::Style {
+        background: Background::Color(t.raised),
+        border: Border {
+            color: t.line2,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        text_color: t.text_primary,
+        selected_text_color: t.text_primary,
+        selected_background: Background::Color(t.sel),
+    }
+}
+
+/// Small borderless stepper button (`sel` background, radius 8).
+pub fn settings_stepper_button(theme: &Theme, status: button::Status) -> button::Style {
+    let t = tokens_from_theme(theme);
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => t.line2,
+        _ => t.sel,
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: match status {
+            button::Status::Disabled => t.fg4,
+            _ => t.text_primary,
+        },
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Ghost text action (no chrome, `fg-3` turning `fg` on hover).
+pub fn settings_text_action(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if hovered {
+                Some(Background::Color(t.hover))
+            } else {
+                None
+            },
+            text_color: if active {
+                t.accent
+            } else if hovered {
+                t.text_primary
+            } else {
+                t.text_muted
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Row slider: `line-2` track, accent fill, white handle.
+pub fn settings_row_slider(accent: Color) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |theme, _status| {
+        let t = tokens_from_theme(theme);
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (Background::Color(accent), Background::Color(t.line2)),
+                width: 3.0,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 2.0.into(),
+                },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius: 6.5 },
+                background: Background::Color(Color::WHITE),
+                border_width: 0.0,
+                border_color: Color::TRANSPARENT,
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2134,177 +2305,6 @@ mod tests {
             assert!(bytes.len() > 100_000, "{label} looks truncated");
             // Standard TrueType sfnt version header (0x00010000)
             assert_eq!(&bytes[..4], &[0x00, 0x01, 0x00, 0x00], "{label} header");
-        }
-    }
-}
-
-// ---- Settings (minimal layout v2, DESIGN-MINIMAL 4.8) ----
-
-/// Text-only vertical navigation item: current item `sel` (radius 8), others `fg-3`.
-pub fn settings_nav_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme, status| {
-        let t = tokens_from_theme(theme);
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let bg = if active {
-            Some(Background::Color(t.sel))
-        } else if hovered {
-            Some(Background::Color(t.hover))
-        } else {
-            None
-        };
-        button::Style {
-            background: bg,
-            text_color: if active || hovered {
-                t.text_primary
-            } else {
-                t.text_muted
-            },
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
-        }
-    }
-}
-
-/// Theme thumbnail frame: 2px accent ring when selected, 1px `line` otherwise.
-pub fn settings_theme_thumb(
-    fill: Color,
-    ring: Color,
-    selected: bool,
-    line: Color,
-) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(Background::Color(fill)),
-        border: Border {
-            color: if selected { ring } else { line },
-            width: if selected { 2.0 } else { 1.0 },
-            radius: 8.0.into(),
-        },
-        ..Default::default()
-    }
-}
-
-/// Plain filled block used to draw the "text lines" inside a theme thumbnail.
-pub fn settings_thumb_block(color: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
-    move |_theme| container::Style {
-        background: Some(Background::Color(color)),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: radius.into(),
-        },
-        ..Default::default()
-    }
-}
-
-/// Borderless control (`sel` background) used by pick lists and steppers.
-pub fn settings_pick_list(
-    theme: &Theme,
-    status: iced::widget::pick_list::Status,
-) -> iced::widget::pick_list::Style {
-    let t = tokens_from_theme(theme);
-    let hovered = !matches!(status, iced::widget::pick_list::Status::Active);
-    iced::widget::pick_list::Style {
-        text_color: t.text_primary,
-        placeholder_color: t.text_muted,
-        handle_color: t.text_muted,
-        background: Background::Color(if hovered { t.line2 } else { t.sel }),
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 8.0.into(),
-        },
-    }
-}
-
-pub fn settings_pick_menu(theme: &Theme) -> iced::overlay::menu::Style {
-    let t = tokens_from_theme(theme);
-    iced::overlay::menu::Style {
-        background: Background::Color(t.raised),
-        border: Border {
-            color: t.line2,
-            width: 1.0,
-            radius: 8.0.into(),
-        },
-        text_color: t.text_primary,
-        selected_text_color: t.text_primary,
-        selected_background: Background::Color(t.sel),
-    }
-}
-
-/// Small borderless stepper button (`sel` background, radius 8).
-pub fn settings_stepper_button(theme: &Theme, status: button::Status) -> button::Style {
-    let t = tokens_from_theme(theme);
-    let bg = match status {
-        button::Status::Hovered | button::Status::Pressed => t.line2,
-        _ => t.sel,
-    };
-    button::Style {
-        background: Some(Background::Color(bg)),
-        text_color: match status {
-            button::Status::Disabled => t.fg4,
-            _ => t.text_primary,
-        },
-        border: Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 8.0.into(),
-        },
-        ..Default::default()
-    }
-}
-
-/// Ghost text action (no chrome, `fg-3` turning `fg` on hover).
-pub fn settings_text_action(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme, status| {
-        let t = tokens_from_theme(theme);
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: if hovered {
-                Some(Background::Color(t.hover))
-            } else {
-                None
-            },
-            text_color: if active {
-                t.accent
-            } else if hovered {
-                t.text_primary
-            } else {
-                t.text_muted
-            },
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 6.0.into(),
-            },
-            ..Default::default()
-        }
-    }
-}
-
-/// Row slider: `line-2` track, accent fill, white handle.
-pub fn settings_row_slider(accent: Color) -> impl Fn(&Theme, slider::Status) -> slider::Style {
-    move |theme, _status| {
-        let t = tokens_from_theme(theme);
-        slider::Style {
-            rail: slider::Rail {
-                backgrounds: (Background::Color(accent), Background::Color(t.line2)),
-                width: 3.0,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 2.0.into(),
-                },
-            },
-            handle: slider::Handle {
-                shape: slider::HandleShape::Circle { radius: 6.5 },
-                background: Background::Color(Color::WHITE),
-                border_width: 0.0,
-                border_color: Color::TRANSPARENT,
-            },
         }
     }
 }
