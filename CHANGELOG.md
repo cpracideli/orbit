@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-10
+
+### Changed
+- **Layout minimalista v2 (fatias 3 e 5)**:
+  - Barra de atividades e barra de status no estilo minimalista: botões 36x36 com estado ativo em `sel`, status em texto sem fundos e agente só quando houver contagem.
+  - Boas-vindas em linhas: coluna de 520px com anel da marca, saudação pelo horário, "Começar" com foco no teclado (setas + Enter) e "Recentes" com caminho `~/...` e idade relativa.
+
+### Added
+- `last_opened_at` por workspace no estado persistido (ordena os recentes da boas-vindas).
+
 ## [0.6.0] - 2026-12-10
 
 ### Changed
