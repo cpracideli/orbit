@@ -24,12 +24,12 @@ use orbit_core::{
     duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
     normalize_theme_id, persist_blocks, rename_user_theme, resolve_existing_dir, save_as_new_theme,
     save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
-    BackgroundScope, BlockId, BlockStatus, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo,
-    HexColor, LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession,
-    PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink,
-    RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog,
-    ThemeExportFormat, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext,
-    DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
+    BackgroundScope, BlockId, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor,
+    LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession, PersistedState,
+    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus,
+    RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog, ThemeExportFormat,
+    ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID,
+    MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
     SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
@@ -53,7 +53,8 @@ use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
 use crate::terminal::{
-    TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
+    bracketed_paste_submit, build_fix_prompt, BlockAction, TerminalAppearance, TerminalEvent,
+    TerminalSession, TerminalWidget, FONT_PRESETS, FONT_REGULAR,
 };
 use crate::theme::{self, ThemeTokens};
 use crate::theme_editor::{
@@ -166,11 +167,6 @@ pub enum Message {
 
     // Blocks Mode
     ToggleBlocksMode,
-    SelectPrevBlock(SessionId),
-    SelectNextBlock(SessionId),
-    CopyBlockCommand(SessionId, BlockId),
-    CopyBlockOutput(SessionId, BlockId),
-    RerunBlock(SessionId, BlockId),
 
     // Local Agents
     OpenAgentPicker,
@@ -352,6 +348,8 @@ pub struct OrbitApp {
     ptys: HashMap<SessionId, LocalPtySession>,
     terminals: HashMap<SessionId, TerminalSession>,
     session_status: HashMap<SessionId, String>,
+    /// Input queued for freshly started agents until their TUI is ready to read it.
+    pending_agent_input: HashMap<SessionId, (Vec<u8>, Instant)>,
     session_titles: HashMap<SessionId, String>,
     session_shells: HashMap<SessionId, String>,
     session_display_modes: HashMap<SessionId, DisplayMode>,
@@ -599,6 +597,7 @@ impl OrbitApp {
             ptys: HashMap::new(),
             terminals: HashMap::new(),
             session_status: HashMap::new(),
+            pending_agent_input: HashMap::new(),
             session_titles: HashMap::new(),
             session_shells: HashMap::new(),
             session_display_modes,
@@ -1056,6 +1055,12 @@ impl OrbitApp {
                 if self.theme_watcher.poll() {
                     self.reload_themes_from_disk();
                 }
+                // Running blocks show a live "em execução · m:ss" clock in the cached canvas.
+                for term in self.terminals.values_mut() {
+                    if term.has_running_block() {
+                        term.invalidate_cache();
+                    }
+                }
             }
             Message::ThemeEditor(editor_msg) => {
                 return self.handle_theme_editor_message(editor_msg);
@@ -1177,27 +1182,6 @@ impl OrbitApp {
             Message::ToggleBlocksMode => {
                 self.toggle_blocks_mode();
             }
-            Message::SelectPrevBlock(session_id) => {
-                self.block_notice = None;
-                if let Some(term) = self.terminals.get_mut(&session_id) {
-                    term.select_prev_block();
-                }
-            }
-            Message::SelectNextBlock(session_id) => {
-                self.block_notice = None;
-                if let Some(term) = self.terminals.get_mut(&session_id) {
-                    term.select_next_block();
-                }
-            }
-            Message::CopyBlockCommand(session_id, block_id) => {
-                return self.copy_block_command(session_id, block_id);
-            }
-            Message::CopyBlockOutput(session_id, block_id) => {
-                return self.copy_block_output(session_id, block_id);
-            }
-            Message::RerunBlock(session_id, block_id) => {
-                self.rerun_block(session_id, block_id);
-            }
             Message::OpenAgentPicker => {
                 self.open_agent_picker();
             }
@@ -1224,6 +1208,7 @@ impl OrbitApp {
             }
             Message::AgentStatusTick => {
                 self.tick_agent_statuses();
+                self.flush_pending_agent_input();
                 let mut remote_tasks = Vec::new();
                 let statuses: Vec<(String, RemoteAgentStatus)> = self
                     .agent_trackers
@@ -4044,8 +4029,9 @@ impl OrbitApp {
             let blocks_enabled = self.session_blocks_enabled(session_id);
 
             let body: Element<'a, Message> = if let Some(term) = self.terminals.get(&session_id) {
-                let effective_blocks = blocks_enabled && !term.is_alt_screen();
-                let term_widget: Element<'a, Message> = TerminalWidget::new(
+                // Block actions float inside the terminal canvas on hover/focus; there is no
+                // fixed toolbar above the grid any more.
+                TerminalWidget::new(
                     term,
                     appearance,
                     accepts_keyboard,
@@ -4054,20 +4040,7 @@ impl OrbitApp {
                     &self.active_link_context,
                     Message::Terminal,
                 )
-                .into();
-
-                if effective_blocks {
-                    if let Some(block) = term.blocks().selected_block() {
-                        column![self.view_block_bar(session_id, term, block), term_widget,]
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .into()
-                    } else {
-                        term_widget
-                    }
-                } else {
-                    term_widget
-                }
+                .into()
             } else {
                 container(
                     column![
@@ -5980,137 +5953,6 @@ impl OrbitApp {
         )
     }
 
-    fn view_block_bar<'a>(
-        &'a self,
-        session_id: SessionId,
-        term: &'a TerminalSession,
-        block: &'a CommandBlock,
-    ) -> Element<'a, Message> {
-        let tokens = self.active_tokens;
-        let main_pane = self.panel_widths().main_pane;
-        let show_cwd = main_pane >= 760.0;
-        let total = term.blocks().blocks().len();
-        let idx = term.blocks().selected_index().unwrap_or(0);
-        let status_color = match block.status {
-            BlockStatus::Succeeded => tokens.success,
-            BlockStatus::Failed(_) => tokens.danger,
-            BlockStatus::Running | BlockStatus::Pending => tokens.accent,
-        };
-        let status_label = block.status.label();
-        let duration_label = block.format_duration(Utc::now());
-        let cmd_preview = truncate_single_line(&block.command, adaptive_cmd_chars(main_pane));
-
-        let prev_btn = button(icons::icon(Icon::ChevronLeft, 12.0, tokens.text_secondary))
-            .padding([3, 5])
-            .style(theme::block_action_button)
-            .on_press(Message::SelectPrevBlock(session_id));
-
-        let next_btn = button(icons::icon(Icon::ChevronRight, 12.0, tokens.text_secondary))
-            .padding([3, 5])
-            .style(theme::block_action_button)
-            .on_press(Message::SelectNextBlock(session_id));
-
-        let cmd_container = container(
-            text(cmd_preview)
-                .size(12)
-                .font(FONT_REGULAR)
-                .color(tokens.text_primary)
-                .wrapping(Wrapping::None),
-        )
-        .width(Length::Fill)
-        .clip(true);
-
-        let mut bar = row![
-            prev_btn,
-            next_btn,
-            text(format!("{}/{total}", idx + 1))
-                .size(11)
-                .font(FONT_REGULAR)
-                .color(tokens.text_muted)
-                .wrapping(Wrapping::None),
-            container(
-                text(status_label)
-                    .size(10)
-                    .font(tokens.font_medium())
-                    .wrapping(Wrapping::None),
-            )
-            .padding([2, 6])
-            .style(theme::status_badge(status_color)),
-            cmd_container,
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        if show_cwd {
-            if let Some(ref cwd) = block.cwd {
-                let short = shorten_cwd(cwd);
-                if !short.is_empty() {
-                    bar = bar.push(
-                        text(short)
-                            .size(11)
-                            .font(FONT_REGULAR)
-                            .color(tokens.text_muted)
-                            .wrapping(Wrapping::None),
-                    );
-                }
-            }
-        }
-
-        bar = bar
-            .push(
-                text(duration_label)
-                    .size(11)
-                    .font(FONT_REGULAR)
-                    .color(tokens.text_muted)
-                    .wrapping(Wrapping::None),
-            )
-            .push(
-                button(
-                    row![
-                        icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
-                        ui_text("Cmd", tokens).size(11).wrapping(Wrapping::None),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([3, 7])
-                .style(theme::block_action_button)
-                .on_press(Message::CopyBlockCommand(session_id, block.id)),
-            )
-            .push(
-                button(
-                    row![
-                        icons::icon(Icon::Copy, 11.0, tokens.text_secondary),
-                        ui_text("Saída", tokens).size(11).wrapping(Wrapping::None),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([3, 7])
-                .style(theme::block_action_button)
-                .on_press(Message::CopyBlockOutput(session_id, block.id)),
-            )
-            .push(
-                button(
-                    row![
-                        icons::icon(Icon::Rerun, 11.0, tokens.accent_soft),
-                        ui_text("Rerun", tokens).size(11).wrapping(Wrapping::None),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([3, 7])
-                .style(theme::block_action_button)
-                .on_press(Message::RerunBlock(session_id, block.id)),
-            );
-
-        container(bar)
-            .padding([5, 10])
-            .width(Length::Fill)
-            .style(theme::block_bar_container(status_color))
-            .into()
-    }
-
     fn handle_shortcut(&mut self, shortcut: AppShortcut) -> Task<Message> {
         match shortcut {
             AppShortcut::ToggleCommandPalette => {
@@ -7134,6 +6976,20 @@ impl OrbitApp {
         kind: AgentKind,
         prompt: &str,
     ) -> Result<SessionId, String> {
+        self.start_agent_with_input(
+            workspace_id,
+            kind,
+            format!("{}\n", prompt.trim()).as_bytes(),
+        )
+    }
+
+    /// Starts `kind` in a new tab of `workspace_id` and writes `input` to its PTY.
+    fn start_agent_with_input(
+        &mut self,
+        workspace_id: WorkspaceId,
+        kind: AgentKind,
+        input: &[u8],
+    ) -> Result<SessionId, String> {
         let binary_path = self
             .detected_agents
             .iter()
@@ -7171,7 +7027,7 @@ impl OrbitApp {
             .entry(workspace_id)
             .or_default()
             .open_tab(session_id, kind.tab_title());
-        self.write_to_pty(session_id, format!("{}\n", prompt.trim()).as_bytes());
+        self.write_to_pty(session_id, input);
         self.persist_state();
         Ok(session_id)
     }
@@ -7361,6 +7217,95 @@ impl OrbitApp {
             return iced::clipboard::write(output);
         }
         Task::none()
+    }
+
+    fn handle_block_action(
+        &mut self,
+        session_id: SessionId,
+        block_id: BlockId,
+        action: BlockAction,
+    ) -> Task<Message> {
+        match action {
+            BlockAction::CopyCommand => return self.copy_block_command(session_id, block_id),
+            BlockAction::CopyOutput => return self.copy_block_output(session_id, block_id),
+            BlockAction::Rerun => self.rerun_block(session_id, block_id),
+            BlockAction::Stop => {
+                if let Some(pty) = self.ptys.get(&session_id) {
+                    match pty.send_interrupt() {
+                        Ok(()) => self.block_notice = Some("Interrupção enviada".to_string()),
+                        Err(err) => {
+                            self.block_notice =
+                                Some(format!("Não foi possível parar o comando: {err}"))
+                        }
+                    }
+                }
+            }
+            BlockAction::FixWithAgent => self.fix_block_with_agent(session_id, block_id),
+            BlockAction::More => {
+                // Focus the block so the palette's block commands act on it.
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.select_block_by_id(block_id);
+                }
+                if !self.palette.is_open() {
+                    return self.handle_shortcut(AppShortcut::ToggleCommandPalette);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Opens an agent session in the block's workspace with the failing command and its output.
+    fn fix_block_with_agent(&mut self, session_id: SessionId, block_id: BlockId) {
+        let Some(term) = self.terminals.get(&session_id) else {
+            return;
+        };
+        let Some(block) = term.blocks().block_by_id(block_id) else {
+            return;
+        };
+        let output = term.extract_block_output(block_id).unwrap_or_default();
+        let prompt = build_fix_prompt(
+            &block.command,
+            &output,
+            block.exit_code,
+            block.cwd.as_deref(),
+        );
+        let Some(workspace_id) = self
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.session(session_id).is_some())
+            .map(|workspace| workspace.id)
+        else {
+            return;
+        };
+        if self
+            .detected_agents
+            .iter()
+            .all(|agent| !agent.is_available())
+        {
+            self.rescan_agents();
+        }
+        let Some(kind) = self
+            .detected_agents
+            .iter()
+            .find(|agent| agent.is_available())
+            .map(|agent| agent.kind)
+        else {
+            self.block_notice = Some("Nenhum agente encontrado no PATH".to_string());
+            return;
+        };
+        // Writing right away would be echoed by the PTY before the agent switches to raw mode;
+        // the prompt is pasted once the agent has drawn its UI (see flush_pending_agent_input).
+        match self.start_agent_with_input(workspace_id, kind, &[]) {
+            Ok(agent_session) => {
+                self.pending_agent_input.insert(
+                    agent_session,
+                    (bracketed_paste_submit(&prompt), Instant::now()),
+                );
+                self.block_notice = Some(format!("Pedindo correção ao {}", kind.tab_title()));
+            }
+            Err(err) => self.block_notice = Some(err),
+        }
+        self.sync_terminal_focus();
     }
 
     fn rerun_block(&mut self, session_id: SessionId, block_id: BlockId) {
@@ -7708,6 +7653,7 @@ impl OrbitApp {
                 if let Some(term) = self.terminals.get_mut(&session_id) {
                     term.scroll_to_bottom();
                     term.clear_selection();
+                    term.clear_block_focus();
                 }
                 if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
                     tracker.on_user_input();
@@ -7726,6 +7672,19 @@ impl OrbitApp {
             TerminalEvent::Paste => {
                 return iced::clipboard::read()
                     .map(move |text| Message::ClipboardPaste(session_id, text));
+            }
+            TerminalEvent::HoverChanged => {
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.invalidate_cache();
+                }
+            }
+            TerminalEvent::BlockAction(block_id, action) => {
+                return self.handle_block_action(session_id, block_id, action);
+            }
+            TerminalEvent::ToggleBlockExpanded(block_id) => {
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.toggle_block_expanded(block_id);
+                }
             }
             TerminalEvent::Resize {
                 cols,
@@ -8220,6 +8179,32 @@ impl OrbitApp {
             matches!(t.status(), AgentStatus::Running | AgentStatus::WaitingInput)
                 || t.has_pending_notification()
         })
+    }
+
+    /// Delivers queued agent input once the agent has started and gone quiet (its prompt is
+    /// up), or after a timeout so the input is never lost.
+    fn flush_pending_agent_input(&mut self) {
+        if self.pending_agent_input.is_empty() {
+            return;
+        }
+        let ready = self
+            .pending_agent_input
+            .iter()
+            .filter(|(session_id, (_, queued_at))| {
+                let elapsed = queued_at.elapsed();
+                let quiet = self.agent_status(**session_id) != AgentStatus::Running;
+                (elapsed >= StdDuration::from_millis(2_000) && quiet)
+                    || elapsed >= StdDuration::from_secs(10)
+            })
+            .map(|(session_id, _)| *session_id)
+            .collect::<Vec<_>>();
+        for session_id in ready {
+            if let Some((bytes, _)) = self.pending_agent_input.remove(&session_id) {
+                if self.ptys.contains_key(&session_id) {
+                    self.write_to_pty(session_id, &bytes);
+                }
+            }
+        }
     }
 
     fn tick_agent_statuses(&mut self) {
@@ -10837,10 +10822,6 @@ fn adaptive_cwd_chars(main_pane_width: f32) -> usize {
     ((main_pane_width - 360.0) / 7.0).clamp(20.0, 68.0) as usize
 }
 
-fn adaptive_cmd_chars(main_pane_width: f32) -> usize {
-    ((main_pane_width - 340.0) / 7.5).clamp(16.0, 64.0) as usize
-}
-
 fn truncate_single_line(raw: &str, max_chars: usize) -> String {
     let single: String = raw
         .lines()
@@ -10960,7 +10941,7 @@ mod tests {
         assert_eq!(session.blocks.len(), 1);
         assert_eq!(session.blocks[0].command, "cargo test");
         assert_eq!(session.blocks[0].output, "all green\n");
-        assert_eq!(session.blocks[0].status, BlockStatus::Succeeded);
+        assert_eq!(session.blocks[0].status, orbit_core::BlockStatus::Succeeded);
         assert_eq!(session.blocks[0].duration_us, Some(37));
         assert_eq!(session.cwd, PathBuf::from("/home/dev/orbit"));
     }
@@ -11041,7 +11022,6 @@ mod tests {
 
         assert!(adaptive_title_chars(560.0) < adaptive_title_chars(960.0));
         assert!(adaptive_cwd_chars(560.0) < adaptive_cwd_chars(960.0));
-        assert!(adaptive_cmd_chars(560.0) < adaptive_cmd_chars(960.0));
     }
 
     #[test]

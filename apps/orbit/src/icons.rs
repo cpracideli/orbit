@@ -16,7 +16,6 @@ pub enum Icon {
     ChevronLeft,
     ChevronRight,
     Copy,
-    Rerun,
     Refresh,
     Sun,
     Moon,
@@ -66,7 +65,6 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::ChevronLeft,
     Icon::ChevronRight,
     Icon::Copy,
-    Icon::Rerun,
     Icon::Refresh,
     Icon::Sun,
     Icon::Moon,
@@ -272,16 +270,6 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                     b.line_to(p(10.5, 3.8));
                 });
                 frame.stroke(&back, stroke);
-            }
-            Icon::Rerun => {
-                // Play triangle inside minimal silhouette
-                let play = Path::new(|b| {
-                    b.move_to(p(4.6, 3.3));
-                    b.line_to(p(12.6, 8.0));
-                    b.line_to(p(4.6, 12.7));
-                    b.close();
-                });
-                frame.stroke(&play, stroke);
             }
             Icon::Refresh => {
                 let arc = Path::new(|b| {
@@ -896,7 +884,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 46);
+        assert_eq!(ALL_ICONS.len(), 45);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

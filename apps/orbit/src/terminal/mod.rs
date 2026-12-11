@@ -1,7 +1,8 @@
+pub mod fix_prompt;
 pub mod input;
 pub mod widget;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use chrono::{DateTime, Utc};
@@ -16,7 +17,8 @@ use orbit_term::{
 
 use crate::theme::{self, ThemeTokens};
 
-pub use widget::{TerminalEvent, TerminalWidget};
+pub use fix_prompt::{bracketed_paste_submit, build_fix_prompt};
+pub use widget::{BlockAction, TerminalEvent, TerminalWidget};
 
 /// Embedded JetBrains Mono font weights (OFL-1.1, license in `assets/fonts/OFL.txt`).
 pub const JETBRAINS_MONO_REGULAR: &[u8] =
@@ -31,9 +33,8 @@ pub const JETBRAINS_MONO_BOLD_ITALIC: &[u8] =
 pub const FONT_FAMILY: &str = DEFAULT_FONT_FAMILY;
 #[cfg(test)]
 pub const FONT_SIZE: f32 = 14.0;
-pub const TERMINAL_PADDING: f32 = 10.0;
-/// Slightly wider left inset to host the Warp-style block status gutter cleanly without shifting grid cols.
-pub const TERMINAL_LEFT_PADDING: f32 = 14.0;
+pub const TERMINAL_PADDING: f32 = 40.0;
+pub const TERMINAL_LEFT_PADDING: f32 = 44.0;
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
 
 /// Known font family presets shown in Settings and resolved without leaking heap memory.
@@ -157,6 +158,10 @@ pub struct TerminalSession {
     pub session_id: SessionId,
     emulator: TerminalEmulator,
     blocks: BlockTracker,
+    expanded_blocks: HashSet<BlockId>,
+    /// Block focused by explicit navigation (Ctrl+Up/Down, gutter click, "Mais"). New blocks
+    /// are auto-selected by the tracker, so selection alone does not show block actions.
+    focused_block: Option<BlockId>,
     cache: canvas::Cache,
 }
 
@@ -174,6 +179,8 @@ impl TerminalSession {
             session_id,
             emulator,
             blocks: BlockTracker::new(),
+            expanded_blocks: HashSet::new(),
+            focused_block: None,
             cache: canvas::Cache::new(),
         }
     }
@@ -187,6 +194,7 @@ impl TerminalSession {
 
     pub fn restore_blocks(&mut self, blocks: Vec<CommandBlock>) {
         self.blocks.restore_blocks(blocks);
+        self.expanded_blocks.clear();
         self.cache.clear();
     }
 
@@ -196,6 +204,22 @@ impl TerminalSession {
 
     pub fn blocks(&self) -> &BlockTracker {
         &self.blocks
+    }
+
+    pub fn is_block_expanded(&self, block_id: BlockId) -> bool {
+        self.expanded_blocks.contains(&block_id)
+    }
+
+    pub fn toggle_block_expanded(&mut self, block_id: BlockId) -> bool {
+        if self.expanded_blocks.contains(&block_id) {
+            self.expanded_blocks.remove(&block_id);
+            self.cache.clear();
+            false
+        } else {
+            self.expanded_blocks.insert(block_id);
+            self.cache.clear();
+            true
+        }
     }
 
     pub fn cache(&self) -> &canvas::Cache {
@@ -272,10 +296,28 @@ impl TerminalSession {
         }
     }
 
+    /// Block that shows its actions without hover (keyboard focus).
+    pub fn focused_block(&self) -> Option<BlockId> {
+        self.focused_block
+    }
+
+    /// Drops keyboard block focus (e.g. when the user types into the shell).
+    pub fn clear_block_focus(&mut self) {
+        if self.focused_block.take().is_some() {
+            self.cache.clear();
+        }
+    }
+
+    fn focus_selected_block(&mut self) {
+        self.focused_block = self.blocks.selected_block().map(|block| block.id);
+    }
+
     pub fn select_prev_block(&mut self) -> bool {
         let Some(block) = self.blocks.select_prev() else {
             return false;
         };
+        let id = block.id;
+        self.focused_block = Some(id);
         if let Some(line) = block.prompt_start_line.or(block.output_start_line) {
             self.emulator.scroll_to_abs_line(line);
         }
@@ -287,6 +329,8 @@ impl TerminalSession {
         let Some(block) = self.blocks.select_next() else {
             return false;
         };
+        let id = block.id;
+        self.focused_block = Some(id);
         if let Some(line) = block.prompt_start_line.or(block.output_start_line) {
             self.emulator.scroll_to_abs_line(line);
         }
@@ -296,12 +340,26 @@ impl TerminalSession {
 
     pub fn select_block_at_abs_line(&mut self, abs_line: i64) -> bool {
         let cursor_abs = self.emulator.cursor_abs_line();
-        if self.blocks.select_at_abs_line(abs_line, cursor_abs) {
-            self.cache.clear();
-            true
-        } else {
-            false
-        }
+        let changed = self.blocks.select_at_abs_line(abs_line, cursor_abs);
+        self.focus_selected_block();
+        self.cache.clear();
+        changed
+    }
+
+    pub fn has_running_block(&self) -> bool {
+        self.blocks
+            .blocks()
+            .iter()
+            .any(|block| block.status == orbit_core::BlockStatus::Running)
+    }
+
+    pub fn select_block_by_id(&mut self, block_id: BlockId) -> bool {
+        let cursor_abs = self.emulator.cursor_abs_line();
+        let Some(block) = self.blocks.block_by_id(block_id) else {
+            return false;
+        };
+        let (start, _) = orbit_term::block_visual_span(block, cursor_abs);
+        self.select_block_at_abs_line(start)
     }
 
     pub fn block_command(&self, block_id: BlockId) -> Option<String> {
@@ -337,6 +395,7 @@ impl TerminalSession {
     pub fn clear(&mut self) {
         self.emulator.clear_screen_and_scrollback();
         self.blocks.clear();
+        self.expanded_blocks.clear();
         self.cache.clear();
     }
 }

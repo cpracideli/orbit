@@ -14,7 +14,7 @@ use iced::widget::canvas::{Frame, Path, Stroke, Text as CanvasText};
 use iced::widget::text::{LineHeight, Shaping};
 use iced::window;
 use iced::{Color, Element, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector};
-use orbit_core::{BlockStatus, LinkDetector, SessionId, WorkspaceLinkContext};
+use orbit_core::{BlockId, BlockStatus, LinkDetector, SessionId, WorkspaceLinkContext};
 use orbit_term::{
     block_visual_span, encode_mouse_wheel_alt_scroll, point_to_viewport, AnsiColor, CellFlags,
     CursorShape, GridSize, NamedColor, Rgb, Scroll, SelectionType, Side, TermMode,
@@ -22,11 +22,9 @@ use orbit_term::{
 
 use super::input::{map_iced_key, KeyAction};
 use super::{TerminalAppearance, TerminalSession, TERMINAL_LEFT_PADDING, TERMINAL_PADDING};
-use crate::theme;
 
 const DOUBLE_CLICK_MS: u64 = 400;
 const WHEEL_LINES_PER_NOTCH: f32 = 3.0;
-const BLOCK_GAP_PX: f32 = 12.0;
 
 /// Events emitted by [`TerminalWidget`] back to [`crate::app::OrbitApp`].
 #[derive(Debug, Clone)]
@@ -34,6 +32,11 @@ pub enum TerminalEvent {
     Input(Vec<u8>),
     Copy,
     Paste,
+    ToggleBlockExpanded(BlockId),
+    /// The hovered block or action button changed; the cached geometry must be redrawn.
+    HoverChanged,
+    /// A button of the floating block action bar was clicked.
+    BlockAction(BlockId, BlockAction),
     Resize {
         cols: u16,
         rows: u16,
@@ -71,6 +74,8 @@ struct WidgetState {
     last_resized: Option<(SessionId, u16, u16)>,
     scroll_accum_y: f32,
     modifiers: keyboard::Modifiers,
+    hovered_block: Option<BlockId>,
+    hovered_action: Option<BlockAction>,
 }
 
 /// Custom Iced widget rendering a real `alacritty_terminal` grid via cached canvas geometry.
@@ -152,6 +157,53 @@ impl<'a, Message> TerminalWidget<'a, Message> {
         (col, row, side)
     }
 
+    fn set_hover(
+        &self,
+        state: &mut WidgetState,
+        block: Option<BlockId>,
+        action: Option<BlockAction>,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if state.hovered_block == block && state.hovered_action == action {
+            return;
+        }
+        state.hovered_block = block;
+        state.hovered_action = action;
+        shell.publish((self.on_event)(
+            self.session.session_id,
+            TerminalEvent::HoverChanged,
+        ));
+    }
+
+    /// Action button under `pos` (window coordinates) for the hovered or focused block.
+    fn action_at(
+        &self,
+        hovered: Option<BlockId>,
+        bounds: Rectangle,
+        pos: Point,
+    ) -> Option<(BlockId, BlockAction)> {
+        if !self.effective_blocks_mode() {
+            return None;
+        }
+        let target = focus_block_id(self.session, hovered)?;
+        let row_layout = BlockRowLayout::for_session(self.session, self.appearance.cell_height);
+        let visible = visible_blocks(self.session, &row_layout)
+            .into_iter()
+            .find(|visible| visible.block.id == target)?;
+        let actions = block_actions(visible.block.status);
+        let bar = action_bar_rect(
+            bounds.width,
+            visible.y_top,
+            self.appearance.cell_height,
+            actions.len(),
+        );
+        if bar.x <= TERMINAL_LEFT_PADDING + 80.0 {
+            return None;
+        }
+        action_hit_test(bar, actions, Point::new(pos.x - bounds.x, pos.y - bounds.y))
+            .map(|action| (target, action))
+    }
+
     fn maybe_publish_resize(
         &self,
         state: &mut WidgetState,
@@ -228,6 +280,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
             Event::Window(window::Event::Unfocused) => {
                 state.dragging = false;
                 state.modifiers = keyboard::Modifiers::empty();
+                self.set_hover(state, None, None, shell);
+                event::Status::Ignored
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                self.set_hover(state, None, None, shell);
                 event::Status::Ignored
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -236,7 +293,29 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(pos) = cursor.position_over(bounds) {
+                    if let Some((block_id, action)) =
+                        self.action_at(state.hovered_block, bounds, pos)
+                    {
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::BlockAction(block_id, action),
+                        ));
+                        return event::Status::Captured;
+                    }
+
                     let (col, row, side) = self.position_to_cell(bounds, pos);
+
+                    if self.effective_blocks_mode() {
+                        let row_layout =
+                            BlockRowLayout::for_session(self.session, self.appearance.cell_height);
+                        if let Some(block_id) = row_layout.disclosure_block_for_row(row) {
+                            shell.publish((self.on_event)(
+                                session_id,
+                                TerminalEvent::ToggleBlockExpanded(block_id),
+                            ));
+                            return event::Status::Captured;
+                        }
+                    }
 
                     // Ctrl+click (Cmd+click on macOS) opens path:line references in the editor.
                     if (state.modifiers.control() || state.modifiers.command())
@@ -305,6 +384,33 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     TerminalEvent::SelectionUpdate { col, row, side },
                 ));
                 event::Status::Captured
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                let hovered_block = if self.effective_blocks_mode() {
+                    cursor.position_over(bounds).and_then(|pos| {
+                        let (_, row, _) = self.position_to_cell(bounds, pos);
+                        // Empty space below the last row (or far from any row) hovers nothing.
+                        let row_layout =
+                            BlockRowLayout::for_session(self.session, self.appearance.cell_height);
+                        let row_top = TERMINAL_PADDING + row_layout.row_y(row);
+                        let local_y = pos.y - bounds.y;
+                        if local_y < row_top - BLOCK_PAD_TOP
+                            || local_y > row_top + self.appearance.cell_height + BLOCK_PAD_BOTTOM
+                        {
+                            return None;
+                        }
+                        let abs_line = self.session.emulator().viewport_row_to_abs_line(row);
+                        block_id_at_abs_line(self.session, abs_line)
+                    })
+                } else {
+                    None
+                };
+                let hovered_action = cursor
+                    .position_over(bounds)
+                    .and_then(|pos| self.action_at(hovered_block, bounds, pos))
+                    .map(|(_, action)| action);
+                self.set_hover(state, hovered_block, hovered_action, shell);
+                event::Status::Ignored
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
                 state.dragging = false;
@@ -411,8 +517,14 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) {
+        if let Some(pos) = cursor.position_over(layout.bounds()) {
             let state = tree.state.downcast_ref::<WidgetState>();
+            if self
+                .action_at(state.hovered_block, layout.bounds(), pos)
+                .is_some()
+            {
+                return mouse::Interaction::Pointer;
+            }
             if (state.modifiers.control() || state.modifiers.command()) && !state.modifiers.alt() {
                 mouse::Interaction::Pointer
             } else {
@@ -425,7 +537,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
 
     fn draw(
         &self,
-        _tree: &Tree,
+        tree: &Tree,
         renderer: &mut Renderer,
         _theme: &Theme,
         _style: &renderer::Style,
@@ -440,6 +552,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
 
         let effective_blocks = self.effective_blocks_mode();
         let appearance = self.appearance;
+        let state = tree.state.downcast_ref::<WidgetState>();
+        let hover = (state.hovered_block, state.hovered_action);
         let link_detector = self.link_detector;
         let link_context = self.link_context;
         let geometry = self.session.cache().draw(renderer, bounds.size(), |frame| {
@@ -451,6 +565,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 appearance,
                 link_detector,
                 link_context,
+                hover,
             );
         });
 
@@ -532,6 +647,7 @@ impl BgRun {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_terminal(
     frame: &mut Frame,
     session: &TerminalSession,
@@ -540,6 +656,7 @@ fn draw_terminal(
     appearance: TerminalAppearance,
     link_detector: &LinkDetector,
     link_context: &WorkspaceLinkContext,
+    hover: (Option<BlockId>, Option<BlockAction>),
 ) {
     let palette = appearance.palette();
     let default_bg_color = rgb_to_color(palette.default_bg);
@@ -559,7 +676,14 @@ fn draw_terminal(
 
     // Draw Warp-style block backgrounds, dividers, and colored left gutters behind terminal text.
     if blocks_mode {
-        draw_block_underlay(frame, session, size, appearance, &row_layout);
+        draw_block_underlay(
+            frame,
+            session,
+            size,
+            appearance,
+            &row_layout,
+            focus_block_id(session, hover.0),
+        );
     }
 
     let content = emu.renderable_content();
@@ -585,6 +709,9 @@ fn draw_terminal(
             continue;
         };
         let row = vp.line;
+        if row_layout.is_hidden_row(row) || row_layout.disclosure_block_for_row(row).is_some() {
+            continue;
+        }
         let col = vp.column.0;
         let cell = indexed.cell;
         let flags = cell.flags;
@@ -780,6 +907,10 @@ fn draw_terminal(
         prev.flush(frame, appearance);
     }
 
+    if blocks_mode {
+        draw_collapsed_output_labels(frame, appearance, &row_layout);
+    }
+
     // Underline detected smart links (URLs, AB#1234, #123, owner/repo#123, path:line, [[note]]).
     let link_underline_color = Color::from_rgba(
         appearance.tokens.accent.r,
@@ -874,9 +1005,9 @@ fn draw_terminal(
         }
     }
 
-    // Draw compact inline status/duration pills at top-right of each visible block header.
+    // Hover/focus background, metadata and the floating action bar go on top of the grid.
     if blocks_mode {
-        draw_block_badges(frame, session, size, appearance, &row_layout);
+        draw_block_overlay(frame, session, size, appearance, hover.0, hover.1);
     }
 
     // Draw subtle scrollback indicator bar when viewing scrollback history.
@@ -908,24 +1039,222 @@ fn block_has_grid_anchor(block: &orbit_core::CommandBlock) -> bool {
         || block.output_start_line.is_some()
 }
 
+fn block_id_at_abs_line(session: &TerminalSession, abs_line: i64) -> Option<BlockId> {
+    let cursor_abs = session.emulator().cursor_abs_line();
+    session
+        .blocks()
+        .blocks()
+        .iter()
+        .rev()
+        .filter(|block| block_has_grid_anchor(block))
+        .find(|block| {
+            let (start, end) = block_visual_span(block, cursor_abs);
+            (start..end).contains(&abs_line)
+        })
+        .map(|block| block.id)
+}
+
+/// Block that owns the hover/keyboard focus visuals: the hovered block, else the one focused by
+/// keyboard navigation.
+fn focus_block_id(session: &TerminalSession, hovered: Option<BlockId>) -> Option<BlockId> {
+    hovered.or_else(|| session.focused_block())
+}
+
+/// Lines of output that stay visible before a finished block collapses the rest.
+const COLLAPSE_OUTPUT_AFTER_LINES: i64 = 8;
+/// Block padding above the first and below the last grid row (`12 40 14 44` in the spec).
+const BLOCK_PAD_TOP: f32 = 12.0;
+const BLOCK_PAD_BOTTOM: f32 = 14.0;
+/// Visual distance between the last row of a block and the first row of the next one:
+/// bottom padding + 6px between blocks + top padding.
+const BLOCK_GAP_PX: f32 = BLOCK_PAD_BOTTOM + 6.0 + BLOCK_PAD_TOP;
+/// The 2px status gutter sits 22px from the panel's left edge.
+const BLOCK_GUTTER_X: f32 = 22.0;
+const BLOCK_GUTTER_W: f32 = 2.0;
+const ACTION_BUTTON_SIZE: f32 = 28.0;
+const ACTION_BAR_PADDING: f32 = 2.0;
+const ACTION_BAR_RIGHT_INSET: f32 = 28.0;
+const ACTION_ICON_SIZE: f32 = 14.0;
+
+/// Actions offered by the floating bar that appears on a hovered or focused block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockAction {
+    FixWithAgent,
+    Stop,
+    CopyCommand,
+    CopyOutput,
+    Rerun,
+    More,
+}
+
+impl BlockAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FixWithAgent => "Corrigir com agente",
+            Self::Stop => "Parar",
+            Self::CopyCommand => "Copiar comando",
+            Self::CopyOutput => "Copiar saída",
+            Self::Rerun => "Reexecutar",
+            Self::More => "Mais",
+        }
+    }
+}
+
+/// Buttons shown for a block, left to right.
+pub fn block_actions(status: BlockStatus) -> &'static [BlockAction] {
+    use BlockAction::*;
+    match status {
+        BlockStatus::Failed(_) => &[FixWithAgent, CopyCommand, CopyOutput, Rerun, More],
+        BlockStatus::Running | BlockStatus::Pending => &[Stop, CopyCommand, CopyOutput, More],
+        BlockStatus::Succeeded => &[CopyCommand, CopyOutput, Rerun, More],
+    }
+}
+
+/// Bar rectangle (frame coordinates) for a block whose header row starts at `header_y`.
+fn action_bar_rect(width: f32, header_y: f32, cell_height: f32, count: usize) -> Rectangle {
+    let bar_w = count as f32 * ACTION_BUTTON_SIZE + ACTION_BAR_PADDING * 2.0;
+    let bar_h = ACTION_BUTTON_SIZE + ACTION_BAR_PADDING * 2.0;
+    Rectangle {
+        x: (width - ACTION_BAR_RIGHT_INSET - bar_w).max(0.0),
+        y: header_y + cell_height / 2.0 - bar_h / 2.0,
+        width: bar_w,
+        height: bar_h,
+    }
+}
+
+fn action_button_rect(bar: Rectangle, index: usize) -> Rectangle {
+    Rectangle {
+        x: bar.x + ACTION_BAR_PADDING + index as f32 * ACTION_BUTTON_SIZE,
+        y: bar.y + ACTION_BAR_PADDING,
+        width: ACTION_BUTTON_SIZE,
+        height: ACTION_BUTTON_SIZE,
+    }
+}
+
+/// Maps a point (frame coordinates) to the action button under it.
+fn action_hit_test(bar: Rectangle, actions: &[BlockAction], point: Point) -> Option<BlockAction> {
+    actions
+        .iter()
+        .enumerate()
+        .find(|(index, _)| action_button_rect(bar, *index).contains(point))
+        .map(|(_, action)| *action)
+}
+
+/// Composites a translucent overlay token (`hover`, `sel`, `line-2`) over `base` in sRGB space.
+/// The GPU blends in linear light, which makes a 3.5% white wash look like ~17%; precomposing
+/// keeps the spec's values (e.g. `hover` over `bg` = `#16171A`).
+fn over(base: Color, overlay: Color) -> Color {
+    let a = overlay.a;
+    Color::from_rgb(
+        base.r + (overlay.r - base.r) * a,
+        base.g + (overlay.g - base.g) * a,
+        base.b + (overlay.b - base.b) * a,
+    )
+}
+
+/// `m:ss` clock used by the running-block metadata.
+fn running_clock(total_secs: i64) -> String {
+    let total_secs = total_secs.max(0);
+    format!("{}:{:02}", total_secs / 60, total_secs % 60)
+}
+
+struct VisibleBlock<'a> {
+    block: &'a orbit_core::CommandBlock,
+    /// Top of the first visible row (frame coordinates).
+    y_top: f32,
+    /// Bottom of the last visible row (frame coordinates).
+    y_bottom: f32,
+    header_visible: bool,
+}
+
+fn visible_blocks<'a>(
+    session: &'a TerminalSession,
+    row_layout: &BlockRowLayout,
+) -> Vec<VisibleBlock<'a>> {
+    let emu = session.emulator();
+    let (vp_top, vp_bot) = emu.viewport_abs_line_range();
+    let cursor_abs = emu.cursor_abs_line();
+    session
+        .blocks()
+        .blocks()
+        .iter()
+        .filter(|block| block_has_grid_anchor(block))
+        .filter_map(|block| {
+            let (start_abs, end_abs_excl) = block_visual_span(block, cursor_abs);
+            if end_abs_excl <= vp_top || start_abs >= vp_bot {
+                return None;
+            }
+            let vis_start = (start_abs.max(vp_top) - vp_top) as usize;
+            let vis_end = (end_abs_excl.min(vp_bot) - vp_top) as usize;
+            if vis_end <= vis_start {
+                return None;
+            }
+            let y_top = TERMINAL_PADDING + row_layout.row_y(vis_start);
+            let y_bottom = (TERMINAL_PADDING + row_layout.line_end_y(vp_top + vis_end as i64))
+                .max(y_top + row_layout.cell_height);
+            Some(VisibleBlock {
+                block,
+                y_top,
+                y_bottom,
+                header_visible: start_abs >= vp_top,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CollapsedOutput {
+    block_id: BlockId,
+    disclosure_line: i64,
+    end_line: i64,
+    hidden_lines: usize,
+}
+
+impl CollapsedOutput {
+    fn for_block(block: &orbit_core::CommandBlock) -> Option<Self> {
+        if !block.status.is_terminal() {
+            return None;
+        }
+        let start = block.output_start_line?;
+        let end = block.output_end_line?;
+        if end.saturating_sub(start) <= COLLAPSE_OUTPUT_AFTER_LINES {
+            return None;
+        }
+        let disclosure_line = start + COLLAPSE_OUTPUT_AFTER_LINES;
+        Some(Self {
+            block_id: block.id,
+            disclosure_line,
+            end_line: end,
+            hidden_lines: end.saturating_sub(disclosure_line) as usize,
+        })
+    }
+
+    fn hides(&self, abs_line: i64) -> bool {
+        abs_line > self.disclosure_line && abs_line < self.end_line
+    }
+}
+
+/// Maps emulator viewport rows to canvas y offsets in Blocks Mode: inserts the gap between
+/// blocks and folds the hidden part of collapsed outputs, without touching emulator rows.
 #[derive(Debug, Clone)]
 struct BlockRowLayout {
     viewport_top: i64,
     cell_height: f32,
     row_ys: Vec<f32>,
-    gap_boundaries: Vec<i64>,
-    total_gaps: usize,
+    hidden: Vec<bool>,
+    collapsed_outputs: Vec<CollapsedOutput>,
 }
 
 impl BlockRowLayout {
     fn linear(session: &TerminalSession, cell_height: f32) -> Self {
         let emu = session.emulator();
-        let (viewport_top, viewport_bottom) = emu.viewport_abs_line_range();
+        let (viewport_top, _) = emu.viewport_abs_line_range();
         Self::from_viewport(
             viewport_top,
-            viewport_bottom,
             usize::from(emu.size().rows),
             Vec::new(),
+            Vec::new(),
+            None,
             cell_height,
         )
     }
@@ -951,46 +1280,87 @@ impl BlockRowLayout {
                 (previous_end <= next_start).then_some(next_start)
             })
             .collect::<Vec<_>>();
-        // Keep emulator row coordinates and scrollback unchanged; only the canvas mapping moves.
+        let collapsed_outputs = session
+            .blocks()
+            .blocks()
+            .iter()
+            .filter(|block| !session.is_block_expanded(block.id))
+            .filter_map(CollapsedOutput::for_block)
+            .collect::<Vec<_>>();
+        let cursor_row = (cursor_abs >= viewport_top && cursor_abs < viewport_bottom)
+            .then(|| (cursor_abs - viewport_top) as usize);
         Self::from_viewport(
             viewport_top,
-            viewport_bottom,
             usize::from(emu.size().rows),
             gap_boundaries,
+            collapsed_outputs,
+            cursor_row,
             cell_height,
         )
     }
 
+    /// `cursor_row` is the last row that must stay on screen; when the gaps push it below the
+    /// viewport, every row moves up (the top rows scroll out, as in a normal terminal).
+    /// Without a visible cursor (scrolled into history) the last row is anchored instead.
     fn from_viewport(
         viewport_top: i64,
-        viewport_bottom: i64,
         rows: usize,
-        mut gap_boundaries: Vec<i64>,
+        gap_boundaries: Vec<i64>,
+        collapsed_outputs: Vec<CollapsedOutput>,
+        cursor_row: Option<usize>,
         cell_height: f32,
     ) -> Self {
-        gap_boundaries.sort_unstable();
-        gap_boundaries.dedup();
-        let total_gaps = gap_boundaries
-            .iter()
-            .filter(|&&boundary| boundary > viewport_top && boundary < viewport_bottom)
-            .count();
-        let row_ys = (0..rows)
-            .map(|row| {
-                let abs_line = viewport_top + row as i64;
-                let gaps_before = gap_boundaries
-                    .iter()
-                    .filter(|&&boundary| boundary > viewport_top && boundary <= abs_line)
-                    .count();
-                row as f32 * cell_height + (gaps_before as f32 - total_gaps as f32) * BLOCK_GAP_PX
+        let viewport_end = viewport_top + rows as i64;
+        // Only fold outputs whose "show more" row is on screen; otherwise the hidden rows
+        // could swallow the whole viewport with no way to expand them.
+        let collapsed_outputs = collapsed_outputs
+            .into_iter()
+            .filter(|output| {
+                output.disclosure_line >= viewport_top && output.disclosure_line < viewport_end
             })
-            .collect();
+            .collect::<Vec<_>>();
+
+        let mut row_ys = Vec::with_capacity(rows);
+        let mut hidden = Vec::with_capacity(rows);
+        let mut y = 0.0_f32;
+        let mut last_visible_y = 0.0_f32;
+        for row in 0..rows {
+            let abs_line = viewport_top + row as i64;
+            if collapsed_outputs
+                .iter()
+                .any(|output| output.hides(abs_line))
+            {
+                row_ys.push(last_visible_y);
+                hidden.push(true);
+                continue;
+            }
+            if row > 0 && gap_boundaries.contains(&abs_line) {
+                y += BLOCK_GAP_PX;
+            }
+            row_ys.push(y);
+            hidden.push(false);
+            last_visible_y = y;
+            y += cell_height;
+        }
+
+        let anchor_row = cursor_row.unwrap_or(rows.saturating_sub(1));
+        let anchor_bottom = row_ys
+            .get(anchor_row)
+            .map(|anchor_y| anchor_y + cell_height)
+            .unwrap_or(y);
+        let shift = (rows as f32 * cell_height - anchor_bottom).min(0.0);
+        if shift != 0.0 {
+            for row_y in &mut row_ys {
+                *row_y += shift;
+            }
+        }
 
         Self {
             viewport_top,
             cell_height,
             row_ys,
-            gap_boundaries,
-            total_gaps,
+            hidden,
+            collapsed_outputs,
         }
     }
 
@@ -1001,20 +1371,20 @@ impl BlockRowLayout {
         })
     }
 
+    /// Bottom edge of the row just before `abs_line` (exclusive end of a span).
     fn line_end_y(&self, abs_line: i64) -> f32 {
-        let row = (abs_line - self.viewport_top).max(0) as f32;
-        let gaps_before = self
-            .gap_boundaries
-            .iter()
-            .filter(|&&boundary| boundary > self.viewport_top && boundary < abs_line)
-            .count();
-        row * self.cell_height + (gaps_before as f32 - self.total_gaps as f32) * BLOCK_GAP_PX
+        let last_row = abs_line - 1 - self.viewport_top;
+        if last_row < 0 {
+            return self.row_y(0);
+        }
+        self.row_y(last_row as usize) + self.cell_height
     }
 
     fn row_for_y(&self, y: f32) -> usize {
         self.row_ys
             .iter()
             .enumerate()
+            .filter(|(row, _)| !self.is_hidden_row(*row))
             .min_by(|(_, a), (_, b)| {
                 (*a + self.cell_height / 2.0 - y)
                     .abs()
@@ -1023,13 +1393,17 @@ impl BlockRowLayout {
             .map(|(row, _)| row)
             .unwrap_or(0)
     }
-}
 
-fn block_status_color(status: BlockStatus, tokens: &theme::ThemeTokens) -> Color {
-    match status {
-        BlockStatus::Succeeded => tokens.success,
-        BlockStatus::Failed(_) => tokens.danger,
-        BlockStatus::Running | BlockStatus::Pending => tokens.accent,
+    fn is_hidden_row(&self, row: usize) -> bool {
+        self.hidden.get(row).copied().unwrap_or(false)
+    }
+
+    fn disclosure_block_for_row(&self, row: usize) -> Option<BlockId> {
+        let abs_line = self.viewport_top + row as i64;
+        self.collapsed_outputs
+            .iter()
+            .find(|output| abs_line == output.disclosure_line)
+            .map(|output| output.block_id)
     }
 }
 
@@ -1039,201 +1413,362 @@ fn draw_block_underlay(
     size: Size,
     appearance: TerminalAppearance,
     row_layout: &BlockRowLayout,
+    focus: Option<BlockId>,
 ) {
-    let emu = session.emulator();
-    let tracker = session.blocks();
-    let blocks = tracker.blocks();
-    if blocks.is_empty() {
-        return;
-    }
-
     let tokens = &appearance.tokens;
-    let (vp_top, vp_bot) = emu.viewport_abs_line_range();
-    let cursor_abs = emu.cursor_abs_line();
-    let selected_idx = tracker.selected_index();
-    let card_left = TERMINAL_LEFT_PADDING - 5.0;
-    let card_width = (size.width - card_left - 8.0).max(0.0);
-
-    for (idx, block) in blocks.iter().enumerate() {
-        if !block_has_grid_anchor(block) {
-            continue;
-        }
-        let (start_abs, end_abs_excl) = block_visual_span(block, cursor_abs);
-        if end_abs_excl <= vp_top || start_abs >= vp_bot {
-            continue;
-        }
-
-        let vis_start = (start_abs.max(vp_top) - vp_top) as usize;
-        let vis_end = (end_abs_excl.min(vp_bot) - vp_top) as usize;
-        if vis_end <= vis_start {
-            continue;
-        }
-
-        let y_top = TERMINAL_PADDING + row_layout.row_y(vis_start);
-        let end_abs = vp_top + vis_end as i64;
-        let y_bottom = TERMINAL_PADDING + row_layout.line_end_y(end_abs);
-        let height = y_bottom - y_top;
-        let is_selected = selected_idx == Some(idx);
-        let status_color = block_status_color(block.status, tokens);
-
-        // Calm card backdrop: a barely-there neutral surface; status is signalled by the
-        // 2px left bar and the EXIT pill, not by flooding the block with colour.
-        let neutral = |alpha: f32| {
-            if tokens.is_light {
-                Color::from_rgba(0.0, 0.0, 0.0, alpha)
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, alpha)
-            }
-        };
-        let is_failed = matches!(block.status, BlockStatus::Failed(_));
-        let bg_tint = if is_failed {
-            Color::from_rgba(
-                tokens.danger.r,
-                tokens.danger.g,
-                tokens.danger.b,
-                if is_selected { 0.06 } else { 0.045 },
-            )
-        } else if is_selected {
-            neutral(0.05)
-        } else {
-            neutral(if tokens.is_light { 0.02 } else { 0.03 })
-        };
-        let card_top = y_top;
-        let card_height = height.max(8.0);
-        let radius = 8.0_f32.min(card_height / 2.0);
-        if card_width > 0.0 {
-            let card = Path::rounded_rectangle(
-                Point::new(card_left, card_top),
-                Size::new(card_width, card_height),
-                radius.into(),
-            );
-            frame.fill(&card, bg_tint);
-            frame.stroke(
-                &card,
-                Stroke::default()
-                    .with_color(Color::from_rgba(
-                        tokens.border_subtle.r,
-                        tokens.border_subtle.g,
-                        tokens.border_subtle.b,
-                        if is_selected { 0.9 } else { 0.55 },
-                    ))
-                    .with_width(1.0),
+    for visible in visible_blocks(session, row_layout) {
+        if focus == Some(visible.block.id) {
+            // Hover/focus is the only block surface: a 3.5% ink wash across the panel width.
+            let top = visible.y_top - BLOCK_PAD_TOP;
+            let bottom = visible.y_bottom + BLOCK_PAD_BOTTOM;
+            let panel_bg = rgb_to_color(appearance.palette().default_bg);
+            frame.fill_rectangle(
+                Point::new(0.0, top),
+                Size::new(size.width, bottom - top),
+                over(panel_bg, tokens.hover),
             );
         }
-
-        // 2px semantic status bar on the card's left edge, inset from the rounded corners.
-        let bar_inset = (radius * 0.6).min(card_height / 4.0);
+        // Status lives in a 2px gutter only: error and running; success stays unmarked.
+        let color = match visible.block.status {
+            BlockStatus::Failed(_) => tokens.danger,
+            BlockStatus::Running | BlockStatus::Pending => tokens.accent,
+            BlockStatus::Succeeded => continue,
+        };
         frame.fill_rectangle(
-            Point::new(card_left, card_top + bar_inset),
-            Size::new(2.0, (card_height - bar_inset * 2.0).max(2.0)),
-            Color::from_rgba(
-                status_color.r,
-                status_color.g,
-                status_color.b,
-                if is_selected { 1.0 } else { 0.85 },
-            ),
+            Point::new(BLOCK_GUTTER_X, visible.y_top),
+            Size::new(BLOCK_GUTTER_W, visible.y_bottom - visible.y_top),
+            color,
         );
     }
 }
 
-fn draw_block_badges(
+fn draw_collapsed_output_labels(
+    frame: &mut Frame,
+    appearance: TerminalAppearance,
+    row_layout: &BlockRowLayout,
+) {
+    let tokens = &appearance.tokens;
+    let font_size = (appearance.font_size - 1.5).clamp(10.0, 12.0);
+    for output in &row_layout.collapsed_outputs {
+        let row = output.disclosure_line - row_layout.viewport_top;
+        if row < 0 || row >= row_layout.row_ys.len() as i64 {
+            continue;
+        }
+        let y = TERMINAL_PADDING + row_layout.row_y(row as usize);
+        let icon_size = 10.0;
+        let center = Point::new(
+            TERMINAL_LEFT_PADDING + icon_size / 2.0,
+            y + appearance.cell_height / 2.0,
+        );
+        draw_chevron_down(frame, center, icon_size, tokens.text_muted);
+        frame.fill_text(CanvasText {
+            content: format!("Mostrar mais {} linhas", output.hidden_lines),
+            position: Point::new(TERMINAL_LEFT_PADDING + icon_size + 6.0, y),
+            color: tokens.text_muted,
+            size: Pixels(font_size),
+            line_height: LineHeight::Absolute(Pixels(appearance.cell_height)),
+            font: appearance.font_for_style(false, false),
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Top,
+            shaping: Shaping::Advanced,
+        });
+    }
+}
+
+/// Block metadata and the floating action bar (which replaces the metadata of the focused
+/// block), drawn on top of the grid.
+fn draw_block_overlay(
     frame: &mut Frame,
     session: &TerminalSession,
     size: Size,
     appearance: TerminalAppearance,
-    row_layout: &BlockRowLayout,
+    hovered_block: Option<BlockId>,
+    hovered_action: Option<BlockAction>,
 ) {
-    if size.width < 260.0 {
+    if session.blocks().blocks().is_empty() {
         return;
     }
-
-    let emu = session.emulator();
-    let tracker = session.blocks();
-    let blocks = tracker.blocks();
-    if blocks.is_empty() {
-        return;
-    }
-
+    let row_layout = BlockRowLayout::for_session(session, appearance.cell_height);
     let tokens = &appearance.tokens;
-    let cell_h = appearance.cell_height;
+    let focus = focus_block_id(session, hovered_block);
     let now = Utc::now();
-    let (vp_top, vp_bot) = emu.viewport_abs_line_range();
-    let cursor_abs = emu.cursor_abs_line();
-    let selected_idx = tracker.selected_index();
+    let meta_size = (appearance.font_size - 1.5).clamp(10.0, 12.0);
 
-    for (idx, block) in blocks.iter().enumerate() {
-        if !block_has_grid_anchor(block) {
-            continue;
-        }
-        let (start_abs, _) = block_visual_span(block, cursor_abs);
-        if start_abs < vp_top || start_abs >= vp_bot {
-            continue;
-        }
-
-        let vis_row = (start_abs - vp_top) as usize;
-        let y_top = TERMINAL_PADDING + row_layout.row_y(vis_row);
-        let status_color = block_status_color(block.status, tokens);
-        let is_selected = selected_idx == Some(idx);
-
-        // Status/exit code lives in the pill; the duration is separate, plain muted text so
-        // "OK 0ms" is not crammed into one square box.
-        let badge_text = match block.status {
-            BlockStatus::Running | BlockStatus::Pending => "RUN".to_string(),
-            BlockStatus::Succeeded => "OK".to_string(),
-            BlockStatus::Failed(code) => format!("EXIT {code}"),
-        };
-        let duration_text = block.format_duration(now);
-
-        let pill_font_size = (appearance.font_size - 2.5).clamp(9.5, 13.0);
-        let char_w = pill_font_size * 0.62;
-        let pill_w = (badge_text.len() as f32 * char_w + 16.0).min(120.0);
-        let pill_h = (cell_h - 3.0).max(14.0);
-        let dur_w = duration_text.len() as f32 * char_w;
-        let pill_x = size.width - TERMINAL_PADDING - pill_w - 10.0;
-        let pill_y = y_top + 1.5;
-        let dur_x = pill_x - 8.0 - dur_w;
-
-        if dur_x < TERMINAL_LEFT_PADDING + 120.0 {
-            continue;
+    for visible in visible_blocks(session, &row_layout) {
+        let block = visible.block;
+        if focus == Some(block.id) {
+            let actions = block_actions(block.status);
+            let bar = action_bar_rect(
+                size.width,
+                visible.y_top,
+                appearance.cell_height,
+                actions.len(),
+            );
+            if bar.x > TERMINAL_LEFT_PADDING + 80.0 {
+                let hovered = hovered_block.and(hovered_action);
+                draw_action_bar(frame, bar, actions, appearance, hovered);
+                continue;
+            }
         }
 
-        let pill = Path::rounded_rectangle(
-            Point::new(pill_x, pill_y),
-            Size::new(pill_w, pill_h),
-            (pill_h / 2.0).into(),
-        );
-        frame.fill(
-            &pill,
-            Color::from_rgba(
-                status_color.r,
-                status_color.g,
-                status_color.b,
-                if is_selected { 0.20 } else { 0.13 },
+        if !visible.header_visible || size.width < 260.0 {
+            continue;
+        }
+        let (content, color) = match block.status {
+            BlockStatus::Succeeded => (block.format_duration(now), tokens.text_muted),
+            BlockStatus::Failed(code) => (
+                format!("exit {code} · {}", block.format_duration(now)),
+                tokens.danger,
             ),
-        );
+            BlockStatus::Running | BlockStatus::Pending => (
+                format!(
+                    "em execução · {}",
+                    running_clock(block.duration_at(now).num_seconds())
+                ),
+                tokens.accent,
+            ),
+        };
+        let right = size.width - TERMINAL_PADDING;
+        if matches!(block.status, BlockStatus::Running | BlockStatus::Pending) {
+            let text_w = content.chars().count() as f32 * meta_size * 0.6;
+            let center = Point::new(
+                right - text_w - 10.0,
+                visible.y_top + appearance.cell_height / 2.0,
+            );
+            draw_spinner(
+                frame,
+                center,
+                5.0,
+                now.timestamp_subsec_millis(),
+                tokens.accent,
+            );
+        }
         frame.fill_text(CanvasText {
-            content: badge_text,
-            position: Point::new(pill_x + 8.0, pill_y + 1.5),
-            color: status_color,
-            size: Pixels(pill_font_size),
-            line_height: LineHeight::Absolute(Pixels(pill_h - 2.0)),
-            font: appearance.font_for_style(true, false),
-            horizontal_alignment: alignment::Horizontal::Left,
-            vertical_alignment: alignment::Vertical::Top,
-            shaping: Shaping::Basic,
-        });
-        frame.fill_text(CanvasText {
-            content: duration_text,
-            position: Point::new(dur_x, pill_y + 1.5),
-            color: tokens.text_muted,
-            size: Pixels(pill_font_size),
-            line_height: LineHeight::Absolute(Pixels(pill_h - 2.0)),
+            content,
+            position: Point::new(right, visible.y_top),
+            color,
+            size: Pixels(meta_size),
+            line_height: LineHeight::Absolute(Pixels(appearance.cell_height)),
             font: appearance.font_for_style(false, false),
-            horizontal_alignment: alignment::Horizontal::Left,
+            horizontal_alignment: alignment::Horizontal::Right,
             vertical_alignment: alignment::Vertical::Top,
-            shaping: Shaping::Basic,
+            shaping: Shaping::Advanced,
         });
     }
+}
+
+fn draw_action_bar(
+    frame: &mut Frame,
+    bar: Rectangle,
+    actions: &[BlockAction],
+    appearance: TerminalAppearance,
+    hovered_action: Option<BlockAction>,
+) {
+    let tokens = &appearance.tokens;
+    let panel_bg = rgb_to_color(appearance.palette().default_bg);
+    let outline = Path::rounded_rectangle(
+        Point::new(bar.x + 0.5, bar.y + 0.5),
+        Size::new(bar.width - 1.0, bar.height - 1.0),
+        8.0.into(),
+    );
+    let ring = over(panel_bg, tokens.line2);
+    frame.fill(&outline, panel_bg);
+    frame.stroke(&outline, Stroke::default().with_color(ring).with_width(1.0));
+
+    let mut tooltip = None;
+    for (index, action) in actions.iter().enumerate() {
+        let rect = action_button_rect(bar, index);
+        let hovered = hovered_action == Some(*action);
+        if hovered {
+            frame.fill(
+                &Path::rounded_rectangle(rect.position(), rect.size(), 6.0.into()),
+                over(panel_bg, tokens.sel),
+            );
+            tooltip = Some((*action, rect));
+        }
+        let color = if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_muted
+        };
+        draw_action_icon(frame, *action, rect.center(), ACTION_ICON_SIZE, color);
+    }
+
+    if let Some((action, rect)) = tooltip {
+        let font_size = 11.5;
+        let label = action.label();
+        let width = label.chars().count() as f32 * font_size * 0.6 + 16.0;
+        let height = 24.0;
+        let x = (rect.center_x() - width / 2.0).min(bar.x + bar.width - width);
+        let y = bar.y + bar.height + 6.0;
+        let tip = Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 6.0.into());
+        frame.fill(&tip, tokens.raised);
+        frame.stroke(
+            &tip,
+            Stroke::default()
+                .with_color(over(tokens.raised, tokens.line2))
+                .with_width(1.0),
+        );
+        frame.fill_text(CanvasText {
+            content: label.to_string(),
+            position: Point::new(x + width / 2.0, y + height / 2.0),
+            color: tokens.text_primary,
+            size: Pixels(font_size),
+            line_height: LineHeight::Absolute(Pixels(height)),
+            font: appearance.font_for_style(false, false),
+            horizontal_alignment: alignment::Horizontal::Center,
+            vertical_alignment: alignment::Vertical::Center,
+            shaping: Shaping::Advanced,
+        });
+    }
+}
+
+/// Lucide-style stroke icons drawn on a 24-unit grid scaled to `size`.
+fn draw_action_icon(
+    frame: &mut Frame,
+    action: BlockAction,
+    center: Point,
+    size: f32,
+    color: Color,
+) {
+    let s = size / 24.0;
+    let p = |x: f32, y: f32| Point::new(center.x + (x - 12.0) * s, center.y + (y - 12.0) * s);
+    let stroke = Stroke::default()
+        .with_color(color)
+        .with_width(1.5)
+        .with_line_cap(iced::widget::canvas::LineCap::Round)
+        .with_line_join(iced::widget::canvas::LineJoin::Round);
+    let polyline = |points: &[(f32, f32)]| {
+        Path::new(|b| {
+            if let Some(&(x, y)) = points.first() {
+                b.move_to(p(x, y));
+            }
+            for &(x, y) in &points[1..] {
+                b.line_to(p(x, y));
+            }
+        })
+    };
+
+    match action {
+        BlockAction::CopyCommand => {
+            frame.stroke(
+                &Path::rounded_rectangle(
+                    p(8.0, 8.0),
+                    Size::new(14.0 * s, 14.0 * s),
+                    (2.0 * s).into(),
+                ),
+                stroke,
+            );
+            frame.stroke(
+                &polyline(&[
+                    (8.0, 16.0),
+                    (2.0, 16.0),
+                    (2.0, 2.0),
+                    (16.0, 2.0),
+                    (16.0, 8.0),
+                ]),
+                stroke,
+            );
+        }
+        BlockAction::CopyOutput => {
+            frame.stroke(
+                &Path::rounded_rectangle(
+                    p(5.0, 3.0),
+                    Size::new(14.0 * s, 18.0 * s),
+                    (2.0 * s).into(),
+                ),
+                stroke,
+            );
+            for (x2, y) in [(15.0, 9.0), (15.0, 13.0), (12.0, 17.0)] {
+                frame.stroke(&polyline(&[(9.0, y), (x2, y)]), stroke);
+            }
+        }
+        BlockAction::Rerun => {
+            frame.stroke(
+                &Path::new(|b| {
+                    b.arc(iced::widget::canvas::path::Arc {
+                        center: p(12.0, 12.0),
+                        radius: 9.0 * s,
+                        start_angle: iced::Radians(-3.0 * std::f32::consts::FRAC_PI_4),
+                        end_angle: iced::Radians(std::f32::consts::PI),
+                    });
+                }),
+                stroke,
+            );
+            frame.stroke(&polyline(&[(3.0, 3.0), (3.0, 8.0), (8.0, 8.0)]), stroke);
+        }
+        BlockAction::More => {
+            for x in [5.0, 12.0, 19.0] {
+                frame.fill(&Path::circle(p(x, 12.0), 1.6 * s.max(0.5)), color);
+            }
+        }
+        BlockAction::FixWithAgent => {
+            // Four-point sparkle plus a small cross, after Lucide "sparkles".
+            let (cx, cy, outer, inner) = (10.0, 13.0, 8.0, 2.2);
+            let star = (0..8)
+                .map(|i| {
+                    let angle =
+                        i as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
+                    let r = if i % 2 == 0 { outer } else { inner };
+                    (cx + r * angle.cos(), cy + r * angle.sin())
+                })
+                .chain(std::iter::once((cx, cy - outer)))
+                .collect::<Vec<_>>();
+            frame.stroke(&polyline(&star), stroke);
+            frame.stroke(&polyline(&[(19.0, 2.0), (19.0, 8.0)]), stroke);
+            frame.stroke(&polyline(&[(16.0, 5.0), (22.0, 5.0)]), stroke);
+        }
+        BlockAction::Stop => {
+            frame.stroke(
+                &Path::rounded_rectangle(
+                    p(6.0, 6.0),
+                    Size::new(12.0 * s, 12.0 * s),
+                    (2.0 * s).into(),
+                ),
+                stroke,
+            );
+        }
+    }
+}
+
+fn draw_chevron_down(frame: &mut Frame, center: Point, size: f32, color: Color) {
+    let half = size / 2.0;
+    let path = Path::new(|b| {
+        b.move_to(Point::new(center.x - half * 0.6, center.y - half * 0.25));
+        b.line_to(Point::new(center.x, center.y + half * 0.35));
+        b.line_to(Point::new(center.x + half * 0.6, center.y - half * 0.25));
+    });
+    frame.stroke(
+        &path,
+        Stroke::default()
+            .with_color(color)
+            .with_width(1.3)
+            .with_line_cap(iced::widget::canvas::LineCap::Round),
+    );
+}
+
+/// 3/4 ring whose rotation follows the clock; redrawn on every app tick.
+fn draw_spinner(frame: &mut Frame, center: Point, radius: f32, millis: u32, color: Color) {
+    let start = (millis as f32 / 1000.0) * std::f32::consts::TAU;
+    let faint = Color { a: 0.25, ..color };
+    frame.stroke(
+        &Path::circle(center, radius),
+        Stroke::default().with_color(faint).with_width(1.4),
+    );
+    frame.stroke(
+        &Path::new(|b| {
+            b.arc(iced::widget::canvas::path::Arc {
+                center,
+                radius,
+                start_angle: iced::Radians(start),
+                end_angle: iced::Radians(start + std::f32::consts::FRAC_PI_2 * 1.5),
+            });
+        }),
+        Stroke::default()
+            .with_color(color)
+            .with_width(1.4)
+            .with_line_cap(iced::widget::canvas::LineCap::Round),
+    );
 }
 
 #[cfg(test)]
@@ -1290,14 +1825,124 @@ mod tests {
     }
 
     #[test]
-    fn block_layout_inserts_twelve_pixel_gap_without_changing_one_line_card_height() {
-        let layout = BlockRowLayout::from_viewport(10, 14, 4, vec![12], 20.0);
-        let linear = BlockRowLayout::from_viewport(10, 14, 4, Vec::new(), 20.0);
+    fn block_layout_inserts_gap_and_keeps_last_row_anchored() {
+        let layout = BlockRowLayout::from_viewport(10, 4, vec![12], Vec::new(), None, 20.0);
+        let linear = BlockRowLayout::from_viewport(10, 4, Vec::new(), Vec::new(), None, 20.0);
 
+        assert_eq!(BLOCK_GAP_PX, 32.0);
         assert_eq!(linear.row_y(2), 40.0);
-        assert_eq!(layout.row_y(1), 8.0);
+        assert_eq!(layout.row_y(3), 60.0);
+        assert_eq!(layout.row_y(1), 20.0 - BLOCK_GAP_PX);
         assert_eq!(layout.row_y(2) - (layout.row_y(1) + 20.0), BLOCK_GAP_PX);
         assert_eq!(layout.row_y(3) - layout.row_y(2), 20.0);
         assert_eq!(layout.row_for_y(35.0), 2);
+    }
+
+    #[test]
+    fn block_layout_stays_top_aligned_while_cursor_fits() {
+        // Two blocks near the top of a fresh 10-row screen: the gap must not push row 0 up.
+        let layout = BlockRowLayout::from_viewport(0, 10, vec![2], Vec::new(), Some(3), 20.0);
+        assert_eq!(layout.row_y(0), 0.0);
+        assert_eq!(layout.row_y(2), 40.0 + BLOCK_GAP_PX);
+    }
+
+    #[test]
+    fn collapsed_output_folds_hidden_rows_into_disclosure_row() {
+        let output = CollapsedOutput {
+            block_id: BlockId::nil(),
+            disclosure_line: 5,
+            end_line: 15,
+            hidden_lines: 10,
+        };
+        let layout = BlockRowLayout::from_viewport(0, 20, Vec::new(), vec![output], Some(16), 20.0);
+        assert!(!layout.is_hidden_row(5));
+        assert!(layout.is_hidden_row(6));
+        assert!(layout.is_hidden_row(14));
+        assert!(!layout.is_hidden_row(15));
+        assert_eq!(layout.row_y(15), 6.0 * 20.0);
+        assert_eq!(layout.disclosure_block_for_row(5), Some(BlockId::nil()));
+        assert_ne!(layout.row_for_y(6.0 * 20.0 + 10.0), 10);
+
+        // Off-screen disclosure rows never hide on-screen output.
+        let scrolled = BlockRowLayout::from_viewport(8, 6, Vec::new(), vec![output], None, 20.0);
+        assert!((0..6).all(|row| !scrolled.is_hidden_row(row)));
+    }
+
+    #[test]
+    fn action_bar_hit_test_maps_positions_to_actions() {
+        let actions = block_actions(BlockStatus::Failed(2));
+        assert_eq!(actions[0], BlockAction::FixWithAgent);
+        let bar = action_bar_rect(1000.0, 100.0, 20.0, actions.len());
+        assert_eq!(bar.width, 5.0 * 28.0 + 4.0);
+        assert_eq!(bar.height, 32.0);
+        assert_eq!(bar.x + bar.width, 1000.0 - ACTION_BAR_RIGHT_INSET);
+        assert_eq!(bar.y, 94.0);
+
+        let center_of = |index: usize| action_button_rect(bar, index).center();
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(0)),
+            Some(BlockAction::FixWithAgent)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(1)),
+            Some(BlockAction::CopyCommand)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(2)),
+            Some(BlockAction::CopyOutput)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(3)),
+            Some(BlockAction::Rerun)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(4)),
+            Some(BlockAction::More)
+        );
+        // Bar padding, above the bar and left of it are not buttons.
+        assert_eq!(
+            action_hit_test(bar, actions, Point::new(bar.x + 1.0, bar.y + 16.0)),
+            None
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, Point::new(bar.x + 20.0, bar.y - 1.0)),
+            None
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, Point::new(bar.x - 5.0, bar.y + 16.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn block_actions_follow_block_status() {
+        assert_eq!(
+            block_actions(BlockStatus::Succeeded),
+            &[
+                BlockAction::CopyCommand,
+                BlockAction::CopyOutput,
+                BlockAction::Rerun,
+                BlockAction::More
+            ]
+        );
+        assert_eq!(block_actions(BlockStatus::Running)[0], BlockAction::Stop);
+        assert!(!block_actions(BlockStatus::Running).contains(&BlockAction::Rerun));
+        assert!(!block_actions(BlockStatus::Succeeded).contains(&BlockAction::FixWithAgent));
+    }
+
+    #[test]
+    fn overlay_tokens_are_precomposited_in_srgb() {
+        let bg = Color::from_rgb8(0x11, 0x12, 0x14);
+        let hover = over(bg, Color::from_rgba(1.0, 1.0, 1.0, 0.035));
+        let [r, g, b, a] = hover.into_rgba8();
+        assert_eq!((r, g, b, a), (0x19, 0x1A, 0x1C, 255));
+    }
+
+    #[test]
+    fn running_clock_formats_minutes_and_seconds() {
+        assert_eq!(running_clock(0), "0:00");
+        assert_eq!(running_clock(42), "0:42");
+        assert_eq!(running_clock(125), "2:05");
+        assert_eq!(running_clock(-3), "0:00");
     }
 }

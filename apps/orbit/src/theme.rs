@@ -1443,45 +1443,6 @@ pub fn sidebar_empty_card(theme: &Theme) -> container::Style {
     }
 }
 
-pub fn block_bar_container(status_color: Color) -> impl Fn(&Theme) -> container::Style {
-    move |theme| {
-        let t = tokens_from_theme(theme);
-        container::Style {
-            background: Some(Background::Color(with_alpha(
-                t.bg_surface,
-                t.panel_surface_alpha,
-            ))),
-            border: Border {
-                color: with_alpha(status_color, 0.35),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            text_color: Some(t.text_primary),
-            ..Default::default()
-        }
-    }
-}
-
-pub fn block_action_button(theme: &Theme, status: button::Status) -> button::Style {
-    let t = tokens_from_theme(theme);
-    let (bg, border_color) = match status {
-        button::Status::Hovered => (t.bg_surface_alt, t.border_strong),
-        button::Status::Pressed => (t.bg_surface_pressed, t.border_active),
-        _ => (t.bg_sidebar, t.border_subtle),
-    };
-
-    button::Style {
-        background: Some(Background::Color(bg)),
-        text_color: t.text_primary,
-        border: Border {
-            color: border_color,
-            width: 1.0,
-            radius: t.radius_xs().into(),
-        },
-        ..Default::default()
-    }
-}
-
 pub fn mode_badge_button(color: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let t = tokens_from_theme(theme);
