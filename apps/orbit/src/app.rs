@@ -6090,6 +6090,8 @@ impl OrbitApp {
             format!("Rascunho ao vivo: {}", self.active_theme_name)
         } else if self.preview_theme_id.is_some() {
             format!("Preview ao vivo: {}", self.active_theme_name)
+        } else if self.config.theme.is_system() {
+            format!("Sistema: {}", self.active_theme_name)
         } else {
             format!("Ativo: {}", self.active_theme_name)
         };
