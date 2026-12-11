@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-11
+
+### Added
+- **Configuracoes, tema "Sistema" (fatia 19)**: a terceira miniatura de tema deixa de ser um placeholder e passa a acompanhar o tema claro/escuro do sistema operacional. O modo `system` e persistido no mesmo campo `theme` do `config.toml` e resolvido ao vivo: claro mapeia para `orbit-light`, escuro para `orbit-dark`. Deteccao no Windows pelo registro `AppsUseLightTheme` e no Linux pelo portal/gsettings, com fallback seguro para escuro em qualquer falha ou ambiente sem desktop. Enquanto o modo Sistema esta ativo, a deteccao roda periodicamente fora do ciclo de `update`. O rotulo do estado mostra "Sistema: <tema>" quando o modo esta ativo.
+
 ## [0.16.0] - 2026-12-11
 
 ### Added
