@@ -3377,7 +3377,7 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let bar_h = Length::Fixed(theme::dim::TOPBAR_HEIGHT);
 
-        let logo = container(icons::icon(Icon::OrbitLogo, 18.0, tokens.text_primary))
+        let logo = container(icons::orbit_logo(18.0, tokens.text_primary))
             .width(Length::Fixed(theme::dim::RAIL_WIDTH))
             .height(bar_h)
             .center_x(Length::Fixed(theme::dim::RAIL_WIDTH))
@@ -4648,7 +4648,7 @@ impl OrbitApp {
     fn view_empty_state(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
 
-        let logo = icons::brand_ring(36.0, tokens.text_primary);
+        let logo = icons::orbit_logo(36.0, tokens.text_primary);
         let greeting = text(format!("{}, {}.", greeting_for_now(), welcome_user_name()))
             .size(28)
             .font(tokens.font_semibold())

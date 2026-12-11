@@ -1,4 +1,5 @@
 use std::f32::consts::FRAC_PI_2;
+use std::sync::OnceLock;
 
 use iced::widget::canvas::{self, path, Canvas, Frame, Geometry, LineCap, LineJoin, Path, Stroke};
 use iced::{Color, Element, Length, Point, Radians, Rectangle, Renderer, Size, Theme, Vector};
@@ -51,7 +52,6 @@ pub enum Icon {
     WindowMaximize,
     WindowRestore,
     Smartphone,
-    OrbitLogo,
 }
 
 #[cfg(test)]
@@ -101,7 +101,6 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::WindowMaximize,
     Icon::WindowRestore,
     Icon::Smartphone,
-    Icon::OrbitLogo,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -132,20 +131,156 @@ pub fn orbit_mark<'a, Message: 'a>(
     .into()
 }
 
-/// Minimal brand ring for the welcome screen: a thin stroked circle with a satellite dot
-/// on the upper-right edge (DESIGN-MINIMAL.md §4.3).
-pub fn brand_ring<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
-    Canvas::new(BrandRingCanvas { color })
+/// The Orbit brand logo (planet ring, chevron and orbital ring), traced from the
+/// approved artwork as a single path and filled with the theme color.
+///
+/// The path lives in `assets/icons/orbit-logo.path` (viewBox `0 0 100 100`) and the
+/// same geometry is exported as `assets/icons/orbit-logo.svg` (`currentColor`).
+pub fn orbit_logo<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
+    Canvas::new(OrbitLogoCanvas { color })
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .into()
 }
 
-struct BrandRingCanvas {
+/// One path command of the logo, in the 0..100 viewBox.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LogoCommand {
+    Move(f32, f32),
+    Line(f32, f32),
+    Cubic(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
+const ORBIT_LOGO_PATH: &str = include_str!("../../../assets/icons/orbit-logo.path");
+
+/// Parsed logo commands, computed once for the lifetime of the process.
+fn logo_commands() -> &'static [LogoCommand] {
+    static COMMANDS: OnceLock<Vec<LogoCommand>> = OnceLock::new();
+    COMMANDS.get_or_init(|| parse_logo_path(ORBIT_LOGO_PATH))
+}
+
+/// Parses the subset of SVG path syntax emitted by potrace (`M`, `m`, `L`, `l`, `C`, `c`, `Z`).
+fn parse_logo_path(data: &str) -> Vec<LogoCommand> {
+    let mut commands = Vec::new();
+    let mut tokens = PathTokens::new(data);
+    let mut cursor = (0.0_f32, 0.0_f32);
+    let mut start = cursor;
+    while let Some(token) = tokens.next_token() {
+        let (command, relative) = match token {
+            PathToken::Command('M') => ('M', false),
+            PathToken::Command('m') => ('M', true),
+            PathToken::Command('L') => ('L', false),
+            PathToken::Command('l') => ('L', true),
+            PathToken::Command('C') => ('C', false),
+            PathToken::Command('c') => ('C', true),
+            PathToken::Command('Z') | PathToken::Command('z') => {
+                commands.push(LogoCommand::Close);
+                cursor = start;
+                continue;
+            }
+            PathToken::Number(_) | PathToken::Command(_) => continue,
+        };
+        let mut first = true;
+        while let Some(values) = tokens.next_values(if command == 'C' { 6 } else { 2 }) {
+            let offset = if relative { cursor } else { (0.0, 0.0) };
+            if command == 'C' {
+                let value = LogoCommand::Cubic(
+                    values[0] + offset.0,
+                    values[1] + offset.1,
+                    values[2] + offset.0,
+                    values[3] + offset.1,
+                    values[4] + offset.0,
+                    values[5] + offset.1,
+                );
+                cursor = (values[4] + offset.0, values[5] + offset.1);
+                commands.push(value);
+            } else {
+                let point = (values[0] + offset.0, values[1] + offset.1);
+                cursor = point;
+                commands.push(if command == 'M' && first {
+                    start = point;
+                    LogoCommand::Move(point.0, point.1)
+                } else {
+                    LogoCommand::Line(point.0, point.1)
+                });
+            }
+            first = false;
+        }
+    }
+    commands
+}
+
+enum PathToken {
+    Command(char),
+    Number(f32),
+}
+
+struct PathTokens<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    /// Token read ahead while probing for the next number.
+    pending: Option<PathToken>,
+}
+
+impl<'a> PathTokens<'a> {
+    fn new(data: &'a str) -> Self {
+        Self {
+            chars: data.chars().peekable(),
+            pending: None,
+        }
+    }
+
+    fn next_token(&mut self) -> Option<PathToken> {
+        if let Some(token) = self.pending.take() {
+            return Some(token);
+        }
+        loop {
+            match self.chars.peek() {
+                Some(c) if c.is_whitespace() || *c == ',' => {
+                    self.chars.next();
+                }
+                Some(c) if c.is_ascii_alphabetic() => {
+                    return self.chars.next().map(PathToken::Command);
+                }
+                Some(_) => {
+                    let mut number = String::new();
+                    while let Some(c) = self.chars.peek() {
+                        if c.is_ascii_digit() || matches!(c, '.' | '-' | '+') {
+                            number.push(*c);
+                            self.chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    return number.parse().ok().map(PathToken::Number);
+                }
+                None => return None,
+            }
+        }
+    }
+
+    /// Reads up to `count` consecutive numbers, stopping (and preserving) the next command.
+    fn next_values(&mut self, count: usize) -> Option<[f32; 6]> {
+        let mut values = [0.0_f32; 6];
+        for slot in values.iter_mut().take(count) {
+            match self.next_token() {
+                Some(PathToken::Number(value)) => *slot = value,
+                Some(token) => {
+                    self.pending = Some(token);
+                    return None;
+                }
+                None => return None,
+            }
+        }
+        Some(values)
+    }
+}
+
+struct OrbitLogoCanvas {
     color: Color,
 }
 
-impl<Message> canvas::Program<Message> for BrandRingCanvas {
+impl<Message> canvas::Program<Message> for OrbitLogoCanvas {
     type State = ();
 
     fn draw(
@@ -158,22 +293,24 @@ impl<Message> canvas::Program<Message> for BrandRingCanvas {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let side = bounds.width.min(bounds.height);
-        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
-        let radius = side * 0.36;
-        let stroke = Stroke::default()
-            .with_color(self.color)
-            .with_width(1.5)
-            .with_line_cap(LineCap::Round);
-        frame.stroke(&Path::circle(center, radius), stroke);
+        let scale = side / 100.0;
+        let ox = (bounds.width - side) * 0.5;
+        let oy = (bounds.height - side) * 0.5;
+        let map = |x: f32, y: f32| Point::new(ox + x * scale, oy + y * scale);
 
-        // Satellite dot sits just outside the ring, like the title-bar brand mark.
-        let angle = -0.72_f32;
-        let dot_radius = radius * 1.3;
-        let dot = Point::new(
-            center.x + dot_radius * angle.cos(),
-            center.y + dot_radius * angle.sin(),
-        );
-        frame.fill(&Path::circle(dot, (side * 0.06).max(2.0)), self.color);
+        let path = Path::new(|builder| {
+            for command in logo_commands() {
+                match *command {
+                    LogoCommand::Move(x, y) => builder.move_to(map(x, y)),
+                    LogoCommand::Line(x, y) => builder.line_to(map(x, y)),
+                    LogoCommand::Cubic(x1, y1, x2, y2, x, y) => {
+                        builder.bezier_curve_to(map(x1, y1), map(x2, y2), map(x, y));
+                    }
+                    LogoCommand::Close => builder.close(),
+                }
+            }
+        });
+        frame.fill(&path, self.color);
         vec![frame.into_geometry()]
     }
 }
@@ -824,18 +961,6 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&body, stroke);
                 frame.stroke(&home, stroke);
             }
-            Icon::OrbitLogo => {
-                // Minimal brand mark: stroked orbit ring + satellite dot (24px grid scaled to 16)
-                let k = 16.0 / 24.0;
-                frame.stroke(
-                    &Path::circle(p(12.0 * k, 12.0 * k), 6.5 * k * scale),
-                    stroke.with_width((2.0 * k * scale * 1.1).max(1.4)),
-                );
-                frame.fill(
-                    &Path::circle(p(19.2 * k, 6.2 * k), 1.8 * k * scale),
-                    self.color,
-                );
-            }
             Icon::WindowMinimize => {
                 // Lucide `minus`
                 let line = Path::new(|b| {
@@ -945,8 +1070,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn orbit_logo_path_parses_into_closed_subpaths_inside_the_view_box() {
+        let commands = logo_commands();
+        assert!(
+            commands.len() > 10,
+            "logo path should trace several segments"
+        );
+        let closes = commands
+            .iter()
+            .filter(|c| **c == LogoCommand::Close)
+            .count();
+        assert_eq!(closes, 4, "closes={closes} total={}", commands.len());
+        let in_box = |value: f32| (-6.0..=106.0).contains(&value);
+        for command in commands {
+            match *command {
+                LogoCommand::Move(x, y) | LogoCommand::Line(x, y) => {
+                    assert!(
+                        in_box(x) && in_box(y),
+                        "point ({x}, {y}) outside the viewBox"
+                    );
+                }
+                LogoCommand::Cubic(x1, y1, x2, y2, x, y) => {
+                    assert!(
+                        [x1, y1, x2, y2, x, y].iter().all(|v| in_box(*v)),
+                        "cubic control point outside the viewBox"
+                    );
+                }
+                LogoCommand::Close => {}
+            }
+        }
+    }
+
+    #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 46);
+        assert_eq!(ALL_ICONS.len(), 45);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
