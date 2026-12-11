@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+### Changed
+- **Layout minimalista v2 (fatias 1 e 2)**:
+  - Novos tokens de tema (grafite, um acento) e janela sem decoração com barra de título própria de 40px e abas integradas.
+  - Blocos do terminal sem caixa: gutter, meta discreta (comando, pasta, duração; erro com `exit N` e traço lateral), saída longa recolhida com "Mostrar mais N linhas".
+  - Barra de ações flutuante no hover/foco do bloco: Copiar comando, Copiar saída, Reexecutar, Mais; "Corrigir com agente" em blocos com erro e "Parar" em blocos em execução.
+
+### Fixed
+- `less` e outros pagers usam a tela alternativa nas sessões do shell, abrindo em tela cheia em vez de virar bloco.
+
 ## [0.5.0] - 2026-12-10
 
 ### Added
