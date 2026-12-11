@@ -1545,6 +1545,16 @@ pub fn code_editor_style(theme: &Theme, _status: text_editor::Status) -> text_ed
     }
 }
 
+/// Transparent variant for the file editor: the current-line band is drawn underneath.
+pub fn code_editor_transparent_style(
+    theme: &Theme,
+    status: text_editor::Status,
+) -> text_editor::Style {
+    let mut style = code_editor_style(theme, status);
+    style.background = Background::Color(Color::TRANSPARENT);
+    style
+}
+
 pub fn editor_find_bar(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {

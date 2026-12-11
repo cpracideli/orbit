@@ -3666,39 +3666,36 @@ impl OrbitApp {
         let bar_padding = if compact_actions { [7, 10] } else { [7, 14] };
 
         if let Some(doc) = self.active_editor() {
-            let ws_name = ws.map(|w| w.name.as_str()).unwrap_or("Local");
             let ws_root = ws.map(|w| w.cwd.as_path());
             let rel_path = doc.display_path(ws_root);
             let (line0, col0) = doc.cursor_position();
             let dirty = doc.is_dirty();
             let show_line_ending = main_pane >= 720.0;
             let show_cursor_pos = main_pane >= 620.0;
-            let title_text = truncate_single_line(
-                &format!("{ws_name} / {}", doc.file_name()),
-                adaptive_title_chars(main_pane),
-            );
-            let path_text =
-                truncate_single_line(&shorten_cwd(&rel_path), adaptive_cwd_chars(main_pane));
-
-            let title_col = container(
-                column![
-                    text(title_text)
-                        .size(13)
+            let crumbs = breadcrumb_segments(&rel_path, adaptive_cwd_chars(main_pane));
+            let last = crumbs.len().saturating_sub(1);
+            let mut crumb_row = row![].spacing(4).align_y(Alignment::Center);
+            for (i, seg) in crumbs.into_iter().enumerate() {
+                if i > 0 {
+                    crumb_row = crumb_row.push(icons::icon(Icon::ChevronRight, 12.0, tokens.fg4));
+                }
+                crumb_row = crumb_row.push(if i == last {
+                    text(seg)
+                        .size(12.5)
                         .font(tokens.font_medium())
                         .color(tokens.text_primary)
-                        .wrapping(Wrapping::None),
-                    text(path_text)
-                        .size(11)
-                        .font(FONT_REGULAR)
+                        .wrapping(Wrapping::None)
+                } else {
+                    text(seg)
+                        .size(12.5)
+                        .font(tokens.font_regular())
                         .color(tokens.text_muted)
-                        .wrapping(Wrapping::None),
-                ]
-                .spacing(1),
-            )
-            .width(Length::Fill)
-            .clip(true);
+                        .wrapping(Wrapping::None)
+                });
+            }
+            let title_col = container(crumb_row).width(Length::Fill).clip(true);
 
-            let mut bar_row = row![icons::icon(Icon::File, 15.0, tokens.text_muted), title_col]
+            let mut bar_row = row![title_col]
                 .spacing(bar_spacing)
                 .align_y(Alignment::Center);
 
@@ -3728,7 +3725,7 @@ impl OrbitApp {
 
             let meta_text = |label: String| {
                 text(label)
-                    .size(10)
+                    .size(11.5)
                     .font(FONT_REGULAR)
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::None)
@@ -4252,10 +4249,25 @@ impl OrbitApp {
             .highlight(&doc.syntax_token, syntax_theme)
             .on_action(move |action| Message::EditorAction(file_id, action))
             .key_binding(editor_key_binding)
-            .style(theme::code_editor_style);
+            .style(theme::code_editor_transparent_style);
+
+        let band = crate::editor::CurrentLineBand {
+            cursor_line,
+            highlight_line: doc.highlight_line,
+            line_height: line_height_px,
+            padding_top,
+            height: editor_content_height(
+                doc.line_count(),
+                line_height_px,
+                padding_top,
+                padding_bottom,
+            ),
+            tokens,
+        }
+        .into_element();
 
         let editor_scroll = scrollable(
-            row![gutter, editor_widget]
+            row![gutter, stack![band, editor_widget]]
                 .width(Length::Fill)
                 .align_y(Alignment::Start),
         )
@@ -10901,6 +10913,44 @@ fn adaptive_cwd_chars(main_pane_width: f32) -> usize {
     ((main_pane_width - 360.0) / 7.0).clamp(20.0, 68.0) as usize
 }
 
+/// Splits a workspace-relative path into breadcrumb segments. When the joined path would
+/// exceed `max_chars`, leading directories collapse into a single "…" segment; the file
+/// name is always kept (middle-truncated only if it alone is too long).
+fn breadcrumb_segments(rel_path: &str, max_chars: usize) -> Vec<String> {
+    let mut parts: Vec<String> = rel_path
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
+    if parts.is_empty() {
+        return vec![rel_path.to_string()];
+    }
+    let width = |p: &[String]| -> usize {
+        p.iter().map(|s| s.chars().count()).sum::<usize>() + 3 * p.len().saturating_sub(1)
+    };
+    let mut collapsed = false;
+    while parts.len() > 1 && width(&parts) > max_chars {
+        if collapsed {
+            // remove the segment right after the ellipsis
+            if parts.len() > 2 {
+                parts.remove(1);
+            } else {
+                break;
+            }
+        } else {
+            parts.remove(0);
+            parts.insert(0, "\u{2026}".to_string());
+            collapsed = true;
+        }
+    }
+    if let Some(name) = parts.last_mut() {
+        if name.chars().count() > max_chars.max(8) {
+            *name = truncate_single_line(name, max_chars.max(8));
+        }
+    }
+    parts
+}
+
 fn truncate_single_line(raw: &str, max_chars: usize) -> String {
     let single: String = raw
         .lines()
@@ -11062,6 +11112,24 @@ fn palette_icon(category: &str) -> Icon {
 
 #[cfg(test)]
 mod tests {
+    use super::breadcrumb_segments;
+
+    #[test]
+    fn breadcrumb_keeps_all_segments_when_it_fits() {
+        assert_eq!(
+            breadcrumb_segments("src/ui/app.rs", 60),
+            vec!["src", "ui", "app.rs"]
+        );
+        assert_eq!(breadcrumb_segments("main.rs", 10), vec!["main.rs"]);
+    }
+
+    #[test]
+    fn breadcrumb_collapses_leading_dirs_but_keeps_file_name() {
+        let out = breadcrumb_segments("crates/orbit-ui/src/widgets/panel.rs", 22);
+        assert_eq!(out.first().map(String::as_str), Some("\u{2026}"));
+        assert_eq!(out.last().map(String::as_str), Some("panel.rs"));
+        assert!(out.len() < 5);
+    }
     use super::*;
 
     #[test]

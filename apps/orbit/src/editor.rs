@@ -571,6 +571,78 @@ pub fn gutter_width(line_count: usize, font_size: f32) -> f32 {
     (shown_digits * char_w + 22.0).ceil()
 }
 
+/// How a line is marked in the gutter / current-line band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineMark {
+    None,
+    /// Line holding the text cursor: `hover` background, number in fg-2.
+    Cursor,
+    /// Current search match (or jump target): accent tint.
+    Match,
+}
+
+/// Pure classification of a line: a search match wins over the plain cursor line.
+pub fn line_mark(line: usize, cursor_line: usize, highlight_line: Option<usize>) -> LineMark {
+    if highlight_line == Some(line) {
+        LineMark::Match
+    } else if line == cursor_line {
+        LineMark::Cursor
+    } else {
+        LineMark::None
+    }
+}
+
+/// Full-width canvas drawn *behind* the (transparent) `text_editor`, so the current-line
+/// background extends over the code and not only the gutter.
+pub struct CurrentLineBand {
+    pub cursor_line: usize,
+    pub highlight_line: Option<usize>,
+    pub line_height: f32,
+    pub padding_top: f32,
+    pub height: f32,
+    pub tokens: ThemeTokens,
+}
+
+impl CurrentLineBand {
+    pub fn into_element<'a, Message: 'a>(self) -> Element<'a, Message> {
+        let height = self.height;
+        Canvas::new(self)
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .into()
+    }
+}
+
+impl<Message> canvas::Program<Message> for CurrentLineBand {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let t = self.tokens;
+        let (line, color) = match self.highlight_line {
+            Some(l) => (
+                l,
+                Color::from_rgba(t.accent.r, t.accent.g, t.accent.b, 0.14),
+            ),
+            None => (self.cursor_line, t.hover),
+        };
+        let y = self.padding_top + line as f32 * self.line_height;
+        frame.fill_rectangle(
+            Point::new(0.0, y),
+            Size::new(bounds.width, self.line_height),
+            color,
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
 /// Monochrome vector canvas rendering synchronized line numbers, current-line highlight,
 /// and search-match indicators alongside the Iced `text_editor`.
 pub struct LineNumberGutter {
@@ -616,14 +688,6 @@ impl<Message> canvas::Program<Message> for LineNumberGutter {
         let mut frame = Frame::new(renderer, bounds.size());
         let t = self.tokens;
 
-        // Subtle gutter background + 1px right separator
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), t.bg_sidebar);
-        frame.fill_rectangle(
-            Point::new((bounds.width - 1.0).max(0.0), 0.0),
-            Size::new(1.0, bounds.height),
-            t.border_subtle,
-        );
-
         let lines = self.line_count.max(1);
         for line_idx in 0..lines {
             let y = self.padding_top + (line_idx as f32) * self.line_height;
@@ -631,38 +695,46 @@ impl<Message> canvas::Program<Message> for LineNumberGutter {
                 break;
             }
 
-            let is_cursor = line_idx == self.cursor_line;
-            let is_highlight = self.highlight_line == Some(line_idx);
+            let mark = line_mark(line_idx, self.cursor_line, self.highlight_line);
             let has_match = self.match_lines.binary_search(&line_idx).is_ok();
 
-            if is_highlight {
-                frame.fill_rectangle(
-                    Point::new(0.0, y),
-                    Size::new(bounds.width - 1.0, self.line_height),
-                    Color::from_rgba(t.accent.r, t.accent.g, t.accent.b, 0.22),
-                );
-                frame.fill_rectangle(
-                    Point::new(0.0, y),
-                    Size::new(2.5, self.line_height),
-                    t.accent,
-                );
-            } else if is_cursor {
-                frame.fill_rectangle(
-                    Point::new(0.0, y),
-                    Size::new(bounds.width - 1.0, self.line_height),
-                    Color::from_rgba(t.accent.r, t.accent.g, t.accent.b, 0.10),
-                );
+            match mark {
+                LineMark::Match => {
+                    frame.fill_rectangle(
+                        Point::new(0.0, y),
+                        Size::new(bounds.width, self.line_height),
+                        Color::from_rgba(t.accent.r, t.accent.g, t.accent.b, 0.14),
+                    );
+                    frame.fill_rectangle(
+                        Point::new(0.0, y),
+                        Size::new(2.0, self.line_height),
+                        t.accent,
+                    );
+                }
+                LineMark::Cursor => {
+                    frame.fill_rectangle(
+                        Point::new(0.0, y),
+                        Size::new(bounds.width, self.line_height),
+                        t.hover,
+                    );
+                }
+                LineMark::None => {}
             }
 
-            if has_match && !is_highlight {
+            if has_match && mark != LineMark::Match {
                 let dot_y = y + self.line_height * 0.5;
                 frame.fill(&CanvasPath::circle(Point::new(5.5, dot_y), 2.3), t.warning);
             }
 
-            let num_color = if is_highlight || is_cursor {
-                t.text_primary
-            } else {
-                t.text_muted
+            let (num_color, num_font) = match mark {
+                LineMark::None => (t.fg4, self.font),
+                LineMark::Cursor | LineMark::Match => (
+                    t.text_secondary,
+                    Font {
+                        weight: iced::font::Weight::Medium,
+                        ..self.font
+                    },
+                ),
             };
 
             frame.fill_text(CanvasText {
@@ -671,7 +743,7 @@ impl<Message> canvas::Program<Message> for LineNumberGutter {
                 color: num_color,
                 size: iced::Pixels((self.font_size - 1.0).max(10.0)),
                 line_height: LineHeight::Absolute(iced::Pixels(self.line_height)),
-                font: self.font,
+                font: num_font,
                 horizontal_alignment: alignment::Horizontal::Right,
                 vertical_alignment: alignment::Vertical::Center,
                 shaping: Shaping::Basic,
@@ -1008,6 +1080,14 @@ pub async fn pick_open_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn line_mark_prefers_match_over_cursor() {
+        assert_eq!(line_mark(3, 3, None), LineMark::Cursor);
+        assert_eq!(line_mark(3, 3, Some(3)), LineMark::Match);
+        assert_eq!(line_mark(2, 3, Some(3)), LineMark::None);
+        assert_eq!(line_mark(5, 3, Some(5)), LineMark::Match);
+    }
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
