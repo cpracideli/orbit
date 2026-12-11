@@ -466,6 +466,12 @@ struct PendingSessionRestore {
     blocks: Vec<CommandBlock>,
 }
 
+/// A project task runs in the focused session only when it is a live shell;
+/// otherwise (agent tab, no session) a new shell tab is opened first.
+fn needs_new_shell_tab(active_kind: Option<SessionKind>, has_pty: bool) -> bool {
+    !(active_kind == Some(SessionKind::Shell) && has_pty)
+}
+
 impl OrbitApp {
     pub fn new() -> (Self, Task<Message>) {
         let storage = OrbitStorage::default_store();
@@ -8690,12 +8696,10 @@ impl OrbitApp {
     /// Run a detected project task in the focused shell, opening a new shell tab in
     /// the workspace cwd when the active session is not a shell.
     fn run_project_task(&mut self, name: &str, command: &str) {
-        let active_is_shell = self.active_session_id().is_some_and(|sid| {
-            self.session_ref(sid)
-                .is_some_and(|s| s.kind == SessionKind::Shell)
-                && self.ptys.contains_key(&sid)
-        });
-        if !active_is_shell {
+        let active = self.active_session_id();
+        let kind = active.and_then(|sid| self.session_ref(sid).map(|s| s.kind));
+        let has_pty = active.is_some_and(|sid| self.ptys.contains_key(&sid));
+        if needs_new_shell_tab(kind, has_pty) {
             let cwd = self.active_workspace().map(|w| w.cwd.clone());
             match cwd {
                 Some(cwd) => self.open_new_tab_in_dir(SessionKind::Shell, cwd),
@@ -12500,6 +12504,15 @@ fn palette_icon(category: &str) -> Icon {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_task_opens_new_shell_tab_unless_active_is_live_shell() {
+        use super::{needs_new_shell_tab, SessionKind};
+        assert!(!needs_new_shell_tab(Some(SessionKind::Shell), true));
+        assert!(needs_new_shell_tab(Some(SessionKind::Shell), false));
+        assert!(needs_new_shell_tab(None, false));
+        assert!(needs_new_shell_tab(Some(SessionKind::Agent), true));
+    }
+
     use super::breadcrumb_segments;
 
     #[test]

@@ -72,7 +72,7 @@ fn npm_tasks(root: &Path, out: &mut Vec<ProjectTask>) {
         return;
     };
     let runner = npm_runner(root);
-    for name in scripts.keys() {
+    for name in scripts.keys().filter(|n| is_ident(n, true)) {
         let command = match runner {
             "yarn" => format!("yarn {name}"),
             r => format!("{r} run {name}"),
@@ -216,6 +216,14 @@ mod tests {
             assert!(tasks.iter().all(|t| t.source == TaskSource::Npm));
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn npm_scripts_with_unsafe_names_are_dropped() {
+        let pkg = r#"{"scripts":{"dev":"vite","a; rm -rf x":"evil","b$(id)":"x"}}"#;
+        let dir = fixture("unsafe", &[("package.json", pkg)]);
+        assert_eq!(cmds(&detect_tasks(&dir)), ["npm run dev"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -1165,6 +1165,53 @@ mod tests {
     }
 
     #[test]
+    fn same_named_tasks_from_different_sources_are_distinguishable() {
+        use orbit_core::TaskSource;
+        let mut palette = CommandPalette::new();
+        palette.set_project_tasks(&[
+            ProjectTask {
+                name: "build".into(),
+                command: "npm run build".into(),
+                source: TaskSource::Npm,
+            },
+            ProjectTask {
+                name: "build".into(),
+                command: "make build".into(),
+                source: TaskSource::Make,
+            },
+        ]);
+        palette.open();
+        palette.set_query("build".into());
+        let n = palette
+            .filtered_commands()
+            .iter()
+            .filter(|d| matches!(d.command, Command::RunProjectTask { .. }))
+            .count();
+        assert_eq!(n, 2);
+        palette.set_query("make".into());
+        let found: Vec<_> = palette
+            .filtered_commands()
+            .into_iter()
+            .filter_map(|d| match d.command {
+                Command::RunProjectTask { command, .. } => Some(command),
+                _ => None,
+            })
+            .collect();
+        // The palette matcher is fuzzy (subsequence), so the other source may still
+        // trail in the list; the searched source must come first.
+        assert_eq!(found.first().map(String::as_str), Some("make build"));
+        palette.set_query("npm".into());
+        let first = palette
+            .filtered_commands()
+            .into_iter()
+            .find_map(|d| match d.command {
+                Command::RunProjectTask { command, .. } => Some(command),
+                _ => None,
+            });
+        assert_eq!(first.as_deref(), Some("npm run build"));
+    }
+
+    #[test]
     fn palette_exposes_project_links_and_links_modal_command() {
         let mut palette = CommandPalette::new();
         palette.set_project_links(&[
