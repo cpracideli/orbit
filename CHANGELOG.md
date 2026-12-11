@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-11
+
+### Fixed
+- **Tarefas do projeto com dois-pontos (fatia 22)**: scripts do `package.json` com `:` e escopo (`test:unit`, `db:migrate`, `@app/build`) voltam a aparecer na paleta, com regra propria de validacao para npm que continua rejeitando espaco, `;`, `$` e backtick. O comando executado segue o gerenciador do lockfile (`npm run`/`yarn`).
+- **Busca por fonte na paleta (fatia 23)**: quando a busca do Ctrl+K contem o rotulo exato de uma fonte de tarefa (`npm`, `make`, `just`, `cargo`, sem diferenciar maiusculas), o grupo Tarefas passa a mostrar apenas as tarefas daquela fonte. Acoes, arquivos e agentes nao sao afetados; sem token de fonte o comportamento anterior continua.
+
 ## [0.18.0] - 2026-12-11
 
 ### Added
