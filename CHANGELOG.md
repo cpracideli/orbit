@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-10
+
+### Changed
+- **Novo logo Orbit**: planeta com chevron e anel orbital, vetorizado da arte aprovada e desenhado com a cor do tema (barra de título e boas-vindas, tema escuro e claro). Exportado também como `assets/icons/orbit-logo.svg` com `currentColor`.
+
 ## [0.7.0] - 2026-12-10
 
 ### Changed
