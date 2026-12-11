@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-11
+
+### Added
+- **Paleta de comandos Ctrl K (minimalista v2)**: campo de busca de 56px com indicador `Esc`, linhas de 40px, atalhos exibidos como texto, rodapé com dicas e prévia do tema no hover. Abertura em camada sobre a interface, sem pills nem contadores.
+
+### Fixed
+- **Pager no modo blocos**: programas que trocam para a tela alternativa (pager, `less`, `git log`) agora ocupam o terminal cru em vez de virar um bloco cinza gigante com `...skipping N line`. Os marcadores de bloco são ignorados durante a tela alternativa e o grid cru é rendido até o retorno aos blocos.
+- `LESSCHARSET=utf-8` aplicado quando o locale não anuncia UTF-8 e `PAGER`/`GIT_PAGER=cat` quando não há `less` no PATH, sem sobrescrever o que o usuário já definiu.
+
 ## [0.8.0] - 2026-12-10
 
 ### Changed
