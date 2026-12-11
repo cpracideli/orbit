@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-11
+
+### Added
+- **Tarefas do projeto na paleta Ctrl+K (fatia 20)**: a paleta ganha o grupo "Tarefas" com os scripts executaveis do projeto ativo descobertos em `package.json` (npm), `Cargo.toml` (cargo), `Makefile` e `justfile`. Cada tarefa mostra a fonte e o comando completo e executa no shell ativo, abrindo uma nova aba de shell quando o painel focado nao e um shell.
+
+### Fixed
+- **Tarefas do projeto na paleta, endurecimento (fatia 21)**: nomes de script do `package.json` passam pela mesma validacao de identificador usada para Makefile/justfile, descartando nomes invalidos em vez de injeta-los no comando. Tarefas com o mesmo nome em fontes diferentes (ex.: `build` no npm e no make) ficam distinguiveis na busca pelas keywords com o rotulo da fonte e o comando completo. A decisao de abrir nova aba foi extraida para `needs_new_shell_tab`, coberta por testes.
+
+
 ## [0.17.0] - 2026-12-11
 
 ### Added
