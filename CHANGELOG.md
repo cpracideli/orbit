@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
+### Added
+- **Orquestrador de modelos (fatia 13)**: registro e deteccao de providers no PATH (Claude, OpenAI/Codex, Gemini, Antigravity), seletor de provider ativo na tela do Orquestrador e preferencia `orchestrator_provider` persistida em `config.toml`.
+- **Modo AUTO, nucleo do planejamento (fatia 13b, parte 1)**: tiers Leve/Padrao/Pesado com mapeamento de modelo e esforco por provider, montagem de comando headless sem executar, prompt de planejamento em JSON e parser com validacao de ids, dependencias e ciclos.
+
 ## [0.12.0] - 2026-12-11
 
 ### Added
