@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-11
+
+### Added
+- **Controle remoto web (minimalista v2)**: novo frontend remoto com pareamento por código (visor 250x250 e fallback de câmera), início com bloco "Precisa de você" e terminal com teclas de 44px e composer de 52px; tokens dark/light e safe areas.
+- **Configurações › Aparência (minimalista v2)**: segmentado de densidade Confortável/Compacta com efeito imediato em blocos, explorador e listas, e toggle "Ações dos blocos sempre visíveis"; preferências persistidas em `config.toml` com compatibilidade retroativa.
+
 ## [0.11.0] - 2026-12-11
 
 ### Added
