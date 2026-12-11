@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-11
+
+### Added
+- **Explorador de arquivos (minimalista v2)**: painel de 244px sem fundo próprio e sem cabeçalho "ARQUIVOS"; árvore com linhas de altura fixa 28, indentação 16 e ações 24x24 visíveis apenas no hover. Status de git vira um ponto de 5px por arquivo, e criar/renomear acontece inline, sem card.
+- **"Mostrar menos" nos blocos expandidos**: rótulo com chevron para cima abaixo da última linha de saída longa expandida, recolhendo o bloco ao clique, com o mesmo estilo do "Mostrar mais".
+
 ## [0.9.0] - 2026-12-11
 
 ### Added
