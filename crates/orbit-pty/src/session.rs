@@ -13,6 +13,16 @@ use crate::integration::{
 };
 use crate::osc133::{Osc133Event, Osc133Parser};
 
+/// `less` options used when the user has not set `LESS`. Git's own default is `FRX`; the `X`
+/// stops `less` from switching to the alternate screen, so a pager opened by `git log` would be
+/// painted into the scrollback as if it were command output. Dropping it lets Blocks Mode hand
+/// the whole screen to the pager and return to blocks when it exits.
+const DEFAULT_LESS_OPTIONS: &str = "FR";
+
+fn less_options_override(current: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    current.is_none().then_some(DEFAULT_LESS_OPTIONS)
+}
+
 #[derive(Debug, Error)]
 pub enum PtyError {
     #[error("failed to open PTY: {0}")]
@@ -195,6 +205,11 @@ impl LocalPtySession {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        if config.shell_integration {
+            if let Some(less) = less_options_override(std::env::var_os("LESS").as_deref()) {
+                cmd.env("LESS", less);
+            }
+        }
         for (key, val) in &extra_env {
             cmd.env(key, val);
         }
@@ -420,6 +435,17 @@ mod tests {
         let cfg = ShellConfig::for_cwd_with_shell(".", Some("/bin/bash"));
         assert_eq!(cfg.program, "/bin/bash");
         assert!(cfg.shell_integration);
+    }
+
+    #[test]
+    fn less_defaults_keep_alternate_screen_and_respect_user_value() {
+        let option = less_options_override(None).expect("default when LESS is unset");
+        assert!(!option.contains('X'));
+        assert!(option.contains('R'));
+        assert_eq!(
+            less_options_override(Some(std::ffi::OsStr::new("-SRX"))),
+            None
+        );
     }
 
     #[test]
