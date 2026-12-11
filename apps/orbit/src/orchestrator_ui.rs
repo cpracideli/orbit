@@ -23,11 +23,24 @@ use orbit_core::orchestrator_history::{
 use orbit_core::{
     consolidate_results, dependency_levels, display_output_line, format_duration, headless_command,
     headless_result_text, initial_runs, is_finished, mark_skips, model_for, parse_plan,
-    planning_prompt, ready_batch, worktree_plan, AgentKind, OrchestratorProvider, Plan,
-    PlanSubtask, SubtaskRun, SubtaskState, TaskTier, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
+    planning_prompt, ready_batch, resolve_subtask_model, worktree_plan, AgentKind, ManualEntry,
+    ManualProfile, ModelChoice, OrchestratorMode, OrchestratorProvider, Plan, PlanSubtask,
+    SubtaskRun, SubtaskState, TaskTier, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 
 use crate::theme::ThemeTokens;
+
+/// Provider choice shown in the MANUAL pick lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderPick {
+    pub kind: AgentKind,
+}
+
+impl std::fmt::Display for ProviderPick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.kind.display_name())
+    }
+}
 
 /// Env var: path to a plan JSON used instead of calling the planner model
 /// (dev/screenshot mode only; no LLM is contacted).
@@ -70,9 +83,58 @@ pub struct RunnerConfig {
     pub cwd: PathBuf,
     pub fake_plan: Option<PathBuf>,
     pub fake_cmd: Option<String>,
+    /// MANUAL mode: tier table + per-subtask overrides. `None` = AUTO.
+    pub manual: Option<ManualSetup>,
+}
+
+/// MANUAL-mode selection data carried by a run.
+#[derive(Debug, Clone)]
+pub struct ManualSetup {
+    pub profile: ManualProfile,
+    /// Subtask id -> override chosen before execution.
+    pub overrides: HashMap<String, ManualEntry>,
+    /// Usable providers and the program that runs each.
+    pub programs: HashMap<AgentKind, PathBuf>,
 }
 
 impl RunnerConfig {
+    /// Switch this run to MANUAL mode. In fake mode every provider counts as
+    /// available so the table can be exercised without installed CLIs.
+    pub fn with_manual(
+        mut self,
+        profile: ManualProfile,
+        providers: &[OrchestratorProvider],
+    ) -> Self {
+        let mut programs: HashMap<AgentKind, PathBuf> = providers
+            .iter()
+            .filter(|p| p.available)
+            .map(|p| {
+                (
+                    p.kind,
+                    p.resolved_path
+                        .clone()
+                        .unwrap_or_else(|| PathBuf::from(p.kind.binary())),
+                )
+            })
+            .collect();
+        if self.is_fake() {
+            for &k in AgentKind::ALL {
+                programs
+                    .entry(k)
+                    .or_insert_with(|| PathBuf::from(k.binary()));
+            }
+        }
+        programs
+            .entry(self.kind)
+            .or_insert_with(|| self.program.clone());
+        self.manual = Some(ManualSetup {
+            profile,
+            overrides: HashMap::new(),
+            programs,
+        });
+        self
+    }
+
     /// Build from the active provider (or fake mode from the environment).
     /// Returns `None` when there is neither a provider nor a fake plan.
     pub fn resolve(active: Option<&OrchestratorProvider>, cwd: PathBuf) -> Option<Self> {
@@ -91,6 +153,7 @@ impl RunnerConfig {
                 cwd,
                 fake_plan,
                 fake_cmd,
+                manual: None,
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -99,6 +162,7 @@ impl RunnerConfig {
                 cwd,
                 fake_plan: Some(fp),
                 fake_cmd,
+                manual: None,
             }),
         }
     }
@@ -107,13 +171,33 @@ impl RunnerConfig {
         self.fake_plan.is_some() || self.fake_cmd.is_some()
     }
 
-    /// Model label for a tier (shown in nodes and the inspector).
-    pub fn model_label(&self, tier: TaskTier) -> String {
-        let m = model_for(self.kind, tier);
-        match m.effort {
-            Some(e) => format!("{} ({e})", m.model),
-            None => m.model,
+    /// Provider and model of a subtask: AUTO tier default, or in MANUAL the
+    /// override / profile entry.
+    pub fn resolve_model(&self, id: &str, tier: TaskTier) -> (AgentKind, ModelChoice) {
+        match &self.manual {
+            Some(m) => {
+                let available: Vec<AgentKind> = m.programs.keys().copied().collect();
+                resolve_subtask_model(
+                    OrchestratorMode::Manual,
+                    self.kind,
+                    Some(&m.profile),
+                    m.overrides.get(id),
+                    tier,
+                    &available,
+                )
+            }
+            None => (self.kind, model_for(self.kind, tier)),
         }
+    }
+
+    /// Model label for a subtask (shown in nodes and the inspector).
+    pub fn model_label(&self, id: &str, tier: TaskTier) -> String {
+        self.resolve_model(id, tier).1.to_string()
+    }
+
+    /// Override chosen for a subtask, if any (MANUAL mode).
+    pub fn override_for(&self, id: &str) -> Option<&ManualEntry> {
+        self.manual.as_ref().and_then(|m| m.overrides.get(id))
     }
 
     fn subtask_command(&self, t: &PlanSubtask) -> Command {
@@ -129,8 +213,20 @@ impl RunnerConfig {
                 .env("ORBIT_SUBTASK_PROMPT", &t.prompt);
             c
         } else {
-            let (_, args) = headless_command(self.kind, &model_for(self.kind, t.tier), &t.prompt);
-            let mut c = Command::new(&self.program);
+            let (kind, model) = self.resolve_model(&t.id, t.tier);
+            let (_, args) = headless_command(kind, &model, &t.prompt);
+            let program = self
+                .manual
+                .as_ref()
+                .and_then(|m| m.programs.get(&kind).cloned())
+                .unwrap_or_else(|| {
+                    if kind == self.kind {
+                        self.program.clone()
+                    } else {
+                        PathBuf::from(kind.binary())
+                    }
+                });
+            let mut c = Command::new(program);
             c.args(args);
             c
         }
@@ -414,6 +510,8 @@ fn spawn_subtask(
 pub enum Phase {
     Idle,
     Planning,
+    /// MANUAL mode: plan ready, waiting for the user to review and execute.
+    Review,
     Running,
     Finished,
     Stopped,
@@ -440,6 +538,7 @@ pub struct OrchestratorState {
     /// Where finished runs are written (overridable in tests).
     pub history_dir: PathBuf,
     view_models: HashMap<String, String>,
+    view_providers: HashMap<String, String>,
     view_provider: String,
     started_rfc: String,
     stopped: bool,
@@ -475,6 +574,7 @@ impl Default for OrchestratorState {
                 history_dir()
             },
             view_models: HashMap::new(),
+            view_providers: HashMap::new(),
             view_provider: String::new(),
             started_rfc: String::new(),
             stopped: false,
@@ -488,7 +588,7 @@ impl Default for OrchestratorState {
 
 impl OrchestratorState {
     pub fn is_active(&self) -> bool {
-        matches!(self.phase, Phase::Planning | Phase::Running)
+        matches!(self.phase, Phase::Planning | Phase::Review | Phase::Running)
     }
 
     /// Load persisted runs from `history_dir`.
@@ -501,13 +601,6 @@ impl OrchestratorState {
         self.viewing.is_some()
     }
 
-    pub fn provider_name(&self) -> String {
-        match &self.cfg {
-            Some(c) => c.provider_name.clone(),
-            None => self.view_provider.clone(),
-        }
-    }
-
     /// Model label shown for a subtask (live config or stored record).
     pub fn model_label(&self, id: &str, tier: TaskTier) -> String {
         if let Some(m) = self.view_models.get(id) {
@@ -515,7 +608,63 @@ impl OrchestratorState {
         }
         self.cfg
             .as_ref()
-            .map_or_else(String::new, |c| c.model_label(tier))
+            .map_or_else(String::new, |c| c.model_label(id, tier))
+    }
+
+    /// Provider display name of a subtask (live config or stored record).
+    pub fn subtask_provider_name(&self, id: &str, tier: TaskTier) -> String {
+        if let Some(p) = self.view_providers.get(id) {
+            return p.clone();
+        }
+        match &self.cfg {
+            Some(c) => c.resolve_model(id, tier).0.display_name().to_string(),
+            None => self.view_provider.clone(),
+        }
+    }
+
+    /// MANUAL override (provider/model) for a subtask; only before executing.
+    pub fn set_override(&mut self, id: &str, entry: ManualEntry) {
+        if self.phase != Phase::Review {
+            return;
+        }
+        if let Some(m) = self.cfg.as_mut().and_then(|c| c.manual.as_mut()) {
+            m.overrides.insert(id.to_string(), entry);
+        }
+    }
+
+    pub fn clear_override(&mut self, id: &str) {
+        if self.phase != Phase::Review {
+            return;
+        }
+        if let Some(m) = self.cfg.as_mut().and_then(|c| c.manual.as_mut()) {
+            m.overrides.remove(id);
+        }
+    }
+
+    /// Leave the review step and dispatch the plan.
+    pub fn confirm_run(&mut self) {
+        if self.phase != Phase::Review {
+            return;
+        }
+        let now = Instant::now();
+        self.phase = Phase::Running;
+        self.started_at = Some(now);
+        self.dispatch(now);
+    }
+
+    /// Drop a plan that was never executed, keeping the task text editable.
+    fn discard_review(&mut self) {
+        let task = self.task.clone();
+        self.new_generation();
+        self.plan = None;
+        self.runs.clear();
+        self.selected = None;
+        self.set_summary(None);
+        self.phase = Phase::Idle;
+        self.started_at = None;
+        self.finished_at = None;
+        self.task_input = task;
+        self.task.clear();
     }
 
     /// Id of the run highlighted in the sidebar.
@@ -534,6 +683,7 @@ impl OrchestratorState {
         self.new_generation();
         self.viewing = None;
         self.view_models.clear();
+        self.view_providers.clear();
         self.view_provider.clear();
         self.task_input.clear();
         self.task.clear();
@@ -558,6 +708,14 @@ impl OrchestratorState {
             .subtasks
             .iter()
             .map(|s| (s.id.clone(), s.model.clone()))
+            .collect();
+        self.view_providers = rec
+            .subtasks
+            .iter()
+            .filter_map(|s| {
+                let kind = AgentKind::from_id(s.provider.as_deref()?)?;
+                Some((s.id.clone(), kind.display_name().to_string()))
+            })
             .collect();
         self.view_provider = orbit_core::orchestrator_providers(&[])
             .iter()
@@ -621,7 +779,11 @@ impl OrchestratorState {
                     id: t.id.clone(),
                     title: run.map_or_else(|| t.title.clone(), |r| r.title.clone()),
                     tier: t.tier,
-                    model: cfg.model_label(t.tier),
+                    model: cfg.model_label(&t.id, t.tier),
+                    provider: cfg
+                        .manual
+                        .as_ref()
+                        .map(|_| cfg.resolve_model(&t.id, t.tier).0.id().to_string()),
                     changes_code: t.changes_code,
                     state: run.map_or(SubtaskState::Pending, |r| r.state),
                     output_tail: run.map(|r| r.output_tail.clone()).filter(|o| !o.is_empty()),
@@ -677,6 +839,7 @@ impl OrchestratorState {
         self.new_generation();
         self.viewing = None;
         self.view_models.clear();
+        self.view_providers.clear();
         self.view_provider.clear();
         self.stopped = false;
         self.started_rfc = chrono::Local::now().to_rfc3339();
@@ -719,6 +882,10 @@ impl OrchestratorState {
     /// ones Skipped; late events from killed processes are ignored.
     pub fn stop(&mut self) {
         if !self.is_active() {
+            return;
+        }
+        if self.phase == Phase::Review {
+            self.discard_review();
             return;
         }
         self.cancel.store(true, Ordering::SeqCst);
@@ -796,8 +963,12 @@ impl OrchestratorState {
                             self.runs = initial_runs(&plan);
                             self.selected = plan.subtasks.first().map(|t| t.id.clone());
                             self.plan = Some(plan);
-                            self.phase = Phase::Running;
-                            advance = true;
+                            if self.cfg.as_ref().is_some_and(|c| c.manual.is_some()) {
+                                self.phase = Phase::Review;
+                            } else {
+                                self.phase = Phase::Running;
+                                advance = true;
+                            }
                         }
                         Err(e) => {
                             self.phase = Phase::Error(e);
@@ -834,9 +1005,14 @@ impl OrchestratorState {
         }
     }
 
-    /// "3 de 5 etapas" style progress.
+    /// "3 de 5 etapas concluidas": only subtasks that finished successfully,
+    /// matching the persisted history (`OrchestratorRunRecord::progress`).
     pub fn progress(&self) -> (usize, usize) {
-        let done = self.runs.iter().filter(|r| r.state.is_terminal()).count();
+        let done = self
+            .runs
+            .iter()
+            .filter(|r| r.state == SubtaskState::Done)
+            .count();
         (done, self.runs.len())
     }
 
@@ -852,6 +1028,15 @@ impl OrchestratorState {
     pub fn selected_run(&self) -> Option<&SubtaskRun> {
         let id = self.selected.as_ref()?;
         self.runs.iter().find(|r| &r.id == id)
+    }
+
+    pub fn subtask_tier(&self, id: &str) -> Option<TaskTier> {
+        self.plan
+            .as_ref()?
+            .subtasks
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.tier)
     }
 
     pub fn selected_subtask(&self) -> Option<&PlanSubtask> {
@@ -1153,6 +1338,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             fake_plan: Some(plan.to_path_buf()),
             fake_cmd: Some(cmd.to_string()),
+            manual: None,
         }
     }
 
@@ -1226,6 +1412,180 @@ mod tests {
             Arc::new(|_, _| {}),
         );
         assert_eq!(code, None);
+    }
+
+    fn manual_profile() -> ManualProfile {
+        let mut p = ManualProfile::default_for(AgentKind::Claude);
+        p.set(
+            TaskTier::Heavy,
+            ManualEntry {
+                provider: "codex".into(),
+                model: "gpt-5".into(),
+                effort: Some("high".into()),
+            },
+        );
+        p
+    }
+
+    #[test]
+    fn manual_mode_reviews_plan_then_runs_with_override() {
+        let plan = write_plan(
+            "manual",
+            r#"{"subtasks":[
+                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Dois","prompt":"p2","tier":"heavy","depends_on":["1"]}
+            ]}"#,
+        );
+        let dir = std::env::temp_dir().join(format!("orbit-orch-manual-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut st = state_in(dir.clone());
+        let cfg =
+            fake_cfg(r#"echo "feito $ORBIT_SUBTASK_ID""#, &plan).with_manual(manual_profile(), &[]);
+        st.start(cfg, "tarefa".into(), Vec::new());
+        wait_until(&mut st, |s| s.phase == Phase::Review);
+        // Nothing is dispatched before the user confirms.
+        assert!(st.is_active());
+        assert_eq!(st.progress(), (0, 2));
+        assert!(st.runs.iter().all(|r| r.state == SubtaskState::Pending));
+        assert_eq!(st.model_label("1", TaskTier::Light), "haiku");
+        assert_eq!(st.model_label("2", TaskTier::Heavy), "gpt-5 (high)");
+        assert_eq!(st.subtask_provider_name("2", TaskTier::Heavy), "Codex CLI");
+
+        // Override on one subtask only; the profile stays untouched.
+        st.set_override(
+            "1",
+            ManualEntry {
+                provider: "agy".into(),
+                model: "gemini-omni-1.2-flash".into(),
+                effort: Some("low".into()),
+            },
+        );
+        assert_eq!(
+            st.model_label("1", TaskTier::Light),
+            "gemini-omni-1.2-flash (low)"
+        );
+        assert_eq!(st.model_label("2", TaskTier::Heavy), "gpt-5 (high)");
+        st.set_override(
+            "2",
+            st.cfg.as_ref().unwrap().override_for("1").unwrap().clone(),
+        );
+        st.clear_override("2");
+        assert!(st.cfg.as_ref().unwrap().override_for("2").is_none());
+
+        st.confirm_run();
+        wait_until(&mut st, |s| !s.is_active());
+        assert_eq!(st.progress(), (2, 2));
+        let rec = st.to_record().unwrap();
+        assert_eq!(rec.subtasks[0].provider.as_deref(), Some("agy"));
+        assert_eq!(rec.subtasks[1].provider.as_deref(), Some("codex"));
+        assert_eq!(rec.subtasks[1].model, "gpt-5 (high)");
+
+        // Reopened from history, per-subtask providers are shown.
+        let mut fresh = state_in(dir.clone());
+        fresh.open_record(&rec, Instant::now());
+        assert_eq!(
+            fresh.subtask_provider_name("1", TaskTier::Light),
+            "Antigravity (agy)"
+        );
+        // Overrides cannot change once the run left Review.
+        st.set_override(
+            "1",
+            ManualEntry::new(
+                AgentKind::Claude,
+                &model_for(AgentKind::Claude, TaskTier::Light),
+            ),
+        );
+        assert_eq!(
+            st.model_label("1", TaskTier::Light),
+            "gemini-omni-1.2-flash (low)"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_command_uses_override_provider_and_model() {
+        let mut cfg = RunnerConfig {
+            kind: AgentKind::Claude,
+            provider_name: "Claude Code".into(),
+            program: PathBuf::from("/usr/bin/claude"),
+            cwd: std::env::temp_dir(),
+            fake_plan: None,
+            fake_cmd: None,
+            manual: None,
+        };
+        let providers = orbit_core::orchestrator_providers(&[
+            orbit_core::DetectedAgent::new(AgentKind::Claude, Some("/usr/bin/claude".into())),
+            orbit_core::DetectedAgent::new(AgentKind::Codex, Some("/opt/codex".into())),
+        ]);
+        let t = PlanSubtask {
+            id: "9".into(),
+            title: "t".into(),
+            prompt: "faca".into(),
+            tier: TaskTier::Heavy,
+            reason: String::new(),
+            depends_on: vec![],
+            changes_code: false,
+        };
+        // AUTO: tier default of the active provider.
+        let c = cfg.subtask_command(&t);
+        assert_eq!(c.get_program(), "/usr/bin/claude");
+        assert!(c.get_args().any(|a| a == "opus"));
+
+        // MANUAL: profile sends Heavy to codex.
+        cfg = cfg.with_manual(manual_profile(), &providers);
+        let c = cfg.subtask_command(&t);
+        assert_eq!(c.get_program(), "/opt/codex");
+        let args: Vec<_> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args[0], "exec");
+        assert!(args.contains(&"gpt-5".to_string()));
+
+        // Override beats the profile; an uninstalled provider is ignored.
+        cfg.manual.as_mut().unwrap().overrides.insert(
+            "9".into(),
+            ManualEntry {
+                provider: "claude".into(),
+                model: "sonnet".into(),
+                effort: None,
+            },
+        );
+        let c = cfg.subtask_command(&t);
+        assert_eq!(c.get_program(), "/usr/bin/claude");
+        assert!(c.get_args().any(|a| a == "sonnet"));
+        cfg.manual.as_mut().unwrap().overrides.insert(
+            "9".into(),
+            ManualEntry {
+                provider: "gemini".into(),
+                model: "gemini-pro".into(),
+                effort: None,
+            },
+        );
+        // gemini not installed -> falls back to the profile entry (codex).
+        assert_eq!(cfg.subtask_command(&t).get_program(), "/opt/codex");
+    }
+
+    #[test]
+    fn discarding_a_reviewed_plan_returns_to_idle_keeping_the_task() {
+        let plan = write_plan(
+            "discard",
+            r#"{"subtasks":[{"id":"1","title":"Um","prompt":"p","tier":"light"}]}"#,
+        );
+        let dir = std::env::temp_dir().join(format!("orbit-orch-disc-{}", std::process::id()));
+        let mut st = state_in(dir.clone());
+        st.start(
+            fake_cfg("true", &plan).with_manual(manual_profile(), &[]),
+            "minha tarefa".into(),
+            Vec::new(),
+        );
+        wait_until(&mut st, |s| s.phase == Phase::Review);
+        st.stop();
+        assert_eq!(st.phase, Phase::Idle);
+        assert!(st.plan.is_none() && st.runs.is_empty());
+        assert_eq!(st.task_input, "minha tarefa");
+        assert!(st.history.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

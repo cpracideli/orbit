@@ -27,9 +27,10 @@ use orbit_core::{
     resolve_active_provider, resolve_existing_dir, save_as_new_theme, save_user_theme,
     suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig, BackgroundScope,
     BlockDensity, BlockId, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor,
-    LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession, PersistedState,
-    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus,
-    RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog, ThemeExportFormat,
+    LinkDetector, LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage,
+    OrchestratorMode, ParsedPathLink, PersistedSession, PersistedState, PersistedTab,
+    PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage,
+    ResolvedTheme, Session, SessionId, SessionKind, TaskTier, ThemeCatalog, ThemeExportFormat,
     ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID,
     MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
     SUPPORTED_BACKGROUND_EXTENSIONS,
@@ -51,7 +52,9 @@ use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::icons::{self, Icon};
 use crate::links::{normalize_web_url, open_url};
 use crate::notes_panel::NotesPanel;
-use crate::orchestrator_ui::{state_color, GraphCanvas, OrchestratorState, Phase, RunnerConfig};
+use crate::orchestrator_ui::{
+    state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
+};
 use crate::palette::{Command, CommandPalette, PaletteGroup};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::settings_ui;
@@ -192,6 +195,13 @@ pub enum Message {
     OpenAgentPicker,
     ToggleOrchestratorMenu,
     OrchestratorProviderSelected(String),
+    OrchestratorSetMode(OrchestratorMode),
+    OrchestratorProfileProvider(TaskTier, ProviderPick),
+    OrchestratorProfileModel(TaskTier, ModelChoice),
+    OrchestratorOverrideProvider(String, ProviderPick),
+    OrchestratorOverrideModel(String, ModelChoice),
+    OrchestratorOverrideClear(String),
+    OrchestratorConfirm,
     OrchestratorTaskInput(String),
     OrchestratorStart,
     OrchestratorTick,
@@ -1082,6 +1092,61 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
+            Message::OrchestratorSetMode(mode) => {
+                if !self.orchestrator.is_active() && self.config.orchestrator_mode != mode {
+                    self.config.orchestrator_mode = mode;
+                    self.persist_config();
+                }
+            }
+            Message::OrchestratorProfileProvider(tier, pick) => {
+                let mut profile = self.manual_profile();
+                profile.set(
+                    tier,
+                    ManualEntry::new(pick.kind, &orbit_core::model_for(pick.kind, tier)),
+                );
+                self.config.orchestrator_manual_profile = Some(profile);
+                self.persist_config();
+            }
+            Message::OrchestratorProfileModel(tier, model) => {
+                let mut profile = self.manual_profile();
+                let provider = profile.entry(tier).provider.clone();
+                profile.set(
+                    tier,
+                    ManualEntry {
+                        provider,
+                        model: model.model,
+                        effort: model.effort,
+                    },
+                );
+                self.config.orchestrator_manual_profile = Some(profile);
+                self.persist_config();
+            }
+            Message::OrchestratorOverrideProvider(id, pick) => {
+                if let Some(tier) = self.orchestrator.subtask_tier(&id) {
+                    let entry =
+                        ManualEntry::new(pick.kind, &orbit_core::model_for(pick.kind, tier));
+                    self.orchestrator.set_override(&id, entry);
+                }
+            }
+            Message::OrchestratorOverrideModel(id, model) => {
+                if let Some(tier) = self.orchestrator.subtask_tier(&id) {
+                    let kind = self
+                        .orchestrator
+                        .cfg
+                        .as_ref()
+                        .map(|c| c.resolve_model(&id, tier).0);
+                    if let Some(kind) = kind {
+                        self.orchestrator
+                            .set_override(&id, ManualEntry::new(kind, &model));
+                    }
+                }
+            }
+            Message::OrchestratorOverrideClear(id) => {
+                self.orchestrator.clear_override(&id);
+            }
+            Message::OrchestratorConfirm => {
+                self.orchestrator.confirm_run();
+            }
             Message::OrchestratorTaskInput(value) => {
                 self.orchestrator.task_input = value;
             }
@@ -1101,7 +1166,15 @@ impl OrbitApp {
                     .map(|w| w.cwd.clone())
                     .or_else(|| std::env::current_dir().ok())
                     .unwrap_or_else(|| PathBuf::from("."));
-                if let Some(cfg) = RunnerConfig::resolve(active.as_ref(), cwd) {
+                if let Some(mut cfg) = RunnerConfig::resolve(active.as_ref(), cwd) {
+                    if self.config.orchestrator_mode == OrchestratorMode::Manual {
+                        let profile = self
+                            .config
+                            .orchestrator_manual_profile
+                            .clone()
+                            .unwrap_or_else(|| ManualProfile::default_for(cfg.kind));
+                        cfg = cfg.with_manual(profile, &providers);
+                    }
                     self.orchestrator.start(cfg, task, providers);
                 }
             }
@@ -2163,6 +2236,8 @@ impl OrbitApp {
             let (done, total) = orch.progress();
             let meta = if total == 0 {
                 "planejando".to_string()
+            } else if orch.phase == Phase::Review {
+                "aguardando execução".to_string()
             } else {
                 format!("em andamento · {done} de {total} etapas")
             };
@@ -3887,6 +3962,9 @@ impl OrbitApp {
         // Header: title + status line (dot + phase · progress · time).
         let (dot_color, status_line) = match &orch.phase {
             Phase::Idle => match &active {
+                Some(p) if self.config.orchestrator_mode == OrchestratorMode::Manual => {
+                    (tokens.fg4, format!("Modo manual · planeja com {}", p.name))
+                }
                 Some(p) => (tokens.fg4, format!("Pronto para executar com {}", p.name)),
                 None if can_run => (tokens.fg4, "Modo de simulacao (plano fixo)".to_string()),
                 None => (
@@ -3901,6 +3979,13 @@ impl OrbitApp {
                     orch.cfg
                         .as_ref()
                         .map_or("o agente", |c| c.provider_name.as_str())
+                ),
+            ),
+            Phase::Review => (
+                tokens.accent,
+                format!(
+                    "Revise o plano · {} etapas · escolha o modelo de cada uma",
+                    orch.runs.len()
                 ),
             ),
             Phase::Error(_) => (tokens.danger, "Falha no planejamento".to_string()),
@@ -3925,7 +4010,7 @@ impl OrbitApp {
                     }
                     _ => tokens.danger,
                 };
-                let mut line = format!("{label} · {done} de {total} etapas");
+                let mut line = format!("{label} · {done} de {total} etapas concluídas");
                 if let Some(d) = orch.elapsed(now) {
                     line.push_str(&format!(" · {}", orbit_core::format_duration(d)));
                 }
@@ -3975,9 +4060,31 @@ impl OrbitApp {
                 .color(tokens.text_muted)
                 .into(),
         };
-        let header = row![title_col, selector]
-            .spacing(12)
-            .align_y(Alignment::Start);
+        let mode = self.config.orchestrator_mode;
+        let busy_now = orch.is_active();
+        let seg = |m: OrchestratorMode| -> Element<'_, Message> {
+            let on = mode == m;
+            button(ui_text(m.display_name(), tokens).size(12).color(if on {
+                tokens.text_primary
+            } else {
+                tokens.text_muted
+            }))
+            .padding([4, 10])
+            .style(theme::explorer_row_button(on))
+            .on_press_maybe((!busy_now).then_some(Message::OrchestratorSetMode(m)))
+            .into()
+        };
+        let segmented = row![seg(OrchestratorMode::Auto), seg(OrchestratorMode::Manual)]
+            .spacing(2)
+            .align_y(Alignment::Center);
+        let header = row![
+            title_col,
+            column![segmented, selector]
+                .spacing(6)
+                .align_x(Alignment::End)
+        ]
+        .spacing(12)
+        .align_y(Alignment::Start);
 
         let mut body = column![header].spacing(14).width(Length::Fill);
         if self.orchestrator_menu_open && !available.is_empty() {
@@ -4015,7 +4122,20 @@ impl OrbitApp {
                 .on_input(Message::OrchestratorTaskInput)
                 .on_submit(Message::OrchestratorStart);
         }
-        let action: Element<'_, Message> = if busy {
+        let action: Element<'_, Message> = if orch.phase == Phase::Review {
+            row![
+                button(ui_text("Descartar", tokens).size(12))
+                    .padding([8, 14])
+                    .style(theme::secondary_button)
+                    .on_press(Message::OrchestratorStop),
+                button(ui_text("Executar", tokens).size(12))
+                    .padding([8, 14])
+                    .style(theme::primary_button)
+                    .on_press(Message::OrchestratorConfirm),
+            ]
+            .spacing(8)
+            .into()
+        } else if busy {
             button(
                 row![
                     icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
@@ -4066,6 +4186,10 @@ impl OrbitApp {
                     .size(11.5)
                     .color(tokens.danger),
             );
+        }
+
+        if mode == OrchestratorMode::Manual && matches!(orch.phase, Phase::Idle | Phase::Error(_)) {
+            body = body.push(self.view_orchestrator_profile());
         }
 
         let graph = GraphCanvas::from_state(
@@ -4137,6 +4261,62 @@ impl OrbitApp {
         }
     }
 
+    /// MANUAL tier table: one line per tier with provider and model pickers.
+    fn view_orchestrator_profile(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let profile = self.manual_profile();
+        let picks = self.manual_provider_picks();
+        let mut col = column![row![
+            text("PERFIL MANUAL")
+                .size(10)
+                .font(tokens.font_semibold())
+                .color(tokens.text_muted)
+                .width(Length::Fill),
+            ui_text("salvo automaticamente", tokens)
+                .size(11)
+                .color(tokens.text_muted),
+        ]
+        .align_y(Alignment::Center)]
+        .spacing(6);
+        for &tier in TaskTier::ALL {
+            let entry = profile.entry(tier);
+            let resolved = entry.resolved();
+            let kind = resolved.as_ref().map(|(k, _)| *k);
+            let provider_pick = pick_list(
+                picks.clone(),
+                kind.map(|kind| ProviderPick { kind }),
+                move |p| Message::OrchestratorProfileProvider(tier, p),
+            )
+            .text_size(12)
+            .padding([5, 8])
+            .width(Length::Fixed(150.0))
+            .style(theme::settings_pick_list);
+            let model_pick = pick_list(
+                orbit_core::model_options(kind.unwrap_or(AgentKind::Claude)),
+                resolved.map(|(_, m)| m),
+                move |m| Message::OrchestratorProfileModel(tier, m),
+            )
+            .text_size(12)
+            .padding([5, 8])
+            .width(Length::Fixed(190.0))
+            .style(theme::settings_pick_list);
+            col = col.push(horizontal_rule(1).style(theme::hairline_rule));
+            col = col.push(
+                row![
+                    ui_text(tier.display_name(), tokens)
+                        .size(12.5)
+                        .color(tokens.text_secondary)
+                        .width(Length::Fixed(64.0)),
+                    provider_pick,
+                    model_pick,
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        }
+        container(col).max_width(480).into()
+    }
+
     fn view_orchestrator_inspector(&self) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
         let orch = &self.orchestrator;
@@ -4172,6 +4352,74 @@ impl OrbitApp {
             sub.reason.clone()
         };
         let tail = orbit_core::tail_lines(&run.output_tail, 14);
+        let editable =
+            orch.phase == Phase::Review && orch.cfg.as_ref().is_some_and(|c| c.manual.is_some());
+        let mut details = column![kv("Status", status, false)].spacing(10);
+        if editable {
+            let cfg = orch.cfg.as_ref();
+            let (kind, model) = cfg.map_or(
+                (
+                    AgentKind::Claude,
+                    orbit_core::model_for(AgentKind::Claude, sub.tier),
+                ),
+                |c| c.resolve_model(&sub.id, sub.tier),
+            );
+            let sid = sub.id.clone();
+            let sid2 = sub.id.clone();
+            let label = |k: &'static str| {
+                ui_text(k, tokens)
+                    .size(12)
+                    .color(tokens.text_muted)
+                    .width(Length::Fixed(84.0))
+            };
+            let provider_pick = pick_list(
+                self.manual_provider_picks(),
+                Some(ProviderPick { kind }),
+                move |p| Message::OrchestratorOverrideProvider(sid.clone(), p),
+            )
+            .text_size(12)
+            .padding([5, 8])
+            .width(Length::Fill)
+            .style(theme::settings_pick_list);
+            let model_pick = pick_list(orbit_core::model_options(kind), Some(model), move |m| {
+                Message::OrchestratorOverrideModel(sid2.clone(), m)
+            })
+            .text_size(12)
+            .padding([5, 8])
+            .width(Length::Fill)
+            .style(theme::settings_pick_list);
+            details = details
+                .push(row![label("Provider"), provider_pick].align_y(Alignment::Center))
+                .push(row![label("Modelo"), model_pick].align_y(Alignment::Center));
+            if orch
+                .cfg
+                .as_ref()
+                .and_then(|c| c.override_for(&sub.id))
+                .is_some()
+            {
+                details = details.push(
+                    button(
+                        ui_text("Restaurar padrão do perfil", tokens)
+                            .size(11.5)
+                            .color(tokens.text_secondary),
+                    )
+                    .padding([3, 6])
+                    .style(theme::chrome_ghost_button)
+                    .on_press(Message::OrchestratorOverrideClear(sub.id.clone())),
+                );
+            }
+        } else {
+            details = details
+                .push(kv(
+                    "Provider",
+                    orch.subtask_provider_name(&sub.id, sub.tier),
+                    false,
+                ))
+                .push(kv("Modelo", orch.model_label(&sub.id, sub.tier), true));
+        }
+        details = details
+            .push(kv("Tier", sub.tier.display_name().to_string(), false))
+            .push(kv("Duração", duration, false));
         let mut col = column![
             row![
                 container(Space::new(7, 7))
@@ -4183,14 +4431,7 @@ impl OrbitApp {
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            column![
-                kv("Status", status, false),
-                kv("Provider", orch.provider_name(), false),
-                kv("Modelo", orch.model_label(&sub.id, sub.tier), true),
-                kv("Tier", sub.tier.display_name().to_string(), false),
-                kv("Duração", duration, false),
-            ]
-            .spacing(10),
+            details,
             column![
                 ui_text("Por que este modelo", tokens)
                     .size(11.5)
@@ -4230,31 +4471,45 @@ impl OrbitApp {
             .height(Length::Fill),
         );
         let busy = orch.is_active();
-        let footer = row![
-            button(
-                row![
-                    icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
-                    ui_text("Parar", tokens).size(12),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([7, 12])
-            .style(theme::secondary_button)
-            .on_press_maybe(busy.then_some(Message::OrchestratorStop)),
-            button(
-                row![
-                    icons::icon(Icon::Refresh, 12.0, tokens.text_primary),
-                    ui_text("Reexecutar", tokens).size(12),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([7, 12])
-            .style(theme::secondary_button)
-            .on_press_maybe((!busy).then_some(Message::OrchestratorRerun)),
-        ]
-        .spacing(8);
+        let footer = if orch.phase == Phase::Review {
+            row![
+                button(ui_text("Descartar", tokens).size(12))
+                    .padding([7, 12])
+                    .style(theme::secondary_button)
+                    .on_press(Message::OrchestratorStop),
+                button(ui_text("Executar", tokens).size(12))
+                    .padding([7, 12])
+                    .style(theme::primary_button)
+                    .on_press(Message::OrchestratorConfirm),
+            ]
+            .spacing(8)
+        } else {
+            row![
+                button(
+                    row![
+                        icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
+                        ui_text("Parar", tokens).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press_maybe(busy.then_some(Message::OrchestratorStop)),
+                button(
+                    row![
+                        icons::icon(Icon::Refresh, 12.0, tokens.text_primary),
+                        ui_text("Reexecutar", tokens).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press_maybe((!busy).then_some(Message::OrchestratorRerun)),
+            ]
+            .spacing(8)
+        };
         col = col.push(footer);
         Some(
             container(col.height(Length::Fill))
@@ -7789,6 +8044,33 @@ impl OrbitApp {
         self.write_to_pty(session_id, input);
         self.persist_state();
         Ok(session_id)
+    }
+
+    /// Saved MANUAL table, or the active provider's defaults.
+    fn manual_profile(&self) -> ManualProfile {
+        self.config
+            .orchestrator_manual_profile
+            .clone()
+            .unwrap_or_else(|| {
+                let providers = orchestrator_providers(&self.detected_agents);
+                let kind = resolve_active_provider(
+                    &providers,
+                    self.config.orchestrator_provider.as_deref(),
+                )
+                .map_or(AgentKind::Claude, |p| p.kind);
+                ManualProfile::default_for(kind)
+            })
+    }
+
+    /// Providers offered in MANUAL pick lists (all of them in fake/dev mode).
+    fn manual_provider_picks(&self) -> Vec<ProviderPick> {
+        let fake =
+            std::env::var_os(crate::orchestrator_ui::FAKE_PLAN_ENV).is_some_and(|v| !v.is_empty());
+        orchestrator_providers(&self.detected_agents)
+            .into_iter()
+            .filter(|p| p.available || fake)
+            .map(|p| ProviderPick { kind: p.kind })
+            .collect()
     }
 
     fn persist_config(&self) {

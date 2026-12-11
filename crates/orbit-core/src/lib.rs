@@ -4,6 +4,7 @@ pub mod links;
 pub mod notes;
 pub mod orchestrator;
 pub mod orchestrator_history;
+pub mod orchestrator_manual;
 pub mod orchestrator_plan;
 pub mod orchestrator_run;
 pub mod remote;
@@ -44,6 +45,9 @@ pub use orchestrator::{orchestrator_providers, resolve_active_provider, Orchestr
 pub use orchestrator_history::{
     history_dir, load_run, load_runs, prune_runs, relative_time, save_run, OrchestratorRunRecord,
     RunOutcome, SubtaskRecord,
+};
+pub use orchestrator_manual::{
+    model_options, resolve_subtask_model, ManualEntry, ManualProfile, OrchestratorMode,
 };
 pub use orchestrator_plan::{
     headless_command, model_for, parse_plan, planning_prompt, ModelChoice, Plan, PlanError,

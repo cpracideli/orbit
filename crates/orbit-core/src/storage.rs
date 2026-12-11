@@ -9,7 +9,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     AgentKind, AzureDevOpsConfig, BackgroundImageConfig, BlockId, BlockStatus, CommandBlock,
-    ProjectLink, SessionId, SessionKind, ThemeSelection, WorkspaceId, LINKS_FILE_NAME,
+    ManualProfile, OrchestratorMode, ProjectLink, SessionId, SessionKind, ThemeSelection,
+    WorkspaceId, LINKS_FILE_NAME,
 };
 
 /// Optional environment variable overriding Orbit's configuration and state directory.
@@ -87,6 +88,12 @@ pub struct AppConfig {
     /// Active orchestrator provider ID (`claude`, `codex`, ...). `None` = first available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_provider: Option<String>,
+    /// Orchestrator model selection: ranked automatically or from the manual profile.
+    #[serde(default, skip_serializing_if = "OrchestratorMode::is_default")]
+    pub orchestrator_mode: OrchestratorMode,
+    /// Saved tier -> provider/model table for MANUAL mode. `None` = defaults of the active provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator_manual_profile: Option<ManualProfile>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -145,6 +152,8 @@ impl Default for AppConfig {
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             orchestrator_provider: None,
+            orchestrator_mode: OrchestratorMode::Auto,
+            orchestrator_manual_profile: None,
         }
     }
 }
@@ -194,6 +203,10 @@ impl AppConfig {
             .as_deref()
             .map(|v| v.trim().to_ascii_lowercase())
             .filter(|v| !v.is_empty());
+        self.orchestrator_manual_profile = self
+            .orchestrator_manual_profile
+            .take()
+            .map(ManualProfile::sanitized);
 
         self.default_shell = self
             .default_shell
@@ -988,6 +1001,8 @@ mod tests {
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
             orchestrator_provider: Some("codex".to_string()),
+            orchestrator_mode: OrchestratorMode::Manual,
+            orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1000,6 +1015,11 @@ mod tests {
         assert_eq!(loaded.block_density, BlockDensity::Compact);
         assert!(loaded.always_show_block_actions);
         assert_eq!(loaded.orchestrator_provider.as_deref(), Some("codex"));
+        assert_eq!(loaded.orchestrator_mode, OrchestratorMode::Manual);
+        assert_eq!(
+            loaded.orchestrator_manual_profile,
+            Some(ManualProfile::default_for(AgentKind::Codex))
+        );
 
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
@@ -1027,6 +1047,8 @@ mod tests {
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             orchestrator_provider: Some("  ".to_string()),
+            orchestrator_mode: OrchestratorMode::Auto,
+            orchestrator_manual_profile: None,
         }
         .sanitized();
         assert_eq!(extreme_low.orchestrator_provider, None);

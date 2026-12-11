@@ -39,6 +39,9 @@ pub struct SubtaskRecord {
     pub depends_on: Vec<String>,
     #[serde(default)]
     pub reason: String,
+    /// Provider id that ran this subtask (differs from the run's provider in MANUAL mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 /// One persisted orchestrator run.
@@ -247,6 +250,7 @@ mod tests {
             duration_ms: Some(1200),
             depends_on: vec![],
             reason: String::new(),
+            provider: None,
         }
     }
 
