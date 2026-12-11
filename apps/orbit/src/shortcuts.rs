@@ -28,6 +28,8 @@ pub enum AppShortcut {
     FindInTerminal,
     ToggleNotes,
     ToggleBrowser,
+    /// Ctrl+Shift+I: compositor de prompt multilinha no terminal focado.
+    ToggleComposer,
 }
 
 impl AppShortcut {
@@ -94,6 +96,9 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
         }
         if is_char_key(key, modified_key, 'o') {
             return Some(AppShortcut::ToggleBrowser);
+        }
+        if is_char_key(key, modified_key, 'i') {
+            return Some(AppShortcut::ToggleComposer);
         }
         return None;
     }
@@ -241,6 +246,14 @@ mod tests {
         assert_eq!(
             match_shortcut(&char_key("a"), &char_key("A"), ctrl_shift),
             Some(AppShortcut::OpenAgentPicker)
+        );
+        assert_eq!(
+            match_shortcut(&char_key("i"), &char_key("I"), ctrl_shift),
+            Some(AppShortcut::ToggleComposer)
+        );
+        assert_eq!(
+            match_shortcut(&char_key("i"), &char_key("i"), ctrl),
+            Some(AppShortcut::ToggleInspector)
         );
         assert_eq!(
             match_shortcut(

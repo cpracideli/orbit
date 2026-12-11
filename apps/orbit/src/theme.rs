@@ -1409,6 +1409,21 @@ pub fn palette_card(theme: &Theme) -> container::Style {
     }
 }
 
+/// Cartao do compositor de prompt: `raised`, raio 12 e anel discreto, sem sombra.
+pub fn composer_card(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.raised)),
+        border: Border {
+            color: floating_ring(&t),
+            width: 1.0,
+            radius: radius::PALETTE.into(),
+        },
+        text_color: Some(t.text_primary),
+        ..Default::default()
+    }
+}
+
 pub fn settings_section_card(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
@@ -1585,6 +1600,13 @@ pub fn code_editor_style(theme: &Theme, _status: text_editor::Status) -> text_ed
         value: t.text_primary,
         selection: with_alpha(t.accent, if t.is_light { 0.25 } else { 0.34 }),
     }
+}
+
+/// Editor do compositor de prompt: sem fundo nem borda, o cartao `raised` fica por fora.
+pub fn composer_editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let mut style = code_editor_style(theme, status);
+    style.background = Background::Color(Color::TRANSPARENT);
+    style
 }
 
 /// Transparent variant for the file editor: the current-line band is drawn underneath.

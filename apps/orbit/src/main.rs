@@ -3,6 +3,7 @@
 mod app;
 mod background;
 mod browser;
+mod composer;
 mod density;
 mod diagnostics;
 mod editor;

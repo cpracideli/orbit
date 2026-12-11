@@ -43,6 +43,7 @@ use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
 };
 use crate::browser::{BrowserState, NativeBrowser};
+use crate::composer::ComposerState;
 use crate::density::DensityMetrics;
 use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
@@ -308,6 +309,9 @@ pub enum Message {
     NotesCloseActiveNote,
     NotesToggleEdit(bool),
     NotesEditorAction(text_editor::Action),
+    ComposerAction(text_editor::Action),
+    ComposerSend,
+    ComposerClose,
     NotesSaveActive,
     NotesOpenInEditorTab(PathBuf),
     NotesMarkdownLinkClicked(markdown::Url),
@@ -398,6 +402,8 @@ pub struct OrbitApp {
     explorer: FileExplorer,
     explorer_hovered: bool,
     notes: NotesPanel,
+    /// Compositor de prompt multilinha (Ctrl+Shift+I) e rascunhos por sessao.
+    composer: ComposerState,
     browser: BrowserState,
     native_browser: NativeBrowser,
     active_activity: ActivityItem,
@@ -678,6 +684,7 @@ impl OrbitApp {
             explorer,
             explorer_hovered: false,
             notes,
+            composer: ComposerState::new(),
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             active_activity: ActivityItem::Sessions,
@@ -2169,6 +2176,32 @@ impl OrbitApp {
                 }
             }
             Message::ClipboardPaste(_, None) => {}
+            Message::ComposerAction(action) => {
+                self.composer.perform(action);
+            }
+            Message::ComposerClose => {
+                self.composer.close();
+                self.sync_terminal_focus();
+            }
+            Message::ComposerSend => {
+                let mode = self
+                    .composer
+                    .open_session()
+                    .and_then(|id| self.terminals.get(&id))
+                    .map(|t| t.emulator().mode())
+                    .unwrap_or_default();
+                if let Some((session_id, payload)) = self.composer.take_submission(mode) {
+                    if let Some(term) = self.terminals.get_mut(&session_id) {
+                        term.scroll_to_bottom();
+                        term.clear_selection();
+                    }
+                    if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+                        tracker.on_user_input();
+                    }
+                    self.write_to_pty(session_id, &payload);
+                    self.sync_terminal_focus();
+                }
+            }
             Message::SendInterrupt => {
                 self.send_interrupt_to_active();
             }
@@ -5346,7 +5379,51 @@ impl OrbitApp {
             }
         }
 
+        if self.composer_active() {
+            return stack![grid_container, self.view_composer()]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
         grid_container
+    }
+
+    /// Overlay do compositor: cartao `raised` ancorado na base do painel do terminal.
+    fn view_composer(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let editor = text_editor(&self.composer.content)
+            .placeholder("Escreva o prompt...")
+            .font(self.appearance.font_for_style(false, false))
+            .size(Pixels(self.appearance.font_size.max(12.0)))
+            .padding(12)
+            .height(168.0)
+            .key_binding(composer_key_binding)
+            .on_action(Message::ComposerAction)
+            .style(theme::composer_editor_style);
+        let hint = ui_text("Ctrl Enter envia · Esc fecha", tokens)
+            .size(11.5)
+            .color(tokens.text_muted);
+        let card = container(
+            column![
+                editor,
+                container(hint).padding(Padding {
+                    top: 0.0,
+                    right: 14.0,
+                    bottom: 10.0,
+                    left: 14.0,
+                })
+            ]
+            .spacing(0),
+        )
+        .width(Length::Fill)
+        .style(theme::composer_card);
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(alignment::Vertical::Bottom)
+            .padding([16, 20])
+            .into()
     }
 
     fn view_file_editor(&self, file_id: FileId) -> Element<'_, Message> {
@@ -7500,6 +7577,22 @@ impl OrbitApp {
                     self.open_terminal_search()
                 }
             }
+            AppShortcut::ToggleComposer => {
+                let Some(session) = self.active_session_id().filter(|id| {
+                    self.active_file_id().is_none() && self.terminals.contains_key(id)
+                }) else {
+                    return Task::none();
+                };
+                if self.composer.is_open_for(session) {
+                    self.composer.close();
+                    self.sync_terminal_focus();
+                    Task::none()
+                } else {
+                    self.composer.open(session);
+                    self.sync_terminal_focus();
+                    focus_code_editor()
+                }
+            }
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::ToggleBrowser => self.execute_command(Command::ToggleBrowser),
             AppShortcut::SelectTab(index) => {
@@ -7673,8 +7766,17 @@ impl OrbitApp {
         task
     }
 
+    /// `true` quando o compositor esta aberto para o terminal exibido agora.
+    fn composer_active(&self) -> bool {
+        self.active_file_id().is_none()
+            && self
+                .active_session_id()
+                .is_some_and(|id| self.composer.is_open_for(id))
+    }
+
     fn input_overlay_active(&self) -> bool {
         self.palette.is_open()
+            || self.composer_active()
             || self.file_finder.is_open()
             || self.explorer.has_inline_action()
             || self.notes.creating_note
@@ -9239,6 +9341,7 @@ impl OrbitApp {
                 pty.close();
             }
             self.terminals.remove(&sid);
+            self.composer.forget(sid);
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
             self.session_shells.remove(&sid);
@@ -12032,6 +12135,27 @@ fn editor_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Bindi
                 4
             ]));
         }
+        return None;
+    }
+    text_editor::Binding::from_key_press(press)
+}
+
+/// Teclas do compositor: Ctrl+Enter envia, Esc fecha, Enter quebra linha; atalhos globais
+/// ficam com o listener do app.
+fn composer_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    if press.status != text_editor::Status::Focused {
+        return None;
+    }
+    match press.key.as_ref() {
+        Key::Named(Named::Escape) => {
+            return Some(text_editor::Binding::Custom(Message::ComposerClose));
+        }
+        Key::Named(Named::Enter) if press.modifiers.control() => {
+            return Some(text_editor::Binding::Custom(Message::ComposerSend));
+        }
+        _ => {}
+    }
+    if match_shortcut(&press.key, &press.key, press.modifiers).is_some() {
         return None;
     }
     text_editor::Binding::from_key_press(press)
