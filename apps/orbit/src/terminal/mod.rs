@@ -295,6 +295,9 @@ impl TerminalSession {
     /// Fecha a barra e devolve o viewport a posicao de scroll de quando foi aberta.
     pub fn close_search(&mut self) {
         if let Some(search) = self.search.take() {
+            for block_id in &search.auto_expanded {
+                self.expanded_blocks.remove(block_id);
+            }
             let saved = search.saved_offset();
             if saved == 0 {
                 self.emulator.scroll_to_bottom();
@@ -335,9 +338,16 @@ impl TerminalSession {
         self.reveal_current_hit();
     }
 
-    /// Rola ate a ocorrencia atual e invalida o desenho.
+    /// Rola ate a ocorrencia atual e invalida o desenho. Se ela estiver dentro de uma saida
+    /// recolhida no modo blocos, expande o bloco antes (e recolhe de novo ao fechar a busca).
     fn reveal_current_hit(&mut self) {
         if let Some(hit) = self.search.as_ref().and_then(|s| s.index.current()) {
+            if let Some(block_id) = widget::collapsed_block_hiding(self, hit.abs_line) {
+                self.expanded_blocks.insert(block_id);
+                if let Some(search) = self.search.as_mut() {
+                    search.auto_expanded.push(block_id);
+                }
+            }
             self.emulator.scroll_to_abs_line_centered(hit.abs_line);
         }
         self.cache.clear();
@@ -482,5 +492,71 @@ impl TerminalSession {
         self.blocks.clear();
         self.expanded_blocks.clear();
         self.cache.clear();
+    }
+}
+
+#[cfg(test)]
+mod search_session_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn session_with_long_block(lines: usize) -> TerminalSession {
+        let mut s = TerminalSession::new(SessionId::nil(), 100, 30, &TerminalAppearance::default());
+        let mut out =
+            String::from("\x1b]133;A\x07$ \x1b]133;B\x07gera\r\n\x1b]133;E;gera\x07\x1b]133;C\x07");
+        for i in 0..lines {
+            if i == 40 {
+                out.push_str("AGULHA escondida\r\n");
+            }
+            out.push_str(&format!("saida linha {i} preenchimento\r\n"));
+        }
+        out.push_str("\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+        s.feed(out.as_bytes());
+        s
+    }
+
+    #[test]
+    fn navigating_into_collapsed_block_expands_it_and_close_restores() {
+        let mut s = session_with_long_block(6000);
+        let block_id = s.blocks().blocks()[0].id;
+        assert!(!s.is_block_expanded(block_id));
+        let offset_before = s.emulator().display_offset();
+        s.open_search();
+        s.set_search_query("agulha".into());
+        let hit = s
+            .search()
+            .and_then(|x| x.index.current())
+            .expect("ocorrencia");
+        assert!(
+            s.is_block_expanded(block_id),
+            "bloco recolhido deve expandir"
+        );
+        let (top, bottom) = s.emulator().viewport_abs_line_range();
+        assert!(
+            hit.abs_line >= top && hit.abs_line < bottom,
+            "linha da ocorrencia visivel"
+        );
+        s.close_search();
+        assert!(!s.is_block_expanded(block_id), "fechar recolhe de novo");
+        assert_eq!(s.emulator().display_offset(), offset_before);
+    }
+
+    #[test]
+    fn query_to_scrolled_match_5k_lines_back_is_under_100ms() {
+        let mut s = session_with_long_block(5200);
+        s.open_search();
+        let t = Instant::now();
+        s.set_search_query("agulha".into());
+        s.search_step(true);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "consulta + navegacao + rolagem ({} linhas): {ms:.1} ms",
+            s.emulator().history_size()
+        );
+        let hit = s.search().and_then(|x| x.index.current()).unwrap();
+        let (top, bottom) = s.emulator().viewport_abs_line_range();
+        assert!(hit.abs_line >= top && hit.abs_line < bottom);
+        let limit = if cfg!(debug_assertions) { 400.0 } else { 100.0 };
+        assert!(ms < limit, "demorou {ms} ms");
     }
 }

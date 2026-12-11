@@ -4999,7 +4999,7 @@ impl OrbitApp {
                 .on_input(Message::TermSearchQueryChanged)
                 .on_submit(Message::TermSearchSubmit)
                 .font(tokens.font_regular())
-                .padding([4, 8])
+                .padding([4, 2])
                 .size(13)
                 .width(Length::Fixed(300.0))
                 .style(theme::terminal_search_input_style),

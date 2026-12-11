@@ -710,6 +710,21 @@ fn draw_terminal(
     let cursor_is_filled_block =
         emu.is_focused() && cursor.shape == CursorShape::Block && cursor_vp.is_some();
 
+    // Ocorrencia atual da busca: texto em contraste sobre o fundo de acento.
+    let current_hit = session
+        .search()
+        .and_then(|s| s.index.current())
+        .and_then(|hit| {
+            let (top, bottom) = emu.viewport_abs_line_range();
+            (hit.abs_line >= top && hit.abs_line < bottom).then(|| {
+                (
+                    (hit.abs_line - top) as usize,
+                    hit.start_col,
+                    hit.start_col + hit.len,
+                )
+            })
+        });
+
     let mut bg_run: Option<BgRun> = None;
     let mut text_run: Option<TextRun> = None;
     let mut cursor_cell_char: Option<(char, bool, bool)> = None;
@@ -741,6 +756,9 @@ fn draw_terminal(
             if fg == bg {
                 fg = palette.default_fg;
             }
+        }
+        if current_hit.is_some_and(|(r, start, end)| r == row && col >= start && col < end) {
+            fg = palette.default_bg;
         }
 
         // Batch adjacent non-default background cells on the same row.
@@ -1054,7 +1072,8 @@ fn draw_terminal(
     }
 }
 
-/// Destaca as ocorrencias visiveis da busca (fundo `accent` translucido; atual com anel).
+/// Destaca as ocorrencias visiveis da busca: a atual com fundo de acento quase opaco (o texto
+/// dela sai em contraste no laco de celulas) e as demais com um fundo neutro discreto.
 fn draw_search_highlights(
     frame: &mut Frame,
     search: &super::TerminalSearch,
@@ -1063,8 +1082,16 @@ fn draw_search_highlights(
     appearance: TerminalAppearance,
 ) {
     let (top, bottom) = emu.viewport_abs_line_range();
-    let accent = appearance.tokens.accent;
+    let tokens = appearance.tokens;
     let current = search.index.current();
+    let other = Color {
+        a: 0.16,
+        ..tokens.text_primary
+    };
+    let current_bg = Color {
+        a: 0.92,
+        ..tokens.accent
+    };
     for hit in search.index.visible(top, bottom) {
         let row = (hit.abs_line - top) as usize;
         if row_layout.is_hidden_row(row) || row_layout.disclosure_block_for_row(row).is_some() {
@@ -1073,20 +1100,16 @@ fn draw_search_highlights(
         let x = TERMINAL_LEFT_PADDING + hit.start_col as f32 * appearance.cell_width;
         let y = TERMINAL_PADDING + row_layout.row_y(row);
         let w = (hit.len as f32 * appearance.cell_width).ceil();
-        let h = appearance.cell_height;
-        let is_current = current == Some(*hit);
-        let alpha = if is_current { 0.42 } else { 0.24 };
+        let color = if current == Some(*hit) {
+            current_bg
+        } else {
+            other
+        };
         frame.fill_rectangle(
             Point::new(x, y),
-            Size::new(w, h),
-            Color::from_rgba(accent.r, accent.g, accent.b, alpha),
+            Size::new(w, appearance.cell_height),
+            color,
         );
-        if is_current {
-            frame.fill_rectangle(Point::new(x, y), Size::new(w, 1.5), accent);
-            frame.fill_rectangle(Point::new(x, y + h - 1.5), Size::new(w, 1.5), accent);
-            frame.fill_rectangle(Point::new(x, y), Size::new(1.5, h), accent);
-            frame.fill_rectangle(Point::new(x + w - 1.5, y), Size::new(1.5, h), accent);
-        }
     }
 }
 
@@ -1328,6 +1351,23 @@ impl CollapsedOutput {
     fn hides(&self, abs_line: i64) -> bool {
         abs_line > self.disclosure_line && abs_line < self.end_line
     }
+
+    /// Linha escondida pelo recolhimento: as ocultas mais a propria linha "Mostrar mais".
+    fn folds(&self, abs_line: i64) -> bool {
+        abs_line >= self.disclosure_line && abs_line < self.end_line
+    }
+}
+
+/// Bloco recolhido (nao expandido) cuja saida esconde `abs_line`, se houver.
+pub(super) fn collapsed_block_hiding(session: &TerminalSession, abs_line: i64) -> Option<BlockId> {
+    session
+        .blocks()
+        .blocks()
+        .iter()
+        .filter(|block| !session.is_block_expanded(block.id))
+        .filter_map(CollapsedOutput::for_block)
+        .find(|output| output.folds(abs_line))
+        .map(|output| output.block_id)
 }
 
 /// Maps emulator viewport rows to canvas y offsets in Blocks Mode: inserts the gap between

@@ -17,6 +17,8 @@ pub struct TerminalSearch {
     pub input_id: text_input::Id,
     /// `display_offset` no momento em que a barra abriu (restaurado ao fechar).
     saved_offset: usize,
+    /// Blocos expandidos pela navegacao (recolhidos de novo ao fechar a busca).
+    pub auto_expanded: Vec<orbit_core::BlockId>,
     stale: bool,
     last_scan: Option<Instant>,
 }
@@ -30,6 +32,7 @@ impl TerminalSearch {
             error: None,
             input_id: text_input::Id::unique(),
             saved_offset: emulator.display_offset(),
+            auto_expanded: Vec::new(),
             stale: false,
             last_scan: None,
         }

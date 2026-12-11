@@ -1251,14 +1251,14 @@ pub fn command_input_style(theme: &Theme, status: text_input::Status) -> text_in
     }
 }
 
-/// Campo da barra de busca do terminal: fundo `sel`, sem borda.
+/// Campo da barra de busca do terminal: sem caixa (fundo transparente, sem borda).
 pub fn terminal_search_input_style(
     theme: &Theme,
     _status: text_input::Status,
 ) -> text_input::Style {
     let t = tokens_from_theme(theme);
     text_input::Style {
-        background: Background::Color(t.sel),
+        background: Background::Color(Color::TRANSPARENT),
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
