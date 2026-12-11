@@ -24,6 +24,8 @@ pub enum AppShortcut {
     OpenFileDialog,
     SaveFile,
     FindInFile,
+    /// Ctrl+Shift+F: busca no scrollback do terminal, inclusive na tela alternativa.
+    FindInTerminal,
     ToggleNotes,
     ToggleBrowser,
 }
@@ -74,6 +76,9 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
     if shift {
         if is_char_key(key, modified_key, 'a') {
             return Some(AppShortcut::OpenAgentPicker);
+        }
+        if is_char_key(key, modified_key, 'f') {
+            return Some(AppShortcut::FindInTerminal);
         }
         if is_char_key(key, modified_key, 'd') {
             return Some(AppShortcut::SplitVertical);

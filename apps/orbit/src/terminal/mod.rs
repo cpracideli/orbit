@@ -1,5 +1,6 @@
 pub mod fix_prompt;
 pub mod input;
+pub mod search;
 pub mod widget;
 
 use std::collections::{HashMap, HashSet};
@@ -19,6 +20,7 @@ use crate::density::DensityMetrics;
 use crate::theme::{self, ThemeTokens};
 
 pub use fix_prompt::{bracketed_paste_submit, build_fix_prompt};
+pub use search::TerminalSearch;
 pub use widget::{BlockAction, TerminalEvent, TerminalWidget};
 
 /// Embedded JetBrains Mono font weights (OFL-1.1, license in `assets/fonts/OFL.txt`).
@@ -168,6 +170,7 @@ pub struct TerminalSession {
     /// Block focused by explicit navigation (Ctrl+Up/Down, gutter click, "Mais"). New blocks
     /// are auto-selected by the tracker, so selection alone does not show block actions.
     focused_block: Option<BlockId>,
+    search: Option<TerminalSearch>,
     cache: canvas::Cache,
 }
 
@@ -187,6 +190,7 @@ impl TerminalSession {
             blocks: BlockTracker::new(),
             expanded_blocks: HashSet::new(),
             focused_block: None,
+            search: None,
             cache: canvas::Cache::new(),
         }
     }
@@ -246,6 +250,7 @@ impl TerminalSession {
             return BlockFeedResult::default();
         }
         let result = self.blocks.feed(&mut self.emulator, bytes);
+        self.search_on_output();
         self.cache.clear();
         result
     }
@@ -266,8 +271,82 @@ impl TerminalSession {
                 merged.cwd_changed = r.cwd_changed;
             }
         }
+        self.search_on_output();
         self.cache.clear();
         merged
+    }
+
+    // --- Busca no scrollback -------------------------------------------------------------
+
+    pub fn search(&self) -> Option<&TerminalSearch> {
+        self.search.as_ref()
+    }
+
+    /// Abre a barra de busca (ou so devolve `false` se ja estava aberta).
+    pub fn open_search(&mut self) -> bool {
+        if self.search.is_some() {
+            return false;
+        }
+        self.search = Some(TerminalSearch::open(&self.emulator));
+        self.cache.clear();
+        true
+    }
+
+    /// Fecha a barra e devolve o viewport a posicao de scroll de quando foi aberta.
+    pub fn close_search(&mut self) {
+        if let Some(search) = self.search.take() {
+            let saved = search.saved_offset();
+            if saved == 0 {
+                self.emulator.scroll_to_bottom();
+            } else {
+                let target = saved.min(self.emulator.history_size()) as i32;
+                let delta = target - self.emulator.display_offset() as i32;
+                if delta != 0 {
+                    self.emulator.scroll_display(Scroll::Delta(delta));
+                }
+            }
+            self.cache.clear();
+        }
+    }
+
+    pub fn set_search_query(&mut self, query: String) {
+        if let Some(search) = self.search.as_mut() {
+            search.query = query;
+            search.rescan(&self.emulator, false);
+        }
+        self.reveal_current_hit();
+    }
+
+    pub fn toggle_search_regex(&mut self) {
+        if let Some(search) = self.search.as_mut() {
+            search.options.regex = !search.options.regex;
+            search.rescan(&self.emulator, false);
+        }
+        self.reveal_current_hit();
+    }
+
+    pub fn search_step(&mut self, forward: bool) {
+        if let Some(search) = self.search.as_mut() {
+            if search.is_stale() {
+                search.rescan(&self.emulator, true);
+            }
+            search.step(forward);
+        }
+        self.reveal_current_hit();
+    }
+
+    /// Rola ate a ocorrencia atual e invalida o desenho.
+    fn reveal_current_hit(&mut self) {
+        if let Some(hit) = self.search.as_ref().and_then(|s| s.index.current()) {
+            self.emulator.scroll_to_abs_line_centered(hit.abs_line);
+        }
+        self.cache.clear();
+    }
+
+    fn search_on_output(&mut self) {
+        if let Some(search) = self.search.as_mut() {
+            search.on_output(&self.emulator);
+        }
     }
 
     /// Resize the emulator grid and invalidate cache only when size actually changed.

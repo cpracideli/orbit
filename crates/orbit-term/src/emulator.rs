@@ -332,6 +332,50 @@ impl TerminalEmulator {
         }
     }
 
+    /// Rola o viewport para que `abs_line` fique centralizada; nao mexe se ja estiver visivel
+    /// com folga de uma linha nas bordas.
+    pub fn scroll_to_abs_line_centered(&mut self, abs_line: i64) -> bool {
+        let grid = self.term.grid();
+        let history = grid.history_size() as i64;
+        let current_offset = grid.display_offset() as i64;
+        let screen = grid.screen_lines() as i64;
+        let vp_top = history - current_offset;
+        if abs_line >= vp_top && abs_line < vp_top + screen {
+            return false;
+        }
+        let target_top = (abs_line - screen / 2).clamp(0, history);
+        let desired_offset = (history - target_top).clamp(0, history);
+        let delta = (desired_offset - current_offset) as i32;
+        delta != 0 && self.scroll_display(Scroll::Delta(delta))
+    }
+
+    /// Texto de todas as linhas (scrollback + tela) para busca, com um `char` por celula
+    /// (indice de `char` == coluna). Na tela alternativa so existe a propria tela.
+    pub fn searchable_rows(&self) -> Vec<(i64, String)> {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let history = grid.history_size() as i64;
+        let total = history + grid.screen_lines() as i64;
+        let mut out = Vec::with_capacity(total as usize);
+        for abs in 0..total {
+            let line = Line((abs - history) as i32);
+            let mut s = String::with_capacity(cols);
+            for col in 0..cols {
+                let cell = &grid[Point::new(line, Column(col))];
+                if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
+                    || cell.flags.contains(CellFlags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    s.push(' ');
+                } else {
+                    s.push(if cell.c == '\0' { ' ' } else { cell.c });
+                }
+            }
+            s.truncate(s.trim_end().len());
+            out.push((abs, s));
+        }
+        out
+    }
+
     /// Check whether `abs_line` has any non-space characters at or after `start_col`.
     pub fn line_has_content_from(&self, abs_line: i64, start_col: usize) -> bool {
         let Some(grid_line) = self.abs_line_to_grid_line(abs_line) else {

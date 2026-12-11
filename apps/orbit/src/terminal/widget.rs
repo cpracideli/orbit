@@ -493,8 +493,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     return event::Status::Ignored;
                 }
                 if let Some(sc) = crate::shortcuts::match_shortcut(&key, &modified_key, modifiers) {
-                    let should_intercept = !sc.is_terminal_passthrough()
-                        && (!sc.is_block_navigation() || self.effective_blocks_mode());
+                    // Ctrl+F abre a busca no scrollback; na tela alternativa (vim, less) segue
+                    // para o PTY como pagina-abaixo e a busca fica em Ctrl+Shift+F.
+                    let find_here = sc == crate::shortcuts::AppShortcut::FindInFile
+                        && !self.session.is_alt_screen();
+                    let should_intercept = find_here
+                        || !sc.is_terminal_passthrough()
+                            && (!sc.is_block_navigation() || self.effective_blocks_mode());
                     if should_intercept {
                         return event::Status::Ignored;
                     }
@@ -1015,6 +1020,12 @@ fn draw_terminal(
         }
     }
 
+    // Ocorrencias da busca no scrollback: fundo suave em todas as visiveis e anel no acento
+    // na ocorrencia atual.
+    if let Some(search) = session.search() {
+        draw_search_highlights(frame, search, emu, &row_layout, appearance);
+    }
+
     // Hover/focus background, metadata and the floating action bar go on top of the grid.
     if blocks_mode {
         draw_block_overlay(frame, session, size, appearance, hover.0, hover.1);
@@ -1040,6 +1051,42 @@ fn draw_terminal(
                 0.55,
             ),
         );
+    }
+}
+
+/// Destaca as ocorrencias visiveis da busca (fundo `accent` translucido; atual com anel).
+fn draw_search_highlights(
+    frame: &mut Frame,
+    search: &super::TerminalSearch,
+    emu: &orbit_term::TerminalEmulator,
+    row_layout: &BlockRowLayout,
+    appearance: TerminalAppearance,
+) {
+    let (top, bottom) = emu.viewport_abs_line_range();
+    let accent = appearance.tokens.accent;
+    let current = search.index.current();
+    for hit in search.index.visible(top, bottom) {
+        let row = (hit.abs_line - top) as usize;
+        if row_layout.is_hidden_row(row) || row_layout.disclosure_block_for_row(row).is_some() {
+            continue;
+        }
+        let x = TERMINAL_LEFT_PADDING + hit.start_col as f32 * appearance.cell_width;
+        let y = TERMINAL_PADDING + row_layout.row_y(row);
+        let w = (hit.len as f32 * appearance.cell_width).ceil();
+        let h = appearance.cell_height;
+        let is_current = current == Some(*hit);
+        let alpha = if is_current { 0.42 } else { 0.24 };
+        frame.fill_rectangle(
+            Point::new(x, y),
+            Size::new(w, h),
+            Color::from_rgba(accent.r, accent.g, accent.b, alpha),
+        );
+        if is_current {
+            frame.fill_rectangle(Point::new(x, y), Size::new(w, 1.5), accent);
+            frame.fill_rectangle(Point::new(x, y + h - 1.5), Size::new(w, 1.5), accent);
+            frame.fill_rectangle(Point::new(x, y), Size::new(1.5, h), accent);
+            frame.fill_rectangle(Point::new(x + w - 1.5, y), Size::new(1.5, h), accent);
+        }
     }
 }
 

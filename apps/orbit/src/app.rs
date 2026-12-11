@@ -248,6 +248,12 @@ pub enum Message {
     DirtyCloseCancel,
     EditorScrolled(FileId, scrollable::Viewport),
     EditorFindSubmit,
+    TermSearchQueryChanged(String),
+    TermSearchSubmit,
+    TermSearchNext,
+    TermSearchPrev,
+    TermSearchToggleRegex,
+    TermSearchClose,
     ModifiersChanged(keyboard::Modifiers),
 
     // File Explorer
@@ -775,6 +781,8 @@ impl OrbitApp {
             event::listen_with(listen_explorer_inline_events)
         } else if self.active_editor().is_some_and(|d| d.find_open) {
             event::listen_with(listen_editor_find_events)
+        } else if self.terminal_search_open() {
+            event::listen_with(listen_terminal_search_events)
         } else if self.welcome_visible() {
             event::listen_with(listen_welcome_events)
         } else {
@@ -1640,6 +1648,38 @@ impl OrbitApp {
                     Message::EditorFindNext
                 };
                 return self.update(msg);
+            }
+            Message::TermSearchQueryChanged(query) => {
+                if let Some(term) = self.active_terminal_mut() {
+                    term.set_search_query(query);
+                }
+            }
+            Message::TermSearchSubmit => {
+                let forward = !self.modifiers.shift();
+                if let Some(term) = self.active_terminal_mut() {
+                    term.search_step(forward);
+                }
+            }
+            Message::TermSearchNext => {
+                if let Some(term) = self.active_terminal_mut() {
+                    term.search_step(true);
+                }
+            }
+            Message::TermSearchPrev => {
+                if let Some(term) = self.active_terminal_mut() {
+                    term.search_step(false);
+                }
+            }
+            Message::TermSearchToggleRegex => {
+                if let Some(term) = self.active_terminal_mut() {
+                    term.toggle_search_regex();
+                }
+            }
+            Message::TermSearchClose => {
+                if let Some(term) = self.active_terminal_mut() {
+                    term.close_search();
+                }
+                self.sync_terminal_focus();
             }
             Message::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
@@ -4928,6 +4968,97 @@ impl OrbitApp {
             .into()
     }
 
+    /// Barra de busca no scrollback (36 px) acima do grid do terminal ativo.
+    fn view_terminal_search_bar(&self) -> Option<Element<'_, Message>> {
+        let term = self
+            .active_session_id()
+            .and_then(|id| self.terminals.get(&id))?;
+        let search = term.search()?;
+        let tokens = self.active_tokens;
+
+        let counter_color =
+            if search.error.is_some() || (!search.query.is_empty() && search.index.is_empty()) {
+                tokens.warning
+            } else {
+                tokens.text_muted
+            };
+        let regex_on = search.options.regex;
+        let regex_btn = button(text(".*").size(11.5).font(FONT_REGULAR).color(if regex_on {
+            tokens.accent
+        } else {
+            tokens.text_muted
+        }))
+        .padding([4, 7])
+        .style(theme::nav_item_button(regex_on))
+        .on_press(Message::TermSearchToggleRegex);
+
+        let mut bar = row![
+            icons::icon(Icon::Search, 13.0, tokens.text_muted),
+            text_input("Buscar no scrollback", &search.query)
+                .id(search.input_id.clone())
+                .on_input(Message::TermSearchQueryChanged)
+                .on_submit(Message::TermSearchSubmit)
+                .font(tokens.font_regular())
+                .padding([4, 8])
+                .size(13)
+                .width(Length::Fixed(300.0))
+                .style(theme::terminal_search_input_style),
+            regex_btn,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if let Some(err) = &search.error {
+            bar = bar.push(
+                ui_text(format!("padrão inválido: {err}"), tokens)
+                    .size(11.5)
+                    .color(tokens.warning)
+                    .wrapping(Wrapping::None),
+            );
+        }
+
+        bar = bar
+            .push(horizontal_space())
+            .push(
+                text(search.counter())
+                    .size(11.5)
+                    .font(FONT_REGULAR)
+                    .color(counter_color),
+            )
+            .push(
+                button(icons::icon(Icon::ChevronUp, 12.0, tokens.text_secondary))
+                    .padding([4, 6])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::TermSearchPrev),
+            )
+            .push(
+                button(icons::icon(Icon::ChevronDown, 12.0, tokens.text_secondary))
+                    .padding([4, 6])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::TermSearchNext),
+            )
+            .push(
+                button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                    .padding([4, 6])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::TermSearchClose),
+            );
+
+        Some(
+            column![
+                container(bar)
+                    .padding([0, 12])
+                    .height(Length::Fixed(36.0))
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill)
+                    .style(theme::editor_find_bar),
+                horizontal_rule(1).style(theme::subtle_rule),
+            ]
+            .width(Length::Fill)
+            .into(),
+        )
+    }
+
     fn view_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
         let Some((panes, focused_pane, _)) = tab.terminal_parts() else {
             return self.view_empty_state();
@@ -4939,7 +5070,11 @@ impl OrbitApp {
 
         let grid = pane_grid::PaneGrid::new(panes, |pane, &session_id, _is_maximized| {
             let is_focused = pane == focused_pane;
-            let accepts_keyboard = is_focused && !overlay_open;
+            let search_open = self
+                .terminals
+                .get(&session_id)
+                .is_some_and(|t| t.search().is_some());
+            let accepts_keyboard = is_focused && !overlay_open && !search_open;
             let blocks_enabled = self.session_blocks_enabled(session_id);
 
             let body: Element<'a, Message> = if let Some(term) = self.terminals.get(&session_id) {
@@ -5061,6 +5196,14 @@ impl OrbitApp {
             .width(Length::Fill)
             .height(Length::Fill)
             .into();
+
+        let grid_container: Element<'a, Message> = match self.view_terminal_search_bar() {
+            Some(bar) => column![bar, grid_container]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None => grid_container,
+        };
 
         if self.config.background.scope == BackgroundScope::Terminal {
             let term_bg = self.active_tokens.terminal_palette.default_bg;
@@ -7052,7 +7195,27 @@ impl OrbitApp {
                 }
                 Task::none()
             }
-            AppShortcut::FindInFile => self.open_find_in_active_editor(),
+            AppShortcut::FindInFile => {
+                if self.active_editor().is_some() {
+                    self.open_find_in_active_editor()
+                } else if self
+                    .active_session_id()
+                    .and_then(|id| self.terminals.get(&id))
+                    .is_some_and(|t| !t.is_alt_screen())
+                {
+                    // Na tela alternativa o Ctrl+F ja foi para o PTY (pagina-abaixo).
+                    self.open_terminal_search()
+                } else {
+                    Task::none()
+                }
+            }
+            AppShortcut::FindInTerminal => {
+                if self.active_editor().is_some() {
+                    Task::none()
+                } else {
+                    self.open_terminal_search()
+                }
+            }
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::ToggleBrowser => self.execute_command(Command::ToggleBrowser),
             AppShortcut::SelectTab(index) => {
@@ -9325,6 +9488,33 @@ impl OrbitApp {
         self.active_tabs().and_then(TabManager::active_file)
     }
 
+    fn active_terminal_mut(&mut self) -> Option<&mut TerminalSession> {
+        let id = self.active_session_id()?;
+        self.terminals.get_mut(&id)
+    }
+
+    /// `true` quando o terminal ativo tem a barra de busca no scrollback aberta.
+    fn terminal_search_open(&self) -> bool {
+        self.active_file_id().is_none()
+            && self
+                .active_session_id()
+                .and_then(|id| self.terminals.get(&id))
+                .is_some_and(|t| t.search().is_some())
+    }
+
+    /// Abre (ou refoca) a busca no scrollback do terminal ativo.
+    fn open_terminal_search(&mut self) -> Task<Message> {
+        let Some(term) = self.active_terminal_mut() else {
+            return Task::none();
+        };
+        term.open_search();
+        let id = term.search().map(|s| s.input_id.clone());
+        match id {
+            Some(id) => text_input::focus(id),
+            None => Task::none(),
+        }
+    }
+
     fn active_editor(&self) -> Option<&EditorDocument> {
         self.active_file_id().and_then(|id| self.editors.get(&id))
     }
@@ -11428,6 +11618,38 @@ fn listen_editor_find_events(
                 Key::Named(Named::Escape) => Some(Message::EditorCloseFind),
                 Key::Named(Named::F3) if modifiers.shift() => Some(Message::EditorFindPrev),
                 Key::Named(Named::F3) => Some(Message::EditorFindNext),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn listen_terminal_search_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => {
+            if let Some(sc) = match_shortcut(&key, &modified_key, modifiers) {
+                return Some(Message::Shortcut(sc));
+            }
+            match key {
+                Key::Named(Named::Escape) => Some(Message::TermSearchClose),
+                Key::Named(Named::F3) if modifiers.shift() => Some(Message::TermSearchPrev),
+                Key::Named(Named::F3) => Some(Message::TermSearchNext),
                 _ => None,
             }
         }

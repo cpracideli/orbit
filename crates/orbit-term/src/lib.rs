@@ -2,6 +2,7 @@ pub mod blocks;
 pub mod emulator;
 pub mod input;
 pub mod palette;
+pub mod search;
 
 pub use alacritty_terminal::grid::Scroll;
 pub use alacritty_terminal::index::{Column, Line, Point, Side};
@@ -19,3 +20,4 @@ pub use palette::{
     resolve_cell_colors, resolve_color, resolve_index, TerminalPalette, DEFAULT_BG, DEFAULT_CURSOR,
     DEFAULT_FG, LIGHT_BG, LIGHT_CURSOR, LIGHT_FG, LIGHT_SELECTION_BG, SELECTION_BG,
 };
+pub use search::{search_rows, SearchHit, SearchIndex, SearchOptions};

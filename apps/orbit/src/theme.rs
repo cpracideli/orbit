@@ -1251,6 +1251,26 @@ pub fn command_input_style(theme: &Theme, status: text_input::Status) -> text_in
     }
 }
 
+/// Campo da barra de busca do terminal: fundo `sel`, sem borda.
+pub fn terminal_search_input_style(
+    theme: &Theme,
+    _status: text_input::Status,
+) -> text_input::Style {
+    let t = tokens_from_theme(theme);
+    text_input::Style {
+        background: Background::Color(t.sel),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: t.radius_sm().into(),
+        },
+        icon: t.text_muted,
+        placeholder: t.text_muted,
+        value: t.text_primary,
+        selection: with_alpha(t.accent, 0.34),
+    }
+}
+
 pub fn tab_bar_container(theme: &Theme) -> container::Style {
     chrome_container(theme)
 }
