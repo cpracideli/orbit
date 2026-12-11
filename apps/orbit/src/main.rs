@@ -9,6 +9,7 @@ mod explorer;
 mod icons;
 mod links;
 mod notes_panel;
+mod orchestrator_ui;
 mod palette;
 mod remote;
 mod remote_settings;

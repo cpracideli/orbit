@@ -4,6 +4,7 @@ pub mod links;
 pub mod notes;
 pub mod orchestrator;
 pub mod orchestrator_plan;
+pub mod orchestrator_run;
 pub mod remote;
 pub mod storage;
 pub mod theme;
@@ -42,6 +43,12 @@ pub use orchestrator::{orchestrator_providers, resolve_active_provider, Orchestr
 pub use orchestrator_plan::{
     headless_command, model_for, parse_plan, planning_prompt, ModelChoice, Plan, PlanError,
     PlanSubtask, TaskTier,
+};
+pub use orchestrator_run::{
+    consolidate_results, dependency_levels, display_output_line, format_duration,
+    headless_result_text, initial_runs, is_finished, mark_skips, overall_status, ready_batch,
+    tail_lines, worktree_plan, PlanStatus, SubtaskRun, SubtaskState, WorktreePlan,
+    MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 pub use remote::{
     CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,

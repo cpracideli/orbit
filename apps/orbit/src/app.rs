@@ -51,6 +51,7 @@ use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::icons::{self, Icon};
 use crate::links::{normalize_web_url, open_url};
 use crate::notes_panel::NotesPanel;
+use crate::orchestrator_ui::{state_color, GraphCanvas, OrchestratorState, Phase, RunnerConfig};
 use crate::palette::{Command, CommandPalette, PaletteGroup};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::settings_ui;
@@ -191,6 +192,13 @@ pub enum Message {
     OpenAgentPicker,
     ToggleOrchestratorMenu,
     OrchestratorProviderSelected(String),
+    OrchestratorTaskInput(String),
+    OrchestratorStart,
+    OrchestratorTick,
+    OrchestratorSelect(String),
+    OrchestratorStop,
+    OrchestratorRerun,
+    OrchestratorSummaryAction(text_editor::Action),
     CloseAgentPicker,
     RescanAgents,
     AgentPickerMoveSelection(isize),
@@ -401,6 +409,7 @@ pub struct OrbitApp {
     pulse_phase: bool,
     settings_open: bool,
     orchestrator_menu_open: bool,
+    orchestrator: OrchestratorState,
     settings_section: SettingsSection,
     settings_font_input: String,
     settings_shell_input: String,
@@ -656,6 +665,7 @@ impl OrbitApp {
             pulse_phase: false,
             settings_open: false,
             orchestrator_menu_open: false,
+            orchestrator: OrchestratorState::default(),
             settings_section: SettingsSection::default(),
             settings_font_input,
             settings_shell_input,
@@ -766,6 +776,11 @@ impl OrbitApp {
             subs.push(
                 iced::time::every(StdDuration::from_millis(250))
                     .map(|_| Message::BrowserEventsTick),
+            );
+        }
+        if self.orchestrator.is_active() {
+            subs.push(
+                iced::time::every(StdDuration::from_millis(120)).map(|_| Message::OrchestratorTick),
             );
         }
         subs.push(self.remote.subscription().map(Message::Remote));
@@ -1059,6 +1074,49 @@ impl OrbitApp {
                 if known && self.config.orchestrator_provider.as_deref() != Some(id.as_str()) {
                     self.config.orchestrator_provider = Some(id);
                     self.persist_config();
+                }
+            }
+            Message::OrchestratorTaskInput(value) => {
+                self.orchestrator.task_input = value;
+            }
+            Message::OrchestratorStart => {
+                let task = self.orchestrator.task_input.trim().to_string();
+                if task.is_empty() || self.orchestrator.is_active() {
+                    return Task::none();
+                }
+                let providers = orchestrator_providers(&self.detected_agents);
+                let active = resolve_active_provider(
+                    &providers,
+                    self.config.orchestrator_provider.as_deref(),
+                )
+                .cloned();
+                let cwd = self
+                    .active_workspace()
+                    .map(|w| w.cwd.clone())
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_else(|| PathBuf::from("."));
+                if let Some(cfg) = RunnerConfig::resolve(active.as_ref(), cwd) {
+                    self.orchestrator.start(cfg, task, providers);
+                }
+            }
+            Message::OrchestratorTick => {
+                self.orchestrator.poll(Instant::now());
+            }
+            Message::OrchestratorSelect(id) => {
+                self.orchestrator.selected = Some(id);
+            }
+            Message::OrchestratorStop => {
+                self.orchestrator.stop();
+            }
+            Message::OrchestratorRerun => {
+                if !self.orchestrator.is_active() {
+                    self.orchestrator.rerun();
+                }
+            }
+            Message::OrchestratorSummaryAction(action) => {
+                // Read-only: allow selection/scroll, never edits.
+                if !action.is_edit() {
+                    self.orchestrator.summary_content.perform(action);
                 }
             }
             Message::SetBlockDensity(density) => {
@@ -3680,26 +3738,84 @@ impl OrbitApp {
 
     fn view_orchestrator_tab(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
+        let orch = &self.orchestrator;
+        let now = Instant::now();
         let providers = orchestrator_providers(&self.detected_agents);
         let active =
             resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
                 .cloned();
         let available: Vec<_> = providers.iter().filter(|p| p.available).collect();
+        let can_run = RunnerConfig::resolve(active.as_ref(), PathBuf::from(".")).is_some();
 
-        let status_line = match &active {
-            Some(p) => format!("Pronto para executar com {}", p.name),
-            None => "Instale um agente CLI para iniciar tarefas".to_string(),
+        // Header: title + status line (dot + phase · progress · time).
+        let (dot_color, status_line) = match &orch.phase {
+            Phase::Idle => match &active {
+                Some(p) => (tokens.fg4, format!("Pronto para executar com {}", p.name)),
+                None if can_run => (tokens.fg4, "Modo de simulacao (plano fixo)".to_string()),
+                None => (
+                    tokens.fg4,
+                    "Instale um agente CLI para iniciar tarefas".to_string(),
+                ),
+            },
+            Phase::Planning => (
+                tokens.accent,
+                format!(
+                    "Planejando com {}",
+                    orch.cfg
+                        .as_ref()
+                        .map_or("o agente", |c| c.provider_name.as_str())
+                ),
+            ),
+            Phase::Error(_) => (tokens.danger, "Falha no planejamento".to_string()),
+            phase => {
+                let (done, total) = orch.progress();
+                let label = match phase {
+                    Phase::Running => "Em andamento".to_string(),
+                    Phase::Stopped => "Interrompido".to_string(),
+                    _ => orbit_core::overall_status(&orch.runs)
+                        .display_name()
+                        .to_string(),
+                };
+                let color = match phase {
+                    Phase::Running => tokens.accent,
+                    Phase::Stopped => tokens.warning,
+                    _ if orch
+                        .runs
+                        .iter()
+                        .all(|r| r.state == orbit_core::SubtaskState::Done) =>
+                    {
+                        tokens.success
+                    }
+                    _ => tokens.danger,
+                };
+                let mut line = format!("{label} · {done} de {total} etapas");
+                if let Some(d) = orch.elapsed(now) {
+                    line.push_str(&format!(" · {}", orbit_core::format_duration(d)));
+                }
+                (color, line)
+            }
+        };
+        let title = if orch.task.is_empty() {
+            "Orquestrador".to_string()
+        } else {
+            orch.task.clone()
         };
         let title_col = column![
-            text("Orquestrador")
+            text(title)
                 .size(20)
                 .font(tokens.font_semibold())
-                .color(tokens.text_primary),
-            ui_text(status_line, tokens)
-                .size(12)
-                .color(tokens.text_muted),
+                .color(tokens.text_primary)
+                .wrapping(Wrapping::None),
+            row![
+                container(Space::new(6, 6)).style(theme::status_dot(dot_color, 6.0)),
+                ui_text(status_line, tokens)
+                    .size(12)
+                    .color(tokens.text_muted),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center),
         ]
-        .spacing(4)
+        .spacing(6)
         .width(Length::Fill);
 
         let selector: Element<'_, Message> = match &active {
@@ -3726,7 +3842,7 @@ impl OrbitApp {
             .spacing(12)
             .align_y(Alignment::Start);
 
-        let mut body = column![header].spacing(8).width(Length::Fill);
+        let mut body = column![header].spacing(14).width(Length::Fill);
         if self.orchestrator_menu_open && !available.is_empty() {
             let mut list = column![].spacing(2).align_x(Alignment::End);
             for p in &available {
@@ -3750,21 +3866,42 @@ impl OrbitApp {
             );
         }
 
-        let new_task: Element<'_, Message> = {
-            let label = ui_text("Nova tarefa com IA", tokens).size(12);
-            if active.is_some() {
-                button(label)
-                    .padding([8, 14])
-                    .style(theme::primary_button)
-                    .on_press(Message::OpenAgentPicker)
-                    .into()
+        // Task row: discreet input + primary action (or Parar while active).
+        let busy = orch.is_active();
+        let mut input = text_input("Descreva a tarefa para o orquestrador", &orch.task_input)
+            .size(13)
+            .padding([8, 10])
+            .font(tokens.font_regular())
+            .style(theme::command_input_style);
+        if !busy {
+            input = input
+                .on_input(Message::OrchestratorTaskInput)
+                .on_submit(Message::OrchestratorStart);
+        }
+        let action: Element<'_, Message> = if busy {
+            button(
+                row![
+                    icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
+                    ui_text("Parar", tokens).size(12),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 14])
+            .style(theme::secondary_button)
+            .on_press(Message::OrchestratorStop)
+            .into()
+        } else {
+            let enabled = can_run && !orch.task_input.trim().is_empty();
+            let btn = button(ui_text("Planejar e executar", tokens).size(12))
+                .padding([8, 14])
+                .style(theme::primary_button)
+                .on_press_maybe(enabled.then_some(Message::OrchestratorStart));
+            if can_run {
+                btn.into()
             } else {
-                let disabled: Element<'_, Message> = button(label)
-                    .padding([8, 14])
-                    .style(theme::primary_button)
-                    .into();
                 tooltip(
-                    disabled,
+                    btn,
                     container(
                         ui_text("Instale claude, codex, gemini ou agy no PATH", tokens).size(11),
                     )
@@ -3775,29 +3912,221 @@ impl OrbitApp {
                 .into()
             }
         };
-        let empty = container(
-            column![
+        body = body.push(row![input, action].spacing(8).align_y(Alignment::Center));
+        if !can_run {
+            body = body.push(
                 ui_text(
-                    "Escolha um agente para iniciar uma execução. O grafo de execução permanece disponível na próxima etapa.",
+                    "Nenhum provider disponivel: instale claude, codex, gemini ou agy no PATH.",
                     tokens,
                 )
-                .size(12)
-                .color(tokens.text_muted),
-                new_task,
-            ]
-            .spacing(12)
-            .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill);
+                .size(11.5)
+                .color(tokens.warning),
+            );
+        }
+        if let Phase::Error(e) = &orch.phase {
+            body = body.push(
+                ui_text(format!("Nao foi possivel planejar: {e}"), tokens)
+                    .size(11.5)
+                    .color(tokens.danger),
+            );
+        }
 
-        container(column![body, empty].spacing(8))
+        let graph = GraphCanvas::from_state(
+            orch,
+            tokens,
+            tokens.font_medium(),
+            crate::terminal::FONT_REGULAR,
+            now,
+            Message::OrchestratorSelect,
+        );
+        let center: Element<'_, Message> = match graph {
+            Some(g) => {
+                let mut col = column![iced::widget::Canvas::new(g)
+                    .width(Length::Fill)
+                    .height(Length::Fill)]
+                .spacing(10)
+                .height(Length::Fill);
+                if orch.summary.is_some() {
+                    col = col.push(
+                        column![
+                            text("RESUMO")
+                                .size(10)
+                                .font(tokens.font_semibold())
+                                .color(tokens.text_muted),
+                            container(
+                                text_editor(&orch.summary_content)
+                                    .on_action(Message::OrchestratorSummaryAction)
+                                    .font(crate::terminal::FONT_REGULAR)
+                                    .size(11.5)
+                                    .padding(10)
+                                    .height(Length::Fixed(170.0)),
+                            )
+                            .width(Length::Fill),
+                        ]
+                        .spacing(6),
+                    );
+                }
+                col.into()
+            }
+            None => {
+                let msg = match &orch.phase {
+                    Phase::Planning => "Dividindo a tarefa em etapas...",
+                    _ => "Descreva uma tarefa: o planejador divide em etapas e executa cada uma com o modelo adequado ao tier, em paralelo quando possivel.",
+                };
+                container(ui_text(msg, tokens).size(12).color(tokens.text_muted))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .into()
+            }
+        };
+        body = body.push(center);
+
+        let main = container(body.height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding([20, 24])
+            .padding([20, 24]);
+
+        match self.view_orchestrator_inspector() {
+            Some(inspector) => row![
+                main,
+                vertical_rule(1).style(theme::hairline_rule),
+                inspector
+            ]
+            .height(Length::Fill)
+            .into(),
+            None => main.into(),
+        }
+    }
+
+    fn view_orchestrator_inspector(&self) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let orch = &self.orchestrator;
+        let run = orch.selected_run()?;
+        let sub = orch.selected_subtask()?;
+        let cfg = orch.cfg.as_ref()?;
+        let now = Instant::now();
+        let kv = |k: &'static str, v: String, mono: bool| -> Element<'_, Message> {
+            let value = text(v).size(12.5).color(tokens.text_primary).font(if mono {
+                crate::terminal::FONT_REGULAR
+            } else {
+                tokens.font_regular()
+            });
+            row![
+                ui_text(k, tokens)
+                    .size(12)
+                    .color(tokens.text_muted)
+                    .width(Length::Fixed(84.0)),
+                value,
+            ]
+            .align_y(Alignment::Center)
             .into()
+        };
+        let mut status = run.state.display_name().to_string();
+        if let Some(code) = run.exit_code {
+            status.push_str(&format!(" (exit {code})"));
+        }
+        let duration = run
+            .elapsed(now)
+            .map_or("-".to_string(), orbit_core::format_duration);
+        let reason = if sub.reason.trim().is_empty() {
+            format!("Tier {} definido pelo planejador.", sub.tier.display_name())
+        } else {
+            sub.reason.clone()
+        };
+        let tail = orbit_core::tail_lines(&run.output_tail, 14);
+        let mut col = column![
+            row![
+                container(Space::new(7, 7))
+                    .style(theme::status_dot(state_color(run.state, &tokens), 7.0)),
+                text(run.title.clone())
+                    .size(14)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_primary),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            column![
+                kv("Status", status, false),
+                kv("Provider", cfg.provider_name.clone(), false),
+                kv("Modelo", cfg.model_label(sub.tier), true),
+                kv("Tier", sub.tier.display_name().to_string(), false),
+                kv("Duração", duration, false),
+            ]
+            .spacing(10),
+            column![
+                ui_text("Por que este modelo", tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+                ui_text(reason, tokens)
+                    .size(12.5)
+                    .color(tokens.text_secondary),
+            ]
+            .spacing(6),
+        ]
+        .spacing(18);
+        if sub.changes_code {
+            col = col.push(
+                ui_text("Altera código: executa em git worktree isolado", tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+            );
+        }
+        col = col.push(
+            column![
+                ui_text("Última saída", tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+                scrollable(
+                    text(if tail.is_empty() {
+                        "(sem saída ainda)".to_string()
+                    } else {
+                        tail
+                    })
+                    .size(11.5)
+                    .font(crate::terminal::FONT_REGULAR)
+                    .color(tokens.text_secondary),
+                )
+                .height(Length::Fill),
+            ]
+            .spacing(6)
+            .height(Length::Fill),
+        );
+        let busy = orch.is_active();
+        let footer = row![
+            button(
+                row![
+                    icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
+                    ui_text("Parar", tokens).size(12),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 12])
+            .style(theme::secondary_button)
+            .on_press_maybe(busy.then_some(Message::OrchestratorStop)),
+            button(
+                row![
+                    icons::icon(Icon::Refresh, 12.0, tokens.text_primary),
+                    ui_text("Reexecutar", tokens).size(12),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 12])
+            .style(theme::secondary_button)
+            .on_press_maybe((!busy).then_some(Message::OrchestratorRerun)),
+        ]
+        .spacing(8);
+        col = col.push(footer);
+        Some(
+            container(col.height(Length::Fill))
+                .width(Length::Fixed(300.0))
+                .height(Length::Fill)
+                .padding([20, 22])
+                .into(),
+        )
     }
 
     fn view_pane_header(&self) -> Element<'_, Message> {

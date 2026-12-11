@@ -152,9 +152,10 @@ Classifique cada subtarefa em um tier:\n\
 - standard: implementacao com especificacao clara.\n\
 - heavy: arquitetura, debug ou trabalho multi-etapa.\n\n\
 Responda SOMENTE com JSON valido, sem texto antes ou depois e sem cercas de codigo, neste formato:\n\
-{{\"subtasks\":[{{\"id\":\"1\",\"title\":\"...\",\"prompt\":\"...\",\"tier\":\"light|standard|heavy\",\"reason\":\"<motivo curto do tier>\",\"depends_on\":[]}}]}}\n\n\
+{{\"subtasks\":[{{\"id\":\"1\",\"title\":\"...\",\"prompt\":\"...\",\"tier\":\"light|standard|heavy\",\"reason\":\"<motivo curto do tier>\",\"depends_on\":[],\"changes_code\":false}}]}}\n\n\
 Regras: ids unicos e nao vazios; depends_on lista ids de outras subtarefas (sem ciclos); \
-cada prompt deve ser autossuficiente."
+cada prompt deve ser autossuficiente; \
+\"changes_code\": true|false -- true quando a subtarefa altera arquivos do repositorio."
     )
 }
 
@@ -169,6 +170,9 @@ pub struct PlanSubtask {
     pub reason: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
+    /// True when the subtask edits repository files (isolated in a worktree).
+    #[serde(default)]
+    pub changes_code: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -385,6 +389,7 @@ mod tests {
         assert!(!p.contains("Codex CLI"));
         assert!(p.contains("SOMENTE"));
         assert!(p.contains("light|standard|heavy"));
+        assert!(p.contains("\"changes_code\": true|false"));
     }
 
     #[test]
@@ -394,6 +399,12 @@ mod tests {
         assert_eq!(plan.subtasks.len(), 2);
         assert_eq!(plan.subtasks[1].tier, TaskTier::Heavy);
         assert_eq!(plan.subtasks[1].depends_on, ["1"]);
+        assert!(
+            !plan.subtasks[0].changes_code,
+            "missing field defaults to false"
+        );
+        let with = r#"{"subtasks":[{"id":"1","prompt":"p","tier":"light","changes_code":true}]}"#;
+        assert!(parse_plan(with).unwrap().subtasks[0].changes_code);
     }
 
     #[test]

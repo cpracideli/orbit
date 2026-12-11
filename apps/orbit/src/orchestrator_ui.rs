@@ -1,0 +1,1177 @@
+//! AUTO orchestrator engine (process side) and graph canvas.
+//!
+//! The pure scheduling logic lives in `orbit_core::orchestrator_run`; this
+//! module owns the worker threads and child processes. Workers never touch
+//! UI state: they push [`OrchEvent`]s into a shared queue that the app drains
+//! on a short timer tick while a run is active, so the event loop is never
+//! blocked.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use iced::widget::canvas::{self, Frame, Geometry, LineDash, Path as CanvasPath, Stroke};
+use iced::widget::text_editor;
+use iced::{alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme};
+use orbit_core::{
+    consolidate_results, dependency_levels, display_output_line, format_duration, headless_command,
+    headless_result_text, initial_runs, is_finished, mark_skips, model_for, parse_plan,
+    planning_prompt, ready_batch, worktree_plan, AgentKind, OrchestratorProvider, Plan,
+    PlanSubtask, SubtaskRun, SubtaskState, TaskTier, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
+};
+
+use crate::theme::ThemeTokens;
+
+/// Env var: path to a plan JSON used instead of calling the planner model
+/// (dev/screenshot mode only; no LLM is contacted).
+pub const FAKE_PLAN_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_PLAN";
+/// Env var: shell command run (via `sh -c`) for each subtask instead of the
+/// provider CLI. Receives `ORBIT_SUBTASK_ID`, `ORBIT_SUBTASK_TIER` and
+/// `ORBIT_SUBTASK_PROMPT`. Defaults to a harmless `printf` in fake-plan mode.
+pub const FAKE_CMD_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_CMD";
+
+/// Generous per-process timeout.
+pub const PROCESS_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// Lines of output kept for the summary per subtask.
+const SUMMARY_TAIL_LINES: usize = 12;
+
+#[derive(Debug)]
+pub enum OrchEvent {
+    Planned {
+        generation: u64,
+        result: Result<Plan, String>,
+    },
+    Output {
+        generation: u64,
+        id: String,
+        line: String,
+    },
+    Exited {
+        generation: u64,
+        id: String,
+        code: Option<i32>,
+    },
+}
+
+/// How subtasks (and the planner) are executed.
+#[derive(Debug, Clone)]
+pub struct RunnerConfig {
+    pub kind: AgentKind,
+    pub provider_name: String,
+    pub program: PathBuf,
+    pub cwd: PathBuf,
+    pub fake_plan: Option<PathBuf>,
+    pub fake_cmd: Option<String>,
+}
+
+impl RunnerConfig {
+    /// Build from the active provider (or fake mode from the environment).
+    /// Returns `None` when there is neither a provider nor a fake plan.
+    pub fn resolve(active: Option<&OrchestratorProvider>, cwd: PathBuf) -> Option<Self> {
+        let fake_plan = std::env::var_os(FAKE_PLAN_ENV)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let fake_cmd = std::env::var(FAKE_CMD_ENV).ok().filter(|v| !v.is_empty());
+        match active {
+            Some(p) => Some(Self {
+                kind: p.kind,
+                provider_name: p.name.clone(),
+                program: p
+                    .resolved_path
+                    .clone()
+                    .unwrap_or_else(|| PathBuf::from(p.kind.binary())),
+                cwd,
+                fake_plan,
+                fake_cmd,
+            }),
+            None => fake_plan.map(|fp| Self {
+                kind: AgentKind::Claude,
+                provider_name: AgentKind::Claude.display_name().to_string(),
+                program: PathBuf::from(AgentKind::Claude.binary()),
+                cwd,
+                fake_plan: Some(fp),
+                fake_cmd,
+            }),
+        }
+    }
+
+    fn is_fake(&self) -> bool {
+        self.fake_plan.is_some() || self.fake_cmd.is_some()
+    }
+
+    /// Model label for a tier (shown in nodes and the inspector).
+    pub fn model_label(&self, tier: TaskTier) -> String {
+        let m = model_for(self.kind, tier);
+        match m.effort {
+            Some(e) => format!("{} ({e})", m.model),
+            None => m.model,
+        }
+    }
+
+    fn subtask_command(&self, t: &PlanSubtask) -> Command {
+        if self.is_fake() {
+            let script = self
+                .fake_cmd
+                .clone()
+                .unwrap_or_else(|| "printf 'simulado: %s\\n' \"$ORBIT_SUBTASK_ID\"".to_string());
+            let mut c = Command::new("sh");
+            c.arg("-c").arg(script);
+            c.env("ORBIT_SUBTASK_ID", &t.id)
+                .env("ORBIT_SUBTASK_TIER", t.tier.id())
+                .env("ORBIT_SUBTASK_PROMPT", &t.prompt);
+            c
+        } else {
+            let (_, args) = headless_command(self.kind, &model_for(self.kind, t.tier), &t.prompt);
+            let mut c = Command::new(&self.program);
+            c.args(args);
+            c
+        }
+    }
+}
+
+type Queue = Arc<Mutex<Vec<OrchEvent>>>;
+
+fn push(queue: &Queue, ev: OrchEvent) {
+    if let Ok(mut q) = queue.lock() {
+        q.push(ev);
+    }
+}
+
+/// Kill a child and, on Unix, its whole process group.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn spawn_reader<R: Read + Send + 'static>(
+    stream: R,
+    is_err: bool,
+    on_line: Arc<dyn Fn(bool, String) + Send + Sync>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stream);
+        for line in reader.lines() {
+            match line {
+                Ok(l) => on_line(is_err, l),
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+/// Run a command to completion with captured stdout/stderr, a timeout and a
+/// cancel flag. Returns the exit code (`None` when killed or not started).
+pub fn run_process(
+    mut cmd: Command,
+    cwd: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    on_line: Arc<dyn Fn(bool, String) + Send + Sync>,
+) -> Option<i32> {
+    cmd.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            on_line(true, format!("erro ao iniciar o processo: {e}"));
+            return None;
+        }
+    };
+    let mut readers = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        readers.push(spawn_reader(out, false, on_line.clone()));
+    }
+    if let Some(err) = child.stderr.take() {
+        readers.push(spawn_reader(err, true, on_line.clone()));
+    }
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                for r in readers {
+                    let _ = r.join();
+                }
+                return status.code();
+            }
+            Ok(None) => {}
+            Err(e) => {
+                on_line(true, format!("erro aguardando o processo: {e}"));
+                kill_tree(&mut child);
+                return None;
+            }
+        }
+        if cancel.load(Ordering::SeqCst) {
+            kill_tree(&mut child);
+            on_line(true, "interrompido".to_string());
+            return None;
+        }
+        if started.elapsed() > timeout {
+            kill_tree(&mut child);
+            on_line(
+                true,
+                format!("tempo esgotado ({} min)", timeout.as_secs() / 60),
+            );
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// Pick the working directory for a subtask, creating a git worktree when
+/// the plan says so. Falls back to `cwd` (with a notice) on any failure.
+fn prepare_cwd(
+    cfg: &RunnerConfig,
+    run_id: &str,
+    t: &PlanSubtask,
+    notice: &dyn Fn(String),
+) -> PathBuf {
+    if !t.changes_code {
+        return cfg.cwd.clone();
+    }
+    let top = git_toplevel(&cfg.cwd);
+    let root = top.clone().unwrap_or_else(|| cfg.cwd.clone());
+    let plan = worktree_plan(run_id, &t.id, t.changes_code, &root, top.is_some());
+    if !plan.use_worktree {
+        notice("aviso: fora de um repositorio git; executando no diretorio atual".into());
+        return cfg.cwd.clone();
+    }
+    if let Some(parent) = plan.path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let out = Command::new("git")
+        .arg("worktree")
+        .arg("add")
+        .arg("-b")
+        .arg(&plan.branch)
+        .arg(&plan.path)
+        .arg("HEAD")
+        .current_dir(&root)
+        .stdin(Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            notice(format!(
+                "worktree {} em {}",
+                plan.branch,
+                plan.path.display()
+            ));
+            plan.path
+        }
+        Ok(o) => {
+            notice(format!(
+                "aviso: git worktree falhou ({}); executando no diretorio atual",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
+            cfg.cwd.clone()
+        }
+        Err(e) => {
+            notice(format!(
+                "aviso: git indisponivel ({e}); executando no diretorio atual"
+            ));
+            cfg.cwd.clone()
+        }
+    }
+}
+
+fn spawn_planner(
+    cfg: RunnerConfig,
+    task: String,
+    providers: Vec<OrchestratorProvider>,
+    generation: u64,
+    queue: Queue,
+    cancel: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let result = if let Some(path) = &cfg.fake_plan {
+            std::fs::read_to_string(path)
+                .map_err(|e| format!("nao foi possivel ler {}: {e}", path.display()))
+                .and_then(|raw| parse_plan(&raw).map_err(|e| e.to_string()))
+        } else {
+            let prompt = planning_prompt(&task, &providers);
+            let (_, args) =
+                headless_command(cfg.kind, &model_for(cfg.kind, TaskTier::Standard), &prompt);
+            let mut cmd = Command::new(&cfg.program);
+            cmd.args(args);
+            let stdout = Arc::new(Mutex::new(String::new()));
+            let stderr = Arc::new(Mutex::new(String::new()));
+            let (o, e) = (stdout.clone(), stderr.clone());
+            let code = run_process(
+                cmd,
+                &cfg.cwd,
+                PROCESS_TIMEOUT,
+                &cancel,
+                Arc::new(move |is_err, line| {
+                    let buf = if is_err { &e } else { &o };
+                    if let Ok(mut b) = buf.lock() {
+                        b.push_str(&line);
+                        b.push('\n');
+                    }
+                }),
+            );
+            let out = stdout.lock().map(|s| s.clone()).unwrap_or_default();
+            if code != Some(0) && out.trim().is_empty() {
+                let err = stderr.lock().map(|s| s.clone()).unwrap_or_default();
+                let last = err.lines().last().unwrap_or("sem saida").to_string();
+                Err(format!("o planejador falhou ({last})"))
+            } else {
+                parse_plan(&headless_result_text(&out)).map_err(|e| e.to_string())
+            }
+        };
+        push(&queue, OrchEvent::Planned { generation, result });
+    });
+}
+
+fn spawn_subtask(
+    cfg: RunnerConfig,
+    run_id: String,
+    t: PlanSubtask,
+    generation: u64,
+    queue: Queue,
+    cancel: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let id = t.id.clone();
+        let q = queue.clone();
+        let line_id = id.clone();
+        let on_line: Arc<dyn Fn(bool, String) + Send + Sync> = Arc::new(move |_is_err, line| {
+            if let Some(text) = display_output_line(&line) {
+                push(
+                    &q,
+                    OrchEvent::Output {
+                        generation,
+                        id: line_id.clone(),
+                        line: text,
+                    },
+                );
+            }
+        });
+        let notice_cb = on_line.clone();
+        let cwd = prepare_cwd(&cfg, &run_id, &t, &move |s| notice_cb(true, s));
+        let code = run_process(
+            cfg.subtask_command(&t),
+            &cwd,
+            PROCESS_TIMEOUT,
+            &cancel,
+            on_line,
+        );
+        push(
+            &queue,
+            OrchEvent::Exited {
+                generation,
+                id,
+                code,
+            },
+        );
+    });
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Idle,
+    Planning,
+    Running,
+    Finished,
+    Stopped,
+    Error(String),
+}
+
+/// All orchestrator state owned by the app.
+pub struct OrchestratorState {
+    pub task_input: String,
+    pub task: String,
+    pub phase: Phase,
+    pub plan: Option<Plan>,
+    pub runs: Vec<SubtaskRun>,
+    pub selected: Option<String>,
+    pub summary: Option<String>,
+    pub summary_content: text_editor::Content,
+    pub cfg: Option<RunnerConfig>,
+    pub started_at: Option<Instant>,
+    pub finished_at: Option<Instant>,
+    run_id: String,
+    generation: u64,
+    queue: Queue,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Default for OrchestratorState {
+    fn default() -> Self {
+        Self {
+            task_input: String::new(),
+            task: String::new(),
+            phase: Phase::Idle,
+            plan: None,
+            runs: Vec::new(),
+            selected: None,
+            summary: None,
+            summary_content: text_editor::Content::new(),
+            cfg: None,
+            started_at: None,
+            finished_at: None,
+            run_id: String::new(),
+            generation: 0,
+            queue: Arc::new(Mutex::new(Vec::new())),
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl OrchestratorState {
+    pub fn is_active(&self) -> bool {
+        matches!(self.phase, Phase::Planning | Phase::Running)
+    }
+
+    fn new_generation(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.generation += 1;
+        self.run_id = format!(
+            "{}-{}",
+            chrono::Local::now().format("%Y%m%d-%H%M%S"),
+            self.generation
+        );
+    }
+
+    /// Start planning + execution for `task` in the background.
+    pub fn start(&mut self, cfg: RunnerConfig, task: String, providers: Vec<OrchestratorProvider>) {
+        self.new_generation();
+        self.task = task.clone();
+        self.plan = None;
+        self.runs.clear();
+        self.selected = None;
+        self.set_summary(None);
+        self.phase = Phase::Planning;
+        self.started_at = Some(Instant::now());
+        self.finished_at = None;
+        self.cfg = Some(cfg.clone());
+        spawn_planner(
+            cfg,
+            task,
+            providers,
+            self.generation,
+            self.queue.clone(),
+            self.cancel.clone(),
+        );
+    }
+
+    /// Run the current plan again from scratch.
+    pub fn rerun(&mut self) {
+        let (Some(plan), Some(_)) = (self.plan.clone(), self.cfg.clone()) else {
+            return;
+        };
+        self.new_generation();
+        self.runs = initial_runs(&plan);
+        self.set_summary(None);
+        self.phase = Phase::Running;
+        self.started_at = Some(Instant::now());
+        self.finished_at = None;
+        self.dispatch(Instant::now());
+    }
+
+    /// Abort everything in flight: running subtasks become Failed, pending
+    /// ones Skipped; late events from killed processes are ignored.
+    pub fn stop(&mut self) {
+        if !self.is_active() {
+            return;
+        }
+        self.cancel.store(true, Ordering::SeqCst);
+        self.generation += 1;
+        let now = Instant::now();
+        for r in &mut self.runs {
+            match r.state {
+                SubtaskState::Running => {
+                    r.finish(None, now);
+                    r.push_output("interrompido pelo usuario", OUTPUT_TAIL_LINES);
+                }
+                SubtaskState::Pending => r.state = SubtaskState::Skipped,
+                _ => {}
+            }
+        }
+        self.phase = Phase::Stopped;
+        self.finished_at = Some(now);
+        if !self.runs.is_empty() {
+            let md = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
+            self.set_summary(Some(md));
+        }
+    }
+
+    fn set_summary(&mut self, md: Option<String>) {
+        self.summary_content = text_editor::Content::with_text(md.as_deref().unwrap_or(""));
+        self.summary = md;
+    }
+
+    /// Launch every ready subtask (respecting the parallelism cap).
+    fn dispatch(&mut self, now: Instant) {
+        let (Some(plan), Some(cfg)) = (self.plan.clone(), self.cfg.clone()) else {
+            return;
+        };
+        mark_skips(&plan, &mut self.runs);
+        for id in ready_batch(&plan, &self.runs, MAX_PARALLEL_SUBTASKS) {
+            let Some(t) = plan.subtasks.iter().find(|t| t.id == id).cloned() else {
+                continue;
+            };
+            if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
+                r.start(now);
+            }
+            spawn_subtask(
+                cfg.clone(),
+                self.run_id.clone(),
+                t,
+                self.generation,
+                self.queue.clone(),
+                self.cancel.clone(),
+            );
+        }
+        if is_finished(&self.runs) {
+            self.phase = Phase::Finished;
+            self.finished_at = Some(now);
+            let md = consolidate_results(&self.task, &self.runs, SUMMARY_TAIL_LINES);
+            self.set_summary(Some(md));
+        }
+    }
+
+    /// Drain worker events and advance the schedule. Called on every tick
+    /// while a run is active.
+    pub fn poll(&mut self, now: Instant) {
+        let events: Vec<OrchEvent> = match self.queue.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => return,
+        };
+        let mut advance = false;
+        for ev in events {
+            match ev {
+                OrchEvent::Planned { generation, result } if generation == self.generation => {
+                    match result {
+                        Ok(plan) => {
+                            self.runs = initial_runs(&plan);
+                            self.selected = plan.subtasks.first().map(|t| t.id.clone());
+                            self.plan = Some(plan);
+                            self.phase = Phase::Running;
+                            advance = true;
+                        }
+                        Err(e) => {
+                            self.phase = Phase::Error(e);
+                            self.finished_at = Some(now);
+                        }
+                    }
+                }
+                OrchEvent::Output {
+                    generation,
+                    id,
+                    line,
+                } if generation == self.generation => {
+                    if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
+                        for l in line.lines() {
+                            r.push_output(l, OUTPUT_TAIL_LINES);
+                        }
+                    }
+                }
+                OrchEvent::Exited {
+                    generation,
+                    id,
+                    code,
+                } if generation == self.generation => {
+                    if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
+                        r.finish(code, now);
+                    }
+                    advance = true;
+                }
+                _ => {}
+            }
+        }
+        if advance && self.phase == Phase::Running {
+            self.dispatch(now);
+        }
+    }
+
+    /// "3 de 5 etapas" style progress.
+    pub fn progress(&self) -> (usize, usize) {
+        let done = self.runs.iter().filter(|r| r.state.is_terminal()).count();
+        (done, self.runs.len())
+    }
+
+    pub fn elapsed(&self, now: Instant) -> Option<Duration> {
+        let start = self.started_at?;
+        Some(
+            self.finished_at
+                .unwrap_or(now)
+                .saturating_duration_since(start),
+        )
+    }
+
+    pub fn selected_run(&self) -> Option<&SubtaskRun> {
+        let id = self.selected.as_ref()?;
+        self.runs.iter().find(|r| &r.id == id)
+    }
+
+    pub fn selected_subtask(&self) -> Option<&PlanSubtask> {
+        let id = self.selected.as_ref()?;
+        self.plan.as_ref()?.subtasks.iter().find(|t| &t.id == id)
+    }
+}
+
+pub fn state_color(state: SubtaskState, t: &ThemeTokens) -> Color {
+    match state {
+        SubtaskState::Pending => t.fg4,
+        SubtaskState::Running => t.accent,
+        SubtaskState::Done => t.success,
+        SubtaskState::Failed => t.danger,
+        SubtaskState::Skipped => t.text_muted,
+    }
+}
+
+/// One node as drawn on the graph.
+pub struct GraphNode {
+    pub id: String,
+    pub title: String,
+    pub meta: String,
+    pub state: SubtaskState,
+}
+
+/// Graph canvas: dot grid, Bézier edges and 196x60 nodes; click selects.
+pub struct GraphCanvas<Message> {
+    pub nodes: Vec<GraphNode>,
+    pub levels: Vec<usize>,
+    /// (from, to) node indices: `from` is the dependency.
+    pub edges: Vec<(usize, usize)>,
+    pub selected: Option<usize>,
+    pub tokens: ThemeTokens,
+    pub ui_font: Font,
+    pub mono_font: Font,
+    pub dash_offset: usize,
+    pub on_select: fn(String) -> Message,
+}
+
+pub const NODE_W: f32 = 196.0;
+pub const NODE_H: f32 = 60.0;
+const COL_GAP: f32 = 56.0;
+const ROW_GAP: f32 = 26.0;
+
+impl<Message> GraphCanvas<Message> {
+    pub fn from_state(
+        st: &OrchestratorState,
+        tokens: ThemeTokens,
+        ui_font: Font,
+        mono_font: Font,
+        now: Instant,
+        on_select: fn(String) -> Message,
+    ) -> Option<Self> {
+        let plan = st.plan.as_ref()?;
+        let cfg = st.cfg.as_ref()?;
+        let index: HashMap<&str, usize> = plan
+            .subtasks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id.as_str(), i))
+            .collect();
+        let nodes = plan
+            .subtasks
+            .iter()
+            .map(|t| {
+                let run = st.runs.iter().find(|r| r.id == t.id);
+                let state = run.map_or(SubtaskState::Pending, |r| r.state);
+                let mut meta = cfg.model_label(t.tier);
+                if let Some(d) = run.and_then(|r| r.elapsed(now)) {
+                    meta = format!("{meta} · {}", format_duration(d));
+                }
+                GraphNode {
+                    id: t.id.clone(),
+                    title: run.map_or_else(|| t.title.clone(), |r| r.title.clone()),
+                    meta,
+                    state,
+                }
+            })
+            .collect();
+        let edges = plan
+            .subtasks
+            .iter()
+            .enumerate()
+            .flat_map(|(i, t)| {
+                t.depends_on
+                    .iter()
+                    .filter_map(|d| index.get(d.as_str()).map(|&j| (j, i)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let selected = st
+            .selected
+            .as_ref()
+            .and_then(|id| index.get(id.as_str()).copied());
+        let dash_offset = (now_millis() / 80) % 8;
+        Some(Self {
+            nodes,
+            levels: dependency_levels(plan),
+            edges,
+            selected,
+            tokens,
+            ui_font,
+            mono_font,
+            dash_offset,
+            on_select,
+        })
+    }
+
+    /// Node rectangles laid out in dependency columns, centered in `size`.
+    pub fn layout(&self, size: Size) -> Vec<Rectangle> {
+        let cols = self.levels.iter().copied().max().map_or(0, |m| m + 1);
+        let mut per_col: Vec<Vec<usize>> = vec![Vec::new(); cols];
+        for (i, &l) in self.levels.iter().enumerate() {
+            per_col[l].push(i);
+        }
+        let total_w = cols as f32 * NODE_W + cols.saturating_sub(1) as f32 * COL_GAP;
+        let x0 = ((size.width - total_w) / 2.0).max(24.0);
+        let mut rects = vec![Rectangle::default(); self.levels.len()];
+        for (c, items) in per_col.iter().enumerate() {
+            let col_h =
+                items.len() as f32 * NODE_H + items.len().saturating_sub(1) as f32 * ROW_GAP;
+            let y0 = ((size.height - col_h) / 2.0).max(24.0);
+            for (r, &i) in items.iter().enumerate() {
+                rects[i] = Rectangle {
+                    x: x0 + c as f32 * (NODE_W + COL_GAP),
+                    y: y0 + r as f32 * (NODE_H + ROW_GAP),
+                    width: NODE_W,
+                    height: NODE_H,
+                };
+            }
+        }
+        rects
+    }
+
+    fn hit(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<usize> {
+        let p = cursor.position_in(bounds)?;
+        self.layout(bounds.size())
+            .iter()
+            .position(|r| r.contains(p))
+    }
+}
+
+fn now_millis() -> usize {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as usize)
+        .unwrap_or(0)
+}
+
+fn fade(c: Color, a: f32) -> Color {
+    Color { a: c.a * a, ..c }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+impl<Message> canvas::Program<Message> for GraphCanvas<Message> {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut (),
+        event: canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> (canvas::event::Status, Option<Message>) {
+        if let canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
+            if let Some(i) = self.hit(bounds, cursor) {
+                return (
+                    canvas::event::Status::Captured,
+                    Some((self.on_select)(self.nodes[i].id.clone())),
+                );
+            }
+        }
+        (canvas::event::Status::Ignored, None)
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &(),
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.hit(bounds, cursor).is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let t = self.tokens;
+        let mut frame = Frame::new(renderer, bounds.size());
+
+        // Dot grid every 24px.
+        let mut y = 12.0;
+        while y < bounds.height {
+            let mut x = 12.0;
+            while x < bounds.width {
+                frame.fill_rectangle(Point::new(x, y), Size::new(1.2, 1.2), t.line2);
+                x += 24.0;
+            }
+            y += 24.0;
+        }
+
+        let rects = self.layout(bounds.size());
+
+        // Edges: Bézier from the right edge of the dependency to the left
+        // edge of the dependent. Edges into a running node are dashed accent.
+        for &(from, to) in &self.edges {
+            let (a, b) = (rects[from], rects[to]);
+            let p0 = Point::new(a.x + a.width, a.y + a.height / 2.0);
+            let p1 = Point::new(b.x, b.y + b.height / 2.0);
+            let dx = ((p1.x - p0.x) / 2.0).max(20.0);
+            let path = CanvasPath::new(|p| {
+                p.move_to(p0);
+                p.bezier_curve_to(Point::new(p0.x + dx, p0.y), Point::new(p1.x - dx, p1.y), p1);
+            });
+            let active = self.nodes[to].state == SubtaskState::Running;
+            let mut stroke = Stroke::default().with_width(1.5).with_color(if active {
+                t.accent
+            } else {
+                t.line2
+            });
+            if active {
+                stroke.line_dash = LineDash {
+                    segments: &[4.0, 4.0],
+                    offset: self.dash_offset,
+                };
+            }
+            frame.stroke(&path, stroke);
+        }
+
+        for (i, (node, r)) in self.nodes.iter().zip(&rects).enumerate() {
+            let alpha = if node.state == SubtaskState::Pending {
+                0.55
+            } else {
+                1.0
+            };
+            let selected = self.selected == Some(i);
+            let shape = CanvasPath::rounded_rectangle(r.position(), r.size(), 10.0.into());
+            frame.fill(&shape, fade(t.raised, alpha));
+            let (ring, width) = if selected {
+                (t.accent, 1.5)
+            } else {
+                (fade(t.line2, alpha), 1.0)
+            };
+            frame.stroke(&shape, Stroke::default().with_width(width).with_color(ring));
+            frame.fill(
+                &CanvasPath::circle(Point::new(r.x + 16.0, r.y + 21.0), 3.0),
+                fade(state_color(node.state, &t), alpha),
+            );
+            frame.fill_text(canvas::Text {
+                content: truncate_chars(&node.title, 24),
+                position: Point::new(r.x + 27.0, r.y + 21.0),
+                color: fade(t.text_primary, alpha),
+                size: Pixels(13.0),
+                font: self.ui_font,
+                vertical_alignment: alignment::Vertical::Center,
+                ..canvas::Text::default()
+            });
+            frame.fill_text(canvas::Text {
+                content: truncate_chars(&node.meta, 26),
+                position: Point::new(r.x + 27.0, r.y + 41.0),
+                color: fade(t.text_muted, alpha),
+                size: Pixels(11.5),
+                font: self.mono_font,
+                vertical_alignment: alignment::Vertical::Center,
+                ..canvas::Text::default()
+            });
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn fake_cfg(cmd: &str, plan: &Path) -> RunnerConfig {
+        RunnerConfig {
+            kind: AgentKind::Claude,
+            provider_name: "Claude Code".into(),
+            program: PathBuf::from("claude-nao-usado"),
+            cwd: std::env::temp_dir(),
+            fake_plan: Some(plan.to_path_buf()),
+            fake_cmd: Some(cmd.to_string()),
+        }
+    }
+
+    fn wait_until(st: &mut OrchestratorState, done: impl Fn(&OrchestratorState) -> bool) {
+        let t0 = Instant::now();
+        while !done(st) {
+            assert!(
+                t0.elapsed() < Duration::from_secs(20),
+                "timeout: {:?}",
+                st.phase
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            st.poll(Instant::now());
+        }
+    }
+
+    fn write_plan(name: &str, json: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("orbit-orch-{name}-{}.json", std::process::id()));
+        std::fs::write(&p, json).unwrap();
+        p
+    }
+
+    #[test]
+    fn run_process_captures_output_and_exit_code() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let l = lines.clone();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf 'a\\nb\\n'; printf 'e\\n' >&2; exit 3"]);
+        let code = run_process(
+            cmd,
+            &std::env::temp_dir(),
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+            Arc::new(move |is_err, s| l.lock().unwrap().push((is_err, s))),
+        );
+        assert_eq!(code, Some(3));
+        let got = lines.lock().unwrap().clone();
+        assert!(got.contains(&(false, "a".into())));
+        assert!(got.contains(&(false, "b".into())));
+        assert!(got.contains(&(true, "e".into())));
+    }
+
+    #[test]
+    fn run_process_honors_timeout_and_cancel() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30"]);
+        let t0 = Instant::now();
+        let code = run_process(
+            cmd,
+            &std::env::temp_dir(),
+            Duration::from_millis(200),
+            &AtomicBool::new(false),
+            Arc::new(|_, _| {}),
+        );
+        assert_eq!(code, None);
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30"]);
+        let code = run_process(
+            cmd,
+            &std::env::temp_dir(),
+            Duration::from_secs(60),
+            &AtomicBool::new(true),
+            Arc::new(|_, _| {}),
+        );
+        assert_eq!(code, None);
+    }
+
+    #[test]
+    fn fake_plan_runs_end_to_end_with_skip() {
+        let plan = write_plan(
+            "e2e",
+            r#"{"subtasks":[
+                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Dois","prompt":"p2","tier":"heavy","depends_on":["1"]},
+                {"id":"3","title":"Tres","prompt":"p3","tier":"standard","depends_on":["2"]},
+                {"id":"4","title":"Quatro","prompt":"p4","tier":"light"}
+            ]}"#,
+        );
+        let cmd =
+            r#"echo "rodando $ORBIT_SUBTASK_ID"; [ "$ORBIT_SUBTASK_ID" = 2 ] && exit 5; exit 0"#;
+        let mut st = OrchestratorState::default();
+        st.start(fake_cfg(cmd, &plan), "tarefa".into(), Vec::new());
+        assert_eq!(st.phase, Phase::Planning);
+        wait_until(&mut st, |s| !s.is_active());
+        assert_eq!(st.phase, Phase::Finished);
+        let states: Vec<_> = st.runs.iter().map(|r| r.state).collect();
+        assert_eq!(
+            states,
+            [
+                SubtaskState::Done,
+                SubtaskState::Failed,
+                SubtaskState::Skipped,
+                SubtaskState::Done
+            ]
+        );
+        assert_eq!(st.runs[1].exit_code, Some(5));
+        assert!(st.runs[0].output_tail.contains("rodando 1"));
+        let md = st.summary.clone().unwrap();
+        assert!(md.contains("Concluido com falhas"));
+        assert_eq!(st.summary_content.text().trim_end(), md.trim_end());
+
+        // Rerun the same plan.
+        st.rerun();
+        assert_eq!(st.phase, Phase::Running);
+        wait_until(&mut st, |s| !s.is_active());
+        assert_eq!(st.runs[3].state, SubtaskState::Done);
+        let _ = std::fs::remove_file(plan);
+    }
+
+    #[test]
+    fn stop_kills_running_and_skips_pending() {
+        let plan = write_plan(
+            "stop",
+            r#"{"subtasks":[
+                {"id":"a","prompt":"p","tier":"light"},
+                {"id":"b","prompt":"p","tier":"light","depends_on":["a"]}
+            ]}"#,
+        );
+        let mut st = OrchestratorState::default();
+        st.start(fake_cfg("sleep 30", &plan), "t".into(), Vec::new());
+        wait_until(&mut st, |s| {
+            s.runs
+                .first()
+                .is_some_and(|r| r.state == SubtaskState::Running)
+        });
+        st.stop();
+        assert_eq!(st.phase, Phase::Stopped);
+        assert_eq!(st.runs[0].state, SubtaskState::Failed);
+        assert_eq!(st.runs[1].state, SubtaskState::Skipped);
+        // Late events from the killed process must not resurrect anything.
+        std::thread::sleep(Duration::from_millis(300));
+        st.poll(Instant::now());
+        assert_eq!(st.runs[0].state, SubtaskState::Failed);
+        let _ = std::fs::remove_file(plan);
+    }
+
+    #[test]
+    fn invalid_plan_reports_error() {
+        let plan = write_plan("bad", "nao e json");
+        let mut st = OrchestratorState::default();
+        st.start(fake_cfg("true", &plan), "t".into(), Vec::new());
+        wait_until(&mut st, |s| !s.is_active());
+        assert!(matches!(st.phase, Phase::Error(_)));
+        let _ = std::fs::remove_file(plan);
+    }
+
+    #[test]
+    fn never_more_than_three_in_parallel() {
+        let plan = write_plan(
+            "par",
+            r#"{"subtasks":[
+                {"id":"1","prompt":"p","tier":"light"},{"id":"2","prompt":"p","tier":"light"},
+                {"id":"3","prompt":"p","tier":"light"},{"id":"4","prompt":"p","tier":"light"},
+                {"id":"5","prompt":"p","tier":"light"}
+            ]}"#,
+        );
+        let mut st = OrchestratorState::default();
+        st.start(fake_cfg("sleep 0.3", &plan), "t".into(), Vec::new());
+        let t0 = Instant::now();
+        while st.is_active() {
+            assert!(t0.elapsed() < Duration::from_secs(20));
+            let running = st
+                .runs
+                .iter()
+                .filter(|r| r.state == SubtaskState::Running)
+                .count();
+            assert!(running <= MAX_PARALLEL_SUBTASKS);
+            std::thread::sleep(Duration::from_millis(20));
+            st.poll(Instant::now());
+        }
+        assert!(st.runs.iter().all(|r| r.state == SubtaskState::Done));
+        let _ = std::fs::remove_file(plan);
+    }
+
+    #[test]
+    fn worktree_is_created_for_code_changes_in_git_repo() {
+        let base = std::env::temp_dir().join(format!("orbit-wt-{}", std::process::id()));
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ]);
+        let cfg = RunnerConfig {
+            cwd: repo.clone(),
+            ..fake_cfg("pwd", Path::new("/nao-usado"))
+        };
+        let t = PlanSubtask {
+            id: "s1".into(),
+            title: String::new(),
+            prompt: "p".into(),
+            tier: TaskTier::Light,
+            reason: String::new(),
+            depends_on: Vec::new(),
+            changes_code: true,
+        };
+        let notes = Mutex::new(Vec::new());
+        let cwd = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
+        assert_eq!(cwd, base.join(".orbit-worktrees/run1/s1"));
+        assert!(cwd.join(".git").exists());
+        // Not changing code: stays in cwd.
+        let t2 = PlanSubtask {
+            changes_code: false,
+            ..t.clone()
+        };
+        assert_eq!(prepare_cwd(&cfg, "run1", &t2, &|_| {}), repo);
+        // Branch already exists: falls back with a notice.
+        let again = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
+        assert_eq!(again, repo);
+        assert!(notes.lock().unwrap().iter().any(|n| n.contains("aviso")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
