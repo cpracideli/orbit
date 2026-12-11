@@ -81,6 +81,8 @@ pub struct EditorDocument {
     pub viewport_y: f32,
     /// Last known height of the editor viewport (px); `0.0` until the first scroll event.
     pub viewport_h: f32,
+    /// `Some` quando o buffer é virtual (sem arquivo em disco): título exibido na aba.
+    virtual_title: Option<String>,
     dirty: bool,
 }
 
@@ -156,17 +158,54 @@ impl EditorDocument {
             status_notice: None,
             viewport_y: 0.0,
             viewport_h: 0.0,
+            virtual_title: None,
             dirty: false,
         };
         doc.saved_text = doc.serialize_text();
         doc
     }
 
+    /// Cria um buffer virtual (sem arquivo em disco) com `title` e `text` iniciais.
+    pub fn from_virtual(title: String, text: &str) -> Self {
+        let mut doc = Self::from_raw(PathBuf::new(), text);
+        let (token, label) = infer_virtual_syntax(text);
+        doc.syntax_token = token.to_string();
+        doc.language_label = label;
+        doc.virtual_title = Some(title);
+        doc
+    }
+
+    pub fn is_virtual(&self) -> bool {
+        self.virtual_title.is_some()
+    }
+
+    /// Buffers virtuais nunca contam como "sujos": fechar descarta sem perguntar.
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.dirty && !self.is_virtual()
+    }
+
+    /// Grava um buffer virtual em `path`; depois disso ele passa a ser um arquivo normal.
+    pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
+        let serialized = self.serialize_text();
+        fs::write(&path, serialized.as_bytes())
+            .map_err(|err| format!("Erro ao salvar {}: {err}", path.display()))?;
+        let (token, label) = detect_syntax(&path);
+        if token != "txt" {
+            self.syntax_token = token.to_string();
+            self.language_label = label;
+        }
+        self.path = path;
+        self.virtual_title = None;
+        self.saved_text = serialized;
+        self.dirty = false;
+        self.status_notice = None;
+        Ok(())
     }
 
     pub fn file_name(&self) -> String {
+        if let Some(title) = &self.virtual_title {
+            return title.clone();
+        }
         self.path
             .file_name()
             .and_then(|n| n.to_str())
@@ -176,6 +215,9 @@ impl EditorDocument {
     }
 
     pub fn display_path(&self, workspace_root: Option<&Path>) -> String {
+        if let Some(title) = &self.virtual_title {
+            return title.clone();
+        }
         if let Some(root) = workspace_root {
             if let Ok(rel) = self.path.strip_prefix(root) {
                 let s = rel.display().to_string();
@@ -229,6 +271,9 @@ impl EditorDocument {
 
     /// Write current buffer contents to disk and clear the dirty indicator.
     pub fn save(&mut self) -> Result<(), String> {
+        if self.is_virtual() {
+            return Err("Buffer virtual: use Salvar como".to_string());
+        }
         let serialized = self.serialize_text();
         fs::write(&self.path, serialized.as_bytes())
             .map_err(|err| format!("Erro ao salvar {}: {err}", self.path.display()))?;
@@ -486,6 +531,37 @@ pub fn find_text_matches(lines: &[&str], query: &str, case_sensitive: bool) -> V
         }
     }
     matches
+}
+
+/// Infere `(token, rótulo)` do conteúdo de um buffer virtual: JSON, log/erro de compilador
+/// (linhas `arquivo:linha:col: ...`) ou texto puro.
+pub fn infer_virtual_syntax(text: &str) -> (&'static str, &'static str) {
+    let trimmed = text.trim_start();
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && serde_json::from_str::<serde_json::Value>(text).is_ok()
+    {
+        return ("json", "JSON");
+    }
+    let hits = text
+        .lines()
+        .take(400)
+        .filter(|l| {
+            let l = l.trim_start();
+            let l = l.strip_prefix("--> ").unwrap_or(l);
+            let mut it = l.splitn(4, ':');
+            let (Some(f), Some(a), Some(b)) = (it.next(), it.next(), it.next()) else {
+                return false;
+            };
+            !f.is_empty()
+                && f.contains('.')
+                && a.trim().parse::<usize>().is_ok()
+                && b.trim().parse::<usize>().is_ok()
+        })
+        .count();
+    if hits > 0 {
+        return ("txt", "Log");
+    }
+    ("txt", "Plain Text")
 }
 
 /// Detect `(syntect_token, human_language_label)` from a file's extension or basename.
@@ -1078,6 +1154,36 @@ pub async fn pick_open_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn virtual_syntax_inference() {
+        use super::infer_virtual_syntax;
+        assert_eq!(infer_virtual_syntax("{\"a\": 1}\n").1, "JSON");
+        assert_eq!(infer_virtual_syntax("[1, 2]").1, "JSON");
+        assert_eq!(infer_virtual_syntax("{ nao json").1, "Plain Text");
+        assert_eq!(
+            infer_virtual_syntax("error: x\nsrc/main.rs:12:5: error: boom\n").1,
+            "Log"
+        );
+        assert_eq!(infer_virtual_syntax("oi\nmundo").1, "Plain Text");
+    }
+
+    #[test]
+    fn virtual_buffer_is_never_dirty_and_saves_as_file() {
+        let mut doc = super::EditorDocument::from_virtual("Saída - ls".into(), "a\nb\n");
+        assert!(doc.is_virtual());
+        assert_eq!(doc.file_name(), "Saída - ls");
+        assert!(!doc.is_dirty());
+        assert!(doc.save().is_err());
+        let dir = std::env::temp_dir().join(format!("orbit-vb-{}", doc.id));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.txt");
+        doc.save_as(path.clone()).unwrap();
+        assert!(!doc.is_virtual());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\n");
+        assert_eq!(doc.file_name(), "out.txt");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 

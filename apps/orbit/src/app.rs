@@ -244,6 +244,7 @@ pub enum Message {
     SelectFile(FileId),
     EditorAction(FileId, text_editor::Action),
     EditorSaveActive,
+    VirtualSavePicked(FileId, Option<PathBuf>),
     EditorToggleFind,
     EditorCloseFind,
     EditorFindQueryChanged(String),
@@ -1636,8 +1637,23 @@ impl OrbitApp {
                 }
             }
             Message::EditorSaveActive => {
-                self.save_active_editor();
+                return self.save_active_editor();
             }
+            Message::VirtualSavePicked(id, Some(path)) => {
+                let result = self.editors.get_mut(&id).map(|d| d.save_as(path));
+                match result {
+                    Some(Ok(())) => {
+                        self.block_notice = None;
+                        self.persist_state();
+                        if self.explorer.is_open() {
+                            self.explorer.refresh_git_status();
+                        }
+                    }
+                    Some(Err(err)) => self.block_notice = Some(err),
+                    None => {}
+                }
+            }
+            Message::VirtualSavePicked(_, None) => {}
             Message::EditorToggleFind => {
                 return self.open_find_in_active_editor();
             }
@@ -2439,7 +2455,13 @@ impl OrbitApp {
         let path = self
             .active_file_id()
             .and_then(|id| self.editors.get(&id))
-            .map(|doc| doc.path.display().to_string())
+            .map(|doc| {
+                if doc.is_virtual() {
+                    doc.file_name()
+                } else {
+                    doc.path.display().to_string()
+                }
+            })
             .or_else(|| {
                 self.active_workspace()
                     .map(|workspace| workspace.cwd.display().to_string())
@@ -4673,7 +4695,14 @@ impl OrbitApp {
             let dirty = doc.is_dirty();
             let show_line_ending = main_pane >= 720.0;
             let show_cursor_pos = main_pane >= 620.0;
-            let crumbs = breadcrumb_segments(&rel_path, adaptive_cwd_chars(main_pane));
+            let crumbs = if doc.is_virtual() {
+                vec![truncate_single_line(
+                    &rel_path,
+                    adaptive_cwd_chars(main_pane),
+                )]
+            } else {
+                breadcrumb_segments(&rel_path, adaptive_cwd_chars(main_pane))
+            };
             let last = crumbs.len().saturating_sub(1);
             let mut crumb_row = row![].spacing(4).align_y(Alignment::Center);
             for (i, seg) in crumbs.into_iter().enumerate() {
@@ -4775,7 +4804,7 @@ impl OrbitApp {
                 );
             } else {
                 bar_row = bar_row.push(
-                    text("Salvo")
+                    text(if doc.is_virtual() { "Virtual" } else { "Salvo" })
                         .size(11)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted)
@@ -7446,7 +7475,7 @@ impl OrbitApp {
                         self.notes.error = Some(err);
                     }
                 } else {
-                    self.save_active_editor();
+                    return self.save_active_editor();
                 }
                 Task::none()
             }
@@ -7553,6 +7582,16 @@ impl OrbitApp {
                     task = self.copy_block_output(sid, bid);
                 }
             }
+            Command::OpenBlockOutputInEditor => {
+                if let Some((sid, bid)) = self.active_selected_block_ids() {
+                    task = self.open_block_output_in_editor(sid, bid);
+                } else {
+                    self.block_notice = Some("Selecione um bloco primeiro".to_string());
+                }
+            }
+            Command::OpenSelectionInEditor => {
+                task = self.open_selection_in_editor();
+            }
             Command::RerunBlock => {
                 if let Some((sid, bid)) = self.active_selected_block_ids() {
                     self.rerun_block(sid, bid);
@@ -7567,7 +7606,7 @@ impl OrbitApp {
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
             Command::QuickOpenFile => task = self.toggle_file_finder(),
             Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
-            Command::SaveFile => self.save_active_editor(),
+            Command::SaveFile => task = self.save_active_editor(),
             Command::FindInFile => task = self.open_find_in_active_editor(),
             Command::ToggleSidebar => {
                 self.sidebar_visible = !self.sidebar_visible;
@@ -8573,7 +8612,7 @@ impl OrbitApp {
             if let Some(tab_mgr) = self.workspace_tabs.get(&ws.id) {
                 for tab in tab_mgr.tabs() {
                     if let Some(file_id) = tab.file_id() {
-                        if let Some(doc) = self.editors.get(&file_id) {
+                        if let Some(doc) = self.editors.get(&file_id).filter(|d| !d.is_virtual()) {
                             persisted_tabs.push(PersistedTab {
                                 kind: PersistedTabKind::File,
                                 title: doc.file_name(),
@@ -8728,6 +8767,60 @@ impl OrbitApp {
             return iced::clipboard::write(output);
         }
         Task::none()
+    }
+
+    /// Abre `text` num buffer virtual (sem arquivo) numa aba de editor do workspace ativo.
+    fn open_virtual_buffer(&mut self, title: String, text: &str) -> Task<Message> {
+        let doc = EditorDocument::from_virtual(title, text);
+        let id = doc.id;
+        self.editors.insert(id, doc);
+        self.workspace_tabs
+            .entry(self.active_workspace)
+            .or_default()
+            .open_file_tab(id);
+        self.block_notice = None;
+        self.sync_terminal_focus();
+        focus_code_editor()
+    }
+
+    fn open_block_output_in_editor(
+        &mut self,
+        session_id: SessionId,
+        block_id: BlockId,
+    ) -> Task<Message> {
+        let Some(term) = self.terminals.get(&session_id) else {
+            return Task::none();
+        };
+        let output = term.extract_block_output(block_id).unwrap_or_default();
+        if output.trim().is_empty() {
+            self.block_notice = Some("Bloco sem saída".to_string());
+            return Task::none();
+        }
+        let cmd = term.block_command(block_id).unwrap_or_default();
+        let first_line = cmd.lines().next().unwrap_or_default().trim();
+        let title = format!("Saída - {}", truncate_single_line(first_line, 24));
+        self.open_virtual_buffer(title, &output)
+    }
+
+    fn open_selection_in_editor(&mut self) -> Task<Message> {
+        let Some(sid) = self.active_session_id() else {
+            return Task::none();
+        };
+        let selection = self
+            .terminals
+            .get(&sid)
+            .and_then(|t| t.selection_text())
+            .filter(|t| !t.trim().is_empty());
+        let Some(text) = selection else {
+            self.block_notice = Some("Nenhuma seleção no terminal".to_string());
+            return Task::none();
+        };
+        let tab = self
+            .active_tab()
+            .map(|t| self.tab_display_title(t))
+            .unwrap_or_else(|| "terminal".to_string());
+        let title = format!("Seleção - {}", truncate_single_line(&tab, 24));
+        self.open_virtual_buffer(title, &text)
     }
 
     fn handle_block_action(
@@ -9994,10 +10087,18 @@ impl OrbitApp {
         }
     }
 
-    fn save_active_editor(&mut self) {
+    fn save_active_editor(&mut self) -> Task<Message> {
+        if let Some(doc) = self.active_editor().filter(|d| d.is_virtual()) {
+            let id = doc.id;
+            let name = suggested_virtual_file_name(&doc.file_name());
+            let start_dir = self.active_workspace_root();
+            return Task::perform(pick_virtual_save_file(start_dir, name), move |p| {
+                Message::VirtualSavePicked(id, p)
+            });
+        }
         let result = match self.active_editor_mut() {
             Some(doc) => doc.save(),
-            None => return,
+            None => return Task::none(),
         };
         match result {
             Ok(()) => {
@@ -10013,6 +10114,7 @@ impl OrbitApp {
             }
             Err(err) => self.block_notice = Some(err),
         }
+        Task::none()
     }
 
     fn open_find_in_active_editor(&mut self) -> Task<Message> {
@@ -10190,11 +10292,13 @@ impl OrbitApp {
                 .line(line_idx)
                 .map(|l| l.to_string())
                 .unwrap_or_default();
-            let dir = doc
-                .path
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("."));
+            let dir = if doc.is_virtual() {
+                None
+            } else {
+                doc.path.parent().map(std::path::Path::to_path_buf)
+            }
+            .or_else(|| self.active_workspace_root())
+            .unwrap_or_else(|| PathBuf::from("."));
             (text, col_idx, dir)
         }) else {
             return Task::none();
@@ -11695,6 +11799,36 @@ async fn pick_vault_folder(start_dir: Option<PathBuf>) -> Option<PathBuf> {
     }
     dialog
         .pick_folder()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+fn suggested_virtual_file_name(title: &str) -> String {
+    let base: String = title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = base.trim_matches('_');
+    format!("{}.txt", if base.is_empty() { "saida" } else { base })
+}
+
+async fn pick_virtual_save_file(start_dir: Option<PathBuf>, name: String) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title("Salvar como")
+        .set_file_name(&name);
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .save_file()
         .await
         .map(|handle| handle.path().to_path_buf())
 }
