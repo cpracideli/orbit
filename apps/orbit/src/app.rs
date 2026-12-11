@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike as _, Utc};
 use iced::event::{self, Event};
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -106,6 +106,10 @@ pub enum Message {
     RemoveWorkspace(WorkspaceId),
     SelectSession(SessionId),
     NewSession(SessionKind),
+
+    // Welcome (empty) screen
+    WelcomeMoveFocus(isize),
+    WelcomeActivate,
 
     // Tabs & Splits
     NewTab,
@@ -365,6 +369,8 @@ pub struct OrbitApp {
     manual_resize: Option<ResizeSession>,
     hovered_tab: Option<TabId>,
     hovered_window_control: Option<WindowControl>,
+    /// Keyboard focus inside the welcome screen's "Começar" rows (0..3).
+    welcome_focus: usize,
     workspace_counter: usize,
     session_counter: usize,
     default_display_mode: DisplayMode,
@@ -468,6 +474,7 @@ impl OrbitApp {
                     project_links: pws.project_links,
                     azure_devops: pws.azure_devops,
                     created_at: Utc::now(),
+                    last_opened_at: pws.last_opened_at,
                 };
                 let mut tab_mgr = TabManager::new();
 
@@ -558,6 +565,9 @@ impl OrbitApp {
         }
 
         let active_workspace_id = active_workspace.expect("at least one workspace exists");
+        if let Some(ws) = workspaces.iter_mut().find(|w| w.id == active_workspace_id) {
+            ws.last_opened_at = Some(Utc::now());
+        }
         let active_ws_cwd = workspaces
             .iter()
             .find(|w| w.id == active_workspace_id)
@@ -613,6 +623,7 @@ impl OrbitApp {
             manual_resize: None,
             hovered_tab: None,
             hovered_window_control: None,
+            welcome_focus: 0,
             workspace_counter,
             session_counter,
             default_display_mode: DisplayMode::Blocks,
@@ -716,6 +727,8 @@ impl OrbitApp {
             event::listen_with(listen_explorer_inline_events)
         } else if self.active_editor().is_some_and(|d| d.find_open) {
             event::listen_with(listen_editor_find_events)
+        } else if self.welcome_visible() {
+            event::listen_with(listen_welcome_events)
         } else {
             event::listen_with(listen_app_events)
         };
@@ -754,6 +767,9 @@ impl OrbitApp {
                     .map(|w| w.cwd.clone())
                 {
                     self.active_workspace = workspace_id;
+                    if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) {
+                        ws.last_opened_at = Some(Utc::now());
+                    }
                     self.palette.set_workspace_root(cwd.clone());
                     self.explorer.set_root(cwd);
                     self.refresh_active_workspace_links_state();
@@ -762,6 +778,19 @@ impl OrbitApp {
                     self.sync_terminal_focus();
                     self.persist_state();
                 }
+            }
+            Message::WelcomeMoveFocus(delta) => {
+                const WELCOME_ACTIONS: isize = 3;
+                self.welcome_focus =
+                    ((self.welcome_focus as isize + delta).rem_euclid(WELCOME_ACTIONS)) as usize;
+            }
+            Message::WelcomeActivate => {
+                let message = match self.welcome_focus {
+                    0 => Message::ToggleNewWorkspaceForm,
+                    1 => Message::NewTab,
+                    _ => Message::OpenAgentPicker,
+                };
+                return self.update(message);
             }
             Message::ToggleNewWorkspaceForm => {
                 self.active_activity = ActivityItem::Sessions;
@@ -3302,6 +3331,11 @@ impl OrbitApp {
         (running, waiting)
     }
 
+    /// True when the welcome (empty) screen is what the main pane renders.
+    fn welcome_visible(&self) -> bool {
+        self.active_tab().is_none()
+    }
+
     fn view_main_pane(&self) -> Element<'_, Message> {
         let body: Element<'_, Message> = if let Some(tab) = self.active_tab() {
             if let Some(kind) = tab.tool_kind() {
@@ -4613,160 +4647,178 @@ impl OrbitApp {
 
     fn view_empty_state(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let brand_hero = row![
-            container(icons::orbit_mark(
-                32.0,
-                tokens.accent,
-                tokens.text_primary,
-                tokens.accent_soft,
-            ))
-            .padding(8)
-            .style(theme::brand_badge),
-            column![
-                text("Bem-vindo ao Orbit")
-                    .size(22)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_primary),
-                ui_text(
-                    "Terminal, arquivos, notas e agentes de IA em um só lugar.",
-                    tokens,
-                )
-                .size(13)
-                .color(tokens.text_secondary),
-            ]
-            .spacing(3),
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center);
 
-        let project_card = |icon, title: &'static str, description: &'static str, message| {
-            button(
-                column![
-                    icons::icon(icon, 20.0, tokens.accent),
-                    text(title)
-                        .size(13)
-                        .font(tokens.font_medium())
-                        .color(tokens.text_primary),
-                    ui_text(description, tokens)
-                        .size(11)
-                        .color(tokens.text_muted),
-                ]
-                .spacing(6)
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(124.0))
-            .padding(14)
-            .style(theme::surface_card_button)
-            .on_press(message)
+        let logo = icons::brand_ring(36.0, tokens.text_primary);
+        let greeting = text(format!("{}, {}.", greeting_for_now(), welcome_user_name()))
+            .size(28)
+            .font(tokens.font_semibold())
+            .color(tokens.text_primary);
+        let subtitle = ui_text("Abra um projeto ou comece direto no terminal.", tokens)
+            .size(14)
+            .color(tokens.text_secondary);
+
+        let group_label = |label: &'static str| {
+            text(label)
+                .size(11.5)
+                .font(tokens.font_medium())
+                .color(tokens.text_muted)
         };
-        let actions = row![
-            project_card(
+
+        let welcome_row = |icon: Icon,
+                           label: &'static str,
+                           shortcut: Option<&'static str>,
+                           focused: bool,
+                           message: Message| {
+            let mut row = row![
+                icons::icon(icon, 16.0, tokens.text_secondary),
+                text(label)
+                    .size(13)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_primary),
+                horizontal_space(),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            if let Some(shortcut) = shortcut {
+                row = row.push(
+                    text(shortcut)
+                        .size(11.5)
+                        .font(FONT_REGULAR)
+                        .color(tokens.text_muted),
+                );
+            }
+            button(row)
+                .width(Length::Fill)
+                .height(Length::Fixed(40.0))
+                .padding([0, 10])
+                .style(theme::welcome_row_button(focused))
+                .on_press(message)
+        };
+
+        let start_rows = [
+            (
                 Icon::FolderOpen,
-                "Abrir pasta do projeto",
-                "Cria um workspace local a partir de uma pasta do disco.",
+                "Abrir pasta",
+                None,
                 Message::ToggleNewWorkspaceForm,
             ),
-            project_card(
+            (
                 Icon::Terminal,
-                "Novo terminal rápido",
-                "Abre um shell imediatamente na pasta atual.",
+                "Novo terminal",
+                Some("Ctrl T"),
                 Message::NewTab,
             ),
-            project_card(
-                Icon::GitFork,
-                "Orquestrar tarefa com IA",
-                "Escolhe um agente e acompanha a execução.",
+            (
+                Icon::Agent,
+                "Nova tarefa com agente",
+                Some("Ctrl Shift A"),
                 Message::OpenAgentPicker,
             ),
-        ]
-        .spacing(10)
-        .width(Length::Fill);
+        ];
 
-        let mut welcome = column![brand_hero, actions].spacing(24);
-        if !self.workspaces.is_empty() {
-            let recent_items: Vec<_> = self.workspaces.iter().rev().take(4).collect();
-            let last = recent_items.len().saturating_sub(1);
-            let mut recent = column![];
-            for (i, workspace) in recent_items.into_iter().enumerate() {
-                let path = shorten_cwd(&workspace.cwd.display().to_string());
-                recent = recent.push(
-                    button(
-                        row![
-                            icons::icon(Icon::Folder, 14.0, tokens.text_muted),
-                            column![
-                                text(workspace.name.clone())
-                                    .size(12)
-                                    .font(tokens.font_medium())
-                                    .color(tokens.text_primary),
-                                text(path)
-                                    .size(10)
-                                    .font(FONT_REGULAR)
-                                    .color(tokens.text_muted),
-                            ]
-                            .spacing(2),
-                            horizontal_space(),
-                            icons::icon(Icon::ChevronRight, 12.0, tokens.text_muted),
-                        ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                    )
+        let mut start_section = column![group_label("Começar")].spacing(2);
+        for (index, (icon, label, shortcut, message)) in start_rows.into_iter().enumerate() {
+            start_section = start_section.push(welcome_row(
+                icon,
+                label,
+                shortcut,
+                self.welcome_focus == index,
+                message,
+            ));
+        }
+
+        let mut recent_workspaces: Vec<_> = self.workspaces.iter().collect();
+        recent_workspaces
+            .sort_by_key(|w| std::cmp::Reverse(w.last_opened_at.unwrap_or(w.created_at)));
+
+        let mut recent_section = column![group_label("Recentes")].spacing(2);
+        for workspace in recent_workspaces.into_iter().take(5) {
+            let path = display_workspace_path(&workspace.cwd);
+            let age = workspace
+                .last_opened_at
+                .map(relative_age_label)
+                .unwrap_or_default();
+            let row = row![
+                icons::icon(Icon::Folder, 16.0, tokens.text_muted),
+                text(workspace.name.clone())
+                    .size(13)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_primary),
+                text(path)
+                    .size(12.5)
+                    .font(FONT_REGULAR)
+                    .color(tokens.text_muted),
+                horizontal_space(),
+                text(age)
+                    .size(11.5)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            recent_section = recent_section.push(
+                button(row)
                     .width(Length::Fill)
-                    .padding([8, 12])
-                    .style(theme::nav_item_button(false))
+                    .height(Length::Fixed(40.0))
+                    .padding([0, 10])
+                    .style(theme::welcome_row_button(false))
                     .on_press(Message::SelectWorkspace(workspace.id)),
-                );
-                if i != last {
-                    recent = recent.push(horizontal_rule(1).style(theme::subtle_rule));
-                }
-            }
-            welcome = welcome.push(
-                column![
-                    text("PROJETOS RECENTES")
-                        .size(10)
-                        .font(tokens.font_semibold())
-                        .color(tokens.text_muted),
-                    container(recent)
-                        .width(Length::Fill)
-                        .style(theme::surface_card),
-                ]
-                .spacing(8)
-                .width(Length::Fill),
             );
         }
-        welcome = welcome.push(
+
+        let footer = row![
             row![
-                ui_text("Pressione", tokens)
-                    .size(11)
-                    .color(tokens.text_muted),
                 text("Ctrl K")
                     .size(11.5)
                     .font(FONT_REGULAR)
-                    .color(tokens.text_secondary)
-                    .wrapping(Wrapping::None),
-                ui_text(
-                    "a qualquer momento para buscar comandos, arquivos ou ações.",
-                    tokens,
-                )
-                .size(11)
-                .color(tokens.text_muted),
+                    .color(tokens.text_secondary),
+                ui_text("comandos", tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted),
             ]
-            .spacing(5)
+            .spacing(6)
             .align_y(Alignment::Center),
-        );
+            row![
+                text("Ctrl ,")
+                    .size(11.5)
+                    .font(FONT_REGULAR)
+                    .color(tokens.text_secondary),
+                ui_text("configurações", tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(20)
+        .align_y(Alignment::Center);
 
-        container(
-            container(welcome.width(Length::Fill))
-                .max_width(680.0)
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .padding(32)
-        .style(theme::editor_root_container)
-        .into()
+        let top_pad = |value: f32| iced::Padding {
+            top: value,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        };
+
+        let body = column![
+            logo,
+            container(column![greeting, subtitle].spacing(6).width(Length::Fill))
+                .padding(top_pad(24.0)),
+            container(start_section).padding(top_pad(20.0)),
+            container(recent_section).padding(top_pad(24.0)),
+            container(footer).padding(top_pad(28.0)),
+        ]
+        .spacing(0)
+        .width(Length::Fill);
+
+        container(container(body).width(Length::Fixed(520.0)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(32)
+            .style(theme::editor_root_container)
+            .into()
     }
 
     fn view_command_palette(&self) -> Element<'_, Message> {
@@ -7139,6 +7191,7 @@ impl OrbitApp {
                 tabs: persisted_tabs,
                 project_links: ws.project_links.clone(),
                 azure_devops: ws.azure_devops.clone(),
+                last_opened_at: ws.last_opened_at,
             });
         }
 
@@ -10126,6 +10179,40 @@ impl Drop for OrbitApp {
     }
 }
 
+fn listen_welcome_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => {
+            if let Some(shortcut) = match_shortcut(&key, &modified_key, modifiers) {
+                return Some(Message::Shortcut(shortcut));
+            }
+            match key {
+                Key::Named(Named::ArrowDown) => Some(Message::WelcomeMoveFocus(1)),
+                Key::Named(Named::ArrowUp) => Some(Message::WelcomeMoveFocus(-1)),
+                Key::Named(Named::Enter) if status == event::Status::Ignored => {
+                    Some(Message::WelcomeActivate)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn listen_app_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
     if let Some(msg) = window_event_message(&event, window) {
         return Some(msg);
@@ -10831,6 +10918,69 @@ fn truncate_single_line(raw: &str, max_chars: usize) -> String {
         out.push_str("...");
         out
     }
+}
+
+/// "Bom dia" / "Boa tarde" / "Boa noite" for the local clock.
+fn greeting_for_now() -> &'static str {
+    match chrono::Local::now().hour() {
+        5..=11 => "Bom dia",
+        12..=17 => "Boa tarde",
+        _ => "Boa noite",
+    }
+}
+
+/// First name of the OS account, falling back to a generic greeting.
+fn welcome_user_name() -> String {
+    let raw = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_default();
+    let name = raw.trim();
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_alphabetic() || c == ' ' || c == '-')
+    {
+        return "você".to_string();
+    }
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase()),
+        None => "você".to_string(),
+    }
+}
+
+/// Compact Portuguese age label for the recents list ("agora", "5 min", "ontem", "3 dias").
+fn relative_age_label(then: DateTime<Utc>) -> String {
+    let secs = (Utc::now() - then).num_seconds().max(0);
+    match secs {
+        0..=90 => "agora".to_string(),
+        91..=3_599 => format!("{} min", secs / 60),
+        3_600..=86_399 => format!("{} h", secs / 3_600),
+        86_400..=172_799 => "ontem".to_string(),
+        _ => format!("{} dias", secs / 86_400),
+    }
+}
+
+/// `~/…` form of a workspace path for the welcome screen's recents list.
+fn display_workspace_path(cwd: &std::path::Path) -> String {
+    let full = cwd.display().to_string();
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok();
+    if let Some(home) = home {
+        let home = home.trim_end_matches(['/', '\\']);
+        if !home.is_empty() {
+            if full == home {
+                return "~".to_string();
+            }
+            if let Some(rest) = full.strip_prefix(home) {
+                if rest.starts_with('/') || rest.starts_with('\\') {
+                    return format!("~{}", rest.replace('\\', "/"));
+                }
+            }
+        }
+    }
+    shorten_cwd(&full)
 }
 
 fn shorten_cwd(cwd: &str) -> String {

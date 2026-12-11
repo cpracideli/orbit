@@ -113,6 +113,9 @@ pub fn icon<'a, Message: 'a>(kind: Icon, size: f32, color: Color) -> Element<'a,
 }
 
 /// Render the two-tone Orbit vector mark (tilted orbital ring, luminous core, satellite).
+///
+/// Kept for brand hero surfaces (about/splash); the welcome screen uses the thinner [`brand_ring`].
+#[allow(dead_code)]
 pub fn orbit_mark<'a, Message: 'a>(
     size: f32,
     ring_color: Color,
@@ -127,6 +130,52 @@ pub fn orbit_mark<'a, Message: 'a>(
     .width(Length::Fixed(size))
     .height(Length::Fixed(size))
     .into()
+}
+
+/// Minimal brand ring for the welcome screen: a thin stroked circle with a satellite dot
+/// on the upper-right edge (DESIGN-MINIMAL.md §4.3).
+pub fn brand_ring<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
+    Canvas::new(BrandRingCanvas { color })
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+struct BrandRingCanvas {
+    color: Color,
+}
+
+impl<Message> canvas::Program<Message> for BrandRingCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let side = bounds.width.min(bounds.height);
+        let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
+        let radius = side * 0.36;
+        let stroke = Stroke::default()
+            .with_color(self.color)
+            .with_width(1.5)
+            .with_line_cap(LineCap::Round);
+        frame.stroke(&Path::circle(center, radius), stroke);
+
+        // Satellite dot sits just outside the ring, like the title-bar brand mark.
+        let angle = -0.72_f32;
+        let dot_radius = radius * 1.3;
+        let dot = Point::new(
+            center.x + dot_radius * angle.cos(),
+            center.y + dot_radius * angle.sin(),
+        );
+        frame.fill(&Path::circle(dot, (side * 0.06).max(2.0)), self.color);
+        vec![frame.into_geometry()]
+    }
 }
 
 struct IconCanvas {
@@ -821,6 +870,7 @@ impl<Message> canvas::Program<Message> for IconCanvas {
     }
 }
 
+#[allow(dead_code)]
 struct OrbitMarkCanvas {
     ring_color: Color,
     core_color: Color,

@@ -1813,38 +1813,29 @@ pub fn warning_action_button(theme: &Theme, status: button::Status) -> button::S
     }
 }
 
-/// Calm card: `bg.surface` + `border.subtle`, 8px radius.
-pub fn surface_card(theme: &Theme) -> container::Style {
-    let t = tokens_from_theme(theme);
-    container::Style {
-        background: Some(Background::Color(t.bg_surface)),
-        border: Border {
-            color: t.border_subtle,
-            width: 1.0,
-            radius: t.radius_md().into(),
-        },
-        text_color: Some(t.text_primary),
-        ..Default::default()
-    }
-}
-
-/// Clickable variant of [`surface_card`].
-pub fn surface_card_button(theme: &Theme, status: button::Status) -> button::Style {
-    let t = tokens_from_theme(theme);
-    let (bg, border) = match status {
-        button::Status::Hovered => (t.bg_surface_pressed, t.border_strong),
-        button::Status::Pressed => (t.bg_surface_pressed, t.border_strong),
-        _ => (t.bg_surface, t.border_subtle),
-    };
-    button::Style {
-        background: Some(Background::Color(bg)),
-        text_color: t.text_primary,
-        border: Border {
-            color: border,
-            width: 1.0,
-            radius: t.radius_md().into(),
-        },
-        ..Default::default()
+/// Welcome screen row: no fills by default, `sel` when keyboard-focused, `hover` on pointer hover.
+pub fn welcome_row_button(focused: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let bg = if focused {
+            t.sel
+        } else {
+            match status {
+                button::Status::Hovered => t.hover,
+                button::Status::Pressed => t.sel,
+                _ => Color::TRANSPARENT,
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: t.text_primary,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        }
     }
 }
 

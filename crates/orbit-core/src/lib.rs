@@ -448,6 +448,9 @@ pub struct Workspace {
     #[serde(default)]
     pub azure_devops: AzureDevOpsConfig,
     pub created_at: DateTime<Utc>,
+    /// Last time the workspace was opened; drives the welcome screen's recents order and age.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_opened_at: Option<DateTime<Utc>>,
 }
 
 impl Workspace {
@@ -460,6 +463,7 @@ impl Workspace {
             project_links: Vec::new(),
             azure_devops: AzureDevOpsConfig::default(),
             created_at: Utc::now(),
+            last_opened_at: Some(Utc::now()),
         }
     }
 

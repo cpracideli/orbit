@@ -489,6 +489,9 @@ pub struct PersistedWorkspace {
     pub project_links: Vec<ProjectLink>,
     #[serde(default)]
     pub azure_devops: AzureDevOpsConfig,
+    /// Last time this workspace was opened, used by the welcome screen's "Recentes".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_opened_at: Option<DateTime<Utc>>,
 }
 
 impl Default for PersistedWorkspace {
@@ -501,6 +504,7 @@ impl Default for PersistedWorkspace {
             tabs: Vec::new(),
             project_links: Vec::new(),
             azure_devops: AzureDevOpsConfig::default(),
+            last_opened_at: None,
         }
     }
 }
@@ -1127,6 +1131,7 @@ theme = "dark"
                         org: "andritz".to_string(),
                         project: "platform".to_string(),
                     },
+                    last_opened_at: None,
                 },
                 PersistedWorkspace {
                     id: ws2_id,
@@ -1151,6 +1156,7 @@ theme = "dark"
                     }],
                     project_links: Vec::new(),
                     azure_devops: AzureDevOpsConfig::default(),
+                    last_opened_at: None,
                 },
             ],
         };
@@ -1339,6 +1345,7 @@ theme = "dark"
                 ],
                 project_links: Vec::new(),
                 azure_devops: AzureDevOpsConfig::default(),
+                last_opened_at: None,
             }],
         };
 
