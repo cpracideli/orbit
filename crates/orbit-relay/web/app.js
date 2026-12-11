@@ -17,6 +17,14 @@ import {
   relayHttpBase,
   sameKey,
 } from "./push.js";
+import {
+  KEY_SEQUENCES,
+  extractPairingUrl,
+  flattenSessions,
+  parseBlocks,
+  relativeTime,
+  statusInfo,
+} from "./ui.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $("#app");
@@ -41,6 +49,12 @@ const state = {
   pushEnabled: false,
   pushRegistered: false,
   pushHint: "",
+  activity: new Map(),
+  pasteOpen: false,
+  pasteValue: "",
+  scanning: false,
+  scanHint: "",
+  menuOpen: false,
 };
 
 const icons = {
@@ -55,6 +69,14 @@ const icons = {
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  sliders: '<path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/>',
+  bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
+  ellipsis: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  "arrow-up": '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  "arrow-down": '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
   monitor: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
 };
 
@@ -103,7 +125,9 @@ function setError(message) {
 }
 
 function setScreen(screen) {
+  if (screen !== "pairing") stopScan();
   state.screen = screen;
+  state.menuOpen = false;
   state.error = "";
   render();
 }
@@ -390,15 +414,6 @@ async function disablePush() {
   render();
 }
 
-function renderPushControl() {
-  if (!pushSupported(window)) return "";
-  const hint = state.pushHint ? `<small class="push-hint">${escapeHtml(state.pushHint)}</small>` : "";
-  const control = state.pushEnabled
-    ? `<button class="push-chip on" data-action="push-disable" aria-pressed="true">${icon("bell")} Notificações ativas</button>`
-    : `<button class="push-chip" data-action="push-enable" aria-pressed="false">${icon("bell")} Ativar notificações</button>`;
-  return `<div class="push-row">${control}${hint}</div>`;
-}
-
 function activateSocket(socket) {
   if (state.socket && state.socket !== socket) state.socket.close();
   state.socket = socket;
@@ -443,6 +458,7 @@ function handleRemoteMessage(message) {
       break;
     case "agent_status":
       state.statuses.set(message.session_id, message.status);
+      state.activity.set(message.session_id, Date.now());
       render();
       break;
     case "terminal_output":
@@ -486,6 +502,7 @@ function consumeOutput(message) {
     render();
     return;
   }
+  state.activity.set(message.session_id, Date.now());
   state.outputBuffer.set(message.seq, cleanTerminal(data));
   let consumed = false;
   while (state.outputBuffer.has(state.lastAck + 1)) {
@@ -502,8 +519,9 @@ function appendTerminal(text) {
   state.terminalText = (state.terminalText + text).slice(-300000);
   const output = $("#terminal-output");
   if (!output) return;
-  output.textContent = state.terminalText;
-  output.scrollTop = output.scrollHeight;
+  const stick = output.scrollHeight - output.scrollTop - output.clientHeight < 80;
+  output.innerHTML = renderBlocks(state.terminalText, sessionIsRunning());
+  if (stick) output.scrollTop = output.scrollHeight;
 }
 
 function subscribe(sessionId) {
@@ -511,139 +529,200 @@ function subscribe(sessionId) {
   state.lastAck = 0;
   state.terminalText = "";
   state.outputBuffer.clear();
+  state.activity.set(sessionId, Date.now());
   setScreen("terminal");
   sendApp({ type: "subscribe", session_id: sessionId, window: 32 });
 }
 
-function statusLabel(status) {
-  const labels = {
-    idle: "Ocioso", running: "Rodando", awaiting_input: "Precisa de você",
-    awaiting_approval: "Aguardando", done: "Concluído", error: "Erro",
-  };
-  return labels[state.statuses.get(status.id) ?? status.status] ?? "Ocioso";
+function renderBrand() {
+  return `<div class="brand-mark" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="46 10"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg></div>`;
 }
 
 function renderPairing() {
   const saved = state.desktops.map((desktop) => `
     <button class="saved-device" data-reconnect="${escapeHtml(desktop.id)}">
-      <span class="saved-icon">${icon("monitor")}</span>
+      ${icon("monitor")}
       <span class="session-copy"><strong>${escapeHtml(desktop.name)}</strong><small>${escapeHtml(desktop.relayUrl)}</small></span>
       <span class="saved-chevron">${icon("back")}</span>
     </button>`).join("");
+  const paste = state.pasteOpen ? `
+    <div class="paste-panel">
+      <textarea id="pairing-url" class="field mono" rows="3" placeholder="Cole aqui o link de pareamento…" aria-label="Link de pareamento">${escapeHtml(state.pasteValue)}</textarea>
+      <button class="button primary wide" id="pair-url" ${state.busy ? "disabled" : ""}>${state.busy ? "Conectando…" : "Conectar"}</button>
+      <details class="manual-pair">
+        <summary>Inserir dados manualmente</summary>
+        <div class="fields">
+          <label>Endereço do relay<input id="relay-url" class="field" placeholder="https://relay.exemplo.com" inputmode="url"></label>
+          <label>Código<input id="pair-code" class="field mono" placeholder="AB12-CD34"></label>
+          <label>Chave pública do desktop (dpk)<input id="desktop-key" class="field mono" placeholder="Base64 URL-safe"></label>
+          <label>Segredo do QR (ps)<input id="pair-secret" class="field mono" placeholder="Base64 URL-safe"></label>
+          <button class="button wide" id="pair-manual" ${state.busy ? "disabled" : ""}>Parear dispositivo</button>
+        </div>
+      </details>
+    </div>` : "";
   return `
     <section class="pairing-screen">
-      <div class="brand-mark">${icon("orbit", "icon-lg")}</div>
-      <div class="brand-copy"><h1>Orbit Remoto</h1><p>Seu desktop, em qualquer lugar.</p></div>
-      ${state.error ? `<p class="notice error" role="alert">${escapeHtml(state.error)}</p>` : ""}
-      <article class="card pairing-card">
-        <label for="pairing-url">URL completa do QR Code</label>
-        <textarea id="pairing-url" class="field mono" rows="3" placeholder="Cole aqui a URL do pareamento…"></textarea>
-        <button class="button primary wide" id="pair-url" ${state.busy ? "disabled" : ""}>
-          ${icon("link")} ${state.busy ? "Conectando…" : "Conectar com QR"}
-        </button>
-        <details class="manual-pair">
-          <summary>Inserir dados manualmente</summary>
-          <div class="fields">
-            <label>Endereço do relay<input id="relay-url" class="field" placeholder="https://relay.exemplo.com" inputmode="url"></label>
-            <label>Código<input id="pair-code" class="field mono" placeholder="AB12-CD34"></label>
-            <label>Chave pública do desktop (dpk)<input id="desktop-key" class="field mono" placeholder="Base64 URL-safe"></label>
-            <label>Segredo do QR (ps)<input id="pair-secret" class="field mono" placeholder="Base64 URL-safe"></label>
-            <button class="button secondary wide" id="pair-manual" ${state.busy ? "disabled" : ""}>Parear dispositivo</button>
-          </div>
-        </details>
-      </article>
-      ${saved ? `<div class="saved-list"><h2>Dispositivos pareados</h2>${saved}</div>` : ""}
-      <p class="crypto-note">${icon("check")} Criptografia de ponta a ponta · suas mensagens ficam entre os dispositivos</p>
+      ${renderBrand()}
+      <h1>Orbit Remoto</h1>
+      <p class="lede">${state.scanning ? "Aponte a câmera para o código do Orbit no desktop." : "Escaneie o código mostrado no Orbit do seu desktop."}</p>
+      <div class="viewfinder" aria-label="Visor da câmera">
+        ${state.scanning ? '<video id="scan-video" playsinline muted></video>' : ""}
+        <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+        <span class="scan-line"></span>
+      </div>
+      ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
+      ${state.scanHint ? `<p class="push-hint" role="status">${escapeHtml(state.scanHint)}</p>` : ""}
+      <div class="pairing-actions">
+        <button class="button primary large wide" id="scan-start" ${state.busy ? "disabled" : ""}>${icon("scan")} ${state.scanning ? "Parar câmera" : "Escanear código"}</button>
+        ${state.pasteOpen ? "" : '<button class="text-button" id="paste-toggle">Colar link de pareamento</button>'}
+      </div>
+      ${paste}
+      ${saved ? `<div class="saved-list"><p class="label">Dispositivos pareados</p>${saved}</div>` : ""}
+      <p class="crypto-note">${icon("lock", "icon-sm")} Criptografado de ponta a ponta</p>
     </section>`;
 }
 
-function renderWorkspace(workspace) {
-  const sessions = (workspace.sessions ?? []).map((session) => {
-    const status = statusLabel(session);
-    const statusClass = status === "Rodando" ? "running"
-      : status === "Aguardando" || status === "Precisa de você" ? "waiting"
-        : status === "Erro" ? "danger" : "muted";
-    return `<button class="session-row" data-session="${escapeHtml(session.id)}">
-      <span class="session-icon">${icon(session.kind === "shell" ? "terminal" : "orbit", "icon-sm")}</span>
-      <span class="session-copy"><strong>${escapeHtml(session.title)}</strong><small>${escapeHtml(session.kind === "shell" ? "Terminal" : "Agente de IA")}</small></span>
-      <span class="badge ${statusClass}">${escapeHtml(status)}</span>
-    </button>`;
-  }).join("");
-  return `<section class="workspace-group">
-    <header class="workspace-head"><span>${icon("folder", "icon-sm")} ${escapeHtml(workspace.name)}</span><small>${escapeHtml(workspace.path)}</small></header>
-    ${sessions || '<p class="empty-note">Nenhuma sessão ativa neste workspace.</p>'}
-  </section>`;
+function connected() {
+  return Boolean(state.socket?.readyState === WebSocket.OPEN);
 }
 
-function renderApprovals() {
-  if (!state.approvals.size) return "";
-  return `<section class="approval-list"><h2>Precisa de você</h2>${Array.from(state.approvals.values()).map((approval) => `
-    <article class="card approval-card" data-approval="${escapeHtml(approval.id)}">
-      <span class="badge waiting">Aprovação solicitada</span>
-      <p>${escapeHtml(approval.summary)}</p>
-      <div class="decision-actions">
-        <button class="button primary" data-approve="${escapeHtml(approval.id)}">${icon("check")} Aprovar</button>
-        <button class="button secondary" data-reject="${escapeHtml(approval.id)}">${icon("x")} Rejeitar</button>
-      </div>
-    </article>`).join("")}</section>`;
+function attentionItems(rows) {
+  const items = rows.filter((row) => row.info.attention).map((row) => ({ id: row.id, title: row.title }));
+  for (const approval of state.approvals.values()) {
+    if (!items.some((item) => item.id === approval.session_id)) {
+      items.push({ id: approval.session_id, title: approval.summary });
+    }
+  }
+  return items;
+}
+
+function renderSessionRow(row) {
+  const tone = row.info.tone === "muted" ? "" : row.info.tone;
+  const when = row.at ? relativeTime(row.at) : "";
+  return `<button class="session-row" data-session="${escapeHtml(row.id)}">
+    <span class="dot ${tone} ${row.status === "running" ? "pulse" : ""}"></span>
+    <span class="session-copy"><strong>${escapeHtml(row.title)}</strong><small>${escapeHtml(row.folder)} · ${escapeHtml(row.info.label.toLowerCase())}</small></span>
+    ${when ? `<time>${escapeHtml(when)}</time>` : ""}
+  </button>`;
 }
 
 function renderHome() {
-  const connected = Boolean(state.socket?.readyState === WebSocket.OPEN);
-  return `<header class="app-header">
-    <div class="brand-inline">${icon("orbit")} <strong>Orbit</strong></div>
-    <button class="connection-pill" data-action="pair"><span class="status-dot ${connected ? "online" : ""}"></span>${escapeHtml(state.desktop?.name ?? "Desconectado")}</button>
-  </header>
-  <div class="scroll-content">
-    ${state.error ? `<p class="notice error" role="alert">${escapeHtml(state.error)}</p>` : ""}
-    ${renderPushControl()}
-    <div class="section-title"><h1>Workspaces</h1><button class="icon-button" data-screen="new-agent" aria-label="Iniciar agente">${icon("plus")}</button></div>
-    ${state.workspaces.length ? state.workspaces.map(renderWorkspace).join("") : `<article class="card empty-card">${icon("folder", "icon-lg")}<p>Nenhum workspace recebido do desktop.</p><button class="button secondary" data-action="refresh">Atualizar lista</button></article>`}
-  </div>
+  const rows = flattenSessions(state.workspaces, state.statuses, state.activity);
+  const items = attentionItems(rows);
+  const attention = items.length ? `
+    <section class="attention" aria-label="Precisa de você">
+      <div class="copy"><strong>Precisa de você</strong><small>${items.length > 1 ? `${items.length} itens · ` : ""}${escapeHtml(items[0].title)}</small></div>
+      <button class="button primary" data-review="${escapeHtml(items[0].id)}">Revisar</button>
+    </section>` : "";
+  return `<main class="page">
+    <header class="page-head">
+      <div><h1>Orbit</h1><p class="device-line"><span class="dot ${connected() ? "ok" : ""}"></span>${escapeHtml(state.desktop?.name ?? "Desconectado")}</p></div>
+      <button class="icon-button" data-action="refresh" aria-label="Atualizar lista">${icon("refresh")}</button>
+    </header>
+    ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
+    ${attention}
+    <section class="section">
+      <p class="label">Sessões</p>
+      ${rows.length ? rows.map(renderSessionRow).join("") : '<p class="empty-note">Nenhuma sessão ativa. Inicie um agente na aba Agentes.</p>'}
+    </section>
+  </main>
   ${renderNav("home")}`;
+}
+
+function renderPushControl() {
+  if (!pushSupported(window)) return "";
+  const hint = state.pushHint ? `<small class="push-hint">${escapeHtml(state.pushHint)}</small>` : "";
+  const control = state.pushEnabled
+    ? `<button class="text-button accent" data-action="push-disable" aria-pressed="true">Notificações ativas</button>`
+    : `<button class="text-button accent" data-action="push-enable" aria-pressed="false">Ativar notificações</button>`;
+  return `<div class="setting-row">${icon("bell")}<span class="session-copy"><strong>Notificações</strong><small>Avisa quando um agente precisar de você.</small>${hint}</span>${control}</div>`;
+}
+
+function renderSettings() {
+  return `<main class="page">
+    <header class="page-head"><div><h1>Ajustes</h1></div></header>
+    ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
+    <section class="section">
+      <p class="label">Dispositivo</p>
+      <div class="setting-row">${icon("monitor")}<span class="session-copy"><strong>${escapeHtml(state.desktop?.name ?? "Desconectado")}</strong><small>${connected() ? "Conectado" : "Sem conexão"}</small></span><span class="dot ${connected() ? "ok" : ""}"></span></div>
+      <div class="setting-row">${icon("link")}<span class="session-copy"><strong>Parear outro dispositivo</strong></span><button class="text-button accent" data-action="pair">Abrir</button></div>
+    </section>
+    <section class="section"><p class="label">Preferências</p>${renderPushControl()}</section>
+  </main>
+  ${renderNav("settings")}`;
+}
+
+function renderBlocks(text, live) {
+  const blocks = parseBlocks(text);
+  return blocks.map((block, index) => {
+    const last = index === blocks.length - 1;
+    const running = live && last && !block.failed;
+    const meta = block.failed ? `exit ${block.exit}` : running ? "executando" : "";
+    const output = block.output.join("\n");
+    return `<div class="block${block.failed ? " failed" : ""}${running ? " live" : ""}">${block.command ? `<div class="block-cmd">${escapeHtml(block.command)}</div>` : ""}${output ? `<div class="block-out">${escapeHtml(output)}</div>` : ""}${meta ? `<div class="block-meta">${escapeHtml(meta)}</div>` : ""}</div>`;
+  }).join("");
+}
+
+function sessionIsRunning() {
+  return (state.statuses.get(state.activeSession)
+    ?? state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === state.activeSession)?.status) === "running";
 }
 
 function renderTerminal() {
   const current = state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === state.activeSession);
-  return `<header class="app-header">
-    <button class="icon-button" data-screen="home" aria-label="Voltar">${icon("back")}</button>
-    <div class="header-copy"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small>${escapeHtml(state.desktop?.name ?? "")}</small></div>
-    <span class="badge ${state.socket?.readyState === WebSocket.OPEN ? "running" : "muted"}">${state.socket?.readyState === WebSocket.OPEN ? "Ao vivo" : "Offline"}</span>
-  </header>
-  <pre class="terminal-output mono" id="terminal-output" aria-label="Saída do terminal">${escapeHtml(state.terminalText)}</pre>
-  ${state.error ? `<p class="notice error">${escapeHtml(state.error)}</p>` : ""}
-  <div class="terminal-dock">
-    <div class="key-strip">
-      ${["Tab", "Esc", "Ctrl-C", "↑", "↓"].map((key) => `<button class="key-button" data-key="${key}" aria-label="Enviar ${key}">${key}</button>`).join("")}
+  const status = statusInfo(state.statuses.get(state.activeSession) ?? current?.status);
+  const keys = [["Esc", "Esc"], ["Tab", "Tab"], ["Ctrl C", "Ctrl C"], ["↑", "arrow-up"], ["↓", "arrow-down"]];
+  const keyLabel = { "↑": "Seta para cima", "↓": "Seta para baixo" };
+  return `<div class="term">
+    <header class="term-head">
+      <button class="icon-button" data-screen="home" aria-label="Voltar">${icon("back")}</button>
+      <div class="term-title"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small><span class="dot ${status.tone === "muted" ? "" : status.tone}"></span>${escapeHtml(connected() ? status.label : "Offline")}</small></div>
+      <button class="icon-button" data-action="menu" aria-label="Mais opções" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
+    </header>
+    ${state.menuOpen ? `<div class="approval-overlay" data-action="menu-close"><div class="approval-sheet" role="menu"><button class="text-button wide" role="menuitem" data-action="clear">Limpar tela</button><button class="text-button wide" role="menuitem" data-screen="home">Voltar ao início</button></div></div>` : ""}
+    <div class="terminal-output" id="terminal-output" role="log" aria-label="Saída do terminal">${renderBlocks(state.terminalText, sessionIsRunning())}</div>
+    ${state.error ? `<p class="notice" style="margin:0 20px 8px">${escapeHtml(state.error)}</p>` : ""}
+    <div class="term-dock">
+      <div class="key-strip">
+        ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="Enviar ${keyLabel[key] ?? key}">${glyph.startsWith("arrow") ? icon(glyph) : key}</button>`).join("")}
+      </div>
+      <form class="composer" id="terminal-form"><span class="prompt-mark" aria-hidden="true">$</span><input id="terminal-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="Enviar comando…" aria-label="Comando do terminal"><button class="send-button" aria-label="Enviar">${icon("send")}</button></form>
     </div>
-    <form class="composer" id="terminal-form"><input class="field" id="terminal-input" autocomplete="off" placeholder="Enviar comando…" aria-label="Comando do terminal"><button class="send-button" aria-label="Enviar">${icon("send")}</button></form>
-  </div>
-  ${renderNav("terminal")}`;
+  </div>`;
 }
 
 function renderNewAgent() {
   const workspaceOptions = state.workspaces.map((workspace) =>
     `<option value="${escapeHtml(workspace.id)}">${escapeHtml(workspace.name)}</option>`).join("");
-  return `<header class="app-header">
-    <button class="icon-button" data-screen="home" aria-label="Voltar">${icon("back")}</button>
-    <div class="header-copy"><strong>Novo agente</strong><small>${escapeHtml(state.desktop?.name ?? "")}</small></div>
-  </header>
-  <form class="agent-form" id="agent-form">
-    ${state.error ? `<p class="notice error">${escapeHtml(state.error)}</p>` : ""}
-    <label>Workspace<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
-    <label>O que você quer fazer?<textarea class="field prompt-field" id="agent-prompt" placeholder="Descreva a tarefa em linguagem natural…" required></textarea></label>
-    <label>Provedor<select class="field" id="agent-provider"><option value="">Automático</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option><option value="agy">Antigravity</option></select></label>
-    <button class="button primary wide launch-button" type="submit">${icon("plus")} Iniciar agente</button>
-  </form>
+  return `<main class="page">
+    <header class="page-head"><div><h1>Agentes</h1><p class="device-line"><span class="dot ${connected() ? "ok" : ""}"></span>${escapeHtml(state.desktop?.name ?? "Desconectado")}</p></div></header>
+    <form class="agent-form" id="agent-form">
+      ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
+      <label>Workspace<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
+      <label>O que você quer fazer?<textarea class="field prompt-field" id="agent-prompt" placeholder="Descreva a tarefa em linguagem natural…" required></textarea></label>
+      <label>Provedor<select class="field" id="agent-provider"><option value="">Automático</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option><option value="agy">Antigravity</option></select></label>
+      <button class="button primary large wide" type="submit">${icon("plus")} Iniciar agente</button>
+    </form>
+  </main>
   ${renderNav("new-agent")}`;
 }
 
 function renderNav(active) {
-  return `<nav class="tab-bar" aria-label="Navegação principal">
-    <button class="tab-item ${active === "home" ? "active" : ""}" data-screen="home">${icon("home")}<span>Início</span></button>
-    <button class="tab-item ${active === "terminal" ? "active" : ""}" data-screen="terminal">${icon("terminal")}<span>Terminal</span></button>
-    <button class="tab-item ${active === "new-agent" ? "active" : ""}" data-screen="new-agent">${icon("plus")}<span>Novo</span></button>
-  </nav>`;
+  const item = (screen, name, label) => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""}>${icon(name)}<span>${label}</span></button>`;
+  return `<nav class="tab-bar" aria-label="Navegação principal"><div>
+    ${item("home", "home", "Início")}${item("new-agent", "bot", "Agentes")}${item("settings", "sliders", "Ajustes")}
+  </div></nav>`;
+}
+
+function renderApprovals() {
+  return `<div class="approval-sheet"><p class="label">Precisa de você</p>${Array.from(state.approvals.values()).map((approval) => `
+    <article class="approval-item" data-approval="${escapeHtml(approval.id)}">
+      <p>${escapeHtml(approval.summary)}</p>
+      <div class="decision-actions">
+        <button class="button primary" data-approve="${escapeHtml(approval.id)}">${icon("check")} Aprovar</button>
+        <button class="button" data-reject="${escapeHtml(approval.id)}">${icon("x")} Rejeitar</button>
+      </div>
+    </article>`).join("")}</div>`;
 }
 
 function render() {
@@ -654,6 +733,8 @@ function render() {
     content = renderTerminal();
   } else if (state.screen === "new-agent") {
     content = renderNewAgent();
+  } else if (state.screen === "settings") {
+    content = renderSettings();
   } else {
     content = renderHome();
   }
@@ -662,9 +743,85 @@ function render() {
     : "";
   app.innerHTML = content + approvalOverlay;
   bindEvents();
+  attachScan();
+  const output = $("#terminal-output");
+  if (output) output.scrollTop = output.scrollHeight;
+}
+
+const scanner = { stream: null, timer: null, detector: null, busy: false };
+
+function scanSupported() {
+  return Boolean(navigator.mediaDevices?.getUserMedia && "BarcodeDetector" in window);
+}
+
+function stopScan(rerender = false) {
+  clearInterval(scanner.timer);
+  scanner.timer = null;
+  scanner.stream?.getTracks().forEach((track) => track.stop());
+  scanner.stream = null;
+  const was = state.scanning;
+  state.scanning = false;
+  if (rerender && was) render();
+}
+
+async function startScan() {
+  state.error = "";
+  state.scanHint = "";
+  if (!scanSupported()) {
+    state.pasteOpen = true;
+    state.scanHint = "Este navegador não lê QR Code. Cole o link de pareamento.";
+    render();
+    return;
+  }
+  try {
+    scanner.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+    scanner.detector = new BarcodeDetector({ formats: ["qr_code"] });
+    state.scanning = true;
+    render();
+    scanner.timer = setInterval(scanTick, 300);
+  } catch {
+    stopScan();
+    state.pasteOpen = true;
+    state.scanHint = "Não foi possível usar a câmera. Cole o link de pareamento.";
+    render();
+  }
+}
+
+function attachScan() {
+  const video = $("#scan-video");
+  if (!video || !scanner.stream) return;
+  video.srcObject = scanner.stream;
+  video.play().catch(() => {});
+}
+
+async function scanTick() {
+  const video = $("#scan-video");
+  if (scanner.busy || !video || video.readyState < 2) return;
+  scanner.busy = true;
+  try {
+    const codes = await scanner.detector.detect(video);
+    for (const code of codes) {
+      const url = extractPairingUrl(code.rawValue);
+      if (!url) continue;
+      stopScan();
+      const pairing = parsePairingUrl(url);
+      if (!pairing.pairingSecret) throw new Error("A URL do QR precisa incluir o segredo ps.");
+      state.pasteValue = url;
+      await connectPairing(pairing);
+      break;
+    }
+  } catch (error) {
+    stopScan();
+    setError(error.message);
+  } finally {
+    scanner.busy = false;
+  }
 }
 
 function bindEvents() {
+  $("#scan-start")?.addEventListener("click", () => (state.scanning ? stopScan(true) : startScan()));
+  $("#paste-toggle")?.addEventListener("click", () => { state.pasteOpen = true; state.scanHint = ""; render(); $("#pairing-url")?.focus(); });
+  $("#pairing-url")?.addEventListener("input", (event) => { state.pasteValue = event.target.value; });
   $("#pair-url")?.addEventListener("click", async () => {
     try {
       const pairing = parsePairingUrl($("#pairing-url").value);
@@ -697,6 +854,22 @@ function bindEvents() {
       const desktop = state.desktops.find((item) => item.id === button.dataset.reconnect);
       if (desktop) reconnectDesktop(desktop);
     });
+  });
+  app.querySelectorAll("[data-review]").forEach((button) => {
+    button.addEventListener("click", () => subscribe(button.dataset.review));
+  });
+  app.querySelectorAll('[data-action="menu"]').forEach((button) => {
+    button.addEventListener("click", () => { state.menuOpen = true; render(); });
+  });
+  app.querySelectorAll('[data-action="menu-close"]').forEach((overlay) => {
+    overlay.addEventListener("click", (event) => {
+      if (event.target !== overlay) return;
+      state.menuOpen = false;
+      render();
+    });
+  });
+  app.querySelectorAll('[data-action="clear"]').forEach((button) => {
+    button.addEventListener("click", () => { state.terminalText = ""; state.menuOpen = false; render(); });
   });
   app.querySelectorAll("[data-session]").forEach((button) => {
     button.addEventListener("click", () => subscribe(button.dataset.session));
@@ -731,8 +904,7 @@ function bindEvents() {
   });
   app.querySelectorAll("[data-key]").forEach((button) => {
     button.addEventListener("click", () => {
-      const values = { Tab: "\t", Esc: "\x1b", "Ctrl-C": "\x03", "↑": "\x1b[A", "↓": "\x1b[B" };
-      sendApp({ type: "input", session_id: state.activeSession, data: values[button.dataset.key] });
+      sendApp({ type: "input", session_id: state.activeSession, data: KEY_SEQUENCES[button.dataset.key] });
     });
   });
   $("#agent-form")?.addEventListener("submit", (event) => {
@@ -753,6 +925,7 @@ function decideApproval(id, approve) {
 }
 
 async function start() {
+  document.fonts?.load?.('400 12px "JetBrains Mono"').catch(() => {});
   try {
     const savedIdentity = await dbGet("identity");
     state.identity = savedIdentity?.value ?? null;
@@ -768,10 +941,11 @@ async function start() {
         history.replaceState(null, "", location.pathname + location.search);
       }
     }
-    render();
     if (initialPairUrl) {
-      $("#pairing-url").value = initialPairUrl;
+      state.pasteOpen = true;
+      state.pasteValue = initialPairUrl;
     }
+    render();
   } catch (error) {
     state.error = `Não foi possível abrir o armazenamento local: ${error.message}`;
     render();

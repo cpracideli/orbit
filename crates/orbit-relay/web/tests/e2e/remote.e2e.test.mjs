@@ -339,9 +339,9 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
 
     const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
     await page.goto(pairingUrl);
-    await page.getByRole("button", { name: /Conectar com QR/ }).click();
-    await page.getByRole("heading", { name: "Workspaces" }).waitFor();
-    await page.getByText("orbit", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Conectar", exact: true }).click();
+    await page.getByRole("heading", { name: "Orbit", exact: true }).waitFor();
+    await page.locator('[data-session="session-1"]').waitFor();
     assert.equal(await page.locator("#pairing-url").count(), 0);
 
     await page.locator('[data-session="session-1"]').click();
@@ -378,11 +378,12 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     assert.ok(relay.received.some((message) => message.type === "list_workspaces"));
     assert.ok(relay.received.some((message) => message.type === "subscribe"));
 
-    await page.locator('.tab-item[data-screen="home"]').click();
+    await page.locator('.icon-button[data-screen="home"]').click();
+    await page.locator('.tab-item[data-screen="settings"]').click();
     await page.locator('[data-action="pair"]').click();
     await page.locator(`[data-reconnect="${desktopId}"]`).waitFor();
     await page.locator(`[data-reconnect="${desktopId}"]`).click();
-    await page.getByRole("heading", { name: "Workspaces" }).waitFor();
+    await page.getByRole("heading", { name: "Orbit", exact: true }).waitFor();
     assert.ok(relay.received.filter((message) => message.type === "hello").length >= 2);
   } finally {
     await browser.close();
@@ -467,9 +468,10 @@ test("PWA offers notifications, subscribes with the relay VAPID key and register
 
     const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
     await page.goto(pairingUrl);
-    await page.getByRole("button", { name: /Conectar com QR/ }).click();
-    await page.getByRole("heading", { name: "Workspaces" }).waitFor();
+    await page.getByRole("button", { name: "Conectar", exact: true }).click();
+    await page.getByRole("heading", { name: "Orbit", exact: true }).waitFor();
 
+    await page.locator('.tab-item[data-screen="settings"]').click();
     // Button only shows because PushManager exists; nothing is sent before the click.
     const enable = page.getByRole("button", { name: "Ativar notificações" });
     await enable.waitFor();
@@ -526,7 +528,7 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
     assert.equal(shown[0].options.icon, "./icon-192.png");
     assert.equal(shown[0].options.data.url, "/index.html");
     const caches = await page.evaluate(() => caches.keys());
-    assert.ok(caches.includes("orbit-remote-shell-v2"));
+    assert.ok(caches.includes("orbit-remote-shell-v3"));
   } finally {
     await browser.close();
     await relay.close();
