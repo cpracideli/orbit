@@ -1,0 +1,446 @@
+//! Pure core of the orchestrator's AUTO planning mode.
+//!
+//! Nothing here spawns processes: it maps tiers to models, builds headless
+//! command lines, builds the planning prompt and validates the plan returned
+//! by the planner model.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::AgentKind;
+use crate::orchestrator::OrchestratorProvider;
+
+/// Complexity tier of a subtask; decides the model/effort used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskTier {
+    Light,
+    Standard,
+    Heavy,
+}
+
+impl TaskTier {
+    pub const ALL: &'static [TaskTier] = &[TaskTier::Light, TaskTier::Standard, TaskTier::Heavy];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Standard => "standard",
+            Self::Heavy => "heavy",
+        }
+    }
+
+    pub fn to_id(self) -> String {
+        self.id().to_string()
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "light" => Some(Self::Light),
+            "standard" => Some(Self::Standard),
+            "heavy" => Some(Self::Heavy),
+            _ => None,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Light => "Leve",
+            Self::Standard => "Padrao",
+            Self::Heavy => "Pesado",
+        }
+    }
+}
+
+/// Model (and optional reasoning effort) chosen for a provider/tier pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelChoice {
+    pub model: String,
+    pub effort: Option<String>,
+}
+
+fn choice(model: &str, effort: Option<&str>) -> ModelChoice {
+    ModelChoice {
+        model: model.to_string(),
+        effort: effort.map(str::to_string),
+    }
+}
+
+/// Default model for a provider at a given tier.
+///
+/// - Claude: haiku / sonnet / opus.
+/// - Codex: gpt-5-mini / gpt-5 / gpt-5 with high reasoning effort.
+/// - Gemini: gemini-flash / gemini-pro / gemini-pro.
+/// - Agy: gemini-omni-1.2-flash with effort low / medium / high.
+pub fn model_for(provider: AgentKind, tier: TaskTier) -> ModelChoice {
+    match (provider, tier) {
+        (AgentKind::Claude, TaskTier::Light) => choice("haiku", None),
+        (AgentKind::Claude, TaskTier::Standard) => choice("sonnet", None),
+        (AgentKind::Claude, TaskTier::Heavy) => choice("opus", None),
+        (AgentKind::Codex, TaskTier::Light) => choice("gpt-5-mini", None),
+        (AgentKind::Codex, TaskTier::Standard) => choice("gpt-5", None),
+        (AgentKind::Codex, TaskTier::Heavy) => choice("gpt-5", Some("high")),
+        (AgentKind::Gemini, TaskTier::Light) => choice("gemini-flash", None),
+        (AgentKind::Gemini, TaskTier::Standard | TaskTier::Heavy) => choice("gemini-pro", None),
+        (AgentKind::Agy, TaskTier::Light) => choice("gemini-omni-1.2-flash", Some("low")),
+        (AgentKind::Agy, TaskTier::Standard) => choice("gemini-omni-1.2-flash", Some("medium")),
+        (AgentKind::Agy, TaskTier::Heavy) => choice("gemini-omni-1.2-flash", Some("high")),
+    }
+}
+
+/// Build the headless (non-interactive) command line without running it.
+///
+/// The program is the bare binary name; the caller resolves it via `PATH` or
+/// the detected path.
+pub fn headless_command(
+    provider: AgentKind,
+    model: &ModelChoice,
+    prompt: &str,
+) -> (PathBuf, Vec<String>) {
+    let s = |v: &str| v.to_string();
+    let mut args: Vec<String> = Vec::new();
+    match provider {
+        AgentKind::Claude => {
+            args.extend([s("-p"), s(prompt), s("--model"), s(&model.model)]);
+            args.extend([s("--output-format"), s("stream-json"), s("--verbose")]);
+            if let Some(e) = &model.effort {
+                args.extend([s("--effort"), e.clone()]);
+            }
+        }
+        AgentKind::Codex => {
+            args.extend([s("exec"), s("-m"), s(&model.model)]);
+            if let Some(e) = &model.effort {
+                args.extend([s("-c"), format!("model_reasoning_effort=\"{e}\"")]);
+            }
+            args.push(s(prompt));
+        }
+        AgentKind::Gemini => {
+            args.extend([s("-m"), s(&model.model), s("-p"), s(prompt)]);
+        }
+        AgentKind::Agy => {
+            if let Some(e) = &model.effort {
+                args.extend([s("--effort"), e.clone()]);
+            }
+            args.extend([s("-p"), s(prompt)]);
+        }
+    }
+    (PathBuf::from(provider.binary()), args)
+}
+
+/// Prompt (PT-BR) asking the planner for a JSON-only decomposition.
+pub fn planning_prompt(task: &str, providers: &[OrchestratorProvider]) -> String {
+    let available: Vec<String> = providers
+        .iter()
+        .filter(|p| p.available)
+        .map(|p| format!("- {} ({})", p.name, p.id))
+        .collect();
+    let list = if available.is_empty() {
+        "- (nenhum)".to_string()
+    } else {
+        available.join("\n")
+    };
+    format!(
+        "Voce e o planejador de um orquestrador de agentes de codigo. \
+Decomponha a tarefa abaixo em subtarefas independentes ou encadeadas.\n\n\
+Tarefa:\n{task}\n\n\
+Providers disponiveis:\n{list}\n\n\
+Classifique cada subtarefa em um tier:\n\
+- light: consulta ou teste simples.\n\
+- standard: implementacao com especificacao clara.\n\
+- heavy: arquitetura, debug ou trabalho multi-etapa.\n\n\
+Responda SOMENTE com JSON valido, sem texto antes ou depois e sem cercas de codigo, neste formato:\n\
+{{\"subtasks\":[{{\"id\":\"1\",\"title\":\"...\",\"prompt\":\"...\",\"tier\":\"light|standard|heavy\",\"reason\":\"<motivo curto do tier>\",\"depends_on\":[]}}]}}\n\n\
+Regras: ids unicos e nao vazios; depends_on lista ids de outras subtarefas (sem ciclos); \
+cada prompt deve ser autossuficiente."
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PlanSubtask {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    pub prompt: String,
+    pub tier: TaskTier,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Plan {
+    pub subtasks: Vec<PlanSubtask>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanError {
+    NoJson,
+    Invalid(String),
+    Empty,
+    EmptyId,
+    DuplicateId(String),
+    UnknownDependency { id: String, dep: String },
+    SelfDependency(String),
+    Cycle(String),
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoJson => write!(f, "nenhum objeto JSON encontrado na resposta"),
+            Self::Invalid(e) => write!(f, "plano invalido: {e}"),
+            Self::Empty => write!(f, "o plano nao tem subtarefas"),
+            Self::EmptyId => write!(f, "subtarefa com id vazio"),
+            Self::DuplicateId(id) => write!(f, "id duplicado: {id}"),
+            Self::UnknownDependency { id, dep } => {
+                write!(f, "subtarefa {id} depende de id inexistente: {dep}")
+            }
+            Self::SelfDependency(id) => write!(f, "subtarefa {id} depende de si mesma"),
+            Self::Cycle(id) => write!(f, "ciclo de dependencias envolvendo {id}"),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+/// Extract and validate the plan from raw model output (fences or surrounding
+/// text are tolerated: the object spans first `{` to last `}`).
+pub fn parse_plan(raw: &str) -> Result<Plan, PlanError> {
+    let start = raw.find('{').ok_or(PlanError::NoJson)?;
+    let end = raw.rfind('}').ok_or(PlanError::NoJson)?;
+    if end < start {
+        return Err(PlanError::NoJson);
+    }
+    let plan: Plan =
+        serde_json::from_str(&raw[start..=end]).map_err(|e| PlanError::Invalid(e.to_string()))?;
+    validate(&plan)?;
+    Ok(plan)
+}
+
+fn validate(plan: &Plan) -> Result<(), PlanError> {
+    if plan.subtasks.is_empty() {
+        return Err(PlanError::Empty);
+    }
+    let mut ids = HashSet::new();
+    for t in &plan.subtasks {
+        if t.id.trim().is_empty() {
+            return Err(PlanError::EmptyId);
+        }
+        if !ids.insert(t.id.as_str()) {
+            return Err(PlanError::DuplicateId(t.id.clone()));
+        }
+    }
+    for t in &plan.subtasks {
+        for dep in &t.depends_on {
+            if dep == &t.id {
+                return Err(PlanError::SelfDependency(t.id.clone()));
+            }
+            if !ids.contains(dep.as_str()) {
+                return Err(PlanError::UnknownDependency {
+                    id: t.id.clone(),
+                    dep: dep.clone(),
+                });
+            }
+        }
+    }
+    // DFS cycle detection: 0 = unvisited, 1 = on stack, 2 = done.
+    let deps: HashMap<&str, &Vec<String>> = plan
+        .subtasks
+        .iter()
+        .map(|t| (t.id.as_str(), &t.depends_on))
+        .collect();
+    let mut state: HashMap<&str, u8> = HashMap::new();
+    fn visit<'a>(
+        id: &'a str,
+        deps: &HashMap<&'a str, &'a Vec<String>>,
+        state: &mut HashMap<&'a str, u8>,
+    ) -> Option<String> {
+        match state.get(id) {
+            Some(1) => return Some(id.to_string()),
+            Some(2) => return None,
+            _ => {}
+        }
+        state.insert(id, 1);
+        for d in deps[id] {
+            if let Some(c) = visit(d.as_str(), deps, state) {
+                return Some(c);
+            }
+        }
+        state.insert(id, 2);
+        None
+    }
+    for t in &plan.subtasks {
+        if let Some(c) = visit(t.id.as_str(), &deps, &mut state) {
+            return Err(PlanError::Cycle(c));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st(id: &str, tier: &str, deps: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","title":"t","prompt":"p","tier":"{tier}","reason":"r","depends_on":[{deps}]}}"#
+        )
+    }
+    fn plan_json(items: &[String]) -> String {
+        format!(r#"{{"subtasks":[{}]}}"#, items.join(","))
+    }
+
+    #[test]
+    fn tier_ids_and_names() {
+        for &t in TaskTier::ALL {
+            assert_eq!(TaskTier::from_id(&t.to_id()), Some(t));
+        }
+        assert_eq!(TaskTier::from_id(" HEAVY "), Some(TaskTier::Heavy));
+        assert_eq!(TaskTier::from_id("x"), None);
+        assert_eq!(TaskTier::Light.display_name(), "Leve");
+        assert_eq!(TaskTier::Standard.display_name(), "Padrao");
+        assert_eq!(TaskTier::Heavy.display_name(), "Pesado");
+    }
+
+    #[test]
+    fn model_mapping() {
+        use AgentKind::*;
+        use TaskTier::*;
+        assert_eq!(model_for(Claude, Light), choice("haiku", None));
+        assert_eq!(model_for(Claude, Standard), choice("sonnet", None));
+        assert_eq!(model_for(Claude, Heavy), choice("opus", None));
+        assert_eq!(model_for(Codex, Light), choice("gpt-5-mini", None));
+        assert_eq!(model_for(Codex, Standard), choice("gpt-5", None));
+        assert_eq!(model_for(Codex, Heavy), choice("gpt-5", Some("high")));
+        assert_eq!(model_for(Gemini, Light), choice("gemini-flash", None));
+        assert_eq!(model_for(Gemini, Standard), choice("gemini-pro", None));
+        assert_eq!(model_for(Gemini, Heavy), choice("gemini-pro", None));
+        assert_eq!(model_for(Agy, Light).effort.as_deref(), Some("low"));
+        assert_eq!(model_for(Agy, Standard).effort.as_deref(), Some("medium"));
+        assert_eq!(model_for(Agy, Heavy).effort.as_deref(), Some("high"));
+        assert_eq!(model_for(Agy, Heavy).model, "gemini-omni-1.2-flash");
+    }
+
+    #[test]
+    fn headless_args() {
+        let (p, a) = headless_command(AgentKind::Claude, &choice("opus", None), "oi");
+        assert_eq!(p, PathBuf::from("claude"));
+        assert_eq!(
+            a,
+            [
+                "-p",
+                "oi",
+                "--model",
+                "opus",
+                "--output-format",
+                "stream-json",
+                "--verbose"
+            ]
+        );
+        let (_, a) = headless_command(AgentKind::Claude, &choice("opus", Some("high")), "oi");
+        assert_eq!(&a[a.len() - 2..], ["--effort", "high"]);
+
+        let (p, a) = headless_command(AgentKind::Codex, &choice("gpt-5", None), "oi");
+        assert_eq!(p, PathBuf::from("codex"));
+        assert_eq!(a, ["exec", "-m", "gpt-5", "oi"]);
+        let (_, a) = headless_command(AgentKind::Codex, &choice("gpt-5", Some("high")), "oi");
+        assert_eq!(
+            a,
+            [
+                "exec",
+                "-m",
+                "gpt-5",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "oi"
+            ]
+        );
+
+        let (p, a) = headless_command(AgentKind::Gemini, &choice("gemini-pro", None), "oi");
+        assert_eq!(p, PathBuf::from("gemini"));
+        assert_eq!(a, ["-m", "gemini-pro", "-p", "oi"]);
+
+        let (p, a) = headless_command(AgentKind::Agy, &choice("m", Some("low")), "oi");
+        assert_eq!(p, PathBuf::from("agy"));
+        assert_eq!(a, ["--effort", "low", "-p", "oi"]);
+    }
+
+    #[test]
+    fn planning_prompt_lists_task_and_available_only() {
+        let mk = |kind: AgentKind, available: bool| OrchestratorProvider {
+            kind,
+            id: kind.id().to_string(),
+            name: kind.display_name().to_string(),
+            resolved_path: None,
+            available,
+        };
+        let ps = [mk(AgentKind::Claude, true), mk(AgentKind::Codex, false)];
+        let p = planning_prompt("migrar o banco", &ps);
+        assert!(p.contains("migrar o banco"));
+        assert!(p.contains("Claude Code (claude)"));
+        assert!(!p.contains("Codex CLI"));
+        assert!(p.contains("SOMENTE"));
+        assert!(p.contains("light|standard|heavy"));
+    }
+
+    #[test]
+    fn parses_clean_json() {
+        let raw = plan_json(&[st("1", "light", ""), st("2", "heavy", r#""1""#)]);
+        let plan = parse_plan(&raw).unwrap();
+        assert_eq!(plan.subtasks.len(), 2);
+        assert_eq!(plan.subtasks[1].tier, TaskTier::Heavy);
+        assert_eq!(plan.subtasks[1].depends_on, ["1"]);
+    }
+
+    #[test]
+    fn parses_fenced_and_surrounded() {
+        let json = plan_json(&[st("a", "standard", "")]);
+        let fenced = format!("```json\n{json}\n```");
+        assert_eq!(parse_plan(&fenced).unwrap().subtasks[0].id, "a");
+        let around = format!("Aqui esta o plano:\n{json}\nEspero ajudar!");
+        assert_eq!(parse_plan(&around).unwrap().subtasks.len(), 1);
+    }
+
+    #[test]
+    fn rejects_bad_plans() {
+        assert_eq!(parse_plan("sem json"), Err(PlanError::NoJson));
+        assert_eq!(parse_plan(r#"{"subtasks":[]}"#), Err(PlanError::Empty));
+        let dup = plan_json(&[st("1", "light", ""), st("1", "light", "")]);
+        assert_eq!(parse_plan(&dup), Err(PlanError::DuplicateId("1".into())));
+        let empty = plan_json(&[st(" ", "light", "")]);
+        assert_eq!(parse_plan(&empty), Err(PlanError::EmptyId));
+        let unk = plan_json(&[st("1", "light", r#""9""#)]);
+        assert!(matches!(
+            parse_plan(&unk),
+            Err(PlanError::UnknownDependency { .. })
+        ));
+        let selfd = plan_json(&[st("1", "light", r#""1""#)]);
+        assert_eq!(
+            parse_plan(&selfd),
+            Err(PlanError::SelfDependency("1".into()))
+        );
+        let cyc = plan_json(&[
+            st("1", "light", r#""3""#),
+            st("2", "light", r#""1""#),
+            st("3", "light", r#""2""#),
+        ]);
+        assert!(matches!(parse_plan(&cyc), Err(PlanError::Cycle(_))));
+        let bad_tier = plan_json(&[st("1", "ultra", "")]);
+        assert!(matches!(parse_plan(&bad_tier), Err(PlanError::Invalid(_))));
+    }
+
+    #[test]
+    fn diamond_is_not_a_cycle() {
+        let raw = plan_json(&[
+            st("1", "light", ""),
+            st("2", "light", r#""1""#),
+            st("3", "light", r#""1""#),
+            st("4", "light", r#""2","3""#),
+        ]);
+        assert!(parse_plan(&raw).is_ok());
+    }
+}

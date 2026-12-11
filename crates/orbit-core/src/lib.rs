@@ -3,6 +3,7 @@ pub mod background;
 pub mod links;
 pub mod notes;
 pub mod orchestrator;
+pub mod orchestrator_plan;
 pub mod remote;
 pub mod storage;
 pub mod theme;
@@ -38,6 +39,10 @@ pub use notes::{
     VaultIndex, WikiLink, ORBIT_NOTE_SCHEME,
 };
 pub use orchestrator::{orchestrator_providers, resolve_active_provider, OrchestratorProvider};
+pub use orchestrator_plan::{
+    headless_command, model_for, parse_plan, planning_prompt, ModelChoice, Plan, PlanError,
+    PlanSubtask, TaskTier,
+};
 pub use remote::{
     CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,
     RemoteWorkspaceSummary, SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,
