@@ -72,7 +72,7 @@ fn npm_tasks(root: &Path, out: &mut Vec<ProjectTask>) {
         return;
     };
     let runner = npm_runner(root);
-    for name in scripts.keys().filter(|n| is_ident(n, true)) {
+    for name in scripts.keys().filter(|n| is_npm_script(n)) {
         let command = match runner {
             "yarn" => format!("yarn {name}"),
             r => format!("{r} run {name}"),
@@ -83,6 +83,16 @@ fn npm_tasks(root: &Path, out: &mut Vec<ProjectTask>) {
             source: TaskSource::Npm,
         });
     }
+}
+
+/// npm script names reach the PTY unquoted, so only shell-inert characters are
+/// allowed. `:` and `@`/`/` (scopes) are common in real projects; a leading `-`
+/// is rejected so the name can never be parsed as an option.
+fn is_npm_script(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '@' | '/'))
 }
 
 fn is_ident(s: &str, extra_dot: bool) -> bool {
@@ -200,6 +210,33 @@ mod tests {
     }
 
     const PKG: &str = r#"{"scripts":{"dev":"vite","build":"vite build"}}"#;
+
+    const PKG_COLON: &str = r#"{"scripts":{"build":"x","test:unit":"x","db:migrate":"x","@app/build":"x","a b":"x","x;rm":"x","$(id)":"x","-rf":"x"}}"#;
+
+    #[test]
+    fn npm_scripts_accept_colon_and_scope_reject_unsafe() {
+        let dir = fixture("colon", &[("package.json", PKG_COLON)]);
+        let c = cmds(&detect_tasks(&dir));
+        for ok in [
+            "npm run build",
+            "npm run test:unit",
+            "npm run db:migrate",
+            "npm run @app/build",
+        ] {
+            assert!(c.contains(&ok.to_string()), "faltou {ok}: {c:?}");
+        }
+        assert_eq!(c.len(), 4, "{c:?}");
+    }
+
+    #[test]
+    fn npm_colon_script_uses_yarn_when_lockfile() {
+        let dir = fixture(
+            "colon-yarn",
+            &[("package.json", PKG_COLON), ("yarn.lock", "")],
+        );
+        let c = cmds(&detect_tasks(&dir));
+        assert!(c.contains(&"yarn test:unit".to_string()), "{c:?}");
+    }
 
     #[test]
     fn npm_runner_follows_lockfile() {
