@@ -1391,6 +1391,48 @@ pub fn palette_item_button(selected: bool) -> impl Fn(&Theme, button::Status) ->
     }
 }
 
+/// Borderless search field of the Ctrl+K palette (minimal layout v2).
+pub fn palette_search_input(theme: &Theme, _status: text_input::Status) -> text_input::Style {
+    let t = tokens_from_theme(theme);
+    text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 0.0.into(),
+        },
+        icon: t.text_muted,
+        placeholder: t.text_muted,
+        value: t.text_primary,
+        selection: with_alpha(t.accent, 0.34),
+    }
+}
+
+/// Flat palette row: `sel` background when active, `hover` overlay otherwise.
+pub fn palette_row_button(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let bg = if selected {
+            t.sel
+        } else {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => t.hover,
+                _ => Color::TRANSPARENT,
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: t.text_primary,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
 pub fn shortcut_badge(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {

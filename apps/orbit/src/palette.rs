@@ -761,7 +761,7 @@ impl CommandPalette {
             }
         }
 
-        results
+        group_results(results)
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -784,9 +784,78 @@ impl CommandPalette {
     }
 }
 
+/// Visual section of a palette result (Ações / Arquivos / Agentes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteGroup {
+    Actions,
+    Files,
+    Agents,
+}
+
+impl PaletteGroup {
+    pub fn of(category: &str) -> Self {
+        match category {
+            "Files" => Self::Files,
+            "Agents" => Self::Agents,
+            _ => Self::Actions,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Actions => "Ações",
+            Self::Files => "Arquivos",
+            Self::Agents => "Agentes",
+        }
+    }
+}
+
+/// Make each group contiguous so keyboard navigation follows the visual order.
+/// Relevance order is kept inside each group; groups are ordered by their best
+/// (first) item, so the top result stays at index 0.
+fn group_results(results: Vec<CommandDescriptor>) -> Vec<CommandDescriptor> {
+    let mut order: Vec<PaletteGroup> = Vec::new();
+    for d in &results {
+        let g = PaletteGroup::of(&d.category);
+        if !order.contains(&g) {
+            order.push(g);
+        }
+    }
+    let mut out = Vec::with_capacity(results.len());
+    for g in order {
+        out.extend(
+            results
+                .iter()
+                .filter(|d| PaletteGroup::of(&d.category) == g)
+                .cloned(),
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouping_keeps_groups_contiguous_and_top_first() {
+        let mk = |cat: &'static str, t: &'static str| CommandDescriptor {
+            command: Command::ToggleSidebar,
+            title: Cow::Borrowed(t),
+            category: Cow::Borrowed(cat),
+            shortcut: None,
+            keywords: Cow::Borrowed(""),
+        };
+        let out = group_results(vec![
+            mk("Agents", "a1"),
+            mk("Tabs", "t1"),
+            mk("Agents", "a2"),
+            mk("Files", "f1"),
+            mk("Tabs", "t2"),
+        ]);
+        let titles: Vec<_> = out.iter().map(|d| d.title.to_string()).collect();
+        assert_eq!(titles, ["a1", "a2", "t1", "t2", "f1"]);
+    }
 
     #[test]
     fn fuzzy_score_matches_exact_prefix_subsequence_and_word_boundaries() {

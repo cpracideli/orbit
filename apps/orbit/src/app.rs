@@ -49,7 +49,7 @@ use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::icons::{self, Icon};
 use crate::links::{normalize_web_url, open_url};
 use crate::notes_panel::NotesPanel;
-use crate::palette::{Command, CommandPalette};
+use crate::palette::{Command, CommandPalette, PaletteGroup};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
@@ -4825,72 +4825,94 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let items = self.palette.filtered_commands();
         let selected = self.palette.selected_index();
+        let query = self.palette.query().trim().to_string();
 
-        let search_row = row![
-            icons::icon(Icon::Command, 15.0, tokens.accent),
-            text_input(
-                "Buscar comandos, temas, atalhos ou caminho relativo do workspace...",
-                self.palette.query()
-            )
-            .id(self.palette.input_id())
-            .on_input(Message::PaletteQueryChanged)
-            .on_submit(Message::PaletteExecuteSelected)
-            .font(tokens.font_regular())
-            .padding([9, 12])
-            .size(14)
-            .style(theme::command_input_style),
-        ]
-        .spacing(10)
+        let search_row = container(
+            row![
+                icons::icon(Icon::Search, 16.0, tokens.text_muted),
+                text_input("Buscar ou executar...", self.palette.query())
+                    .id(self.palette.input_id())
+                    .on_input(Message::PaletteQueryChanged)
+                    .on_submit(Message::PaletteExecuteSelected)
+                    .font(tokens.font_regular())
+                    .padding(0)
+                    .size(15)
+                    .style(theme::palette_search_input),
+                ui_text("Esc", tokens).size(11.5).color(tokens.text_muted),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fixed(56.0))
+        .padding([0, 18])
         .align_y(Alignment::Center);
 
-        let mut list = column![].spacing(4);
+        let mut list = column![].spacing(2);
         if items.is_empty() {
             list = list.push(
                 container(
-                    column![
-                        icons::icon(Icon::Command, 18.0, tokens.text_muted),
-                        text("Nenhum comando encontrado")
-                            .size(13)
-                            .font(tokens.font_medium())
-                            .color(tokens.text_secondary),
-                        ui_text(
-                            "Tente outro termo como \"tema\", \"split\", \"agente\" ou \"config\".",
-                            tokens,
-                        )
-                        .size(11)
-                        .color(tokens.text_muted),
-                    ]
-                    .spacing(5)
-                    .align_x(Alignment::Center),
+                    ui_text("Nenhum comando encontrado", tokens)
+                        .size(13)
+                        .color(tokens.text_secondary),
                 )
                 .padding([22, 16])
                 .width(Length::Fill)
                 .center_x(Length::Fill),
             );
         } else {
+            let mut current_group = None;
             for (idx, desc) in items.iter().enumerate() {
+                let group = PaletteGroup::of(&desc.category);
+                if current_group != Some(group) {
+                    let top = if current_group.is_none() { 4.0 } else { 12.0 };
+                    list = list.push(
+                        container(
+                            ui_text(group.label(), tokens)
+                                .size(11.5)
+                                .color(tokens.text_muted),
+                        )
+                        .padding(Padding {
+                            top,
+                            right: 10.0,
+                            bottom: 4.0,
+                            left: 10.0,
+                        }),
+                    );
+                    current_group = Some(group);
+                }
                 let is_selected = idx == selected;
+                let (before, hit, after) = split_match(&desc.title, &query);
+                let mut title_row = row![].align_y(Alignment::Center);
+                if !before.is_empty() {
+                    title_row = title_row.push(
+                        text(before)
+                            .size(13)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_primary),
+                    );
+                }
+                if !hit.is_empty() {
+                    title_row = title_row.push(
+                        text(hit)
+                            .size(13)
+                            .font(tokens.font_semibold())
+                            .color(tokens.accent),
+                    );
+                }
+                if !after.is_empty() {
+                    title_row = title_row.push(
+                        text(after)
+                            .size(13)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_primary),
+                    );
+                }
+
                 let mut item_row = row![
-                    container(ui_text(desc.category.to_string(), tokens).size(10).color(
-                        if is_selected {
-                            tokens.accent
-                        } else {
-                            tokens.text_muted
-                        }
-                    ))
-                    .padding([1, 6])
-                    .style(theme::count_pill(is_selected)),
-                    text(desc.title.to_string())
-                        .size(13)
-                        .font(if is_selected {
-                            tokens.font_medium()
-                        } else {
-                            tokens.font_regular()
-                        })
-                        .color(tokens.text_primary),
-                    horizontal_space(),
+                    icons::icon(palette_icon(&desc.category), 15.0, tokens.text_muted),
+                    title_row,
                 ]
-                .spacing(10)
+                .spacing(12)
                 .align_y(Alignment::Center);
 
                 if let Command::SelectTheme(ref theme_id) = desc.command {
@@ -4904,33 +4926,31 @@ impl OrbitApp {
                         .align_y(Alignment::Center);
                         item_row = item_row.push(swatches);
                         if self.config.theme.as_str() == theme_entry.id {
-                            item_row = item_row.push(
-                                container(text("Ativo").size(10).font(tokens.font_medium()))
-                                    .padding([1, 6])
-                                    .style(theme::status_badge(tokens.accent)),
-                            );
+                            item_row = item_row
+                                .push(ui_text("Ativo", tokens).size(11.5).color(tokens.accent));
                         }
                     }
                 }
 
+                item_row = item_row.push(horizontal_space());
                 if let Some(ref shortcut) = desc.shortcut {
                     item_row = item_row.push(
-                        container(
-                            text(shortcut.to_string())
-                                .size(10)
-                                .font(FONT_REGULAR)
-                                .color(tokens.text_secondary),
-                        )
-                        .padding([2, 6])
-                        .style(theme::shortcut_badge),
+                        ui_text(shortcut.to_string(), tokens)
+                            .size(11.5)
+                            .color(tokens.text_muted),
                     );
                 }
 
-                let btn = button(item_row)
-                    .width(Length::Fill)
-                    .padding([8, 10])
-                    .style(theme::palette_item_button(is_selected))
-                    .on_press(Message::ExecuteCommand(desc.command.clone()));
+                let btn = button(
+                    container(item_row)
+                        .height(Length::Fill)
+                        .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(40.0))
+                .padding([0, 10])
+                .style(theme::palette_row_button(is_selected))
+                .on_press(Message::ExecuteCommand(desc.command.clone()));
 
                 let item_elem: Element<'_, Message> =
                     if let Command::SelectTheme(ref theme_id) = desc.command {
@@ -4946,40 +4966,30 @@ impl OrbitApp {
             }
         }
 
-        let footer = row![
-            ui_text("Setas: Navegar", tokens)
-                .size(11)
-                .color(tokens.text_muted),
-            ui_text("Enter: Executar", tokens)
-                .size(11)
-                .color(tokens.text_muted),
-            ui_text("Esc: Fechar", tokens)
-                .size(11)
-                .color(tokens.text_muted),
-            horizontal_space(),
-            ui_text(format!("{} comandos", items.len()), tokens)
-                .size(11)
-                .color(tokens.text_muted),
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center);
+        let footer = container(
+            ui_text(
+                "↑↓ navegar  ·  ↵ executar  ·  > comandos  ·  @ arquivos  ·  ? agente",
+                tokens,
+            )
+            .size(11.5)
+            .color(tokens.text_muted),
+        )
+        .padding([10, 18]);
 
-        let card = container(
-            column![
-                search_row,
-                horizontal_rule(1).style(theme::subtle_rule),
-                scrollable(list)
+        let card = container(column![
+            search_row,
+            horizontal_rule(1).style(theme::subtle_rule),
+            container(
+                scrollable(container(list).padding([6, 8]))
                     .height(Length::Shrink)
                     .width(Length::Fill)
-                    .style(theme::subtle_scrollbar),
-                horizontal_rule(1).style(theme::subtle_rule),
-                footer,
-            ]
-            .spacing(10),
-        )
-        .padding(14)
-        .width(Length::Fixed(560.0))
-        .max_height(440.0)
+                    .style(theme::subtle_scrollbar)
+            )
+            .max_height(400.0),
+            horizontal_rule(1).style(theme::subtle_rule),
+            footer,
+        ])
+        .width(Length::Fixed(640.0))
         .style(theme::palette_card);
 
         // Absorb clicks on empty card padding so they don't hit the close backdrop behind it.
@@ -11019,6 +11029,47 @@ fn pty_wakeup_stream() -> impl Stream<Item = Message> {
             let _ = output.send(Message::PollPty).await;
         }
     })
+}
+
+/// Split `title` around the first case-insensitive occurrence of `query`.
+fn split_match(title: &str, query: &str) -> (String, String, String) {
+    if query.is_empty() {
+        return (title.to_string(), String::new(), String::new());
+    }
+    let lower = title.to_lowercase();
+    let q = query.to_lowercase();
+    // Only highlight when lowercase mapping preserved byte offsets.
+    if lower.len() == title.len() {
+        if let Some(i) = lower.find(&q) {
+            let end = i + q.len();
+            if title.is_char_boundary(i) && title.is_char_boundary(end) {
+                return (
+                    title[..i].to_string(),
+                    title[i..end].to_string(),
+                    title[end..].to_string(),
+                );
+            }
+        }
+    }
+    (title.to_string(), String::new(), String::new())
+}
+
+fn palette_icon(category: &str) -> Icon {
+    match category {
+        "Agents" => Icon::Agent,
+        "Files" => Icon::File,
+        "Settings" | "Themes" => Icon::Settings,
+        "Terminal" => Icon::Terminal,
+        "Tabs" => Icon::Plus,
+        "Splits" | "Layout" => Icon::Sidebar,
+        "Browser" => Icon::Globe,
+        "Links" => Icon::Link,
+        "Notes" => Icon::FileText,
+        "Editor" => Icon::Edit,
+        "Blocks" => Icon::Blocks,
+        "Workspace" => Icon::Folder,
+        _ => Icon::Command,
+    }
 }
 
 #[cfg(test)]
