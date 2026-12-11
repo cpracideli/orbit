@@ -215,6 +215,7 @@ pub enum Message {
 
     // File Explorer
     ExplorerRefresh,
+    ExplorerHover(bool),
     ExplorerToggleDir(PathBuf),
     ExplorerOpenFile(PathBuf),
     ExplorerStartNewFile(Option<PathBuf>),
@@ -342,6 +343,7 @@ pub struct OrbitApp {
     editors: HashMap<FileId, EditorDocument>,
     file_finder: FileFinder,
     explorer: FileExplorer,
+    explorer_hovered: bool,
     notes: NotesPanel,
     browser: BrowserState,
     native_browser: NativeBrowser,
@@ -597,6 +599,7 @@ impl OrbitApp {
             editors,
             file_finder: FileFinder::new(),
             explorer,
+            explorer_hovered: false,
             notes,
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
@@ -1435,6 +1438,9 @@ impl OrbitApp {
             }
             Message::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
+            }
+            Message::ExplorerHover(h) => {
+                self.explorer_hovered = h;
             }
             Message::ExplorerRefresh => {
                 self.explorer.refresh();
@@ -2966,54 +2972,52 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let target_dir = self.explorer.target_dir();
         let selected_path = self.explorer.selected().map(std::path::Path::to_path_buf);
+        let hovered = self.explorer_hovered;
 
-        let header = row![
-            text("ARQUIVOS")
-                .size(10)
-                .font(tokens.font_semibold())
-                .color(tokens.text_muted),
+        // Header: workspace name; icon actions (24x24) only while the panel is hovered.
+        let action = |icon: Icon, msg: Message| -> Element<'_, Message> {
+            button(
+                container(icons::icon(icon, 13.0, tokens.fg4))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .padding(0)
+            .style(theme::icon_ghost_button)
+            .on_press(msg)
+            .into()
+        };
+        let mut header = row![
+            text(self.explorer.root_display_name())
+                .size(11.5)
+                .font(tokens.font_medium())
+                .color(tokens.text_muted)
+                .wrapping(Wrapping::None),
             horizontal_space(),
-            button(icons::icon(Icon::FilePlus, 13.0, tokens.text_muted))
-                .padding([4, 4])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::ExplorerStartNewFile(None)),
-            button(icons::icon(Icon::FolderPlus, 13.0, tokens.text_muted))
-                .padding([4, 4])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::ExplorerStartNewFolder(None)),
-            button(icons::icon(Icon::Terminal, 13.0, tokens.text_muted))
-                .padding([4, 4])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::ExplorerOpenTerminalAt(target_dir.clone())),
-            button(icons::icon(Icon::Refresh, 13.0, tokens.text_muted))
-                .padding([4, 4])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::ExplorerRefresh),
-            button(icons::icon(Icon::Close, 13.0, tokens.text_muted))
-                .padding([4, 4])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::Shortcut(AppShortcut::ToggleSidebar)),
         ]
         .spacing(2)
+        .height(Length::Fixed(24.0))
         .align_y(Alignment::Center);
+        if hovered {
+            header = header
+                .push(action(Icon::FilePlus, Message::ExplorerStartNewFile(None)))
+                .push(action(
+                    Icon::FolderPlus,
+                    Message::ExplorerStartNewFolder(None),
+                ))
+                .push(action(
+                    Icon::Terminal,
+                    Message::ExplorerOpenTerminalAt(target_dir.clone()),
+                ))
+                .push(action(Icon::Refresh, Message::ExplorerRefresh))
+                .push(action(
+                    Icon::Close,
+                    Message::Shortcut(AppShortcut::ToggleSidebar),
+                ));
+        }
 
-        let root_bar = row![
-            icons::icon(Icon::FolderOpen, 13.0, tokens.accent),
-            text(self.explorer.root_display_name())
-                .size(12)
-                .font(tokens.font_medium())
-                .color(tokens.text_primary),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        let mut panel_col = column![
-            header,
-            root_bar,
-            horizontal_rule(1).style(theme::subtle_rule),
-        ]
-        .spacing(8)
-        .height(Length::Fill);
+        let mut panel_col = column![header].spacing(8).height(Length::Fill);
 
         if let Some(action) = self.explorer.inline_action() {
             let input = text_input(action.placeholder(), self.explorer.inline_input())
@@ -3025,62 +3029,49 @@ impl OrbitApp {
                 .size(12)
                 .style(theme::command_input_style);
 
-            let inline_card = container(
-                column![
-                    text(action.title())
-                        .size(11)
-                        .font(tokens.font_medium())
-                        .color(tokens.text_primary),
-                    input,
-                    row![
-                        button(text("Confirmar").size(11).font(tokens.font_medium()))
-                            .width(Length::Fill)
-                            .padding([5, 8])
-                            .style(theme::primary_button)
-                            .on_press(Message::ExplorerInlineSubmit),
-                        button(ui_text("Cancelar", tokens).size(11))
-                            .padding([5, 8])
-                            .style(theme::secondary_button)
-                            .on_press(Message::ExplorerInlineCancel),
-                    ]
-                    .spacing(6),
-                ]
-                .spacing(6),
-            )
-            .padding(8)
-            .width(Length::Fill)
-            .style(theme::settings_section_card);
+            // Inline row: no card, just the input and two text buttons.
+            let inline_row = row![
+                input,
+                button(text("OK").size(11.5).font(tokens.font_medium()))
+                    .padding([4, 6])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::ExplorerInlineSubmit),
+                button(ui_text("Cancelar", tokens).size(11.5))
+                    .padding([4, 6])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Message::ExplorerInlineCancel),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center);
 
-            panel_col = panel_col.push(inline_card);
+            panel_col = panel_col.push(inline_row);
         }
 
         if let Some(err) = self.explorer.error() {
             panel_col = panel_col.push(
-                container(ui_text(err, tokens).size(11).color(tokens.danger))
-                    .padding([6, 8])
-                    .width(Length::Fill)
-                    .style(theme::sidebar_empty_card),
+                container(ui_text(err, tokens).size(11.5).color(tokens.danger))
+                    .padding([4, 6])
+                    .width(Length::Fill),
             );
         }
 
         let rows = self.explorer.visible_rows();
-        let mut tree_col = column![].spacing(2).width(Length::Fill);
+        let mut tree_col = column![].spacing(0).width(Length::Fill);
 
         if rows.is_empty() {
             tree_col = tree_col.push(
                 container(
                     ui_text("Pasta vazia ou todos os itens ignorados.", tokens)
-                        .size(11)
+                        .size(11.5)
                         .color(tokens.text_muted),
                 )
-                .padding([8, 8])
-                .width(Length::Fill)
-                .style(theme::sidebar_empty_card),
+                .padding([8, 6])
+                .width(Length::Fill),
             );
         } else {
             for item in rows {
                 let is_selected = selected_path.as_deref() == Some(item.entry.path.as_path());
-                let indent = (item.depth as f32) * 12.0;
+                let indent = (item.depth as f32) * 16.0;
 
                 let chevron: Element<'_, Message> = if item.entry.is_dir {
                     icons::icon(
@@ -3089,28 +3080,26 @@ impl OrbitApp {
                         } else {
                             Icon::ChevronRight
                         },
-                        11.0,
+                        12.0,
                         tokens.text_muted,
                     )
                 } else {
-                    Space::with_width(Length::Fixed(11.0)).into()
+                    Space::with_width(Length::Fixed(12.0)).into()
                 };
 
                 let icon_color = if is_selected {
                     tokens.text_primary
-                } else if item.entry.is_dir {
-                    tokens.text_secondary
                 } else {
                     tokens.text_muted
                 };
 
                 let entry_icon = icons::icon(
                     item.entry.icon_kind.to_icon(item.is_expanded),
-                    13.0,
+                    14.0,
                     icon_color,
                 );
 
-                let name_color = if is_selected || item.entry.is_dir {
+                let name_color = if is_selected {
                     tokens.text_primary
                 } else {
                     tokens.text_secondary
@@ -3131,20 +3120,28 @@ impl OrbitApp {
                         .wrapping(Wrapping::None),
                     horizontal_space(),
                 ]
-                .spacing(5)
+                .spacing(6)
+                .height(Length::Fill)
                 .align_y(Alignment::Center);
 
                 if let Some(git_status) = item.git_status {
-                    let badge_color = match git_status {
+                    let dot_color = match git_status {
                         GitFileStatus::Modified => tokens.warning,
                         GitFileStatus::Untracked => tokens.success,
                     };
                     row_content = row_content.push(
-                        text(git_status.badge())
-                            .size(10)
-                            .font(tokens.font_semibold())
-                            .color(badge_color),
+                        container(Space::new(Length::Fixed(5.0), Length::Fixed(5.0))).style(
+                            move |_: &Theme| container::Style {
+                                background: Some(iced::Background::Color(dot_color)),
+                                border: iced::Border {
+                                    radius: 2.5.into(),
+                                    ..iced::Border::default()
+                                },
+                                ..Default::default()
+                            },
+                        ),
                     );
+                    row_content = row_content.push(Space::with_width(Length::Fixed(2.0)));
                 }
 
                 let on_click = if item.entry.is_dir {
@@ -3155,8 +3152,9 @@ impl OrbitApp {
 
                 let row_btn = button(row_content)
                     .width(Length::Fill)
-                    .padding([4, 6])
-                    .style(theme::nav_item_button(is_selected))
+                    .height(Length::Fixed(28.0))
+                    .padding([0, 6])
+                    .style(theme::explorer_row_button(is_selected))
                     .on_press(on_click);
 
                 tree_col = tree_col.push(row_btn);
@@ -3172,48 +3170,38 @@ impl OrbitApp {
             .style(theme::subtle_scrollbar),
         );
 
-        // Contextual action footer for the currently selected item (or workspace root)
-        if let Some(sel) = selected_path {
+        // No context-menu infrastructure exists, so the selected-item actions stay in a
+        // discreet footer, only visible while the panel is hovered.
+        if let (true, Some(sel)) = (hovered, selected_path) {
             let terminal_target = if self.explorer.selected_is_dir() {
                 sel.clone()
             } else {
                 target_dir
             };
             let action_bar = row![
-                button(
-                    row![
-                        icons::icon(Icon::Terminal, 12.0, tokens.text_muted),
-                        ui_text("Terminal", tokens).size(11),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([5, 6])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::ExplorerOpenTerminalAt(terminal_target)),
+                action(
+                    Icon::Terminal,
+                    Message::ExplorerOpenTerminalAt(terminal_target)
+                ),
                 horizontal_space(),
-                button(icons::icon(Icon::Edit, 12.0, tokens.text_muted))
-                    .padding([5, 6])
-                    .style(theme::icon_ghost_button)
-                    .on_press(Message::ExplorerStartRename(sel.clone())),
-                button(icons::icon(Icon::Trash, 12.0, tokens.text_muted))
-                    .padding([5, 6])
-                    .style(theme::danger_ghost_button)
-                    .on_press(Message::ExplorerDelete(sel)),
+                action(Icon::Edit, Message::ExplorerStartRename(sel.clone())),
+                action(Icon::Trash, Message::ExplorerDelete(sel)),
             ]
-            .spacing(4)
+            .spacing(2)
             .align_y(Alignment::Center);
 
-            panel_col = panel_col
-                .push(horizontal_rule(1).style(theme::subtle_rule))
-                .push(action_bar);
+            panel_col = panel_col.push(action_bar);
         }
 
-        container(panel_col.padding(12))
-            .width(Length::Fixed(248.0))
-            .height(Length::Fill)
-            .style(theme::sidebar_container)
-            .into()
+        mouse_area(
+            container(panel_col.padding([12, 8]))
+                .width(Length::Fixed(244.0))
+                .height(Length::Fill)
+                .style(theme::sidebar_container),
+        )
+        .on_enter(Message::ExplorerHover(true))
+        .on_exit(Message::ExplorerHover(false))
+        .into()
     }
 
     fn view_status_bar(&self) -> Element<'_, Message> {

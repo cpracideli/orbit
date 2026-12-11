@@ -98,15 +98,6 @@ pub enum GitFileStatus {
     Untracked,
 }
 
-impl GitFileStatus {
-    pub fn badge(self) -> &'static str {
-        match self {
-            Self::Modified => "M",
-            Self::Untracked => "U",
-        }
-    }
-}
-
 /// Parse `git status --porcelain` output into a map of absolute paths -> [`GitFileStatus`].
 pub fn parse_git_status_porcelain(
     output: &str,
@@ -354,14 +345,6 @@ pub enum ExplorerInlineAction {
 }
 
 impl ExplorerInlineAction {
-    pub fn title(&self) -> &'static str {
-        match self {
-            Self::NewFile { .. } => "Novo arquivo",
-            Self::NewFolder { .. } => "Nova pasta",
-            Self::Rename { .. } => "Renomear",
-        }
-    }
-
     pub fn placeholder(&self) -> &'static str {
         match self {
             Self::NewFile { .. } => "nome-do-arquivo.rs",

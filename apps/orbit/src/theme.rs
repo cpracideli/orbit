@@ -1064,6 +1064,31 @@ pub fn nav_item_button(active: bool) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
+/// Explorer tree row: no ring, `sel` when current, `hover` on hover.
+pub fn explorer_row_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if active {
+            t.sel
+        } else if hovered {
+            t.hover
+        } else {
+            Color::TRANSPARENT
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: t.text_primary,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: t.radius_sm().into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
 pub fn primary_button(theme: &Theme, status: button::Status) -> button::Style {
     let t = tokens_from_theme(theme);
     let (bg, text_color) = match status {
