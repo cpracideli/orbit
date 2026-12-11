@@ -47,14 +47,10 @@ pub fn status_indicator<'a>(
     if !state.is_enabled() {
         return None;
     }
-    // Neutral when healthy, warning only on error.
-    let color = match state.status {
-        ConnectionStatus::Error { .. } => tokens.warning,
-        _ => tokens.text_muted,
-    };
     let dot_color = match state.status {
-        ConnectionStatus::Connected => tokens.text_secondary,
-        _ => color,
+        ConnectionStatus::Error { .. } => tokens.warning,
+        ConnectionStatus::Connected => tokens.success,
+        _ => tokens.text_muted,
     };
     let remote_label = if state.status == ConnectionStatus::Connected {
         format!("Remoto ({})", state.connected_count())
@@ -63,20 +59,19 @@ pub fn status_indicator<'a>(
     };
     let content = row![
         dot(dot_color, 6.0),
-        text(remote_label).size(11).font(tokens.font_medium()),
+        text(remote_label)
+            .size(11.5)
+            .font(tokens.font_regular())
+            .color(tokens.text_muted),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
     Some(
-        button(
-            container(content)
-                .padding([3, 8])
-                .style(theme::status_badge(color)),
-        )
-        .padding(0)
-        .style(theme::status_bar_button)
-        .on_press(RemoteMsg::OpenSettings)
-        .into(),
+        button(content)
+            .padding([2, 4])
+            .style(theme::status_bar_button)
+            .on_press(RemoteMsg::OpenSettings)
+            .into(),
     )
 }
 

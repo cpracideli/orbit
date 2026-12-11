@@ -17,7 +17,8 @@ use iced::widget::{
     Space,
 };
 use iced::{
-    window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription, Task, Theme,
+    alignment, window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription,
+    Task, Theme,
 };
 use orbit_core::{
     decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
@@ -2292,44 +2293,66 @@ impl OrbitApp {
     fn view_activity_bar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
 
-        let activity_slot = |icon_kind: Icon, label: &'static str, active: bool, msg: Message| {
-            let icon_color = if active {
-                tokens.text_primary
-            } else {
-                tokens.text_muted
-            };
+        let activity_slot =
+            |icon_kind: Icon, label: &'static str, active: bool, msg: Message, connected: bool| {
+                let icon_color = if active {
+                    tokens.text_primary
+                } else {
+                    tokens.text_muted
+                };
 
-            let btn = button(
-                container(icons::icon(icon_kind, 18.0, icon_color))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .width(Length::Fixed(36.0))
-            .height(Length::Fixed(36.0))
-            .padding(0)
-            .style(theme::activity_bar_button(active))
-            .on_press(msg);
-
-            let slot_row = container(btn)
-                .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
-                .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH));
-
-            tooltip(
-                slot_row,
-                container(
-                    text(label)
-                        .size(11)
-                        .font(tokens.font_medium())
-                        .color(tokens.text_primary),
+                let btn = button(
+                    container(icons::icon(icon_kind, 18.0, icon_color))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
                 )
-                .padding([4, 8])
-                .style(theme::tooltip_box),
-                tooltip::Position::Right,
-            )
-            .gap(6)
-        };
+                .width(Length::Fixed(36.0))
+                .height(Length::Fixed(36.0))
+                .padding(0)
+                .style(theme::activity_bar_button(active))
+                .on_press(msg);
+
+                let btn_el: Element<'_, Message> = if connected {
+                    let ring = container(Space::new(Length::Fixed(6.0), Length::Fixed(6.0)))
+                        .style(theme::status_dot(tokens.success, 6.0))
+                        .padding(0);
+                    let ring = container(ring)
+                        .padding(2)
+                        .style(theme::status_dot(tokens.bg_chrome, 10.0));
+                    stack![
+                        btn,
+                        container(ring)
+                            .width(Length::Fixed(36.0))
+                            .height(Length::Fixed(36.0))
+                            .align_x(alignment::Horizontal::Right)
+                            .align_y(alignment::Vertical::Bottom)
+                            .padding([2, 2]),
+                    ]
+                    .into()
+                } else {
+                    btn.into()
+                };
+
+                let slot_row = container(btn_el)
+                    .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
+                    .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH));
+
+                tooltip(
+                    slot_row,
+                    container(
+                        text(label)
+                            .size(11)
+                            .font(tokens.font_medium())
+                            .color(tokens.text_primary),
+                    )
+                    .padding([4, 8])
+                    .style(theme::tooltip_box),
+                    tooltip::Position::Right,
+                )
+                .gap(6)
+            };
 
         let settings_active = self.settings_open;
         let is_active = |item: ActivityItem| !settings_active && self.active_activity == item;
@@ -2340,30 +2363,35 @@ impl OrbitApp {
                 "Sessões e Workspaces",
                 is_active(ActivityItem::Sessions),
                 Message::ActivitySelect(ActivityItem::Sessions),
+                false,
             ),
             activity_slot(
                 Icon::FolderTree,
                 "Arquivos do projeto",
                 is_active(ActivityItem::Files),
                 Message::ActivitySelect(ActivityItem::Files),
+                false,
             ),
             activity_slot(
                 Icon::FileText,
                 "Notas (Vault)",
                 is_active(ActivityItem::Notes),
                 Message::ActivitySelect(ActivityItem::Notes),
+                false,
             ),
             activity_slot(
                 Icon::GitFork,
                 "Orquestrador e Agentes",
                 is_active(ActivityItem::Orchestrator),
                 Message::ActivitySelect(ActivityItem::Orchestrator),
+                false,
             ),
             activity_slot(
                 Icon::Globe,
                 "Navegador integrado",
                 is_active(ActivityItem::Browser),
                 Message::ActivitySelect(ActivityItem::Browser),
+                false,
             ),
         ]
         .spacing(6)
@@ -2374,12 +2402,25 @@ impl OrbitApp {
         } else {
             Message::OpenSettings
         };
-        let bottom_group = column![activity_slot(
-            Icon::Settings,
-            "Configurações e Temas",
-            settings_active,
-            settings_msg,
-        )]
+        let remote_connected = self.remote.status == crate::remote::ConnectionStatus::Connected;
+        let remote_active = settings_active && self.settings_section == SettingsSection::Remote;
+        let bottom_group = column![
+            activity_slot(
+                Icon::Smartphone,
+                "Acesso remoto",
+                remote_active,
+                Message::Remote(RemoteMsg::OpenSettings),
+                remote_connected,
+            ),
+            activity_slot(
+                Icon::Settings,
+                "Configurações e Temas",
+                settings_active && !remote_active,
+                settings_msg,
+                false,
+            ),
+        ]
+        .spacing(6)
         .align_x(Alignment::Center);
 
         let bar = column![top_group, vertical_space(), bottom_group]
@@ -3154,14 +3195,19 @@ impl OrbitApp {
             .and_then(|w| self.workspace_git_branches.get(&w.id))
             .and_then(|b| b.as_deref());
 
-        // Left group (max 2 items): active workspace + active Git branch (when present)
+        const STATUS_TEXT: f32 = 11.5;
+        let status_text = |label: String| {
+            text(label)
+                .size(STATUS_TEXT)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted)
+                .wrapping(Wrapping::None)
+        };
+
+        // Left: workspace, git branch (the changed-files count is not tracked, so it is omitted).
         let mut left_group = row![row![
             icons::icon(Icon::Folder, 13.0, tokens.text_muted),
-            text(truncate_single_line(ws_name, 28))
-                .size(11)
-                .font(tokens.font_medium())
-                .color(tokens.text_secondary)
-                .wrapping(Wrapping::None),
+            status_text(truncate_single_line(ws_name, 28)),
         ]
         .spacing(5)
         .align_y(Alignment::Center)]
@@ -3172,79 +3218,49 @@ impl OrbitApp {
             left_group = left_group.push(
                 row![
                     icons::icon(Icon::GitBranch, 13.0, tokens.text_muted),
-                    text(truncate_single_line(branch, 28))
-                        .size(11)
-                        .font(FONT_REGULAR)
-                        .color(tokens.text_secondary)
-                        .wrapping(Wrapping::None),
+                    status_text(truncate_single_line(branch, 28)),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
             );
         }
 
-        // Right group (max 3 items): active AI mode/provider, agents status, clickable Ctrl+K
+        // Right: running agents, remote, model/mode, palette hint. No fills or pills.
         let ai_label = self.status_bar_ai_label();
         let (running_agents, waiting_agents) = self.status_bar_agent_counts();
         let active_agents = running_agents + waiting_agents;
-        let agents_label = format_status_bar_agents_label(running_agents, waiting_agents);
 
-        let ai_item = button(
-            text(ai_label)
-                .size(11)
-                .font(tokens.font_medium())
-                .wrapping(Wrapping::None),
-        )
-        .padding([2, 6])
-        .style(theme::status_bar_button)
-        .on_press(Message::OpenAgentPicker);
-
-        let mut agents_row = row![].spacing(6).align_y(Alignment::Center);
+        let mut right_group = row![].spacing(14).align_y(Alignment::Center);
         if active_agents > 0 {
-            agents_row = agents_row.push(status_dot(tokens.accent, 6.0));
+            right_group = right_group.push(
+                button(
+                    row![
+                        status_dot(tokens.accent, 6.0),
+                        status_text(active_agents.to_string()),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([2, 4])
+                .style(theme::status_bar_button)
+                .on_press(Message::OpenAgentPicker),
+            );
         }
-        agents_row = agents_row.push(
-            text(agents_label)
-                .size(11)
-                .font(if active_agents > 0 {
-                    tokens.font_medium()
-                } else {
-                    tokens.font_regular()
-                })
-                .color(if active_agents > 0 {
-                    tokens.text_primary
-                } else {
-                    tokens.text_muted
-                })
-                .wrapping(Wrapping::None),
-        );
-
-        let agents_item = button(agents_row)
-            .padding([2, 6])
-            .style(theme::status_bar_button)
-            .on_press(Message::OpenAgentPicker);
-
-        let palette_hint = button(
-            container(
-                text("Ctrl+K")
-                    .size(10)
-                    .font(FONT_REGULAR)
-                    .color(tokens.text_muted)
-                    .wrapping(Wrapping::None),
-            )
-            .padding([1, 6])
-            .style(theme::status_bar_kbd_badge),
-        )
-        .padding([1, 2])
-        .style(theme::status_bar_button)
-        .on_press(Message::PaletteOpen);
-
-        let mut right_group = row![ai_item, agents_item, palette_hint]
-            .spacing(10)
-            .align_y(Alignment::Center);
         if let Some(remote_item) = crate::remote_settings::status_indicator(&self.remote, tokens) {
             right_group = right_group.push(remote_item.map(Message::Remote));
         }
+        right_group = right_group.push(
+            button(status_text(ai_label))
+                .padding([2, 4])
+                .style(theme::status_bar_button)
+                .on_press(Message::OpenAgentPicker),
+        );
+        right_group = right_group.push(
+            button(status_text("Ctrl K".to_string()))
+                .padding([2, 4])
+                .style(theme::status_bar_button)
+                .on_press(Message::PaletteOpen),
+        );
 
         let content = row![left_group, horizontal_space(), right_group]
             .width(Length::Fill)
@@ -4723,15 +4739,11 @@ impl OrbitApp {
                 ui_text("Pressione", tokens)
                     .size(11)
                     .color(tokens.text_muted),
-                container(
-                    text("Ctrl+K")
-                        .size(10)
-                        .font(FONT_REGULAR)
-                        .color(tokens.text_muted)
-                        .wrapping(Wrapping::None),
-                )
-                .padding([1, 6])
-                .style(theme::status_bar_kbd_badge),
+                text("Ctrl K")
+                    .size(11.5)
+                    .font(FONT_REGULAR)
+                    .color(tokens.text_secondary)
+                    .wrapping(Wrapping::None),
                 ui_text(
                     "a qualquer momento para buscar comandos, arquivos ou ações.",
                     tokens,
@@ -10728,24 +10740,6 @@ fn compute_panel_widths_with_sidebar(
     }
 }
 
-fn format_status_bar_agents_label(running: usize, waiting: usize) -> String {
-    let active = running + waiting;
-    if active == 0 {
-        return "0 agentes".to_string();
-    }
-    if running > 0 {
-        if running == 1 {
-            "1 agente rodando".to_string()
-        } else {
-            format!("{running} agentes rodando")
-        }
-    } else if waiting == 1 {
-        "1 agente aguardando".to_string()
-    } else {
-        format!("{waiting} agentes aguardando")
-    }
-}
-
 /// Detect the active Git branch (or short detached commit hash) by reading `.git/HEAD`
 /// from `start_dir` or its ancestors, supporting standard repos and worktrees.
 fn detect_git_branch_in_dir(start_dir: &std::path::Path) -> Option<String> {
@@ -11114,14 +11108,5 @@ mod tests {
         assert_eq!(detect_git_branch_in_dir(&plain), None);
 
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn formats_status_bar_agents_labels_cleanly() {
-        assert_eq!(format_status_bar_agents_label(0, 0), "0 agentes");
-        assert_eq!(format_status_bar_agents_label(1, 0), "1 agente rodando");
-        assert_eq!(format_status_bar_agents_label(2, 1), "2 agentes rodando");
-        assert_eq!(format_status_bar_agents_label(0, 1), "1 agente aguardando");
-        assert_eq!(format_status_bar_agents_label(0, 3), "3 agentes aguardando");
     }
 }

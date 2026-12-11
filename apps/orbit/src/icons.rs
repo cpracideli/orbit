@@ -50,6 +50,7 @@ pub enum Icon {
     WindowMinimize,
     WindowMaximize,
     WindowRestore,
+    Smartphone,
     OrbitLogo,
 }
 
@@ -99,6 +100,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::WindowMinimize,
     Icon::WindowMaximize,
     Icon::WindowRestore,
+    Icon::Smartphone,
     Icon::OrbitLogo,
 ];
 
@@ -763,6 +765,16 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&lines, stroke);
             }
+            Icon::Smartphone => {
+                let body =
+                    Path::rounded_rectangle(p(4.2, 1.6), sz(7.6, 12.8), (1.8 * scale).into());
+                let home = Path::new(|b| {
+                    b.move_to(p(7.0, 11.8));
+                    b.line_to(p(9.0, 11.8));
+                });
+                frame.stroke(&body, stroke);
+                frame.stroke(&home, stroke);
+            }
             Icon::OrbitLogo => {
                 // Minimal brand mark: stroked orbit ring + satellite dot (24px grid scaled to 16)
                 let k = 16.0 / 24.0;
@@ -884,7 +896,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 45);
+        assert_eq!(ALL_ICONS.len(), 46);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {
