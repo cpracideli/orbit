@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-11
+
+### Added
+- **Abrir saida/selecao do terminal no editor (fatia 27)**: a paleta Ctrl+K ganha "Abrir saida no editor" e "Abrir selecao no editor", que criam um buffer virtual no editor nativo com titulo "Saida — <comando>", sem arquivo em disco, linguagem inferida do conteudo e links `path:linha`/URLs clicaveis. Ctrl+S abre o dialogo nativo para salvar.
+- **Diagnosticos de LSP no editor (fatia 26)**: sublinhado compacto de diagnosticos via overlay no canvas do editor, token de erro e aviso sem fundos, e contador "N problemas" no cabecalho que abre a lista e pula na linha ao clicar. `LspManager` por workspace com tick de 500 ms e fechamento de documento no shutdown.
+
 ## [0.19.0] - 2026-12-11
 
 ### Added
