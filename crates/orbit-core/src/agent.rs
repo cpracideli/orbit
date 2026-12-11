@@ -199,7 +199,7 @@ pub fn parse_windows_pathext(raw: Option<&str>) -> Vec<String> {
     exts
 }
 
-fn resolve_binary_in_dirs(
+pub(crate) fn resolve_binary_in_dirs(
     binary: &str,
     dirs: &[PathBuf],
     windows_exts: &[String],

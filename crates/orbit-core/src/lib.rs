@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod background;
 pub mod links;
+pub mod lsp;
 pub mod notes;
 pub mod orchestrator;
 pub mod orchestrator_history;
@@ -36,6 +37,10 @@ pub use links::{
     suggested_github_links, AzureDevOpsConfig, CompiledLinkRule, DetectedLink, GitRemoteInfo,
     LinkDetector, LinkRuleConfig, LinkTarget, LinksConfigFile, ParsedPathLink, ProjectLink,
     WorkspaceLinkContext, LINKS_FILE_NAME,
+};
+pub use lsp::{
+    LspDiagnostic, LspLanguage, LspManager, LspServerCommand, LspServerRegistry, LspServerState,
+    LspSeverity, DEFAULT_LSP_DEBOUNCE,
 };
 pub use notes::{
     create_note_in_vault, decode_orbit_note_url, ensure_daily_note, ensure_project_note,
