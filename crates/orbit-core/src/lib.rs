@@ -8,6 +8,7 @@ pub mod orchestrator_manual;
 pub mod orchestrator_plan;
 pub mod orchestrator_run;
 pub mod os_theme;
+pub mod project_tasks;
 pub mod remote;
 pub mod storage;
 pub mod theme;
@@ -61,6 +62,7 @@ pub use orchestrator_run::{
     MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 pub use os_theme::system_prefers_dark;
+pub use project_tasks::{detect_tasks, ProjectTask, TaskSource, MAX_PROJECT_TASKS};
 pub use remote::{
     CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,
     RemoteWorkspaceSummary, SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,

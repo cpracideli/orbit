@@ -5983,6 +5983,16 @@ impl OrbitApp {
                 }
 
                 item_row = item_row.push(horizontal_space());
+                if let (true, Command::RunProjectTask { command, .. }) =
+                    (is_selected, &desc.command)
+                {
+                    item_row = item_row.push(
+                        text(command.clone())
+                            .size(11.5)
+                            .font(iced::Font::with_name("JetBrains Mono"))
+                            .color(tokens.text_muted),
+                    );
+                }
                 if let Some(ref shortcut) = desc.shortcut {
                     item_row = item_row.push(
                         ui_text(shortcut.to_string(), tokens)
@@ -7462,6 +7472,9 @@ impl OrbitApp {
                 let external = self.modifiers.shift();
                 self.open_web_url(&url, external);
             }
+            Command::RunProjectTask { name, command } => {
+                self.run_project_task(&name, &command);
+            }
             Command::OpenWorkspaceFile { path, line } => {
                 task = self.open_file_in_active_workspace(path, line, None);
             }
@@ -8670,6 +8683,39 @@ impl OrbitApp {
                 }
             } else {
                 self.block_notice = Some("Rerunning command".to_string());
+            }
+        }
+    }
+
+    /// Run a detected project task in the focused shell, opening a new shell tab in
+    /// the workspace cwd when the active session is not a shell.
+    fn run_project_task(&mut self, name: &str, command: &str) {
+        let active_is_shell = self.active_session_id().is_some_and(|sid| {
+            self.session_ref(sid)
+                .is_some_and(|s| s.kind == SessionKind::Shell)
+                && self.ptys.contains_key(&sid)
+        });
+        if !active_is_shell {
+            let cwd = self.active_workspace().map(|w| w.cwd.clone());
+            match cwd {
+                Some(cwd) => self.open_new_tab_in_dir(SessionKind::Shell, cwd),
+                None => self.open_new_tab(SessionKind::Shell),
+            }
+        }
+        let Some(sid) = self.active_session_id() else {
+            return;
+        };
+        if let Some(term) = self.terminals.get_mut(&sid) {
+            term.scroll_to_bottom();
+            term.clear_selection();
+        }
+        if let Some(pty) = self.ptys.get(&sid) {
+            if let Err(err) = pty.send_command(command) {
+                if let Some(term) = self.terminals.get_mut(&sid) {
+                    let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
+                }
+            } else {
+                self.block_notice = Some(format!("Tarefa: {name}"));
             }
         }
     }
@@ -10082,6 +10128,7 @@ impl OrbitApp {
         }) else {
             self.active_link_context = WorkspaceLinkContext::default();
             self.palette.set_project_links(&[]);
+            self.palette.set_project_tasks(&[]);
             return;
         };
 
@@ -10093,6 +10140,8 @@ impl OrbitApp {
 
         self.workspace_git_branches
             .insert(ws_id, detect_git_branch_in_dir(&ws_cwd));
+        self.palette
+            .set_project_tasks(&orbit_core::detect_tasks(&ws_cwd));
 
         self.active_link_context =
             WorkspaceLinkContext::from_workspace(&azure_cfg, remote.as_ref());
@@ -12444,6 +12493,7 @@ fn palette_icon(category: &str) -> Icon {
         "Editor" => Icon::Edit,
         "Blocks" => Icon::Blocks,
         "Workspace" => Icon::Folder,
+        "Tasks" => Icon::Terminal,
         _ => Icon::Command,
     }
 }

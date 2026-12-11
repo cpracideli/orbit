@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use iced::widget::text_input;
-use orbit_core::{AgentKind, DetectedAgent, ProjectLink, ResolvedTheme};
+use orbit_core::{AgentKind, DetectedAgent, ProjectLink, ProjectTask, ResolvedTheme};
 
 use crate::editor::resolve_workspace_file_query;
 
@@ -48,6 +48,7 @@ pub enum Command {
     OpenProjectLinks,
     ReloadLinkRules,
     OpenProjectLink { name: String, url: String },
+    RunProjectTask { name: String, command: String },
     OpenWorkspaceFile { path: PathBuf, line: Option<usize> },
 }
 
@@ -409,15 +410,38 @@ pub fn project_link_command_descriptor(link: &ProjectLink) -> CommandDescriptor 
     }
 }
 
+/// Build the command descriptor for running a detected project task.
+pub fn project_task_command_descriptor(task: &ProjectTask) -> CommandDescriptor {
+    CommandDescriptor {
+        command: Command::RunProjectTask {
+            name: task.name.clone(),
+            command: task.command.clone(),
+        },
+        title: Cow::Owned(task.name.clone()),
+        category: Cow::Borrowed("Tasks"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "{} {} task tarefa script run executar",
+            task.command,
+            task.source.label()
+        )),
+    }
+}
+
 /// Build the full command list combining built-in commands, direct launchers for detected
 /// local agents, workspace project links, and `Tema: <nome>` entries for every loaded theme.
 pub fn build_commands(
     detected_agents: &[DetectedAgent],
     themes: &[ThemePaletteEntry],
     project_links: &[ProjectLink],
+    project_tasks: &[ProjectTask],
 ) -> Vec<CommandDescriptor> {
     let mut commands = Vec::with_capacity(
-        STATIC_COMMANDS.len() + detected_agents.len() + themes.len() + project_links.len(),
+        STATIC_COMMANDS.len()
+            + detected_agents.len()
+            + themes.len()
+            + project_links.len()
+            + project_tasks.len(),
     );
     for desc in STATIC_COMMANDS {
         commands.push(desc.to_descriptor());
@@ -434,6 +458,9 @@ pub fn build_commands(
     }
     for entry in themes {
         commands.push(theme_command_descriptor(entry));
+    }
+    for task in project_tasks {
+        commands.push(project_task_command_descriptor(task));
     }
     commands
 }
@@ -637,6 +664,7 @@ pub struct CommandPalette {
     detected_agents: Vec<DetectedAgent>,
     themes: Vec<ThemePaletteEntry>,
     project_links: Vec<ProjectLink>,
+    project_tasks: Vec<ProjectTask>,
     workspace_root: Option<PathBuf>,
     commands: Vec<CommandDescriptor>,
 }
@@ -657,13 +685,19 @@ impl CommandPalette {
             detected_agents: Vec::new(),
             themes: Vec::new(),
             project_links: Vec::new(),
+            project_tasks: Vec::new(),
             workspace_root: None,
             commands: static_commands(),
         }
     }
 
     fn rebuild_commands(&mut self) {
-        self.commands = build_commands(&self.detected_agents, &self.themes, &self.project_links);
+        self.commands = build_commands(
+            &self.detected_agents,
+            &self.themes,
+            &self.project_links,
+            &self.project_tasks,
+        );
         let len = self.filtered_commands().len();
         if len == 0 {
             self.selected_index = 0;
@@ -685,6 +719,13 @@ impl CommandPalette {
     pub fn set_project_links(&mut self, links: &[ProjectLink]) {
         self.project_links = links.to_vec();
         self.rebuild_commands();
+    }
+
+    pub fn set_project_tasks(&mut self, tasks: &[ProjectTask]) {
+        if self.project_tasks != tasks {
+            self.project_tasks = tasks.to_vec();
+            self.rebuild_commands();
+        }
     }
 
     pub fn set_workspace_root(&mut self, root: PathBuf) {
@@ -790,6 +831,7 @@ pub enum PaletteGroup {
     Actions,
     Files,
     Agents,
+    Tasks,
 }
 
 impl PaletteGroup {
@@ -797,6 +839,7 @@ impl PaletteGroup {
         match category {
             "Files" => Self::Files,
             "Agents" => Self::Agents,
+            "Tasks" => Self::Tasks,
             _ => Self::Actions,
         }
     }
@@ -806,6 +849,7 @@ impl PaletteGroup {
             Self::Actions => "Ações",
             Self::Files => "Arquivos",
             Self::Agents => "Agentes",
+            Self::Tasks => "Tarefas",
         }
     }
 }
@@ -1086,6 +1130,38 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn palette_lists_project_tasks_in_their_own_group() {
+        use orbit_core::TaskSource;
+        let mut palette = CommandPalette::new();
+        palette.set_project_tasks(&[ProjectTask {
+            name: "dev".into(),
+            command: "bun run dev".into(),
+            source: TaskSource::Npm,
+        }]);
+        palette.open();
+        palette.set_query("dev".into());
+        let items = palette.filtered_commands();
+        let task = items
+            .iter()
+            .find(|d| matches!(d.command, Command::RunProjectTask { .. }))
+            .expect("task present");
+        assert_eq!(PaletteGroup::of(&task.category), PaletteGroup::Tasks);
+        assert_eq!(PaletteGroup::Tasks.label(), "Tarefas");
+        assert_eq!(
+            task.command,
+            Command::RunProjectTask {
+                name: "dev".into(),
+                command: "bun run dev".into()
+            }
+        );
+        palette.set_project_tasks(&[]);
+        assert!(!palette
+            .filtered_commands()
+            .iter()
+            .any(|d| matches!(d.command, Command::RunProjectTask { .. })));
     }
 
     #[test]
