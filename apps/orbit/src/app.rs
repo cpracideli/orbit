@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
@@ -20,6 +20,7 @@ use iced::{
     alignment, window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription,
     Task, Theme,
 };
+use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
 use orbit_core::{
     decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
     duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
@@ -178,6 +179,10 @@ pub enum Message {
     PreviewThemeExit(String),
     ReloadThemesNow,
     ThemeWatchTick,
+    /// Sincroniza texto com o LSP (debounce) e atualiza diagnosticos.
+    LspTick,
+    LspToggleList,
+    LspJump(FileId, usize, usize),
     SystemThemeTick,
     SystemThemeDetected(bool),
     ThemeEditor(ThemeEditorMessage),
@@ -398,6 +403,14 @@ pub struct OrbitApp {
     sidebar_visible: bool,
     inspector_visible: bool,
     pending_dirty_close: Option<DirtyCloseAction>,
+    /// Gerenciadores LSP por raiz de workspace (iniciados sob demanda).
+    lsp: HashMap<PathBuf, LspManager>,
+    /// Arquivos abertos no LSP e a raiz do gerenciador que os atende.
+    lsp_files: HashMap<FileId, PathBuf>,
+    /// Arquivos editados desde o ultimo envio ao servidor.
+    lsp_pending: HashSet<FileId>,
+    lsp_diags: HashMap<FileId, Vec<LspDiagnostic>>,
+    lsp_list_open: bool,
     modifiers: keyboard::Modifiers,
     ptys: HashMap<SessionId, LocalPtySession>,
     terminals: HashMap<SessionId, TerminalSession>,
@@ -516,6 +529,7 @@ impl OrbitApp {
         let mut workspaces = Vec::new();
         let mut workspace_tabs = HashMap::new();
         let mut editors = HashMap::new();
+        let mut restored_files: Vec<(FileId, PathBuf)> = Vec::new();
         let mut session_display_modes = HashMap::new();
         let mut pending_restores = Vec::new();
         let mut active_workspace = None;
@@ -547,6 +561,7 @@ impl OrbitApp {
                                 if let Ok(doc) = EditorDocument::from_file(path) {
                                     let file_id = doc.id;
                                     editors.insert(file_id, doc);
+                                    restored_files.push((file_id, ws_cwd.clone()));
                                     tab_mgr.push_restored_file_tab(file_id);
                                 }
                             }
@@ -668,6 +683,11 @@ impl OrbitApp {
             sidebar_visible: false,
             inspector_visible: false,
             pending_dirty_close: None,
+            lsp: HashMap::new(),
+            lsp_files: HashMap::new(),
+            lsp_pending: HashSet::new(),
+            lsp_diags: HashMap::new(),
+            lsp_list_open: false,
             modifiers: keyboard::Modifiers::empty(),
             ptys: HashMap::new(),
             terminals: HashMap::new(),
@@ -748,6 +768,9 @@ impl OrbitApp {
             }
         }
 
+        for (file_id, root) in restored_files {
+            app.lsp_open_file(file_id, root);
+        }
         app.sync_terminal_focus();
         let startup_task = Task::batch([
             app.spawn_background_decode_task(),
@@ -817,6 +840,9 @@ impl OrbitApp {
             subs.push(
                 iced::time::every(StdDuration::from_millis(500)).map(|_| Message::AgentStatusTick),
             );
+        }
+        if !self.lsp_files.is_empty() {
+            subs.push(iced::time::every(StdDuration::from_millis(500)).map(|_| Message::LspTick));
         }
         if self.native_browser.is_running() {
             subs.push(
@@ -1596,6 +1622,9 @@ impl OrbitApp {
                             doc.perform(action);
                         }
                         other => {
+                            if other.is_edit() && self.lsp_files.contains_key(&file_id) {
+                                self.lsp_pending.insert(file_id);
+                            }
                             doc.perform(other);
                             if let Some(offset) =
                                 doc.cursor_scroll_adjustment(lh, EDITOR_PADDING_TOP)
@@ -1612,7 +1641,26 @@ impl OrbitApp {
             Message::EditorToggleFind => {
                 return self.open_find_in_active_editor();
             }
+            Message::LspTick => self.lsp_tick(),
+            Message::LspToggleList => {
+                self.lsp_list_open = !self.lsp_list_open;
+            }
+            Message::LspJump(file_id, line, col) => {
+                self.lsp_list_open = false;
+                let lh = self.editor_line_height();
+                if let Some(doc) = self.editors.get_mut(&file_id) {
+                    let offset = doc.goto_line_and_col(line + 1, Some(col + 1), 0, lh);
+                    return Task::batch([
+                        scrollable::scroll_to(doc.scroll_id.clone(), offset),
+                        focus_code_editor(),
+                    ]);
+                }
+            }
             Message::EditorCloseFind => {
+                if self.lsp_list_open {
+                    self.lsp_list_open = false;
+                    return focus_code_editor();
+                }
                 if let Some(doc) = self.active_editor_mut() {
                     doc.close_find();
                     return focus_code_editor();
@@ -4689,6 +4737,22 @@ impl OrbitApp {
                 bar_row = bar_row.push(meta_text(format!("Ln {}, Col {}", line0 + 1, col0 + 1)));
             }
 
+            if let Some(id) = self.active_file_id() {
+                let n = self
+                    .lsp_diags
+                    .get(&id)
+                    .map(|d| crate::diagnostics::count_by_severity(d).total())
+                    .unwrap_or(0);
+                if n > 0 {
+                    bar_row = bar_row.push(
+                        button(meta_text(crate::diagnostics::problems_label(n)))
+                            .padding([2, 6])
+                            .style(theme::icon_ghost_button)
+                            .on_press(Message::LspToggleList),
+                    );
+                }
+            }
+
             if show_line_ending {
                 bar_row = bar_row.push(meta_text(doc.line_ending.label().to_string()));
             }
@@ -5322,8 +5386,35 @@ impl OrbitApp {
         }
         .into_element();
 
+        let diag_line_at = |i: usize| doc.content.line(i).map(|l| l.to_string());
+        let diags = self
+            .lsp_diags
+            .get(&file_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let spans = crate::diagnostics::diagnostic_spans(diags, &diag_line_at);
+        let editor_layers: Element<'_, Message> = if spans.is_empty() {
+            stack![band, editor_widget].into()
+        } else {
+            let overlay = crate::diagnostics::DiagnosticsOverlay {
+                spans,
+                font_size,
+                line_height: line_height_px,
+                padding_top,
+                height: editor_content_height(
+                    doc.line_count(),
+                    line_height_px,
+                    padding_top,
+                    padding_bottom,
+                ),
+                tokens,
+            }
+            .into_element();
+            stack![band, editor_widget, overlay].into()
+        };
+
         let editor_scroll = scrollable(
-            row![gutter, stack![band, editor_widget]]
+            row![gutter, editor_layers]
                 .width(Length::Fill)
                 .align_y(Alignment::Start),
         )
@@ -5420,6 +5511,59 @@ impl OrbitApp {
                 .height(Length::Fill)
                 .style(theme::editor_root_container),
         );
+
+        if self.lsp_list_open && !diags.is_empty() {
+            let items = crate::diagnostics::problem_items(diags, &diag_line_at);
+            if !items.is_empty() {
+                let mut list = column![].spacing(2);
+                for item in items {
+                    let (icon_kind, icon_color) = match item.severity {
+                        LspSeverity::Error => (Icon::Close, tokens.danger),
+                        LspSeverity::Warning => (Icon::Alert, tokens.warning),
+                        _ => (Icon::Alert, tokens.text_muted),
+                    };
+                    let row_content = row![
+                        icons::icon(icon_kind, 12.0, icon_color),
+                        text(item.message)
+                            .size(12)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_primary)
+                            .wrapping(Wrapping::None),
+                        horizontal_space(),
+                        text(format!("Ln {}", item.line + 1))
+                            .size(11.5)
+                            .font(FONT_REGULAR)
+                            .color(tokens.text_muted)
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    list = list.push(
+                        button(row_content)
+                            .width(Length::Fill)
+                            .padding([5, 8])
+                            .style(theme::nav_item_button(false))
+                            .on_press(Message::LspJump(file_id, item.line, item.col)),
+                    );
+                }
+                let popup = container(scrollable(list).style(theme::subtle_scrollbar))
+                    .width(Length::Fixed(440.0))
+                    .max_height(260.0)
+                    .padding(6)
+                    .style(theme::tooltip_box);
+                let layer = container(popup)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(Padding {
+                        top: 6.0,
+                        right: 16.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    });
+                return stack![col, layer].into();
+            }
+        }
 
         col.into()
     }
@@ -9728,7 +9872,72 @@ impl OrbitApp {
 
     fn drop_closed_files(&mut self, file_ids: &[FileId]) {
         for id in file_ids {
+            self.lsp_close_file(*id);
             self.editors.remove(id);
+        }
+    }
+
+    /// Abre `file_id` no LSP quando a linguagem tem servidor (sem servidor: nada muda).
+    fn lsp_open_file(&mut self, file_id: FileId, root: PathBuf) {
+        let Some(doc) = self.editors.get(&file_id) else {
+            return;
+        };
+        if LspLanguage::from_path(&doc.path).is_none() {
+            return;
+        }
+        let text = doc.serialize_text();
+        let path = doc.path.clone();
+        let manager = self
+            .lsp
+            .entry(root.clone())
+            .or_insert_with(|| LspManager::new(root.clone()));
+        if manager.open_document(&path, &text) {
+            self.lsp_files.insert(file_id, root);
+        } else if !manager.is_open(&path) && manager.running_servers().is_empty() {
+            self.lsp.remove(&root);
+        }
+    }
+
+    fn lsp_close_file(&mut self, file_id: FileId) {
+        self.lsp_pending.remove(&file_id);
+        self.lsp_diags.remove(&file_id);
+        let Some(root) = self.lsp_files.remove(&file_id) else {
+            return;
+        };
+        if let (Some(doc), Some(manager)) = (self.editors.get(&file_id), self.lsp.get_mut(&root)) {
+            manager.close_document(&doc.path);
+        }
+        if !self.lsp_files.values().any(|r| *r == root) {
+            // Ultimo arquivo do workspace: encerra os servidores.
+            if let Some(mut manager) = self.lsp.remove(&root) {
+                manager.shutdown();
+            }
+        }
+        if self.lsp_files.is_empty() {
+            self.lsp_list_open = false;
+        }
+    }
+
+    fn lsp_tick(&mut self) {
+        let pending: Vec<FileId> = self.lsp_pending.drain().collect();
+        for id in pending {
+            let (Some(doc), Some(root)) = (self.editors.get(&id), self.lsp_files.get(&id)) else {
+                continue;
+            };
+            if let Some(manager) = self.lsp.get_mut(root) {
+                manager.change_document(&doc.path, &doc.serialize_text());
+            }
+        }
+        for (id, root) in &self.lsp_files {
+            let (Some(doc), Some(manager)) = (self.editors.get(id), self.lsp.get(root)) else {
+                continue;
+            };
+            let diags = manager.diagnostics(&doc.path);
+            if diags.is_empty() {
+                self.lsp_diags.remove(id);
+            } else if self.lsp_diags.get(id) != Some(&diags) {
+                self.lsp_diags.insert(*id, diags);
+            }
         }
     }
 
@@ -9738,6 +9947,9 @@ impl OrbitApp {
         self.persist_state();
         for pty in self.ptys.values() {
             pty.close();
+        }
+        for (_, mut manager) in self.lsp.drain() {
+            manager.shutdown();
         }
         self.native_browser.shutdown();
         window::close(window_id)
@@ -9790,6 +10002,11 @@ impl OrbitApp {
         match result {
             Ok(()) => {
                 self.block_notice = None;
+                if let Some(id) = self.active_file_id() {
+                    if self.lsp_files.contains_key(&id) {
+                        self.lsp_pending.insert(id);
+                    }
+                }
                 if self.explorer.is_open() {
                     self.explorer.refresh_git_status();
                 }
@@ -9887,6 +10104,9 @@ impl OrbitApp {
                 Ok(doc) => {
                     let id = doc.id;
                     self.editors.insert(id, doc);
+                    if let Some(root) = self.active_workspace_root() {
+                        self.lsp_open_file(id, root);
+                    }
                     self.workspace_tabs
                         .entry(self.active_workspace)
                         .or_default()

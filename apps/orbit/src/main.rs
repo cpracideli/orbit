@@ -4,6 +4,7 @@ mod app;
 mod background;
 mod browser;
 mod density;
+mod diagnostics;
 mod editor;
 mod explorer;
 mod icons;
