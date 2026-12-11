@@ -23,6 +23,54 @@ fn less_options_override(current: Option<&std::ffi::OsStr>) -> Option<&'static s
     current.is_none().then_some(DEFAULT_LESS_OPTIONS)
 }
 
+/// Pager-related environment defaults for shell sessions, computed from the inherited
+/// environment (`lookup`) and whether a `less` binary is on `PATH`. Values the user already set
+/// are never overridden.
+///
+/// - `LESS=FR` (see [`DEFAULT_LESS_OPTIONS`]) so `less` runs on the alternate screen and Blocks
+///   Mode hands it the raw grid instead of grouping its pages into a block.
+/// - `LESSCHARSET=utf-8` when the locale does not announce UTF-8: the terminal always decodes
+///   UTF-8, but `less` under a `C`/`POSIX` locale would print accented text as `<C3><A7>`.
+/// - `PAGER=cat` and `GIT_PAGER=cat` when there is no `less`: Git then falls back to `more`,
+///   which never uses the alternate screen and paints `--More--` and `...skipping N line`
+///   prompts into the command block. Plain output becomes a normal, collapsible block.
+fn pager_env_defaults(
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+    less_available: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let mut env = Vec::new();
+    if let Some(less) = less_options_override(lookup("LESS").as_deref()) {
+        env.push(("LESS", less));
+    }
+    let locale_is_utf8 = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|key| lookup(key).filter(|v| !v.is_empty()))
+        .map(|v| {
+            let v = v.to_string_lossy().to_ascii_lowercase();
+            v.contains("utf-8") || v.contains("utf8")
+        })
+        .unwrap_or(false);
+    if !locale_is_utf8 && lookup("LESSCHARSET").is_none() {
+        env.push(("LESSCHARSET", "utf-8"));
+    }
+    if !less_available {
+        if lookup("PAGER").is_none() {
+            env.push(("PAGER", "cat"));
+        }
+        if lookup("GIT_PAGER").is_none() {
+            env.push(("GIT_PAGER", "cat"));
+        }
+    }
+    env
+}
+
+fn less_on_path() -> bool {
+    let exe = if cfg!(windows) { "less.exe" } else { "less" };
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(exe).is_file()))
+        .unwrap_or(false)
+}
+
 #[derive(Debug, Error)]
 pub enum PtyError {
     #[error("failed to open PTY: {0}")]
@@ -206,8 +254,8 @@ impl LocalPtySession {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         if config.shell_integration {
-            if let Some(less) = less_options_override(std::env::var_os("LESS").as_deref()) {
-                cmd.env("LESS", less);
+            for (key, val) in pager_env_defaults(|k| std::env::var_os(k), less_on_path()) {
+                cmd.env(key, val);
             }
         }
         for (key, val) in &extra_env {
@@ -446,6 +494,43 @@ mod tests {
             less_options_override(Some(std::ffi::OsStr::new("-SRX"))),
             None
         );
+    }
+
+    #[test]
+    fn pager_defaults_respect_user_env_and_missing_less() {
+        use std::collections::HashMap;
+        use std::ffi::OsString;
+        let env_of = |pairs: &[(&str, &str)]| -> HashMap<String, OsString> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), OsString::from(v)))
+                .collect()
+        };
+
+        let empty = env_of(&[]);
+        let got = pager_env_defaults(|k| empty.get(k).cloned(), true);
+        assert!(got.contains(&("LESS", "FR")));
+        assert!(got.contains(&("LESSCHARSET", "utf-8")));
+        assert!(!got.iter().any(|(k, _)| *k == "PAGER" || *k == "GIT_PAGER"));
+
+        let utf8 = env_of(&[("LANG", "pt_BR.UTF-8"), ("LESS", "-SRX")]);
+        let got = pager_env_defaults(|k| utf8.get(k).cloned(), true);
+        assert!(
+            got.is_empty(),
+            "user LESS and UTF-8 locale must be kept: {got:?}"
+        );
+
+        let c_locale_override = env_of(&[("LANG", "en_US.UTF-8"), ("LC_ALL", "C")]);
+        let got = pager_env_defaults(|k| c_locale_override.get(k).cloned(), true);
+        assert!(got.contains(&("LESSCHARSET", "utf-8")));
+
+        let got = pager_env_defaults(|k| empty.get(k).cloned(), false);
+        assert!(got.contains(&("PAGER", "cat")));
+        assert!(got.contains(&("GIT_PAGER", "cat")));
+
+        let custom = env_of(&[("PAGER", "most"), ("GIT_PAGER", "delta")]);
+        let got = pager_env_defaults(|k| custom.get(k).cloned(), false);
+        assert!(!got.iter().any(|(k, _)| *k == "PAGER" || *k == "GIT_PAGER"));
     }
 
     #[test]

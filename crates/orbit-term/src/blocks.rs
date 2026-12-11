@@ -557,6 +557,61 @@ mod tests {
     }
 
     #[test]
+    fn pager_on_alt_screen_stays_out_of_the_block_and_blocks_resume_after_exit() {
+        let mut emu = TerminalEmulator::new(60, 6, 100);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+
+        // `git log` starts and hands the screen to `less` (alt-screen), split across PTY reads.
+        tracker.feed_at(
+            &mut emu,
+            b"\x1b]133;A\x07$ \x1b]133;B\x07git log\r\n\x1b]133;C\x07\x1b[?1049h",
+            t0,
+        );
+        assert!(emu.is_alt_screen());
+        assert_eq!(tracker.blocks().len(), 1);
+        assert_eq!(tracker.blocks()[0].status, BlockStatus::Running);
+
+        tracker.feed_at(
+            &mut emu,
+            b"\x1b[H\x1b[2Jcommit abc123\r\nAuthor: Orbit\r\n...skipping 1 line\r\n:",
+            t0,
+        );
+        // Stray prompt markers while the pager owns the screen are ignored.
+        tracker.feed_at(&mut emu, b"\x1b]133;A\x07\x1b]133;D;0\x07", t0);
+        assert_eq!(tracker.blocks().len(), 1);
+        assert_eq!(tracker.blocks()[0].status, BlockStatus::Running);
+
+        // Quit the pager: back to the primary screen, command finishes, next prompt opens.
+        tracker.feed_at(
+            &mut emu,
+            b"\x1b[?1049l\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+            t0 + Duration::milliseconds(800),
+        );
+        assert!(!emu.is_alt_screen());
+        let block = &tracker.blocks()[0];
+        assert_ne!(block.status, BlockStatus::Running);
+        let output = tracker.extract_block_output(&emu, block);
+        assert!(
+            !output.contains("skipping") && !output.contains("commit abc123"),
+            "pager screen leaked into the block: {output:?}"
+        );
+
+        // Input right after the pager lands in a fresh block with its own output.
+        tracker.feed_at(
+            &mut emu,
+            b"echo ok\r\n\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07",
+            t0 + Duration::seconds(1),
+        );
+        assert_eq!(tracker.blocks().len(), 2);
+        assert_eq!(tracker.blocks()[1].command, "echo ok");
+        assert_eq!(
+            tracker.extract_block_output(&emu, &tracker.blocks()[1]),
+            "ok"
+        );
+    }
+
+    #[test]
     fn restores_persisted_blocks_detached_from_grid_and_preserves_output_navigation() {
         let emu = TerminalEmulator::new(60, 8, 100);
         let mut tracker = BlockTracker::new();
