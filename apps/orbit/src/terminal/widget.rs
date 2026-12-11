@@ -308,7 +308,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     if self.effective_blocks_mode() {
                         let row_layout =
                             BlockRowLayout::for_session(self.session, self.appearance.cell_height);
-                        if let Some(block_id) = row_layout.disclosure_block_for_row(row) {
+                        let local_y = (pos.y - bounds.y - TERMINAL_PADDING).max(0.0);
+                        if let Some(block_id) = row_layout
+                            .collapse_block_at_y(local_y)
+                            .or_else(|| row_layout.disclosure_block_for_row(row))
+                        {
                             shell.publish((self.on_event)(
                                 session_id,
                                 TerminalEvent::ToggleBlockExpanded(block_id),
@@ -1243,6 +1247,9 @@ struct BlockRowLayout {
     row_ys: Vec<f32>,
     hidden: Vec<bool>,
     collapsed_outputs: Vec<CollapsedOutput>,
+    /// "Mostrar menos" rows of expanded long outputs: block and canvas y of the extra row
+    /// inserted right after the last output line.
+    collapse_labels: Vec<(BlockId, f32)>,
 }
 
 impl BlockRowLayout {
@@ -1252,6 +1259,7 @@ impl BlockRowLayout {
         Self::from_viewport(
             viewport_top,
             usize::from(emu.size().rows),
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             None,
@@ -1287,6 +1295,13 @@ impl BlockRowLayout {
             .filter(|block| !session.is_block_expanded(block.id))
             .filter_map(CollapsedOutput::for_block)
             .collect::<Vec<_>>();
+        let expanded_outputs = session
+            .blocks()
+            .blocks()
+            .iter()
+            .filter(|block| session.is_block_expanded(block.id))
+            .filter_map(CollapsedOutput::for_block)
+            .collect::<Vec<_>>();
         let cursor_row = (cursor_abs >= viewport_top && cursor_abs < viewport_bottom)
             .then(|| (cursor_abs - viewport_top) as usize);
         Self::from_viewport(
@@ -1294,6 +1309,7 @@ impl BlockRowLayout {
             usize::from(emu.size().rows),
             gap_boundaries,
             collapsed_outputs,
+            expanded_outputs,
             cursor_row,
             cell_height,
         )
@@ -1307,6 +1323,7 @@ impl BlockRowLayout {
         rows: usize,
         gap_boundaries: Vec<i64>,
         collapsed_outputs: Vec<CollapsedOutput>,
+        expanded_outputs: Vec<CollapsedOutput>,
         cursor_row: Option<usize>,
         cell_height: f32,
     ) -> Self {
@@ -1324,6 +1341,7 @@ impl BlockRowLayout {
         let mut hidden = Vec::with_capacity(rows);
         let mut y = 0.0_f32;
         let mut last_visible_y = 0.0_f32;
+        let mut collapse_labels = Vec::new();
         for row in 0..rows {
             let abs_line = viewport_top + row as i64;
             if collapsed_outputs
@@ -1333,6 +1351,16 @@ impl BlockRowLayout {
                 row_ys.push(last_visible_y);
                 hidden.push(true);
                 continue;
+            }
+            if row > 0 {
+                // Expanded long output: one extra row below its last line for "Mostrar menos".
+                if let Some(output) = expanded_outputs
+                    .iter()
+                    .find(|output| output.end_line == abs_line)
+                {
+                    collapse_labels.push((output.block_id, y));
+                    y += cell_height;
+                }
             }
             if row > 0 && gap_boundaries.contains(&abs_line) {
                 y += BLOCK_GAP_PX;
@@ -1353,6 +1381,9 @@ impl BlockRowLayout {
             for row_y in &mut row_ys {
                 *row_y += shift;
             }
+            for (_, label_y) in &mut collapse_labels {
+                *label_y += shift;
+            }
         }
 
         Self {
@@ -1361,6 +1392,7 @@ impl BlockRowLayout {
             row_ys,
             hidden,
             collapsed_outputs,
+            collapse_labels,
         }
     }
 
@@ -1404,6 +1436,14 @@ impl BlockRowLayout {
             .iter()
             .find(|output| abs_line == output.disclosure_line)
             .map(|output| output.block_id)
+    }
+
+    /// Block whose "Mostrar menos" row contains the canvas y (relative to the grid origin).
+    fn collapse_block_at_y(&self, y: f32) -> Option<BlockId> {
+        self.collapse_labels
+            .iter()
+            .find(|(_, label_y)| y >= *label_y && y < *label_y + self.cell_height)
+            .map(|(block_id, _)| *block_id)
     }
 }
 
@@ -1449,20 +1489,15 @@ fn draw_collapsed_output_labels(
 ) {
     let tokens = &appearance.tokens;
     let font_size = (appearance.font_size - 1.5).clamp(10.0, 12.0);
-    for output in &row_layout.collapsed_outputs {
-        let row = output.disclosure_line - row_layout.viewport_top;
-        if row < 0 || row >= row_layout.row_ys.len() as i64 {
-            continue;
-        }
-        let y = TERMINAL_PADDING + row_layout.row_y(row as usize);
+    let label = |frame: &mut Frame, y: f32, content: String, up: bool| {
         let icon_size = 10.0;
         let center = Point::new(
             TERMINAL_LEFT_PADDING + icon_size / 2.0,
             y + appearance.cell_height / 2.0,
         );
-        draw_chevron_down(frame, center, icon_size, tokens.text_muted);
+        draw_chevron(frame, center, icon_size, tokens.text_muted, up);
         frame.fill_text(CanvasText {
-            content: format!("Mostrar mais {} linhas", output.hidden_lines),
+            content,
             position: Point::new(TERMINAL_LEFT_PADDING + icon_size + 6.0, y),
             color: tokens.text_muted,
             size: Pixels(font_size),
@@ -1472,6 +1507,27 @@ fn draw_collapsed_output_labels(
             vertical_alignment: alignment::Vertical::Top,
             shaping: Shaping::Advanced,
         });
+    };
+    for (_, label_y) in &row_layout.collapse_labels {
+        label(
+            frame,
+            TERMINAL_PADDING + label_y,
+            "Mostrar menos".to_string(),
+            true,
+        );
+    }
+    for output in &row_layout.collapsed_outputs {
+        let row = output.disclosure_line - row_layout.viewport_top;
+        if row < 0 || row >= row_layout.row_ys.len() as i64 {
+            continue;
+        }
+        let y = TERMINAL_PADDING + row_layout.row_y(row as usize);
+        label(
+            frame,
+            y,
+            format!("Mostrar mais {} linhas", output.hidden_lines),
+            false,
+        );
     }
 }
 
@@ -1731,12 +1787,19 @@ fn draw_action_icon(
     }
 }
 
-fn draw_chevron_down(frame: &mut Frame, center: Point, size: f32, color: Color) {
+fn draw_chevron(frame: &mut Frame, center: Point, size: f32, color: Color, up: bool) {
     let half = size / 2.0;
+    let flip = if up { -1.0 } else { 1.0 };
     let path = Path::new(|b| {
-        b.move_to(Point::new(center.x - half * 0.6, center.y - half * 0.25));
-        b.line_to(Point::new(center.x, center.y + half * 0.35));
-        b.line_to(Point::new(center.x + half * 0.6, center.y - half * 0.25));
+        b.move_to(Point::new(
+            center.x - half * 0.6,
+            center.y - flip * half * 0.25,
+        ));
+        b.line_to(Point::new(center.x, center.y + flip * half * 0.35));
+        b.line_to(Point::new(
+            center.x + half * 0.6,
+            center.y - flip * half * 0.25,
+        ));
     });
     frame.stroke(
         &path,
@@ -1826,8 +1889,10 @@ mod tests {
 
     #[test]
     fn block_layout_inserts_gap_and_keeps_last_row_anchored() {
-        let layout = BlockRowLayout::from_viewport(10, 4, vec![12], Vec::new(), None, 20.0);
-        let linear = BlockRowLayout::from_viewport(10, 4, Vec::new(), Vec::new(), None, 20.0);
+        let layout =
+            BlockRowLayout::from_viewport(10, 4, vec![12], Vec::new(), Vec::new(), None, 20.0);
+        let linear =
+            BlockRowLayout::from_viewport(10, 4, Vec::new(), Vec::new(), Vec::new(), None, 20.0);
 
         assert_eq!(BLOCK_GAP_PX, 32.0);
         assert_eq!(linear.row_y(2), 40.0);
@@ -1841,7 +1906,8 @@ mod tests {
     #[test]
     fn block_layout_stays_top_aligned_while_cursor_fits() {
         // Two blocks near the top of a fresh 10-row screen: the gap must not push row 0 up.
-        let layout = BlockRowLayout::from_viewport(0, 10, vec![2], Vec::new(), Some(3), 20.0);
+        let layout =
+            BlockRowLayout::from_viewport(0, 10, vec![2], Vec::new(), Vec::new(), Some(3), 20.0);
         assert_eq!(layout.row_y(0), 0.0);
         assert_eq!(layout.row_y(2), 40.0 + BLOCK_GAP_PX);
     }
@@ -1854,7 +1920,15 @@ mod tests {
             end_line: 15,
             hidden_lines: 10,
         };
-        let layout = BlockRowLayout::from_viewport(0, 20, Vec::new(), vec![output], Some(16), 20.0);
+        let layout = BlockRowLayout::from_viewport(
+            0,
+            20,
+            Vec::new(),
+            vec![output],
+            Vec::new(),
+            Some(16),
+            20.0,
+        );
         assert!(!layout.is_hidden_row(5));
         assert!(layout.is_hidden_row(6));
         assert!(layout.is_hidden_row(14));
@@ -1864,8 +1938,46 @@ mod tests {
         assert_ne!(layout.row_for_y(6.0 * 20.0 + 10.0), 10);
 
         // Off-screen disclosure rows never hide on-screen output.
-        let scrolled = BlockRowLayout::from_viewport(8, 6, Vec::new(), vec![output], None, 20.0);
+        let scrolled =
+            BlockRowLayout::from_viewport(8, 6, Vec::new(), vec![output], Vec::new(), None, 20.0);
         assert!((0..6).all(|row| !scrolled.is_hidden_row(row)));
+    }
+
+    #[test]
+    fn expanded_long_output_gets_collapse_row_below_last_line() {
+        let output = CollapsedOutput {
+            block_id: BlockId::nil(),
+            disclosure_line: 5,
+            end_line: 15,
+            hidden_lines: 10,
+        };
+        let layout = BlockRowLayout::from_viewport(
+            0,
+            20,
+            Vec::new(),
+            Vec::new(),
+            vec![output],
+            Some(10),
+            20.0,
+        );
+        // Rows are not hidden; one extra row is inserted before line 15.
+        assert!((0..20).all(|row| !layout.is_hidden_row(row)));
+        assert_eq!(layout.row_y(14), 14.0 * 20.0);
+        assert_eq!(layout.row_y(15), 16.0 * 20.0);
+        assert_eq!(layout.collapse_block_at_y(14.5 * 20.0 + 5.0), None);
+        assert_eq!(
+            layout.collapse_block_at_y(15.0 * 20.0 + 5.0),
+            Some(BlockId::nil())
+        );
+        assert_eq!(layout.collapse_block_at_y(16.0 * 20.0 + 5.0), None);
+
+        // Output ending past the viewport, or short output (no entry), gets no label.
+        let cut =
+            BlockRowLayout::from_viewport(0, 10, Vec::new(), Vec::new(), vec![output], None, 20.0);
+        assert!(cut.collapse_labels.is_empty());
+        let none =
+            BlockRowLayout::from_viewport(0, 20, Vec::new(), Vec::new(), Vec::new(), None, 20.0);
+        assert!(none.collapse_labels.is_empty());
     }
 
     #[test]
