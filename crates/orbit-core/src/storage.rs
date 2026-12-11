@@ -78,6 +78,31 @@ pub struct AppConfig {
     /// Accent preset ID (`indigo`, `teal`, ...) or `#rrggbb`. `None` keeps the theme's own accent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
+    /// Vertical density of blocks, explorer rows and settings lists.
+    #[serde(default, skip_serializing_if = "BlockDensity::is_default")]
+    pub block_density: BlockDensity,
+    /// Keep the block action bar visible on the latest block without hovering it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub always_show_block_actions: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Vertical density preset (Settings > Appearance).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockDensity {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl BlockDensity {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Comfortable
+    }
 }
 
 /// Non-secret Orbit Remote settings persisted in `config.toml`.
@@ -114,6 +139,8 @@ impl Default for AppConfig {
             background: BackgroundImageConfig::default(),
             remote: RemoteConfig::default(),
             accent: None,
+            block_density: BlockDensity::default(),
+            always_show_block_actions: false,
         }
     }
 }
@@ -903,6 +930,29 @@ mod tests {
     }
 
     #[test]
+    fn density_and_block_actions_default_and_stay_out_of_old_configs() {
+        let old: AppConfig = toml::from_str(
+            "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
+        )
+        .expect("old config without the new fields");
+        assert_eq!(old.block_density, BlockDensity::Comfortable);
+        assert!(!old.always_show_block_actions);
+
+        let text = toml::to_string(&AppConfig::default()).expect("serialize default");
+        assert!(!text.contains("block_density"), "{text}");
+        assert!(!text.contains("always_show_block_actions"), "{text}");
+
+        let compact = AppConfig {
+            block_density: BlockDensity::Compact,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&compact).expect("serialize compact");
+        assert!(text.contains("block_density = \"compact\""), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse compact");
+        assert_eq!(back.block_density, BlockDensity::Compact);
+    }
+
+    #[test]
     fn round_trips_app_config_toml_and_clamps_font_size() {
         let dir = temp_test_dir("config-roundtrip");
         let store = OrbitStorage::new(&dir);
@@ -926,6 +976,8 @@ mod tests {
                 desktop_name: Some(" Orbit Desktop ".to_string()),
             },
             accent: Some(" TEAL ".to_string()),
+            block_density: BlockDensity::Compact,
+            always_show_block_actions: true,
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -935,6 +987,8 @@ mod tests {
         assert_eq!(loaded.remote.relay_url, "https://relay.example.com");
         assert_eq!(loaded.remote.desktop_name.as_deref(), Some("Orbit Desktop"));
         assert_eq!(loaded.accent.as_deref(), Some("teal"));
+        assert_eq!(loaded.block_density, BlockDensity::Compact);
+        assert!(loaded.always_show_block_actions);
 
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
@@ -959,6 +1013,8 @@ mod tests {
                 desktop_name: Some("  ".to_string()),
             },
             accent: Some("not-a-color".to_string()),
+            block_density: BlockDensity::default(),
+            always_show_block_actions: false,
         }
         .sanitized();
         assert_eq!(extreme_low.accent, None);

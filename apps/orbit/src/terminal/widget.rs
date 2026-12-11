@@ -140,8 +140,7 @@ impl<'a, Message> TerminalWidget<'a, Message> {
 
         let col_f = local_x / self.appearance.cell_width;
         let row = if self.effective_blocks_mode() {
-            BlockRowLayout::for_session(self.session, self.appearance.cell_height)
-                .row_for_y(local_y)
+            BlockRowLayout::for_session(self.session, &self.appearance).row_for_y(local_y)
         } else {
             (local_y / self.appearance.cell_height).floor() as usize
         };
@@ -185,8 +184,12 @@ impl<'a, Message> TerminalWidget<'a, Message> {
         if !self.effective_blocks_mode() {
             return None;
         }
-        let target = focus_block_id(self.session, hovered)?;
-        let row_layout = BlockRowLayout::for_session(self.session, self.appearance.cell_height);
+        let target = bar_target_block(
+            self.session,
+            hovered,
+            self.appearance.always_show_block_actions,
+        )?;
+        let row_layout = BlockRowLayout::for_session(self.session, &self.appearance);
         let visible = visible_blocks(self.session, &row_layout)
             .into_iter()
             .find(|visible| visible.block.id == target)?;
@@ -307,7 +310,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
 
                     if self.effective_blocks_mode() {
                         let row_layout =
-                            BlockRowLayout::for_session(self.session, self.appearance.cell_height);
+                            BlockRowLayout::for_session(self.session, &self.appearance);
                         let local_y = (pos.y - bounds.y - TERMINAL_PADDING).max(0.0);
                         if let Some(block_id) = row_layout
                             .collapse_block_at_y(local_y)
@@ -395,11 +398,14 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                         let (_, row, _) = self.position_to_cell(bounds, pos);
                         // Empty space below the last row (or far from any row) hovers nothing.
                         let row_layout =
-                            BlockRowLayout::for_session(self.session, self.appearance.cell_height);
+                            BlockRowLayout::for_session(self.session, &self.appearance);
                         let row_top = TERMINAL_PADDING + row_layout.row_y(row);
                         let local_y = pos.y - bounds.y;
-                        if local_y < row_top - BLOCK_PAD_TOP
-                            || local_y > row_top + self.appearance.cell_height + BLOCK_PAD_BOTTOM
+                        if local_y < row_top - self.appearance.density.block_pad_top
+                            || local_y
+                                > row_top
+                                    + self.appearance.cell_height
+                                    + self.appearance.density.block_pad_bottom
                         {
                             return None;
                         }
@@ -671,7 +677,7 @@ fn draw_terminal(
 
     let emu = session.emulator();
     let row_layout = if blocks_mode {
-        BlockRowLayout::for_session(session, appearance.cell_height)
+        BlockRowLayout::for_session(session, &appearance)
     } else {
         BlockRowLayout::linear(session, appearance.cell_height)
     };
@@ -1064,14 +1070,53 @@ fn focus_block_id(session: &TerminalSession, hovered: Option<BlockId>) -> Option
     hovered.or_else(|| session.focused_block())
 }
 
+/// Pure rule for which block owns the action bar: hover first, then keyboard focus, then (only
+/// with "always show actions") the latest block that already ran. `latest` is that block.
+fn pick_bar_target(
+    hovered: Option<BlockId>,
+    focused: Option<BlockId>,
+    always_show: bool,
+    latest: Option<BlockId>,
+) -> Option<BlockId> {
+    hovered
+        .or(focused)
+        .or(if always_show { latest } else { None })
+}
+
+/// Latest block with a live or finished command (running, succeeded or failed).
+fn latest_actionable_block(session: &TerminalSession) -> Option<BlockId> {
+    session
+        .blocks()
+        .blocks()
+        .iter()
+        .rev()
+        .filter(|block| block_has_grid_anchor(block))
+        .find(|block| !matches!(block.status, BlockStatus::Pending))
+        .map(|block| block.id)
+}
+
+fn bar_target_block(
+    session: &TerminalSession,
+    hovered: Option<BlockId>,
+    always_show: bool,
+) -> Option<BlockId> {
+    pick_bar_target(
+        hovered,
+        session.focused_block(),
+        always_show,
+        always_show
+            .then(|| latest_actionable_block(session))
+            .flatten(),
+    )
+}
+
 /// Lines of output that stay visible before a finished block collapses the rest.
 const COLLAPSE_OUTPUT_AFTER_LINES: i64 = 8;
-/// Block padding above the first and below the last grid row (`12 40 14 44` in the spec).
-const BLOCK_PAD_TOP: f32 = 12.0;
-const BLOCK_PAD_BOTTOM: f32 = 14.0;
-/// Visual distance between the last row of a block and the first row of the next one:
-/// bottom padding + 6px between blocks + top padding.
-const BLOCK_GAP_PX: f32 = BLOCK_PAD_BOTTOM + 6.0 + BLOCK_PAD_TOP;
+/// Comfortable block gap; kept for tests (the live value comes from `DensityMetrics`).
+#[cfg(test)]
+const BLOCK_GAP_PX: f32 = crate::density::DensityMetrics::COMFORTABLE.block_pad_bottom
+    + crate::density::DensityMetrics::COMFORTABLE.block_gap
+    + crate::density::DensityMetrics::COMFORTABLE.block_pad_top;
 /// The 2px status gutter sits 22px from the panel's left edge.
 const BLOCK_GUTTER_X: f32 = 22.0;
 const BLOCK_GUTTER_W: f32 = 2.0;
@@ -1264,10 +1309,13 @@ impl BlockRowLayout {
             Vec::new(),
             None,
             cell_height,
+            0.0,
         )
     }
 
-    fn for_session(session: &TerminalSession, cell_height: f32) -> Self {
+    fn for_session(session: &TerminalSession, appearance: &TerminalAppearance) -> Self {
+        let cell_height = appearance.cell_height;
+        let gap_px = appearance.density.block_gap_px();
         let emu = session.emulator();
         let (viewport_top, viewport_bottom) = emu.viewport_abs_line_range();
         let cursor_abs = emu.cursor_abs_line();
@@ -1312,12 +1360,14 @@ impl BlockRowLayout {
             expanded_outputs,
             cursor_row,
             cell_height,
+            gap_px,
         )
     }
 
     /// `cursor_row` is the last row that must stay on screen; when the gaps push it below the
     /// viewport, every row moves up (the top rows scroll out, as in a normal terminal).
     /// Without a visible cursor (scrolled into history) the last row is anchored instead.
+    #[allow(clippy::too_many_arguments)]
     fn from_viewport(
         viewport_top: i64,
         rows: usize,
@@ -1326,6 +1376,7 @@ impl BlockRowLayout {
         expanded_outputs: Vec<CollapsedOutput>,
         cursor_row: Option<usize>,
         cell_height: f32,
+        gap_px: f32,
     ) -> Self {
         let viewport_end = viewport_top + rows as i64;
         // Only fold outputs whose "show more" row is on screen; otherwise the hidden rows
@@ -1363,7 +1414,7 @@ impl BlockRowLayout {
                 }
             }
             if row > 0 && gap_boundaries.contains(&abs_line) {
-                y += BLOCK_GAP_PX;
+                y += gap_px;
             }
             row_ys.push(y);
             hidden.push(false);
@@ -1459,8 +1510,8 @@ fn draw_block_underlay(
     for visible in visible_blocks(session, row_layout) {
         if focus == Some(visible.block.id) {
             // Hover/focus is the only block surface: a 3.5% ink wash across the panel width.
-            let top = visible.y_top - BLOCK_PAD_TOP;
-            let bottom = visible.y_bottom + BLOCK_PAD_BOTTOM;
+            let top = visible.y_top - appearance.density.block_pad_top;
+            let bottom = visible.y_bottom + appearance.density.block_pad_bottom;
             let panel_bg = rgb_to_color(appearance.palette().default_bg);
             frame.fill_rectangle(
                 Point::new(0.0, top),
@@ -1544,9 +1595,9 @@ fn draw_block_overlay(
     if session.blocks().blocks().is_empty() {
         return;
     }
-    let row_layout = BlockRowLayout::for_session(session, appearance.cell_height);
+    let row_layout = BlockRowLayout::for_session(session, &appearance);
     let tokens = &appearance.tokens;
-    let focus = focus_block_id(session, hovered_block);
+    let focus = bar_target_block(session, hovered_block, appearance.always_show_block_actions);
     let now = Utc::now();
     let meta_size = (appearance.font_size - 1.5).clamp(10.0, 12.0);
 
@@ -1889,10 +1940,26 @@ mod tests {
 
     #[test]
     fn block_layout_inserts_gap_and_keeps_last_row_anchored() {
-        let layout =
-            BlockRowLayout::from_viewport(10, 4, vec![12], Vec::new(), Vec::new(), None, 20.0);
-        let linear =
-            BlockRowLayout::from_viewport(10, 4, Vec::new(), Vec::new(), Vec::new(), None, 20.0);
+        let layout = BlockRowLayout::from_viewport(
+            10,
+            4,
+            vec![12],
+            Vec::new(),
+            Vec::new(),
+            None,
+            20.0,
+            BLOCK_GAP_PX,
+        );
+        let linear = BlockRowLayout::from_viewport(
+            10,
+            4,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            20.0,
+            BLOCK_GAP_PX,
+        );
 
         assert_eq!(BLOCK_GAP_PX, 32.0);
         assert_eq!(linear.row_y(2), 40.0);
@@ -1906,8 +1973,16 @@ mod tests {
     #[test]
     fn block_layout_stays_top_aligned_while_cursor_fits() {
         // Two blocks near the top of a fresh 10-row screen: the gap must not push row 0 up.
-        let layout =
-            BlockRowLayout::from_viewport(0, 10, vec![2], Vec::new(), Vec::new(), Some(3), 20.0);
+        let layout = BlockRowLayout::from_viewport(
+            0,
+            10,
+            vec![2],
+            Vec::new(),
+            Vec::new(),
+            Some(3),
+            20.0,
+            BLOCK_GAP_PX,
+        );
         assert_eq!(layout.row_y(0), 0.0);
         assert_eq!(layout.row_y(2), 40.0 + BLOCK_GAP_PX);
     }
@@ -1928,6 +2003,7 @@ mod tests {
             Vec::new(),
             Some(16),
             20.0,
+            BLOCK_GAP_PX,
         );
         assert!(!layout.is_hidden_row(5));
         assert!(layout.is_hidden_row(6));
@@ -1938,8 +2014,16 @@ mod tests {
         assert_ne!(layout.row_for_y(6.0 * 20.0 + 10.0), 10);
 
         // Off-screen disclosure rows never hide on-screen output.
-        let scrolled =
-            BlockRowLayout::from_viewport(8, 6, Vec::new(), vec![output], Vec::new(), None, 20.0);
+        let scrolled = BlockRowLayout::from_viewport(
+            8,
+            6,
+            Vec::new(),
+            vec![output],
+            Vec::new(),
+            None,
+            20.0,
+            BLOCK_GAP_PX,
+        );
         assert!((0..6).all(|row| !scrolled.is_hidden_row(row)));
     }
 
@@ -1959,6 +2043,7 @@ mod tests {
             vec![output],
             Some(10),
             20.0,
+            BLOCK_GAP_PX,
         );
         // Rows are not hidden; one extra row is inserted before line 15.
         assert!((0..20).all(|row| !layout.is_hidden_row(row)));
@@ -1972,11 +2057,27 @@ mod tests {
         assert_eq!(layout.collapse_block_at_y(16.0 * 20.0 + 5.0), None);
 
         // Output ending past the viewport, or short output (no entry), gets no label.
-        let cut =
-            BlockRowLayout::from_viewport(0, 10, Vec::new(), Vec::new(), vec![output], None, 20.0);
+        let cut = BlockRowLayout::from_viewport(
+            0,
+            10,
+            Vec::new(),
+            Vec::new(),
+            vec![output],
+            None,
+            20.0,
+            BLOCK_GAP_PX,
+        );
         assert!(cut.collapse_labels.is_empty());
-        let none =
-            BlockRowLayout::from_viewport(0, 20, Vec::new(), Vec::new(), Vec::new(), None, 20.0);
+        let none = BlockRowLayout::from_viewport(
+            0,
+            20,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            20.0,
+            BLOCK_GAP_PX,
+        );
         assert!(none.collapse_labels.is_empty());
     }
 
@@ -2056,5 +2157,45 @@ mod tests {
         assert_eq!(running_clock(42), "0:42");
         assert_eq!(running_clock(125), "2:05");
         assert_eq!(running_clock(-3), "0:00");
+    }
+
+    #[test]
+    fn bar_target_prefers_hover_then_focus_then_latest_when_always_on() {
+        let (a, b, c) = (BlockId::new_v4(), BlockId::new_v4(), BlockId::new_v4());
+        // Off: nothing without hover/focus, identical to the old behaviour.
+        assert_eq!(pick_bar_target(None, None, false, Some(c)), None);
+        assert_eq!(pick_bar_target(Some(a), Some(b), false, Some(c)), Some(a));
+        assert_eq!(pick_bar_target(None, Some(b), false, Some(c)), Some(b));
+        // On: the latest block shows the bar, but hover and focus still win.
+        assert_eq!(pick_bar_target(None, None, true, Some(c)), Some(c));
+        assert_eq!(pick_bar_target(Some(a), None, true, Some(c)), Some(a));
+        assert_eq!(pick_bar_target(None, Some(b), true, Some(c)), Some(b));
+        assert_eq!(pick_bar_target(None, None, true, None), None);
+    }
+
+    #[test]
+    fn compact_density_shrinks_block_gap() {
+        let comfy = BlockRowLayout::from_viewport(
+            10,
+            4,
+            vec![12],
+            Vec::new(),
+            Vec::new(),
+            None,
+            20.0,
+            32.0,
+        );
+        let compact = BlockRowLayout::from_viewport(
+            10,
+            4,
+            vec![12],
+            Vec::new(),
+            Vec::new(),
+            None,
+            20.0,
+            crate::density::DensityMetrics::COMPACT.block_gap_px(),
+        );
+        assert_eq!(compact.row_y(2) - (compact.row_y(1) + 20.0), 22.0);
+        assert!(compact.row_y(1) > comfy.row_y(1));
     }
 }

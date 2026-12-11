@@ -2063,6 +2063,48 @@ pub fn settings_text_action(active: bool) -> impl Fn(&Theme, button::Status) -> 
     }
 }
 
+/// Segmented control track (`sel` background, no border).
+pub fn settings_segment_track(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.sel)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Segment inside [`settings_segment_track`]: the active one sits on an elevated `bg`.
+pub fn settings_segment_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if active {
+                Some(Background::Color(t.bg_root))
+            } else if hovered {
+                Some(Background::Color(t.hover))
+            } else {
+                None
+            },
+            text_color: if active || hovered {
+                t.text_primary
+            } else {
+                t.text_muted
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
 /// Row slider: `line-2` track, accent fill, white handle.
 pub fn settings_row_slider(accent: Color) -> impl Fn(&Theme, slider::Status) -> slider::Style {
     move |theme, _status| {

@@ -297,6 +297,7 @@ impl BackgroundImageState {
         config: &'a BackgroundImageConfig,
         tokens: ThemeTokens,
         narrow: bool,
+        density: crate::density::DensityMetrics,
     ) -> Element<'a, BackgroundImageMessage> {
         let is_open = self.section_open;
         let has_path = config.is_enabled();
@@ -382,6 +383,7 @@ impl BackgroundImageState {
             description,
             control.into(),
             narrow,
+            density,
             tokens,
         );
 

@@ -15,6 +15,7 @@ use orbit_term::{
     TerminalPalette,
 };
 
+use crate::density::DensityMetrics;
 use crate::theme::{self, ThemeTokens};
 
 pub use fix_prompt::{bracketed_paste_submit, build_fix_prompt};
@@ -107,6 +108,9 @@ pub struct TerminalAppearance {
     pub cell_width: f32,
     pub cell_height: f32,
     pub tokens: ThemeTokens,
+    pub density: DensityMetrics,
+    /// Keep the block action bar on the latest block without hovering it.
+    pub always_show_block_actions: bool,
 }
 
 impl TerminalAppearance {
@@ -119,6 +123,8 @@ impl TerminalAppearance {
             cell_width,
             cell_height,
             tokens,
+            density: DensityMetrics::for_density(config.block_density),
+            always_show_block_actions: config.always_show_block_actions,
         }
     }
 

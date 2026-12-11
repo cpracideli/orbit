@@ -13,8 +13,8 @@ use iced::keyboard::{self, Key};
 use iced::widget::text::{LineHeight, Wrapping};
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, markdown, mouse_area, pane_grid,
-    pick_list, row, scrollable, stack, text, text_editor, text_input, tooltip, vertical_rule,
-    vertical_space, Space,
+    pick_list, row, scrollable, stack, text, text_editor, text_input, toggler, tooltip,
+    vertical_rule, vertical_space, Space,
 };
 use iced::{
     alignment, window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription,
@@ -25,13 +25,13 @@ use orbit_core::{
     duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
     normalize_theme_id, persist_blocks, rename_user_theme, resolve_existing_dir, save_as_new_theme,
     save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
-    BackgroundScope, BlockId, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor,
-    LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession, PersistedState,
-    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus,
-    RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog, ThemeExportFormat,
-    ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID,
-    MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
-    SUPPORTED_BACKGROUND_EXTENSIONS,
+    BackgroundScope, BlockDensity, BlockId, CommandBlock, DetectedAgent, DisplayMode,
+    GitRemoteInfo, HexColor, LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink,
+    PersistedSession, PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace,
+    ProjectLink, RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind,
+    ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId,
+    WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME,
+    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -40,6 +40,7 @@ use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
 };
 use crate::browser::{BrowserState, NativeBrowser};
+use crate::density::DensityMetrics;
 use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
     scan_workspace_files, syntax_theme_for_tokens, EditorDocument, FileFinder, LineNumberGutter,
@@ -157,6 +158,8 @@ pub enum Message {
     ManualResizeEnd,
     TabHover(Option<TabId>),
     SetAccent(Option<String>),
+    SetBlockDensity(BlockDensity),
+    SetAlwaysShowBlockActions(bool),
     Noop,
 
     // Settings & Themes
@@ -1039,6 +1042,20 @@ impl OrbitApp {
                 self.config = std::mem::take(&mut self.config).sanitized();
                 self.persist_config();
                 self.apply_config_live(false);
+            }
+            Message::SetBlockDensity(density) => {
+                if self.config.block_density != density {
+                    self.config.block_density = density;
+                    self.persist_config();
+                    self.apply_config_live(true);
+                }
+            }
+            Message::SetAlwaysShowBlockActions(on) => {
+                if self.config.always_show_block_actions != on {
+                    self.config.always_show_block_actions = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
             }
             Message::WindowCloseRequested(window_id) => {
                 let dirty_files: Vec<FileId> = self
@@ -3162,7 +3179,9 @@ impl OrbitApp {
 
                 let row_btn = button(row_content)
                     .width(Length::Fill)
-                    .height(Length::Fixed(28.0))
+                    .height(Length::Fixed(
+                        DensityMetrics::for_density(self.config.block_density).tree_row_height,
+                    ))
                     .padding([0, 6])
                     .style(theme::explorer_row_button(is_selected))
                     .on_press(on_click);
@@ -5041,6 +5060,7 @@ impl OrbitApp {
         let nav_w = if modal_w < 640.0 { 150.0 } else { 220.0 };
         let body_w = (modal_w - 32.0 - nav_w - 1.0 - 38.0).min(settings_ui::BODY_MAX_WIDTH);
         let narrow = body_w < settings_ui::STACK_BELOW;
+        let density = DensityMetrics::for_density(self.config.block_density);
 
         // Theme block: three thumbnails + other themes in a pick list, live hover preview,
         // inline color editor, import/export and TOML hot-reload.
@@ -5203,7 +5223,14 @@ impl OrbitApp {
         let theme_block = column![
             theme_title_row,
             settings_ui::hairline(),
-            settings_ui::settings_row("Tema", theme_status_label, thumbs.into(), narrow, tokens),
+            settings_ui::settings_row(
+                "Tema",
+                theme_status_label,
+                thumbs.into(),
+                narrow,
+                density,
+                tokens,
+            ),
             container(theme_extra).padding([0, 0]),
         ]
         .spacing(0);
@@ -5254,6 +5281,7 @@ impl OrbitApp {
                 "Foco, seleção, item ativo e ação primária. Vale para qualquer tema.",
                 accent_row.into(),
                 narrow,
+                density,
                 tokens,
             ),
         ];
@@ -5359,6 +5387,7 @@ impl OrbitApp {
                     ),
                     font_control.into(),
                     narrow,
+                    density,
                     tokens,
                 ),
                 settings_ui::settings_row(
@@ -5366,9 +5395,57 @@ impl OrbitApp {
                     "Nome de qualquer fonte monoespaçada instalada.",
                     font_input.into(),
                     narrow,
+                    density,
                     tokens,
                 ),
                 container(font_preview).padding([14, 0]).into(),
+            ]),
+        ];
+
+        let segment = |label: &'static str, value: BlockDensity| {
+            button(
+                container(ui_text(label, tokens).size(12))
+                    .center_x(Length::Shrink)
+                    .padding([0, 4]),
+            )
+            .padding([5, 12])
+            .style(theme::settings_segment_button(
+                self.config.block_density == value,
+            ))
+            .on_press(Message::SetBlockDensity(value))
+        };
+        let density_control = container(
+            row![
+                segment("Confortável", BlockDensity::Comfortable),
+                segment("Compacta", BlockDensity::Compact),
+            ]
+            .spacing(2),
+        )
+        .padding(2)
+        .style(theme::settings_segment_track);
+        let actions_toggle = toggler(self.config.always_show_block_actions)
+            .size(18)
+            .on_toggle(Message::SetAlwaysShowBlockActions);
+        let density_block = column![
+            settings_ui::section_title("Densidade", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![
+                settings_ui::settings_row(
+                    "Densidade dos blocos",
+                    "Espaçamento vertical de blocos, árvore de arquivos e listas.",
+                    density_control.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    "Ações dos blocos sempre visíveis",
+                    "Mostra a barra de ações no bloco mais recente sem passar o mouse.",
+                    actions_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
             ]),
         ];
 
@@ -5376,7 +5453,7 @@ impl OrbitApp {
             settings_ui::section_title("Imagem de fundo", tokens),
             settings_ui::hairline(),
             self.background_image
-                .view_settings_subsection(&self.config.background, tokens, narrow)
+                .view_settings_subsection(&self.config.background, tokens, narrow, density)
                 .map(Message::BackgroundImage),
         ];
 
@@ -5593,11 +5670,15 @@ impl OrbitApp {
             .style(theme::settings_section_card);
 
         let section_content: Element<'_, Message> = match self.settings_section {
-            SettingsSection::Appearance => {
-                column![theme_block, accent_block, font_block, background_block]
-                    .spacing(26)
-                    .into()
-            }
+            SettingsSection::Appearance => column![
+                theme_block,
+                accent_block,
+                font_block,
+                density_block,
+                background_block
+            ]
+            .spacing(26)
+            .into(),
             SettingsSection::Terminal => column![shell_section, storage_section].spacing(10).into(),
             SettingsSection::Notes => column![vaults_section].spacing(10).into(),
             SettingsSection::Remote => column![container(

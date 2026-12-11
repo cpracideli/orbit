@@ -4,6 +4,7 @@
 use iced::widget::{column, container, horizontal_rule, horizontal_space, row, text};
 use iced::{Alignment, Element, Length};
 
+use crate::density::DensityMetrics;
 use crate::theme::{self, ThemeTokens};
 
 /// Width of the settings body column at its widest.
@@ -47,6 +48,7 @@ pub fn settings_row<'a, M: 'a>(
     description: impl Into<String>,
     control: Element<'a, M>,
     stacked: bool,
+    density: DensityMetrics,
     tokens: ThemeTokens,
 ) -> Element<'a, M> {
     let label = row_label(label, description, tokens);
@@ -62,7 +64,7 @@ pub fn settings_row<'a, M: 'a>(
         .into()
     };
     container(content)
-        .padding([14, 0])
+        .padding([density.settings_row_pad, 0])
         .width(Length::Fill)
         .into()
 }

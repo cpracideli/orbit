@@ -3,6 +3,7 @@
 mod app;
 mod background;
 mod browser;
+mod density;
 mod editor;
 mod explorer;
 mod icons;
