@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
+### Added
+- **Orquestrador, modo Manual (fatia 15)**: perfil por tier de tarefa (leve/padrao/pesado) persistido em `orchestrator_manual_profile`, com override por subtarefa em uma fase de revisao antes de executar; resolucao override > perfil > padrao. O contador do cabecalho passa a usar apenas etapas concluidas.
+- **Orquestrador, grafo navegavel (fatia 16)**: zoom, pan e ajustar no grafo do Orquestrador com botao "Centralizar"; linha do tempo em cascata (waterfall) com barras proporcionais e colunas de rotulo; rotulo curto do modelo no no (sem parentese nem sufixo de data); botao "Restaurar padrao" com estilo de botao.
+
 ## [0.14.0] - 2026-12-11
 
 ### Added
