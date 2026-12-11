@@ -207,6 +207,7 @@ pub enum PtyEvent {
 /// the PTY handles so neither the shell nor the reader thread leaks.
 pub struct LocalPtySession {
     shell_name: String,
+    pid: Option<u32>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
@@ -270,6 +271,7 @@ impl LocalPtySession {
                 reason: err.to_string(),
             })?;
 
+        let pid = child.process_id();
         let killer = child.clone_killer();
         drop(pair.slave);
 
@@ -349,6 +351,7 @@ impl LocalPtySession {
 
         Ok(Self {
             shell_name: config.program,
+            pid,
             master: Mutex::new(Some(pair.master)),
             writer: Mutex::new(Some(writer)),
             killer: Mutex::new(Some(killer)),
@@ -356,6 +359,20 @@ impl LocalPtySession {
             closed,
             reader_finished,
         })
+    }
+
+    /// Current working directory of the PTY child, read from `/proc/<pid>/cwd` (Linux only).
+    /// Cheap (one symlink read) and non-blocking; `None` elsewhere or when the process is gone.
+    pub fn child_cwd(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            let pid = self.pid?;
+            std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
     }
 
     pub fn shell_name(&self) -> &str {

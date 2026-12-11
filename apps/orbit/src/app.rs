@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
@@ -167,6 +167,8 @@ pub enum Message {
     SetAccent(Option<String>),
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
+    SetInheritCwdNewTab(bool),
+    SetInheritCwdSplit(bool),
     Noop,
 
     // Settings & Themes
@@ -1289,6 +1291,18 @@ impl OrbitApp {
                     self.config.block_density = density;
                     self.persist_config();
                     self.apply_config_live(true);
+                }
+            }
+            Message::SetInheritCwdNewTab(on) => {
+                if self.config.inherit_cwd_new_tab != on {
+                    self.config.inherit_cwd_new_tab = on;
+                    self.persist_config();
+                }
+            }
+            Message::SetInheritCwdSplit(on) => {
+                if self.config.inherit_cwd_split != on {
+                    self.config.inherit_cwd_split = on;
+                    self.persist_config();
                 }
             }
             Message::SetAlwaysShowBlockActions(on) => {
@@ -6765,6 +6779,35 @@ impl OrbitApp {
             );
         }
 
+        let inherit_tab_toggle = toggler(self.config.inherit_cwd_new_tab)
+            .size(18)
+            .on_toggle(Message::SetInheritCwdNewTab);
+        let inherit_split_toggle = toggler(self.config.inherit_cwd_split)
+            .size(18)
+            .on_toggle(Message::SetInheritCwdSplit);
+        let inherit_block = column![
+            settings_ui::section_title("Pasta inicial", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![
+                settings_ui::settings_row(
+                    "Nova aba herda a pasta atual",
+                    "A aba nova abre na pasta da sessão ativa, não na raiz do workspace.",
+                    inherit_tab_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    "Novo split herda a pasta atual",
+                    "O painel dividido abre na pasta do painel em foco.",
+                    inherit_split_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+            ]),
+        ];
+
         let shell_section = container(
             column![
                 text("SHELL PADRÃO")
@@ -6961,7 +7004,9 @@ impl OrbitApp {
             ]
             .spacing(26)
             .into(),
-            SettingsSection::Terminal => column![shell_section, storage_section].spacing(10).into(),
+            SettingsSection::Terminal => column![shell_section, inherit_block, storage_section]
+                .spacing(16)
+                .into(),
             SettingsSection::Notes => column![vaults_section].spacing(10).into(),
             SettingsSection::Remote => column![container(
                 crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
@@ -9183,13 +9228,6 @@ impl OrbitApp {
         self.persist_state();
     }
 
-    fn create_session_in_active_workspace(
-        &mut self,
-        kind: SessionKind,
-    ) -> Option<(SessionId, String)> {
-        self.create_session_in_active_workspace_with_cwd(kind, None)
-    }
-
     fn create_session_in_active_workspace_with_cwd(
         &mut self,
         kind: SessionKind,
@@ -9222,8 +9260,32 @@ impl OrbitApp {
         Some((session_id, title))
     }
 
+    /// Folder the next tab/split should start in: the live cwd of the active session when the
+    /// matching option is on, `None` (= workspace folder) otherwise.
+    fn inherited_cwd(&self, split: bool) -> Option<PathBuf> {
+        let enabled = if split {
+            self.config.inherit_cwd_split
+        } else {
+            self.config.inherit_cwd_new_tab
+        };
+        let session = self.session_ref(self.active_session_id()?)?;
+        let workspace_cwd = self.active_workspace().map(|w| w.cwd.as_path());
+        // OSC 7 is the primary source; only when the session never moved away from the
+        // workspace folder do we peek at the real process cwd (one symlink read, Shell only).
+        let live = if session.kind == SessionKind::Shell
+            && workspace_cwd.is_none_or(|ws| session.cwd == ws)
+        {
+            self.ptys.get(&session.id).and_then(|pty| pty.child_cwd())
+        } else {
+            None
+        };
+        resolve_inherited_cwd(enabled, Some(&session.cwd), live.as_deref())
+    }
+
     fn open_new_tab(&mut self, kind: SessionKind) {
-        let Some((session_id, fallback_title)) = self.create_session_in_active_workspace(kind)
+        let cwd = self.inherited_cwd(false);
+        let Some((session_id, fallback_title)) =
+            self.create_session_in_active_workspace_with_cwd(kind, cwd)
         else {
             return;
         };
@@ -9260,7 +9322,9 @@ impl OrbitApp {
             return;
         }
 
-        let Some((session_id, _)) = self.create_session_in_active_workspace(SessionKind::Shell)
+        let cwd = self.inherited_cwd(true);
+        let Some((session_id, _)) =
+            self.create_session_in_active_workspace_with_cwd(SessionKind::Shell, cwd)
         else {
             return;
         };
@@ -12594,6 +12658,23 @@ fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {
     }
 }
 
+/// Decide the initial cwd of a new tab/split. `None` means "use the workspace folder".
+/// `live` (process cwd) only wins over the tracked OSC 7 cwd when provided; both must be
+/// existing directories.
+fn resolve_inherited_cwd(
+    enabled: bool,
+    tracked: Option<&Path>,
+    live: Option<&Path>,
+) -> Option<PathBuf> {
+    if !enabled {
+        return None;
+    }
+    live.into_iter()
+        .chain(tracked)
+        .find(|p| p.is_dir())
+        .map(Path::to_path_buf)
+}
+
 const ACTIVITY_BAR_WIDTH: f32 = theme::dim::RAIL_WIDTH;
 const STATUS_BAR_HEIGHT: f32 = theme::dim::STATUS_HEIGHT;
 const SIDEBAR_PREFERRED_WIDTH: f32 = 244.0;
@@ -13081,6 +13162,48 @@ mod tests {
         assert_eq!(session.blocks[0].status, orbit_core::BlockStatus::Succeeded);
         assert_eq!(session.blocks[0].duration_us, Some(37));
         assert_eq!(session.cwd, PathBuf::from("/home/dev/orbit"));
+    }
+
+    #[test]
+    fn inherited_cwd_follows_active_session_and_options() {
+        let base = std::env::temp_dir().join(format!("orbit-inherit-{}", std::process::id()));
+        let deep = base.join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        // (a) enabled: the session cwd (not the workspace root) is used
+        assert_eq!(
+            resolve_inherited_cwd(true, Some(&deep), None),
+            Some(deep.clone())
+        );
+        // live process cwd wins over the tracked one
+        assert_eq!(
+            resolve_inherited_cwd(true, Some(&deep), Some(&base)),
+            Some(base.clone())
+        );
+        // (b) disabled: falls back to the workspace (None)
+        assert_eq!(resolve_inherited_cwd(false, Some(&deep), None), None);
+        // (c) no active session
+        assert_eq!(resolve_inherited_cwd(true, None, None), None);
+        // vanished directory -> workspace fallback
+        assert_eq!(
+            resolve_inherited_cwd(true, Some(&base.join("gone")), None),
+            None
+        );
+        // CwdChanged changes what the next tab inherits
+        let mut session = Session::new(
+            WorkspaceId::default(),
+            "t",
+            SessionKind::Shell,
+            base.clone(),
+        );
+        apply_osc133_to_session(
+            &mut session,
+            Osc133Event::CwdChanged(deep.display().to_string()),
+        );
+        assert_eq!(
+            resolve_inherited_cwd(true, Some(&session.cwd), None),
+            Some(deep.clone())
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

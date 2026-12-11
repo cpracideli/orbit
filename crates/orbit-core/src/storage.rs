@@ -85,6 +85,12 @@ pub struct AppConfig {
     /// Keep the block action bar visible on the latest block without hovering it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub always_show_block_actions: bool,
+    /// New tabs start in the active session's current folder instead of the workspace root.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub inherit_cwd_new_tab: bool,
+    /// New splits start in the focused pane's current folder instead of the workspace root.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub inherit_cwd_split: bool,
     /// Active orchestrator provider ID (`claude`, `codex`, ...). `None` = first available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_provider: Option<String>,
@@ -94,6 +100,14 @@ pub struct AppConfig {
     /// Saved tier -> provider/model table for MANUAL mode. `None` = defaults of the active provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_manual_profile: Option<ManualProfile>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn is_false(value: &bool) -> bool {
@@ -151,6 +165,8 @@ impl Default for AppConfig {
             accent: None,
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
+            inherit_cwd_new_tab: true,
+            inherit_cwd_split: true,
             orchestrator_provider: None,
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
@@ -952,6 +968,26 @@ mod tests {
     }
 
     #[test]
+    fn inherit_cwd_defaults_true_and_stays_out_of_file() {
+        let old: AppConfig = toml::from_str(
+            "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
+        )
+        .expect("old config");
+        assert!(old.inherit_cwd_new_tab && old.inherit_cwd_split);
+        let text = toml::to_string(&old).expect("serialize");
+        assert!(!text.contains("inherit_cwd"), "{text}");
+        let off = AppConfig {
+            inherit_cwd_split: false,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&off).expect("serialize");
+        assert!(text.contains("inherit_cwd_split = false"), "{text}");
+        assert!(!text.contains("inherit_cwd_new_tab"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("roundtrip");
+        assert!(back.inherit_cwd_new_tab && !back.inherit_cwd_split);
+    }
+
+    #[test]
     fn density_and_block_actions_default_and_stay_out_of_old_configs() {
         let old: AppConfig = toml::from_str(
             "font_family = \"JetBrains Mono\"\nfont_size = 14.0\ntheme = \"orbit-dark\"\n",
@@ -1000,6 +1036,8 @@ mod tests {
             accent: Some(" TEAL ".to_string()),
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
+            inherit_cwd_new_tab: true,
+            inherit_cwd_split: true,
             orchestrator_provider: Some("codex".to_string()),
             orchestrator_mode: OrchestratorMode::Manual,
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
@@ -1046,6 +1084,8 @@ mod tests {
             accent: Some("not-a-color".to_string()),
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
+            inherit_cwd_new_tab: true,
+            inherit_cwd_split: true,
             orchestrator_provider: Some("  ".to_string()),
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
