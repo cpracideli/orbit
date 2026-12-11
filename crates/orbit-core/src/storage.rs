@@ -84,6 +84,9 @@ pub struct AppConfig {
     /// Keep the block action bar visible on the latest block without hovering it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub always_show_block_actions: bool,
+    /// Active orchestrator provider ID (`claude`, `codex`, ...). `None` = first available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator_provider: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -141,6 +144,7 @@ impl Default for AppConfig {
             accent: None,
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
+            orchestrator_provider: None,
         }
     }
 }
@@ -185,6 +189,11 @@ impl AppConfig {
         self.font_size = Self::clamp_font_size(self.font_size);
         self.theme = self.theme.sanitized();
         self.accent = self.accent.as_deref().and_then(sanitize_accent);
+        self.orchestrator_provider = self
+            .orchestrator_provider
+            .as_deref()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty());
 
         self.default_shell = self
             .default_shell
@@ -978,6 +987,7 @@ mod tests {
             accent: Some(" TEAL ".to_string()),
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
+            orchestrator_provider: Some("codex".to_string()),
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -989,6 +999,7 @@ mod tests {
         assert_eq!(loaded.accent.as_deref(), Some("teal"));
         assert_eq!(loaded.block_density, BlockDensity::Compact);
         assert!(loaded.always_show_block_actions);
+        assert_eq!(loaded.orchestrator_provider.as_deref(), Some("codex"));
 
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
@@ -1015,8 +1026,10 @@ mod tests {
             accent: Some("not-a-color".to_string()),
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
+            orchestrator_provider: Some("  ".to_string()),
         }
         .sanitized();
+        assert_eq!(extreme_low.orchestrator_provider, None);
         assert_eq!(extreme_low.accent, None);
         assert_eq!(
             AppConfig {

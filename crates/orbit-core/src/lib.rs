@@ -2,6 +2,7 @@ pub mod agent;
 pub mod background;
 pub mod links;
 pub mod notes;
+pub mod orchestrator;
 pub mod remote;
 pub mod storage;
 pub mod theme;
@@ -36,6 +37,7 @@ pub use notes::{
     preprocess_markdown_for_render, split_wikilink_target_and_heading, Backlink, NoteMeta,
     VaultIndex, WikiLink, ORBIT_NOTE_SCHEME,
 };
+pub use orchestrator::{orchestrator_providers, resolve_active_provider, OrchestratorProvider};
 pub use remote::{
     CreditWindow, RemoteAgentStatus, RemoteMessage, RemoteSessionKind, RemoteSessionSummary,
     RemoteWorkspaceSummary, SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,

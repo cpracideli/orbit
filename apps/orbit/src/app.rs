@@ -23,15 +23,16 @@ use iced::{
 use orbit_core::{
     decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
     duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
-    normalize_theme_id, persist_blocks, rename_user_theme, resolve_existing_dir, save_as_new_theme,
-    save_user_theme, suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
-    BackgroundScope, BlockDensity, BlockId, CommandBlock, DetectedAgent, DisplayMode,
-    GitRemoteInfo, HexColor, LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink,
-    PersistedSession, PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace,
-    ProjectLink, RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind,
-    ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher, Workspace, WorkspaceId,
-    WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME,
-    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
+    normalize_theme_id, orchestrator_providers, persist_blocks, rename_user_theme,
+    resolve_active_provider, resolve_existing_dir, save_as_new_theme, save_user_theme,
+    suggested_github_links, AgentKind, AgentStateMachine, AgentStatus, AppConfig, BackgroundScope,
+    BlockDensity, BlockId, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor,
+    LinkDetector, LinkTarget, OrbitStorage, ParsedPathLink, PersistedSession, PersistedState,
+    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus,
+    RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, ThemeCatalog, ThemeExportFormat,
+    ThemeSelection, ThemeWatcher, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID,
+    MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
+    SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
@@ -188,6 +189,8 @@ pub enum Message {
 
     // Local Agents
     OpenAgentPicker,
+    ToggleOrchestratorMenu,
+    OrchestratorProviderSelected(String),
     CloseAgentPicker,
     RescanAgents,
     AgentPickerMoveSelection(isize),
@@ -397,6 +400,7 @@ pub struct OrbitApp {
     agent_picker_selected: usize,
     pulse_phase: bool,
     settings_open: bool,
+    orchestrator_menu_open: bool,
     settings_section: SettingsSection,
     settings_font_input: String,
     settings_shell_input: String,
@@ -651,6 +655,7 @@ impl OrbitApp {
             agent_picker_selected: initial_agent_sel,
             pulse_phase: false,
             settings_open: false,
+            orchestrator_menu_open: false,
             settings_section: SettingsSection::default(),
             settings_font_input,
             settings_shell_input,
@@ -1042,6 +1047,19 @@ impl OrbitApp {
                 self.config = std::mem::take(&mut self.config).sanitized();
                 self.persist_config();
                 self.apply_config_live(false);
+            }
+            Message::ToggleOrchestratorMenu => {
+                self.orchestrator_menu_open = !self.orchestrator_menu_open;
+            }
+            Message::OrchestratorProviderSelected(id) => {
+                self.orchestrator_menu_open = false;
+                let known = orchestrator_providers(&self.detected_agents)
+                    .into_iter()
+                    .any(|p| p.id == id && p.available);
+                if known && self.config.orchestrator_provider.as_deref() != Some(id.as_str()) {
+                    self.config.orchestrator_provider = Some(id);
+                    self.persist_config();
+                }
             }
             Message::SetBlockDensity(density) => {
                 if self.config.block_density != density {
@@ -1988,7 +2006,12 @@ impl OrbitApp {
                     button(ui_text("Nova tarefa", tokens).size(11))
                         .padding([6, 12])
                         .style(theme::primary_button)
-                        .on_press(Message::OpenAgentPicker),
+                        .on_press_maybe(
+                            self.detected_agents
+                                .iter()
+                                .any(|a| a.is_available())
+                                .then_some(Message::OpenAgentPicker)
+                        ),
                 ]
                 .spacing(9)
                 .align_x(Alignment::Center),
@@ -3657,32 +3680,123 @@ impl OrbitApp {
 
     fn view_orchestrator_tab(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let content = column![
-            icons::icon(Icon::GitFork, 24.0, tokens.text_muted),
+        let providers = orchestrator_providers(&self.detected_agents);
+        let active =
+            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
+                .cloned();
+        let available: Vec<_> = providers.iter().filter(|p| p.available).collect();
+
+        let status_line = match &active {
+            Some(p) => format!("Pronto para executar com {}", p.name),
+            None => "Instale um agente CLI para iniciar tarefas".to_string(),
+        };
+        let title_col = column![
             text("Orquestrador")
-                .size(15)
+                .size(20)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
-            ui_text(
-                "Escolha um agente para iniciar uma execução. O grafo de execução permanece disponível na próxima etapa.",
-                tokens,
-            )
-            .size(12)
-            .color(tokens.text_secondary),
-            button(ui_text("Nova tarefa com IA", tokens).size(12))
-                .padding([8, 14])
-                .style(theme::primary_button)
-                .on_press(Message::OpenAgentPicker),
+            ui_text(status_line, tokens)
+                .size(12)
+                .color(tokens.text_muted),
         ]
-        .spacing(10)
-        .align_x(Alignment::Center);
+        .spacing(4)
+        .width(Length::Fill);
 
-        container(content)
+        let selector: Element<'_, Message> = match &active {
+            Some(p) => button(
+                row![
+                    ui_text(p.name.clone(), tokens)
+                        .size(12)
+                        .color(tokens.text_secondary),
+                    icons::icon(Icon::ChevronDown, 12.0, tokens.text_muted),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 6])
+            .style(theme::chrome_ghost_button)
+            .on_press(Message::ToggleOrchestratorMenu)
+            .into(),
+            None => ui_text("Nenhum agente encontrado no PATH", tokens)
+                .size(12)
+                .color(tokens.text_muted)
+                .into(),
+        };
+        let header = row![title_col, selector]
+            .spacing(12)
+            .align_y(Alignment::Start);
+
+        let mut body = column![header].spacing(8).width(Length::Fill);
+        if self.orchestrator_menu_open && !available.is_empty() {
+            let mut list = column![].spacing(2).align_x(Alignment::End);
+            for p in &available {
+                let is_active = active.as_ref().is_some_and(|a| a.id == p.id);
+                let color = if is_active {
+                    tokens.accent
+                } else {
+                    tokens.text_secondary
+                };
+                list = list.push(
+                    button(ui_text(p.name.clone(), tokens).size(12).color(color))
+                        .padding([5, 8])
+                        .style(theme::chrome_ghost_button)
+                        .on_press(Message::OrchestratorProviderSelected(p.id.clone())),
+                );
+            }
+            body = body.push(
+                container(list)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Right),
+            );
+        }
+
+        let new_task: Element<'_, Message> = {
+            let label = ui_text("Nova tarefa com IA", tokens).size(12);
+            if active.is_some() {
+                button(label)
+                    .padding([8, 14])
+                    .style(theme::primary_button)
+                    .on_press(Message::OpenAgentPicker)
+                    .into()
+            } else {
+                let disabled: Element<'_, Message> = button(label)
+                    .padding([8, 14])
+                    .style(theme::primary_button)
+                    .into();
+                tooltip(
+                    disabled,
+                    container(
+                        ui_text("Instale claude, codex, gemini ou agy no PATH", tokens).size(11),
+                    )
+                    .padding([4, 8])
+                    .style(theme::tooltip_box),
+                    tooltip::Position::Bottom,
+                )
+                .into()
+            }
+        };
+        let empty = container(
+            column![
+                ui_text(
+                    "Escolha um agente para iniciar uma execução. O grafo de execução permanece disponível na próxima etapa.",
+                    tokens,
+                )
+                .size(12)
+                .color(tokens.text_muted),
+                new_task,
+            ]
+            .spacing(12)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill);
+
+        container(column![body, empty].spacing(8))
             .width(Length::Fill)
             .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .padding(24)
+            .padding([20, 24])
             .into()
     }
 
