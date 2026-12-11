@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-11
+
+### Added
+- **Busca no scrollback do terminal (fatia 18)**: `Ctrl+F` abre uma barra de busca discreta sobre o grid do terminal (abaixo das abas do painel), pesquisando todo o scrollback da sessao com destaque de todas as ocorrencias (a atual em acento quase opaco, as demais em fundo neutro discreto), contador `3/17`, Enter/Shift+Enter navegando e rolando ate a linha (expandindo blocos recolhidos no modo blocos) e Esc restaurando a posicao de scroll original. Busca leve o suficiente para 5 mil linhas em menos de 100 ms. Em telas alternativas (vim, less) a busca abre com `Ctrl+Shift+F`.
+
+### Fixed
+- **Orquestrador, waterfall (fatia 17)**: linha do tempo em cascata desenhada em widget proprio, com rolagem vertical e passo fixo de 16 px.
+
 ## [0.15.0] - 2026-12-11
 
 ### Added
