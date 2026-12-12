@@ -5,7 +5,8 @@ Status: proposta para decisão do Caio. Nada foi alterado no CI. A implementaç�
 ## Situação atual
 
 - O job `Build Windows (orbit.exe)` em `.github/workflows/ci.yml` gera um `orbit.exe` sem assinatura, e o job `release` publica esse arquivo como `orbit-windows-x86_64.exe`.
-- O repositório é público, com licença MIT, e pertence a uma conta pessoal do GitHub (não a uma organização).
+- O repositório é público e open source, com licença MIT (o arquivo `LICENSE` está na raiz desde o PR #19), e pertence a uma conta pessoal do GitHub (não a uma organização).
+- Já existe um PR aberto para publicar o Orbit no Winget: microsoft/winget-pkgs #504856.
 - Sem assinatura, o Windows mostra "O Windows protegeu o computador" e a pessoa precisa clicar em "Executar assim mesmo". A reputação começa do zero a cada versão. No Windows 11 com Controle Inteligente de Aplicativos ligado, um executável sem assinatura e sem reputação pode ser bloqueado de vez.
 
 ## O que a assinatura resolve e o que não resolve
@@ -37,15 +38,25 @@ Preços de lista consultados em dezembro de 2026, em dólar, sem impostos. Podem
 - **Certum Open Source:** compra, envio de documento pessoal e ativação do SimplySign com o aplicativo de celular. Assinar no CI exige contornar o código do celular, o que não é um uso documentado pela Certum.
 - **SignPath Foundation:** pedido de adesão analisado pela fundação. As regras que li incluem: licença aprovada pela OSI sem dupla licença comercial (MIT serve); binário compilado a partir do código fonte no CI; todos os mantenedores com autenticação de dois fatores e papéis definidos (autor, revisor, aprovador); uma seção "Code signing policy" no site ou README do projeto citando a SignPath e a política de privacidade; aprovação manual de cada versão; metadados de nome e versão no executável. A fundação decide se aceita o projeto.
 - **Microsoft Store:** conta individual gratuita, empacotar o Orbit como MSIX (com `runFullTrust`, porque o app abre shells e lê arquivos do usuário), página da loja com descrição e classificação etária, e certificação a cada atualização. O verificador de atualização embutido (`update_check.rs` e `update_install.rs`) precisaria ficar desligado na versão da loja, porque a loja cuida disso.
-- **Winget:** manifesto YAML com URL e hash do executável do GitHub Release, enviado como PR ao winget-pkgs. Não assina o binário. A instalação pelo winget não passa pelo navegador, mas não encontrei documentação dizendo que ela evita o SmartScreen ou o Controle Inteligente de Aplicativos, então isso precisa ser testado.
+- **Winget:** manifesto YAML com URL e hash do executável do GitHub Release, enviado como PR ao winget-pkgs. O primeiro PR (#504856) já está aberto; as versões seguintes podem ser enviadas por automação no job de release. Não assina o binário. A instalação pelo winget não passa pelo navegador, mas não encontrei documentação dizendo que ela evita o SmartScreen ou o Controle Inteligente de Aplicativos, então isso precisa ser testado.
 
 ## Recomendação
 
-1. **Pedir adesão à SignPath Foundation.** É grátis, assina no GitHub Actions e cabe num projeto MIT público. O custo é organizacional: a seção de política de assinatura no README (que o ciclo mantém) e um clique de aprovação por versão. O editor mostrado no Windows será "SignPath Foundation", não o nome do Caio, o que também evita expor o nome completo no executável.
+1. **Pedir adesão à SignPath Foundation.** É o caminho viável agora: o projeto é open source, a licença MIT é aprovada pela OSI e já está declarada no arquivo `LICENSE`. É grátis e assina no GitHub Actions. O custo é organizacional: a seção de política de assinatura no README (que o ciclo mantém) e um clique de aprovação por versão. O editor mostrado no Windows será "SignPath Foundation", não o nome do Caio, o que também evita expor o nome completo no executável.
 2. **Se a SignPath recusar ou demorar:** SSL.com IV com eSigner, por volta de US$ 370 por ano, é o caminho pago mais simples que assina sem intervenção no CI. A Certum sai mais barata, mas obriga a assinar à mão a cada versão.
-3. **Em paralelo e de graça:** publicar no winget para facilitar a instalação, e avaliar a Microsoft Store mais tarde, porque ela é a única opção que tira o aviso por completo, mas exige empacotar em MSIX e manter um build separado sem o atualizador próprio.
+3. **Em paralelo e de graça:** acompanhar o PR do winget (#504856) até ser aceito e automatizar as próximas versões, e avaliar a Microsoft Store mais tarde, porque ela é a única opção que tira o aviso por completo, mas exige empacotar em MSIX e manter um build separado sem o atualizador próprio.
 
 Azure Artifact Signing seria a melhor relação custo e esforço se o Caio passar a publicar por uma empresa num dos países atendidos, ou se a Microsoft ampliar a lista de países.
+
+## Checklist para pedir a SignPath Foundation
+
+- [x] Licença aprovada pela OSI, sem dupla licença comercial (MIT, arquivo `LICENSE`).
+- [x] Repositório público com o código fonte completo.
+- [x] Binário do Windows gerado a partir do código no GitHub Actions (job `Build Windows (orbit.exe)`).
+- [ ] Autenticação de dois fatores na conta do GitHub de cada mantenedor.
+- [ ] Seção "Code signing policy" no README citando a SignPath Foundation, quem aprova as versões e a política de privacidade (o README é mantido pelo ciclo, então essa seção entra por lá).
+- [x] Nome do produto e descrição nos metadados do `orbit.exe` (já gravados pelo `apps/orbit/build.rs` com `winresource`; a versão vem do Cargo.toml).
+- [ ] Enviar o formulário de adesão no site da SignPath Foundation.
 
 ## O que muda no CI depois da escolha
 
