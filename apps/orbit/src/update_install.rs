@@ -103,8 +103,11 @@ fn write_stream(
     validate_download(done, &head, expected_size)
 }
 
-/// Conteudo do `orbit-update.cmd`: espera o exe destravar (o `move` falha enquanto
-/// o app roda), troca o exe e relanca.
+/// Conteudo do `orbit-update.cmd`: espera o app sair, troca o exe e relanca.
+///
+/// O Windows deixa renomear um exe em execucao, mas nao abri-lo para escrita. Por
+/// isso o laco testa a abertura para escrita (`>>` sem gravar nada) e so depois
+/// faz o `move`. Nao depende de PID nem de parsing do `tasklist`.
 pub fn build_update_script(current_exe: &Path, new_exe: &Path) -> String {
     let cur = current_exe.display();
     let new = new_exe.display();
@@ -115,11 +118,9 @@ set /a tries=0\r\n\
 :wait\r\n\
 set /a tries+=1\r\n\
 if %tries% gtr 60 goto fail\r\n\
-move /y \"{cur}\" \"{cur}.old\" >nul 2>nul\r\n\
-if errorlevel 1 (\r\n\
-  timeout /t 1 /nobreak >nul\r\n\
-  goto wait\r\n\
-)\r\n\
+2>nul (>>\"{cur}\" (call )) || (timeout /t 1 /nobreak >nul & goto wait)\r\n\
+move /y \"{cur}\" \"{cur}.old\" >nul\r\n\
+if errorlevel 1 goto fail\r\n\
 copy /y \"{new}\" \"{cur}\" >nul\r\n\
 if errorlevel 1 (\r\n\
   move /y \"{cur}.old\" \"{cur}\" >nul\r\n\
@@ -258,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn script_waits_for_unlock_without_pid_matching() {
+    fn script_waits_for_write_unlock_without_pid_matching() {
         let s = build_update_script(
             Path::new(r"C:\Orbit\orbit.exe"),
             Path::new(r"C:\Temp\orbit-update-0.26.0.exe"),
@@ -271,14 +272,18 @@ mod tests {
         let mv = "move /y \"C:\\Orbit\\orbit.exe\" \"C:\\Orbit\\orbit.exe.old\"";
         let mv_at = s.find(mv).unwrap();
         let wait_at = s.find(":wait").unwrap();
-        let goto_wait = s.find("goto wait").unwrap();
+        let lock = s
+            .find("2>nul (>>\"C:\\Orbit\\orbit.exe\" (call )) || (timeout /t 1 /nobreak >nul & goto wait)")
+            .unwrap();
         let cp = s.find("copy /y").unwrap();
         let restore = s
             .find("move /y \"C:\\Orbit\\orbit.exe.old\" \"C:\\Orbit\\orbit.exe\"")
             .unwrap();
         let start = s.find("start \"\"").unwrap();
         let del = s.find("del /f /q \"C:\\Orbit\\orbit.exe.old\"").unwrap();
-        assert!(wait_at < mv_at && mv_at < goto_wait && goto_wait < cp);
+        // espera a trava de escrita antes do move; move falho vai para :fail
+        assert!(wait_at < lock && lock < mv_at && mv_at < cp);
+        assert!(s[mv_at..cp].contains("if errorlevel 1 goto fail"));
         assert!(cp < restore && restore < start && start < del);
         assert!(s.contains(r"C:\Temp\orbit-update-0.26.0.exe"));
         // :fail relanca o exe atual
