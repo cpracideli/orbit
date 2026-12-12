@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-12
+
+### Added
+- **Baixar e instalar a nova versao (fatia 38)**: quando ha uma release mais nova, o aviso na barra de status ganha um botao de acento que baixa o asset `orbit-windows-x86_64.exe` com progresso, valida tamanho e cabecalho PE e troca o executavel por um script `.cmd` desanexado, com aviso discreto de progresso e de falha. A instalacao nao interrompe o app em execucao antes da hora e restaura o executavel antigo se algo der errado.
+
+### Fixed
+- **Script de atualizacao espera o exe destravar (fatia 39)**: o `.cmd` de troca deixa de procurar o PID no `tasklist` e passa a esperar o executavel liberar a trava de escrita antes de renomear para `.old`, sem risco de casar digitos de outros processos. Mantem o limite de 60 tentativas de 1 s; se o exe nao liberar, relanca a versao atual sem atualizar.
+
 ## [0.25.0] - 2026-12-12
 
 ### Added
