@@ -71,8 +71,8 @@ impl Group {
         match self {
             Group::Conflicts => "Conflitos",
             Group::Staged => "Preparadas",
-            Group::Unstaged => "Alteracoes",
-            Group::Untracked => "Nao rastreados",
+            Group::Unstaged => "Alterações",
+            Group::Untracked => "Não rastreados",
         }
     }
 
@@ -357,7 +357,7 @@ impl GitPanel {
             }),
             |result| {
                 Msg::OpDone(
-                    result.unwrap_or_else(|| Err(GitError::Failed("Operacao interrompida".into()))),
+                    result.unwrap_or_else(|| Err(GitError::Failed("Operação interrompida".into()))),
                 )
             },
         )
@@ -421,7 +421,7 @@ impl GitPanel {
         let header = self.view_header(tokens, mono);
 
         let body: Element<'_, Msg> = match &self.status {
-            None => muted_line("Lendo o repositorio...", tokens).into(),
+            None => muted_line("Lendo o repositório...", tokens).into(),
             Some(Err(err)) => self.view_error(err, tokens, mono),
             Some(Ok(status)) => row![
                 container(
@@ -645,7 +645,7 @@ impl GitPanel {
         if status.truncated {
             list = list.push(
                 container(muted_line(
-                    "Lista cortada: ha mais arquivos do que o painel mostra.",
+                    "Lista cortada: há mais arquivos do que o painel mostra.",
                     tokens,
                 ))
                 .padding([8, 6]),
@@ -723,7 +723,7 @@ impl GitPanel {
     ) -> Element<'a, Msg> {
         let Some(sel) = &self.selected else {
             let msg = if status.is_clean() {
-                "Arvore de trabalho limpa"
+                "Árvore de trabalho limpa"
             } else {
                 "Selecione um arquivo"
             };
@@ -755,7 +755,7 @@ impl GitPanel {
         head = head.push(
             text(match sel.side {
                 DiffSide::Staged => "Preparado",
-                DiffSide::Unstaged => "Arvore de trabalho",
+                DiffSide::Unstaged => "Árvore de trabalho",
                 DiffSide::Untracked => "Novo arquivo",
             })
             .font(tokens.font_regular())
@@ -766,9 +766,9 @@ impl GitPanel {
         let body: Element<'a, Msg> = match &self.diff {
             None => muted_line("Carregando diff...", tokens).into(),
             Some(Err(err)) => muted_line(err.to_string(), tokens).into(),
-            Some(Ok(diff)) if diff.binary => muted_line("Arquivo binario", tokens).into(),
+            Some(Ok(diff)) if diff.binary => muted_line("Arquivo binário", tokens).into(),
             Some(Ok(diff)) if diff.is_empty() => {
-                muted_line("Sem diferencas de conteudo", tokens).into()
+                muted_line("Sem diferenças de conteúdo", tokens).into()
             }
             Some(Ok(diff)) => view_diff_lines(diff, tokens, mono),
         };
@@ -859,7 +859,7 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
     if diff.truncated || rendered > shown {
         col = col.push(
             container(muted_line(
-                "Diff grande: so o inicio aparece aqui. Use git diff no terminal para ver tudo.",
+                "Diff grande: só o início aparece aqui. Use git diff no terminal para ver tudo.",
                 tokens,
             ))
             .padding([8, 8]),

@@ -67,7 +67,7 @@ impl ChangeKind {
             Self::Renamed => "Renomeado",
             Self::Copied => "Copiado",
             Self::Unmerged => "Em conflito",
-            Self::Untracked => "Nao rastreado",
+            Self::Untracked => "Não rastreado",
         }
     }
 }
@@ -479,7 +479,7 @@ pub fn untracked_diff(
     let probe = &bytes[..bytes.len().min(8 * 1024)];
     if probe.contains(&0) {
         diff.binary = true;
-        diff.lines.push(meta("Arquivo binario"));
+        diff.lines.push(meta("Arquivo binário"));
         return diff;
     }
     let text = String::from_utf8_lossy(bytes);
@@ -522,8 +522,8 @@ pub enum GitError {
 impl fmt::Display for GitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotInstalled => f.write_str("git nao encontrado no PATH"),
-            Self::NotARepository => f.write_str("Esta pasta nao esta em um repositorio git"),
+            Self::NotInstalled => f.write_str("git não encontrado no PATH"),
+            Self::NotARepository => f.write_str("Esta pasta não está em um repositório git"),
             Self::Failed(msg) => f.write_str(msg),
         }
     }
