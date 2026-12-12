@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-12
+
+### Added
+- **Copiar bloco como Markdown (fatia 40)**: o menu do bloco e as acoes da paleta (com e sem mascarar) copiam comando e saida como um bloco `console` valido, com cwd, duracao e codigo de saida na legenda, prontos para colar no Azure DevOps ou no Teams. Antes de copiar, segredos comuns sao mascarados: PAT do Azure DevOps, tokens `ghp_`/`sk-`/`AIza`, `Bearer`, `password=` e credenciais em URL. `Ctrl+Shift+C` copia o bloco focado quando nao ha selecao.
+- **Atalho `Ctrl+Shift+P` para o painel de processos (fatia 41)**: o painel Processos abre direto pelo teclado, e o atalho aparece na paleta Ctrl+K ao lado do comando.
+
 ## [0.26.0] - 2026-12-12
 
 ### Added
