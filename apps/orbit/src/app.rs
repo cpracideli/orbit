@@ -10259,7 +10259,7 @@ impl OrbitApp {
                         RemoteMessage::AgentStatus {
                             session_id: session_id.to_string(),
                             status: RemoteAgentStatus::Running,
-                            detail: Some("Agent session started".to_string()),
+                            detail: Some("Sessão do agente iniciada".to_string()),
                         },
                     ),
                     Err(message) => self.send_remote_message(
@@ -10340,7 +10340,10 @@ impl OrbitApp {
             {
                 workspace.remove_session(session_id);
             }
-            return Err(format!("Could not start agent '{}'.", kind.binary()));
+            return Err(format!(
+                "Não foi possível iniciar o agente '{}'.",
+                kind.binary()
+            ));
         }
         self.workspace_tabs
             .entry(workspace_id)
@@ -10565,11 +10568,11 @@ impl OrbitApp {
             return Task::none();
         };
         self.block_notice = Some(if !mask {
-            "Copied as Markdown (unmasked)".to_string()
+            "Copiado como Markdown (sem mascarar)".to_string()
         } else if masked > 0 {
-            format!("Copied as Markdown ({masked} secret(s) masked)")
+            format!("Copiado como Markdown ({masked} segredo(s) mascarado(s))")
         } else {
-            "Copied as Markdown".to_string()
+            "Copiado como Markdown".to_string()
         });
         iced::clipboard::write(md)
     }
