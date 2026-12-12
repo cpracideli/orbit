@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-12
+
+### Added
+- **Aviso de nova versao e verificacao de atualizacoes (fatia 37)**: ao abrir, o app consulta a API de GitHub Releases em thread propria (timeout curto, sem travar a UI) e, quando ha versao mais nova, mostra um aviso discreto em texto na cor de acento na barra de status; clicar abre a pagina da release no navegador. O comando "Verificar atualizacoes", na paleta Ctrl+K, roda a mesma checagem sob demanda e devolve o resultado por alguns segundos. Sem download ou instalacao automatica nesta versao; pode ser desligado com `ORBIT_NO_UPDATE_CHECK`.
+- **Progresso de comando via OSC 9;4 (fatia 36)**: o terminal interpreta a sequencia de progresso emissoras por winget, cargo, Claude Code e scripts (estados normal, erro, indeterminado e pausado, com percentual opcional) e desenha uma linha fina de 2px sob a aba e no rodape do bloco em execucao, sem alterar o layout.
+
 ## [0.24.0] - 2026-12-12
 
 ### Added
