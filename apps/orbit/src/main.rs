@@ -33,6 +33,7 @@ mod remote;
 mod remote_settings;
 mod settings_ui;
 mod shortcuts;
+mod snippet_runner;
 mod tabs;
 mod terminal;
 mod theme;
