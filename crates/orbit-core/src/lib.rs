@@ -6,6 +6,7 @@ pub mod agent_worktree;
 pub mod background;
 pub mod command_history;
 pub mod config_reload;
+pub mod custom_agents;
 pub mod git;
 pub mod links;
 pub mod lsp;
@@ -324,6 +325,9 @@ pub struct Session {
     /// Model and effort picked for this agent tab; default = CLI default.
     #[serde(default)]
     pub agent_options: agent_options::AgentRunOptions,
+    /// Id do agente cadastrado em Configurações > Agentes que esta aba roda.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_agent: Option<String>,
     pub cwd: PathBuf,
     pub blocks: Vec<CommandBlock>,
     pub active_block_id: Option<BlockId>,
@@ -344,6 +348,7 @@ impl Session {
             kind,
             agent_kind: None,
             agent_options: Default::default(),
+            custom_agent: None,
             cwd: cwd.into(),
             blocks: Vec::new(),
             active_block_id: None,
@@ -363,6 +368,7 @@ impl Session {
             kind: SessionKind::Agent,
             agent_kind: Some(agent_kind),
             agent_options: Default::default(),
+            custom_agent: None,
             cwd: cwd.into(),
             blocks: Vec::new(),
             active_block_id: None,
@@ -524,6 +530,15 @@ impl Workspace {
 
     pub fn add_agent_session(&mut self, agent_kind: AgentKind) -> SessionId {
         let session = Session::new_agent(self.id, agent_kind, self.cwd.clone());
+        let id = session.id;
+        self.sessions.push(session);
+        id
+    }
+
+    /// Aba de um agente cadastrado pelo usuário (`custom_agents`).
+    pub fn add_custom_agent_session(&mut self, agent_id: &str, name: &str) -> SessionId {
+        let mut session = Session::new(self.id, name, SessionKind::Agent, self.cwd.clone());
+        session.custom_agent = Some(agent_id.to_string());
         let id = session.id;
         self.sessions.push(session);
         id

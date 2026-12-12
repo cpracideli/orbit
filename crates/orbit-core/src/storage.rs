@@ -127,6 +127,9 @@ pub struct AppConfig {
     /// Save each shell tab's screen and history on exit and show it again on reopen.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub restore_scrollback: bool,
+    /// Agentes CLI cadastrados em Configurações > Agentes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_agents: Vec<crate::custom_agents::CustomAgent>,
 }
 
 fn default_true() -> bool {
@@ -248,6 +251,7 @@ impl Default for AppConfig {
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
+            custom_agents: Vec::new(),
         }
     }
 }
@@ -529,6 +533,7 @@ pub struct PersistedSession {
     pub kind: SessionKind,
     pub agent_kind: Option<AgentKind>,
     pub agent_options: crate::agent_options::AgentRunOptions,
+    pub custom_agent: Option<String>,
     pub cwd: PathBuf,
     pub display_mode: DisplayMode,
     pub blocks: Vec<PersistedBlock>,
@@ -542,6 +547,7 @@ impl Default for PersistedSession {
             kind: SessionKind::Shell,
             agent_kind: None,
             agent_options: Default::default(),
+            custom_agent: None,
             cwd: PathBuf::from("."),
             display_mode: DisplayMode::Blocks,
             blocks: Vec::new(),
@@ -1283,6 +1289,7 @@ host = "-oProxyCommand=x"
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
+            custom_agents: Vec::new(),
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1339,6 +1346,7 @@ host = "-oProxyCommand=x"
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
+            custom_agents: Vec::new(),
         }
         .sanitized();
         assert_eq!(extreme_low.orchestrator_provider, None);
@@ -1533,6 +1541,7 @@ theme = "dark"
                                 kind: SessionKind::Shell,
                                 agent_kind: None,
                                 agent_options: Default::default(),
+                                custom_agent: None,
                                 cwd: PathBuf::from("/home/dev/orbit"),
                                 display_mode: DisplayMode::Blocks,
                                 blocks: persisted_blocks,
@@ -1543,6 +1552,7 @@ theme = "dark"
                                 kind: SessionKind::Agent,
                                 agent_kind: Some(AgentKind::Claude),
                                 agent_options: Default::default(),
+                                custom_agent: None,
                                 cwd: PathBuf::from("/home/dev/orbit"),
                                 display_mode: DisplayMode::Raw,
                                 blocks: Vec::new(),
@@ -1576,6 +1586,7 @@ theme = "dark"
                             kind: SessionKind::Shell,
                             agent_kind: None,
                             agent_options: Default::default(),
+                            custom_agent: None,
                             cwd: PathBuf::from("/home/dev/docs"),
                             display_mode: DisplayMode::Raw,
                             blocks: Vec::new(),
@@ -1760,6 +1771,7 @@ theme = "dark"
                             kind: SessionKind::Shell,
                             agent_kind: None,
                             agent_options: Default::default(),
+                            custom_agent: None,
                             cwd: PathBuf::from("/home/dev/orbit"),
                             display_mode: DisplayMode::Blocks,
                             blocks: Vec::new(),
