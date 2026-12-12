@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-11
+
+### Added
+- **Autocomplete de arquivos com @ no compositor (fatia 30)**: digitar `@` no compositor de prompt abre uma lista com até 6 caminhos do workspace; Up/Down navegam (com wrap), Enter/Tab inserem `@caminho ` e Esc fecha só a lista. Coleta síncrona com limites de 5000 entradas e 200 arquivos.
+- **Colar imagem e rascunho persistente no compositor (fatia 31)**: Ctrl+V/Shift+Insert com uma imagem na área de transferência grava um PNG único em `temp_dir` e insere o caminho absoluto entre aspas; o rascunho passa a ser salvo em `<config>/drafts/<id>.txt` (gravação atômica) e removido ao enviar ou esvaziar.
+
+### Fixed
+- Faixa escura vertical na borda direita da lista de sugestões do compositor: a sombra do cartão da lista saiu e a lista voltou a alinhar com o cartão do editor.
 ## [0.21.0] - 2026-12-11
 
 ### Added
