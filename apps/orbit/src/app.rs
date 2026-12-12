@@ -208,6 +208,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             keywords: "background wallpaper papel de parede opacidade",
         },
         E {
+            section: A,
+            label: "Barra de abas vertical",
+            description: "Abas numa coluna à esquerda em vez da barra superior.",
+            keywords: "abas tabs vertical lateral coluna esquerda",
+        },
+        E {
             section: T,
             label: "Shell padrão",
             description: "Usado em novas abas, splits e workspaces.",
