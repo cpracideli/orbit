@@ -183,6 +183,7 @@ pub enum Message {
     PreviewThemeExit(String),
     ReloadThemesNow,
     ThemeWatchTick,
+    ConfigWatchTick,
     /// Sincroniza texto com o LSP (debounce) e atualiza diagnosticos.
     LspTick,
     LspToggleList,
@@ -407,6 +408,7 @@ pub struct OrbitApp {
     config: AppConfig,
     theme_catalog: ThemeCatalog,
     theme_watcher: ThemeWatcher,
+    config_watcher: orbit_core::config_reload::ConfigWatcher,
     active_theme_id: String,
     /// Last detected OS preference (only refreshed while the "system" theme is selected).
     os_dark: bool,
@@ -534,6 +536,8 @@ impl OrbitApp {
         let themes_dir = storage.themes_dir();
         let theme_catalog = ThemeCatalog::load_or_seed(&themes_dir);
         let theme_watcher = ThemeWatcher::new(&themes_dir);
+        let config_watcher =
+            orbit_core::config_reload::ConfigWatcher::new(storage.config_dir(), &themes_dir);
         let (link_detector, _link_warnings) = LinkDetector::load_or_seed(&storage.links_path());
         let os_dark = if config.theme.is_system() {
             orbit_core::system_prefers_dark()
@@ -693,6 +697,7 @@ impl OrbitApp {
             config,
             theme_catalog,
             theme_watcher,
+            config_watcher,
             active_theme_id,
             os_dark,
             active_theme_name,
@@ -866,7 +871,10 @@ impl OrbitApp {
         let theme_watch_sub =
             iced::time::every(StdDuration::from_millis(1000)).map(|_| Message::ThemeWatchTick);
 
-        let mut subs = vec![pty_sub, event_sub, theme_watch_sub];
+        let config_watch_sub =
+            iced::time::every(StdDuration::from_millis(200)).map(|_| Message::ConfigWatchTick);
+
+        let mut subs = vec![pty_sub, event_sub, theme_watch_sub, config_watch_sub];
         if self.config.theme.is_system() {
             subs.push(
                 iced::time::every(StdDuration::from_secs(3)).map(|_| Message::SystemThemeTick),
@@ -1420,6 +1428,15 @@ impl OrbitApp {
                     if term.has_running_block() {
                         term.invalidate_cache();
                     }
+                }
+            }
+            Message::ConfigWatchTick => {
+                let trigger = self.config_watcher.poll();
+                if trigger.themes {
+                    self.reload_themes_from_disk();
+                }
+                if trigger.config {
+                    self.reload_config_from_disk();
                 }
             }
             Message::ThemeEditor(editor_msg) => {
@@ -8360,6 +8377,39 @@ impl OrbitApp {
             _ => {
                 self.clear_theme_preview();
             }
+        }
+    }
+
+    /// Re-read `config.toml` after an external edit. Invalid files keep the running config and
+    /// show a notice with the offending line.
+    fn reload_config_from_disk(&mut self) {
+        use orbit_core::config_reload::{evaluate_reload, ReloadOutcome};
+        let raw = match std::fs::read_to_string(self.storage.config_path()) {
+            Ok(raw) => raw,
+            Err(_) => return,
+        };
+        match evaluate_reload(&raw, &self.config) {
+            ReloadOutcome::Unchanged => self.clear_config_error_notice(),
+            ReloadOutcome::Rejected(err) => self.block_notice = Some(err.to_string()),
+            ReloadOutcome::Applied(next) => {
+                self.clear_config_error_notice();
+                self.config = *next;
+                if self.config.theme.is_system() {
+                    self.os_dark = orbit_core::system_prefers_dark();
+                }
+                self.preview_theme_id = None;
+                self.apply_config_live(true);
+            }
+        }
+    }
+
+    fn clear_config_error_notice(&mut self) {
+        if self
+            .block_notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("config.toml invalido"))
+        {
+            self.block_notice = None;
         }
     }
 
