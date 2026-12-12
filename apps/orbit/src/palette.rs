@@ -51,6 +51,7 @@ pub enum Command {
     CreateNote,
     OpenProjectLinks,
     ReloadLinkRules,
+    CheckForUpdates,
     OpenProjectLink { name: String, url: String },
     RunProjectTask { name: String, command: String },
     OpenWorkspaceFile { path: PathBuf, line: Option<usize> },
@@ -89,6 +90,13 @@ impl StaticCommand {
 }
 
 const STATIC_COMMANDS: &[StaticCommand] = &[
+    StaticCommand {
+        command: Command::CheckForUpdates,
+        title: "Verificar atualizações",
+        category: "Actions",
+        shortcut: None,
+        keywords: "update atualizar atualizacoes versao release nova version check",
+    },
     StaticCommand {
         command: Command::NewTab,
         title: "New Tab",

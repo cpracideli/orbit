@@ -22,6 +22,7 @@ mod tabs;
 mod terminal;
 mod theme;
 mod theme_editor;
+mod update_check;
 mod window_chrome;
 
 use app::OrbitApp;

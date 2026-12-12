@@ -253,6 +253,12 @@ pub enum Message {
     ScrollbackPicked(Option<PathBuf>, String),
     ScrollbackSaved(Result<PathBuf, String>),
     NoticeDismiss,
+    UpdateChecked {
+        manual: bool,
+        status: crate::update_check::UpdateStatus,
+    },
+    UpdateOpenRelease,
+    UpdateNoticeClear(u64),
     EditorToggleFind,
     EditorCloseFind,
     EditorFindQueryChanged(String),
@@ -470,6 +476,11 @@ pub struct OrbitApp {
     session_counter: usize,
     default_display_mode: DisplayMode,
     block_notice: Option<String>,
+    /// Nova versao detectada: (versao, url da release).
+    update_available: Option<(String, String)>,
+    /// Retorno temporario da verificacao manual na barra de status.
+    update_notice: Option<String>,
+    update_notice_gen: u64,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
     agent_trackers: HashMap<SessionId, AgentStateMachine>,
@@ -751,6 +762,9 @@ impl OrbitApp {
             session_counter,
             default_display_mode: DisplayMode::Blocks,
             block_notice: None,
+            update_available: None,
+            update_notice: None,
+            update_notice_gen: 0,
             palette,
             detected_agents,
             agent_trackers: HashMap::new(),
@@ -811,11 +825,21 @@ impl OrbitApp {
             app.lsp_open_file(file_id, root);
         }
         app.sync_terminal_focus();
-        let startup_task = Task::batch([
+        let mut startup_tasks = vec![
             app.spawn_background_decode_task(),
             window::get_oldest().map(Message::MainWindowResolved),
-        ]);
+        ];
+        if !cfg!(test) && std::env::var_os(crate::update_check::DISABLE_ENV).is_none() {
+            startup_tasks.push(Self::update_check_task(false));
+        }
+        let startup_task = Task::batch(startup_tasks);
         (app, startup_task)
+    }
+
+    fn update_check_task(manual: bool) -> Task<Message> {
+        Task::perform(crate::update_check::check_async(), move |status| {
+            Message::UpdateChecked { manual, status }
+        })
     }
 
     pub fn title(&self) -> String {
@@ -1736,6 +1760,36 @@ impl OrbitApp {
             }
             Message::ScrollbackPicked(None, _) => {}
             Message::NoticeDismiss => self.block_notice = None,
+            Message::UpdateChecked { manual, status } => {
+                use crate::update_check::UpdateStatus;
+                match status {
+                    UpdateStatus::Available { version, url } => {
+                        self.update_available = Some((version, url));
+                        self.update_notice = None;
+                    }
+                    UpdateStatus::UpToDate if manual => {
+                        self.update_available = None;
+                        return self.flash_update_notice("Você está na versão mais recente");
+                    }
+                    UpdateStatus::Failed if manual => {
+                        return self.flash_update_notice("Não foi possível verificar atualizações");
+                    }
+                    UpdateStatus::UpToDate | UpdateStatus::Failed => {}
+                }
+            }
+            Message::UpdateOpenRelease => {
+                let url = self
+                    .update_available
+                    .as_ref()
+                    .map(|(_, url)| url.clone())
+                    .unwrap_or_else(|| crate::update_check::RELEASES_URL.to_string());
+                self.open_web_url(&url, false);
+            }
+            Message::UpdateNoticeClear(generation) => {
+                if generation == self.update_notice_gen {
+                    self.update_notice = None;
+                }
+            }
             Message::ScrollbackSaved(Ok(path)) => {
                 let name = path
                     .file_name()
@@ -3933,6 +3987,23 @@ impl OrbitApp {
         let active_agents = running_agents + waiting_agents;
 
         let mut right_group = row![].spacing(14).align_y(Alignment::Center);
+        if let Some(notice) = self.update_notice.as_deref() {
+            right_group = right_group.push(status_text(notice.to_string()));
+        }
+        if let Some((version, _)) = self.update_available.as_ref() {
+            right_group = right_group.push(
+                button(
+                    text(format!("Atualização v{version} disponível"))
+                        .size(STATUS_TEXT)
+                        .font(tokens.font_regular())
+                        .color(tokens.accent)
+                        .wrapping(Wrapping::None),
+                )
+                .padding([2, 4])
+                .style(theme::status_bar_button)
+                .on_press(Message::UpdateOpenRelease),
+            );
+        }
         if active_agents > 0 {
             right_group = right_group.push(
                 button(
@@ -3975,6 +4046,18 @@ impl OrbitApp {
             .height(Length::Fixed(STATUS_BAR_HEIGHT))
             .style(theme::status_bar_container)
             .into()
+    }
+
+    fn flash_update_notice(&mut self, msg: &str) -> Task<Message> {
+        self.update_notice = Some(msg.to_string());
+        self.update_notice_gen += 1;
+        let generation = self.update_notice_gen;
+        Task::perform(
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            },
+            move |()| Message::UpdateNoticeClear(generation),
+        )
     }
 
     fn status_bar_ai_label(&self) -> String {
@@ -8257,6 +8340,9 @@ impl OrbitApp {
             }
             Command::ReloadLinkRules => {
                 self.reload_link_rules_from_disk();
+            }
+            Command::CheckForUpdates => {
+                task = Self::update_check_task(true);
             }
             Command::OpenProjectLink { url, .. } => {
                 let external = self.modifiers.shift();
