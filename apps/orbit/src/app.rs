@@ -87,6 +87,9 @@ use orbit_remote_client::DesktopEvent;
 /// Top padding (px) inside the editor widget; the line-number gutter mirrors it.
 const EDITOR_PADDING_TOP: f32 = 10.0;
 
+/// How often changed shell screens are saved for the next launch.
+const SCROLLBACK_SAVE_INTERVAL: StdDuration = StdDuration::from_secs(60);
+
 /// Sections of the settings modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
@@ -196,6 +199,8 @@ pub enum Message {
     CursorBlinkTick,
     TestNotification,
     SetInheritCwdSplit(bool),
+    SetRestoreScrollback(bool),
+    SaveScrollbackTick,
     Noop,
 
     // Settings & Themes
@@ -583,6 +588,8 @@ pub struct OrbitApp {
     azure_project_input: String,
     pty_wakeup_tx: Arc<Mutex<Option<mpsc::UnboundedSender<()>>>>,
     remote: RemoteState,
+    /// Cursor position of each shell session at its last scrollback save.
+    scrollback_saved: HashMap<SessionId, (i64, usize)>,
 }
 
 struct PendingSessionRestore {
@@ -970,6 +977,7 @@ impl OrbitApp {
             azure_project_input: String::new(),
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
             remote,
+            scrollback_saved: HashMap::new(),
         };
 
         app.refresh_active_workspace_links_state();
@@ -983,6 +991,7 @@ impl OrbitApp {
                             term.restore_blocks(item.blocks);
                         }
                     }
+                    app.restore_session_scrollback(item.session_id);
                 }
                 SessionKind::Agent => {
                     app.restore_agent_runtime(item.session_id, item.agent_kind, item.cwd);
@@ -1115,6 +1124,11 @@ impl OrbitApp {
         }
         if !self.lsp_files.is_empty() {
             subs.push(iced::time::every(StdDuration::from_millis(500)).map(|_| Message::LspTick));
+        }
+        if self.config.restore_scrollback && !self.terminals.is_empty() {
+            subs.push(
+                iced::time::every(SCROLLBACK_SAVE_INTERVAL).map(|_| Message::SaveScrollbackTick),
+            );
         }
         if self.native_browser.is_running() {
             subs.push(
@@ -1608,6 +1622,19 @@ impl OrbitApp {
             Message::TestNotification => {
                 crate::notify::deliver(crate::notify::sample());
             }
+            Message::SetRestoreScrollback(on) => {
+                if self.config.restore_scrollback != on {
+                    self.config.restore_scrollback = on;
+                    self.persist_config();
+                    if on {
+                        self.save_scrollbacks(false);
+                    } else {
+                        self.scrollback_saved.clear();
+                        let _ = self.storage.clear_scrollbacks();
+                    }
+                }
+            }
+            Message::SaveScrollbackTick => self.save_scrollbacks(true),
             Message::SetInheritCwdSplit(on) => {
                 if self.config.inherit_cwd_split != on {
                     self.config.inherit_cwd_split = on;
@@ -8078,6 +8105,21 @@ impl OrbitApp {
         let inherit_split_toggle = toggler(self.config.inherit_cwd_split)
             .size(18)
             .on_toggle(Message::SetInheritCwdSplit);
+        let restore_toggle = toggler(self.config.restore_scrollback)
+            .size(18)
+            .on_toggle(Message::SetRestoreScrollback);
+        let restore_block = column![
+            settings_ui::section_title("Sessões", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                "Restaurar o conteúdo das abas",
+                "Guarda a tela e o histórico de cada aba de shell ao fechar e mostra de novo ao reabrir. Fica só neste computador.",
+                restore_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
         let inherit_block = column![
             settings_ui::section_title("Pasta inicial", tokens),
             settings_ui::hairline(),
@@ -8425,6 +8467,7 @@ impl OrbitApp {
                 shell_section,
                 cursor_block,
                 inherit_block,
+                restore_block,
                 notify_block,
                 awake_block,
                 storage_section
@@ -10382,6 +10425,86 @@ impl OrbitApp {
         let _ = self.storage.save_config(&self.config);
     }
 
+    /// Shows the saved screen of a restored shell session above its new prompt.
+    fn restore_session_scrollback(&mut self, session_id: SessionId) {
+        if !self.config.restore_scrollback {
+            return;
+        }
+        let Some(saved) = self.storage.load_scrollback(session_id) else {
+            return;
+        };
+        if let Some(term) = self.terminals.get_mut(&session_id) {
+            term.restore_scrollback(&saved, "── sessão anterior ──");
+        }
+    }
+
+    /// Saved screens of the open shell sessions: `(changed, all ids with text)`.
+    fn collect_scrollbacks(
+        &mut self,
+        only_changed: bool,
+    ) -> (Vec<(SessionId, String)>, Vec<SessionId>) {
+        let mut changed = Vec::new();
+        let mut keep = Vec::new();
+        let shell_ids: Vec<SessionId> = self
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.sessions.iter())
+            .filter(|s| s.kind == SessionKind::Shell)
+            .map(|s| s.id)
+            .filter(|id| !self.agent_trackers.contains_key(id))
+            .collect();
+        for id in shell_ids {
+            let Some(term) = self.terminals.get(&id) else {
+                continue;
+            };
+            let emu = term.emulator();
+            let mark = (emu.cursor_abs_line(), emu.cursor_column());
+            let unchanged = self.scrollback_saved.get(&id) == Some(&mark);
+            if only_changed && unchanged {
+                if self.scrollback_saved.contains_key(&id) {
+                    keep.push(id);
+                }
+                continue;
+            }
+            match term.saved_scrollback() {
+                Some(text) => {
+                    changed.push((id, text));
+                    keep.push(id);
+                    self.scrollback_saved.insert(id, mark);
+                }
+                None => {
+                    self.scrollback_saved.remove(&id);
+                }
+            }
+        }
+        self.scrollback_saved.retain(|id, _| keep.contains(id));
+        (changed, keep)
+    }
+
+    /// Periodic save on a worker thread, so a crash loses at most one interval.
+    fn save_scrollbacks(&mut self, only_changed: bool) {
+        if !self.config.restore_scrollback {
+            return;
+        }
+        let (changed, keep) = self.collect_scrollbacks(only_changed);
+        if only_changed && changed.is_empty() {
+            return;
+        }
+        let storage = self.storage.clone();
+        std::thread::spawn(move || {
+            let _ = storage.save_scrollbacks(&changed, &keep);
+        });
+    }
+
+    /// Final save when the window closes.
+    fn save_scrollbacks_now(&mut self) {
+        if !self.config.restore_scrollback {
+            return;
+        }
+        let (changed, keep) = self.collect_scrollbacks(false);
+        let _ = self.storage.save_scrollbacks(&changed, &keep);
+    }
+
     fn persist_state(&self) {
         let snapshot = self.build_persisted_state();
         let _ = self.storage.save_state(&snapshot);
@@ -12223,6 +12346,7 @@ impl OrbitApp {
         self.pending_dirty_close = None;
         self.persist_config();
         self.persist_state();
+        self.save_scrollbacks_now();
         for pty in self.ptys.values() {
             pty.close();
         }
