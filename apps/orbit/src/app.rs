@@ -492,6 +492,9 @@ pub struct OrbitApp {
     session_counter: usize,
     default_display_mode: DisplayMode,
     block_notice: Option<String>,
+    /// Aba de terminal com transmissao de entrada ativa (broadcast). Escopo por
+    /// aba e nao persistido: ao reabrir o app comeca desligado, por seguranca.
+    broadcast_tab: Option<TabId>,
     /// Nova versao detectada: (versao, url da release).
     update_available: Option<(String, String)>,
     /// Asset do executavel Windows da release detectada.
@@ -547,6 +550,39 @@ struct PendingSessionRestore {
 /// otherwise (agent tab, no session) a new shell tab is opened first.
 fn needs_new_shell_tab(active_kind: Option<SessionKind>, has_pty: bool) -> bool {
     !(active_kind == Some(SessionKind::Shell) && has_pty)
+}
+
+/// Sessoes que recebem uma entrada digitada em `origin`.
+///
+/// Com a transmissao (broadcast) desligada, ativa em outra aba ou com a origem
+/// fora dos paineis da aba ativa, so a propria origem recebe. Ligada na aba
+/// ativa, recebem todos os paineis da aba com PTY vivo (so terminais: abas de
+/// arquivo/ferramenta nao tem sessoes), com a origem incluida uma unica vez.
+fn broadcast_targets(
+    broadcast_tab: Option<TabId>,
+    active_tab_id: Option<TabId>,
+    origin: SessionId,
+    pane_sessions: &[SessionId],
+    has_pty: impl Fn(SessionId) -> bool,
+) -> Vec<SessionId> {
+    let broadcasting = broadcast_tab.is_some()
+        && broadcast_tab == active_tab_id
+        && pane_sessions.contains(&origin);
+    if !broadcasting {
+        return vec![origin];
+    }
+    let mut targets: Vec<SessionId> = Vec::new();
+    for &sid in pane_sessions {
+        if has_pty(sid) && !targets.contains(&sid) {
+            targets.push(sid);
+        }
+    }
+    // A origem sempre recebe, mesmo se o PTY dela ja tiver encerrado (a
+    // escrita vira no-op em write_to_pty, como sem transmissao).
+    if !targets.contains(&origin) {
+        targets.insert(0, origin);
+    }
+    targets
 }
 
 impl OrbitApp {
@@ -782,6 +818,7 @@ impl OrbitApp {
             session_counter,
             default_display_mode: DisplayMode::Blocks,
             block_notice: None,
+            broadcast_tab: None,
             update_available: None,
             update_download: None,
             update_phase: UpdatePhase::Idle,
@@ -2405,20 +2442,25 @@ impl OrbitApp {
             }
             Message::ClipboardPaste(session_id, Some(text)) => {
                 if !text.is_empty() && self.terminals.contains_key(&session_id) {
-                    let mode = self
-                        .terminals
-                        .get(&session_id)
-                        .map(|t| t.emulator().mode())
-                        .unwrap_or_default();
-                    let payload = encode_paste(&text, mode);
-                    if let Some(term) = self.terminals.get_mut(&session_id) {
-                        term.scroll_to_bottom();
-                        term.clear_selection();
+                    // Colar tambem transmite com o broadcast ligado; cada alvo
+                    // codifica o paste conforme o modo do proprio terminal
+                    // (ex.: bracketed paste ligado so em alguns paineis).
+                    for target in self.broadcast_targets_for(session_id) {
+                        let mode = self
+                            .terminals
+                            .get(&target)
+                            .map(|t| t.emulator().mode())
+                            .unwrap_or_default();
+                        let payload = encode_paste(&text, mode);
+                        if let Some(term) = self.terminals.get_mut(&target) {
+                            term.scroll_to_bottom();
+                            term.clear_selection();
+                        }
+                        if let Some(tracker) = self.agent_trackers.get_mut(&target) {
+                            tracker.on_user_input();
+                        }
+                        self.write_to_pty(target, &payload);
                     }
-                    if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
-                        tracker.on_user_input();
-                    }
-                    self.write_to_pty(session_id, &payload);
                 }
             }
             Message::ClipboardPaste(_, None) => {}
@@ -4137,6 +4179,27 @@ impl OrbitApp {
                 .style(theme::status_bar_button)
                 .on_press(Message::OpenAgentPicker),
             );
+        }
+        // Transmissao de entrada ativa na aba atual: ponto de acento + rotulo,
+        // para nunca digitar em varios paineis sem perceber.
+        if let Some(tab) = self.active_tab() {
+            if self.broadcast_tab == Some(tab.id) && tab.is_terminal() {
+                let panes = tab
+                    .session_ids()
+                    .iter()
+                    .filter(|sid| self.ptys.contains_key(sid))
+                    .count();
+                let label = if panes > 1 {
+                    format!("Transmitindo · {panes} painéis")
+                } else {
+                    "Transmitindo".to_string()
+                };
+                right_group = right_group.push(
+                    row![status_dot(tokens.accent, 6.0), status_text(label)]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                );
+            }
         }
         if let Some(remote_item) = crate::remote_settings::status_indicator(&self.remote, tokens) {
             right_group = right_group.push(remote_item.map(Message::Remote));
@@ -8442,6 +8505,7 @@ impl OrbitApp {
             }
             Command::ClearTerminal => self.clear_active_terminal(),
             Command::SendInterrupt => self.send_interrupt_to_active(),
+            Command::ToggleBroadcastInput => self.toggle_broadcast_input(),
             Command::NewWorkspace => {
                 task = self.open_new_workspace_form();
             }
@@ -10232,6 +10296,44 @@ impl OrbitApp {
         }
     }
 
+    /// Liga/desliga a transmissao de entrada para os paineis da aba ativa.
+    /// O escopo e a aba (como o synchronize-panes do tmux): trocar de aba nao
+    /// transmite na outra, e voltar a aba retoma a transmissao.
+    fn toggle_broadcast_input(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            self.block_notice =
+                Some("Abra uma aba de terminal para transmitir entrada".to_string());
+            return;
+        };
+        if !tab.is_terminal() {
+            self.block_notice =
+                Some("Abra uma aba de terminal para transmitir entrada".to_string());
+            return;
+        }
+        let tab_id = tab.id;
+        self.broadcast_tab = if self.broadcast_tab == Some(tab_id) {
+            None
+        } else {
+            Some(tab_id)
+        };
+        self.block_notice = None;
+    }
+
+    /// Alvos de uma entrada vinda de `origin` na aba ativa (ver broadcast_targets).
+    fn broadcast_targets_for(&self, origin: SessionId) -> Vec<SessionId> {
+        let (active_tab_id, pane_sessions) = match self.active_tab() {
+            Some(tab) => (Some(tab.id), tab.session_ids()),
+            None => (None, Vec::new()),
+        };
+        broadcast_targets(
+            self.broadcast_tab,
+            active_tab_id,
+            origin,
+            &pane_sessions,
+            |sid| self.ptys.contains_key(&sid),
+        )
+    }
+
     fn clear_active_terminal(&mut self) {
         let Some(session_id) = self.active_session_id() else {
             return;
@@ -10253,15 +10355,19 @@ impl OrbitApp {
         match event {
             TerminalEvent::Input(bytes) => {
                 self.block_notice = None;
-                if let Some(term) = self.terminals.get_mut(&session_id) {
-                    term.scroll_to_bottom();
-                    term.clear_selection();
-                    term.clear_block_focus();
+                // Com a transmissao ligada na aba, a entrada vai para todos os
+                // paineis dela; desligada, so para a sessao de origem.
+                for target in self.broadcast_targets_for(session_id) {
+                    if let Some(term) = self.terminals.get_mut(&target) {
+                        term.scroll_to_bottom();
+                        term.clear_selection();
+                        term.clear_block_focus();
+                    }
+                    if let Some(tracker) = self.agent_trackers.get_mut(&target) {
+                        tracker.on_user_input();
+                    }
+                    self.write_to_pty(target, &bytes);
                 }
-                if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
-                    tracker.on_user_input();
-                }
-                self.write_to_pty(session_id, &bytes);
             }
             TerminalEvent::Copy => {
                 if let Some(text) = self
@@ -14049,6 +14155,45 @@ mod tests {
         assert!(needs_new_shell_tab(Some(SessionKind::Shell), false));
         assert!(needs_new_shell_tab(None, false));
         assert!(needs_new_shell_tab(Some(SessionKind::Agent), true));
+    }
+
+    #[test]
+    fn broadcast_targets_only_origin_when_off_or_other_tab() {
+        use super::broadcast_targets;
+        let tab = uuid::Uuid::new_v4();
+        let other_tab = uuid::Uuid::new_v4();
+        let origin = uuid::Uuid::new_v4();
+        let panes = [origin, uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+
+        // Desligado: so a origem.
+        assert_eq!(
+            broadcast_targets(None, Some(tab), origin, &panes, |_| true),
+            vec![origin]
+        );
+        // Ligado em outra aba: trocar de aba nao transmite nela.
+        assert_eq!(
+            broadcast_targets(Some(other_tab), Some(tab), origin, &panes, |_| true),
+            vec![origin]
+        );
+        // Origem fora dos paineis da aba ativa (ex.: aba de arquivo): so ela.
+        assert_eq!(
+            broadcast_targets(Some(tab), Some(tab), origin, &[], |_| true),
+            vec![origin]
+        );
+    }
+
+    #[test]
+    fn broadcast_targets_all_live_panes_without_duplicates() {
+        use super::broadcast_targets;
+        let tab = uuid::Uuid::new_v4();
+        let origin = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        let dead = uuid::Uuid::new_v4();
+        // Origem repetida na lista nao duplica; painel sem PTY fica fora.
+        let panes = [origin, second, dead, origin];
+
+        let targets = broadcast_targets(Some(tab), Some(tab), origin, &panes, |sid| sid != dead);
+        assert_eq!(targets, vec![origin, second]);
     }
 
     use super::breadcrumb_segments;

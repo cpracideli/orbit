@@ -34,6 +34,7 @@ pub enum Command {
     RerunBlock,
     ClearTerminal,
     SendInterrupt,
+    ToggleBroadcastInput,
     NewWorkspace,
     OpenSettings,
     SelectTheme(String),
@@ -245,6 +246,14 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Terminal",
         shortcut: Some("Ctrl+C"),
         keywords: "interromper cancelar stop sigint",
+    },
+    StaticCommand {
+        command: Command::ToggleBroadcastInput,
+        title: "Transmitir entrada para os painéis",
+        category: "Terminal",
+        shortcut: None,
+        keywords:
+            "broadcast transmitir sincronizar paneis splits todos synchronize panes input entrada",
     },
     StaticCommand {
         command: Command::NewWorkspace,
@@ -1043,6 +1052,20 @@ mod tests {
         assert_eq!(settings_en[0].command, Command::OpenSettings);
 
         assert!(filter_commands(&commands, "zzzz_nonexistent").is_empty());
+    }
+
+    #[test]
+    fn broadcast_command_is_found_by_portuguese_and_english_queries() {
+        let commands = static_commands();
+        for query in ["transmitir", "broadcast"] {
+            let found = filter_commands(&commands, query);
+            assert!(
+                found
+                    .iter()
+                    .any(|d| d.command == Command::ToggleBroadcastInput),
+                "query {query:?} should find the broadcast command"
+            );
+        }
     }
 
     #[test]
