@@ -489,6 +489,20 @@ impl TerminalSession {
         self.blocks.block_by_id(block_id).map(|b| b.command.clone())
     }
 
+    /// Markdown do bloco (legenda + cerca console); devolve também quantos segredos foram mascarados.
+    pub fn block_markdown(&self, block_id: BlockId, mask: bool) -> Option<(String, usize)> {
+        let block = self.blocks.block_by_id(block_id)?;
+        let output = self.blocks.extract_block_output(&self.emulator, block);
+        Some(crate::block_markdown::block_markdown(
+            &block.command,
+            block.cwd.as_deref(),
+            &block.format_duration(chrono::Utc::now()),
+            block.exit_code,
+            &output,
+            mask,
+        ))
+    }
+
     pub fn extract_block_output(&self, block_id: BlockId) -> Option<String> {
         let block = self.blocks.block_by_id(block_id)?;
         Some(self.blocks.extract_block_output(&self.emulator, block))

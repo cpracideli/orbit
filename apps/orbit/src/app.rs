@@ -8353,6 +8353,14 @@ impl OrbitApp {
                     task = self.copy_block_output(sid, bid);
                 }
             }
+            Command::CopyBlockMarkdown | Command::CopyBlockMarkdownRaw => {
+                let mask = command == Command::CopyBlockMarkdown;
+                if let Some((sid, bid)) = self.active_selected_block_ids() {
+                    task = self.copy_block_markdown(sid, bid, mask);
+                } else {
+                    self.block_notice = Some("Selecione um bloco primeiro".to_string());
+                }
+            }
             Command::OpenBlockOutputInEditor => {
                 if let Some((sid, bid)) = self.active_selected_block_ids() {
                     task = self.open_block_output_in_editor(sid, bid);
@@ -9600,6 +9608,30 @@ impl OrbitApp {
         Task::none()
     }
 
+    /// Copia o bloco como Markdown (cerca console + legenda). Com `mask`, segredos viram `••••`.
+    fn copy_block_markdown(
+        &mut self,
+        session_id: SessionId,
+        block_id: BlockId,
+        mask: bool,
+    ) -> Task<Message> {
+        let Some((md, masked)) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.block_markdown(block_id, mask))
+        else {
+            return Task::none();
+        };
+        self.block_notice = Some(if !mask {
+            "Copied as Markdown (unmasked)".to_string()
+        } else if masked > 0 {
+            format!("Copied as Markdown ({masked} secret(s) masked)")
+        } else {
+            "Copied as Markdown".to_string()
+        });
+        iced::clipboard::write(md)
+    }
+
     fn copy_block_output(&mut self, session_id: SessionId, block_id: BlockId) -> Task<Message> {
         if let Some(output) = self
             .terminals
@@ -9679,6 +9711,9 @@ impl OrbitApp {
         match action {
             BlockAction::CopyCommand => return self.copy_block_command(session_id, block_id),
             BlockAction::CopyOutput => return self.copy_block_output(session_id, block_id),
+            BlockAction::CopyMarkdown => {
+                return self.copy_block_markdown(session_id, block_id, true)
+            }
             BlockAction::Rerun => self.rerun_block(session_id, block_id),
             BlockAction::Stop => {
                 if let Some(pty) = self.ptys.get(&session_id) {
@@ -10169,6 +10204,14 @@ impl OrbitApp {
                     .and_then(|t| t.selection_text())
                 {
                     return iced::clipboard::write(text);
+                }
+                // Sem seleção de texto, Ctrl+Shift+C copia o bloco focado como Markdown.
+                if let Some(block_id) = self
+                    .terminals
+                    .get(&session_id)
+                    .and_then(|t| t.blocks().selected_block().map(|b| b.id))
+                {
+                    return self.copy_block_markdown(session_id, block_id, true);
                 }
             }
             TerminalEvent::Paste => {

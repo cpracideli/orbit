@@ -1202,6 +1202,7 @@ pub enum BlockAction {
     Stop,
     CopyCommand,
     CopyOutput,
+    CopyMarkdown,
     Rerun,
     More,
 }
@@ -1213,6 +1214,7 @@ impl BlockAction {
             Self::Stop => "Parar",
             Self::CopyCommand => "Copiar comando",
             Self::CopyOutput => "Copiar saída",
+            Self::CopyMarkdown => "Copiar como Markdown",
             Self::Rerun => "Reexecutar",
             Self::More => "Mais",
         }
@@ -1223,9 +1225,18 @@ impl BlockAction {
 pub fn block_actions(status: BlockStatus) -> &'static [BlockAction] {
     use BlockAction::*;
     match status {
-        BlockStatus::Failed(_) => &[FixWithAgent, CopyCommand, CopyOutput, Rerun, More],
-        BlockStatus::Running | BlockStatus::Pending => &[Stop, CopyCommand, CopyOutput, More],
-        BlockStatus::Succeeded => &[CopyCommand, CopyOutput, Rerun, More],
+        BlockStatus::Failed(_) => &[
+            FixWithAgent,
+            CopyCommand,
+            CopyOutput,
+            CopyMarkdown,
+            Rerun,
+            More,
+        ],
+        BlockStatus::Running | BlockStatus::Pending => {
+            &[Stop, CopyCommand, CopyOutput, CopyMarkdown, More]
+        }
+        BlockStatus::Succeeded => &[CopyCommand, CopyOutput, CopyMarkdown, Rerun, More],
     }
 }
 
@@ -1897,6 +1908,25 @@ fn draw_action_icon(
                 frame.stroke(&polyline(&[(9.0, y), (x2, y)]), stroke);
             }
         }
+        BlockAction::CopyMarkdown => {
+            // Lucide "file-code": folha com chevrons < >.
+            frame.stroke(
+                &Path::rounded_rectangle(
+                    p(5.0, 3.0),
+                    Size::new(14.0 * s, 18.0 * s),
+                    (2.0 * s).into(),
+                ),
+                stroke,
+            );
+            frame.stroke(
+                &polyline(&[(10.0, 10.0), (8.0, 13.0), (10.0, 16.0)]),
+                stroke,
+            );
+            frame.stroke(
+                &polyline(&[(14.0, 10.0), (16.0, 13.0), (14.0, 16.0)]),
+                stroke,
+            );
+        }
         BlockAction::Rerun => {
             frame.stroke(
                 &Path::new(|b| {
@@ -2193,7 +2223,7 @@ mod tests {
         let actions = block_actions(BlockStatus::Failed(2));
         assert_eq!(actions[0], BlockAction::FixWithAgent);
         let bar = action_bar_rect(1000.0, 100.0, 20.0, actions.len());
-        assert_eq!(bar.width, 5.0 * 28.0 + 4.0);
+        assert_eq!(bar.width, 6.0 * 28.0 + 4.0);
         assert_eq!(bar.height, 32.0);
         assert_eq!(bar.x + bar.width, 1000.0 - ACTION_BAR_RIGHT_INSET);
         assert_eq!(bar.y, 94.0);
@@ -2213,10 +2243,14 @@ mod tests {
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(3)),
-            Some(BlockAction::Rerun)
+            Some(BlockAction::CopyMarkdown)
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(4)),
+            Some(BlockAction::Rerun)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(5)),
             Some(BlockAction::More)
         );
         // Bar padding, above the bar and left of it are not buttons.
@@ -2241,6 +2275,7 @@ mod tests {
             &[
                 BlockAction::CopyCommand,
                 BlockAction::CopyOutput,
+                BlockAction::CopyMarkdown,
                 BlockAction::Rerun,
                 BlockAction::More
             ]
