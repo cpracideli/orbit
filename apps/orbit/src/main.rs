@@ -12,6 +12,7 @@ mod explorer;
 mod icons;
 mod links;
 mod notes_panel;
+mod notify;
 mod orchestrator_ui;
 mod palette;
 mod process_panel;

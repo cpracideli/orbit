@@ -177,6 +177,9 @@ pub enum Message {
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
     SetInheritCwdNewTab(bool),
+    SetNotifyLongCommands(bool),
+    SetNotifyAgentEvents(bool),
+    TestNotification,
     SetInheritCwdSplit(bool),
     Noop,
 
@@ -500,6 +503,7 @@ pub struct OrbitApp {
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
     agent_trackers: HashMap<SessionId, AgentStateMachine>,
+    notifier: crate::notify::Notifier,
     agent_picker_open: bool,
     agent_picker_selected: usize,
     pulse_phase: bool,
@@ -786,6 +790,7 @@ impl OrbitApp {
             palette,
             detected_agents,
             agent_trackers: HashMap::new(),
+            notifier: crate::notify::Notifier::default(),
             agent_picker_open: false,
             agent_picker_selected: initial_agent_sel,
             pulse_phase: false,
@@ -1380,6 +1385,21 @@ impl OrbitApp {
                     self.config.inherit_cwd_new_tab = on;
                     self.persist_config();
                 }
+            }
+            Message::SetNotifyLongCommands(on) => {
+                if self.config.notify_long_commands != on {
+                    self.config.notify_long_commands = on;
+                    self.persist_config();
+                }
+            }
+            Message::SetNotifyAgentEvents(on) => {
+                if self.config.notify_agent_events != on {
+                    self.config.notify_agent_events = on;
+                    self.persist_config();
+                }
+            }
+            Message::TestNotification => {
+                crate::notify::deliver(crate::notify::sample());
             }
             Message::SetInheritCwdSplit(on) => {
                 if self.config.inherit_cwd_split != on {
@@ -7433,6 +7453,47 @@ impl OrbitApp {
             ]),
         ];
 
+        let notify_cmd_toggle = toggler(self.config.notify_long_commands)
+            .size(18)
+            .on_toggle(Message::SetNotifyLongCommands);
+        let notify_agent_toggle = toggler(self.config.notify_agent_events)
+            .size(18)
+            .on_toggle(Message::SetNotifyAgentEvents);
+        let notify_test = button(ui_text("Testar notificação", tokens).size(11))
+            .padding([4, 9])
+            .style(theme::choice_button(false))
+            .on_press(Message::TestNotification);
+        let notify_block = column![
+            settings_ui::section_title("Notificações", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![
+                settings_ui::settings_row(
+                    "Notificar comandos longos (10 s+)",
+                    "Aviso do sistema quando um comando de 10 segundos ou mais termina.",
+                    notify_cmd_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    "Notificar agentes (aguardando/encerrado)",
+                    "Aviso quando um agente passa a aguardar você ou é encerrado.",
+                    notify_agent_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    "Testar notificação",
+                    "Dispara uma notificação de exemplo.",
+                    notify_test.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+            ]),
+        ];
+
         let shell_section = container(
             column![
                 text("SHELL PADRÃO")
@@ -7629,9 +7690,11 @@ impl OrbitApp {
             ]
             .spacing(26)
             .into(),
-            SettingsSection::Terminal => column![shell_section, inherit_block, storage_section]
-                .spacing(16)
-                .into(),
+            SettingsSection::Terminal => {
+                column![shell_section, inherit_block, notify_block, storage_section]
+                    .spacing(16)
+                    .into()
+            }
             SettingsSection::Notes => column![vaults_section].spacing(10).into(),
             SettingsSection::Remote => column![container(
                 crate::remote_settings::view_section(&self.remote, tokens).map(Message::Remote)
@@ -9389,6 +9452,7 @@ impl OrbitApp {
         self.init_agent_runtime(session_id, kind, binary_path, cwd);
         if !self.ptys.contains_key(&session_id) {
             self.agent_trackers.remove(&session_id);
+            self.notifier.forget(session_id);
             self.session_display_modes.remove(&session_id);
             self.session_status.remove(&session_id);
             self.terminals.remove(&session_id);
@@ -10148,6 +10212,7 @@ impl OrbitApp {
             self.session_display_modes.remove(&sid);
             self.session_inner_bounds.remove(&sid);
             self.agent_trackers.remove(&sid);
+            self.notifier.forget(sid);
             for ws in &mut self.workspaces {
                 if ws.remove_session(sid).is_some() {
                     break;
@@ -10363,6 +10428,7 @@ impl OrbitApp {
     fn drain_all_ptys(&mut self) -> Task<Message> {
         let ids: Vec<SessionId> = self.ptys.keys().copied().collect();
         let mut exited_sessions = Vec::new();
+        let mut finished_commands: Vec<(SessionId, String, StdDuration, Option<i32>)> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
 
@@ -10401,7 +10467,20 @@ impl OrbitApp {
                                 }
                             }
                         } else if let Some(session) = self.session_mut(session_id) {
+                            let finished = matches!(osc_event, Osc133Event::CommandFinished { .. });
                             apply_osc133_to_session(session, osc_event);
+                            if finished {
+                                if let Some(block) = session.blocks.last() {
+                                    let dur =
+                                        block.duration_at(Utc::now()).to_std().unwrap_or_default();
+                                    finished_commands.push((
+                                        session_id,
+                                        block.command.clone(),
+                                        dur,
+                                        block.exit_code,
+                                    ));
+                                }
+                            }
                         }
                     }
                     PtyEvent::Error(msg) => {
@@ -10476,6 +10555,19 @@ impl OrbitApp {
             }
         }
 
+        for (sid, command, dur, code) in finished_commands {
+            if let Some(n) = self.notifier.command_finished(
+                self.config.notify_long_commands,
+                sid,
+                &command,
+                dur,
+                code,
+                Instant::now(),
+            ) {
+                crate::notify::deliver(n);
+            }
+        }
+
         // Shell panes close automatically on exit; agent sessions stay open with Exited status.
         for id in exited_sessions {
             if self.is_agent_session(id) {
@@ -10487,6 +10579,7 @@ impl OrbitApp {
                 }
                 self.session_status
                     .insert(id, AgentStatus::Exited.description().to_string());
+                self.notify_agent_transition(id);
             } else {
                 self.close_exited_session(id);
                 state_dirty = false; // close_exited_session already persisted
@@ -10761,6 +10854,27 @@ impl OrbitApp {
         }
     }
 
+    /// Notifica (uma vez) quando um agente passa a aguardar voce ou encerra.
+    fn notify_agent_transition(&mut self, sid: SessionId) {
+        let Some(status) = self.agent_trackers.get(&sid).map(AgentStateMachine::status) else {
+            return;
+        };
+        let title = self
+            .session_titles
+            .get(&sid)
+            .cloned()
+            .unwrap_or_else(|| "Agente".to_string());
+        if let Some(n) = self.notifier.agent_status(
+            self.config.notify_agent_events,
+            sid,
+            status,
+            &title,
+            Instant::now(),
+        ) {
+            crate::notify::deliver(n);
+        }
+    }
+
     fn tick_agent_statuses(&mut self) {
         let now = Utc::now();
         let mut any_waiting = false;
@@ -10777,6 +10891,10 @@ impl OrbitApp {
             self.pulse_phase = !self.pulse_phase;
         } else {
             self.pulse_phase = false;
+        }
+        let sids: Vec<SessionId> = self.agent_trackers.keys().copied().collect();
+        for sid in sids {
+            self.notify_agent_transition(sid);
         }
     }
 

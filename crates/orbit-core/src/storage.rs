@@ -91,6 +91,12 @@ pub struct AppConfig {
     /// New splits start in the focused pane's current folder instead of the workspace root.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub inherit_cwd_split: bool,
+    /// Native notification when a command of 10 s or more finishes.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub notify_long_commands: bool,
+    /// Native notification when a terminal agent starts waiting for you or exits.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub notify_agent_events: bool,
     /// Active orchestrator provider ID (`claude`, `codex`, ...). `None` = first available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_provider: Option<String>,
@@ -167,6 +173,8 @@ impl Default for AppConfig {
             always_show_block_actions: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
+            notify_long_commands: true,
+            notify_agent_events: true,
             orchestrator_provider: None,
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
@@ -1038,6 +1046,8 @@ mod tests {
             always_show_block_actions: true,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
+            notify_long_commands: true,
+            notify_agent_events: true,
             orchestrator_provider: Some("codex".to_string()),
             orchestrator_mode: OrchestratorMode::Manual,
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
@@ -1086,6 +1096,8 @@ mod tests {
             always_show_block_actions: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
+            notify_long_commands: true,
+            notify_agent_events: true,
             orchestrator_provider: Some("  ".to_string()),
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
