@@ -48,6 +48,7 @@ pub enum Command {
     ToggleNotes,
     ToggleBrowser,
     ToggleProcesses,
+    ToggleGit,
     SaveScrollback,
     OpenProjectNote,
     OpenDailyNote,
@@ -331,6 +332,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Sessions",
         shortcut: Some("Ctrl+Shift+P"),
         keywords: "processos processes arvore pid cpu memoria kill encerrar htop top monitor",
+    },
+    StaticCommand {
+        command: Command::ToggleGit,
+        title: "Git",
+        category: "Git",
+        shortcut: Some("Ctrl+Shift+G"),
+        keywords: "git status diff alteracoes mudancas changes branch ramo repositorio scm",
     },
     StaticCommand {
         command: Command::SaveScrollback,
