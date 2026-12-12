@@ -117,7 +117,10 @@ impl BlockTracker {
             }
 
             let Some(event) = event else {
-                cleared |= self.detach_blocks();
+                // `ESC[3J` inside a pager/editor targets the alt grid, not the main scrollback.
+                if !emulator.is_alt_screen() {
+                    cleared |= self.detach_blocks();
+                }
                 continue;
             };
             let (changed, finished, cwd) = self.apply_marker(emulator, event, now);
@@ -168,6 +171,12 @@ impl BlockTracker {
     /// (same path as restored blocks); blocks created afterwards get fresh, correct anchors.
     /// Returns true when blocks were detached.
     fn sync_history(&mut self, emulator: &TerminalEmulator) -> bool {
+        // The alt grid (less, vim, htop) has no scrollback: its `history_size` is 0 and says
+        // nothing about the main grid, so only compare while on the main screen. On exit the
+        // main grid's history is back to its previous value, so no false drop is seen.
+        if emulator.is_alt_screen() {
+            return false;
+        }
         let now = emulator.history_size();
         let prev = self.last_history.replace(now);
         if prev.is_none_or(|p| now >= p) {
@@ -882,5 +891,51 @@ mod tests {
         assert_eq!(b.prompt_start_line, Some(0));
         assert_eq!(b.output_start_line, Some(1));
         assert_eq!(tracker.extract_block_output(&emu, b), "a");
+    }
+
+    #[test]
+    fn alt_screen_with_scrollback_keeps_block_anchors() {
+        let mut emu = TerminalEmulator::new(40, 6, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        run_cmd(&mut tracker, &mut emu, "echo um", "um\r\n", t0);
+        run_cmd(&mut tracker, &mut emu, "seq 1 20", &"x\r\n".repeat(20), t0);
+        let history_before = emu.history_size();
+        assert!(history_before > 0);
+        let anchors = |t: &BlockTracker| -> Vec<_> {
+            t.blocks()
+                .iter()
+                .map(|b| {
+                    (
+                        b.prompt_start_line,
+                        b.command_start_line,
+                        b.output_start_line,
+                        b.output_end_line,
+                    )
+                })
+                .collect()
+        };
+        let before = anchors(&tracker);
+        assert!(before.iter().all(|a| a.2.is_some()));
+
+        // Pager: enter alt screen (history of the active grid drops to 0), draw, even send
+        // ESC[3J inside it, then leave.
+        let r = tracker.feed_at(&mut emu, b"\x1b[?1049h\x1b[H\x1b[2J\x1b[3Jpage 1\r\n:", t0);
+        assert!(emu.is_alt_screen());
+        assert!(!r.blocks_changed);
+        assert_eq!(anchors(&tracker), before);
+        let r = tracker.feed_at(&mut emu, b"\x1b[?1049l", t0);
+        assert!(!emu.is_alt_screen());
+        assert!(!r.blocks_changed);
+        assert_eq!(emu.history_size(), history_before);
+        assert_eq!(anchors(&tracker), before);
+
+        // A later main-screen feed still sees no drop.
+        tracker.feed_at(&mut emu, b"$ ", t0);
+        assert_eq!(anchors(&tracker), before);
+        assert_eq!(
+            tracker.extract_block_output(&emu, &tracker.blocks()[0]),
+            "um"
+        );
     }
 }
