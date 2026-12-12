@@ -23,6 +23,7 @@ mod terminal;
 mod theme;
 mod theme_editor;
 mod update_check;
+mod update_install;
 mod window_chrome;
 
 use app::OrbitApp;

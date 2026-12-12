@@ -1,0 +1,307 @@
+//! Download e instalacao da nova versao (Windows).
+//!
+//! O download e validado (tamanho, cabecalho PE) antes de qualquer troca. A troca
+//! do executavel e feita por um script `.cmd` desanexado que espera o app sair.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Abaixo disso o arquivo nao pode ser um executavel valido do Orbit.
+const MIN_EXE_SIZE: u64 = 1024 * 1024;
+
+/// Caminho temporario do executavel baixado.
+pub fn download_path(version: &str) -> PathBuf {
+    let safe: String = version
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        .collect();
+    std::env::temp_dir().join(format!("orbit-update-{safe}.exe"))
+}
+
+/// Cabecalho PE: os dois primeiros bytes sao "MZ".
+pub fn looks_like_pe(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"MZ")
+}
+
+/// Valida o arquivo baixado.
+pub fn validate_download(len: u64, head: &[u8], expected_size: Option<u64>) -> Result<(), String> {
+    if len < MIN_EXE_SIZE {
+        return Err("Arquivo baixado pequeno demais para ser o Orbit".into());
+    }
+    if let Some(expected) = expected_size {
+        if expected != len {
+            return Err("Tamanho do arquivo baixado difere do publicado".into());
+        }
+    }
+    if !looks_like_pe(head) {
+        return Err("Arquivo baixado nao e um executavel valido".into());
+    }
+    Ok(())
+}
+
+/// Baixa `url` para `dest` (bloqueante; chame em thread propria).
+/// `progress(baixado, total)` e chamado conforme os dados chegam.
+pub fn download_blocking(
+    url: &str,
+    dest: &Path,
+    expected_size: Option<u64>,
+    progress: impl Fn(u64, Option<u64>),
+) -> Result<(), String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent(concat!("orbit/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| "Falha ao preparar o download".to_string())?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .map_err(|_| "Falha de rede ao baixar a atualizacao".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Servidor respondeu {} ao baixar a atualizacao",
+            resp.status().as_u16()
+        ));
+    }
+    let total = resp.content_length().or(expected_size);
+    let result = write_stream(&mut resp, dest, total, expected_size, &progress);
+    if result.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    result
+}
+
+fn write_stream(
+    reader: &mut impl Read,
+    dest: &Path,
+    total: Option<u64>,
+    expected_size: Option<u64>,
+    progress: &impl Fn(u64, Option<u64>),
+) -> Result<(), String> {
+    let mut file = std::fs::File::create(dest)
+        .map_err(|_| "Nao foi possivel criar o arquivo temporario".to_string())?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut done = 0u64;
+    let mut head = Vec::with_capacity(2);
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|_| "Conexao interrompida durante o download".to_string())?;
+        if n == 0 {
+            break;
+        }
+        if head.len() < 2 {
+            head.extend_from_slice(&buf[..n.min(2 - head.len())]);
+        }
+        file.write_all(&buf[..n])
+            .map_err(|_| "Nao foi possivel gravar o arquivo temporario".to_string())?;
+        done += n as u64;
+        progress(done, total);
+    }
+    file.flush()
+        .map_err(|_| "Nao foi possivel gravar o arquivo temporario".to_string())?;
+    validate_download(done, &head, expected_size)
+}
+
+/// Conteudo do `orbit-update.cmd`: espera o PID sair, troca o exe e relanca.
+pub fn build_update_script(pid: u32, current_exe: &Path, new_exe: &Path) -> String {
+    let cur = current_exe.display();
+    let new = new_exe.display();
+    format!(
+        "@echo off\r\n\
+setlocal\r\n\
+set /a tries=0\r\n\
+:wait\r\n\
+set /a tries+=1\r\n\
+if %tries% gtr 60 goto fail\r\n\
+tasklist /fi \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+if not errorlevel 1 (\r\n\
+  timeout /t 1 /nobreak >nul\r\n\
+  goto wait\r\n\
+)\r\n\
+move /y \"{cur}\" \"{cur}.old\" >nul\r\n\
+if errorlevel 1 goto fail\r\n\
+copy /y \"{new}\" \"{cur}\" >nul\r\n\
+if errorlevel 1 (\r\n\
+  move /y \"{cur}.old\" \"{cur}\" >nul\r\n\
+  goto fail\r\n\
+)\r\n\
+start \"\" \"{cur}\"\r\n\
+del /f /q \"{cur}.old\" >nul 2>nul\r\n\
+del /f /q \"{new}\" >nul 2>nul\r\n\
+goto end\r\n\
+:fail\r\n\
+start \"\" \"{cur}\"\r\n\
+:end\r\n\
+(goto) 2>nul & del \"%~f0\"\r\n"
+    )
+}
+
+/// Dispara a troca do executavel. O chamador deve fechar o app em seguida.
+pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Atualizacao automatica disponivel apenas no Windows".into());
+    }
+    let current = std::env::current_exe()
+        .map_err(|_| "Nao foi possivel localizar o executavel atual".to_string())?;
+    if !new_exe.is_file() {
+        return Err("Arquivo da atualizacao nao encontrado".into());
+    }
+    let script = std::env::temp_dir().join("orbit-update.cmd");
+    std::fs::write(
+        &script,
+        build_update_script(std::process::id(), &current, new_exe),
+    )
+    .map_err(|_| "Nao foi possivel preparar o script de atualizacao".to_string())?;
+    spawn_detached(&script)
+}
+
+#[cfg(windows)]
+fn spawn_detached(script: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("start")
+        .arg("/b")
+        .arg("")
+        .arg(script)
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "Nao foi possivel iniciar o script de atualizacao".to_string())
+}
+
+#[cfg(not(windows))]
+fn spawn_detached(_script: &Path) -> Result<(), String> {
+    Err("Atualizacao automatica disponivel apenas no Windows".into())
+}
+
+/// Roda o download numa thread propria e entrega eventos por canal.
+#[derive(Debug, Clone)]
+pub enum DownloadEvent {
+    Progress(u8),
+    Done(PathBuf),
+    Failed(String),
+}
+
+pub fn download_stream(
+    url: String,
+    version: String,
+    expected_size: Option<u64>,
+) -> impl iced::futures::Stream<Item = DownloadEvent> {
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+    std::thread::spawn(move || {
+        let dest = download_path(&version);
+        let last = std::cell::Cell::new(255u8);
+        let tx_p = tx.clone();
+        let res = download_blocking(&url, &dest, expected_size, |done, total| {
+            let pct = match total {
+                Some(t) if t > 0 => ((done.saturating_mul(100)) / t).min(100) as u8,
+                _ => 0,
+            };
+            if pct != last.get() {
+                last.set(pct);
+                let _ = tx_p.unbounded_send(DownloadEvent::Progress(pct));
+            }
+        });
+        let _ = tx.unbounded_send(match res {
+            Ok(()) => DownloadEvent::Done(dest),
+            Err(e) => DownloadEvent::Failed(e),
+        });
+    });
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pe_header_detection() {
+        assert!(looks_like_pe(b"MZ\x90\x00"));
+        assert!(!looks_like_pe(b"<html>"));
+        assert!(!looks_like_pe(b"M"));
+        assert!(!looks_like_pe(b""));
+    }
+
+    #[test]
+    fn validation_rules() {
+        let big = 2 * 1024 * 1024;
+        assert!(validate_download(big, b"MZ", None).is_ok());
+        assert!(validate_download(big, b"MZ", Some(big)).is_ok());
+        assert!(validate_download(100, b"MZ", None).is_err());
+        assert!(validate_download(big, b"MZ", Some(big + 1)).is_err());
+        assert!(validate_download(big, b"<h", None).is_err());
+    }
+
+    #[test]
+    fn stream_rejects_small_and_non_pe_and_reports_progress() {
+        let dir = std::env::temp_dir().join(format!("orbit-upd-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("a.exe");
+
+        let mut data = vec![0u8; 2 * 1024 * 1024];
+        data[0] = b'M';
+        data[1] = b'Z';
+        let seen = std::cell::Cell::new(0u64);
+        let r = write_stream(
+            &mut &data[..],
+            &dest,
+            Some(data.len() as u64),
+            Some(data.len() as u64),
+            &|d, _| seen.set(d),
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(seen.get(), data.len() as u64);
+
+        let html = b"<html>not found</html>".to_vec();
+        assert!(write_stream(&mut &html[..], &dest, None, None, &|_, _| {}).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn script_has_pid_paths_and_ordering() {
+        let s = build_update_script(
+            4242,
+            Path::new(r"C:\Orbit\orbit.exe"),
+            Path::new(r"C:\Temp\orbit-update-0.26.0.exe"),
+        );
+        assert!(s.contains("PID eq 4242"));
+        assert!(s.contains(r"C:\Orbit\orbit.exe"));
+        assert!(s.contains(r"C:\Temp\orbit-update-0.26.0.exe"));
+        let wait = s.find("tasklist").unwrap();
+        let mv = s
+            .find("move /y \"C:\\Orbit\\orbit.exe\" \"C:\\Orbit\\orbit.exe.old\"")
+            .unwrap();
+        let cp = s.find("copy /y").unwrap();
+        let start = s.find("start \"\"").unwrap();
+        let del = s.find("del /f /q \"C:\\Orbit\\orbit.exe.old\"").unwrap();
+        assert!(wait < mv && mv < cp && cp < start && start < del);
+        assert!(s.contains("timeout /t 1"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn install_outside_windows_fails_without_touching_files() {
+        let script = std::env::temp_dir().join("orbit-update.cmd");
+        let existed = script.exists();
+        let new_exe = std::env::temp_dir().join("orbit-update-nonexistent-test.exe");
+        let err = install_on_windows(&new_exe).unwrap_err();
+        assert!(err.contains("apenas no Windows"));
+        assert_eq!(script.exists(), existed);
+        assert!(!new_exe.exists());
+    }
+
+    #[test]
+    fn download_path_is_sanitized() {
+        let p = download_path("../0.26.0");
+        assert_eq!(p.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("orbit-update-"));
+    }
+}

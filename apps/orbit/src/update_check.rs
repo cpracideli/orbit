@@ -13,21 +13,59 @@ const LATEST_RELEASE_API: &str = "https://api.github.com/repos/cpracideli/orbit/
 pub const RELEASES_URL: &str = "https://github.com/cpracideli/orbit/releases/latest";
 /// Variavel de ambiente para simular uma versao disponivel sem rede (verificacao visual).
 pub const FAKE_LATEST_ENV: &str = "ORBIT_FAKE_LATEST_VERSION";
+/// URL do asset simulado junto com `ORBIT_FAKE_LATEST_VERSION` (somente testes visuais).
+pub const FAKE_ASSET_ENV: &str = "ORBIT_FAKE_LATEST_ASSET_URL";
 /// Desliga a checagem automatica ao abrir.
 pub const DISABLE_ENV: &str = "ORBIT_NO_UPDATE_CHECK";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateStatus {
     UpToDate,
-    Available { version: String, url: String },
+    Available {
+        version: String,
+        url: String,
+        download: Option<DownloadInfo>,
+    },
     Failed,
 }
+
+/// Asset do executavel Windows publicado na release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadInfo {
+    pub url: String,
+    pub size: Option<u64>,
+}
+
+/// Nome do asset que o auto-update procura na release.
+pub const WINDOWS_ASSET_NAME: &str = "orbit-windows-x86_64.exe";
 
 #[derive(Debug, Deserialize)]
 struct ReleaseInfo {
     tag_name: String,
     #[serde(default)]
     html_url: String,
+    #[serde(default)]
+    assets: Option<Vec<AssetInfo>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AssetInfo {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    browser_download_url: String,
+    #[serde(default)]
+    size: Option<u64>,
+}
+
+fn find_download(assets: &[AssetInfo]) -> Option<DownloadInfo> {
+    assets
+        .iter()
+        .find(|a| a.name == WINDOWS_ASSET_NAME && a.browser_download_url.starts_with("https://"))
+        .map(|a| DownloadInfo {
+            url: a.browser_download_url.clone(),
+            size: a.size.filter(|s| *s > 0),
+        })
 }
 
 /// Versao numerica `major.minor.patch` com marcador de pre-release.
@@ -78,7 +116,17 @@ impl Ord for Version {
 /// Interpreta o JSON de `releases/latest` e compara com `current`.
 pub fn evaluate_release_json(body: &str, current: &str) -> UpdateStatus {
     match serde_json::from_str::<ReleaseInfo>(body) {
-        Ok(info) => evaluate_tag(&info.tag_name, &info.html_url, current),
+        Ok(info) => {
+            let download = find_download(info.assets.as_deref().unwrap_or_default());
+            match evaluate_tag(&info.tag_name, &info.html_url, current) {
+                UpdateStatus::Available { version, url, .. } => UpdateStatus::Available {
+                    version,
+                    url,
+                    download,
+                },
+                other => other,
+            }
+        }
         Err(_) => UpdateStatus::Failed,
     }
 }
@@ -95,6 +143,7 @@ fn evaluate_tag(tag: &str, html_url: &str, current: &str) -> UpdateStatus {
     UpdateStatus::Available {
         version: tag.trim().trim_start_matches(['v', 'V']).to_string(),
         url: RELEASES_URL.to_string(),
+        download: None,
     }
 }
 
@@ -105,7 +154,14 @@ pub fn check_blocking() -> UpdateStatus {
         .ok()
         .filter(|v| !v.trim().is_empty())
     {
-        return evaluate_tag(&fake, "", current);
+        let mut status = evaluate_tag(&fake, "", current);
+        // Simula o asset (verificacao visual do download sem rede).
+        if let (UpdateStatus::Available { download, .. }, Ok(url)) =
+            (&mut status, std::env::var(FAKE_ASSET_ENV))
+        {
+            *download = Some(DownloadInfo { url, size: None });
+        }
+        return status;
     }
     fetch_latest()
         .map(|body| evaluate_release_json(&body, current))
@@ -159,9 +215,67 @@ mod tests {
             evaluate_release_json(SAMPLE, "0.24.0"),
             UpdateStatus::Available {
                 version: "0.25.0".into(),
-                url: RELEASES_URL.into()
+                url: RELEASES_URL.into(),
+                download: None,
             }
         );
+    }
+
+    fn release_with_assets(assets: &str) -> String {
+        format!(r#"{{"tag_name":"v0.26.0","html_url":"","assets":{assets}}}"#)
+    }
+
+    #[test]
+    fn extracts_windows_asset() {
+        let body = release_with_assets(
+            r#"[{"name":"orbit-windows-x86_64.exe","browser_download_url":"https://github.com/cpracideli/orbit/releases/download/v0.26.0/orbit-windows-x86_64.exe","size":5242880}]"#,
+        );
+        let UpdateStatus::Available { download, .. } = evaluate_release_json(&body, "0.25.0")
+        else {
+            panic!("esperava Available");
+        };
+        let d = download.expect("asset");
+        assert!(d.url.ends_with("orbit-windows-x86_64.exe"));
+        assert_eq!(d.size, Some(5_242_880));
+    }
+
+    #[test]
+    fn release_without_asset_still_notifies() {
+        for assets in ["[]", "null"] {
+            let body = release_with_assets(assets);
+            let status = evaluate_release_json(&body, "0.25.0");
+            assert!(
+                matches!(status, UpdateStatus::Available { download: None, .. }),
+                "{assets}"
+            );
+        }
+        let body = r#"{"tag_name":"v0.26.0"}"#;
+        assert!(matches!(
+            evaluate_release_json(body, "0.25.0"),
+            UpdateStatus::Available { download: None, .. }
+        ));
+    }
+
+    #[test]
+    fn asset_with_other_name_is_ignored() {
+        let body = release_with_assets(
+            r#"[{"name":"orbit-linux-x86_64","browser_download_url":"https://x/y","size":10},{"name":"orbit-windows-x86_64.exe.sha256","browser_download_url":"https://x/z","size":10}]"#,
+        );
+        assert!(matches!(
+            evaluate_release_json(&body, "0.25.0"),
+            UpdateStatus::Available { download: None, .. }
+        ));
+    }
+
+    #[test]
+    fn asset_with_insecure_url_is_ignored() {
+        let body = release_with_assets(
+            r#"[{"name":"orbit-windows-x86_64.exe","browser_download_url":"http://x/y.exe","size":10}]"#,
+        );
+        assert!(matches!(
+            evaluate_release_json(&body, "0.25.0"),
+            UpdateStatus::Available { download: None, .. }
+        ));
     }
 
     #[test]

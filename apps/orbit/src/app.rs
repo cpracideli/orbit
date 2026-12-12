@@ -114,6 +114,14 @@ impl SettingsSection {
     }
 }
 
+/// Fase do download/instalacao da atualizacao.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdatePhase {
+    Idle,
+    Downloading(u8),
+    Ready(PathBuf),
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     SelectWorkspace(WorkspaceId),
@@ -258,6 +266,11 @@ pub enum Message {
         status: crate::update_check::UpdateStatus,
     },
     UpdateOpenRelease,
+    /// Clique no aviso: baixa, instala ou abre a release conforme o estado.
+    UpdateAction,
+    UpdateDownloadProgress(u8),
+    UpdateDownloadDone(PathBuf),
+    UpdateDownloadFailed(String),
     UpdateNoticeClear(u64),
     EditorToggleFind,
     EditorCloseFind,
@@ -478,6 +491,9 @@ pub struct OrbitApp {
     block_notice: Option<String>,
     /// Nova versao detectada: (versao, url da release).
     update_available: Option<(String, String)>,
+    /// Asset do executavel Windows da release detectada.
+    update_download: Option<crate::update_check::DownloadInfo>,
+    update_phase: UpdatePhase,
     /// Retorno temporario da verificacao manual na barra de status.
     update_notice: Option<String>,
     update_notice_gen: u64,
@@ -763,6 +779,8 @@ impl OrbitApp {
             default_display_mode: DisplayMode::Blocks,
             block_notice: None,
             update_available: None,
+            update_download: None,
+            update_phase: UpdatePhase::Idle,
             update_notice: None,
             update_notice_gen: 0,
             palette,
@@ -1763,7 +1781,18 @@ impl OrbitApp {
             Message::UpdateChecked { manual, status } => {
                 use crate::update_check::UpdateStatus;
                 match status {
-                    UpdateStatus::Available { version, url } => {
+                    UpdateStatus::Available {
+                        version,
+                        url,
+                        download,
+                    } => {
+                        // Nao reinicia um download em andamento nem descarta um pronto.
+                        if matches!(self.update_phase, UpdatePhase::Idle)
+                            || self.update_available.as_ref().map(|(v, _)| v) != Some(&version)
+                        {
+                            self.update_phase = UpdatePhase::Idle;
+                            self.update_download = download;
+                        }
                         self.update_available = Some((version, url));
                         self.update_notice = None;
                     }
@@ -1784,6 +1813,66 @@ impl OrbitApp {
                     .map(|(_, url)| url.clone())
                     .unwrap_or_else(|| crate::update_check::RELEASES_URL.to_string());
                 self.open_web_url(&url, false);
+            }
+            Message::UpdateAction => {
+                let Some((version, _)) = self.update_available.clone() else {
+                    return Task::none();
+                };
+                match (&self.update_phase, self.update_download.clone()) {
+                    (UpdatePhase::Downloading(_), _) => {}
+                    (UpdatePhase::Ready(_), _) if cfg!(windows) => {
+                        let UpdatePhase::Ready(path) = &self.update_phase else {
+                            return Task::none();
+                        };
+                        match crate::update_install::install_on_windows(path) {
+                            Ok(()) => {
+                                if let Some(id) = self.main_window_id {
+                                    return self.finalize_window_close(id);
+                                }
+                                return iced::exit();
+                            }
+                            Err(err) => return self.flash_update_notice(&err),
+                        }
+                    }
+                    (UpdatePhase::Idle, Some(info)) => {
+                        self.update_phase = UpdatePhase::Downloading(0);
+                        let stream =
+                            crate::update_install::download_stream(info.url, version, info.size);
+                        return Task::run(stream, |event| match event {
+                            crate::update_install::DownloadEvent::Progress(p) => {
+                                Message::UpdateDownloadProgress(p)
+                            }
+                            crate::update_install::DownloadEvent::Done(path) => {
+                                Message::UpdateDownloadDone(path)
+                            }
+                            crate::update_install::DownloadEvent::Failed(err) => {
+                                Message::UpdateDownloadFailed(err)
+                            }
+                        });
+                    }
+                    _ => return self.update(Message::UpdateOpenRelease),
+                }
+            }
+            Message::UpdateDownloadProgress(pct) => {
+                if let UpdatePhase::Downloading(p) = &mut self.update_phase {
+                    *p = pct;
+                }
+            }
+            Message::UpdateDownloadDone(path) => {
+                if cfg!(windows) {
+                    self.update_phase = UpdatePhase::Ready(path);
+                } else {
+                    self.update_phase = UpdatePhase::Idle;
+                    self.update_download = None;
+                    let name = path.display().to_string();
+                    return self.flash_update_notice(&format!(
+                        "Atualização baixada em {name}; instalação automática só no Windows"
+                    ));
+                }
+            }
+            Message::UpdateDownloadFailed(err) => {
+                self.update_phase = UpdatePhase::Idle;
+                return self.flash_update_notice(&format!("Falha na atualização: {err}"));
             }
             Message::UpdateNoticeClear(generation) => {
                 if generation == self.update_notice_gen {
@@ -3991,9 +4080,19 @@ impl OrbitApp {
             right_group = right_group.push(status_text(notice.to_string()));
         }
         if let Some((version, _)) = self.update_available.as_ref() {
+            let label = match &self.update_phase {
+                UpdatePhase::Idle => format!("Atualização v{version} disponível"),
+                UpdatePhase::Downloading(pct) => format!("Baixando atualização {pct}%"),
+                UpdatePhase::Ready(_) => "Reiniciar para atualizar".to_string(),
+            };
+            let on_press = if matches!(self.update_phase, UpdatePhase::Downloading(_)) {
+                None
+            } else {
+                Some(Message::UpdateAction)
+            };
             right_group = right_group.push(
                 button(
-                    text(format!("Atualização v{version} disponível"))
+                    text(label)
                         .size(STATUS_TEXT)
                         .font(tokens.font_regular())
                         .color(tokens.accent)
@@ -4001,7 +4100,7 @@ impl OrbitApp {
                 )
                 .padding([2, 4])
                 .style(theme::status_bar_button)
-                .on_press(Message::UpdateOpenRelease),
+                .on_press_maybe(on_press),
             );
         }
         if active_agents > 0 {
