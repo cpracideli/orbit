@@ -4292,6 +4292,7 @@ dependencies = [
  "orbit-remote-client",
  "orbit-term",
  "qrcode",
+ "regex",
  "reqwest",
  "rfd",
  "serde",
