@@ -26,6 +26,10 @@ pub struct BlockTracker {
     pending_command_text: Option<String>,
     current_cwd: Option<String>,
     osc_parser: Osc133Parser,
+    /// Last scrollback size seen; a drop means the grid was cleared (`ESC[3J`, reset, resize).
+    last_history: Option<usize>,
+    /// Trailing bytes of the previous PTY read, to spot `ESC[3J` split across reads.
+    seq_tail: Vec<u8>,
 }
 
 impl Default for BlockTracker {
@@ -45,6 +49,8 @@ impl BlockTracker {
             pending_command_text: None,
             current_cwd: None,
             osc_parser: Osc133Parser::new(),
+            last_history: None,
+            seq_tail: Vec::new(),
         }
     }
 
@@ -86,29 +92,35 @@ impl BlockTracker {
             return BlockFeedResult::default();
         }
 
+        let mut cleared = self.sync_history(emulator);
         let located = self.osc_parser.feed_markers_with_offsets(bytes);
-        if located.is_empty() {
-            emulator.feed(bytes);
-            return BlockFeedResult {
-                term_events: emulator.drain_events(),
-                cwd_changed: None,
-                blocks_changed: false,
-                block_finished: false,
-            };
-        }
+        let clear_ends = self.scan_scrollback_clears(bytes);
+
+        // Cut points in byte order: each marker (applied after the byte that terminates it) and
+        // each `ESC[3J` (blocks are detached right after it, before any later marker).
+        let mut cuts: Vec<(usize, Option<Osc133Event>)> = located
+            .into_iter()
+            .map(|m| ((m.byte_offset + 1).min(bytes.len()), Some(m.event)))
+            .chain(clear_ends.into_iter().map(|end| (end, None)))
+            .collect();
+        cuts.sort_by_key(|(end, _)| *end);
 
         let mut result = BlockFeedResult::default();
         let mut consumed = 0usize;
 
-        for marker in located {
-            let end = (marker.byte_offset + 1).min(bytes.len());
+        for (end, event) in cuts {
             if end > consumed {
                 emulator.feed(&bytes[consumed..end]);
+                cleared |= self.sync_history(emulator);
                 result.term_events.extend(emulator.drain_events());
                 consumed = end;
             }
 
-            let (changed, finished, cwd) = self.apply_marker(emulator, marker.event, now);
+            let Some(event) = event else {
+                cleared |= self.detach_blocks();
+                continue;
+            };
+            let (changed, finished, cwd) = self.apply_marker(emulator, event, now);
             if changed {
                 result.blocks_changed = true;
             }
@@ -122,10 +134,63 @@ impl BlockTracker {
 
         if consumed < bytes.len() {
             emulator.feed(&bytes[consumed..]);
+            cleared |= self.sync_history(emulator);
             result.term_events.extend(emulator.drain_events());
         }
 
+        result.blocks_changed |= cleared;
         result
+    }
+
+    /// End offsets (exclusive, in `bytes`) of every `ESC[3J` (erase saved lines), also when the
+    /// sequence is split across PTY reads. `clear` emits it after `ESC[2J`; the net effect on
+    /// the grid can leave `history_size` unchanged, so the size alone cannot detect it.
+    fn scan_scrollback_clears(&mut self, bytes: &[u8]) -> Vec<usize> {
+        const SEQ: &[u8] = b"\x1b[3J";
+        let keep = SEQ.len() - 1;
+        let mut buf = Vec::with_capacity(self.seq_tail.len() + bytes.len());
+        buf.extend_from_slice(&self.seq_tail);
+        buf.extend_from_slice(bytes);
+        let carried = self.seq_tail.len();
+        let ends = buf
+            .windows(SEQ.len())
+            .enumerate()
+            .filter(|(_, w)| *w == SEQ)
+            .map(|(i, _)| i + SEQ.len() - carried)
+            .collect();
+        self.seq_tail = buf[buf.len().saturating_sub(keep)..].to_vec();
+        ends
+    }
+
+    /// Detect a scrollback drop (`clear` sends `ESC[3J`, which also empties the viewport) and
+    /// detach every block from the grid: the old absolute anchors would point at blank or wrong
+    /// lines. Detached blocks keep their snapshotted output and are skipped by the grid overlay
+    /// (same path as restored blocks); blocks created afterwards get fresh, correct anchors.
+    /// Returns true when blocks were detached.
+    fn sync_history(&mut self, emulator: &TerminalEmulator) -> bool {
+        let now = emulator.history_size();
+        let prev = self.last_history.replace(now);
+        if prev.is_none_or(|p| now >= p) {
+            return false;
+        }
+        self.detach_blocks()
+    }
+
+    fn detach_blocks(&mut self) -> bool {
+        self.pending_prompt_start_line = None;
+        self.pending_command_start = None;
+        let mut changed = false;
+        for block in &mut self.blocks {
+            changed |= block.prompt_start_line.is_some()
+                || block.command_start_line.is_some()
+                || block.output_start_line.is_some();
+            block.prompt_start_line = None;
+            block.command_start_line = None;
+            block.output_start_line = None;
+            block.output_start_col = 0;
+            block.output_end_line = None;
+        }
+        changed
     }
 
     fn apply_marker(
@@ -276,8 +341,10 @@ impl BlockTracker {
             }
         }
 
-        let start_l = block.output_start_line.unwrap_or(end_line_excl);
-        block.output_end_line = Some(end_line_excl.max(start_l));
+        // Detached blocks (grid cleared mid-run) stay detached.
+        if let Some(start_l) = block.output_start_line {
+            block.output_end_line = Some(end_line_excl.max(start_l));
+        }
 
         if let Some(extracted) = extract_block_output_from_grid(emulator, block) {
             block.output = extracted;
@@ -347,6 +414,7 @@ impl BlockTracker {
         self.pending_prompt_start_line = None;
         self.pending_command_start = None;
         self.pending_command_text = None;
+        self.last_history = None;
     }
 
     /// Restore previously persisted finished blocks (detached from any live PTY grid lines).
@@ -716,5 +784,103 @@ mod tests {
         let measured = &tracker.blocks()[0];
         assert_eq!(measured.duration_us, Some(450));
         assert_eq!(measured.format_duration(t0 + Duration::hours(1)), "<1ms");
+    }
+
+    fn run_cmd(
+        tracker: &mut BlockTracker,
+        emu: &mut TerminalEmulator,
+        cmd: &str,
+        out: &str,
+        t: DateTime<Utc>,
+    ) {
+        let stream = format!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07{cmd}\r\n\x1b]133;E;{cmd}\x07\x1b]133;C\x07{out}\x1b]133;D;0\x07"
+        );
+        tracker.feed_at(emu, stream.as_bytes(), t);
+    }
+
+    #[test]
+    fn scrollback_drop_detaches_blocks_and_new_blocks_anchor_correctly() {
+        let mut emu = TerminalEmulator::new(40, 6, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        run_cmd(&mut tracker, &mut emu, "echo um", "um\r\n", t0);
+        run_cmd(&mut tracker, &mut emu, "echo dois", "dois\r\n", t0);
+        run_cmd(&mut tracker, &mut emu, "seq 1 20", &"x\r\n".repeat(20), t0);
+        assert!(emu.history_size() > 0);
+        assert!(tracker
+            .blocks()
+            .iter()
+            .all(|b| b.output_start_line.is_some()));
+
+        // `clear`: command runs, shell emits H, 2J, 3J before the D marker.
+        let stream = concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07clear\r\n\x1b]133;E;clear\x07\x1b]133;C\x07",
+            "\x1b[H\x1b[2J\x1b[3J\x1b]133;D;0\x07",
+        );
+        let r = tracker.feed_at(&mut emu, stream.as_bytes(), t0);
+        assert!(r.blocks_changed);
+        assert_eq!(emu.history_size(), 0);
+        assert_eq!(tracker.blocks().len(), 4);
+        for b in tracker.blocks() {
+            assert!(b.prompt_start_line.is_none());
+            assert!(b.command_start_line.is_none());
+            assert!(b.output_start_line.is_none());
+            assert!(b.output_end_line.is_none());
+        }
+        // Snapshotted output survives for finished blocks.
+        assert_eq!(tracker.blocks()[0].output.trim(), "um");
+
+        // New block after the clear is anchored to the fresh grid.
+        run_cmd(&mut tracker, &mut emu, "ls", "a b\r\n", t0);
+        let b = tracker.blocks().last().unwrap();
+        assert_eq!(b.command, "ls");
+        assert_eq!(b.prompt_start_line, Some(0));
+        assert_eq!(b.output_start_line, Some(1));
+        assert_eq!(b.output_end_line, Some(2));
+        assert_eq!(tracker.extract_block_output(&emu, b), "a b");
+    }
+
+    #[test]
+    fn growing_scrollback_keeps_anchors() {
+        let mut emu = TerminalEmulator::new(40, 4, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        run_cmd(&mut tracker, &mut emu, "echo um", "um\r\n", t0);
+        // ESC[2J alone pushes the screen into scrollback: anchors stay valid.
+        tracker.feed_at(&mut emu, b"\x1b[H\x1b[2J", t0);
+        assert_eq!(tracker.blocks()[0].output_start_line, Some(1));
+    }
+
+    #[test]
+    fn clear_with_empty_scrollback_detaches_blocks_even_when_split_across_reads() {
+        let mut emu = TerminalEmulator::new(40, 10, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        run_cmd(&mut tracker, &mut emu, "echo um", "um\r\n", t0);
+        run_cmd(&mut tracker, &mut emu, "echo dois", "dois\r\n", t0);
+        assert_eq!(emu.history_size(), 0);
+
+        // 2J pushes the screen into history and 3J drops it again: net history stays 0.
+        tracker.feed_at(
+            &mut emu,
+            b"\x1b]133;A\x07$ \x1b]133;B\x07clear\r\n\x1b]133;E;clear\x07\x1b]133;C\x07\x1b[H\x1b[2J\x1b[",
+            t0,
+        );
+        // Anchors are still valid here: only 2J happened so far.
+        assert!(tracker.blocks()[0].output_start_line.is_some());
+        let r = tracker.feed_at(&mut emu, b"3J\x1b]133;D;0\x07", t0);
+        assert!(r.blocks_changed);
+        assert!(tracker
+            .blocks()
+            .iter()
+            .all(|b| b.output_start_line.is_none() && b.prompt_start_line.is_none()));
+        assert_eq!(tracker.blocks().len(), 3);
+
+        run_cmd(&mut tracker, &mut emu, "ls", "a\r\n", t0);
+        let b = tracker.blocks().last().unwrap();
+        assert_eq!(b.prompt_start_line, Some(0));
+        assert_eq!(b.output_start_line, Some(1));
+        assert_eq!(tracker.extract_block_output(&emu, b), "a");
     }
 }
