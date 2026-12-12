@@ -16,6 +16,7 @@ struct Patterns {
     bearer: Regex,
     password: Regex,
     url_credentials: Regex,
+    url_userinfo_token: Regex,
 }
 
 fn patterns() -> &'static Patterns {
@@ -40,6 +41,11 @@ fn patterns() -> &'static Patterns {
             r"(?i)\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|https?)://[^\s:/@]+:)([^\s@/]+)(@)",
         )
         .expect("url_credentials"),
+        // esquema://<token>@host (sem ":"): ex. PAT do Azure DevOps no lugar do usuário.
+        url_userinfo_token: Regex::new(
+            r"(?i)\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|https?)://)([^\s:/@]+)(@)",
+        )
+        .expect("url_userinfo_token"),
     })
 }
 
@@ -53,6 +59,17 @@ pub fn mask_secrets(text: &str) -> (String, usize) {
     out = p
         .url_credentials
         .replace_all(&out, |c: &Captures| {
+            count += 1;
+            format!("{}{MASK}{}", &c[1], &c[3])
+        })
+        .into_owned();
+    // `esquema://token@host`: só mascara se o valor parecer credencial (ver `looks_like_credential`).
+    out = p
+        .url_userinfo_token
+        .replace_all(&out, |c: &Captures| {
+            if !looks_like_credential(&c[2]) {
+                return c[0].to_string();
+            }
             count += 1;
             format!("{}{MASK}{}", &c[1], &c[3])
         })
@@ -89,6 +106,20 @@ pub fn mask_secrets(text: &str) -> (String, usize) {
     }
     let (out, n) = mask_ado_pats(&out);
     (out, count + n)
+}
+
+/// Regra para o valor antes do `@` em `esquema://valor@host`: é credencial se tiver 20+ caracteres
+/// alfanuméricos, ou misturar maiúscula, minúscula e dígito. Assim `docs@host` e `user@host` ficam
+/// intactos, e `MASK` já aplicado não é contado de novo.
+fn looks_like_credential(v: &str) -> bool {
+    if v == MASK {
+        return false;
+    }
+    let alnum = v.bytes().filter(u8::is_ascii_alphanumeric).count();
+    alnum >= 20
+        || (v.bytes().any(|b| b.is_ascii_uppercase())
+            && v.bytes().any(|b| b.is_ascii_lowercase())
+            && v.bytes().any(|b| b.is_ascii_digit()))
 }
 
 /// Fronteira de token: início/fim do texto, espaço, aspas, `=`, `:`, `,`, `;`, `(`, `)`, `@` ou `/`
@@ -216,6 +247,64 @@ mod tests {
     fn pat(len: usize) -> String {
         let base = "Ab3dEf9hIj0LmN1pQr8TuV5xYz2CgKoSwB7DeFhJkMnPqRtUvXyZ";
         base.chars().cycle().take(len).collect()
+    }
+
+    #[test]
+    fn url_userinfo_token_without_colon_is_masked() {
+        let t = pat(52);
+        // (a) PAT no lugar do usuário, host preservado.
+        let (a, n) = mask_secrets(&format!(
+            "git clone https://{t}@dev.azure.com/org/proj/_git/repo"
+        ));
+        assert_eq!(
+            a,
+            format!("git clone https://{MASK}@dev.azure.com/org/proj/_git/repo")
+        );
+        assert_eq!(n, 1);
+        // (e) outros esquemas.
+        let e = masked(&format!(
+            "postgres://{}@db.example.com/x",
+            "Ab3dEf9hIj0LmN1pQr8T"
+        ));
+        assert_eq!(e, format!("postgres://{MASK}@db.example.com/x"));
+        let lower = masked("redis://abcdefghijklmnopqrstuvwxyz@cache/0");
+        assert_eq!(lower, format!("redis://{MASK}@cache/0"));
+    }
+
+    #[test]
+    fn url_userinfo_plain_user_and_ports_untouched() {
+        // (b) usuário:senha mascara só a senha.
+        let (b, n) = mask_secrets("https://user:pass@host/x");
+        assert_eq!(b, format!("https://user:{MASK}@host/x"));
+        assert_eq!(n, 1);
+        // (c) sem cara de token.
+        for s in [
+            "https://docs@example.com",
+            "https://user@host/x",
+            "write to me@example.com",
+        ] {
+            assert_eq!(masked(s), s);
+        }
+        // (d) host:porta.
+        for s in [
+            "host:5432",
+            "localhost:8080",
+            "https://example.com:8080/path",
+        ] {
+            assert_eq!(masked(s), s);
+        }
+    }
+
+    #[test]
+    fn url_secret_count_with_two_urls() {
+        let t = pat(52);
+        let text = format!(
+            "git clone https://{t}@dev.azure.com/a\ncurl https://u:senha@h/x https://docs@h"
+        );
+        let (o, n) = mask_secrets(&text);
+        assert_eq!(n, 2);
+        assert!(!o.contains(&t) && !o.contains("senha"));
+        assert!(o.contains("https://docs@h"));
     }
 
     #[test]
