@@ -4,7 +4,8 @@
 //! quando o usuario confirma (Ctrl+Enter), numa unica escrita. O rascunho de cada sessao
 //! (painel) vive em memoria e sobrevive a Esc, troca de aba e reabertura.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 
 use iced::widget::text_editor;
 use orbit_core::SessionId;
@@ -15,7 +16,18 @@ pub struct ComposerState {
     open: Option<SessionId>,
     pub content: text_editor::Content,
     drafts: HashMap<SessionId, String>,
+    /// Arquivos do workspace (caminhos relativos com `/`), coletados ao abrir.
+    files: Vec<String>,
+    suggestions: Vec<String>,
+    active: usize,
+    /// Esc fecha so a lista; ela volta na proxima edicao.
+    dismissed: bool,
 }
+
+pub const MAX_SUGGESTIONS: usize = 6;
+const MAX_SCAN_ENTRIES: usize = 5000;
+const MAX_FILES: usize = 200;
+const SKIP_DIRS: [&str; 6] = [".git", "target", "node_modules", ".venv", "dist", "build"];
 
 impl Default for ComposerState {
     fn default() -> Self {
@@ -29,6 +41,92 @@ impl ComposerState {
             open: None,
             content: text_editor::Content::new(),
             drafts: HashMap::new(),
+            files: Vec::new(),
+            suggestions: Vec::new(),
+            active: 0,
+            dismissed: false,
+        }
+    }
+
+    /// Carrega a lista de arquivos de `root` (chamar ao abrir o compositor).
+    pub fn load_files(&mut self, root: &Path) {
+        self.files = collect_files(root);
+        self.refresh_suggestions();
+    }
+
+    pub fn suggestions(&self) -> &[String] {
+        if self.dismissed {
+            &[]
+        } else {
+            &self.suggestions
+        }
+    }
+
+    pub fn active_suggestion(&self) -> usize {
+        self.active
+    }
+
+    pub fn list_open(&self) -> bool {
+        !self.suggestions().is_empty()
+    }
+
+    pub fn suggestion_next(&mut self) {
+        let n = self.suggestions.len();
+        if n > 0 {
+            self.active = (self.active + 1) % n;
+        }
+    }
+
+    pub fn suggestion_prev(&mut self) {
+        let n = self.suggestions.len();
+        if n > 0 {
+            self.active = (self.active + n - 1) % n;
+        }
+    }
+
+    pub fn dismiss_suggestions(&mut self) {
+        self.dismissed = true;
+    }
+
+    /// Insere o caminho escolhido no lugar do token (mantendo o `@`) e fecha a lista.
+    pub fn accept_suggestion(&mut self) {
+        if !self.list_open() {
+            return;
+        }
+        let Some(path) = self.suggestions.get(self.active).cloned() else {
+            return;
+        };
+        let (line, col) = self.content.cursor_position();
+        let line_text = self
+            .content
+            .line(line)
+            .map(|l| l.to_string())
+            .unwrap_or_default();
+        let Some(token) = at_token(&line_text, col) else {
+            return;
+        };
+        for _ in 0..token.chars().count() {
+            self.perform(text_editor::Action::Edit(text_editor::Edit::Backspace));
+        }
+        self.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+            format!("{path} ").into(),
+        )));
+        self.dismissed = true;
+        self.suggestions.clear();
+    }
+
+    fn refresh_suggestions(&mut self) {
+        let (line, col) = self.content.cursor_position();
+        let token = self
+            .content
+            .line(line)
+            .and_then(|l| at_token(&l, col).map(str::to_string));
+        self.suggestions = match token {
+            Some(t) => filter_files(&self.files, &t, MAX_SUGGESTIONS),
+            None => Vec::new(),
+        };
+        if self.active >= self.suggestions.len() {
+            self.active = 0;
         }
     }
 
@@ -49,6 +147,10 @@ impl ComposerState {
         self.content
             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         self.open = Some(session);
+        self.files.clear();
+        self.suggestions.clear();
+        self.active = 0;
+        self.dismissed = false;
     }
 
     /// Fecha mantendo o rascunho (Esc).
@@ -56,6 +158,7 @@ impl ComposerState {
         self.stash();
         self.open = None;
         self.content = text_editor::Content::new();
+        self.suggestions.clear();
     }
 
     pub fn perform(&mut self, action: text_editor::Action) {
@@ -63,7 +166,9 @@ impl ComposerState {
         self.content.perform(action);
         if edit {
             self.stash();
+            self.dismissed = false;
         }
+        self.refresh_suggestions();
     }
 
     #[cfg(test)]
@@ -109,6 +214,83 @@ impl ComposerState {
             self.drafts.insert(session, text);
         }
     }
+}
+
+/// Token `@...` em edicao ate o cursor (`col` em bytes): `@` no inicio da linha ou apos
+/// espaco, seguido de caracteres sem espaco nem `@`. Devolve o texto depois do `@`.
+pub fn at_token(line: &str, col: usize) -> Option<&str> {
+    let mut end = col.min(line.len());
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    let before = &line[..end];
+    let start = before.rfind(|c: char| c.is_whitespace() || c == '@')?;
+    if !before[start..].starts_with('@') {
+        return None;
+    }
+    let preceded_ok = start == 0 || before[..start].ends_with(char::is_whitespace);
+    preceded_ok.then(|| &before[start + 1..])
+}
+
+/// Ate `limit` caminhos que contem `query` (case-insensitive); nome do arquivo primeiro,
+/// depois caminho mais curto, depois alfabetico.
+pub fn filter_files(files: &[String], query: &str, limit: usize) -> Vec<String> {
+    let q = query.to_lowercase();
+    let mut hits: Vec<(bool, &String)> = files
+        .iter()
+        .filter_map(|f| {
+            let lower = f.to_lowercase();
+            if !lower.contains(&q) {
+                return None;
+            }
+            let name = lower.rsplit('/').next().unwrap_or(&lower);
+            Some((name.contains(&q), f))
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(a.1.len().cmp(&b.1.len()))
+            .then(a.1.cmp(b.1))
+    });
+    hits.into_iter()
+        .take(limit)
+        .map(|(_, f)| f.clone())
+        .collect()
+}
+
+/// Percorre `root` (largura primeiro) sem descer em pastas ignoradas, com limites de
+/// entradas visitadas e de arquivos devolvidos.
+pub fn collect_files(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = 0usize;
+    let mut queue: VecDeque<PathBuf> = VecDeque::from([root.to_path_buf()]);
+    while let Some(dir) = queue.pop_front() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<_> = read.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            seen += 1;
+            if seen > MAX_SCAN_ENTRIES || out.len() >= MAX_FILES {
+                return out;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().to_string();
+            if kind.is_dir() {
+                if !SKIP_DIRS.contains(&name.as_str()) {
+                    queue.push_back(entry.path());
+                }
+            } else if kind.is_file() {
+                if let Ok(rel) = entry.path().strip_prefix(root) {
+                    out.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// `text_editor::Content::text` acrescenta um `\n` final; remove-o sem mexer no resto.
@@ -202,6 +384,115 @@ mod tests {
         c.open(a);
         assert_eq!(trim_text(&c.content.text()), "rascunho A\nsegunda");
         assert_eq!(c.draft(b), "so B");
+    }
+
+    #[test]
+    fn at_token_extraction() {
+        assert_eq!(at_token("revise @apps/or", 15), Some("apps/or"));
+        assert_eq!(at_token("@app", 4), Some("app"));
+        assert_eq!(at_token("revise @", 8), Some(""));
+        assert_eq!(at_token("revise apps", 11), None);
+        assert_eq!(at_token("mail a@b.com", 12), None);
+        assert_eq!(at_token("revise @apps e", 14), None);
+        assert_eq!(at_token("@a@b", 4), None);
+        assert_eq!(at_token("x @abc", 4), Some("a"));
+    }
+
+    #[test]
+    fn filter_orders_name_match_then_short_then_alpha() {
+        let files: Vec<String> = [
+            "apps/orbit/src/app.rs",
+            "app.rs",
+            "docs/app-notes/readme.md",
+            "apps/zeta.rs",
+            "apps/alpha.rs",
+            "other/x.txt",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let r = filter_files(&files, "APP", 6);
+        assert_eq!(
+            r,
+            vec![
+                "app.rs",
+                "apps/orbit/src/app.rs",
+                "apps/zeta.rs",
+                "apps/alpha.rs",
+                "docs/app-notes/readme.md"
+            ]
+        );
+        assert_eq!(filter_files(&files, "app", 2).len(), 2);
+        assert!(filter_files(&files, "zzz", 6).is_empty());
+    }
+
+    #[test]
+    fn accept_replaces_token_keeping_at() {
+        let mut c = ComposerState::new();
+        c.open(Uuid::new_v4());
+        c.files = vec!["apps/orbit/src/app.rs".into(), "README.md".into()];
+        c.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+            "revise @apps/or".to_string().into(),
+        )));
+        assert_eq!(c.suggestions(), ["apps/orbit/src/app.rs"]);
+        c.accept_suggestion();
+        assert_eq!(
+            trim_text(&c.content.text()),
+            "revise @apps/orbit/src/app.rs "
+        );
+        assert!(!c.list_open());
+    }
+
+    #[test]
+    fn list_hidden_without_token_and_esc_dismisses_until_edit() {
+        let mut c = ComposerState::new();
+        c.open(Uuid::new_v4());
+        c.files = vec!["a/bar.rs".into()];
+        c.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+            "sem token".to_string().into(),
+        )));
+        assert!(!c.list_open());
+        c.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+            " @b".to_string().into(),
+        )));
+        assert!(c.list_open());
+        c.dismiss_suggestions();
+        assert!(!c.list_open());
+        // Nova edicao reabre a lista quando ainda ha resultado.
+        c.perform(text_editor::Action::Edit(text_editor::Edit::Insert('a')));
+        assert!(c.list_open());
+    }
+
+    #[test]
+    fn navigation_wraps() {
+        let mut c = ComposerState::new();
+        c.open(Uuid::new_v4());
+        c.files = vec!["x1.rs".into(), "x2.rs".into()];
+        c.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+            "@x".to_string().into(),
+        )));
+        assert_eq!(c.active_suggestion(), 0);
+        c.suggestion_prev();
+        assert_eq!(c.active_suggestion(), 1);
+        c.suggestion_next();
+        assert_eq!(c.active_suggestion(), 0);
+    }
+
+    #[test]
+    fn collect_skips_ignored_dirs() {
+        let base = std::env::temp_dir().join(format!("orbit-comp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::create_dir_all(base.join("target")).unwrap();
+        std::fs::create_dir_all(base.join("node_modules/x")).unwrap();
+        std::fs::write(base.join("src/a.rs"), "").unwrap();
+        std::fs::write(base.join("target/b.rs"), "").unwrap();
+        std::fs::write(base.join("node_modules/x/c.js"), "").unwrap();
+        std::fs::write(base.join("top.md"), "").unwrap();
+        let mut f = collect_files(&base);
+        f.sort();
+        assert_eq!(f, vec!["src/a.rs", "top.md"]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

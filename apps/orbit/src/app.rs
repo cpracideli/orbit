@@ -314,6 +314,11 @@ pub enum Message {
     ComposerAction(text_editor::Action),
     ComposerSend,
     ComposerClose,
+    ComposerSuggestionNext,
+    ComposerSuggestionPrev,
+    ComposerSuggestionAccept,
+    ComposerSuggestionDismiss,
+    ComposerSuggestionPick(usize),
     NotesSaveActive,
     NotesOpenInEditorTab(PathBuf),
     NotesMarkdownLinkClicked(markdown::Url),
@@ -2192,6 +2197,21 @@ impl OrbitApp {
             Message::ClipboardPaste(_, None) => {}
             Message::ComposerAction(action) => {
                 self.composer.perform(action);
+            }
+            Message::ComposerSuggestionNext => self.composer.suggestion_next(),
+            Message::ComposerSuggestionPrev => self.composer.suggestion_prev(),
+            Message::ComposerSuggestionAccept => self.composer.accept_suggestion(),
+            Message::ComposerSuggestionDismiss => self.composer.dismiss_suggestions(),
+            Message::ComposerSuggestionPick(index) => {
+                while self.composer.active_suggestion() != index {
+                    let before = self.composer.active_suggestion();
+                    self.composer.suggestion_next();
+                    if self.composer.active_suggestion() == before {
+                        break;
+                    }
+                }
+                self.composer.accept_suggestion();
+                return focus_code_editor();
             }
             Message::ComposerClose => {
                 self.composer.close();
@@ -5406,13 +5426,14 @@ impl OrbitApp {
     /// Overlay do compositor: cartao `raised` ancorado na base do painel do terminal.
     fn view_composer(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
+        let list_open = self.composer.list_open();
         let editor = text_editor(&self.composer.content)
             .placeholder("Escreva o prompt...")
             .font(self.appearance.font_for_style(false, false))
             .size(Pixels(self.appearance.font_size.max(12.0)))
             .padding(12)
             .height(168.0)
-            .key_binding(composer_key_binding)
+            .key_binding(move |press| composer_key_binding(press, list_open))
             .on_action(Message::ComposerAction)
             .style(theme::composer_editor_style);
         let hint = ui_text("Ctrl Enter envia · Esc fecha", tokens)
@@ -5432,11 +5453,47 @@ impl OrbitApp {
         )
         .width(Length::Fill)
         .style(theme::composer_card);
-        container(card)
+        let mut stack_col = column![].spacing(8);
+        if list_open {
+            stack_col = stack_col.push(self.view_composer_suggestions());
+        }
+        stack_col = stack_col.push(card);
+        container(stack_col)
             .width(Length::Fill)
             .height(Length::Fill)
             .align_y(alignment::Vertical::Bottom)
             .padding([16, 20])
+            .into()
+    }
+
+    /// Lista discreta de arquivos para o `@` em edicao (ate 6, linha ativa em `sel`).
+    fn view_composer_suggestions(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let font = self.appearance.font_for_style(false, false);
+        let active = self.composer.active_suggestion();
+        let rows = self
+            .composer
+            .suggestions()
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                button(
+                    text(path.as_str())
+                        .font(font)
+                        .size(13)
+                        .color(tokens.text_primary),
+                )
+                .padding([5, 10])
+                .width(Length::Fill)
+                .style(theme::palette_row_button(i == active))
+                .on_press(Message::ComposerSuggestionPick(i))
+                .into()
+            })
+            .collect::<Vec<Element<'_, Message>>>();
+        container(column(rows).spacing(1))
+            .padding(4)
+            .width(Length::Fill)
+            .style(theme::composer_suggestions_card)
             .into()
     }
 
@@ -7634,6 +7691,14 @@ impl OrbitApp {
                     Task::none()
                 } else {
                     self.composer.open(session);
+                    let root = self
+                        .session_ref(session)
+                        .map(|s| s.cwd.clone())
+                        .filter(|p| p.is_dir())
+                        .or_else(|| self.active_workspace_root());
+                    if let Some(root) = root {
+                        self.composer.load_files(&root);
+                    }
                     self.sync_terminal_focus();
                     focus_code_editor()
                 }
@@ -12206,16 +12271,28 @@ fn editor_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Bindi
 
 /// Teclas do compositor: Ctrl+Enter envia, Esc fecha, Enter quebra linha; atalhos globais
 /// ficam com o listener do app.
-fn composer_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+fn composer_key_binding(
+    press: text_editor::KeyPress,
+    list_open: bool,
+) -> Option<text_editor::Binding<Message>> {
     if press.status != text_editor::Status::Focused {
         return None;
     }
+    let custom = |m| Some(text_editor::Binding::Custom(m));
     match press.key.as_ref() {
-        Key::Named(Named::Escape) => {
-            return Some(text_editor::Binding::Custom(Message::ComposerClose));
+        Key::Named(Named::Escape) if list_open => {
+            return custom(Message::ComposerSuggestionDismiss)
         }
+        Key::Named(Named::Escape) => return custom(Message::ComposerClose),
         Key::Named(Named::Enter) if press.modifiers.control() => {
-            return Some(text_editor::Binding::Custom(Message::ComposerSend));
+            return custom(Message::ComposerSend);
+        }
+        Key::Named(Named::ArrowDown) if list_open => {
+            return custom(Message::ComposerSuggestionNext)
+        }
+        Key::Named(Named::ArrowUp) if list_open => return custom(Message::ComposerSuggestionPrev),
+        Key::Named(Named::Enter | Named::Tab) if list_open => {
+            return custom(Message::ComposerSuggestionAccept);
         }
         _ => {}
     }

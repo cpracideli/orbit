@@ -1424,6 +1424,25 @@ pub fn composer_card(theme: &Theme) -> container::Style {
     }
 }
 
+/// Lista de sugestoes do compositor: `raised`, raio 10, sombra discreta.
+pub fn composer_suggestions_card(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(t.raised)),
+        border: Border {
+            color: floating_ring(&t),
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if t.is_light { 0.10 } else { 0.35 }),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 8.0,
+        },
+        text_color: Some(t.text_primary),
+    }
+}
+
 pub fn settings_section_card(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
     container::Style {
