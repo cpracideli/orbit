@@ -17,6 +17,7 @@ mod git_panel;
 mod global_search;
 mod history_search;
 mod icons;
+mod image_viewer;
 mod keep_awake;
 mod links;
 mod notes_panel;
