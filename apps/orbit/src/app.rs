@@ -8272,6 +8272,7 @@ impl OrbitApp {
                 }
             }
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
+            AppShortcut::ToggleProcesses => self.execute_command(Command::ToggleProcesses),
             AppShortcut::ToggleBrowser => self.execute_command(Command::ToggleBrowser),
             AppShortcut::SelectTab(index) => {
                 if let Some(tabs) = self.active_tabs_mut() {

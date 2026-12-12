@@ -320,7 +320,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         command: Command::ToggleProcesses,
         title: "Processos",
         category: "Sessions",
-        shortcut: None,
+        shortcut: Some("Ctrl+Shift+P"),
         keywords: "processos processes arvore pid cpu memoria kill encerrar htop top monitor",
     },
     StaticCommand {

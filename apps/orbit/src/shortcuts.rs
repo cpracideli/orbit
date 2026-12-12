@@ -30,6 +30,8 @@ pub enum AppShortcut {
     ToggleBrowser,
     /// Ctrl+Shift+I: compositor de prompt multilinha no terminal focado.
     ToggleComposer,
+    /// Ctrl+Shift+P: painel de processos das sessoes.
+    ToggleProcesses,
 }
 
 impl AppShortcut {
@@ -99,6 +101,9 @@ pub fn match_shortcut(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Op
         }
         if is_char_key(key, modified_key, 'i') {
             return Some(AppShortcut::ToggleComposer);
+        }
+        if is_char_key(key, modified_key, 'p') {
+            return Some(AppShortcut::ToggleProcesses);
         }
         return None;
     }
@@ -250,6 +255,10 @@ mod tests {
         assert_eq!(
             match_shortcut(&char_key("i"), &char_key("I"), ctrl_shift),
             Some(AppShortcut::ToggleComposer)
+        );
+        assert_eq!(
+            match_shortcut(&char_key("p"), &char_key("P"), ctrl_shift),
+            Some(AppShortcut::ToggleProcesses)
         );
         assert_eq!(
             match_shortcut(&char_key("i"), &char_key("i"), ctrl),
