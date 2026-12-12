@@ -22,6 +22,8 @@ pub struct ComposerState {
     active: usize,
     /// Esc fecha so a lista; ela volta na proxima edicao.
     dismissed: bool,
+    /// Pasta dos rascunhos em disco (`<id da sessao>.txt`); `None` desliga a persistencia.
+    drafts_dir: Option<PathBuf>,
 }
 
 pub const MAX_SUGGESTIONS: usize = 6;
@@ -45,7 +47,54 @@ impl ComposerState {
             suggestions: Vec::new(),
             active: 0,
             dismissed: false,
+            drafts_dir: None,
         }
+    }
+
+    /// Liga a persistencia dos rascunhos em `dir` (criada sob demanda).
+    pub fn with_drafts_dir(mut self, dir: PathBuf) -> Self {
+        self.drafts_dir = Some(dir);
+        self
+    }
+
+    fn draft_path(&self, session: SessionId) -> Option<PathBuf> {
+        self.drafts_dir
+            .as_ref()
+            .map(|d| d.join(format!("{session}.txt")))
+    }
+
+    fn write_draft(&self, session: SessionId, text: &str) {
+        let Some(path) = self.draft_path(session) else {
+            return;
+        };
+        if text.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return;
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
+    fn read_draft(&self, session: SessionId) -> Option<String> {
+        let text = std::fs::read_to_string(self.draft_path(session)?).ok()?;
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Insere texto no cursor (colagem).
+    pub fn insert_text(&mut self, text: &str) {
+        self.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+            text.to_string().into(),
+        )));
+    }
+
+    /// Insere o caminho de uma imagem colada, entre aspas, seguido de espaco.
+    pub fn insert_image_path(&mut self, path: &Path) {
+        self.insert_text(&format!("{} ", quote_path(path)));
     }
 
     /// Carrega a lista de arquivos de `root` (chamar ao abrir o compositor).
@@ -142,7 +191,12 @@ impl ComposerState {
     /// O rascunho da sessao que estava aberta antes e preservado.
     pub fn open(&mut self, session: SessionId) {
         self.stash();
-        let draft = self.drafts.get(&session).cloned().unwrap_or_default();
+        let draft = self
+            .drafts
+            .get(&session)
+            .cloned()
+            .or_else(|| self.read_draft(session))
+            .unwrap_or_default();
         self.content = text_editor::Content::with_text(&draft);
         self.content
             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
@@ -183,6 +237,7 @@ impl ComposerState {
     /// Descarta o rascunho de uma sessao encerrada.
     pub fn forget(&mut self, session: SessionId) {
         self.drafts.remove(&session);
+        self.write_draft(session, "");
         if self.open == Some(session) {
             self.open = None;
             self.content = text_editor::Content::new();
@@ -198,6 +253,7 @@ impl ComposerState {
             return None;
         }
         self.drafts.remove(&session);
+        self.write_draft(session, "");
         self.open = None;
         self.content = text_editor::Content::new();
         Some((session, submission_bytes(&text, mode)))
@@ -208,12 +264,38 @@ impl ComposerState {
             return;
         };
         let text = trim_text(&self.content.text());
+        self.write_draft(session, &text);
         if text.is_empty() {
             self.drafts.remove(&session);
         } else {
             self.drafts.insert(session, text);
         }
     }
+}
+
+/// Caminho entre aspas duplas para inserir no prompt.
+pub fn quote_path(path: &Path) -> String {
+    format!("\"{}\"", path.display())
+}
+
+/// Grava RGBA como PNG num arquivo novo (nome unico) em `dir`.
+pub fn save_png(width: u32, height: u32, rgba: Vec<u8>, dir: &Path) -> Option<PathBuf> {
+    let img = image::RgbaImage::from_raw(width, height, rgba)?;
+    std::fs::create_dir_all(dir).ok()?;
+    let path = dir.join(format!("orbit-paste-{}.png", uuid::Uuid::new_v4()));
+    img.save_with_format(&path, image::ImageFormat::Png).ok()?;
+    Some(path)
+}
+
+/// Imagem da area de transferencia (se houver) gravada como PNG no temp do sistema.
+pub fn clipboard_image_to_temp() -> Option<PathBuf> {
+    let img = arboard::Clipboard::new().ok()?.get_image().ok()?;
+    save_png(
+        u32::try_from(img.width).ok()?,
+        u32::try_from(img.height).ok()?,
+        img.bytes.into_owned(),
+        &std::env::temp_dir(),
+    )
 }
 
 /// Token `@...` em edicao ate o cursor (`col` em bytes): `@` no inicio da linha ou apos
@@ -510,5 +592,94 @@ mod tests {
         assert_eq!(bytes, b"\x1b[200~x\ry\x1b[201~\r".to_vec());
         assert_eq!(c.open_session(), None);
         assert_eq!(c.draft(a), "");
+    }
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("orbit-composer-{tag}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn pasted_image_inserts_quoted_absolute_path() {
+        let dir = tmp_dir("img");
+        let path = save_png(2, 2, vec![255; 16], &dir).expect("png");
+        assert!(path.is_absolute());
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("png"));
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"\x89PNG");
+        let other = save_png(2, 2, vec![0; 16], &dir).unwrap();
+        assert_ne!(path, other, "nome unico");
+
+        let mut c = ComposerState::new();
+        c.open(Uuid::new_v4());
+        c.insert_text("veja ");
+        c.insert_image_path(&path);
+        assert_eq!(
+            c.content.text().trim_end(),
+            format!("veja \"{}\"", path.display())
+        );
+        assert!(
+            save_png(3, 3, vec![0; 4], &dir).is_none(),
+            "buffer invalido"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pasted_plain_text_is_not_turned_into_a_path() {
+        let mut c = ComposerState::new();
+        c.open(Uuid::new_v4());
+        c.insert_text("/tmp/x.png e texto\ncom linhas");
+        assert_eq!(
+            c.content.text().trim_end(),
+            "/tmp/x.png e texto\ncom linhas"
+        );
+        assert!(!c.content.text().contains('"'));
+    }
+
+    #[test]
+    fn draft_persists_to_disk_and_reloads() {
+        let dir = tmp_dir("draft");
+        let sid = Uuid::new_v4();
+        let mut a = ComposerState::new().with_drafts_dir(dir.clone());
+        a.open(sid);
+        a.insert_text("rascunho\nmultilinha");
+        let file = dir.join(format!("{sid}.txt"));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "rascunho\nmultilinha"
+        );
+
+        // Nova execucao: estado vazio em memoria, le do disco.
+        let mut b = ComposerState::new().with_drafts_dir(dir.clone());
+        b.open(sid);
+        assert_eq!(b.draft(sid), "rascunho\nmultilinha");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn draft_file_is_removed_after_send_and_when_emptied() {
+        let dir = tmp_dir("send");
+        let sid = Uuid::new_v4();
+        let file = dir.join(format!("{sid}.txt"));
+        let mut c = ComposerState::new().with_drafts_dir(dir.clone());
+        c.open(sid);
+        c.insert_text("enviar");
+        assert!(file.exists());
+        assert!(c.take_submission(TermMode::empty()).is_some());
+        assert!(!file.exists(), "enviado limpa o disco");
+
+        c.open(sid);
+        c.insert_text("x");
+        assert!(file.exists());
+        c.perform(text_editor::Action::Edit(text_editor::Edit::Backspace));
+        assert!(!file.exists(), "rascunho vazio some do disco");
+
+        c.insert_text("y");
+        c.close();
+        assert!(file.exists(), "Esc mantem o rascunho");
+        c.forget(sid);
+        assert!(!file.exists(), "sessao encerrada limpa o disco");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

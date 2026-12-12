@@ -43,7 +43,7 @@ use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
 };
 use crate::browser::{BrowserState, NativeBrowser};
-use crate::composer::ComposerState;
+use crate::composer::{self, ComposerState};
 use crate::density::DensityMetrics;
 use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
@@ -349,6 +349,9 @@ pub enum Message {
     // Terminal & PTY
     Terminal(SessionId, TerminalEvent),
     ClipboardPaste(SessionId, Option<String>),
+    ComposerPaste,
+    ComposerPasteImage(Option<PathBuf>),
+    ComposerPasteText(Option<String>),
     SendInterrupt,
     ClearTerminal,
     PtyWakeupReady(mpsc::UnboundedSender<()>),
@@ -513,6 +516,7 @@ impl OrbitApp {
             }
         }
         remote.configure(&config.remote);
+        let drafts_dir = storage.config_dir().join("drafts");
         let themes_dir = storage.themes_dir();
         let theme_catalog = ThemeCatalog::load_or_seed(&themes_dir);
         let theme_watcher = ThemeWatcher::new(&themes_dir);
@@ -691,7 +695,7 @@ impl OrbitApp {
             explorer,
             explorer_hovered: false,
             notes,
-            composer: ComposerState::new(),
+            composer: ComposerState::new().with_drafts_dir(drafts_dir),
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             active_activity: ActivityItem::Sessions,
@@ -2198,6 +2202,19 @@ impl OrbitApp {
             Message::ComposerAction(action) => {
                 self.composer.perform(action);
             }
+            Message::ComposerPaste => {
+                return Task::perform(async { composer::clipboard_image_to_temp() }, |p| {
+                    Message::ComposerPasteImage(p)
+                });
+            }
+            Message::ComposerPasteImage(Some(path)) => {
+                self.composer.insert_image_path(&path);
+            }
+            Message::ComposerPasteImage(None) => {
+                return iced::clipboard::read().map(Message::ComposerPasteText);
+            }
+            Message::ComposerPasteText(Some(text)) => self.composer.insert_text(&text),
+            Message::ComposerPasteText(None) => {}
             Message::ComposerSuggestionNext => self.composer.suggestion_next(),
             Message::ComposerSuggestionPrev => self.composer.suggestion_prev(),
             Message::ComposerSuggestionAccept => self.composer.accept_suggestion(),
@@ -12286,6 +12303,12 @@ fn composer_key_binding(
         Key::Named(Named::Escape) => return custom(Message::ComposerClose),
         Key::Named(Named::Enter) if press.modifiers.control() => {
             return custom(Message::ComposerSend);
+        }
+        Key::Character("v") if press.modifiers.command() && !press.modifiers.alt() => {
+            return custom(Message::ComposerPaste);
+        }
+        Key::Named(Named::Insert) if press.modifiers.shift() => {
+            return custom(Message::ComposerPaste);
         }
         Key::Named(Named::ArrowDown) if list_open => {
             return custom(Message::ComposerSuggestionNext)
