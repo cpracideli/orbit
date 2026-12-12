@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-12
+
+### Added
+- **Recarregar config.toml e temas automaticamente (fatia 34)**: o app observa o arquivo de configuracao e os temas em disco e reaplica as mudancas sem reiniciar; um TOML invalido nao derruba o app e mantem a configuracao anterior, com aviso discreto no rodape.
+
+### Fixed
+- **Blocos desalinhados apos `clear` (fatia 35)**: quando o shell apaga o scrollback (`ESC[3J`) ou o historico encolhe, os blocos existentes perdem as ancoras de grade de forma limpa (a saida ja capturada permanece) e os blocos seguintes nascem alinhados. A tela alternativa de pagers e editores (`less`, `vim`, `htop`) nao e mais confundida com um `clear`.
+
 ## [0.23.0] - 2026-12-11
 
 ### Added
