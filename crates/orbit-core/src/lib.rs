@@ -7,6 +7,7 @@ pub mod background;
 pub mod command_history;
 pub mod config_reload;
 pub mod git;
+pub mod link_peek;
 pub mod links;
 pub mod lsp;
 pub mod notes;

@@ -18,6 +18,7 @@ mod global_search;
 mod history_search;
 mod icons;
 mod keep_awake;
+mod link_peek;
 mod links;
 mod notes_panel;
 mod notify;
