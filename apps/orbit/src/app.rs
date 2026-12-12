@@ -249,6 +249,9 @@ pub enum Message {
     EditorAction(FileId, text_editor::Action),
     EditorSaveActive,
     VirtualSavePicked(FileId, Option<PathBuf>),
+    ScrollbackPicked(Option<PathBuf>, String),
+    ScrollbackSaved(Result<PathBuf, String>),
+    NoticeDismiss,
     EditorToggleFind,
     EditorCloseFind,
     EditorFindQueryChanged(String),
@@ -1704,6 +1707,26 @@ impl OrbitApp {
                 }
             }
             Message::VirtualSavePicked(_, None) => {}
+            Message::ScrollbackPicked(Some(path), text) => {
+                return Task::perform(
+                    async move {
+                        std::fs::write(&path, text)
+                            .map(|()| path.clone())
+                            .map_err(|e| format!("Nao foi possivel salvar a saida: {e}"))
+                    },
+                    Message::ScrollbackSaved,
+                );
+            }
+            Message::ScrollbackPicked(None, _) => {}
+            Message::NoticeDismiss => self.block_notice = None,
+            Message::ScrollbackSaved(Ok(path)) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.block_notice = Some(format!("Saida salva em {name}"));
+            }
+            Message::ScrollbackSaved(Err(err)) => self.block_notice = Some(err),
             Message::EditorToggleFind => {
                 return self.open_find_in_active_editor();
             }
@@ -3999,6 +4022,27 @@ impl OrbitApp {
         }
 
         pane_col = pane_col.push(container(body).height(Length::Fill).width(Length::Fill));
+
+        if self.active_file_id().is_none() {
+            if let Some(notice) = self.block_notice.as_deref() {
+                let tokens = self.active_tokens;
+                pane_col = pane_col
+                    .push(horizontal_rule(1).style(theme::subtle_rule))
+                    .push(
+                        mouse_area(
+                            container(
+                                ui_text(notice, tokens)
+                                    .size(12)
+                                    .color(tokens.text_muted)
+                                    .wrapping(Wrapping::None),
+                            )
+                            .padding([6, 14])
+                            .width(Length::Fill),
+                        )
+                        .on_press(Message::NoticeDismiss),
+                    );
+            }
+        }
 
         pane_col.into()
     }
@@ -8150,6 +8194,9 @@ impl OrbitApp {
                     task = text_input::focus(text_input::Id::new("orbit-processes-search"));
                 }
             }
+            Command::SaveScrollback => {
+                task = self.save_scrollback();
+            }
             Command::OpenProjectNote => {
                 self.open_project_note_in_panel();
             }
@@ -10647,6 +10694,31 @@ impl OrbitApp {
         }
     }
 
+    fn save_scrollback(&mut self) -> Task<Message> {
+        let Some(tab) = self.active_tab() else {
+            return Task::none();
+        };
+        let title = self.tab_display_title(tab);
+        let Some(term) = self
+            .active_session_id()
+            .and_then(|id| self.terminals.get(&id))
+        else {
+            self.block_notice = Some("Nenhum terminal ativo".to_string());
+            return Task::none();
+        };
+        let text = term.emulator().scrollback_text();
+        if text.trim().is_empty() {
+            self.block_notice = Some("Terminal sem saida".to_string());
+            return Task::none();
+        }
+        self.block_notice = None;
+        let name = suggested_scrollback_file_name(&title);
+        let start_dir = self.active_workspace_root();
+        Task::perform(pick_scrollback_save_file(start_dir, name), move |p| {
+            Message::ScrollbackPicked(p, text.clone())
+        })
+    }
+
     fn save_active_editor(&mut self) -> Task<Message> {
         if let Some(doc) = self.active_editor().filter(|d| d.is_virtual()) {
             let id = doc.id;
@@ -12378,6 +12450,33 @@ fn suggested_virtual_file_name(title: &str) -> String {
     format!("{}.txt", if base.is_empty() { "saida" } else { base })
 }
 
+fn suggested_scrollback_file_name(title: &str) -> String {
+    let stem = suggested_virtual_file_name(title);
+    let stem = stem.trim_end_matches(".txt");
+    let stem = if stem == "saida" { "terminal" } else { stem };
+    format!("{stem}-scrollback.txt")
+}
+
+async fn pick_scrollback_save_file(start_dir: Option<PathBuf>, name: String) -> Option<PathBuf> {
+    // Override para automacao/testes em ambientes sem portal XDG (ex.: Xvfb): pula o dialogo.
+    if let Some(dir) = std::env::var_os("ORBIT_SAVE_OUTPUT_DIR").map(PathBuf::from) {
+        return Some(dir.join(&name));
+    }
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title("Salvar saida em arquivo")
+        .set_file_name(&name)
+        .add_filter("Texto", &["txt"]);
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .save_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
 async fn pick_virtual_save_file(start_dir: Option<PathBuf>, name: String) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new()
         .set_title("Salvar como")
@@ -13501,6 +13600,18 @@ fn palette_icon(category: &str) -> Icon {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scrollback_file_name_uses_tab_title() {
+        assert_eq!(
+            super::suggested_scrollback_file_name("my shell"),
+            "my_shell-scrollback.txt"
+        );
+        assert_eq!(
+            super::suggested_scrollback_file_name("///"),
+            "terminal-scrollback.txt"
+        );
+    }
+
     #[test]
     fn project_task_opens_new_shell_tab_unless_active_is_live_shell() {
         use super::{needs_new_shell_tab, SessionKind};

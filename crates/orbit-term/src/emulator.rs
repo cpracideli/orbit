@@ -376,6 +376,21 @@ impl TerminalEmulator {
         out
     }
 
+    /// Scrollback + tela como texto puro (sem escapes ANSI), uma linha por linha da grade,
+    /// sem espacos finais e sem linhas vazias no fim.
+    pub fn scrollback_text(&self) -> String {
+        let mut rows = self.searchable_rows();
+        while rows.last().is_some_and(|(_, s)| s.is_empty()) {
+            rows.pop();
+        }
+        let mut out = String::new();
+        for (_, line) in rows {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
+    }
+
     /// Check whether `abs_line` has any non-space characters at or after `start_col`.
     pub fn line_has_content_from(&self, abs_line: i64, start_col: usize) -> bool {
         let Some(grid_line) = self.abs_line_to_grid_line(abs_line) else {
@@ -736,6 +751,21 @@ mod tests {
             }
         );
         assert!(!emu.resize(132, 40));
+    }
+
+    #[test]
+    fn scrollback_text_has_history_and_screen_without_escapes() {
+        let mut emu = TerminalEmulator::new(40, 4, 100);
+        for i in 1..=10 {
+            emu.feed(format!("\x1b[31mlinha {i}\x1b[0m\r\n").as_bytes());
+        }
+        let text = emu.scrollback_text();
+        assert!(!text.contains('\x1b'));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.first(), Some(&"linha 1"));
+        assert_eq!(lines.last(), Some(&"linha 10"));
+        assert_eq!(lines.len(), 10);
+        assert!(text.ends_with('\n'));
     }
 
     #[test]

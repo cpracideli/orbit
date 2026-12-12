@@ -45,6 +45,7 @@ pub enum Command {
     ToggleNotes,
     ToggleBrowser,
     ToggleProcesses,
+    SaveScrollback,
     OpenProjectNote,
     OpenDailyNote,
     CreateNote,
@@ -297,6 +298,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Sessions",
         shortcut: None,
         keywords: "processos processes arvore pid cpu memoria kill encerrar htop top monitor",
+    },
+    StaticCommand {
+        command: Command::SaveScrollback,
+        title: "Salvar saida em arquivo...",
+        category: "Sessions",
+        shortcut: None,
+        keywords: "salvar saida arquivo scrollback historico terminal txt exportar log save output",
     },
     StaticCommand {
         command: Command::ToggleBrowser,
