@@ -9,11 +9,11 @@ use std::sync::{Mutex, OnceLock};
 use chrono::{DateTime, Utc};
 use iced::font::{Family, Stretch, Style, Weight};
 use iced::widget::canvas;
-use iced::Font;
+use iced::{Color, Font};
 use orbit_core::{AppConfig, BlockId, CommandBlock, SessionId, DEFAULT_FONT_FAMILY};
 use orbit_term::{
-    BlockFeedResult, BlockTracker, GridSize, Scroll, SelectionType, Side, TerminalEmulator,
-    TerminalPalette,
+    BlockFeedResult, BlockTracker, CommandProgress, GridSize, ProgressState, Scroll, SelectionType,
+    Side, TerminalEmulator, TerminalPalette,
 };
 
 use crate::density::DensityMetrics;
@@ -34,6 +34,29 @@ pub const JETBRAINS_MONO_BOLD_ITALIC: &[u8] =
     include_bytes!("../../../../assets/fonts/JetBrainsMono-BoldItalic.ttf");
 
 pub const FONT_FAMILY: &str = DEFAULT_FONT_FAMILY;
+/// Fixed share of the track used by the indeterminate indicator.
+const PROGRESS_INDETERMINATE_FRACTION: f32 = 0.25;
+
+/// Visual of an `OSC 9;4` report: filled fraction of the track (0..=1), colour and alpha.
+/// Indeterminate is a discreet fixed stretch at reduced opacity, paused is dimmed and error
+/// uses the danger colour; a missing percentage counts as 0 (normal) or full (error/paused).
+pub fn progress_visual(tokens: &ThemeTokens, progress: CommandProgress) -> (f32, Color) {
+    let known = progress.percent.map(|p| f32::from(p.min(100)) / 100.0);
+    let (fraction, base, alpha) = match progress.state {
+        ProgressState::Normal | ProgressState::Hidden => (known.unwrap_or(0.0), tokens.accent, 1.0),
+        ProgressState::Error => (known.unwrap_or(1.0), tokens.danger, 1.0),
+        ProgressState::Paused => (known.unwrap_or(1.0), tokens.accent, 0.45),
+        ProgressState::Indeterminate => (PROGRESS_INDETERMINATE_FRACTION, tokens.accent, 0.55),
+    };
+    (
+        fraction,
+        Color {
+            a: base.a * alpha,
+            ..base
+        },
+    )
+}
+
 #[cfg(test)]
 pub const FONT_SIZE: f32 = 14.0;
 pub const TERMINAL_PADDING: f32 = 40.0;
@@ -214,6 +237,11 @@ impl TerminalSession {
 
     pub fn blocks(&self) -> &BlockTracker {
         &self.blocks
+    }
+
+    /// Current `OSC 9;4` command progress, if the running program reported one.
+    pub fn progress(&self) -> Option<CommandProgress> {
+        self.blocks.progress()
     }
 
     pub fn is_block_expanded(&self, block_id: BlockId) -> bool {
@@ -558,5 +586,39 @@ mod search_session_tests {
         assert!(hit.abs_line >= top && hit.abs_line < bottom);
         let limit = if cfg!(debug_assertions) { 400.0 } else { 100.0 };
         assert!(ms < limit, "demorou {ms} ms");
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    fn visual(state: ProgressState, percent: Option<u8>) -> (f32, Color) {
+        progress_visual(&theme::DARK, CommandProgress { state, percent })
+    }
+
+    #[test]
+    fn progress_visual_maps_states_to_fraction_colour_and_opacity() {
+        let t = theme::DARK;
+        assert_eq!(visual(ProgressState::Normal, Some(40)), (0.4, t.accent));
+        assert_eq!(visual(ProgressState::Normal, None).0, 0.0);
+        let (f, c) = visual(ProgressState::Error, Some(75));
+        assert_eq!((f, c), (0.75, t.danger));
+        let (f, c) = visual(ProgressState::Paused, Some(50));
+        assert_eq!(f, 0.5);
+        assert!(c.a < t.accent.a);
+        let (f, c) = visual(ProgressState::Indeterminate, None);
+        assert_eq!(f, PROGRESS_INDETERMINATE_FRACTION);
+        assert!(c.a < t.accent.a);
+    }
+
+    #[test]
+    fn session_exposes_progress_and_clears_it() {
+        let mut s = TerminalSession::new(SessionId::nil(), 80, 24, &TerminalAppearance::default());
+        assert!(s.progress().is_none());
+        s.feed(b"\x1b]9;4;1;40\x07");
+        assert_eq!(s.progress().unwrap().percent, Some(40));
+        s.feed(b"\x1b]9;4;0\x07");
+        assert!(s.progress().is_none());
     }
 }

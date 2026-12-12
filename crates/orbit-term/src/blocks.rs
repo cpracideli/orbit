@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use orbit_core::{BlockId, CommandBlock};
-use orbit_pty::{Osc133Event, Osc133Parser};
+use orbit_pty::{Osc133Event, Osc133Parser, ProgressState};
 
 use crate::emulator::{TermEvent, TerminalEmulator};
 
@@ -30,6 +30,17 @@ pub struct BlockTracker {
     last_history: Option<usize>,
     /// Trailing bytes of the previous PTY read, to spot `ESC[3J` split across reads.
     seq_tail: Vec<u8>,
+    /// Current `OSC 9;4` progress report; cleared by state 0, on command finish and new prompt.
+    progress: Option<CommandProgress>,
+}
+
+/// Progress reported by the running command through `OSC 9 ; 4`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandProgress {
+    /// Never [`ProgressState::Hidden`]: that clears the progress instead.
+    pub state: ProgressState,
+    /// 0..=100; `None` for indeterminate or when the program sent no value.
+    pub percent: Option<u8>,
 }
 
 impl Default for BlockTracker {
@@ -51,7 +62,13 @@ impl BlockTracker {
             osc_parser: Osc133Parser::new(),
             last_history: None,
             seq_tail: Vec::new(),
+            progress: None,
         }
+    }
+
+    /// Current command progress (`OSC 9;4`), if any. Does not touch block anchors.
+    pub fn progress(&self) -> Option<CommandProgress> {
+        self.progress
     }
 
     pub fn blocks(&self) -> &[CommandBlock] {
@@ -213,10 +230,16 @@ impl BlockTracker {
                 self.current_cwd = Some(cwd.clone());
                 (false, false, Some(cwd))
             }
+            Osc133Event::Progress { state, percent } => {
+                self.progress =
+                    (state != ProgressState::Hidden).then_some(CommandProgress { state, percent });
+                (false, false, None)
+            }
             Osc133Event::PromptStart => {
                 if emulator.is_alt_screen() {
                     return (false, false, None);
                 }
+                self.progress = None;
                 let mut changed = false;
                 let mut finished = false;
                 if self.active_block_idx.is_some() {
@@ -296,6 +319,7 @@ impl BlockTracker {
                 if emulator.is_alt_screen() {
                     return (false, false, None);
                 }
+                self.progress = None;
                 if self.active_block_idx.is_some() {
                     self.finish_active_block(emulator, exit_code, duration_us, now);
                     (true, true, None)
@@ -937,5 +961,66 @@ mod tests {
             tracker.extract_block_output(&emu, &tracker.blocks()[0]),
             "um"
         );
+    }
+
+    #[test]
+    fn progress_osc94_is_tracked_cleared_and_keeps_anchors() {
+        let mut emu = TerminalEmulator::new(40, 6, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        assert!(tracker.progress().is_none());
+        tracker.feed_at(
+            &mut emu,
+            b"\x1b]133;A\x07$ \x1b]133;B\x07build\r\n\x1b]133;E;build\x07\x1b]133;C\x07",
+            t0,
+        );
+        let anchors = |t: &BlockTracker| {
+            let b = &t.blocks()[0];
+            (
+                b.prompt_start_line,
+                b.command_start_line,
+                b.output_start_line,
+            )
+        };
+        let before = anchors(&tracker);
+
+        tracker.feed_at(&mut emu, b"\x1b]9;4;1;40\x07", t0);
+        assert_eq!(
+            tracker.progress(),
+            Some(CommandProgress {
+                state: ProgressState::Normal,
+                percent: Some(40)
+            })
+        );
+        tracker.feed_at(&mut emu, b"\x1b]9;4;2;40\x07", t0);
+        assert_eq!(tracker.progress().unwrap().state, ProgressState::Error);
+        tracker.feed_at(&mut emu, b"\x1b]9;4;3\x07", t0);
+        assert_eq!(tracker.progress().unwrap().percent, None);
+        assert_eq!(anchors(&tracker), before);
+
+        // State 0 clears.
+        tracker.feed_at(&mut emu, b"\x1b]9;4;0\x07", t0);
+        assert!(tracker.progress().is_none());
+
+        // Finishing the command clears it too.
+        tracker.feed_at(&mut emu, b"\x1b]9;4;1;90\x07", t0);
+        assert!(tracker.progress().is_some());
+        tracker.feed_at(&mut emu, b"\x1b]133;D;0\x07", t0);
+        assert!(tracker.progress().is_none());
+
+        // A plain OSC 9 notification does not create progress.
+        tracker.feed_at(&mut emu, b"\x1b]9;done\x07", t0);
+        assert!(tracker.progress().is_none());
+    }
+
+    #[test]
+    fn progress_is_cleared_by_next_prompt_when_command_never_sent_d() {
+        let mut emu = TerminalEmulator::new(40, 6, 200);
+        let mut tracker = BlockTracker::new();
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        tracker.feed_at(&mut emu, b"\x1b]9;4;1;10\x07", t0);
+        assert!(tracker.progress().is_some());
+        tracker.feed_at(&mut emu, b"\x1b]133;A\x07$ ", t0);
+        assert!(tracker.progress().is_none());
     }
 }

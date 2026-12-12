@@ -4260,24 +4260,49 @@ impl OrbitApp {
         };
         label = label.push(close);
 
-        mouse_area(
-            container(label)
-                .height(Length::Fixed(theme::dim::TAB_HEIGHT))
-                .padding(Padding {
-                    top: 0.0,
-                    right: 6.0,
-                    bottom: 0.0,
-                    left: 12.0,
-                })
-                .center_y(Length::Fixed(theme::dim::TAB_HEIGHT))
-                .style(theme::topbar_tab(is_active, hovered)),
-        )
-        .on_press(Message::SelectTab(tab.id))
-        .on_middle_press(Message::CloseTab(tab.id))
-        .on_enter(Message::TabHover(Some(tab.id)))
-        .on_exit(Message::TabHover(None))
-        .interaction(iced::mouse::Interaction::Pointer)
-        .into()
+        let tab_body = container(label)
+            .height(Length::Fixed(theme::dim::TAB_HEIGHT))
+            .padding(Padding {
+                top: 0.0,
+                right: 6.0,
+                bottom: 0.0,
+                left: 12.0,
+            })
+            .center_y(Length::Fixed(theme::dim::TAB_HEIGHT))
+            .style(theme::topbar_tab(is_active, hovered));
+        let tab_body: Element<'a, Message> = match self.tab_progress(tab) {
+            Some(progress) => {
+                // 2px line along the bottom edge, stacked over the tab: no layout change.
+                let (fraction, color) = crate::terminal::progress_visual(&tokens, progress);
+                let filled = (fraction * 1000.0).round().clamp(0.0, 1000.0) as u16;
+                let line = row![
+                    container(Space::new(Length::Fill, Length::Fixed(2.0)))
+                        .width(Length::FillPortion(filled.max(1)))
+                        .style(move |_: &Theme| container::Style {
+                            background: Some(color.into()),
+                            ..container::Style::default()
+                        }),
+                    Space::new(
+                        Length::FillPortion(1000 - filled.min(999)),
+                        Length::Fixed(2.0)
+                    ),
+                ];
+                stack![
+                    tab_body,
+                    column![Space::new(Length::Fill, Length::Fill), line]
+                        .height(Length::Fixed(theme::dim::TAB_HEIGHT)),
+                ]
+                .into()
+            }
+            None => tab_body.into(),
+        };
+        mouse_area(tab_body)
+            .on_press(Message::SelectTab(tab.id))
+            .on_middle_press(Message::CloseTab(tab.id))
+            .on_enter(Message::TabHover(Some(tab.id)))
+            .on_exit(Message::TabHover(None))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
     }
 
     /// Minimize, maximize/restore and close (46x40 each, icon 14).
@@ -10448,6 +10473,14 @@ impl OrbitApp {
             .unwrap_or(AgentStatus::Idle)
     }
 
+    /// `OSC 9;4` progress of the tab: the focused pane first, else any split pane reporting one.
+    fn tab_progress(&self, tab: &TerminalTab) -> Option<orbit_term::CommandProgress> {
+        let of = |sid: SessionId| self.terminals.get(&sid).and_then(TerminalSession::progress);
+        tab.focused_session()
+            .and_then(of)
+            .or_else(|| tab.session_ids().into_iter().find_map(of))
+    }
+
     fn tab_agent_status(&self, tab: &TerminalTab) -> Option<AgentStatus> {
         let sids = tab.session_ids();
         // Prioritize WaitingInput across any split pane in this tab so alerts are never hidden.
@@ -13220,7 +13253,7 @@ fn apply_osc133_to_session(session: &mut Session, event: Osc133Event) {
                 }
             }
         }
-        Osc133Event::CommandStart | Osc133Event::CommandLine(_) => {}
+        Osc133Event::CommandStart | Osc133Event::CommandLine(_) | Osc133Event::Progress { .. } => {}
         Osc133Event::CommandExecuted { command } => {
             if let Some(cmd) = command {
                 session.start_block(cmd);

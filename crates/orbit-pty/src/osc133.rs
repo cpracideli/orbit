@@ -18,8 +18,65 @@ pub enum Osc133Event {
     },
     /// `OSC 7 ; file://host/path` or `OSC 633 ; P ; Cwd=<path>` - Current working directory update.
     CwdChanged(String),
+    /// `OSC 9 ; 4 ; <state> [; <percent>]` (ConEmu / Windows Terminal / iTerm2) - Command progress.
+    Progress {
+        state: ProgressState,
+        percent: Option<u8>,
+    },
     /// Plain text output stripped of ANSI CSI escape codes.
     Text(String),
+}
+
+/// State of an `OSC 9 ; 4` progress report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressState {
+    /// `0` - hide / clear the indicator.
+    Hidden,
+    /// `1` - normal progress with a percentage.
+    Normal,
+    /// `2` - error.
+    Error,
+    /// `3` - indeterminate (no percentage).
+    Indeterminate,
+    /// `4` - paused / warning.
+    Paused,
+}
+
+impl ProgressState {
+    fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Hidden),
+            1 => Some(Self::Normal),
+            2 => Some(Self::Error),
+            3 => Some(Self::Indeterminate),
+            4 => Some(Self::Paused),
+            _ => None,
+        }
+    }
+}
+
+/// Parse the params of `OSC 9 ; 4 ; st [; pr]`. `rest` excludes the leading `9`.
+/// Returns `None` for plain OSC 9 notifications (no `4` sub-command) or malformed states.
+fn parse_osc9_progress(rest: &[&[u8]]) -> Option<Osc133Event> {
+    if rest.first().copied()? != b"4" {
+        return None;
+    }
+    let num = |raw: &[u8]| -> Option<u32> {
+        let s = std::str::from_utf8(raw).ok()?.trim();
+        // Saturate absurdly long digit runs instead of failing, so they clamp to 100.
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(s.parse::<u32>().unwrap_or(u32::MAX))
+    };
+    let state = ProgressState::from_code(u8::try_from(num(rest.get(1)?)?).ok()?)?;
+    let percent = rest.get(2).and_then(|r| num(r)).map(|p| p.min(100) as u8);
+    let percent = match state {
+        ProgressState::Hidden => None,
+        ProgressState::Indeterminate => None,
+        _ => percent,
+    };
+    Some(Osc133Event::Progress { state, percent })
 }
 
 /// An [`Osc133Event`] paired with the inclusive byte index in the fed slice where the
@@ -140,6 +197,7 @@ impl Perform for EventCollector {
         let event = match params[0] {
             b"133" | b"633" => parse_semantic_osc(params[0], &params[1..]),
             b"7" => parse_osc7_cwd(params[1]).map(Osc133Event::CwdChanged),
+            b"9" => parse_osc9_progress(&params[1..]),
             _ => None,
         };
 
@@ -505,5 +563,89 @@ mod tests {
             }
         );
         assert!(events[0].byte_offset < events[1].byte_offset);
+    }
+
+    fn progress(bytes: &[u8]) -> Vec<Osc133Event> {
+        Osc133Parser::new()
+            .feed_markers_with_offsets(bytes)
+            .into_iter()
+            .map(|l| l.event)
+            .collect()
+    }
+
+    #[test]
+    fn osc94_all_states() {
+        use ProgressState::*;
+        let cases: [(&[u8], ProgressState, Option<u8>); 5] = [
+            (b"\x1b]9;4;0\x07", Hidden, None),
+            (b"\x1b]9;4;1;40\x07", Normal, Some(40)),
+            (b"\x1b]9;4;2;75\x1b\\", Error, Some(75)),
+            (b"\x1b]9;4;3\x07", Indeterminate, None),
+            (b"\x1b]9;4;4;10\x07", Paused, Some(10)),
+        ];
+        for (bytes, state, percent) in cases {
+            assert_eq!(
+                progress(bytes),
+                vec![Osc133Event::Progress { state, percent }]
+            );
+        }
+    }
+
+    #[test]
+    fn osc94_clamps_and_tolerates_missing_percent() {
+        let n = ProgressState::Normal;
+        assert_eq!(
+            progress(b"\x1b]9;4;1;250\x07"),
+            vec![Osc133Event::Progress {
+                state: n,
+                percent: Some(100)
+            }]
+        );
+        assert_eq!(
+            progress(b"\x1b]9;4;1;99999999999999999999\x07"),
+            vec![Osc133Event::Progress {
+                state: n,
+                percent: Some(100)
+            }]
+        );
+        assert_eq!(
+            progress(b"\x1b]9;4;1\x07"),
+            vec![Osc133Event::Progress {
+                state: n,
+                percent: None
+            }]
+        );
+        assert_eq!(
+            progress(b"\x1b]9;4;1;\x07"),
+            vec![Osc133Event::Progress {
+                state: n,
+                percent: None
+            }]
+        );
+    }
+
+    #[test]
+    fn osc94_split_across_feeds() {
+        let mut parser = Osc133Parser::new();
+        assert!(parser.feed_markers_with_offsets(b"\x1b]9;4;1;").is_empty());
+        let out = parser.feed_markers_with_offsets(b"5");
+        assert!(out.is_empty());
+        let out = parser.feed_markers_with_offsets(b"5\x07");
+        assert_eq!(
+            out.into_iter().map(|l| l.event).collect::<Vec<_>>(),
+            vec![Osc133Event::Progress {
+                state: ProgressState::Normal,
+                percent: Some(55)
+            }]
+        );
+    }
+
+    #[test]
+    fn osc9_notification_and_invalid_are_not_progress() {
+        assert!(progress(b"\x1b]9;build finished\x07").is_empty());
+        assert!(progress(b"\x1b]9;4\x07").is_empty());
+        assert!(progress(b"\x1b]9;4;9;10\x07").is_empty());
+        assert!(progress(b"\x1b]9;4;x;10\x07").is_empty());
+        assert!(progress(b"\x1b]9;40;1;10\x07").is_empty());
     }
 }

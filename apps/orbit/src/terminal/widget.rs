@@ -1688,6 +1688,26 @@ fn draw_block_overlay(
     let now = Utc::now();
     let meta_size = (appearance.font_size - 1.5).clamp(10.0, 12.0);
 
+    // `OSC 9;4` progress: a 2px line on the foot of the running block. Drawn over the last
+    // row's bottom edge, so it never changes layout.
+    if let Some(progress) = session.progress() {
+        let (fraction, color) = super::progress_visual(tokens, progress);
+        let left = TERMINAL_LEFT_PADDING;
+        let track = (size.width - TERMINAL_PADDING - left).max(0.0);
+        for visible in visible_blocks(session, &row_layout) {
+            if matches!(
+                visible.block.status,
+                BlockStatus::Running | BlockStatus::Pending
+            ) {
+                frame.fill_rectangle(
+                    Point::new(left, visible.y_bottom - BLOCK_GUTTER_W),
+                    Size::new(track * fraction, BLOCK_GUTTER_W),
+                    color,
+                );
+            }
+        }
+    }
+
     for visible in visible_blocks(session, &row_layout) {
         let block = visible.block;
         if focus == Some(block.id) {
