@@ -35,9 +35,9 @@ fn patterns() -> &'static Patterns {
             r#"(?i)\b(password|passwd|pwd)(\s*=\s*)("[^"]*"|'[^']*'|[^\s"';&|]+)"#,
         )
         .expect("password"),
-        // postgres://user:senha@host, mysql://, mongodb://, mongodb+srv://, redis://, amqp://.
+        // postgres://user:senha@host, mysql://, mongodb://, mongodb+srv://, redis://, amqp://, http(s)://.
         url_credentials: Regex::new(
-            r"(?i)\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^\s:/@]+:)([^\s@/]+)(@)",
+            r"(?i)\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|https?)://[^\s:/@]+:)([^\s@/]+)(@)",
         )
         .expect("url_credentials"),
     })
@@ -91,11 +91,18 @@ pub fn mask_secrets(text: &str) -> (String, usize) {
     (out, count + n)
 }
 
-/// Fronteira de token: início/fim do texto, espaço, aspas, `=`, `:`, `,`, `;`, `(` ou `)`.
+/// Fronteira de token: início/fim do texto, espaço, aspas, `=`, `:`, `,`, `;`, `(`, `)`, `@` ou `/`
+/// (os dois últimos cobrem PAT em URL: `https://user:PAT@host` e `https://host/org/PAT`).
 fn is_token_boundary(c: Option<char>) -> bool {
     match c {
         None => true,
-        Some(c) => c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ':' | ',' | ';' | '(' | ')'),
+        Some(c) => {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | '=' | ':' | ',' | ';' | '(' | ')' | '@' | '/'
+                )
+        }
     }
 }
 
@@ -254,6 +261,35 @@ mod tests {
         ] {
             assert_eq!(masked(s), s);
         }
+    }
+
+    #[test]
+    fn ado_pat_masked_in_urls() {
+        let t52 = pat(52);
+        let t84 = pat(84);
+        let a = masked(&format!("git clone https://user:{t52}@dev.azure.com/x"));
+        assert!(!a.contains(&t52));
+        assert!(a.contains("dev.azure.com/x"));
+        let b = masked(&format!("https://dev.azure.com/org/{t84}"));
+        assert!(!b.contains(&t84));
+        assert_eq!(b, format!("https://dev.azure.com/org/{MASK}"));
+        let c = masked(&format!("https://host/a/{t52}/b"));
+        assert_eq!(c, format!("https://host/a/{MASK}/b"));
+        // Segmento só minúsculo/dígitos não parece aleatório.
+        let low: String = "abc123def456ghi789jkl012mno345pqr678stu901vwx234yz56".into();
+        assert_eq!(low.len(), 52);
+        let u = format!("https://host/a/{low}");
+        assert_eq!(masked(&u), u);
+    }
+
+    #[test]
+    fn https_url_password_is_masked() {
+        assert_eq!(
+            masked("https://user:s3cret@example.com/repo"),
+            format!("https://user:{MASK}@example.com/repo")
+        );
+        let plain = "https://example.com:8080/path";
+        assert_eq!(masked(plain), plain);
     }
 
     #[test]
