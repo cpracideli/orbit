@@ -103,8 +103,9 @@ fn write_stream(
     validate_download(done, &head, expected_size)
 }
 
-/// Conteudo do `orbit-update.cmd`: espera o PID sair, troca o exe e relanca.
-pub fn build_update_script(pid: u32, current_exe: &Path, new_exe: &Path) -> String {
+/// Conteudo do `orbit-update.cmd`: espera o exe destravar (o `move` falha enquanto
+/// o app roda), troca o exe e relanca.
+pub fn build_update_script(current_exe: &Path, new_exe: &Path) -> String {
     let cur = current_exe.display();
     let new = new_exe.display();
     format!(
@@ -114,13 +115,11 @@ set /a tries=0\r\n\
 :wait\r\n\
 set /a tries+=1\r\n\
 if %tries% gtr 60 goto fail\r\n\
-tasklist /fi \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
-if not errorlevel 1 (\r\n\
+move /y \"{cur}\" \"{cur}.old\" >nul 2>nul\r\n\
+if errorlevel 1 (\r\n\
   timeout /t 1 /nobreak >nul\r\n\
   goto wait\r\n\
 )\r\n\
-move /y \"{cur}\" \"{cur}.old\" >nul\r\n\
-if errorlevel 1 goto fail\r\n\
 copy /y \"{new}\" \"{cur}\" >nul\r\n\
 if errorlevel 1 (\r\n\
   move /y \"{cur}.old\" \"{cur}\" >nul\r\n\
@@ -148,11 +147,8 @@ pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
         return Err("Arquivo da atualizacao nao encontrado".into());
     }
     let script = std::env::temp_dir().join("orbit-update.cmd");
-    std::fs::write(
-        &script,
-        build_update_script(std::process::id(), &current, new_exe),
-    )
-    .map_err(|_| "Nao foi possivel preparar o script de atualizacao".to_string())?;
+    std::fs::write(&script, build_update_script(&current, new_exe))
+        .map_err(|_| "Nao foi possivel preparar o script de atualizacao".to_string())?;
     spawn_detached(&script)
 }
 
@@ -262,24 +258,32 @@ mod tests {
     }
 
     #[test]
-    fn script_has_pid_paths_and_ordering() {
+    fn script_waits_for_unlock_without_pid_matching() {
         let s = build_update_script(
-            4242,
             Path::new(r"C:\Orbit\orbit.exe"),
             Path::new(r"C:\Temp\orbit-update-0.26.0.exe"),
         );
-        assert!(s.contains("PID eq 4242"));
-        assert!(s.contains(r"C:\Orbit\orbit.exe"));
-        assert!(s.contains(r"C:\Temp\orbit-update-0.26.0.exe"));
-        let wait = s.find("tasklist").unwrap();
-        let mv = s
-            .find("move /y \"C:\\Orbit\\orbit.exe\" \"C:\\Orbit\\orbit.exe.old\"")
-            .unwrap();
+        assert!(!s.contains("tasklist"));
+        assert!(!s.contains("find \""));
+        assert!(!s.contains("PID"));
+        assert!(s.contains("if %tries% gtr 60 goto fail"));
+        assert!(s.contains("timeout /t 1"));
+        let mv = "move /y \"C:\\Orbit\\orbit.exe\" \"C:\\Orbit\\orbit.exe.old\"";
+        let mv_at = s.find(mv).unwrap();
+        let wait_at = s.find(":wait").unwrap();
+        let goto_wait = s.find("goto wait").unwrap();
         let cp = s.find("copy /y").unwrap();
+        let restore = s
+            .find("move /y \"C:\\Orbit\\orbit.exe.old\" \"C:\\Orbit\\orbit.exe\"")
+            .unwrap();
         let start = s.find("start \"\"").unwrap();
         let del = s.find("del /f /q \"C:\\Orbit\\orbit.exe.old\"").unwrap();
-        assert!(wait < mv && mv < cp && cp < start && start < del);
-        assert!(s.contains("timeout /t 1"));
+        assert!(wait_at < mv_at && mv_at < goto_wait && goto_wait < cp);
+        assert!(cp < restore && restore < start && start < del);
+        assert!(s.contains(r"C:\Temp\orbit-update-0.26.0.exe"));
+        // :fail relanca o exe atual
+        let fail = s.find(":fail").unwrap();
+        assert!(s[fail..].contains("start \"\" \"C:\\Orbit\\orbit.exe\""));
     }
 
     #[cfg(not(windows))]
