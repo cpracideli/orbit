@@ -44,6 +44,7 @@ pub enum Command {
     ToggleExplorer,
     ToggleNotes,
     ToggleBrowser,
+    ToggleProcesses,
     OpenProjectNote,
     OpenDailyNote,
     CreateNote,
@@ -289,6 +290,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Notes",
         shortcut: Some("Ctrl+Shift+N"),
         keywords: "notes notas vault obsidian markdown wikilink backlinks tags painel",
+    },
+    StaticCommand {
+        command: Command::ToggleProcesses,
+        title: "Processos",
+        category: "Sessions",
+        shortcut: None,
+        keywords: "processos processes arvore pid cpu memoria kill encerrar htop top monitor",
     },
     StaticCommand {
         command: Command::ToggleBrowser,

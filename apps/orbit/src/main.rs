@@ -13,6 +13,7 @@ mod links;
 mod notes_panel;
 mod orchestrator_ui;
 mod palette;
+mod process_panel;
 mod remote;
 mod remote_settings;
 mod settings_ui;

@@ -58,6 +58,7 @@ use crate::orchestrator_ui::{
     state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
 };
 use crate::palette::{Command, CommandPalette, PaletteGroup};
+use crate::process_panel::{self, EndAction, ProcessPanel, ProcessSort};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
 use crate::settings_ui;
 use crate::shortcuts::{match_shortcut, AppShortcut};
@@ -352,6 +353,14 @@ pub enum Message {
     ComposerPaste,
     ComposerPasteImage(Option<PathBuf>),
     ComposerPasteText(Option<String>),
+    // Painel de processos (paleta: "Processos")
+    ProcessesClose,
+    ProcessesNoop,
+    ProcessesTick,
+    ProcessesQuery(String),
+    ProcessesSort(ProcessSort),
+    ProcessesEnd(SessionId, u32),
+    ProcessesKilled(u32, bool),
     SendInterrupt,
     ClearTerminal,
     PtyWakeupReady(mpsc::UnboundedSender<()>),
@@ -414,6 +423,8 @@ pub struct OrbitApp {
     notes: NotesPanel,
     /// Compositor de prompt multilinha (Ctrl+Shift+I) e rascunhos por sessao.
     composer: ComposerState,
+    /// Painel de processos das sessoes (coleta em thread propria, so enquanto aberto).
+    processes: ProcessPanel,
     browser: BrowserState,
     native_browser: NativeBrowser,
     active_activity: ActivityItem,
@@ -696,6 +707,7 @@ impl OrbitApp {
             explorer_hovered: false,
             notes,
             composer: ComposerState::new().with_drafts_dir(drafts_dir),
+            processes: ProcessPanel::default(),
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             active_activity: ActivityItem::Sessions,
@@ -827,6 +839,8 @@ impl OrbitApp {
             event::listen_with(listen_dirty_close_events)
         } else if self.settings_open {
             event::listen_with(listen_settings_events)
+        } else if self.processes.is_open() {
+            event::listen_with(listen_processes_events)
         } else if self.project_links_open {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
@@ -858,6 +872,12 @@ impl OrbitApp {
         if self.needs_agent_tick() {
             subs.push(
                 iced::time::every(StdDuration::from_millis(500)).map(|_| Message::AgentStatusTick),
+            );
+        }
+        if self.processes.is_open() && process_panel::SUPPORTED {
+            // Apenas drena o canal da thread de coleta (a coleta em si ocorre a cada 2 s).
+            subs.push(
+                iced::time::every(StdDuration::from_millis(500)).map(|_| Message::ProcessesTick),
             );
         }
         if !self.lsp_files.is_empty() {
@@ -2215,6 +2235,52 @@ impl OrbitApp {
             }
             Message::ComposerPasteText(Some(text)) => self.composer.insert_text(&text),
             Message::ComposerPasteText(None) => {}
+            Message::ProcessesClose => {
+                self.processes.close();
+                self.sync_terminal_focus();
+            }
+            Message::ProcessesNoop => {}
+            Message::ProcessesTick => {
+                if self.processes.is_open() {
+                    let roots = self.process_roots();
+                    self.processes.set_roots(roots);
+                    self.processes.poll();
+                }
+            }
+            Message::ProcessesQuery(query) => self.processes.query = query,
+            Message::ProcessesSort(sort) => self.processes.sort = sort,
+            Message::ProcessesEnd(session_id, pid) => {
+                let now = std::time::Instant::now();
+                let (stage, action) =
+                    process_panel::end_click(self.processes.stages.get(&pid).copied(), now);
+                match stage {
+                    Some(stage) => {
+                        self.processes.stages.insert(pid, stage);
+                    }
+                    None => {
+                        self.processes.stages.remove(&pid);
+                    }
+                }
+                match action {
+                    EndAction::SendInterrupt => {
+                        if let Some(pty) = self.ptys.get(&session_id) {
+                            let _ = pty.send_interrupt();
+                        }
+                    }
+                    EndAction::AskConfirm => {}
+                    EndAction::Kill => {
+                        return Task::perform(
+                            async move { process_panel::kill_pid(pid) },
+                            move |ok| Message::ProcessesKilled(pid, ok),
+                        );
+                    }
+                }
+            }
+            Message::ProcessesKilled(pid, ok) => {
+                if !ok {
+                    self.block_notice = Some(format!("Nao foi possivel encerrar o processo {pid}"));
+                }
+            }
             Message::ComposerSuggestionNext => self.composer.suggestion_next(),
             Message::ComposerSuggestionPrev => self.composer.suggestion_prev(),
             Message::ComposerSuggestionAccept => self.composer.accept_suggestion(),
@@ -2771,6 +2837,31 @@ impl OrbitApp {
                     bottom: 24.0,
                     left: 24.0,
                 });
+
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.processes.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::ProcessesClose);
+
+            let overlay =
+                container(mouse_area(self.view_processes()).on_press(Message::ProcessesNoop))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 56.0,
+                        right: 24.0,
+                        bottom: 40.0,
+                        left: 24.0,
+                    });
 
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
@@ -5441,6 +5532,198 @@ impl OrbitApp {
     }
 
     /// Overlay do compositor: cartao `raised` ancorado na base do painel do terminal.
+    /// Painel de processos: lista por aba, linhas com hairline, numeros em mono.
+    fn view_processes(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let mono = self.appearance.font_for_style(false, false);
+        let header = row![
+            text("Processos")
+                .size(15)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            ui_text(
+                self.processes
+                    .snapshot
+                    .as_ref()
+                    .map(|s| format!("{} em execucao", s.process_count()))
+                    .unwrap_or_default(),
+                tokens
+            )
+            .size(12)
+            .color(tokens.text_muted),
+            horizontal_space(),
+            button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
+                .padding([6, 6])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::ProcessesClose),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let mut body = column![header].spacing(12);
+
+        if !process_panel::SUPPORTED {
+            body = body.push(
+                ui_text("Processos nao disponiveis nesta plataforma", tokens)
+                    .size(12.5)
+                    .color(tokens.text_muted),
+            );
+            return container(body)
+                .padding(16)
+                .width(Length::Fixed(720.0))
+                .style(theme::palette_card)
+                .into();
+        }
+
+        let search = text_input("Buscar por nome ou PID", &self.processes.query)
+            .id(text_input::Id::new("orbit-processes-search"))
+            .on_input(Message::ProcessesQuery)
+            .font(tokens.font_regular())
+            .padding([7, 10])
+            .size(13)
+            .style(theme::command_input_style);
+        let sort_button = |label: &'static str, sort: ProcessSort| {
+            button(ui_text(label, tokens).size(12))
+                .padding([5, 10])
+                .style(theme::palette_row_button(self.processes.sort == sort))
+                .on_press(Message::ProcessesSort(sort))
+        };
+        body = body.push(
+            row![
+                search,
+                sort_button("Arvore", ProcessSort::Tree),
+                sort_button("CPU", ProcessSort::Cpu),
+                sort_button("Memoria", ProcessSort::Memory),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+
+        let num = |value: String, width: f32| {
+            text(value)
+                .font(mono)
+                .size(12)
+                .color(tokens.text_secondary)
+                .width(Length::Fixed(width))
+                .align_x(alignment::Horizontal::Right)
+        };
+        let head = |label: &'static str, width: f32| {
+            ui_text(label, tokens)
+                .size(11.5)
+                .color(tokens.text_muted)
+                .width(Length::Fixed(width))
+                .align_x(alignment::Horizontal::Right)
+        };
+        body = body.push(
+            row![
+                ui_text("Processo", tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted)
+                    .width(Length::Fill),
+                head("PID", 64.0),
+                head("CPU", 58.0),
+                head("Memoria", 78.0),
+                head("Tempo", 64.0),
+                container(horizontal_space()).width(Length::Fixed(112.0)),
+            ]
+            .spacing(8)
+            .padding([0, 8]),
+        );
+
+        let now = std::time::Instant::now();
+        let mut list = column![].spacing(0);
+        match &self.processes.snapshot {
+            None => {
+                list = list.push(
+                    ui_text("Coletando...", tokens)
+                        .size(12.5)
+                        .color(tokens.text_muted),
+                );
+            }
+            Some(snapshot) => {
+                let mut shown = 0usize;
+                for group in &snapshot.groups {
+                    let rows =
+                        process_panel::view_rows(group, self.processes.sort, &self.processes.query);
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    shown += rows.len();
+                    list = list.push(
+                        container(
+                            ui_text(group.title.clone(), tokens)
+                                .size(11.5)
+                                .font(tokens.font_medium())
+                                .color(tokens.text_muted),
+                        )
+                        .padding(Padding {
+                            top: 12.0,
+                            right: 8.0,
+                            bottom: 4.0,
+                            left: 8.0,
+                        }),
+                    );
+                    for r in rows {
+                        let stage = self.processes.stages.get(&r.pid).copied();
+                        let label = process_panel::end_label(stage, now);
+                        let danger = matches!(label, "Kill" | "Confirmar kill");
+                        let action_color = if danger {
+                            tokens.danger
+                        } else {
+                            tokens.text_muted
+                        };
+                        let indent = Length::Fixed(14.0 * r.depth as f32);
+                        let line = row![
+                            row![
+                                container(horizontal_space()).width(indent),
+                                text(r.name.clone())
+                                    .font(tokens.font_regular())
+                                    .size(13)
+                                    .color(tokens.text_primary),
+                            ]
+                            .width(Length::Fill),
+                            num(r.pid.to_string(), 64.0),
+                            num(process_panel::fmt_cpu(r.cpu), 58.0),
+                            num(process_panel::fmt_mem(r.rss), 78.0),
+                            num(process_panel::fmt_duration(r.run_secs), 64.0),
+                            button(
+                                ui_text(label, tokens)
+                                    .size(12)
+                                    .color(action_color)
+                                    .width(Length::Fill)
+                                    .align_x(alignment::Horizontal::Right),
+                            )
+                            .padding([3, 8])
+                            .width(Length::Fixed(112.0))
+                            .style(theme::icon_ghost_button)
+                            .on_press(Message::ProcessesEnd(group.session, r.pid)),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .padding([4, 8]);
+                        list = list.push(line);
+                        list = list.push(horizontal_rule(1).style(theme::hairline_rule));
+                    }
+                }
+                if shown == 0 {
+                    list = list.push(
+                        ui_text("Nenhum processo encontrado", tokens)
+                            .size(12.5)
+                            .color(tokens.text_muted),
+                    );
+                }
+            }
+        }
+        body = body.push(scrollable(list).height(Length::Shrink));
+
+        container(body)
+            .padding(16)
+            .width(Length::Fixed(720.0))
+            .max_height(620.0)
+            .style(theme::palette_card)
+            .into()
+    }
+
     fn view_composer(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let list_open = self.composer.list_open();
@@ -7858,6 +8141,15 @@ impl OrbitApp {
                 self.open_tool_tab(ToolTabKind::Browser);
                 task = text_input::focus(text_input::Id::new("orbit-browser-address-input"));
             }
+            Command::ToggleProcesses => {
+                if self.processes.is_open() {
+                    self.processes.close();
+                } else {
+                    let roots = self.process_roots();
+                    self.processes.open(roots);
+                    task = text_input::focus(text_input::Id::new("orbit-processes-search"));
+                }
+            }
             Command::OpenProjectNote => {
                 self.open_project_note_in_panel();
             }
@@ -7893,6 +8185,24 @@ impl OrbitApp {
         task
     }
 
+    /// PTYs vivos (shells e agentes) com o titulo da aba, na ordem de criacao da sessao.
+    fn process_roots(&self) -> Vec<process_panel::RootSpec> {
+        let mut roots: Vec<_> = self
+            .ptys
+            .iter()
+            .filter_map(|(sid, pty)| {
+                let pid = pty.pid()?;
+                let session = self.session_ref(*sid)?;
+                Some((session.created_at, *sid, session.title.clone(), pid))
+            })
+            .collect();
+        roots.sort_by_key(|(created, sid, _, _)| (*created, *sid));
+        roots
+            .into_iter()
+            .map(|(_, sid, title, pid)| (sid, title, pid))
+            .collect()
+    }
+
     /// `true` quando o compositor esta aberto para o terminal exibido agora.
     fn composer_active(&self) -> bool {
         self.active_file_id().is_none()
@@ -7911,6 +8221,7 @@ impl OrbitApp {
             || self.pending_dirty_close.is_some()
             || self.agent_picker_open
             || self.settings_open
+            || self.processes.is_open()
             || self.project_links_open
             || self.new_workspace_form_open
     }
@@ -12193,6 +12504,26 @@ fn listen_app_events(event: Event, _status: event::Status, window: window::Id) -
             modifiers,
             ..
         }) => match_shortcut(&key, &modified_key, modifiers).map(Message::Shortcut),
+        _ => None,
+    }
+}
+
+fn listen_processes_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::ProcessesClose),
         _ => None,
     }
 }

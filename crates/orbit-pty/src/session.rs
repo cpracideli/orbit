@@ -375,6 +375,11 @@ impl LocalPtySession {
         }
     }
 
+    /// PID do processo filho do PTY (raiz da arvore de processos da sessao).
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub fn shell_name(&self) -> &str {
         &self.shell_name
     }
