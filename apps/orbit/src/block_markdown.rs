@@ -9,7 +9,7 @@ pub const MASK: &str = "••••";
 
 /// Padrões de segredo: tipo de padrão => regex. Cada regex tem teste próprio.
 struct Patterns {
-    ado_pat: Regex,
+    alnum_run: Regex,
     github_token: Regex,
     sk_key: Regex,
     google_key: Regex,
@@ -21,8 +21,8 @@ struct Patterns {
 fn patterns() -> &'static Patterns {
     static P: OnceLock<Patterns> = OnceLock::new();
     P.get_or_init(|| Patterns {
-        // PAT do Azure DevOps: 52 caracteres base32 (a-z, 2-7).
-        ado_pat: Regex::new(r"\b[a-z2-7]{52}\b").expect("ado_pat"),
+        // Sequências alfanuméricas; `mask_ado_pats` decide se são PAT do Azure DevOps.
+        alnum_run: Regex::new(r"[A-Za-z0-9]+").expect("alnum_run"),
         // ghp_ / gho_ / ghu_ / ghs_ / ghr_ seguidos de 36+ caracteres.
         github_token: Regex::new(r"\bgh[pousr]_[A-Za-z0-9]{36,255}").expect("github_token"),
         // OpenAI / Anthropic: sk-..., sk-proj-..., sk-ant-...
@@ -79,7 +79,7 @@ pub fn mask_secrets(text: &str) -> (String, usize) {
             format!("{}{MASK}", &c[1])
         })
         .into_owned();
-    for re in [&p.github_token, &p.sk_key, &p.google_key, &p.ado_pat] {
+    for re in [&p.github_token, &p.sk_key, &p.google_key] {
         out = re
             .replace_all(&out, |_: &Captures| {
                 count += 1;
@@ -87,6 +87,42 @@ pub fn mask_secrets(text: &str) -> (String, usize) {
             })
             .into_owned();
     }
+    let (out, n) = mask_ado_pats(&out);
+    (out, count + n)
+}
+
+/// Fronteira de token: início/fim do texto, espaço, aspas, `=`, `:`, `,`, `;`, `(` ou `)`.
+fn is_token_boundary(c: Option<char>) -> bool {
+    match c {
+        None => true,
+        Some(c) => c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ':' | ',' | ';' | '(' | ')'),
+    }
+}
+
+/// PAT do Azure DevOps: token autônomo [A-Za-z0-9] de 52 ou 84 caracteres, com ao menos uma
+/// maiúscula, uma minúscula e um dígito (parece aleatório). Hash hex, base32 minúsculo e prosa
+/// não casam.
+fn mask_ado_pats(text: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut count = 0;
+    for m in patterns().alnum_run.find_iter(text) {
+        let s = m.as_str();
+        if !matches!(s.len(), 52 | 84)
+            || !s.bytes().any(|b| b.is_ascii_uppercase())
+            || !s.bytes().any(|b| b.is_ascii_lowercase())
+            || !s.bytes().any(|b| b.is_ascii_digit())
+            || !is_token_boundary(text[..m.start()].chars().next_back())
+            || !is_token_boundary(text[m.end()..].chars().next())
+        {
+            continue;
+        }
+        out.push_str(&text[last..m.start()]);
+        out.push_str(MASK);
+        last = m.end();
+        count += 1;
+    }
+    out.push_str(&text[last..]);
     (out, count)
 }
 
@@ -170,18 +206,61 @@ mod tests {
         mask_secrets(s).0
     }
 
+    fn pat(len: usize) -> String {
+        let base = "Ab3dEf9hIj0LmN1pQr8TuV5xYz2CgKoSwB7DeFhJkMnPqRtUvXyZ";
+        base.chars().cycle().take(len).collect()
+    }
+
     #[test]
-    fn ado_pat_masks_52_char_base32() {
-        let pat = "a2b3c4d5e6f7a2b3c4d5e6f7a2b3c4d5e6f7a2b3c4d5e6f7a2b3";
-        assert_eq!(pat.len(), 52);
-        assert_eq!(masked(&format!("pat={pat}")), format!("pat={MASK}"));
-        // 51 e 53 caracteres não casam; palavra longa de prosa também não.
-        assert_eq!(masked(&pat[..51]), pat[..51]);
-        assert_eq!(masked(&format!("{pat}a")), format!("{pat}a"));
-        assert_eq!(
-            masked("hello world and other plain words"),
-            "hello world and other plain words"
-        );
+    fn ado_pat_masks_52_and_84_char_mixed_tokens() {
+        for len in [52, 84] {
+            let t = pat(len);
+            assert_eq!(t.len(), len);
+            assert_eq!(masked(&format!("pat={t}")), format!("pat={MASK}"));
+            assert_eq!(masked(&t), MASK);
+            assert_eq!(
+                masked(&format!("(\"{t}\", {t})")),
+                format!("(\"{MASK}\", {MASK})")
+            );
+            assert_eq!(mask_secrets(&format!("a:{t};b")).1, 1);
+        }
+    }
+
+    #[test]
+    fn ado_pat_requires_exact_length_and_boundaries() {
+        let t = pat(52);
+        assert_eq!(masked(&pat(51)), pat(51));
+        assert_eq!(masked(&pat(53)), pat(53));
+        assert_eq!(masked(&pat(83)), pat(83));
+        assert_eq!(masked(&pat(85)), pat(85));
+        assert_eq!(masked(&format!("x{t}")), format!("x{t}"));
+        assert_eq!(masked(&format!("{t}x")), format!("{t}x"));
+        assert_eq!(masked(&format!("a_{t}")), format!("a_{t}"));
+    }
+
+    #[test]
+    fn ado_pat_ignores_non_random_strings() {
+        let hex40 = "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
+        let base32 = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
+        let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let nodigit = "AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKlMnOpQrStUvWxYz";
+        assert_eq!(base32.len(), 52);
+        for s in [
+            hex40,
+            base32,
+            upper,
+            nodigit,
+            "hello world and other plain words",
+        ] {
+            assert_eq!(masked(s), s);
+        }
+    }
+
+    #[test]
+    fn ado_pat_not_masked_twice() {
+        let once = masked(&format!("pat={}", pat(84)));
+        assert_eq!(masked(&once), once);
+        assert_eq!(mask_secrets(&once).1, 0);
     }
 
     #[test]
