@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-12
+
+### Fixed
+- **PAT do Azure DevOps mascarado em URL (fatia 43)**: ao copiar um bloco como Markdown, o token continua sendo mascarado quando aparece dentro de uma URL (`https://user:PAT@dev.azure.com/...` ou `https://dev.azure.com/org/PAT`), porque `@` e `/` passaram a valer como fronteira do token. Credenciais em URL agora cobrem tambem `http`/`https`, sem alterar enderecos com `host:porta`.
+- **PAT de 84 caracteres (fatia 42)**: o mascaramento de segredos reconhece o formato novo de PAT do Azure DevOps (52 ou 84 caracteres) e exige maiuscula, minuscula e digito para reduzir falso positivo.
+
 ## [0.27.0] - 2026-12-12
 
 ### Added
