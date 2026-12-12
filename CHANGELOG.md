@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-11
+
+### Added
+- **Painel de processos na paleta Ctrl+K (fatia 32)**: comando "Processos" mostra a arvore de processos de cada PTY (PID, nome, CPU, memoria RSS, tempo e aba de origem) com busca e ordenacao por CPU/memoria; coleta em thread propria somente com o painel aberto; "Encerrar" envia Ctrl+C e, apos 3 s, oferece Kill com confirmacao.
+- **Salvar saida do terminal em arquivo (fatia 33)**: comando "Salvar saida em arquivo..." na paleta Ctrl+K grava scrollback + tela em texto puro via dialogo nativo, com escrita fora da thread de UI e aviso discreto em caso de erro.
+
 ## [0.22.0] - 2026-12-11
 
 ### Added
