@@ -294,6 +294,8 @@ impl TerminalSession {
             COMPACT_KEEP_LINES,
             COMPACT_MIN_LINES,
         )?;
+        // As linhas mais antigas saíram da grade: as imagens do histórico sobem junto.
+        self.graphics.shift_placements(report.lines as i64);
         self.cache.clear();
         Some(report)
     }
@@ -976,5 +978,23 @@ mod kitty_session_tests {
         assert_eq!(s.emulator().history_size(), DEFAULT_SCROLLBACK);
         let after = s.graphics().placements()[0].abs_line;
         assert_eq!(placed - after, 12);
+    }
+
+    #[test]
+    fn compacting_idle_history_keeps_images_on_their_lines() {
+        let mut s = session();
+        let mut fill = String::new();
+        for i in 0..5_000 {
+            fill.push_str(&format!("linha {i}\r\n"));
+        }
+        s.feed(fill.as_bytes());
+        s.feed(&rgba_cmd(",C=1", 8, 16));
+        let placed = s.graphics().placements()[0].abs_line;
+        let report = s
+            .compact_if_idle(Instant::now() + Duration::from_secs(24 * 60 * 60))
+            .expect("historico grande e ocioso compacta");
+        let after = s.graphics().placements()[0].abs_line;
+        assert_eq!(placed - after, report.lines as i64);
+        assert_eq!(after, s.emulator().cursor_abs_line());
     }
 }
