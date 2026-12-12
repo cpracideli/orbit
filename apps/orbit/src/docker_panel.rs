@@ -283,6 +283,7 @@ fn classify_error(stderr: &str) -> DockerError {
     if lower.contains("cannot connect to the docker daemon")
         || lower.contains("is the docker daemon running")
         || lower.contains("error during connect")
+        || lower.contains("failed to connect to the docker api")
         || lower.contains("docker_engine")
     {
         DockerError::DaemonDown(first.to_string())
@@ -1111,6 +1112,11 @@ not json
     fn classifies_daemon_errors() {
         let err = classify_error(
             "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n",
+        );
+        assert!(matches!(err, DockerError::DaemonDown(_)));
+        // Texto das CLIs mais novas (28+).
+        let err = classify_error(
+            "failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory\n",
         );
         assert!(matches!(err, DockerError::DaemonDown(_)));
         let err = classify_error("Error response from daemon: No such container: x\n");
