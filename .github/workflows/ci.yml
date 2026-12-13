@@ -119,6 +119,25 @@ jobs:
           path: target/release/orbit
           if-no-files-found: error
 
+      - name: Install packaging tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+
+      - name: Build .deb and .rpm
+        run: |
+          cargo deb --package orbit --no-build --output target/orbit-linux-x86_64.deb
+          cargo generate-rpm --package apps/orbit -o target/orbit-linux-x86_64.rpm
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v6
+        with:
+          name: orbit-linux-packages
+          path: |
+            target/orbit-linux-x86_64.deb
+            target/orbit-linux-x86_64.rpm
+          if-no-files-found: error
+
   build-relay:
     name: Build orbit-relay (${{ matrix.asset }})
     runs-on: ubuntu-latest
@@ -187,6 +206,7 @@ jobs:
           cp dist/orbit-linux-x86_64/orbit release-assets/orbit-linux-x86_64
           cp dist/orbit-relay-linux-x86_64/orbit-relay-linux-x86_64 release-assets/orbit-relay-linux-x86_64
           cp dist/orbit-relay-linux-arm64/orbit-relay-linux-arm64 release-assets/orbit-relay-linux-arm64
+          cp dist/orbit-linux-packages/*.deb dist/orbit-linux-packages/*.rpm release-assets/
           chmod +x release-assets/orbit-linux-x86_64 release-assets/orbit-relay-linux-*
 
       - name: Publish GitHub Release
