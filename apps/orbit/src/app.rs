@@ -75,8 +75,8 @@ use crate::history_search;
 use crate::icons::{self, Icon};
 use crate::link_peek;
 use crate::links::{
-    is_blocked_link_scheme, normalize_web_url, open_url, open_url_after_confirmation,
-    suspicious_link, SuspiciousLink,
+    file_in_workspace, file_uri_path, is_blocked_link_scheme, normalize_web_url, open_url,
+    open_url_after_confirmation, suspicious_hyperlink, suspicious_link, SuspiciousLink,
 };
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
@@ -266,6 +266,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Protocolo de teclado Kitty",
+            description: "Distingue Shift+Enter, Ctrl+I e Tab nos programas que pedem.",
+            keywords: "teclado kitty csi u atalho shift enter neovim helix",
+        },
+        E {
+            section: T,
             label: "Notificar agentes",
             description: "Aviso quando um agente passa a aguardar você ou é encerrado.",
             keywords: "notificacao notificacoes alerta aviso aguardando",
@@ -436,6 +442,7 @@ pub enum Message {
     SetCursorBlink(bool),
     SetPasteConfirm(PasteConfirmMode),
     SetFocusFollowsMouse(bool),
+    SetKittyKeyboard(bool),
     /// Alterna a fase do cursor piscante (so com `cursor_blink` ligado).
     CursorBlinkTick,
     TestNotification,
@@ -2158,6 +2165,13 @@ impl OrbitApp {
                 if self.config.focus_follows_mouse != on {
                     self.config.focus_follows_mouse = on;
                     self.persist_config();
+                }
+            }
+            Message::SetKittyKeyboard(on) => {
+                if self.config.kitty_keyboard != on {
+                    self.config.kitty_keyboard = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
                 }
             }
             Message::CursorBlinkTick => {
@@ -10146,6 +10160,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let kitty_keyboard_toggle = toggler(self.config.kitty_keyboard)
+            .size(18)
+            .on_toggle(Message::SetKittyKeyboard);
+        let keyboard_block = column![
+            settings_ui::section_title("Teclado", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                "Protocolo de teclado Kitty",
+                "Programas que pedem o protocolo (Neovim, Helix, fish) distinguem atalhos como Shift+Enter, Ctrl+I e Tab. Desligado, as teclas seguem a codificação tradicional.",
+                kitty_keyboard_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let notify_block = column![
             settings_ui::section_title("Notificações", tokens),
             settings_ui::hairline(),
@@ -10423,6 +10453,7 @@ impl OrbitApp {
                 paste_block,
                 blocks_scroll_block,
                 focus_block,
+                keyboard_block,
                 inherit_block,
                 restore_block,
                 notify_block,
@@ -15568,6 +15599,14 @@ impl OrbitApp {
         row: usize,
         external: bool,
     ) -> Task<Message> {
+        // Hyperlink explícito (OSC 8) vence o texto detectado na linha.
+        if let Some(link) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.emulator().hyperlink_at(col, row))
+        {
+            return self.open_terminal_hyperlink(&link, external);
+        }
         let Some((line_text, char_col)) = self
             .terminals
             .get(&session_id)
@@ -15603,6 +15642,47 @@ impl OrbitApp {
         Task::none()
     }
 
+    /// Ctrl+clique num hyperlink OSC 8. `file://` só abre arquivo existente
+    /// dentro do workspace, no editor; o resto passa pela checagem de link
+    /// suspeito (incluindo texto que mostra outro site) antes de abrir.
+    fn open_terminal_hyperlink(
+        &mut self,
+        link: &orbit_term::TerminalHyperlink,
+        external: bool,
+    ) -> Task<Message> {
+        let uri = link.uri.trim();
+        if let Some(path) = file_uri_path(uri) {
+            let inside = self
+                .active_workspace_root()
+                .and_then(|root| file_in_workspace(&path, &root));
+            return match inside {
+                Some(file) => self.open_file_in_active_workspace(file, None, None),
+                None => {
+                    self.block_notice = Some(format!(
+                        "Link de arquivo fora do workspace não é aberto: {}",
+                        path.display()
+                    ));
+                    Task::none()
+                }
+            };
+        }
+        if is_blocked_link_scheme(uri) {
+            self.open_web_url(uri, external);
+            return Task::none();
+        }
+        if let Some(suspicious) = suspicious_hyperlink(&link.text, uri) {
+            self.pending_link_open = Some(PendingLinkOpen {
+                url: uri.to_string(),
+                external,
+                suspicious,
+            });
+            self.sync_terminal_focus();
+            return Task::none();
+        }
+        self.open_web_url_confirmed(uri, external);
+        Task::none()
+    }
+
     /// Shift+clique num link web do terminal: abre a prévia rápida (Peek).
     /// Sem link web sob o cursor, o clique segue como seleção normal.
     fn peek_link_from_terminal(
@@ -15611,6 +15691,25 @@ impl OrbitApp {
         col: usize,
         row: usize,
     ) -> Task<Message> {
+        if let Some(link) = self
+            .terminals
+            .get(&session_id)
+            .and_then(|t| t.emulator().hyperlink_at(col, row))
+        {
+            let uri = link.uri.trim().to_string();
+            if !peek_supports_url(&uri) {
+                self.block_notice =
+                    Some("A prévia rápida funciona só com links http e https".to_string());
+                return Task::none();
+            }
+            if let Some(term) = self.terminals.get_mut(&session_id) {
+                term.clear_selection();
+            }
+            let suspicious = suspicious_hyperlink(&link.text, &uri).map(|s| s.reason().to_string());
+            let task = self.peek.open(&uri, suspicious).map(Message::Peek);
+            self.sync_terminal_focus();
+            return task;
+        }
         let Some((line_text, char_col)) = self
             .terminals
             .get(&session_id)

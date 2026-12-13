@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-13
+
+### Added
+- **Terminal**: suporte ao protocolo de teclado Kitty (`CSI u`), codificando teclas modificadas (`Shift+Enter`, `Ctrl+Enter`, `Ctrl+I` distinto de `Tab`, `Ctrl+Backspace`, etc.) quando o programa solicita `DISAMBIGUATE_ESC_CODES` ou `REPORT_ALL_KEYS_AS_ESC` sem interferir em AltGr/ABNT2 ou teclas mortas; configuravel em Configuracoes > Terminal > Teclado ("Protocolo de teclado Kitty", ligado por padrao).
+- **Terminal**: suporte a hyperlinks explicitos via OSC 8 (`ESC ]8;;URI`), com sublinhado discreto, dica mostrando a URI real no hover, abertura por `Ctrl+clique` e previa rapida (Peek) por `Shift+clique`; links com texto enganoso (`SuspiciousLink::MisleadingText`), host suspeito ou esquema nao-http pedem confirmacao, e links `file://` abrem no editor nativo apenas para arquivos existentes dentro do workspace ativo.
+
+## [0.35.0] - 2026-12-13
+
+### Added
+- **Terminal**: protecao ao colar comandos multilinha ou com escapes (`PasteGuard`), com previa truncada, contagem de linhas e opcoes Colar (`Enter`), Colar em uma linha e Cancelar (`Esc`); configuravel em Configuracoes > Terminal ("Confirmar ao colar varias linhas": Sem bracketed paste, Sempre ou Nunca), alem de sanitizacao de escapes/controles em `encode_paste`.
+- **Terminal**: confirmacao ao fechar aba, painel (`Ctrl+W`, botao ou clique do meio) ou a janela quando houver agente vivo ou comando em execucao (`CloseGuard`), listando os titulos afetados com Fechar mesmo assim (`Enter`) ou Cancelar (`Esc`); configuravel em Configuracoes > Terminal > Janela ("Confirmar ao fechar": Agente ou comando ativo, Varias abas ou Nunca).
+
 ## [0.34.0] - 2026-12-13
 
 ### Added

@@ -16,6 +16,19 @@ use alacritty_terminal::vte::ansi::{
 use crate::archive::{CompactReport, ScrollbackArchive};
 use crate::palette::TerminalPalette;
 
+/// Hyperlink explícito (OSC 8) em uma linha visível do terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalHyperlink {
+    /// Destino real do link, como o programa o enviou.
+    pub uri: String,
+    /// Linha do viewport (0 = topo).
+    pub row: usize,
+    /// Colunas contíguas que mostram o link na linha.
+    pub cols: std::ops::Range<usize>,
+    /// Texto exibido nessas colunas (sem espaços nas pontas).
+    pub text: String,
+}
+
 /// Logical grid dimensions (columns x visible rows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridSize {
@@ -137,6 +150,8 @@ pub struct TerminalEmulator {
     scrollback_limit: usize,
     /// Linhas antigas tiradas da grade por [`Self::compact_history`].
     archive: ScrollbackArchive,
+    /// Honra o protocolo de teclado Kitty (`CSI > u`, `CSI ? u`) pedido pelos programas.
+    kitty_keyboard: bool,
 }
 
 impl TerminalEmulator {
@@ -144,6 +159,7 @@ impl TerminalEmulator {
         let size = GridSize::new(cols, rows);
         let config = TermConfig {
             scrolling_history: scrollback,
+            kitty_keyboard: true,
             ..TermConfig::default()
         };
         let proxy = TermEventProxy::default();
@@ -162,7 +178,27 @@ impl TerminalEmulator {
             title: None,
             scrollback_limit: scrollback,
             archive: ScrollbackArchive::default(),
+            kitty_keyboard: true,
         }
+    }
+
+    /// Liga ou desliga o protocolo de teclado Kitty. Desligado, os pedidos de modo
+    /// do programa são ignorados e as teclas seguem a codificação tradicional;
+    /// ao desligar, os modos já ativos são descartados.
+    pub fn set_kitty_keyboard(&mut self, enabled: bool) {
+        if self.kitty_keyboard == enabled {
+            return;
+        }
+        self.kitty_keyboard = enabled;
+        self.term.set_options(TermConfig {
+            scrolling_history: self.scrollback_limit,
+            kitty_keyboard: enabled,
+            ..TermConfig::default()
+        });
+    }
+
+    pub fn kitty_keyboard(&self) -> bool {
+        self.kitty_keyboard
     }
 
     pub fn set_palette(&mut self, palette: TerminalPalette) {
@@ -402,6 +438,66 @@ impl TerminalEmulator {
             out.push((abs, s));
         }
         out
+    }
+
+    /// Hyperlinks OSC 8 de uma linha visível, cada um como o trecho contíguo de
+    /// células que compartilham o mesmo link.
+    pub fn row_hyperlinks(&self, row: usize) -> Vec<TerminalHyperlink> {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        if row >= grid.screen_lines() {
+            return Vec::new();
+        }
+        let Some(line) = self.abs_line_to_grid_line(self.viewport_row_to_abs_line(row)) else {
+            return Vec::new();
+        };
+        let mut out: Vec<TerminalHyperlink> = Vec::new();
+        let mut current: Option<(alacritty_terminal::term::cell::Hyperlink, usize, String)> = None;
+        let mut flush = |current: &mut Option<(_, usize, String)>, end: usize| {
+            if let Some((link, start, text)) = current.take() {
+                let link: alacritty_terminal::term::cell::Hyperlink = link;
+                out.push(TerminalHyperlink {
+                    uri: link.uri().to_string(),
+                    row,
+                    cols: start..end,
+                    text: text.trim().to_string(),
+                });
+            }
+        };
+        for col in 0..cols {
+            let cell = &grid[Point::new(line, Column(col))];
+            let link = if cell.extra.is_some() {
+                cell.hyperlink()
+            } else {
+                None
+            };
+            let spacer = cell.flags.contains(CellFlags::WIDE_CHAR_SPACER);
+            match (&mut current, link) {
+                (Some((open, _, text)), Some(link)) if *open == link => {
+                    if !spacer {
+                        text.push(if cell.c == '\0' { ' ' } else { cell.c });
+                    }
+                }
+                (Some(_), None) if spacer => {}
+                (_, link) => {
+                    flush(&mut current, col);
+                    if let Some(link) = link {
+                        let mut text = String::new();
+                        text.push(if cell.c == '\0' { ' ' } else { cell.c });
+                        current = Some((link, col, text));
+                    }
+                }
+            }
+        }
+        flush(&mut current, cols);
+        out
+    }
+
+    /// Hyperlink OSC 8 sob a célula `(col, row)` do viewport, com o trecho inteiro.
+    pub fn hyperlink_at(&self, col: usize, row: usize) -> Option<TerminalHyperlink> {
+        self.row_hyperlinks(row)
+            .into_iter()
+            .find(|link| link.cols.contains(&col))
     }
 
     /// Scrollback + tela como texto puro (sem escapes ANSI), uma linha por linha da grade,
@@ -1122,6 +1218,65 @@ mod tests {
         // Leave alt-screen
         emu.feed(b"\x1b[?1049l");
         assert!(!emu.mode().contains(TermMode::ALT_SCREEN));
+    }
+
+    #[test]
+    fn finds_osc8_hyperlinks_with_their_cell_ranges() {
+        let mut emu = TerminalEmulator::new(40, 4, 100);
+        emu.feed(b"ver \x1b]8;;https://dev.azure.com\x1b\\Azure\x1b]8;;\x1b\\ fim\r\n");
+        let link = emu.hyperlink_at(5, 0).expect("link under Azure");
+        assert_eq!(link.uri, "https://dev.azure.com");
+        assert_eq!(link.cols, 4..9);
+        assert_eq!(link.text, "Azure");
+        assert_eq!(link.row, 0);
+        assert!(emu.hyperlink_at(3, 0).is_none());
+        assert!(emu.hyperlink_at(9, 0).is_none());
+        assert!(emu.hyperlink_at(0, 1).is_none());
+        assert!(emu.hyperlink_at(0, 99).is_none());
+
+        // Dois links colados com destinos diferentes viram dois trechos.
+        emu.feed(
+            b"\x1b]8;;https://a.example\x1b\\aa\x1b]8;;https://b.example\x1b\\bb\x1b]8;;\x1b\\\r\n",
+        );
+        let links = emu.row_hyperlinks(1);
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            (links[0].uri.as_str(), links[0].cols.clone()),
+            ("https://a.example", 0..2)
+        );
+        assert_eq!(
+            (links[1].uri.as_str(), links[1].cols.clone()),
+            ("https://b.example", 2..4)
+        );
+
+        // Caracteres largos ocupam duas colunas e continuam no mesmo link.
+        emu.feed("\x1b]8;;file:///tmp/x\x1b\\日本\x1b]8;;\x1b\\\r\n".as_bytes());
+        let wide = emu.hyperlink_at(3, 2).expect("wide link");
+        assert_eq!(wide.cols, 0..4);
+        assert_eq!(wide.text, "日本");
+    }
+
+    #[test]
+    fn kitty_keyboard_modes_follow_the_toggle() {
+        let mut emu = TerminalEmulator::new(40, 6, 100);
+        assert!(emu.kitty_keyboard());
+        emu.feed(b"\x1b[>1u");
+        assert!(emu.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+        emu.feed(b"\x1b[?u");
+        assert!(emu
+            .drain_events()
+            .iter()
+            .any(|e| matches!(e, TermEvent::PtyWrite(b) if b == b"\x1b[?1u")));
+
+        // Desligar descarta o modo ativo e ignora novos pedidos.
+        emu.set_kitty_keyboard(false);
+        assert!(!emu.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+        emu.feed(b"\x1b[>1u");
+        assert!(!emu.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+
+        emu.set_kitty_keyboard(true);
+        emu.feed(b"\x1b[>1u");
+        assert!(emu.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
     }
 
     #[test]
