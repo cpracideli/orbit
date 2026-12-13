@@ -14,7 +14,8 @@ use iced::font::{Family, Stretch, Style, Weight};
 use iced::widget::canvas;
 use iced::{Color, Font};
 use orbit_core::{
-    AppConfig, BlockId, CommandBlock, SessionId, TerminalCursorStyle, DEFAULT_FONT_FAMILY,
+    ActiveCredentialPrompt, AppConfig, BlockId, CommandBlock, CredentialPromptTracker, SessionId,
+    TerminalCursorStyle, DEFAULT_FONT_FAMILY,
 };
 use orbit_term::{encode_key, TermKey, TermMode, TermModifiers};
 use orbit_term::{
@@ -261,6 +262,8 @@ pub struct TerminalSession {
     last_output: Instant,
     apc: kitty::ApcFilter,
     graphics: kitty::KittyGraphics,
+    /// Pedido de senha/confirmacao parado na linha do cursor ("aguardando você").
+    credential_prompt: CredentialPromptTracker,
 }
 
 /// Linhas de historico (nao vazias) usadas para medir quanto o grid rolou com o historico cheio.
@@ -288,6 +291,7 @@ impl TerminalSession {
             last_output: Instant::now(),
             apc: kitty::ApcFilter::default(),
             graphics: kitty::KittyGraphics::default(),
+            credential_prompt: CredentialPromptTracker::default(),
         }
     }
 
@@ -401,6 +405,40 @@ impl TerminalSession {
         self.search_on_output();
         self.cache.clear();
         merged
+    }
+
+    /// Reavalia a linha do cursor depois de uma saida. Devolve `true` quando um pedido de
+    /// senha ou confirmacao acabou de aparecer. Na tela alternativa (TUIs) nada e detectado.
+    pub fn observe_credential_prompt(&mut self, now: DateTime<Utc>) -> bool {
+        if self.emulator.is_alt_screen() {
+            self.credential_prompt.clear();
+            return false;
+        }
+        let line = self.emulator.cursor_abs_line();
+        let own = self
+            .emulator
+            .extract_lines_text(line, 0, line + 1)
+            .unwrap_or_default();
+        let text = if own.trim().is_empty() {
+            String::new()
+        } else {
+            // Junta a linha anterior quando o prompt quebrou por largura (soft wrap).
+            self.emulator
+                .extract_lines_text(line - 1, 0, line + 1)
+                .map(|t| t.rsplit('\n').next().unwrap_or_default().to_string())
+                .unwrap_or(own)
+        };
+        self.credential_prompt.observe(line, &text, now)
+    }
+
+    /// O usuario digitou nesta sessao: o pedido ativo deixa de aguardar.
+    pub fn acknowledge_credential_prompt(&mut self) {
+        self.credential_prompt.on_user_input();
+    }
+
+    /// Pedido de senha/confirmacao que aguarda o usuario, se houver.
+    pub fn credential_prompt(&self) -> Option<&ActiveCredentialPrompt> {
+        self.credential_prompt.active()
     }
 
     /// Imagens inline (protocolo Kitty graphics) desta sessao.
