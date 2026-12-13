@@ -610,6 +610,8 @@ pub enum Message {
     // Smart Links & Project Links
     OpenProjectLinksModal,
     CloseProjectLinksModal,
+    /// Tab/Shift+Tab entre os campos de um diálogo.
+    FocusMove(crate::keyboard_focus::FocusMove),
     OpenProjectLinkUrl(String),
     ProjectLinkNameChanged(String),
     ProjectLinkUrlChanged(String),
@@ -3132,6 +3134,9 @@ impl OrbitApp {
                 self.project_links_open = false;
                 self.project_link_error = None;
                 self.sync_terminal_focus();
+            }
+            Message::FocusMove(direction) => {
+                return crate::keyboard_focus::focus_task(direction);
             }
             Message::OpenProjectLinkUrl(url) => {
                 let external = self.modifiers.shift();
@@ -18033,11 +18038,14 @@ fn listen_global_events(
 
 fn listen_snippet_events(
     event: Event,
-    _status: event::Status,
+    status: event::Status,
     window: window::Id,
 ) -> Option<Message> {
     if let Some(msg) = window_event_message(&event, window) {
         return Some(msg);
+    }
+    if let Some(direction) = crate::keyboard_focus::focus_move_for_event(&event, status) {
+        return Some(Message::FocusMove(direction));
     }
     match event {
         Event::Keyboard(keyboard::Event::KeyPressed {
@@ -18122,11 +18130,14 @@ fn listen_agent_inbox_events(
 
 fn listen_project_links_events(
     event: Event,
-    _status: event::Status,
+    status: event::Status,
     window: window::Id,
 ) -> Option<Message> {
     if let Some(msg) = window_event_message(&event, window) {
         return Some(msg);
+    }
+    if let Some(direction) = crate::keyboard_focus::focus_move_for_event(&event, status) {
+        return Some(Message::FocusMove(direction));
     }
     match event {
         Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -18608,11 +18619,14 @@ fn listen_shortcut_recording_events(
 
 fn listen_settings_events(
     event: Event,
-    _status: event::Status,
+    status: event::Status,
     window: window::Id,
 ) -> Option<Message> {
     if let Some(msg) = window_event_message(&event, window) {
         return Some(msg);
+    }
+    if let Some(direction) = crate::keyboard_focus::focus_move_for_event(&event, status) {
+        return Some(Message::FocusMove(direction));
     }
     match event {
         Event::Keyboard(keyboard::Event::KeyPressed {

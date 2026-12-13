@@ -84,6 +84,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - `Ctrl+P` quick open, `Ctrl+O` open file, `Ctrl+S` save
 - `Ctrl+B` explorer, `Ctrl+I` inspector, `Ctrl+Shift+N` notes, `Ctrl+Shift+O` browser
 - `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes
+- `Tab` / `Shift+Tab` move between fields in Settings, snippet forms and Project Links; `Esc` closes dialogs and `Enter` confirms
 
 ## Known limitations
 
