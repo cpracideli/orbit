@@ -13,6 +13,11 @@ pub enum AppShortcut {
     PrevTab,
     /// Switch to the tab at the given 0-based index (`Ctrl+1` => `0` .. `Ctrl+9` => `8`).
     SelectTab(usize),
+    /// Ctrl+Shift+setas (passos de 5%) e Ctrl+Shift+Home/End (minimo/maximo): divisoria do
+    /// split focado.
+    ResizePane(crate::tabs::PaneResize),
+    /// F2: renomear a aba em foco.
+    RenameTab,
     ToggleCommandPalette,
     ToggleSidebar,
     ToggleInspector,
@@ -38,11 +43,6 @@ pub enum AppShortcut {
     ToggleGit,
     /// Ctrl+R: historico de comandos do workspace (so com blocos; sem eles vai ao shell).
     HistorySearch,
-    /// Ctrl+Shift+setas (passos de 5%) e Ctrl+Shift+Home/End (minimo/maximo): divisoria do
-    /// split focado.
-    ResizePane(crate::tabs::PaneResize),
-    /// F2: renomear a aba em foco.
-    RenameTab,
 }
 
 impl AppShortcut {
@@ -120,6 +120,18 @@ fn match_default_shortcut(
     // Split, agent & mode shortcuts:
     // Ctrl+Shift+A (new agent), Ctrl+Shift+D (vertical), Ctrl+Shift+E (horizontal), Ctrl+Shift+B (blocks mode)
     if shift {
+        for (named, step) in [
+            (Named::ArrowLeft, PaneResize::Left),
+            (Named::ArrowRight, PaneResize::Right),
+            (Named::ArrowUp, PaneResize::Up),
+            (Named::ArrowDown, PaneResize::Down),
+            (Named::Home, PaneResize::Min),
+            (Named::End, PaneResize::Max),
+        ] {
+            if is_named_key(key, modified_key, named) {
+                return Some(AppShortcut::ResizePane(step));
+            }
+        }
         if is_char_key(key, modified_key, 'a') {
             return Some(AppShortcut::OpenAgentPicker);
         }
@@ -149,18 +161,6 @@ fn match_default_shortcut(
         }
         if is_char_key(key, modified_key, 'g') {
             return Some(AppShortcut::ToggleGit);
-        }
-        for (named, step) in [
-            (Named::ArrowLeft, PaneResize::Left),
-            (Named::ArrowRight, PaneResize::Right),
-            (Named::ArrowUp, PaneResize::Up),
-            (Named::ArrowDown, PaneResize::Down),
-            (Named::Home, PaneResize::Min),
-            (Named::End, PaneResize::Max),
-        ] {
-            if is_named_key(key, modified_key, named) {
-                return Some(AppShortcut::ResizePane(step));
-            }
         }
         return None;
     }

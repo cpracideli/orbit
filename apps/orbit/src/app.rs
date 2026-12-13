@@ -11240,6 +11240,17 @@ impl OrbitApp {
             AppShortcut::NextTab => self.execute_command(Command::NextTab),
             AppShortcut::PrevTab => self.execute_command(Command::PrevTab),
             AppShortcut::ToggleBlocksMode => self.execute_command(Command::ToggleBlocksMode),
+            AppShortcut::ResizePane(step) => {
+                let resized = self
+                    .active_tabs_mut()
+                    .and_then(TabManager::active_tab_mut)
+                    .is_some_and(|tab| tab.resize_focused(step));
+                if resized {
+                    self.persist_state();
+                }
+                Task::none()
+            }
+            AppShortcut::RenameTab => self.execute_command(Command::RenameTab),
             AppShortcut::SelectPrevBlock => {
                 if self.active_effective_blocks_mode() {
                     return self.execute_command(Command::SelectPrevBlock);
@@ -11317,17 +11328,6 @@ impl OrbitApp {
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::ToggleProcesses => self.execute_command(Command::ToggleProcesses),
             AppShortcut::ToggleGit => self.execute_command(Command::ToggleGit),
-            AppShortcut::ResizePane(step) => {
-                let resized = self
-                    .active_tabs_mut()
-                    .and_then(TabManager::active_tab_mut)
-                    .is_some_and(|tab| tab.resize_focused(step));
-                if resized {
-                    self.persist_state();
-                }
-                Task::none()
-            }
-            AppShortcut::RenameTab => self.execute_command(Command::RenameTab),
             AppShortcut::HistorySearch => {
                 if self.active_effective_blocks_mode() {
                     return self.execute_command(Command::HistorySearch);
