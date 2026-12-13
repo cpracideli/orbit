@@ -39,6 +39,7 @@ mod theme;
 mod theme_editor;
 mod update_check;
 mod update_install;
+mod webview_slot;
 mod window_chrome;
 
 use app::OrbitApp;
@@ -66,7 +67,14 @@ pub(crate) fn main_window_settings() -> window::Settings {
 }
 
 fn main() -> iced::Result {
-    iced::daemon(OrbitApp::title, OrbitApp::update, OrbitApp::view)
+    // Depois de cada mensagem, o WebView embutido (janela nativa filha) acompanha a tela:
+    // aparece so com a aba do navegador visivel e sem nada do Orbit por cima.
+    let update = |app: &mut OrbitApp, message| {
+        let task = app.update(message);
+        app.sync_embedded_browser();
+        task
+    };
+    iced::daemon(OrbitApp::title, update, OrbitApp::view)
         .theme(OrbitApp::theme)
         .subscription(OrbitApp::subscription)
         .antialiasing(true)
