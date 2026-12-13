@@ -76,6 +76,8 @@ pub enum TerminalEvent {
         col: usize,
         row: usize,
     },
+    /// Botão solto sobre o terminal durante um arrasto vindo do explorador.
+    DropHere,
 }
 
 #[derive(Default)]
@@ -101,6 +103,7 @@ pub struct TerminalWidget<'a, Message> {
     link_detector: &'a LinkDetector,
     link_context: &'a WorkspaceLinkContext,
     on_event: fn(SessionId, TerminalEvent) -> Message,
+    drop_target: bool,
 }
 
 impl<'a, Message> TerminalWidget<'a, Message> {
@@ -121,7 +124,14 @@ impl<'a, Message> TerminalWidget<'a, Message> {
             link_detector,
             link_context,
             on_event,
+            drop_target: false,
         }
+    }
+
+    /// Um arquivo está sendo arrastado do explorador: soltar aqui o digita no prompt.
+    pub fn drop_target(mut self, active: bool) -> Self {
+        self.drop_target = active;
+        self
     }
 
     fn effective_blocks_mode(&self) -> bool {
@@ -447,6 +457,14 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     .and_then(|pos| self.action_at(hovered_block, bounds, pos))
                     .map(|(_, action)| action);
                 self.set_hover(state, hovered_block, hovered_action, shell);
+                event::Status::Ignored
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if self.drop_target && !state.dragging =>
+            {
+                if cursor.position_over(bounds).is_some() {
+                    shell.publish((self.on_event)(session_id, TerminalEvent::DropHere));
+                }
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
