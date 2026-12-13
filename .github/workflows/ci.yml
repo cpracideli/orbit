@@ -85,7 +85,8 @@ jobs:
 
   build-linux:
     name: Build Linux (orbit)
-    runs-on: ubuntu-latest
+    # Base antiga de proposito: o binario herda a versao minima de glibc da maquina de build.
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
