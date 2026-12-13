@@ -691,7 +691,7 @@ fn decode_image(cmd: &GraphicsCommand) -> Result<(Vec<u8>, u32, u32), GraphicsEr
                 data[..expected].to_vec()
             } else {
                 let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
-                for px in data[..expected].chunks_exact(3) {
+                for px in data[..expected].as_chunks::<3>().0 {
                     rgba.extend_from_slice(px);
                     rgba.push(255);
                 }
