@@ -3933,6 +3933,10 @@ impl OrbitApp {
                 return task.map(Message::Azure);
             }
             Message::Git(msg) => {
+                if matches!(msg, git_panel::Msg::ToggleCollapseGenerated) {
+                    self.config.git_collapse_generated = !self.config.git_collapse_generated;
+                    self.persist_config();
+                }
                 let task = self.git.update(msg).map(Message::Git);
                 if !self.git.is_open() {
                     self.sync_terminal_focus();
@@ -12379,6 +12383,8 @@ impl OrbitApp {
                     let cwd = self
                         .active_live_cwd()
                         .or_else(|| self.active_workspace_root());
+                    self.git
+                        .set_collapse_generated(self.config.git_collapse_generated);
                     task = self.git.open(cwd).map(Message::Git);
                 }
             }
