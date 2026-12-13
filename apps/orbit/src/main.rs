@@ -43,6 +43,7 @@ mod snippet_runner;
 mod tabs;
 mod terminal;
 mod theme;
+mod theme_compare;
 mod theme_editor;
 mod update_check;
 mod update_install;
