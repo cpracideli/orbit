@@ -76,7 +76,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ## Keyboard shortcuts
 
 - `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` next/previous tab, `Ctrl+1..9` select tab
-- `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally
+- `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally, `Ctrl+Shift+arrows` resize the focused split in 5% steps (`Ctrl+Shift+Home` / `End` minimum/maximum), `F2` rename the tab
 - `Ctrl+K` command palette, `Ctrl+,` settings
 - `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy
 - `Ctrl+F` find (terminal or editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history

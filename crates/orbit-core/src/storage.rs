@@ -685,6 +685,9 @@ pub struct PersistedTab {
     pub sessions: Vec<PersistedSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_path: Option<PathBuf>,
+    /// Titulo dado pelo usuario (F2); ausente quando o titulo e automatico.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
 }
 
 impl PersistedTab {
@@ -692,6 +695,10 @@ impl PersistedTab {
         match self.kind {
             PersistedTabKind::Terminal => {
                 self.file_path = None;
+                self.custom_title = self
+                    .custom_title
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty());
                 self.sessions = self
                     .sessions
                     .into_iter()
@@ -709,6 +716,7 @@ impl PersistedTab {
                 self.layout = None;
                 self.active_session_index = 0;
                 self.file_path = self.file_path.filter(|p| !p.as_os_str().is_empty());
+                self.custom_title = None;
             }
         }
         self
@@ -1158,6 +1166,39 @@ mod tests {
     use super::*;
     use chrono::Duration;
     use uuid::Uuid;
+
+    #[test]
+    fn persisted_tab_custom_title_is_optional_and_sanitized() {
+        // Estado salvo antes do titulo manual: carrega sem titulo manual.
+        let old: PersistedTab =
+            serde_json::from_str(r#"{"kind":"terminal","title":"bash"}"#).unwrap();
+        assert_eq!(old.custom_title, None);
+        // Sem titulo manual o campo nao e gravado.
+        assert!(!serde_json::to_string(&old)
+            .unwrap()
+            .contains("custom_title"));
+
+        let tab = PersistedTab {
+            custom_title: Some("  Deploy  ".to_string()),
+            ..PersistedTab::default()
+        };
+        let json = serde_json::to_string(&tab).unwrap();
+        let back: PersistedTab = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.sanitized().custom_title.as_deref(), Some("Deploy"));
+
+        let blank = PersistedTab {
+            custom_title: Some("   ".to_string()),
+            ..PersistedTab::default()
+        };
+        assert_eq!(blank.sanitized().custom_title, None);
+        let file = PersistedTab {
+            kind: PersistedTabKind::File,
+            file_path: Some(PathBuf::from("/tmp/a.rs")),
+            custom_title: Some("x".to_string()),
+            ..PersistedTab::default()
+        };
+        assert_eq!(file.sanitized().custom_title, None);
+    }
 
     fn temp_test_dir(label: &str) -> PathBuf {
         let seq = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -1766,6 +1807,7 @@ theme = "dark"
                             },
                         ],
                         file_path: None,
+                        custom_title: None,
                     }],
                     project_links: vec![ProjectLink::new(
                         "Repo",
@@ -1800,6 +1842,7 @@ theme = "dark"
                             blocks: Vec::new(),
                         }],
                         file_path: None,
+                        custom_title: None,
                     }],
                     project_links: Vec::new(),
                     azure_devops: AzureDevOpsConfig::default(),
@@ -1986,6 +2029,7 @@ theme = "dark"
                             blocks: Vec::new(),
                         }],
                         file_path: None,
+                        custom_title: None,
                     },
                     PersistedTab {
                         kind: PersistedTabKind::File,
@@ -1994,6 +2038,7 @@ theme = "dark"
                         layout: None,
                         sessions: Vec::new(),
                         file_path: Some(PathBuf::from("/home/dev/orbit/Cargo.toml")),
+                        custom_title: None,
                     },
                     // Invalid file tab without path must be dropped during sanitization
                     PersistedTab {
@@ -2003,6 +2048,7 @@ theme = "dark"
                         layout: None,
                         sessions: Vec::new(),
                         file_path: None,
+                        custom_title: None,
                     },
                 ],
                 project_links: Vec::new(),

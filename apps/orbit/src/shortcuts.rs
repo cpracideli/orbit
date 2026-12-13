@@ -1,3 +1,4 @@
+use crate::tabs::PaneResize;
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
 
@@ -37,6 +38,11 @@ pub enum AppShortcut {
     ToggleGit,
     /// Ctrl+R: historico de comandos do workspace (so com blocos; sem eles vai ao shell).
     HistorySearch,
+    /// Ctrl+Shift+setas (passos de 5%) e Ctrl+Shift+Home/End (minimo/maximo): divisoria do
+    /// split focado.
+    ResizePane(crate::tabs::PaneResize),
+    /// F2: renomear a aba em foco.
+    RenameTab,
 }
 
 impl AppShortcut {
@@ -51,6 +57,13 @@ impl AppShortcut {
             self,
             Self::SelectPrevBlock | Self::SelectNextBlock | Self::HistorySearch
         )
+    }
+
+    /// Atalhos que tambem sao teclas de edicao (Ctrl+Shift+setas seleciona palavras, F2 em
+    /// campos de texto): um campo de texto focado fica com a tecla, e o app so age quando
+    /// ninguem a consumiu.
+    pub fn is_text_editing_conflict(self) -> bool {
+        matches!(self, Self::ResizePane(_) | Self::RenameTab)
     }
 
     /// Returns `true` for shortcuts that must pass through when a terminal has focus.
@@ -85,6 +98,11 @@ fn match_default_shortcut(
     let shift = modifiers.shift();
     let alt = modifiers.alt();
     let logo = modifiers.logo();
+
+    // F2 sozinho: renomear a aba em foco.
+    if !ctrl && !shift && !alt && !logo && is_named_key(key, modified_key, Named::F2) {
+        return Some(AppShortcut::RenameTab);
+    }
 
     if !ctrl || alt || logo {
         return None;
@@ -131,6 +149,18 @@ fn match_default_shortcut(
         }
         if is_char_key(key, modified_key, 'g') {
             return Some(AppShortcut::ToggleGit);
+        }
+        for (named, step) in [
+            (Named::ArrowLeft, PaneResize::Left),
+            (Named::ArrowRight, PaneResize::Right),
+            (Named::ArrowUp, PaneResize::Up),
+            (Named::ArrowDown, PaneResize::Down),
+            (Named::Home, PaneResize::Min),
+            (Named::End, PaneResize::Max),
+        ] {
+            if is_named_key(key, modified_key, named) {
+                return Some(AppShortcut::ResizePane(step));
+            }
         }
         return None;
     }
@@ -1006,5 +1036,51 @@ mod tests {
         map.insert("notes".to_string(), "Ctrl+Shift+G".to_string());
         map.insert("git".to_string(), "Ctrl+Shift+N".to_string());
         assert_eq!(resolve_overrides(&map).len(), 2);
+    }
+
+    #[test]
+    fn keyboard_resize_and_rename_chords() {
+        let named = |n: Named| Key::Named(n);
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        for (n, step) in [
+            (Named::ArrowLeft, PaneResize::Left),
+            (Named::ArrowRight, PaneResize::Right),
+            (Named::ArrowUp, PaneResize::Up),
+            (Named::ArrowDown, PaneResize::Down),
+            (Named::Home, PaneResize::Min),
+            (Named::End, PaneResize::Max),
+        ] {
+            assert_eq!(
+                match_default_shortcut(&named(n), &named(n), ctrl_shift),
+                Some(AppShortcut::ResizePane(step))
+            );
+        }
+        // Ctrl+setas sem Shift continuam sendo a navegacao de blocos.
+        assert_eq!(
+            match_default_shortcut(
+                &named(Named::ArrowUp),
+                &named(Named::ArrowUp),
+                Modifiers::CTRL
+            ),
+            Some(AppShortcut::SelectPrevBlock)
+        );
+        assert_eq!(
+            match_default_shortcut(
+                &named(Named::ArrowLeft),
+                &named(Named::ArrowLeft),
+                Modifiers::CTRL
+            ),
+            None
+        );
+        let f2 = named(Named::F2);
+        assert_eq!(
+            match_default_shortcut(&f2, &f2, Modifiers::empty()),
+            Some(AppShortcut::RenameTab)
+        );
+        assert_eq!(match_default_shortcut(&f2, &f2, Modifiers::SHIFT), None);
+        assert_eq!(match_default_shortcut(&f2, &f2, Modifiers::CTRL), None);
+        assert!(AppShortcut::RenameTab.is_text_editing_conflict());
+        assert!(AppShortcut::ResizePane(PaneResize::Left).is_text_editing_conflict());
+        assert!(!AppShortcut::SaveFile.is_text_editing_conflict());
     }
 }
