@@ -14167,6 +14167,25 @@ impl OrbitApp {
         Task::none()
     }
 
+    fn sync_terminal_focus(&mut self) {
+        let focused_session = if let Some(sid) = self.detached_focused_session() {
+            Some(sid)
+        } else if self.window_focused
+            && !self.input_overlay_active()
+            && self.floating_focused_session().is_some()
+        {
+            self.floating_focused_session()
+        } else if self.window_focused && !self.input_overlay_active() {
+            self.active_session_id()
+        } else {
+            None
+        };
+
+        for (&sid, term) in &mut self.terminals {
+            term.set_focused(Some(sid) == focused_session);
+        }
+    }
+
     /// Depois de cada mensagem: a aba ativa vai para o topo da ordem de uso do workspace
     /// (menos durante o alternador, para a lista nao mudar enquanto se escolhe).
     pub fn track_tab_mru(&mut self) {
@@ -14282,25 +14301,6 @@ impl OrbitApp {
             .style(theme::palette_card)
             .into(),
         )
-    }
-
-    fn sync_terminal_focus(&mut self) {
-        let focused_session = if let Some(sid) = self.detached_focused_session() {
-            Some(sid)
-        } else if self.window_focused
-            && !self.input_overlay_active()
-            && self.floating_focused_session().is_some()
-        {
-            self.floating_focused_session()
-        } else if self.window_focused && !self.input_overlay_active() {
-            self.active_session_id()
-        } else {
-            None
-        };
-
-        for (&sid, term) in &mut self.terminals {
-            term.set_focused(Some(sid) == focused_session);
-        }
     }
 
     fn resize_session(&mut self, session_id: SessionId, cols: u16, rows: u16) {
@@ -18002,38 +18002,6 @@ fn listen_welcome_events(
     }
 }
 
-/// Alternador Ctrl+Tab aberto: Tab/Shift+Tab escolhem, Esc cancela, soltar Ctrl ativa.
-fn listen_tab_switcher_events(
-    event: Event,
-    _status: event::Status,
-    window: window::Id,
-) -> Option<Message> {
-    if let Some(msg) = window_event_message(&event, window) {
-        return Some(msg);
-    }
-    match event {
-        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) if !modifiers.control() => {
-            Some(Message::TabSwitcherRelease)
-        }
-        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-            Some(Message::ModifiersChanged(modifiers))
-        }
-        Event::Keyboard(keyboard::Event::KeyReleased {
-            key: Key::Named(Named::Control),
-            ..
-        }) => Some(Message::TabSwitcherRelease),
-        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
-            Key::Named(Named::Tab) => Some(Message::TabSwitcherStep(modifiers.shift())),
-            Key::Named(Named::ArrowDown) => Some(Message::TabSwitcherStep(false)),
-            Key::Named(Named::ArrowUp) => Some(Message::TabSwitcherStep(true)),
-            Key::Named(Named::Escape) => Some(Message::TabSwitcherCancel),
-            Key::Named(Named::Enter) => Some(Message::TabSwitcherRelease),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 fn listen_app_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
     if let Some(msg) = window_event_message(&event, window) {
         return Some(msg);
@@ -18509,6 +18477,38 @@ fn listen_explorer_inline_events(
             }
             None
         }
+        _ => None,
+    }
+}
+
+/// Alternador Ctrl+Tab aberto: Tab/Shift+Tab escolhem, Esc cancela, soltar Ctrl ativa.
+fn listen_tab_switcher_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) if !modifiers.control() => {
+            Some(Message::TabSwitcherRelease)
+        }
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyReleased {
+            key: Key::Named(Named::Control),
+            ..
+        }) => Some(Message::TabSwitcherRelease),
+        Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => match key {
+            Key::Named(Named::Tab) => Some(Message::TabSwitcherStep(modifiers.shift())),
+            Key::Named(Named::ArrowDown) => Some(Message::TabSwitcherStep(false)),
+            Key::Named(Named::ArrowUp) => Some(Message::TabSwitcherStep(true)),
+            Key::Named(Named::Escape) => Some(Message::TabSwitcherCancel),
+            Key::Named(Named::Enter) => Some(Message::TabSwitcherRelease),
+            _ => None,
+        },
         _ => None,
     }
 }
