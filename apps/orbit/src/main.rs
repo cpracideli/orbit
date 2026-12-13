@@ -40,6 +40,7 @@ mod settings_ui;
 mod shortcut_settings;
 mod shortcuts;
 mod snippet_runner;
+mod tab_switcher;
 mod tabs;
 mod terminal;
 mod theme;
@@ -79,6 +80,7 @@ fn main() -> iced::Result {
     let update = |app: &mut OrbitApp, message| {
         let task = app.update(message);
         app.sync_embedded_browser();
+        app.track_tab_mru();
         task
     };
     iced::daemon(OrbitApp::title, update, OrbitApp::view)
