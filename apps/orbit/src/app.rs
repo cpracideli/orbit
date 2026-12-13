@@ -252,6 +252,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Protocolo de teclado Kitty",
+            description: "Distingue Shift+Enter, Ctrl+I e Tab nos programas que pedem.",
+            keywords: "teclado kitty csi u atalho shift enter neovim helix",
+        },
+        E {
+            section: T,
             label: "Notificar agentes",
             description: "Aviso quando um agente passa a aguardar você ou é encerrado.",
             keywords: "notificacao notificacoes alerta aviso aguardando",
@@ -411,6 +417,7 @@ pub enum Message {
     SetCursorStyle(TerminalCursorStyle),
     SetCursorBlink(bool),
     SetFocusFollowsMouse(bool),
+    SetKittyKeyboard(bool),
     /// Alterna a fase do cursor piscante (so com `cursor_blink` ligado).
     CursorBlinkTick,
     TestNotification,
@@ -2115,6 +2122,13 @@ impl OrbitApp {
                 if self.config.focus_follows_mouse != on {
                     self.config.focus_follows_mouse = on;
                     self.persist_config();
+                }
+            }
+            Message::SetKittyKeyboard(on) => {
+                if self.config.kitty_keyboard != on {
+                    self.config.kitty_keyboard = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
                 }
             }
             Message::CursorBlinkTick => {
@@ -9964,6 +9978,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let kitty_keyboard_toggle = toggler(self.config.kitty_keyboard)
+            .size(18)
+            .on_toggle(Message::SetKittyKeyboard);
+        let keyboard_block = column![
+            settings_ui::section_title("Teclado", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                "Protocolo de teclado Kitty",
+                "Programas que pedem o protocolo (Neovim, Helix, fish) distinguem atalhos como Shift+Enter, Ctrl+I e Tab. Desligado, as teclas seguem a codificação tradicional.",
+                kitty_keyboard_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let notify_block = column![
             settings_ui::section_title("Notificações", tokens),
             settings_ui::hairline(),
@@ -10239,6 +10269,7 @@ impl OrbitApp {
                 shell_section,
                 cursor_block,
                 focus_block,
+                keyboard_block,
                 inherit_block,
                 restore_block,
                 notify_block,
