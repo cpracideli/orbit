@@ -150,6 +150,8 @@ pub struct TerminalEmulator {
     scrollback_limit: usize,
     /// Linhas antigas tiradas da grade por [`Self::compact_history`].
     archive: ScrollbackArchive,
+    /// Honra o protocolo de teclado Kitty (`CSI > u`, `CSI ? u`) pedido pelos programas.
+    kitty_keyboard: bool,
 }
 
 impl TerminalEmulator {
@@ -157,6 +159,7 @@ impl TerminalEmulator {
         let size = GridSize::new(cols, rows);
         let config = TermConfig {
             scrolling_history: scrollback,
+            kitty_keyboard: true,
             ..TermConfig::default()
         };
         let proxy = TermEventProxy::default();
@@ -175,7 +178,27 @@ impl TerminalEmulator {
             title: None,
             scrollback_limit: scrollback,
             archive: ScrollbackArchive::default(),
+            kitty_keyboard: true,
         }
+    }
+
+    /// Liga ou desliga o protocolo de teclado Kitty. Desligado, os pedidos de modo
+    /// do programa são ignorados e as teclas seguem a codificação tradicional;
+    /// ao desligar, os modos já ativos são descartados.
+    pub fn set_kitty_keyboard(&mut self, enabled: bool) {
+        if self.kitty_keyboard == enabled {
+            return;
+        }
+        self.kitty_keyboard = enabled;
+        self.term.set_options(TermConfig {
+            scrolling_history: self.scrollback_limit,
+            kitty_keyboard: enabled,
+            ..TermConfig::default()
+        });
+    }
+
+    pub fn kitty_keyboard(&self) -> bool {
+        self.kitty_keyboard
     }
 
     pub fn set_palette(&mut self, palette: TerminalPalette) {
@@ -1231,6 +1254,29 @@ mod tests {
         let wide = emu.hyperlink_at(3, 2).expect("wide link");
         assert_eq!(wide.cols, 0..4);
         assert_eq!(wide.text, "日本");
+    }
+
+    #[test]
+    fn kitty_keyboard_modes_follow_the_toggle() {
+        let mut emu = TerminalEmulator::new(40, 6, 100);
+        assert!(emu.kitty_keyboard());
+        emu.feed(b"\x1b[>1u");
+        assert!(emu.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+        emu.feed(b"\x1b[?u");
+        assert!(emu
+            .drain_events()
+            .iter()
+            .any(|e| matches!(e, TermEvent::PtyWrite(b) if b == b"\x1b[?1u")));
+
+        // Desligar descarta o modo ativo e ignora novos pedidos.
+        emu.set_kitty_keyboard(false);
+        assert!(!emu.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+        emu.feed(b"\x1b[>1u");
+        assert!(!emu.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+
+        emu.set_kitty_keyboard(true);
+        emu.feed(b"\x1b[>1u");
+        assert!(emu.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
     }
 
     #[test]
