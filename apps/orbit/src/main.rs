@@ -18,6 +18,7 @@ mod docker_panel;
 mod editor;
 mod explorer;
 mod file_preview;
+mod git_blame;
 mod git_panel;
 mod global_hotkey;
 mod global_search;
