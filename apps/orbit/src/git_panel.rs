@@ -274,6 +274,8 @@ pub struct GitPanel {
     status_loading: bool,
     status_generation: u64,
     selected: Option<Selection>,
+    /// File (absolute path) to select once the status arrives, from "Abrir diff".
+    pending_focus: Option<PathBuf>,
     diff: Option<Result<FileDiff, GitError>>,
     diff_loading: bool,
     diff_generation: u64,
@@ -294,8 +296,6 @@ pub struct GitPanel {
     confirm_discard: Option<Selection>,
     /// Proximo arquivo a selecionar depois de aprovar ou descartar o atual.
     pending_next: Option<Selection>,
-    /// File (absolute path) to select once the status arrives, from "Abrir diff".
-    pending_focus: Option<PathBuf>,
 }
 
 impl GitPanel {
