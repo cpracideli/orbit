@@ -152,7 +152,9 @@ impl SettingsSection {
 /// Opcoes que a busca das configuracoes encontra, na ordem em que aparecem nas paginas.
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
-    use SettingsSection::{Agents as G, Appearance as A, Notes as N, Remote as R, Terminal as T};
+    use SettingsSection::{
+        Agents as G, Appearance as A, Notes as N, Orchestrator as O, Remote as R, Terminal as T,
+    };
     &[
         E {
             section: A,
@@ -292,6 +294,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Agentes personalizados",
             description: "Cadastrar um CLI próprio que aparece no iniciador de agentes.",
             keywords: "agente personalizado custom cadastrar adicionar comando cli aider",
+        },
+        E {
+            section: O,
+            label: "Modo Advisor",
+            description: "Executor barato, conselheiro forte e limite de chamadas do orquestrador.",
+            keywords: "orquestrador orchestrator advisor conselheiro executor modelo barato limite chamadas",
         },
     ]
 };
