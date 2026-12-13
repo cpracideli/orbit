@@ -70,6 +70,7 @@ pub enum Command {
     OpenProjectNote,
     OpenDailyNote,
     CreateNote,
+    RenameTag,
     OpenProjectLinks,
     AzureBoards,
     ReloadLinkRules,
@@ -504,6 +505,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Notes",
         shortcut: None,
         keywords: "create new note criar nova nota markdown vault obsidian",
+    },
+    StaticCommand {
+        command: Command::RenameTag,
+        title: "Renomear tag...",
+        category: "Notes",
+        shortcut: None,
+        keywords: "rename tag renomear tag hashtag frontmatter notas vault obsidian",
     },
     StaticCommand {
         command: Command::OpenProjectLinks,
