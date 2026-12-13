@@ -73,6 +73,7 @@ use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::git_panel::{self, GitPanel};
 use crate::global_search;
 use crate::history_search;
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::link_peek;
 use crate::links::{
@@ -136,27 +137,27 @@ impl SettingsSection {
 
     fn label(self) -> &'static str {
         match self {
-            SettingsSection::Appearance => "Aparência",
+            SettingsSection::Appearance => tr("Aparência"),
             SettingsSection::Terminal => "Terminal",
-            SettingsSection::Notes => "Notas",
-            SettingsSection::Orchestrator => "Orquestrador",
-            SettingsSection::Shortcuts => "Atalhos",
-            SettingsSection::Remote => "Remoto",
-            SettingsSection::Agents => "Agentes",
+            SettingsSection::Notes => tr("Notas"),
+            SettingsSection::Orchestrator => tr("Orquestrador"),
+            SettingsSection::Shortcuts => tr("Atalhos"),
+            SettingsSection::Remote => tr("Remoto"),
+            SettingsSection::Agents => tr("Agentes"),
         }
     }
 
     fn subtitle(self) -> &'static str {
         match self {
-            SettingsSection::Appearance => "Tudo aqui é aplicado na hora.",
+            SettingsSection::Appearance => tr("Tudo aqui é aplicado na hora."),
             SettingsSection::Terminal => {
-                "Shell padrão, cursor, conexões SSH e arquivos de configuração."
+                tr("Shell padrão, cursor, conexões SSH e arquivos de configuração.")
             }
-            SettingsSection::Notes => "Vaults Obsidian usados em notas e daily notes.",
-            SettingsSection::Orchestrator => "Modelos do modo Advisor e limite de chamadas.",
-            SettingsSection::Shortcuts => "Clique em Alterar e pressione a nova combinação.",
-            SettingsSection::Remote => "Orbit Remoto: parear e controlar o celular.",
-            SettingsSection::Agents => "CLIs de agente detectados e cadastrados por você.",
+            SettingsSection::Notes => tr("Vaults Obsidian usados em notas e daily notes."),
+            SettingsSection::Orchestrator => tr("Modelos do modo Advisor e limite de chamadas."),
+            SettingsSection::Shortcuts => tr("Clique em Alterar e pressione a nova combinação."),
+            SettingsSection::Remote => tr("Orbit Remoto: parear e controlar o celular."),
+            SettingsSection::Agents => tr("CLIs de agente detectados e cadastrados por você."),
         }
     }
 }
@@ -217,6 +218,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Barra de abas vertical",
             description: "Abas numa coluna à esquerda em vez da barra superior.",
             keywords: "abas tabs vertical lateral coluna esquerda",
+        },
+        E {
+            section: A,
+            label: "Idioma",
+            description: "Idioma dos textos da interface.",
+            keywords: "idioma language lingua portugues ingles english traducao",
         },
         E {
             section: T,
@@ -430,6 +437,7 @@ pub enum Message {
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
     SetVerticalTabs(bool),
+    SetUiLanguage(orbit_core::UiLanguage),
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
@@ -1065,6 +1073,7 @@ impl OrbitApp {
     pub fn new() -> (Self, Task<Message>) {
         let storage = OrbitStorage::default_store();
         let mut config = storage.load_config();
+        crate::i18n::apply_preference(config.language);
         crate::shortcuts::set_overrides(&config.keybindings);
         let mut remote = RemoteState::load(storage.config_dir());
         if config.remote.relay_url.is_empty() && !remote.settings.relay_url.is_empty() {
@@ -2244,6 +2253,13 @@ impl OrbitApp {
             Message::SetVerticalTabs(on) => {
                 if self.config.vertical_tabs != on {
                     self.config.vertical_tabs = on;
+                    self.persist_config();
+                }
+            }
+            Message::SetUiLanguage(language) => {
+                if self.config.language != language {
+                    self.config.language = language;
+                    crate::i18n::apply_preference(language);
                     self.persist_config();
                 }
             }
@@ -9588,12 +9604,12 @@ impl OrbitApp {
                 .padding(6)
                 .style(theme::brand_badge),
             column![
-                text("Configurações")
+                text(tr("Configurações"))
                     .size(17)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
                 ui_text(
-                    "Alterações aplicadas ao vivo e salvas em config.toml",
+                    tr("Alterações aplicadas ao vivo e salvas em config.toml"),
                     tokens,
                 )
                 .size(11)
@@ -9651,7 +9667,7 @@ impl OrbitApp {
             })
             .collect();
 
-        let mut theme_title_row = row![settings_ui::section_title("Tema", tokens)]
+        let mut theme_title_row = row![settings_ui::section_title(tr("Tema"), tokens)]
             .spacing(8)
             .align_y(Alignment::Center);
         theme_title_row = theme_title_row.push(horizontal_space());
@@ -9660,7 +9676,7 @@ impl OrbitApp {
                 pick_list(other_themes, None::<ThemeChoice>, |choice| {
                     Message::SelectTheme(choice.id)
                 })
-                .placeholder("Outros temas")
+                .placeholder(tr("Outros temas"))
                 .text_size(12)
                 .padding([4, 10])
                 .font(tokens.font_regular())
@@ -9693,23 +9709,28 @@ impl OrbitApp {
         let theme_actions = row![
             theme_action(
                 if editor_open {
-                    "Fechar editor"
+                    tr("Fechar editor")
                 } else {
-                    "Personalizar"
+                    tr("Personalizar")
                 },
                 Icon::Edit,
                 editor_open,
                 Message::ThemeEditor(ThemeEditorMessage::ToggleOpen),
             ),
-            theme_action("Recarregar", Icon::Refresh, false, Message::ReloadThemesNow),
             theme_action(
-                "Importar...",
+                tr("Recarregar"),
+                Icon::Refresh,
+                false,
+                Message::ReloadThemesNow
+            ),
+            theme_action(
+                tr("Importar..."),
                 Icon::Import,
                 import_open,
                 Message::ThemeEditor(ThemeEditorMessage::ToggleImportPanel),
             ),
             theme_action(
-                "Exportar...",
+                tr("Exportar..."),
                 Icon::Export,
                 export_open,
                 Message::ThemeEditor(ThemeEditorMessage::ToggleExportPanel),
@@ -9738,14 +9759,21 @@ impl OrbitApp {
                 .unwrap_or("tema.toml");
             let extra = self.theme_catalog.errors().len().saturating_sub(1);
             let msg = if extra > 0 {
-                format!(
-                    "Erro em {file_label} (+{extra} arquivo(s)): {}",
-                    truncate_single_line(&first_err.message, 80)
+                trf(
+                    "Erro em {file} (+{extra} arquivo(s)): {message}",
+                    &[
+                        ("file", &file_label),
+                        ("extra", &extra),
+                        ("message", &truncate_single_line(&first_err.message, 80)),
+                    ],
                 )
             } else {
-                format!(
-                    "Erro em {file_label}: {}",
-                    truncate_single_line(&first_err.message, 90)
+                trf(
+                    "Erro em {file}: {message}",
+                    &[
+                        ("file", &file_label),
+                        ("message", &truncate_single_line(&first_err.message, 90)),
+                    ],
                 )
             };
             theme_extra = theme_extra.push(
@@ -9773,7 +9801,7 @@ impl OrbitApp {
             theme_title_row,
             settings_ui::hairline(),
             settings_ui::settings_row(
-                "Tema",
+                tr("Tema"),
                 theme_status_label,
                 thumbs.into(),
                 narrow,
@@ -9814,7 +9842,7 @@ impl OrbitApp {
         }
         accent_row = accent_row.push(
             button(
-                ui_text("Do tema", tokens)
+                ui_text(tr("Do tema"), tokens)
                     .size(11.5)
                     .wrapping(Wrapping::None),
             )
@@ -9823,11 +9851,11 @@ impl OrbitApp {
             .on_press(Message::SetAccent(None)),
         );
         let accent_block = column![
-            settings_ui::section_title("Cor de destaque", tokens),
+            settings_ui::section_title(tr("Cor de destaque"), tokens),
             settings_ui::hairline(),
             settings_ui::settings_row(
-                "Acento",
-                "Foco, seleção, item ativo e ação primária. Vale para qualquer tema.",
+                tr("Acento"),
+                tr("Foco, seleção, item ativo e ação primária. Vale para qualquer tema."),
                 accent_row.into(),
                 narrow,
                 density,
@@ -9926,13 +9954,17 @@ impl OrbitApp {
         .style(theme::settings_preview_box);
 
         let font_block = column![
-            settings_ui::section_title("Fontes", tokens),
+            settings_ui::section_title(tr("Fontes"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
                 settings_ui::settings_row(
-                    "Fonte do terminal",
-                    format!(
-                        "Tamanho {MIN_FONT_SIZE:.0} a {MAX_FONT_SIZE:.0} px; vale para terminal e editor.",
+                    tr("Fonte do terminal"),
+                    trf(
+                        "Tamanho {min} a {max} px; vale para terminal e editor.",
+                        &[
+                            ("min", &format_args!("{MIN_FONT_SIZE:.0}")),
+                            ("max", &format_args!("{MAX_FONT_SIZE:.0}")),
+                        ],
                     ),
                     font_control.into(),
                     narrow,
@@ -9940,8 +9972,8 @@ impl OrbitApp {
                     tokens,
                 ),
                 settings_ui::settings_row(
-                    "Outra fonte",
-                    "Nome de qualquer fonte monoespaçada instalada.",
+                    tr("Outra fonte"),
+                    tr("Nome de qualquer fonte monoespaçada instalada."),
                     font_input.into(),
                     narrow,
                     density,
@@ -9965,8 +9997,8 @@ impl OrbitApp {
         };
         let density_control = container(
             row![
-                segment("Confortável", BlockDensity::Comfortable),
-                segment("Compacta", BlockDensity::Compact),
+                segment(tr("Confortável"), BlockDensity::Comfortable),
+                segment(tr("Compacta"), BlockDensity::Compact),
             ]
             .spacing(2),
         )
@@ -9979,32 +10011,72 @@ impl OrbitApp {
             .size(18)
             .on_toggle(Message::SetVerticalTabs);
         let tabs_block = column![
-            settings_ui::section_title("Abas", tokens),
+            settings_ui::section_title(tr("Abas"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
-                "Barra de abas vertical",
-                "Mostra as abas numa coluna à esquerda em vez da barra superior.",
+                tr("Barra de abas vertical"),
+                tr("Mostra as abas numa coluna à esquerda em vez da barra superior."),
                 vertical_tabs_toggle.into(),
                 narrow,
                 density,
                 tokens,
             )]),
         ];
+        let language_segment = |label: &'static str, value: orbit_core::UiLanguage| {
+            button(
+                container(ui_text(label, tokens).size(12))
+                    .center_x(Length::Shrink)
+                    .padding([0, 4]),
+            )
+            .padding([5, 12])
+            .style(theme::settings_segment_button(
+                self.config.language == value,
+            ))
+            .on_press(Message::SetUiLanguage(value))
+        };
+        let language_control = container(
+            row![
+                language_segment(tr("Automático"), orbit_core::UiLanguage::System),
+                language_segment(
+                    orbit_core::Language::Portuguese.native_name(),
+                    orbit_core::UiLanguage::Portuguese
+                ),
+                language_segment(
+                    orbit_core::Language::English.native_name(),
+                    orbit_core::UiLanguage::English
+                ),
+            ]
+            .spacing(2),
+        )
+        .padding(2)
+        .style(theme::settings_segment_track);
+        let language_block = column![
+            settings_ui::section_title(tr("Idioma"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Idioma"),
+                tr("Idioma dos textos da interface. Automático segue o idioma do sistema."),
+                language_control.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
         let density_block = column![
-            settings_ui::section_title("Densidade", tokens),
+            settings_ui::section_title(tr("Densidade"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
                 settings_ui::settings_row(
-                    "Densidade dos blocos",
-                    "Espaçamento vertical de blocos, árvore de arquivos e listas.",
+                    tr("Densidade dos blocos"),
+                    tr("Espaçamento vertical de blocos, árvore de arquivos e listas."),
                     density_control.into(),
                     narrow,
                     density,
                     tokens,
                 ),
                 settings_ui::settings_row(
-                    "Ações dos blocos sempre visíveis",
-                    "Mostra a barra de ações no bloco mais recente sem passar o mouse.",
+                    tr("Ações dos blocos sempre visíveis"),
+                    tr("Mostra a barra de ações no bloco mais recente sem passar o mouse."),
                     actions_toggle.into(),
                     narrow,
                     density,
@@ -10014,7 +10086,7 @@ impl OrbitApp {
         ];
 
         let background_block = column![
-            settings_ui::section_title("Imagem de fundo", tokens),
+            settings_ui::section_title(tr("Imagem de fundo"), tokens),
             settings_ui::hairline(),
             self.background_image
                 .view_settings_subsection(&self.config.background, tokens, narrow, density)
@@ -10022,7 +10094,7 @@ impl OrbitApp {
         ];
 
         // Default shell section
-        let shell_input = text_input("Automático (padrão do SO)", &self.settings_shell_input)
+        let shell_input = text_input(tr("Automático (padrão do SO)"), &self.settings_shell_input)
             .id(text_input::Id::new("orbit-settings-shell"))
             .on_input(Message::SetDefaultShellInput)
             .font(tokens.font_regular())
@@ -10031,7 +10103,7 @@ impl OrbitApp {
             .style(theme::command_input_style);
 
         let current_shell = self.config.normalized_default_shell();
-        let mut shell_presets_row = row![button(ui_text("Automático", tokens).size(11))
+        let mut shell_presets_row = row![button(ui_text(tr("Automático"), tokens).size(11))
             .padding([4, 9])
             .style(theme::choice_button(current_shell.is_none()))
             .on_press(Message::SelectShellPreset(None)),]
@@ -10057,11 +10129,11 @@ impl OrbitApp {
             .size(18)
             .on_toggle(Message::SetRestoreScrollback);
         let restore_block = column![
-            settings_ui::section_title("Sessões", tokens),
+            settings_ui::section_title(tr("Sessões"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
-                "Restaurar o conteúdo das abas",
-                "Guarda a tela e o histórico de cada aba de shell ao fechar e mostra de novo ao reabrir. Fica só neste computador.",
+                tr("Restaurar o conteúdo das abas"),
+                tr("Guarda a tela e o histórico de cada aba de shell ao fechar e mostra de novo ao reabrir. Fica só neste computador."),
                 restore_toggle.into(),
                 narrow,
                 density,
@@ -10069,20 +10141,20 @@ impl OrbitApp {
             )]),
         ];
         let inherit_block = column![
-            settings_ui::section_title("Pasta inicial", tokens),
+            settings_ui::section_title(tr("Pasta inicial"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
                 settings_ui::settings_row(
-                    "Nova aba herda a pasta atual",
-                    "A aba nova abre na pasta da sessão ativa, não na raiz do workspace.",
+                    tr("Nova aba herda a pasta atual"),
+                    tr("A aba nova abre na pasta da sessão ativa, não na raiz do workspace."),
                     inherit_tab_toggle.into(),
                     narrow,
                     density,
                     tokens,
                 ),
                 settings_ui::settings_row(
-                    "Novo split herda a pasta atual",
-                    "O painel dividido abre na pasta do painel em foco.",
+                    tr("Novo split herda a pasta atual"),
+                    tr("O painel dividido abre na pasta do painel em foco."),
                     inherit_split_toggle.into(),
                     narrow,
                     density,
@@ -10097,7 +10169,7 @@ impl OrbitApp {
         let notify_agent_toggle = toggler(self.config.notify_agent_events)
             .size(18)
             .on_toggle(Message::SetNotifyAgentEvents);
-        let notify_test = button(ui_text("Testar notificação", tokens).size(11))
+        let notify_test = button(ui_text(tr("Testar notificação"), tokens).size(11))
             .padding([4, 9])
             .style(theme::choice_button(false))
             .on_press(Message::TestNotification);
@@ -10115,9 +10187,9 @@ impl OrbitApp {
         };
         let awake_control = container(
             row![
-                awake_segment("Na tomada", KeepAwakeMode::OnAc),
-                awake_segment("Sempre", KeepAwakeMode::Always),
-                awake_segment("Nunca", KeepAwakeMode::Never),
+                awake_segment(tr("Na tomada"), KeepAwakeMode::OnAc),
+                awake_segment(tr("Sempre"), KeepAwakeMode::Always),
+                awake_segment(tr("Nunca"), KeepAwakeMode::Never),
             ]
             .spacing(2),
         )
@@ -10127,16 +10199,16 @@ impl OrbitApp {
             .size(18)
             .on_toggle_maybe(crate::global_hotkey::SUPPORTED.then_some(Message::SetGlobalHotkey));
         let hotkey_hint = if crate::global_hotkey::SUPPORTED {
-            "Win + ` (a tecla à esquerda do 1) traz o Orbit para frente de qualquer programa e esconde de novo."
+            tr("Win + ` (a tecla à esquerda do 1) traz o Orbit para frente de qualquer programa e esconde de novo.")
         } else {
-            "Win + ` (a tecla à esquerda do 1). Disponível só no Windows."
+            tr("Win + ` (a tecla à esquerda do 1). Disponível só no Windows.")
         };
         let window_block = column![
-            settings_ui::section_title("Janela", tokens),
+            settings_ui::section_title(tr("Janela"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
                 settings_ui::settings_row(
-                    "Atalho global para mostrar e esconder",
+                    tr("Atalho global para mostrar e esconder"),
                     hotkey_hint,
                     hotkey_toggle.into(),
                     narrow,
@@ -10144,8 +10216,8 @@ impl OrbitApp {
                     tokens,
                 ),
                 settings_ui::settings_row(
-                    "Confirmar ao fechar",
-                    "Pergunta antes de fechar aba, painel ou a janela com um agente ou comando ainda rodando. Várias abas também pergunta ao fechar a janela com mais de uma aba.",
+                    tr("Confirmar ao fechar"),
+                    tr("Pergunta antes de fechar aba, painel ou a janela com um agente ou comando ainda rodando. Várias abas também pergunta ao fechar a janela com mais de uma aba."),
                     close_guard::settings_control(self.config.close_confirm, tokens)
                         .map(Message::SetCloseConfirm),
                     narrow,
@@ -10155,11 +10227,11 @@ impl OrbitApp {
             ]),
         ];
         let awake_block = column![
-            settings_ui::section_title("Energia", tokens),
+            settings_ui::section_title(tr("Energia"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
-                "Manter o Windows acordado",
-                "Evita a suspensão ociosa enquanto um agente trabalha ou um comando roda há 10 s ou mais. A tela pode apagar.",
+                tr("Manter o Windows acordado"),
+                tr("Evita a suspensão ociosa enquanto um agente trabalha ou um comando roda há 10 s ou mais. A tela pode apagar."),
                 awake_control.into(),
                 narrow,
                 density,
@@ -10169,7 +10241,7 @@ impl OrbitApp {
 
         let cursor_segment = |style: TerminalCursorStyle| {
             button(
-                container(ui_text(style.label(), tokens).size(12))
+                container(ui_text(tr(style.label()), tokens).size(12))
                     .center_x(Length::Shrink)
                     .padding([0, 4]),
             )
@@ -10197,16 +10269,16 @@ impl OrbitApp {
             settings_ui::hairline(),
             settings_ui::rows(vec![
                 settings_ui::settings_row(
-                    "Forma do cursor",
-                    "Programas podem trocar a forma temporariamente (ex.: editor em modo de inserção).",
+                    tr("Forma do cursor"),
+                    tr("Programas podem trocar a forma temporariamente (ex.: editor em modo de inserção)."),
                     cursor_style_control.into(),
                     narrow,
                     density,
                     tokens,
                 ),
                 settings_ui::settings_row(
-                    "Cursor piscando",
-                    "Pisca apenas no painel em foco; digitar mantém o cursor visível.",
+                    tr("Cursor piscando"),
+                    tr("Pisca apenas no painel em foco; digitar mantém o cursor visível."),
                     cursor_blink_toggle.into(),
                     narrow,
                     density,
@@ -10216,11 +10288,11 @@ impl OrbitApp {
         ];
 
         let paste_block = column![
-            settings_ui::section_title("Colar", tokens),
+            settings_ui::section_title(tr("Colar"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
-                "Confirmar ao colar várias linhas",
-                "Mostra uma prévia antes de colar texto com quebras de linha ou caracteres de controle. Sem bracketed paste (cmd, PowerShell, SSH) cada linha executa na hora.",
+                tr("Confirmar ao colar várias linhas"),
+                tr("Mostra uma prévia antes de colar texto com quebras de linha ou caracteres de controle. Sem bracketed paste (cmd, PowerShell, SSH) cada linha executa na hora."),
                 paste_guard::settings_control(self.config.paste_confirm, tokens)
                     .map(Message::SetPasteConfirm),
                 narrow,
@@ -10233,11 +10305,11 @@ impl OrbitApp {
             .size(18)
             .on_toggle(Message::SetStickyCommandHeader);
         let blocks_scroll_block = column![
-            settings_ui::section_title("Rolagem", tokens),
+            settings_ui::section_title(tr("Rolagem"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
-                "Cabeçalho fixo do bloco ao rolar",
-                "Ao rolar uma saída longa, o comando do bloco fica preso no topo. Clique nele para voltar ao início do bloco.",
+                tr("Cabeçalho fixo do bloco ao rolar"),
+                tr("Ao rolar uma saída longa, o comando do bloco fica preso no topo. Clique nele para voltar ao início do bloco."),
                 sticky_header_toggle.into(),
                 narrow,
                 density,
@@ -10249,11 +10321,11 @@ impl OrbitApp {
             .size(18)
             .on_toggle(Message::SetFocusFollowsMouse);
         let focus_block = column![
-            settings_ui::section_title("Foco", tokens),
+            settings_ui::section_title(tr("Foco"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
-                "Foco segue o mouse",
-                "Ao passar o mouse sobre outro painel dividido, o foco do teclado vai para ele. Desligado, o foco só muda ao clicar.",
+                tr("Foco segue o mouse"),
+                tr("Ao passar o mouse sobre outro painel dividido, o foco do teclado vai para ele. Desligado, o foco só muda ao clicar."),
                 focus_mouse_toggle.into(),
                 narrow,
                 density,
@@ -10265,11 +10337,11 @@ impl OrbitApp {
             .size(18)
             .on_toggle(Message::SetKittyKeyboard);
         let keyboard_block = column![
-            settings_ui::section_title("Teclado", tokens),
+            settings_ui::section_title(tr("Teclado"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![settings_ui::settings_row(
-                "Protocolo de teclado Kitty",
-                "Programas que pedem o protocolo (Neovim, Helix, fish) distinguem atalhos como Shift+Enter, Ctrl+I e Tab. Desligado, as teclas seguem a codificação tradicional.",
+                tr("Protocolo de teclado Kitty"),
+                tr("Programas que pedem o protocolo (Neovim, Helix, fish) distinguem atalhos como Shift+Enter, Ctrl+I e Tab. Desligado, as teclas seguem a codificação tradicional."),
                 kitty_keyboard_toggle.into(),
                 narrow,
                 density,
@@ -10278,28 +10350,28 @@ impl OrbitApp {
         ];
 
         let notify_block = column![
-            settings_ui::section_title("Notificações", tokens),
+            settings_ui::section_title(tr("Notificações"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
                 settings_ui::settings_row(
-                    "Notificar comandos longos (10 s+)",
-                    "Aviso do sistema quando um comando de 10 segundos ou mais termina.",
+                    tr("Notificar comandos longos (10 s+)"),
+                    tr("Aviso do sistema quando um comando de 10 segundos ou mais termina."),
                     notify_cmd_toggle.into(),
                     narrow,
                     density,
                     tokens,
                 ),
                 settings_ui::settings_row(
-                    "Notificar agentes (aguardando/encerrado)",
-                    "Aviso quando um agente passa a aguardar você ou é encerrado.",
+                    tr("Notificar agentes (aguardando/encerrado)"),
+                    tr("Aviso quando um agente passa a aguardar você ou é encerrado."),
                     notify_agent_toggle.into(),
                     narrow,
                     density,
                     tokens,
                 ),
                 settings_ui::settings_row(
-                    "Testar notificação",
-                    "Dispara uma notificação de exemplo.",
+                    tr("Testar notificação"),
+                    tr("Dispara uma notificação de exemplo."),
                     notify_test.into(),
                     narrow,
                     density,
@@ -10310,15 +10382,18 @@ impl OrbitApp {
 
         let shell_section = container(
             column![
-                text("SHELL PADRÃO")
+                text(tr("SHELL PADRÃO"))
                     .size(10)
                     .font(tokens.font_semibold())
                     .color(tokens.text_muted),
                 shell_input,
                 shell_presets_row,
-                ui_text("Aplicado ao abrir novas abas, splits e workspaces.", tokens)
-                    .size(11)
-                    .color(tokens.text_muted),
+                ui_text(
+                    tr("Aplicado ao abrir novas abas, splits e workspaces."),
+                    tokens
+                )
+                .size(11)
+                .color(tokens.text_muted),
             ]
             .spacing(8),
         )
@@ -10331,7 +10406,7 @@ impl OrbitApp {
         let themes_dir_str = self.storage.themes_dir().display().to_string();
         let storage_section = container(
             column![
-                text("DIRETÓRIO DE CONFIGURAÇÃO E TEMAS")
+                text(tr("DIRETÓRIO DE CONFIGURAÇÃO E TEMAS"))
                     .size(10)
                     .font(tokens.font_semibold())
                     .color(tokens.text_muted),
@@ -10354,7 +10429,7 @@ impl OrbitApp {
                 .width(Length::Fill)
                 .style(theme::shortcut_badge),
                 ui_text(
-                    "Arquivos: config.toml (preferências), state.json (sessões/blocos) e themes/*.toml (temas com hot-reload).",
+                    tr("Arquivos: config.toml (preferências), state.json (sessões/blocos) e themes/*.toml (temas com hot-reload)."),
                     tokens,
                 )
                 .size(11)
@@ -10371,7 +10446,7 @@ impl OrbitApp {
         if self.config.vaults.is_empty() {
             vaults_list = vaults_list.push(
                 ui_text(
-                    "Nenhum vault configurado. Adicione uma pasta com arquivos .md.",
+                    tr("Nenhum vault configurado. Adicione uma pasta com arquivos .md."),
                     tokens,
                 )
                 .size(11)
@@ -10405,13 +10480,13 @@ impl OrbitApp {
 
                 if idx == 0 {
                     entry_row = entry_row.push(
-                        container(text("Principal").size(10).font(tokens.font_medium()))
+                        container(text(tr("Principal")).size(10).font(tokens.font_medium()))
                             .padding([2, 6])
                             .style(theme::status_badge(tokens.accent)),
                     );
                 } else {
                     entry_row = entry_row.push(
-                        button(ui_text("Principal", tokens).size(10))
+                        button(ui_text(tr("Principal"), tokens).size(10))
                             .padding([2, 6])
                             .style(theme::secondary_button)
                             .on_press(Message::SettingsSetPrimaryVault(idx)),
@@ -10424,9 +10499,9 @@ impl OrbitApp {
                         button(
                             ui_text(
                                 if linked {
-                                    "Mapeado ao projeto"
+                                    tr("Mapeado ao projeto")
                                 } else {
-                                    "Usar neste projeto"
+                                    tr("Usar neste projeto")
                                 },
                                 tokens,
                             )
@@ -10455,7 +10530,7 @@ impl OrbitApp {
         }
 
         let vault_input = text_input(
-            "Caminho da pasta do vault Obsidian...",
+            tr("Caminho da pasta do vault Obsidian..."),
             &self.settings_vault_input,
         )
         .id(text_input::Id::new("orbit-settings-vault"))
@@ -10469,14 +10544,14 @@ impl OrbitApp {
 
         let vault_controls = row![
             vault_input,
-            button(ui_text("Adicionar", tokens).size(11))
+            button(ui_text(tr("Adicionar"), tokens).size(11))
                 .padding([6, 10])
                 .style(theme::secondary_button)
                 .on_press(Message::SettingsAddVault),
             button(
                 row![
                     icons::icon(Icon::FolderPlus, 12.0, tokens.text_secondary),
-                    ui_text("Pasta...", tokens).size(11),
+                    ui_text(tr("Pasta..."), tokens).size(11),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -10489,14 +10564,14 @@ impl OrbitApp {
         .align_y(Alignment::Center);
 
         let mut vaults_col = column![
-            text("VAULTS DE NOTAS (OBSIDIAN)")
+            text(tr("VAULTS DE NOTAS (OBSIDIAN)"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
             vaults_list,
             vault_controls,
             ui_text(
-                "O primeiro vault é usado para Notas do Projeto (Projects/) e Daily Notes (Daily/).",
+                tr("O primeiro vault é usado para Notas do Projeto (Projects/) e Daily Notes (Daily/)."),
                 tokens,
             )
             .size(11)
@@ -10508,12 +10583,12 @@ impl OrbitApp {
             vaults_col = vaults_col.push(
                 container(
                     column![
-                        text(format!("REFERÊNCIA DA IA EM {}", ws.name.to_uppercase()))
+                        text(trf("REFERÊNCIA DA IA EM {name}", &[("name", &ws.name.to_uppercase())]))
                             .size(10)
                             .font(tokens.font_semibold())
                             .color(tokens.text_muted),
                         ui_text(
-                            "Vaults mapeados ao projeto ativo servem de referência para o Orquestrador, os agentes, o Block AI e Corrigir com agente. Use o botão de cada vault acima.",
+                            tr("Vaults mapeados ao projeto ativo servem de referência para o Orquestrador, os agentes, o Block AI e Corrigir com agente. Use o botão de cada vault acima."),
                             tokens,
                         )
                         .size(11)
@@ -10544,6 +10619,7 @@ impl OrbitApp {
                 font_block,
                 tabs_block,
                 density_block,
+                language_block,
                 background_block
             ]
             .spacing(26)
@@ -10599,7 +10675,7 @@ impl OrbitApp {
             .into(),
         };
 
-        let search = text_input("Buscar configurações", &self.settings_query)
+        let search = text_input(tr("Buscar configurações"), &self.settings_query)
             .id(text_input::Id::new(settings_ui::SEARCH_INPUT_ID))
             .on_input(Message::SettingsQuery)
             .on_submit(Message::SettingsQuerySubmit)
@@ -10649,7 +10725,10 @@ impl OrbitApp {
                 self.settings_section.subtitle(),
             )
         } else {
-            ("Resultados", "Clique numa opção para abrir a página dela.")
+            (
+                tr("Resultados"),
+                tr("Clique numa opção para abrir a página dela."),
+            )
         };
         let page_header = column![
             text(page_title)
@@ -10680,15 +10759,15 @@ impl OrbitApp {
         .style(theme::subtle_scrollbar);
 
         let footer = row![
-            button(ui_text("Restaurar padrões", tokens).size(12))
+            button(ui_text(tr("Restaurar padrões"), tokens).size(12))
                 .padding([7, 12])
                 .style(theme::secondary_button)
                 .on_press(Message::ResetSettingsDefaults),
             horizontal_space(),
-            ui_text("Esc / Ctrl+,: Fechar", tokens)
+            ui_text(tr("Esc / Ctrl+,: Fechar"), tokens)
                 .size(11)
                 .color(tokens.text_muted),
-            button(text("Fechar").size(12).font(tokens.font_medium()))
+            button(text(tr("Fechar")).size(12).font(tokens.font_medium()))
                 .padding([7, 16])
                 .style(theme::primary_button)
                 .on_press(Message::CloseSettings),
@@ -10729,7 +10808,7 @@ impl OrbitApp {
     fn view_settings_results(&self, tokens: ThemeTokens) -> Element<'_, Message> {
         let hits = settings_ui::search(SETTINGS_INDEX, &self.settings_query);
         if hits.is_empty() {
-            return ui_text("Nenhuma opção encontrada", tokens)
+            return ui_text(tr("Nenhuma opção encontrada"), tokens)
                 .size(12.5)
                 .color(tokens.text_muted)
                 .into();
@@ -10737,7 +10816,7 @@ impl OrbitApp {
         let mut list = column![].spacing(2);
         for (idx, hit) in hits.into_iter().enumerate() {
             let line = row![
-                settings_ui::row_label(hit.label, hit.description, tokens),
+                settings_ui::row_label(tr(hit.label), tr(hit.description), tokens),
                 ui_text(hit.section.label(), tokens)
                     .size(11.5)
                     .color(tokens.text_muted)
@@ -10803,8 +10882,8 @@ impl OrbitApp {
             ));
 
         let label = match entry.id.as_str() {
-            "orbit-dark" => "Escuro".to_string(),
-            "orbit-light" => "Claro".to_string(),
+            "orbit-dark" => tr("Escuro").to_string(),
+            "orbit-light" => tr("Claro").to_string(),
             _ => truncate_single_line(&entry.name, 14),
         };
         let thumb_btn = button(
@@ -10884,7 +10963,7 @@ impl OrbitApp {
         let thumb_btn = button(
             column![
                 frame,
-                text("Sistema")
+                text(tr("Sistema"))
                     .size(11.5)
                     .font(if ring_on {
                         tokens.font_medium()
@@ -12457,6 +12536,7 @@ impl OrbitApp {
     }
 
     fn apply_config_live(&mut self, resize_terminals: bool) {
+        crate::i18n::apply_preference(self.config.language);
         crate::shortcuts::set_overrides(&self.config.keybindings);
         self.palette.refresh_shortcuts();
         let resolved = self.effective_active_theme();
@@ -19458,6 +19538,21 @@ mod tests {
         assert_eq!(super::format_thousands(7), "7");
         assert_eq!(super::format_thousands(1000), "1.000");
         assert_eq!(super::format_thousands(1234567), "1.234.567");
+    }
+
+    #[test]
+    fn settings_search_entries_and_cursor_styles_have_english_text() {
+        for entry in super::SETTINGS_INDEX {
+            assert!(crate::i18n::has_english(entry.label), "{}", entry.label);
+            assert!(
+                crate::i18n::has_english(entry.description),
+                "{}",
+                entry.description
+            );
+        }
+        for style in orbit_core::TerminalCursorStyle::ALL {
+            assert!(crate::i18n::has_english(style.label()), "{}", style.label());
+        }
     }
 
     #[test]

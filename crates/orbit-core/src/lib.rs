@@ -31,6 +31,7 @@ pub mod text_fold;
 pub mod theme;
 pub mod theme_editor;
 pub mod theme_import;
+pub mod ui_language;
 
 pub use agent::{
     detect_agents, detect_agents_from_env, detect_agents_in_dirs, is_meaningful_agent_output,
@@ -121,6 +122,7 @@ pub use theme_import::{
     import_themes_from_str, strip_jsonc, ThemeExportFormat, ThemeImportError, ThemeImportFormat,
     ThemeImportResult, ALL_EXPORT_FORMATS,
 };
+pub use ui_language::{system_locale, Language, UiLanguage};
 
 use std::path::{Path, PathBuf};
 
