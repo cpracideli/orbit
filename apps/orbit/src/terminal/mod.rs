@@ -14,8 +14,7 @@ use iced::font::{Family, Stretch, Style, Weight};
 use iced::widget::canvas;
 use iced::{Color, Font};
 use orbit_core::{
-    ActiveCredentialPrompt, AppConfig, BlockId, CommandBlock, CredentialPromptTracker, SessionId,
-    TerminalCursorStyle, DEFAULT_FONT_FAMILY,
+    AppConfig, BlockId, CommandBlock, SessionId, TerminalCursorStyle, DEFAULT_FONT_FAMILY,
 };
 use orbit_term::{encode_key, TermKey, TermMode, TermModifiers};
 use orbit_term::{
@@ -257,13 +256,13 @@ pub struct TerminalSession {
     /// are auto-selected by the tracker, so selection alone does not show block actions.
     focused_block: Option<BlockId>,
     search: Option<TerminalSearch>,
+    /// Pedido de senha/confirmacao parado na linha do cursor ("aguardando você").
+    credential_prompt: orbit_core::CredentialPromptTracker,
     cache: canvas::Cache,
     /// Última vez que a sessão recebeu saída do PTY.
     last_output: Instant,
     apc: kitty::ApcFilter,
     graphics: kitty::KittyGraphics,
-    /// Pedido de senha/confirmacao parado na linha do cursor ("aguardando você").
-    credential_prompt: CredentialPromptTracker,
 }
 
 /// Linhas de historico (nao vazias) usadas para medir quanto o grid rolou com o historico cheio.
@@ -287,11 +286,11 @@ impl TerminalSession {
             expanded_blocks: HashSet::new(),
             focused_block: None,
             search: None,
+            credential_prompt: orbit_core::CredentialPromptTracker::default(),
             cache: canvas::Cache::new(),
             last_output: Instant::now(),
             apc: kitty::ApcFilter::default(),
             graphics: kitty::KittyGraphics::default(),
-            credential_prompt: CredentialPromptTracker::default(),
         }
     }
 
@@ -437,7 +436,7 @@ impl TerminalSession {
     }
 
     /// Pedido de senha/confirmacao que aguarda o usuario, se houver.
-    pub fn credential_prompt(&self) -> Option<&ActiveCredentialPrompt> {
+    pub fn credential_prompt(&self) -> Option<&orbit_core::ActiveCredentialPrompt> {
         self.credential_prompt.active()
     }
 
