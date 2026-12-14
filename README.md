@@ -68,7 +68,6 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - TOML themes with live hover preview, hot reload, a theme editor, import, and a "System" mode that follows the OS light/dark setting. See [docs/THEMES.md](docs/THEMES.md).
 - `config.toml` is reloaded automatically; an invalid file keeps the previous configuration.
 - Comfortable or compact density, embedded Inter and JetBrains Mono fonts, vector icons, and no emojis.
-- Interface language: Portuguese or English (Settings > Appearance > Language, or `language = "pt" | "en"` in `config.toml`). Automatic follows the system language. Translation coverage is growing; see [docs/I18N.md](docs/I18N.md).
 
 ### Orbit Remote
 
