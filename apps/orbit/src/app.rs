@@ -5920,7 +5920,7 @@ impl OrbitApp {
                     .padding([4, 6])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::ExplorerInlineSubmit),
-                button(ui_text("Cancelar", tokens).size(11.5))
+                button(ui_text(tr("Cancelar"), tokens).size(11.5))
                     .padding([4, 6])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::ExplorerInlineCancel),
@@ -5945,7 +5945,7 @@ impl OrbitApp {
         if rows.is_empty() {
             tree_col = tree_col.push(
                 container(
-                    ui_text("Pasta vazia ou todos os itens ignorados.", tokens)
+                    ui_text(tr("Pasta vazia ou todos os itens ignorados."), tokens)
                         .size(11.5)
                         .color(tokens.text_muted),
                 )
@@ -8764,7 +8764,7 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let mono = self.appearance.font_for_style(false, false);
         let header = row![
-            text("Processos")
+            text(tr("Processos"))
                 .size(15)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary),
@@ -8772,7 +8772,7 @@ impl OrbitApp {
                 self.processes
                     .snapshot
                     .as_ref()
-                    .map(|s| format!("{} em execucao", s.process_count()))
+                    .map(|s| trf("{count} em execucao", &[("count", &s.process_count())]))
                     .unwrap_or_default(),
                 tokens
             )
@@ -8791,7 +8791,7 @@ impl OrbitApp {
 
         if !process_panel::SUPPORTED {
             body = body.push(
-                ui_text("Processos nao disponiveis nesta plataforma", tokens)
+                ui_text(tr("Processos nao disponiveis nesta plataforma"), tokens)
                     .size(12.5)
                     .color(tokens.text_muted),
             );
@@ -8802,7 +8802,7 @@ impl OrbitApp {
                 .into();
         }
 
-        let search = text_input("Buscar por nome ou PID", &self.processes.query)
+        let search = text_input(tr("Buscar por nome ou PID"), &self.processes.query)
             .id(text_input::Id::new("orbit-processes-search"))
             .on_input(Message::ProcessesQuery)
             .font(tokens.font_regular())
@@ -8818,9 +8818,9 @@ impl OrbitApp {
         body = body.push(
             row![
                 search,
-                sort_button("Arvore", ProcessSort::Tree),
+                sort_button(tr("Arvore"), ProcessSort::Tree),
                 sort_button("CPU", ProcessSort::Cpu),
-                sort_button("Memoria", ProcessSort::Memory),
+                sort_button(tr("Memoria"), ProcessSort::Memory),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -8843,14 +8843,14 @@ impl OrbitApp {
         };
         body = body.push(
             row![
-                ui_text("Processo", tokens)
+                ui_text(tr("Processo"), tokens)
                     .size(11.5)
                     .color(tokens.text_muted)
                     .width(Length::Fill),
                 head("PID", 64.0),
                 head("CPU", 58.0),
-                head("Memoria", 78.0),
-                head("Tempo", 64.0),
+                head(tr("Memoria"), 78.0),
+                head(tr("Tempo"), 64.0),
                 container(horizontal_space()).width(Length::Fixed(112.0)),
             ]
             .spacing(8)
@@ -8862,7 +8862,7 @@ impl OrbitApp {
         match &self.processes.snapshot {
             None => {
                 list = list.push(
-                    ui_text("Coletando...", tokens)
+                    ui_text(tr("Coletando..."), tokens)
                         .size(12.5)
                         .color(tokens.text_muted),
                 );
@@ -8893,7 +8893,7 @@ impl OrbitApp {
                     for r in rows {
                         let stage = self.processes.stages.get(&r.pid).copied();
                         let label = process_panel::end_label(stage, now);
-                        let danger = matches!(label, "Kill" | "Confirmar kill");
+                        let danger = label == "Kill" || label == tr("Confirmar kill");
                         let action_color = if danger {
                             tokens.danger
                         } else {
@@ -8934,7 +8934,7 @@ impl OrbitApp {
                 }
                 if shown == 0 {
                     list = list.push(
-                        ui_text("Nenhum processo encontrado", tokens)
+                        ui_text(tr("Nenhum processo encontrado"), tokens)
                             .size(12.5)
                             .color(tokens.text_muted),
                     );
@@ -17996,16 +17996,16 @@ impl OrbitApp {
 
         let header = row![
             icons::icon(Icon::FileMarkdown, 14.0, tokens.accent),
-            text("NOTAS")
+            text(tr("NOTAS"))
                 .size(11)
                 .font(tokens.font_semibold())
                 .color(tokens.text_secondary),
             horizontal_space(),
-            button(ui_text("Projeto", tokens).size(10))
+            button(ui_text(tr("Projeto"), tokens).size(10))
                 .padding([3, 7])
                 .style(theme::secondary_button)
                 .on_press(Message::NotesOpenProjectNote),
-            button(ui_text("Hoje", tokens).size(10))
+            button(ui_text(tr("Hoje"), tokens).size(10))
                 .padding([3, 7])
                 .style(theme::secondary_button)
                 .on_press(Message::NotesOpenDailyNote),
@@ -18032,12 +18032,12 @@ impl OrbitApp {
                 container(
                     column![
                         icons::icon(Icon::FileMarkdown, 24.0, tokens.text_muted),
-                        text("Nenhum vault configurado")
+                        text(tr("Nenhum vault configurado"))
                             .size(13)
                             .font(tokens.font_semibold())
                             .color(tokens.text_primary),
                         ui_text(
-                            "Adicione uma ou mais pastas de vault Obsidian nas Configurações para navegar notas, [[wikilinks]], tags e backlinks.",
+                            tr("Adicione uma ou mais pastas de vault Obsidian nas Configurações para navegar notas, [[wikilinks]], tags e backlinks."),
                             tokens,
                         )
                         .size(11)
@@ -18045,7 +18045,7 @@ impl OrbitApp {
                         button(
                             row![
                                 icons::icon(Icon::Settings, 12.0, tokens.text_primary),
-                                text("Configurar vault")
+                                text(tr("Configurar vault"))
                                     .size(11)
                                     .font(tokens.font_medium()),
                             ]
@@ -18082,7 +18082,7 @@ impl OrbitApp {
         if self.notes.creating_note {
             let create_row = row![
                 text_input(
-                    "Nome da nota (ex: Ideias/Roadmap)...",
+                    tr("Nome da nota (ex: Ideias/Roadmap)..."),
                     &self.notes.new_note_input,
                 )
                 .id(text_input::Id::new("orbit-notes-new-input"))
@@ -18093,7 +18093,7 @@ impl OrbitApp {
                 .size(12)
                 .width(Length::Fill)
                 .style(theme::command_input_style),
-                button(ui_text("Criar", tokens).size(11))
+                button(ui_text(tr("Criar"), tokens).size(11))
                     .padding([5, 9])
                     .style(theme::primary_button)
                     .on_press(Message::NotesSubmitCreate),
@@ -18112,7 +18112,7 @@ impl OrbitApp {
         }
 
         let search_input = text_input(
-            "Buscar notas (nome ou conteúdo)...",
+            tr("Buscar notas (nome ou conteúdo)..."),
             &self.notes.search_query,
         )
         .id(text_input::Id::new("orbit-notes-search"))
@@ -18149,7 +18149,7 @@ impl OrbitApp {
                                 .padding([3, 5])
                                 .style(theme::icon_ghost_button)
                                 .on_press(Message::NotesBeginTagRename),
-                            container(ui_text("Renomear tag", tokens).size(11))
+                            container(ui_text(tr("Renomear tag"), tokens).size(11))
                                 .padding([4, 8])
                                 .style(theme::tooltip_box),
                             tooltip::Position::Bottom,
@@ -18238,9 +18238,9 @@ impl OrbitApp {
         let (hint, hint_color, confirm) = match &preview {
             crate::notes_panel::TagRenamePreview::Ready { count, .. } => (
                 if *count == 1 {
-                    "1 nota vai ser alterada".to_string()
+                    tr("1 nota vai ser alterada").to_string()
                 } else {
-                    format!("{count} notas vão ser alteradas")
+                    trf("{count} notas vão ser alteradas", &[("count", count)])
                 },
                 tokens.text_secondary,
                 Some(Message::NotesConfirmTagRename),
@@ -18249,7 +18249,7 @@ impl OrbitApp {
                 (reason.clone(), tokens.text_muted, None)
             }
         };
-        let mut to_field = field("Novo nome", &form.to, "orbit-notes-tag-rename-to")
+        let mut to_field = field(tr("Novo nome"), &form.to, "orbit-notes-tag-rename-to")
             .on_input(Message::NotesTagRenameToChanged);
         if let Some(msg) = confirm.clone() {
             to_field = to_field.on_submit(msg);
@@ -18257,24 +18257,24 @@ impl OrbitApp {
         let content = column![
             row![
                 icons::icon(Icon::Edit, 11.0, tokens.text_muted),
-                ui_text("Renomear tag", tokens)
+                ui_text(tr("Renomear tag"), tokens)
                     .size(11)
                     .font(tokens.font_medium())
                     .color(tokens.text_primary),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            field("Tag atual", &form.from, "orbit-notes-tag-rename-from")
+            field(tr("Tag atual"), &form.from, "orbit-notes-tag-rename-from")
                 .on_input(Message::NotesTagRenameFromChanged),
             to_field,
             ui_text(hint, tokens).size(11).color(hint_color),
             row![
                 horizontal_space(),
-                button(ui_text("Cancelar", tokens).size(11))
+                button(ui_text(tr("Cancelar"), tokens).size(11))
                     .padding([4, 9])
                     .style(theme::secondary_button)
                     .on_press(Message::NotesCancelTagRename),
-                button(ui_text("Renomear", tokens).size(11))
+                button(ui_text(tr("Renomear"), tokens).size(11))
                     .padding([4, 9])
                     .style(theme::primary_button)
                     .on_press_maybe(confirm),
@@ -18303,7 +18303,7 @@ impl OrbitApp {
         let mut bar = column![].spacing(6);
 
         if vaults.len() > 1 {
-            let mut chips = row![button(ui_text("Todos", tokens).size(10))
+            let mut chips = row![button(ui_text(tr("Todos"), tokens).size(10))
                 .padding([2, 6])
                 .style(theme::choice_button(self.notes.selected_vault.is_none()))
                 .on_press(Message::NotesSelectVault(None))]
@@ -18366,9 +18366,9 @@ impl OrbitApp {
                     ),
                     ui_text(
                         if linked {
-                            "Na IA do projeto"
+                            tr("Na IA do projeto")
                         } else {
-                            "Usar na IA do projeto"
+                            tr("Usar na IA do projeto")
                         },
                         tokens,
                     )
@@ -18384,7 +18384,10 @@ impl OrbitApp {
                 btn,
                 container(
                     ui_text(
-                        format!("Referência de notas para a IA em {}", ws.name),
+                        trf(
+                            "Referência de notas para a IA em {name}",
+                            &[("name", &ws.name)],
+                        ),
                         tokens,
                     )
                     .size(11),
@@ -18406,7 +18409,7 @@ impl OrbitApp {
         let mut col = column![].spacing(2);
         if rows.is_empty() {
             return col.push(
-                ui_text("Nenhuma nota neste vault.", tokens)
+                ui_text(tr("Nenhuma nota neste vault."), tokens)
                     .size(11)
                     .color(tokens.text_muted),
             );
@@ -18505,7 +18508,7 @@ impl OrbitApp {
         let mut col = column![].spacing(2);
         if filtered.is_empty() {
             return col.push(
-                ui_text("Nenhuma nota encontrada.", tokens)
+                ui_text(tr("Nenhuma nota encontrada."), tokens)
                     .size(11)
                     .color(tokens.text_muted),
             );
@@ -18554,14 +18557,14 @@ impl OrbitApp {
         let Some(note_path) = active_path.filter(|_| !self.config.vaults.is_empty()) else {
             let (message, label, msg) = if self.config.vaults.is_empty() {
                 (
-                    "Configure um vault Obsidian para abrir notas.",
-                    "Configurar vault",
+                    tr("Configure um vault Obsidian para abrir notas."),
+                    tr("Configurar vault"),
                     Message::OpenSettingsNotes,
                 )
             } else {
                 (
-                    "Selecione uma nota na lista ao lado.",
-                    "Nota de hoje",
+                    tr("Selecione uma nota na lista ao lado."),
+                    tr("Nota de hoje"),
                     Message::NotesOpenDailyNote,
                 )
             };
@@ -18593,7 +18596,7 @@ impl OrbitApp {
                         .file_stem()
                         .map(|s| s.to_string_lossy().to_string())
                 })
-                .unwrap_or_else(|| "Nota".to_string());
+                .unwrap_or_else(|| tr("Nota").to_string());
             let note_rel = note_meta
                 .map(|m| m.relative_path.clone())
                 .unwrap_or_else(|| note_path.display().to_string());
@@ -18621,7 +18624,7 @@ impl OrbitApp {
                         button(
                             row![
                                 icons::icon(Icon::Save, 11.0, tokens.text_primary),
-                                ui_text("Salvar", tokens).size(10),
+                                ui_text(tr("Salvar"), tokens).size(10),
                             ]
                             .spacing(4)
                             .align_y(Alignment::Center),
@@ -18631,7 +18634,7 @@ impl OrbitApp {
                         .on_press(Message::NotesSaveActive),
                     )
                     .push(
-                        button(ui_text("Ver", tokens).size(10))
+                        button(ui_text(tr("Ver"), tokens).size(10))
                             .padding([4, 8])
                             .style(theme::secondary_button)
                             .on_press(Message::NotesToggleEdit(false)),
@@ -18641,7 +18644,7 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(Icon::Edit, 11.0, tokens.text_secondary),
-                            ui_text("Editar", tokens).size(10),
+                            ui_text(tr("Editar"), tokens).size(10),
                         ]
                         .spacing(4)
                         .align_y(Alignment::Center),
@@ -18671,7 +18674,7 @@ impl OrbitApp {
             if let Some(heading) = self.notes.active_heading() {
                 panel_col = panel_col.push(
                     container(
-                        ui_text(format!("Seção: #{heading}"), tokens)
+                        ui_text(trf("Seção: #{heading}", &[("heading", &heading)]), tokens)
                             .size(10)
                             .color(tokens.accent),
                     )
@@ -18683,7 +18686,7 @@ impl OrbitApp {
             if self.notes.is_editing() {
                 let syntax_theme = syntax_theme_for_tokens(&tokens);
                 let note_editor = text_editor(&self.notes.editor_content)
-                    .placeholder("Escreva sua nota em Markdown...")
+                    .placeholder(tr("Escreva sua nota em Markdown..."))
                     .font(FONT_REGULAR)
                     .size(Pixels(12.5))
                     .padding(10)
@@ -18749,7 +18752,7 @@ impl OrbitApp {
 
                 if backlinks.is_empty() {
                     bl_col = bl_col.push(
-                        ui_text("Nenhuma outra nota aponta para esta.", tokens)
+                        ui_text(tr("Nenhuma outra nota aponta para esta."), tokens)
                             .size(11)
                             .color(tokens.text_muted),
                     );
