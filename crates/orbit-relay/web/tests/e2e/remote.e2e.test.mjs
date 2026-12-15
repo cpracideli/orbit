@@ -365,7 +365,9 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     await page.locator("#terminal-input").fill("echo remote");
     await page.locator("#terminal-input").press("Enter");
     const input = await relay.waitForMessage("input");
-    assert.equal(input.data, "echo remote\n");
+    assert.equal(input.data, "echo remote");
+    const enter = await relay.waitForMessage("input");
+    assert.equal(enter.data, "\r");
 
     relay.sendRemote({
       type: "approval_request",
