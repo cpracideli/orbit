@@ -4,7 +4,10 @@ use crate::links::normalize_web_url;
 pub const MAX_BROWSER_HISTORY: usize = 100;
 
 /// Events emitted asynchronously by the native WebView window back to the Orbit UI.
-#[cfg_attr(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserEvent {
     /// The WebView navigated to a new URL (e.g. user clicked a link inside the page).
@@ -57,7 +60,10 @@ impl BrowserState {
 
     /// Returns `true` when this binary was compiled with the native WebView backend enabled.
     pub const fn has_native_backend() -> bool {
-        cfg!(all(feature = "browser", any(target_os = "windows", target_os = "linux")))
+        cfg!(all(
+            feature = "browser",
+            any(target_os = "windows", target_os = "linux")
+        ))
     }
 
     pub fn current_url(&self) -> Option<&str> {
@@ -224,7 +230,10 @@ impl BrowserState {
 }
 
 /// Whether the WebView2 runtime the integrated browser needs is present on this machine.
-#[cfg_attr(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebViewRuntime {
     Installed,
@@ -252,7 +261,10 @@ pub const WEBVIEW2_MISSING_NOTICE: &str =
 /// Arguments for the WebView2 runtime. The first part repeats wry's defaults (setting our own
 /// replaces them); the second turns on single sign-on with the Windows account, the same
 /// sign-in Edge uses, so a work device signed in to Microsoft passes company sign-in pages.
-#[cfg_attr(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 #[cfg_attr(not(all(feature = "browser", target_os = "windows")), allow(dead_code))]
 pub const WEBVIEW2_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
@@ -260,7 +272,10 @@ pub const WEBVIEW2_BROWSER_ARGS: &str =
 
 /// What the integrated browser does when a page asks for a new window (`window.open`,
 /// `target=_blank`). Sign-in pages such as Microsoft's open a pop-up and wait for it.
-#[cfg_attr(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupAction {
     /// WebView2 opens its own pop-up in the same session, so the page that opened it
@@ -271,7 +286,10 @@ pub enum PopupAction {
 }
 
 /// Pure decision for a new-window request, tested on every platform.
-#[cfg_attr(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))),
+    allow(dead_code)
+)]
 pub fn popup_action(url: &str) -> PopupAction {
     let lower = url.trim().to_ascii_lowercase();
     let web = lower.starts_with("https://")
@@ -380,7 +398,10 @@ impl NativeBrowser {
             embedded: embedded_windows::EmbeddedBrowser::default(),
             #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
             inner: native_windows::WindowsBrowser::new(),
-            #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
+            #[cfg(not(all(
+                feature = "browser",
+                any(target_os = "windows", target_os = "linux")
+            )))]
             _stub: (),
             fallback: BrowserFallback::default(),
         }
@@ -546,7 +567,10 @@ impl NativeBrowser {
         {
             self.embedded.is_created() || self.inner.is_running()
         }
-        #[cfg(all(all(feature = "browser", any(target_os = "windows", target_os = "linux")), not(all(feature = "browser", target_os = "windows"))))]
+        #[cfg(all(
+            all(feature = "browser", any(target_os = "windows", target_os = "linux")),
+            not(all(feature = "browser", target_os = "windows"))
+        ))]
         {
             self.inner.is_running()
         }
@@ -564,7 +588,7 @@ impl NativeBrowser {
         }
         #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
         {
-                        Vec::new()
+            Vec::new()
         }
     }
 
