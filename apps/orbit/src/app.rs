@@ -4282,11 +4282,11 @@ impl OrbitApp {
         }
         let content = column![
             row![
-                icons::icon(Icon::GitFork, 15.0, tokens.accent),
+                icons::icon(Icon::GitFork, 14.0, tokens.accent),
                 text(tr("EXECUÇÕES"))
-                    .size(10)
+                    .size(11)
                     .font(tokens.font_semibold())
-                    .color(tokens.text_muted),
+                    .color(tokens.text_secondary),
             ]
             .spacing(7)
             .align_y(Alignment::Center),
@@ -4295,7 +4295,7 @@ impl OrbitApp {
                 column![
                     icons::icon(Icon::GitFork, 22.0, tokens.text_muted),
                     text(tr("Nenhuma execução"))
-                        .size(12)
+                        .size(13)
                         .font(tokens.font_medium())
                         .color(tokens.text_secondary),
                     ui_text(
@@ -4517,16 +4517,18 @@ impl OrbitApp {
         }
 
         let header = row![
+            icons::icon(Icon::Sidebar, 14.0, tokens.accent),
             text(tr("CONTEXTO"))
-                .size(10)
+                .size(11)
                 .font(tokens.font_semibold())
-                .color(tokens.text_muted),
+                .color(tokens.text_secondary),
             horizontal_space(),
             button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
                 .padding([4, 5])
                 .style(theme::icon_ghost_button)
                 .on_press(Message::Shortcut(AppShortcut::ToggleInspector)),
         ]
+        .spacing(6)
         .align_y(Alignment::Center);
         let content = column![
             header,
@@ -18437,11 +18439,11 @@ impl OrbitApp {
                 horizontal_rule(1).style(theme::subtle_rule),
                 container(
                     column![
-                        icons::icon(Icon::FileMarkdown, 24.0, tokens.text_muted),
+                        icons::icon(Icon::FileMarkdown, 22.0, tokens.text_muted),
                         text(tr("Nenhum vault configurado"))
                             .size(13)
-                            .font(tokens.font_semibold())
-                            .color(tokens.text_primary),
+                            .font(tokens.font_medium())
+                            .color(tokens.text_secondary),
                         ui_text(
                             tr("Adicione uma ou mais pastas de vault Obsidian nas Configurações para navegar notas, [[wikilinks]], tags e backlinks."),
                             tokens,
@@ -18976,7 +18978,7 @@ impl OrbitApp {
             };
             return container(
                 column![
-                    icons::icon(Icon::FileMarkdown, 24.0, tokens.text_muted),
+                    icons::icon(Icon::FileMarkdown, 22.0, tokens.text_muted),
                     ui_text(message, tokens).size(12).color(tokens.text_muted),
                     button(ui_text(label, tokens).size(11))
                         .padding([6, 12])
