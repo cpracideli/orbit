@@ -7,6 +7,7 @@ use std::time::Duration as StdDuration;
 use std::time::Instant;
 
 mod detached;
+mod first_run;
 mod floating;
 mod vertical_tabs;
 
@@ -389,6 +390,10 @@ pub enum Message {
     ConfirmNewWorkspace,
     RemoveWorkspace(WorkspaceId),
     SelectSession(SessionId),
+    /// Fecha a sessão pela barra lateral, com a mesma confirmação do fechar aba/painel.
+    CloseSession(SessionId),
+    SidebarSessionHover(Option<SessionId>),
+    SidebarSessionMenu(SessionId),
     NewSession(SessionKind),
 
     // Welcome (empty) screen
@@ -459,6 +464,7 @@ pub enum Message {
     SetStickyCommandHeader(bool),
     SetVerticalTabs(bool),
     SetUiLanguage(orbit_core::UiLanguage),
+    FirstRunClose,
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
@@ -480,6 +486,7 @@ pub enum Message {
     SetInheritCwdSplit(bool),
     SetRestoreScrollback(bool),
     SaveScrollbackTick,
+    TitleSettleTick,
     Noop,
 
     // Settings & Themes
@@ -736,6 +743,7 @@ pub enum Message {
     ComposerSuggestionPick(usize),
     NotesSaveActive,
     NotesOpenInEditorTab(PathBuf),
+    NotesOpenInObsidian,
     NotesMarkdownLinkClicked(markdown::Url),
     NotesOpenProjectNote,
     NotesOpenDailyNote,
@@ -910,6 +918,8 @@ pub struct OrbitApp {
     focus_mode: FocusModeState,
     /// Fechamento aguardando confirmação porque ainda há agente ou comando rodando.
     pending_close: Option<close_guard::PendingClose<TabId, pane_grid::Pane, window::Id>>,
+    /// Guia do primeiro uso aberto (primeira abertura ou paleta).
+    first_run_open: bool,
     pending_dirty_close: Option<DirtyCloseAction>,
     pending_link_open: Option<PendingLinkOpen>,
     /// Colar aguardando confirmação (texto com várias linhas ou caracteres de controle).
@@ -942,6 +952,8 @@ pub struct OrbitApp {
     /// Sessoes ja avisadas de contexto perto do limite (sai quando o uso volta a cair).
     context_warned: HashSet<SessionId>,
     session_titles: HashMap<SessionId, String>,
+    /// Títulos OSC esperando parar de mudar antes de ir para a aba (veja `title_settle`).
+    title_settle: crate::title_settle::TitleSettle<SessionId>,
     session_shells: HashMap<SessionId, String>,
     session_display_modes: HashMap<SessionId, DisplayMode>,
     session_inner_bounds: HashMap<SessionId, (f32, f32)>,
@@ -958,6 +970,10 @@ pub struct OrbitApp {
     title_drag: DragArm,
     manual_resize: Option<ResizeSession>,
     hovered_tab: Option<TabId>,
+    /// Sessão sob o mouse na lista da barra lateral (mostra o botão de fechar).
+    hovered_sidebar_session: Option<SessionId>,
+    /// Sessão com o menu do botão direito aberto na barra lateral.
+    sidebar_menu_session: Option<SessionId>,
     /// Aba com o titulo em edicao (F2) e o texto digitado.
     tab_rename: Option<(TabId, String)>,
     hovered_window_control: Option<WindowControl>,
@@ -1152,6 +1168,7 @@ fn broadcast_targets(
 impl OrbitApp {
     pub fn new() -> (Self, Task<Message>) {
         let storage = OrbitStorage::default_store();
+        let first_run = storage.is_new_install();
         let mut config = storage.load_config();
         crate::i18n::apply_preference(config.language);
         crate::shortcuts::set_overrides(&config.keybindings);
@@ -1401,6 +1418,7 @@ impl OrbitApp {
             inspector_visible: false,
             focus_mode: FocusModeState::default(),
             pending_close: None,
+            first_run_open: first_run,
             pending_dirty_close: None,
             pending_link_open: None,
             pending_paste: None,
@@ -1423,6 +1441,7 @@ impl OrbitApp {
             usage_polling: false,
             context_warned: HashSet::new(),
             session_titles: HashMap::new(),
+            title_settle: Default::default(),
             session_shells: HashMap::new(),
             session_display_modes,
             session_inner_bounds: HashMap::new(),
@@ -1438,6 +1457,8 @@ impl OrbitApp {
             title_drag: DragArm::default(),
             manual_resize: None,
             hovered_tab: None,
+            hovered_sidebar_session: None,
+            sidebar_menu_session: None,
             tab_rename: None,
             hovered_window_control: None,
             welcome_focus: 0,
@@ -1597,6 +1618,8 @@ impl OrbitApp {
             event::listen_with(listen_link_confirm_events)
         } else if self.pending_paste.is_some() {
             event::listen_with(listen_paste_guard_events)
+        } else if self.first_run_open {
+            event::listen_with(first_run::listen_first_run_events)
         } else if self.block_ai.is_open() {
             event::listen_with(listen_block_ai_events)
         } else if self.peek.is_open() {
@@ -1709,6 +1732,11 @@ impl OrbitApp {
         }
         if !self.lsp_files.is_empty() {
             subs.push(iced::time::every(StdDuration::from_millis(500)).map(|_| Message::LspTick));
+        }
+        if !self.title_settle.is_empty() {
+            subs.push(
+                iced::time::every(crate::title_settle::TICK).map(|_| Message::TitleSettleTick),
+            );
         }
         if self.config.restore_scrollback && !self.terminals.is_empty() {
             subs.push(
@@ -1828,7 +1856,25 @@ impl OrbitApp {
             Message::RemoveWorkspace(workspace_id) => {
                 self.remove_workspace(workspace_id);
             }
+            Message::CloseSession(session_id) => {
+                self.sidebar_menu_session = None;
+                self.close_session_from_sidebar(session_id);
+            }
+            Message::SidebarSessionHover(session) => {
+                self.hovered_sidebar_session = session;
+                if self.sidebar_menu_session != session {
+                    self.sidebar_menu_session = None;
+                }
+            }
+            Message::SidebarSessionMenu(session_id) => {
+                self.sidebar_menu_session = if self.sidebar_menu_session == Some(session_id) {
+                    None
+                } else {
+                    Some(session_id)
+                };
+            }
             Message::SelectSession(session_id) => {
+                self.sidebar_menu_session = None;
                 if let Some(tabs) = self.active_tabs_mut() {
                     tabs.focus_session(session_id);
                 }
@@ -2437,6 +2483,7 @@ impl OrbitApp {
                 }
             }
             Message::SaveScrollbackTick => self.save_scrollbacks(true),
+            Message::TitleSettleTick => self.apply_settled_titles(),
             Message::SetInheritCwdSplit(on) => {
                 if self.config.inherit_cwd_split != on {
                     self.config.inherit_cwd_split = on;
@@ -2800,6 +2847,7 @@ impl OrbitApp {
                 }
             },
             Message::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
+            Message::FirstRunClose => self.close_first_run(),
             Message::AgentsSettings(msg) => {
                 if agents_settings::update(
                     &mut self.agents_form,
@@ -3671,6 +3719,13 @@ impl OrbitApp {
             }
             Message::NotesOpenInEditorTab(path) => {
                 return self.open_file_in_active_workspace(path, None, None);
+            }
+            Message::NotesOpenInObsidian => {
+                if let Some(url) = self.notes.active_note_meta().and_then(|m| m.obsidian_url()) {
+                    if let Err(err) = crate::links::open_url_after_confirmation(&url) {
+                        self.notes.error = Some(err);
+                    }
+                }
             }
             Message::NotesMarkdownLinkClicked(url) => {
                 if url.scheme() == ORBIT_NOTE_SCHEME {
@@ -4718,6 +4773,30 @@ impl OrbitApp {
                 .into();
         }
 
+        if self.first_run_open {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::FirstRunClose);
+            let overlay = container(mouse_area(self.view_first_run()).on_press(Message::Noop))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 90.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+            return stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
         if let Some(ref dirty_action) = self.pending_dirty_close {
             let backdrop = mouse_area(
                 container(horizontal_space())
@@ -5417,6 +5496,71 @@ impl OrbitApp {
             .into()
     }
 
+    /// Canto direito de uma sessão na barra lateral: o botão de fechar sob o mouse,
+    /// senão `idle` (o ponto de estado do agente, ou nada).
+    fn sidebar_session_trailing<'a>(
+        &self,
+        session_id: SessionId,
+        idle: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let content: Element<'a, Message> = if self.hovered_sidebar_session == Some(session_id) {
+            button(
+                container(icons::icon(Icon::Close, 10.0, tokens.text_muted))
+                    .center_x(Length::Fixed(16.0))
+                    .center_y(Length::Fixed(16.0)),
+            )
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(16.0))
+            .padding(0)
+            .style(theme::tab_close_button)
+            .on_press(Message::CloseSession(session_id))
+            .into()
+        } else {
+            idle
+        };
+        container(content)
+            .center_x(Length::Fixed(16.0))
+            .center_y(Length::Fixed(16.0))
+            .into()
+    }
+
+    /// Item da lista de sessões: botão do meio fecha, botão direito abre o menu.
+    fn sidebar_session_item<'a>(
+        &self,
+        session_id: SessionId,
+        item: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let mut body = column![item.into()].spacing(2);
+        if self.sidebar_menu_session == Some(session_id) {
+            let close = button(
+                row![
+                    icons::icon(Icon::Close, 11.0, tokens.text_secondary),
+                    ui_text(tr("Fechar"), tokens).size(12),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 10])
+            .style(theme::nav_item_button(false))
+            .on_press(Message::CloseSession(session_id));
+            body = body.push(
+                container(close)
+                    .padding(3)
+                    .width(Length::Fill)
+                    .style(theme::palette_card),
+            );
+        }
+        mouse_area(body)
+            .on_middle_press(Message::CloseSession(session_id))
+            .on_right_press(Message::SidebarSessionMenu(session_id))
+            .on_enter(Message::SidebarSessionHover(Some(session_id)))
+            .on_exit(Message::SidebarSessionHover(None))
+            .into()
+    }
+
     fn view_sidebar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let active_session = self.active_session_id();
@@ -5653,7 +5797,7 @@ impl OrbitApp {
                                     tokens.text_secondary
                                 }),
                             horizontal_space(),
-                            status_dot(dot_color, 7.0),
+                            self.sidebar_session_trailing(session.id, status_dot(dot_color, 7.0)),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center);
@@ -5677,7 +5821,8 @@ impl OrbitApp {
                                 self.pulse_phase,
                             ))
                             .on_press(Message::SelectSession(session.id));
-                        session_list = session_list.push(btn);
+                        session_list =
+                            session_list.push(self.sidebar_session_item(session.id, btn));
                     } else {
                         let shell_row = row![
                             icons::icon(
@@ -5701,6 +5846,8 @@ impl OrbitApp {
                                 } else {
                                     tokens.text_secondary
                                 }),
+                            horizontal_space(),
+                            self.sidebar_session_trailing(session.id, Space::new(0, 0).into()),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center);
@@ -5710,7 +5857,8 @@ impl OrbitApp {
                             .padding([7, 10])
                             .style(theme::nav_item_button(active))
                             .on_press(Message::SelectSession(session.id));
-                        session_list = session_list.push(btn);
+                        session_list =
+                            session_list.push(self.sidebar_session_item(session.id, btn));
                     }
                 }
             }
@@ -12699,6 +12847,7 @@ impl OrbitApp {
                 task = self.open_new_workspace_form();
             }
             Command::OpenSettings => task = self.open_settings(),
+            Command::OpenFirstRun => self.open_first_run(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
             Command::QuickOpenFile => task = self.toggle_file_finder(),
             Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
@@ -13003,6 +13152,7 @@ impl OrbitApp {
             || self.pending_dirty_close.is_some()
             || self.pending_link_open.is_some()
             || self.pending_paste.is_some()
+            || self.first_run_open
             || self.peek.is_open()
             || self.agent_picker_open
             || self.settings_open
@@ -15180,6 +15330,23 @@ impl OrbitApp {
         self.close_pane_now(pane);
     }
 
+    /// Fecha a sessão de qualquer aba do workspace: traz a aba dela para a frente e
+    /// fecha o painel, passando pela confirmação de comando ou agente rodando.
+    fn close_session_from_sidebar(&mut self, session_id: SessionId) {
+        let pane = self.active_tabs_mut().and_then(|tabs| {
+            if !tabs.focus_session(session_id) {
+                return None;
+            }
+            tabs.active_tab()
+                .and_then(|tab| tab.contains_session(session_id))
+        });
+        let Some(pane) = pane else {
+            return;
+        };
+        self.sync_terminal_focus();
+        self.close_pane(pane);
+    }
+
     fn close_pane_now(&mut self, pane: pane_grid::Pane) {
         let outcome = self
             .active_tabs_mut()
@@ -15249,6 +15416,7 @@ impl OrbitApp {
             self.composer.forget(sid);
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
+            self.title_settle.forget(&sid);
             self.session_shells.remove(&sid);
             self.session_display_modes.remove(&sid);
             self.session_inner_bounds.remove(&sid);
@@ -15840,10 +16008,22 @@ impl OrbitApp {
                                 tasks.push(iced::clipboard::write(text));
                             }
                             TermEvent::Title(title) => {
-                                self.session_titles.insert(session_id, title);
+                                let shown = self.session_titles.get(&session_id);
+                                self.title_settle.request(
+                                    session_id,
+                                    Some(title),
+                                    shown.map(String::as_str),
+                                    Instant::now(),
+                                );
                             }
                             TermEvent::ResetTitle => {
-                                self.session_titles.remove(&session_id);
+                                let shown = self.session_titles.get(&session_id);
+                                self.title_settle.request(
+                                    session_id,
+                                    None,
+                                    shown.map(String::as_str),
+                                    Instant::now(),
+                                );
                             }
                             TermEvent::Bell => {}
                         }
@@ -15923,6 +16103,20 @@ impl OrbitApp {
             Task::none()
         } else {
             Task::batch(tasks)
+        }
+    }
+
+    /// Leva para a aba os títulos OSC que pararam de mudar.
+    fn apply_settled_titles(&mut self) {
+        for (sid, title) in self.title_settle.settled(Instant::now()) {
+            match title {
+                Some(title) => {
+                    self.session_titles.insert(sid, title);
+                }
+                None => {
+                    self.session_titles.remove(&sid);
+                }
+            }
         }
     }
 
@@ -19058,6 +19252,27 @@ impl OrbitApp {
                     .padding([4, 8])
                     .style(theme::secondary_button)
                     .on_press(Message::NotesToggleEdit(true)),
+                );
+            }
+
+            if note_meta.is_some_and(|m| m.obsidian_url().is_some()) {
+                note_header = note_header.push(
+                    tooltip(
+                        button(ui_text("Obsidian", tokens).size(10))
+                            .padding([4, 8])
+                            .style(theme::secondary_button)
+                            .on_press(Message::NotesOpenInObsidian),
+                        container(
+                            text(tr("Abrir no Obsidian"))
+                                .size(11)
+                                .font(tokens.font_medium())
+                                .color(tokens.text_primary),
+                        )
+                        .padding([4, 8])
+                        .style(theme::tooltip_box),
+                        tooltip::Position::Bottom,
+                    )
+                    .gap(6),
                 );
             }
 

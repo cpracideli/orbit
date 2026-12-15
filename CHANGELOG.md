@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-15
+
+### Added
+- **Primeiro uso**: sem `config.toml` e sem `state.json`, o Orbit abre um cartao de boas-vindas com o shell e os agentes detectados, idioma, tema e os Padroes do Claude. Pular ou Comecar grava o `config.toml`; a paleta reabre o guia.
+- **Sessoes**: fechar terminais e agentes pela barra lateral. Passar o mouse mostra o botao de fechar, o botao do meio fecha e o botao direito abre um menu com "Fechar"; com comando ou agente rodando aparece a confirmacao.
+
+## [0.50.0] - 2026-12-15
+
+### Added
+- **Notas**: botao "Obsidian" no cabecalho da nota abre a mesma nota no Obsidian, no vault onde ela esta (`obsidian://open`, com espacos e acentos codificados).
+
+### Fixed
+- **Terminal (Windows)**: o titulo da aba nao pisca mais ao abrir o shell; titulos OSC so aparecem depois de estaveis por 400 ms e o caminho do `.exe` do ConPTY e ignorado.
+
 ## [0.49.0] - 2026-12-15
 
 ### Added
