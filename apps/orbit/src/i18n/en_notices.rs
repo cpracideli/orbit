@@ -142,4 +142,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("pasta de aplicativos não encontrada", "applications folder not found"),
     ("xdg-mime não registrou o endereço", "xdg-mime didn't register the address"),
     ("não disponível neste sistema", "not available on this system"),
+    ("── aba reaberta ──", "── reopened tab ──"),
+    ("Reabrir aba fechada", "Reopen closed tab"),
+    ("Nenhuma aba fechada para reabrir", "No closed tab to reopen"),
+    (
+        "O arquivo {path} não existe mais",
+        "The file {path} no longer exists",
+    ),
 ];
