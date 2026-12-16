@@ -134,4 +134,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{title} (histórico completo)", "{title} (full history)"),
     ("── sessão anterior ──", "── previous session ──"),
     ("Comando não encontrado. Deixei \"{command}\" no prompt: Enter roda, Ctrl+U apaga.", "Command not found. I left \"{command}\" at the prompt: Enter runs it, Ctrl+U clears it."),
+    ("── aba reaberta ──", "── reopened tab ──"),
+    ("Reabrir aba fechada", "Reopen closed tab"),
+    ("Nenhuma aba fechada para reabrir", "No closed tab to reopen"),
+    (
+        "O arquivo {path} não existe mais",
+        "The file {path} no longer exists",
+    ),
 ];
