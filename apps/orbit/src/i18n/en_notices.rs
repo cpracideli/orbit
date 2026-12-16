@@ -136,4 +136,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Os blocos valem só para abas de terminal.", "Blocks only work in terminal tabs."),
     ("Orbit: este shell não é bash nem zsh, então os blocos não foram ligados.", "Orbit: this shell is neither bash nor zsh, so blocks were not turned on."),
     ("Blocos ligados neste shell (bash ou zsh). O próximo comando já vira um bloco.", "Blocks turned on in this shell (bash or zsh). The next command becomes a block."),
+    ("── aba reaberta ──", "── reopened tab ──"),
+    ("Reabrir aba fechada", "Reopen closed tab"),
+    ("Nenhuma aba fechada para reabrir", "No closed tab to reopen"),
+    (
+        "O arquivo {path} não existe mais",
+        "The file {path} no longer exists",
+    ),
 ];
