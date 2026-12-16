@@ -122,6 +122,10 @@ pub struct AppConfig {
     /// (Settings > Terminal). On by default; off keeps the legacy encoding.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub kitty_keyboard: bool,
+    /// Gray suggestion after the prompt cursor from the workspace's command history,
+    /// accepted with the right arrow (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_suggestions: bool,
     /// Pressing Enter on a prompt line that starts with `# ` asks the AI for a shell
     /// command instead of running the line (Settings > Terminal). Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -421,6 +425,7 @@ impl Default for AppConfig {
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
@@ -1661,6 +1666,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: false,
+            prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
@@ -1747,6 +1753,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
