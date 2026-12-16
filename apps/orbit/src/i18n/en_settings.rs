@@ -231,7 +231,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Bloco anterior", "Previous block"),
     ("Próximo bloco", "Next block"),
     ("Buscar no terminal", "Search in terminal"),
-    ("Compositor de prompt", "Prompt composer"),
     ("Abrir arquivo rápido", "Quick open file"),
     ("Abrir arquivo", "Open file"),
     ("Salvar arquivo", "Save file"),
@@ -360,4 +359,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Agente ou comando ativo", "Active agent or command"),
     ("Várias abas", "Multiple tabs"),
     ("Sem bracketed paste", "Without bracketed paste"),
+    ("Modo Vim no compositor", "Vim mode in the composer"),
+    ("No compositor (Ctrl+Shift+I), Esc vai para o modo normal, com h j k l, w b, 0 $, gg G, x, dd, dw, cw, C, D, o O e p. i ou a voltam a inserir; Esc no modo normal fecha.", "In the composer (Ctrl+Shift+I), Esc switches to normal mode, with h j k l, w b, 0 $, gg G, x, dd, dw, cw, C, D, o O and p. i or a go back to inserting; Esc in normal mode closes it."),
+    ("Modos normal e de inserção do Vim no compositor de prompt.", "Vim normal and insert modes in the prompt composer."),
+    ("Compositor de prompt", "Prompt composer"),
 ];

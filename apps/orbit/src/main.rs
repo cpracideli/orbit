@@ -13,6 +13,7 @@ mod block_markdown;
 mod browser;
 mod close_guard;
 mod composer;
+mod composer_vim;
 mod density;
 mod diagnostics;
 mod docker_panel;
