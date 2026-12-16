@@ -139,4 +139,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Link de \"{title}\" copiado. Mande para uma pessoa: vale uma vez, precisa ser aberto em {minutes} min e mostra só esta aba, sem digitar, por até {hours} h. Ctrl+K > Parar de compartilhar encerra antes.", "Link to \"{title}\" copied. Send it to one person: it works once, must be opened within {minutes} min, and shows only this tab, read-only, for up to {hours} h. Ctrl+K > Stop sharing ends it sooner."),
     ("Esta aba não está compartilhada.", "This tab isn't shared."),
     ("Compartilhamento encerrado: o link não vale mais e o convidado saiu.", "Sharing stopped: the link no longer works and the guest was removed."),
+    ("── aba reaberta ──", "── reopened tab ──"),
+    ("Reabrir aba fechada", "Reopen closed tab"),
+    ("Nenhuma aba fechada para reabrir", "No closed tab to reopen"),
+    (
+        "O arquivo {path} não existe mais",
+        "The file {path} no longer exists",
+    ),
 ];
