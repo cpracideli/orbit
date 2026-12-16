@@ -12,6 +12,7 @@ mod detached;
 mod first_run;
 mod floating;
 mod launch_configs;
+mod prompt_chips;
 mod suggestions;
 mod vertical_tabs;
 
@@ -477,6 +478,7 @@ pub enum Message {
     SetStickyCommandHeader(bool),
     /// Opacidade da janela em porcentagem (50 a 100).
     SetWindowOpacity(f32),
+    SetPromptChips(bool),
     SetHideSecretsOnScreen(bool),
     SetPromptSuggestions(bool),
     SetPromptNaturalLanguage(bool),
@@ -2679,6 +2681,14 @@ impl OrbitApp {
                     self.config.sticky_command_header = on;
                     self.persist_config();
                     self.apply_config_live(false);
+                }
+            }
+            Message::SetPromptChips(on) => {
+                if self.config.prompt_chips != on {
+                    self.config.prompt_chips = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                    self.refresh_all_prompt_chips();
                 }
             }
             Message::SetHideSecretsOnScreen(on) => {
@@ -11885,6 +11895,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let prompt_chips_toggle = toggler(self.config.prompt_chips)
+            .size(18)
+            .on_toggle(Message::SetPromptChips);
+        let prompt_chips_block = column![
+            settings_ui::section_title(tr("Contexto do prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Chips de contexto no prompt"),
+                tr("Mostra a pasta e o branch do Git à direita da linha do prompt. Somem quando o comando digitado chega perto."),
+                prompt_chips_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let hide_secrets_toggle = toggler(self.config.hide_secrets_on_screen)
             .size(18)
             .on_toggle(Message::SetHideSecretsOnScreen);
@@ -12303,6 +12329,7 @@ impl OrbitApp {
                 cursor_block,
                 paste_block,
                 blocks_scroll_block,
+                prompt_chips_block,
                 secrets_block,
                 focus_block,
                 keyboard_block,
@@ -16593,6 +16620,7 @@ impl OrbitApp {
                         }
                     }
                 }
+                self.refresh_prompt_chips(session_id);
             }
 
             for reply in term_writebacks {
