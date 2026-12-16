@@ -72,6 +72,7 @@ use crate::editor::{
     WorkspaceFileEntry,
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
+use crate::external_editor::{self, ExternalEditor};
 use crate::git_blame;
 use crate::git_panel::{self, GitPanel};
 use crate::global_search;
@@ -680,6 +681,7 @@ pub enum Message {
     TabRenameCancel,
     ExplorerDelete(PathBuf),
     ExplorerOpenTerminalAt(PathBuf),
+    ExplorerOpenInExternalEditor(PathBuf),
 
     // Smart Links & Project Links
     OpenProjectLinksModal,
@@ -3494,6 +3496,12 @@ impl OrbitApp {
             Message::ExplorerDelete(path) => {
                 if let Err(err) = self.explorer.delete_to_trash(&path) {
                     self.explorer.set_error(err);
+                }
+            }
+            Message::ExplorerOpenInExternalEditor(path) => {
+                match ExternalEditor::first_installed() {
+                    Some(editor) => self.open_in_external_editor(editor, &path, None),
+                    None => self.block_notice = Some(external_editor::none_installed_notice()),
                 }
             }
             Message::ExplorerOpenTerminalAt(dir) => {
@@ -6343,6 +6351,10 @@ impl OrbitApp {
                 action(
                     Icon::Terminal,
                     Message::ExplorerOpenTerminalAt(terminal_target)
+                ),
+                action(
+                    Icon::ExternalLink,
+                    Message::ExplorerOpenInExternalEditor(sel.clone())
                 ),
                 horizontal_space(),
                 action(Icon::Edit, Message::ExplorerStartRename(sel.clone())),
@@ -13098,6 +13110,14 @@ impl OrbitApp {
                     task = self.run_palette_file_action(action, target);
                 }
             }
+            Command::OpenFolderInExternalEditor(editor) => {
+                if let Some(folder) = self
+                    .active_live_cwd()
+                    .or_else(|| self.active_workspace_root())
+                {
+                    self.open_in_external_editor(editor, &folder, None);
+                }
+            }
         }
 
         self.sync_terminal_focus();
@@ -17511,6 +17531,15 @@ impl OrbitApp {
             FileAction::OpenInEditor => {
                 self.open_file_in_active_workspace(target.path, target.line, None)
             }
+            FileAction::OpenInVsCode | FileAction::OpenInCursor => {
+                let editor = if action == FileAction::OpenInVsCode {
+                    ExternalEditor::VsCode
+                } else {
+                    ExternalEditor::Cursor
+                };
+                self.open_in_external_editor(editor, &target.path, target.line);
+                Task::none()
+            }
             FileAction::CopyRelativePath => {
                 self.block_notice = Some(tr("Caminho relativo copiado").to_string());
                 iced::clipboard::write(target.relative)
@@ -17564,6 +17593,21 @@ impl OrbitApp {
                 self.git.open_at(cwd, target.path).map(Message::Git)
             }
         }
+    }
+
+    /// Opens a folder or a file in VS Code / Cursor, inside the workspace folder's window.
+    fn open_in_external_editor(
+        &mut self,
+        editor: ExternalEditor,
+        target: &Path,
+        line: Option<usize>,
+    ) {
+        let root = self.active_workspace_root();
+        let folder = root.as_deref().filter(|root| target.starts_with(root));
+        self.block_notice = Some(match editor.open(target, line, folder) {
+            Ok(()) => trf("Abrindo no {editor}", &[("editor", &editor.label())]),
+            Err(err) => err,
+        });
     }
 
     fn active_workspace_root(&self) -> Option<PathBuf> {
