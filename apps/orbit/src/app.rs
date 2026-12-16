@@ -11,6 +11,7 @@ mod closed_tabs;
 mod detached;
 mod first_run;
 mod floating;
+mod launch_configs;
 mod suggestions;
 mod vertical_tabs;
 
@@ -89,6 +90,7 @@ use crate::links::{
     file_in_workspace, file_uri_path, is_blocked_link_scheme, normalize_web_url, open_url,
     open_url_after_confirmation, suspicious_hyperlink, suspicious_link, SuspiciousLink,
 };
+use crate::note_cells;
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
     state_color, GraphCanvas, GraphView, OrchestratorState, Phase, ProviderPick, RunnerConfig,
@@ -475,6 +477,7 @@ pub enum Message {
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
     SetComposerVim(bool),
+    SetHideSecretsOnScreen(bool),
     SetPromptSuggestions(bool),
     SetPromptNaturalLanguage(bool),
     SetVerticalTabs(bool),
@@ -765,6 +768,8 @@ pub enum Message {
     NotesOpenInEditorTab(PathBuf),
     NotesOpenInObsidian,
     NotesMarkdownLinkClicked(markdown::Url),
+    /// Command of a note's shell block: run it (`true`) or type it at the prompt.
+    NotesRunCommand(String, bool),
     NotesOpenProjectNote,
     NotesOpenDailyNote,
     NotesBeginCreate,
@@ -2595,6 +2600,13 @@ impl OrbitApp {
                     self.apply_config_live(false);
                 }
             }
+            Message::SetHideSecretsOnScreen(on) => {
+                if self.config.hide_secrets_on_screen != on {
+                    self.config.hide_secrets_on_screen = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
             Message::SetAlwaysShowBlockActions(on) => {
                 if self.config.always_show_block_actions != on {
                     self.config.always_show_block_actions = on;
@@ -3807,6 +3819,26 @@ impl OrbitApp {
                 if let Err(err) = self.notes.save_active_note(&self.config.vaults) {
                     self.notes.error = Some(err);
                 }
+            }
+            Message::NotesRunCommand(code, run) => {
+                let name = self
+                    .notes
+                    .active_note_meta()
+                    .map(|meta| meta.title.clone())
+                    .unwrap_or_else(|| tr("Nota").to_string());
+                let outcome = self.snippet_runner.start(orbit_core::snippets::Snippet {
+                    name,
+                    command: code,
+                    description: String::new(),
+                });
+                // Sem variáveis o runner já devolve "rodar"; o botão Inserir vira inserir.
+                let outcome = match outcome {
+                    snippet_runner::Outcome::Run { name, command } if !run => {
+                        snippet_runner::Outcome::Insert { name, command }
+                    }
+                    other => other,
+                };
+                return self.apply_snippet_outcome(outcome);
             }
             Message::NotesOpenInEditorTab(path) => {
                 return self.open_file_in_active_workspace(path, None, None);
@@ -6242,6 +6274,48 @@ impl OrbitApp {
             .height(Length::Fill)
             .style(theme::sidebar_container)
             .into()
+    }
+
+    /// A shell code block of a note, with buttons to run it or type it at the prompt.
+    fn view_note_command_cell<'a>(&self, lang: &'a str, code: &'a str) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let run = button(
+            row![
+                icons::icon(Icon::Zap, 11.0, tokens.on_accent),
+                ui_text(tr("Rodar"), tokens).size(11),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 8])
+        .style(theme::primary_button)
+        .on_press(Message::NotesRunCommand(code.to_string(), true));
+        let insert = button(ui_text(tr("Inserir no prompt"), tokens).size(11))
+            .padding([3, 8])
+            .style(theme::secondary_button)
+            .on_press(Message::NotesRunCommand(code.to_string(), false));
+        let header = row![
+            text(lang).size(10).color(tokens.text_muted),
+            horizontal_space(),
+            insert,
+            run,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        container(
+            column![
+                header,
+                text(code)
+                    .font(self.appearance.font_for_style(false, false))
+                    .size(12)
+                    .color(tokens.text_primary),
+            ]
+            .spacing(6),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(theme::settings_section_card)
+        .into()
     }
 
     fn view_explorer_panel(&self) -> Element<'_, Message> {
@@ -11754,6 +11828,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let hide_secrets_toggle = toggler(self.config.hide_secrets_on_screen)
+            .size(18)
+            .on_toggle(Message::SetHideSecretsOnScreen);
+        let secrets_block = column![
+            settings_ui::section_title(tr("Segredos"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Ocultar segredos na tela"),
+                tr("Tokens, chaves de API, senhas e credenciais em URL aparecem como pontos no terminal. Copiar uma seleção ainda copia o valor real."),
+                hide_secrets_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let focus_mouse_toggle = toggler(self.config.focus_follows_mouse)
             .size(18)
             .on_toggle(Message::SetFocusFollowsMouse);
@@ -12156,6 +12246,7 @@ impl OrbitApp {
                 paste_block,
                 blocks_scroll_block,
                 composer_block,
+                secrets_block,
                 focus_block,
                 keyboard_block,
                 suggestions_block,
@@ -13166,6 +13257,20 @@ impl OrbitApp {
             Command::ClearTerminal => self.clear_active_terminal(),
             Command::SendInterrupt => self.send_interrupt_to_active(),
             Command::ToggleBroadcastInput => self.toggle_broadcast_input(),
+            Command::ToggleHideSecrets => {
+                let on = !self.config.hide_secrets_on_screen;
+                self.config.hide_secrets_on_screen = on;
+                self.persist_config();
+                self.apply_config_live(false);
+                self.block_notice = Some(
+                    if on {
+                        tr("Segredos ocultos na tela")
+                    } else {
+                        tr("Segredos visíveis na tela")
+                    }
+                    .to_string(),
+                );
+            }
             Command::NewWorkspace => {
                 task = self.open_new_workspace_form();
             }
@@ -13312,6 +13417,9 @@ impl OrbitApp {
                     }
                 }
             }
+            Command::SaveLaunchConfig => task = self.save_launch_config(),
+            Command::EditLaunchConfigs => task = self.edit_launch_configs(),
+            Command::OpenLaunchConfig { name } => self.open_launch_config(&name),
             Command::RunProjectTask { name, command } => {
                 self.run_project_task(&name, &command);
             }
@@ -15146,6 +15254,7 @@ impl OrbitApp {
                 }
             }
         }
+        self.reload_launch_configs(show_errors);
     }
 
     fn start_snippet(&mut self, name: &str) -> Task<Message> {
@@ -19766,21 +19875,26 @@ impl OrbitApp {
                     inline_code_color: tokens.text_primary,
                     link_color: tokens.accent,
                 };
-                let md_view = markdown::view(
-                    self.notes.markdown_items(),
-                    markdown::Settings {
-                        h1_size: Pixels(22.0),
-                        h2_size: Pixels(19.0),
-                        h3_size: Pixels(16.0),
-                        h4_size: Pixels(14.0),
-                        code_size: Pixels(12.0),
-                        ..markdown::Settings::with_text_size(13)
-                    },
-                    md_style,
-                )
-                .map(Message::NotesMarkdownLinkClicked);
-
-                reader_col = reader_col.push(container(md_view).width(Length::Fill));
+                let md_settings = markdown::Settings {
+                    h1_size: Pixels(22.0),
+                    h2_size: Pixels(19.0),
+                    h3_size: Pixels(16.0),
+                    h4_size: Pixels(14.0),
+                    code_size: Pixels(12.0),
+                    ..markdown::Settings::with_text_size(13)
+                };
+                for segment in self.notes.segments() {
+                    let piece: Element<'_, Message> = match segment {
+                        note_cells::NoteSegment::Markdown(items) => {
+                            markdown::view(items, md_settings, md_style)
+                                .map(Message::NotesMarkdownLinkClicked)
+                        }
+                        note_cells::NoteSegment::Command { lang, code } => {
+                            self.view_note_command_cell(lang, code)
+                        }
+                    };
+                    reader_col = reader_col.push(container(piece).width(Length::Fill));
+                }
 
                 let backlinks = self.notes.active_backlinks();
                 reader_col = reader_col.push(horizontal_rule(1).style(theme::subtle_rule));
