@@ -100,6 +100,9 @@ pub struct AppConfig {
     /// prompt without running it (Settings > Terminal). Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub command_corrections: bool,
+    /// Esconde na tela do terminal tokens, senhas e credenciais em URL (Configurações > Terminal).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_secrets_on_screen: bool,
     /// New tabs start in the active session's current folder instead of the workspace root.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub inherit_cwd_new_tab: bool,
@@ -421,6 +424,7 @@ impl Default for AppConfig {
             always_show_block_actions: false,
             sticky_command_header: true,
             command_corrections: false,
+            hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
@@ -1573,6 +1577,20 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn hide_secrets_on_screen_defaults_off_and_round_trips() {
+        let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n").expect("old config");
+        assert!(!old.hide_secrets_on_screen);
+        let cfg = AppConfig {
+            hide_secrets_on_screen: true,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&cfg).expect("serialize hide_secrets_on_screen");
+        assert!(text.contains("hide_secrets_on_screen = true"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse hide_secrets_on_screen");
+        assert!(back.hide_secrets_on_screen);
+    }
+
+    #[test]
     fn sticky_command_header_defaults_on_and_round_trips() {
         let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n")
             .expect("old config without sticky_command_header");
@@ -1662,6 +1680,7 @@ host = "-oProxyCommand=x"
             always_show_block_actions: true,
             sticky_command_header: true,
             command_corrections: false,
+            hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
@@ -1749,6 +1768,7 @@ host = "-oProxyCommand=x"
             always_show_block_actions: false,
             sticky_command_header: true,
             command_corrections: false,
+            hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
