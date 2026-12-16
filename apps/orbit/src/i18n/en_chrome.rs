@@ -115,6 +115,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Mover aba para outra janela", "Move tab to another window"),
     ("Painel flutuante", "Floating pane"),
     ("Alternar modo de blocos", "Toggle blocks mode"),
+    ("Compartilhar esta aba por link (só leitura)", "Share this tab by link (read-only)"),
+    ("Parar de compartilhar esta aba", "Stop sharing this tab"),
     ("Copiar comando do bloco", "Copy block command"),
     ("Copiar saída do bloco", "Copy block output"),
     ("Copiar bloco como Markdown", "Copy block as Markdown"),
