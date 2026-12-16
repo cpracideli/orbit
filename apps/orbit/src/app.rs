@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod bell;
 mod detached;
 mod first_run;
 mod floating;
@@ -469,6 +470,7 @@ pub enum Message {
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
+    SetTerminalBell(orbit_core::TerminalBell),
     /// Compacta o histórico antigo de sessões paradas fora da aba visível.
     CompactIdleScrollback,
     /// Abre o histórico completo (arquivo compactado + scrollback) num buffer.
@@ -1046,6 +1048,8 @@ pub struct OrbitApp {
     remote: RemoteState,
     /// Cursor position of each shell session at its last scrollback save.
     scrollback_saved: HashMap<SessionId, (i64, usize)>,
+    /// Sessões que tocaram o sino fora de vista; a aba mostra um sino até ser vista.
+    bell_marks: HashSet<SessionId>,
 }
 
 struct PendingSessionRestore {
@@ -1529,6 +1533,7 @@ impl OrbitApp {
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
             remote,
             scrollback_saved: HashMap::new(),
+            bell_marks: HashSet::new(),
         };
 
         app.refresh_active_workspace_links_state();
@@ -2417,6 +2422,15 @@ impl OrbitApp {
             Message::SetNotifyAgentEvents(on) => {
                 if self.config.notify_agent_events != on {
                     self.config.notify_agent_events = on;
+                    self.persist_config();
+                }
+            }
+            Message::SetTerminalBell(mode) => {
+                if self.config.terminal_bell != mode {
+                    self.config.terminal_bell = mode;
+                    if mode == orbit_core::TerminalBell::Off {
+                        self.bell_marks.clear();
+                    }
                     self.persist_config();
                 }
             }
@@ -7378,6 +7392,9 @@ impl OrbitApp {
                 },
             ));
         }
+        if self.tab_rang_bell(tab) {
+            label = label.push(icons::icon(Icon::Bell, 11.0, tokens.warning));
+        }
         if let Some((_, draft)) = self.tab_rename.as_ref().filter(|(id, _)| *id == tab.id) {
             label = label.push(
                 text_input(tr("Título automático"), draft)
@@ -11433,6 +11450,26 @@ impl OrbitApp {
         let notify_agent_toggle = toggler(self.config.notify_agent_events)
             .size(18)
             .on_toggle(Message::SetNotifyAgentEvents);
+        let bell_segment = |mode: orbit_core::TerminalBell| {
+            button(
+                container(ui_text(tr(mode.label()), tokens).size(12))
+                    .center_x(Length::Shrink)
+                    .padding([0, 4]),
+            )
+            .padding([5, 12])
+            .style(theme::settings_segment_button(
+                self.config.terminal_bell == mode,
+            ))
+            .on_press(Message::SetTerminalBell(mode))
+        };
+        let bell_control = container(
+            row(orbit_core::TerminalBell::ALL
+                .into_iter()
+                .map(|mode| bell_segment(mode).into()))
+            .spacing(2),
+        )
+        .padding(2)
+        .style(theme::settings_segment_track);
         let notify_test = button(ui_text(tr("Testar notificação"), tokens).size(11))
             .padding([4, 9])
             .style(theme::choice_button(false))
@@ -11629,6 +11666,14 @@ impl OrbitApp {
                     tr("Notificar agentes (aguardando/encerrado)"),
                     tr("Aviso quando um agente passa a aguardar você ou é encerrado."),
                     notify_agent_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    tr("Sino do terminal"),
+                    tr("O que fazer quando um programa toca o sino (BEL). Marcar põe um sino na aba que tocou fora de vista; notificar também avisa pelo sistema."),
+                    bell_control.into(),
                     narrow,
                     density,
                     tokens,
@@ -15511,6 +15556,7 @@ impl OrbitApp {
             self.session_inner_bounds.remove(&sid);
             self.agent_trackers.remove(&sid);
             self.notifier.forget(sid);
+            self.bell_marks.remove(&sid);
             for ws in &mut self.workspaces {
                 if ws.remove_session(sid).is_some() {
                     break;
@@ -15796,6 +15842,7 @@ impl OrbitApp {
         for (&sid, term) in &mut self.terminals {
             term.set_focused(Some(sid) == focused_session);
         }
+        self.clear_seen_bells();
     }
 
     /// Depois de cada mensagem: a aba ativa vai para o topo da ordem de uso do workspace
@@ -15994,6 +16041,7 @@ impl OrbitApp {
         let mut exited_sessions = Vec::new();
         let mut finished_commands: Vec<(SessionId, String, StdDuration, Option<i32>)> = Vec::new();
         let mut terminal_notifications: Vec<(SessionId, Option<String>, String)> = Vec::new();
+        let mut bells: Vec<SessionId> = Vec::new();
         // Sessoes em que um pedido de senha ou confirmacao acabou de aparecer.
         let mut credential_prompts: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
@@ -16120,7 +16168,7 @@ impl OrbitApp {
                                     Instant::now(),
                                 );
                             }
-                            TermEvent::Bell => {}
+                            TermEvent::Bell => bells.push(session_id),
                         }
                     }
                 }
@@ -16138,6 +16186,10 @@ impl OrbitApp {
             for reply in term_writebacks {
                 self.write_to_pty(session_id, &reply);
             }
+        }
+
+        for sid in bells {
+            self.ring_bell(sid);
         }
 
         for (sid, title, body) in terminal_notifications {
