@@ -11,6 +11,7 @@ mod closed_tabs;
 mod detached;
 mod first_run;
 mod floating;
+mod suggestions;
 mod vertical_tabs;
 
 use chrono::{DateTime, Timelike as _, Utc};
@@ -467,6 +468,7 @@ pub enum Message {
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
     SetHideSecretsOnScreen(bool),
+    SetPromptSuggestions(bool),
     SetPromptNaturalLanguage(bool),
     SetVerticalTabs(bool),
     SetPanels(orbit_core::PanelVisibility),
@@ -908,6 +910,8 @@ pub struct OrbitApp {
     /// Painel Git: status e diff do repositorio da sessao ativa.
     git: GitPanel,
     history: history_search::HistorySearch,
+    /// Saved command history per workspace, for the gray prompt suggestion.
+    saved_history: suggestions::SavedHistory,
     /// Filtro de linhas da saída de um bloco (ver `block_filter`).
     block_filter: block_filter::BlockFilter,
     global: global_search::GlobalSearch,
@@ -1426,6 +1430,7 @@ impl OrbitApp {
             processes: ProcessPanel::default(),
             git: GitPanel::default(),
             history: history_search::HistorySearch::default(),
+            saved_history: HashMap::new(),
             block_filter: block_filter::BlockFilter::default(),
             global: global_search::GlobalSearch::default(),
             block_ai: BlockAi::default(),
@@ -2549,6 +2554,17 @@ impl OrbitApp {
                     self.config.language = language;
                     crate::i18n::apply_preference(language);
                     self.persist_config();
+                }
+            }
+            Message::SetPromptSuggestions(on) => {
+                if self.config.prompt_suggestions != on {
+                    self.config.prompt_suggestions = on;
+                    self.persist_config();
+                    if !on {
+                        for term in self.terminals.values_mut() {
+                            term.set_ghost_suggestion(None);
+                        }
+                    }
                 }
             }
             Message::SetPromptNaturalLanguage(on) => {
@@ -11748,6 +11764,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let prompt_suggestions_toggle = toggler(self.config.prompt_suggestions)
+            .size(18)
+            .on_toggle(Message::SetPromptSuggestions);
+        let suggestions_block = column![
+            settings_ui::section_title(tr("Sugestões no prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Sugerir comandos do histórico"),
+                tr("Mostra em cinza, depois do cursor, o resto do último comando que começa com o que você digitou, ou, com o prompt vazio, o comando que costuma vir depois do último. A seta para a direita aceita."),
+                prompt_suggestions_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let prompt_ai_toggle = toggler(self.config.prompt_natural_language)
             .size(18)
             .on_toggle(Message::SetPromptNaturalLanguage);
@@ -12104,6 +12136,7 @@ impl OrbitApp {
                 secrets_block,
                 focus_block,
                 keyboard_block,
+                suggestions_block,
                 prompt_ai_block,
                 inherit_block,
                 restore_block,
@@ -16389,6 +16422,9 @@ impl OrbitApp {
 
             for reply in term_writebacks {
                 self.write_to_pty(session_id, &reply);
+            }
+            if !raw_bytes.is_empty() {
+                self.refresh_suggestion(session_id);
             }
         }
 
