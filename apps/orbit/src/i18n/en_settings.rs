@@ -264,6 +264,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Alternar modo blocos", "Toggle blocks mode"),
     ("Bloco anterior", "Previous block"),
     ("Próximo bloco", "Next block"),
+    ("Favoritar ou desfavoritar o bloco selecionado", "Bookmark or unbookmark the selected block"),
+    ("Bloco favorito anterior", "Previous bookmarked block"),
+    ("Próximo bloco favorito", "Next bookmarked block"),
     ("Buscar no terminal", "Search in terminal"),
     ("Compositor de prompt", "Prompt composer"),
     ("Abrir arquivo rápido", "Quick open file"),
@@ -401,4 +404,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Sugerir correção de comando", "Suggest command corrections"),
     ("Quando o shell não acha o programa (\"gti status\"), escreve no prompt o nome mais parecido (\"git status\") sem rodar. Enter roda, Ctrl+U apaga.", "When the shell can't find the program (\"gti status\"), writes the closest name at the prompt (\"git status\") without running it. Enter runs it, Ctrl+U clears it."),
     ("Escreve no prompt o programa mais parecido quando o comando não existe.", "Writes the closest program at the prompt when the command doesn't exist."),
+    ("Abrir endereços orbit://", "Open orbit:// addresses"),
+    ("Deixa Raycast, Alfred e lançadores abrirem pastas e abas no Orbit.", "Lets Raycast, Alfred and launchers open folders and tabs in Orbit."),
+    ("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://open?path=PASTA, orbit://new-tab?cwd=PASTA&text=COMANDO (o comando só fica digitado, sem rodar) e orbit://palette.", "Raycast, Alfred and other launchers open Orbit with orbit://open?path=FOLDER, orbit://new-tab?cwd=FOLDER&text=COMMAND (the command is only typed, never run) and orbit://palette."),
+    ("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://. Disponível no Windows e no Linux.", "Raycast, Alfred and other launchers open Orbit with orbit://. Available on Windows and Linux."),
 ];
