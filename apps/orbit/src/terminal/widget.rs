@@ -1453,6 +1453,8 @@ pub enum BlockAction {
     CopyCommand,
     CopyOutput,
     CopyMarkdown,
+    /// Filtrar as linhas da saída (ver `block_filter`).
+    Filter,
     Rerun,
     /// Marca ou desmarca o bloco como favorito.
     Bookmark,
@@ -1468,6 +1470,7 @@ impl BlockAction {
             Self::CopyCommand => tr("Copiar comando"),
             Self::CopyOutput => tr("Copiar saída"),
             Self::CopyMarkdown => tr("Copiar como Markdown"),
+            Self::Filter => tr("Filtrar saída"),
             Self::Rerun => tr("Reexecutar"),
             Self::Bookmark => tr("Favoritar bloco"),
             Self::More => tr("Mais"),
@@ -1485,14 +1488,29 @@ pub fn block_actions(status: BlockStatus) -> &'static [BlockAction] {
             CopyCommand,
             CopyOutput,
             CopyMarkdown,
+            Filter,
             Rerun,
             Bookmark,
             More,
         ],
-        BlockStatus::Running | BlockStatus::Pending => {
-            &[Stop, CopyCommand, CopyOutput, CopyMarkdown, Bookmark, More]
-        }
-        BlockStatus::Succeeded => &[CopyCommand, CopyOutput, CopyMarkdown, Rerun, Bookmark, More],
+        BlockStatus::Running | BlockStatus::Pending => &[
+            Stop,
+            CopyCommand,
+            CopyOutput,
+            CopyMarkdown,
+            Filter,
+            Bookmark,
+            More,
+        ],
+        BlockStatus::Succeeded => &[
+            CopyCommand,
+            CopyOutput,
+            CopyMarkdown,
+            Filter,
+            Rerun,
+            Bookmark,
+            More,
+        ],
     }
 }
 
@@ -2469,6 +2487,21 @@ fn draw_action_icon(
                 stroke,
             );
         }
+        BlockAction::Filter => {
+            // Funil, como o "filter" do Lucide.
+            frame.stroke(
+                &polyline(&[
+                    (3.0, 4.0),
+                    (21.0, 4.0),
+                    (14.0, 12.5),
+                    (14.0, 19.0),
+                    (10.0, 21.0),
+                    (10.0, 12.5),
+                    (3.0, 4.0),
+                ]),
+                stroke,
+            );
+        }
         BlockAction::CopyOutput => {
             frame.stroke(
                 &Path::rounded_rectangle(
@@ -2925,7 +2958,7 @@ mod tests {
         let actions = block_actions(BlockStatus::Failed(2));
         assert_eq!(actions[0], BlockAction::FixWithAgent);
         let bar = action_bar_rect(1000.0, 100.0, 20.0, actions.len());
-        assert_eq!(bar.width, 8.0 * 28.0 + 4.0);
+        assert_eq!(bar.width, 9.0 * 28.0 + 4.0);
         assert_eq!(bar.height, 32.0);
         assert_eq!(bar.x + bar.width, 1000.0 - ACTION_BAR_RIGHT_INSET);
         assert_eq!(bar.y, 94.0);
@@ -2953,14 +2986,18 @@ mod tests {
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(5)),
-            Some(BlockAction::Rerun)
+            Some(BlockAction::Filter)
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(6)),
-            Some(BlockAction::Bookmark)
+            Some(BlockAction::Rerun)
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(7)),
+            Some(BlockAction::Bookmark)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(8)),
             Some(BlockAction::More)
         );
         // Bar padding, above the bar and left of it are not buttons.
@@ -2986,6 +3023,7 @@ mod tests {
                 BlockAction::CopyCommand,
                 BlockAction::CopyOutput,
                 BlockAction::CopyMarkdown,
+                BlockAction::Filter,
                 BlockAction::Rerun,
                 BlockAction::Bookmark,
                 BlockAction::More
