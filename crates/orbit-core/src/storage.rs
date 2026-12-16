@@ -112,6 +112,9 @@ pub struct AppConfig {
     /// Native notification when a terminal agent starts waiting for you or exits.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub notify_agent_events: bool,
+    /// What the terminal bell (`BEL`, `\x07`) does (Settings > Notifications). Off by default.
+    #[serde(default, skip_serializing_if = "TerminalBell::is_default")]
+    pub terminal_bell: TerminalBell,
     /// Prevent idle system sleep while an agent or a long command runs.
     #[serde(default, skip_serializing_if = "KeepAwakeMode::is_default")]
     pub keep_awake: KeepAwakeMode,
@@ -119,6 +122,10 @@ pub struct AppConfig {
     /// (Settings > Terminal). On by default; off keeps the legacy encoding.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub kitty_keyboard: bool,
+    /// Pressing Enter on a prompt line that starts with `# ` asks the AI for a shell
+    /// command instead of running the line (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_natural_language: bool,
     /// Preferred terminal cursor shape (Settings > Terminal). Programs may
     /// still request another shape temporarily (DECSCUSR).
     #[serde(default, skip_serializing_if = "TerminalCursorStyle::is_default")]
@@ -285,6 +292,36 @@ impl KeepAwakeMode {
     }
 }
 
+/// What Orbit does when a program rings the terminal bell (`BEL`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalBell {
+    /// Ignore the bell (the behavior before this option existed).
+    #[default]
+    Off,
+    /// Mark the tab with a bell until it is seen.
+    Mark,
+    /// Mark the tab and send a native notification when the tab is not in view.
+    Notify,
+}
+
+impl TerminalBell {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Mark, Self::Notify];
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Off
+    }
+
+    /// Portuguese label; the UI translates it at display time.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Ignorar",
+            Self::Mark => "Marcar a aba",
+            Self::Notify => "Marcar e notificar",
+        }
+    }
+}
+
 /// Preferred terminal cursor shape (Settings > Terminal).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -384,7 +421,9 @@ impl Default for AppConfig {
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_natural_language: false,
             notify_agent_events: true,
+            terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::default(),
             keep_awake: KeepAwakeMode::OnAc,
@@ -1231,6 +1270,22 @@ pub fn atomic_write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_bell_is_off_by_default_and_round_trips() {
+        assert_eq!(AppConfig::default().terminal_bell, TerminalBell::Off);
+        let config = AppConfig {
+            terminal_bell: TerminalBell::Notify,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("terminal_bell = \"notify\""), "{text}");
+        let back: AppConfig = toml::from_str(&text).unwrap();
+        assert_eq!(back.terminal_bell, TerminalBell::Notify);
+        assert!(!toml::to_string(&AppConfig::default())
+            .unwrap()
+            .contains("terminal_bell"));
+    }
     use chrono::Duration;
     use uuid::Uuid;
 
@@ -1606,7 +1661,9 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: false,
+            prompt_natural_language: false,
             notify_agent_events: true,
+            terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::MultipleTabs,
             keep_awake: KeepAwakeMode::Always,
@@ -1690,7 +1747,9 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_natural_language: false,
             notify_agent_events: true,
+            terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::Never,
             keep_awake: KeepAwakeMode::OnAc,
