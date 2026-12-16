@@ -208,6 +208,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: A,
+            label: "Ligaduras",
+            description: "Junta => != -> em um só desenho no terminal.",
+            keywords: "ligadura ligaduras ligatures font fonte fira code cascadia jetbrains",
+        },
+        E {
+            section: A,
             label: "Fonte do terminal",
             description: "Fonte monoespaçada do terminal e do editor.",
             keywords: "font fonte jetbrains mono tamanho",
@@ -512,6 +518,7 @@ pub enum Message {
     SetKeepAwake(KeepAwakeMode),
     SetCursorStyle(TerminalCursorStyle),
     SetCursorBlink(bool),
+    SetFontLigatures(bool),
     SetPasteConfirm(PasteConfirmMode),
     SetFocusFollowsMouse(bool),
     SetKittyKeyboard(bool),
@@ -2616,6 +2623,13 @@ impl OrbitApp {
                 if self.config.cursor_style != style {
                     self.config.cursor_style = style;
                     self.cursor_blink_visible = true;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::SetFontLigatures(on) => {
+                if self.config.font_ligatures != on {
+                    self.config.font_ligatures = on;
                     self.persist_config();
                     self.apply_config_live(false);
                 }
@@ -11636,6 +11650,17 @@ impl OrbitApp {
                     density,
                     tokens,
                 ),
+                settings_ui::settings_row(
+                    tr("Ligaduras"),
+                    tr("Junta => != -> e outras sequências em um só desenho no terminal, quando a fonte tem ligaduras (JetBrains Mono, Fira Code, Cascadia Code)."),
+                    toggler(self.config.font_ligatures)
+                        .size(18)
+                        .on_toggle(Message::SetFontLigatures)
+                        .into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
                 container(font_preview).padding([14, 0]).into(),
             ]),
         ];
@@ -13425,6 +13450,7 @@ impl OrbitApp {
             Command::ToggleBlocksMode => self.toggle_blocks_mode(),
             Command::ShareTabByLink => return self.share_active_tab_by_link(),
             Command::StopSharingTab => return self.stop_sharing_active_tab(),
+            Command::EnableShellBlocksHere => self.enable_shell_blocks_here(),
             Command::SelectPrevBlock => {
                 if let Some(sid) = self.active_session_id() {
                     self.block_notice = None;
@@ -15292,6 +15318,38 @@ impl OrbitApp {
             .get(&session_id)
             .copied()
             .unwrap_or(self.default_display_mode)
+    }
+
+    /// Liga os blocos no shell que roda agora na aba (SSH, `docker exec`, `bash` dentro de
+    /// outro shell): digita uma linha que instala os marcadores OSC 133 nele, sem gravar
+    /// arquivo nenhum do outro lado.
+    fn enable_shell_blocks_here(&mut self) {
+        let Some(sid) = self.active_session_id() else {
+            return;
+        };
+        if self.is_agent_session(sid) {
+            self.block_notice = Some(tr("Os blocos valem só para abas de terminal.").to_string());
+            return;
+        }
+        let Some(pty) = self.ptys.get(&sid) else {
+            return;
+        };
+        let mut line = orbit_pty::remote_integration_command(tr(
+            "Orbit: este shell não é bash nem zsh, então os blocos não foram ligados.",
+        ));
+        line.push('\r');
+        let _ = pty.write_bytes(line.as_bytes());
+        if !self.session_display_mode(sid).is_blocks() {
+            self.session_display_modes.insert(sid, DisplayMode::Blocks);
+            if let Some(term) = self.terminals.get_mut(&sid) {
+                term.invalidate_cache();
+            }
+            self.persist_state();
+        }
+        self.block_notice = Some(
+            tr("Blocos ligados neste shell (bash ou zsh). O próximo comando já vira um bloco.")
+                .to_string(),
+        );
     }
 
     fn toggle_blocks_mode(&mut self) {

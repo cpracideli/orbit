@@ -39,6 +39,7 @@ pub enum Command {
     ToggleBlocksMode,
     ShareTabByLink,
     StopSharingTab,
+    EnableShellBlocksHere,
     SelectPrevBlock,
     SelectNextBlock,
     ToggleBlockBookmark,
@@ -428,6 +429,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Blocks",
         shortcut: Some("Ctrl+Shift+B"),
         keywords: "toggle blocks mode raw warp modo cru blocos",
+    },
+    StaticCommand {
+        command: Command::EnableShellBlocksHere,
+        title: "Ligar blocos neste shell (SSH, docker, subshell)",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "warpify ssh remoto remote docker exec kubectl subshell bash zsh blocos blocks integracao integration servidor server",
     },
     StaticCommand {
         command: Command::SelectPrevBlock,
