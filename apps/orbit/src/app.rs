@@ -69,6 +69,7 @@ use crate::block_ai::{self, BlockAi};
 use crate::block_filter;
 use crate::browser::{BrowserRoute, BrowserState, NativeBrowser, WEBVIEW2_MISSING_NOTICE};
 use crate::close_guard::{self, CloseChoice};
+use crate::command_correction;
 use crate::composer::{self, ComposerState};
 use crate::composer_vim::{self, VimMode};
 use crate::density::DensityMetrics;
@@ -299,6 +300,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Sugerir correção de comando",
+            description: "Escreve no prompt o programa mais parecido quando o comando não existe.",
+            keywords: "correcao corrigir typo erro digitacao comando nao encontrado 127 did you mean",
+        },
+        E {
+            section: T,
             label: "Cabeçalho fixo do bloco ao rolar",
             description: "Comando do bloco preso no topo ao rolar a saída.",
             keywords: "sticky cabecalho fixo rolagem scroll bloco comando",
@@ -497,6 +504,7 @@ pub enum Message {
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
     SetComposerVim(bool),
+    SetCommandCorrections(bool),
     /// Opacidade da janela em porcentagem (50 a 100).
     SetWindowOpacity(f32),
     SetPromptChips(bool),
@@ -1048,6 +1056,10 @@ pub struct OrbitApp {
     session_counter: usize,
     default_display_mode: DisplayMode,
     block_notice: Option<String>,
+    /// Programas do PATH para a correção de comandos, com a hora da leitura.
+    path_commands: Option<(Instant, Vec<String>)>,
+    /// Correção à espera do próximo prompt de cada sessão.
+    pending_corrections: HashMap<SessionId, (String, Instant)>,
     /// Texto do aviso de `config.toml` rejeitado, para limpar só esse aviso quando o arquivo
     /// volta a ser válido. Comparar com o texto exibido não depende do idioma da mensagem.
     config_error_notice: Option<String>,
@@ -1556,6 +1568,8 @@ impl OrbitApp {
             session_counter,
             default_display_mode: DisplayMode::Blocks,
             block_notice: None,
+            path_commands: None,
+            pending_corrections: HashMap::new(),
             config_error_notice: None,
             broadcast_tab: None,
             update_available: None,
@@ -2591,7 +2605,10 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
-            Message::CompactIdleScrollback => self.compact_idle_scrollback(),
+            Message::CompactIdleScrollback => {
+                self.compact_idle_scrollback();
+                return self.expire_remote_shares();
+            }
             Message::OpenFullScrollback(sid) => return self.open_full_scrollback(sid),
             Message::SetGlobalHotkey(on) => {
                 if self.config.global_hotkey != on {
@@ -2723,6 +2740,15 @@ impl OrbitApp {
                     self.config.composer_vim = on;
                     self.persist_config();
                     self.composer.vim = composer_vim::VimState::default();
+                }
+            }
+            Message::SetCommandCorrections(on) => {
+                if self.config.command_corrections != on {
+                    self.config.command_corrections = on;
+                    self.persist_config();
+                    if !on {
+                        self.pending_corrections.clear();
+                    }
                 }
             }
             Message::SetWindowOpacity(pct) => {
@@ -2980,6 +3006,9 @@ impl OrbitApp {
                 }
                 if let Some((device_id, message)) = protocol_message {
                     tasks.push(self.handle_remote_message(device_id, message));
+                }
+                if let Some(ready) = self.remote.take_share_ready() {
+                    tasks.push(self.on_share_link_ready(ready));
                 }
                 return Task::batch(tasks);
             }
@@ -12122,6 +12151,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let corrections_toggle = toggler(self.config.command_corrections)
+            .size(18)
+            .on_toggle(Message::SetCommandCorrections);
+        let corrections_block = column![
+            settings_ui::section_title(tr("Comando não encontrado"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Sugerir correção de comando"),
+                tr("Quando o shell não acha o programa (\"gti status\"), escreve no prompt o nome mais parecido (\"git status\") sem rodar. Enter roda, Ctrl+U apaga."),
+                corrections_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let prompt_chips_toggle = toggler(self.config.prompt_chips)
             .size(18)
             .on_toggle(Message::SetPromptChips);
@@ -12557,6 +12602,7 @@ impl OrbitApp {
                 paste_block,
                 blocks_scroll_block,
                 composer_block,
+                corrections_block,
                 prompt_chips_block,
                 secrets_block,
                 focus_block,
@@ -13489,6 +13535,9 @@ impl OrbitApp {
                 self.persist_state();
             }
             Command::ToggleBlocksMode => self.toggle_blocks_mode(),
+            Command::ShareTabByLink => return self.share_active_tab_by_link(),
+            Command::StopSharingTab => return self.stop_sharing_active_tab(),
+            Command::EnableShellBlocksHere => self.enable_shell_blocks_here(),
             Command::SelectPrevBlock => {
                 if let Some(sid) = self.active_session_id() {
                     self.block_notice = None;
@@ -14714,7 +14763,139 @@ impl OrbitApp {
         }
     }
 
+    /// Pede um link de uso único para outra pessoa acompanhar a aba ativa, só lendo.
+    fn share_active_tab_by_link(&mut self) -> Task<Message> {
+        let Some(sid) = self.active_session_id() else {
+            return Task::none();
+        };
+        if self.is_agent_session(sid) || !self.ptys.contains_key(&sid) {
+            self.block_notice =
+                Some(tr("Só dá para compartilhar uma aba de terminal aberta.").to_string());
+            return Task::none();
+        }
+        let title = self
+            .session_titles
+            .get(&sid)
+            .cloned()
+            .or_else(|| self.session_ref(sid).map(|s| s.title.clone()))
+            .unwrap_or_default();
+        self.remote
+            .update(
+                crate::remote::RemoteMsg::RequestShare {
+                    session_id: sid.to_string(),
+                    title,
+                },
+                Vec::new,
+            )
+            .map(Message::Remote)
+            .chain(self.take_share_ready_task())
+    }
+
+    fn take_share_ready_task(&mut self) -> Task<Message> {
+        match self.remote.take_share_ready() {
+            Some(ready) => self.on_share_link_ready(ready),
+            None => Task::none(),
+        }
+    }
+
+    fn on_share_link_ready(
+        &mut self,
+        ready: Result<crate::remote::ShareOffer, String>,
+    ) -> Task<Message> {
+        match ready {
+            Ok(share) => {
+                let minutes = (share.offer.expires_at - Utc::now()).num_minutes().max(1);
+                self.block_notice = Some(trf(
+                    "Link de \"{title}\" copiado. Mande para uma pessoa: vale uma vez, precisa ser aberto em {minutes} min e mostra só esta aba, sem digitar, por até {hours} h. Ctrl+K > Parar de compartilhar encerra antes.",
+                    &[
+                        ("title", &share.title),
+                        ("minutes", &minutes),
+                        ("hours", &crate::remote::SHARE_DURATION_HOURS),
+                    ],
+                ));
+                iced::clipboard::write(share.link())
+            }
+            Err(err) => {
+                self.block_notice = Some(err);
+                Task::none()
+            }
+        }
+    }
+
+    fn stop_sharing_active_tab(&mut self) -> Task<Message> {
+        let Some(sid) = self.active_session_id() else {
+            return Task::none();
+        };
+        let key = sid.to_string();
+        if !self.remote.is_shared(&key) {
+            self.block_notice = Some(tr("Esta aba não está compartilhada.").to_string());
+            return Task::none();
+        }
+        self.block_notice = Some(
+            tr("Compartilhamento encerrado: o link não vale mais e o convidado saiu.").to_string(),
+        );
+        self.remote
+            .update(crate::remote::RemoteMsg::StopShare(key), Vec::new)
+            .map(Message::Remote)
+    }
+
+    /// Revoga convidados com prazo vencido ou cuja aba fechou.
+    fn expire_remote_shares(&mut self) -> Task<Message> {
+        let alive: HashSet<String> = self.ptys.keys().map(|id| id.to_string()).collect();
+        self.remote
+            .expire_shares(|sid| alive.contains(sid))
+            .map(Message::Remote)
+    }
+
+    /// Pedido de um convidado que entrou por link: só vê a aba compartilhada e não digita.
+    fn handle_guest_message(
+        &mut self,
+        device_id: String,
+        grant: crate::remote::ShareGrant,
+        message: RemoteMessage,
+    ) -> Task<Message> {
+        let session = grant
+            .session_id
+            .parse::<SessionId>()
+            .ok()
+            .filter(|id| self.ptys.contains_key(id));
+        if grant.expires_at <= Utc::now() || session.is_none() {
+            return self.expire_remote_shares();
+        }
+        match crate::remote::guest_decision(&message, &grant.session_id) {
+            crate::remote::GuestDecision::Allow => {
+                self.handle_remote_message_unchecked(device_id, message)
+            }
+            crate::remote::GuestDecision::FilteredWorkspaces => {
+                let workspaces = crate::remote::guest_workspace_summaries(
+                    &self.workspaces,
+                    &grant.session_id,
+                    |id| self.agent_trackers.get(&id).map(AgentStateMachine::status),
+                );
+                self.send_remote_message(device_id, RemoteMessage::Workspaces { workspaces })
+            }
+            crate::remote::GuestDecision::Deny => self.send_remote_message(
+                device_id,
+                RemoteMessage::Error {
+                    code: orbit_core::remote::error_codes::READ_ONLY.to_string(),
+                    message: "This link only shows one tab, read-only.".to_string(),
+                },
+            ),
+        }
+    }
+
     fn handle_remote_message(
+        &mut self,
+        device_id: String,
+        message: RemoteMessage,
+    ) -> Task<Message> {
+        if let Some(grant) = self.remote.guest_grant(&device_id).cloned() {
+            return self.handle_guest_message(device_id, grant, message);
+        }
+        self.handle_remote_message_unchecked(device_id, message)
+    }
+
+    fn handle_remote_message_unchecked(
         &mut self,
         device_id: String,
         message: RemoteMessage,
@@ -15224,6 +15405,38 @@ impl OrbitApp {
             .get(&session_id)
             .copied()
             .unwrap_or(self.default_display_mode)
+    }
+
+    /// Liga os blocos no shell que roda agora na aba (SSH, `docker exec`, `bash` dentro de
+    /// outro shell): digita uma linha que instala os marcadores OSC 133 nele, sem gravar
+    /// arquivo nenhum do outro lado.
+    fn enable_shell_blocks_here(&mut self) {
+        let Some(sid) = self.active_session_id() else {
+            return;
+        };
+        if self.is_agent_session(sid) {
+            self.block_notice = Some(tr("Os blocos valem só para abas de terminal.").to_string());
+            return;
+        }
+        let Some(pty) = self.ptys.get(&sid) else {
+            return;
+        };
+        let mut line = orbit_pty::remote_integration_command(tr(
+            "Orbit: este shell não é bash nem zsh, então os blocos não foram ligados.",
+        ));
+        line.push('\r');
+        let _ = pty.write_bytes(line.as_bytes());
+        if !self.session_display_mode(sid).is_blocks() {
+            self.session_display_modes.insert(sid, DisplayMode::Blocks);
+            if let Some(term) = self.terminals.get_mut(&sid) {
+                term.invalidate_cache();
+            }
+            self.persist_state();
+        }
+        self.block_notice = Some(
+            tr("Blocos ligados neste shell (bash ou zsh). O próximo comando já vira um bloco.")
+                .to_string(),
+        );
     }
 
     fn toggle_blocks_mode(&mut self) {
@@ -16801,6 +17014,7 @@ impl OrbitApp {
         let mut bells: Vec<SessionId> = Vec::new();
         // Sessoes em que um pedido de senha ou confirmacao acabou de aparecer.
         let mut credential_prompts: Vec<SessionId> = Vec::new();
+        // Sessoes cujo prompt acabou de ficar pronto (OSC 133 B).
         let mut prompt_ready: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
@@ -16972,7 +17186,7 @@ impl OrbitApp {
             }
         }
 
-        for sid in prompt_ready {
+        for sid in prompt_ready.iter().copied() {
             self.type_deep_link_text(sid);
         }
         for sid in credential_prompts {
@@ -16990,6 +17204,12 @@ impl OrbitApp {
             ) {
                 crate::notify::deliver(n);
             }
+            if code == Some(command_correction::NOT_FOUND_EXIT_CODE) {
+                self.prepare_command_correction(sid);
+            }
+        }
+        for sid in prompt_ready {
+            self.type_command_correction(sid);
         }
 
         // Shell panes close automatically on exit; agent sessions stay open with Exited status.
@@ -20772,6 +20992,62 @@ impl OrbitApp {
 
     fn active_session_id(&self) -> Option<SessionId> {
         self.active_tabs().and_then(TabManager::active_session)
+    }
+
+    /// Guarda a correção de um comando que o shell não achou, para escrever no próximo prompt.
+    fn prepare_command_correction(&mut self, sid: SessionId) {
+        if !self.config.command_corrections || self.is_agent_session(sid) {
+            return;
+        }
+        // O texto digitado fica nos blocos do terminal (o bloco da sessão só tem o resumo).
+        let Some(command) = self
+            .terminals
+            .get(&sid)
+            .and_then(|t| t.blocks().blocks().last())
+            .filter(|b| b.exit_code == Some(command_correction::NOT_FOUND_EXIT_CODE))
+            .map(|b| b.command.clone())
+        else {
+            return;
+        };
+        let now = Instant::now();
+        let stale = self
+            .path_commands
+            .as_ref()
+            .is_none_or(|(at, _)| now.duration_since(*at) > StdDuration::from_secs(300));
+        if stale {
+            self.path_commands = Some((now, command_correction::path_executables()));
+        }
+        let known = self
+            .path_commands
+            .as_ref()
+            .map(|(_, names)| names.as_slice())
+            .unwrap_or_default();
+        let history: Vec<String> = self
+            .terminals
+            .values()
+            .flat_map(|t| t.blocks().blocks())
+            .filter(|b| b.exit_code == Some(0))
+            .map(|b| b.command.clone())
+            .collect();
+        if let Some(fixed) = command_correction::suggest(&command, known, &history) {
+            let fixed: String = fixed.chars().filter(|c| !c.is_control()).collect();
+            self.pending_corrections.insert(sid, (fixed, now));
+        }
+    }
+
+    /// Escreve a correção pendente no prompt recém-aberto, sem Enter.
+    fn type_command_correction(&mut self, sid: SessionId) {
+        let Some((fixed, at)) = self.pending_corrections.remove(&sid) else {
+            return;
+        };
+        if at.elapsed() > StdDuration::from_secs(3) || !self.ptys.contains_key(&sid) {
+            return;
+        }
+        self.write_to_pty(sid, fixed.as_bytes());
+        self.block_notice = Some(trf(
+            "Comando não encontrado. Deixei \"{command}\" no prompt: Enter roda, Ctrl+U apaga.",
+            &[("command", &fixed)],
+        ));
     }
 
     fn session_ref(&self, id: SessionId) -> Option<&Session> {

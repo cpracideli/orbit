@@ -99,6 +99,10 @@ pub struct AppConfig {
     /// Vim normal/insert modes in the prompt composer (Settings > Terminal). Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub composer_vim: bool,
+    /// After "command not found" (exit 127), write the closest program name at the
+    /// prompt without running it (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub command_corrections: bool,
     /// Opacidade da janela principal (`0.5..=1.0`; 1.0 = opaca). Abaixo de 1.0 a janela
     /// e criada transparente; mudar de opaca para transparente pede reiniciar o Orbit.
     #[serde(default = "default_window_opacity", skip_serializing_if = "is_one")]
@@ -455,6 +459,7 @@ impl Default for AppConfig {
             always_show_block_actions: false,
             sticky_command_header: true,
             composer_vim: false,
+            command_corrections: false,
             window_opacity: 1.0,
             prompt_chips: false,
             hide_secrets_on_screen: false,
@@ -1760,6 +1765,7 @@ host = "-oProxyCommand=x"
             always_show_block_actions: true,
             sticky_command_header: true,
             composer_vim: false,
+            command_corrections: false,
             window_opacity: 1.0,
             prompt_chips: false,
             hide_secrets_on_screen: false,
@@ -1852,6 +1858,7 @@ host = "-oProxyCommand=x"
             always_show_block_actions: false,
             sticky_command_header: true,
             composer_vim: false,
+            command_corrections: false,
             window_opacity: 1.0,
             prompt_chips: false,
             hide_secrets_on_screen: false,

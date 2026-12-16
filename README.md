@@ -27,6 +27,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Prompt suggestions (Settings > Terminal, off by default): gray text after the cursor completes the latest command from the workspace history that starts with what you typed, or, on an empty prompt, offers the command that usually follows the last one; the right arrow accepts it. Under fish, only the empty-prompt suggestion is shown, since fish completes as you type.
 - Prompt context chips (Settings > Terminal > Prompt context, off by default): the shell folder and Git branch show at the right of the prompt line and hide when the typed command gets close.
 - Bookmarked blocks: the star on the block action bar (or the palette command "Bookmark or unbookmark the selected block") marks a block with a star; "Next bookmarked block" and "Previous bookmarked block" in the palette jump between them. Bookmarks are saved with the block history.
+- Blocks in shells Orbit did not start (SSH sessions, `docker exec`, `kubectl exec`, a `bash` inside another shell): `Ctrl+K` > "Turn on blocks in this shell" types one line that installs the OSC 133 markers in the running bash or zsh, without writing any file on the other side.
 
 ### Tabs, splits, and workspaces
 
@@ -81,6 +82,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
 - Terminal bell (`BEL`), off by default: Settings > Notifications > "Terminal bell" can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
 - Update check against GitHub Releases, with in-app download and install on Windows (disable with `ORBIT_NO_UPDATE_CHECK`).
+- `orbit://` addresses for Raycast, Alfred, PowerToys Run, Flow Launcher, and other launchers (off by default; Settings > Terminal > Window > "Open orbit:// addresses" registers Orbit as the handler on Windows and Linux): `orbit://open?path=<folder>` opens or creates the workspace for that folder, `orbit://new-tab?cwd=<folder>&text=<command>` opens a tab there and types the command at the prompt without running it, and `orbit://palette` opens the command palette. A second `orbit` launch hands the address to the running window over a local, token-protected socket; `orbit <folder>` also opens that folder.
 
 ### Themes and appearance
 
@@ -89,6 +91,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Keyboard `Tab` / `Shift+Tab` field navigation across Settings, snippet forms, and Project Links.
 - Theme from an image: Settings > Appearance > Background image > "Create theme from these colors", or the palette command "Create theme from an image...", builds a new light or dark theme from the image's main and most vivid colors (text kept at WCAG AA contrast), saves it in `themes/` and applies it.
 - Window opacity: Settings > Appearance > Transparency > "Window opacity" (50% to 100%, `window_opacity` in `config.toml`, default opaque) lets the desktop show through behind Orbit. Going from opaque to transparent needs a restart; on Linux it needs a window compositor. Not available on Windows yet, because the graphics backend only offers opaque windows there.
+- Optional font ligatures in the terminal (Settings > Appearance > Fonts > Ligatures, off by default): with a ligature font such as the embedded JetBrains Mono, Fira Code, or Cascadia Code, sequences like `=>`, `<=`, and `===` are drawn as one glyph while keeping the cell grid.
 - `config.toml` is reloaded automatically; an invalid file keeps the previous configuration.
 - Comfortable or compact density, embedded Inter and JetBrains Mono fonts, vector icons, and no emojis.
 
@@ -96,6 +99,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 - Follow and control sessions from a phone through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305). The desktop only makes outbound connections, over `ws://` or TLS `wss://` (rustls, no OpenSSL).
 - Installable mobile web app served by `orbit-relay`: QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
+- Share one tab by link, read only: Command Palette > "Share this tab by link (read-only)" copies a one-time pairing link (same end-to-end encryption) that opens the mobile web app on just that tab. The guest can watch but not type, cannot see other tabs or agents, and loses access after 8 hours, when the tab closes, or with "Stop sharing this tab". Needs Orbit Remote connected. See [docs/REMOTE.md](docs/REMOTE.md#compartilhar-uma-aba-por-link).
 
 ## Keyboard shortcuts
 
@@ -116,6 +120,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - **Notes**: `[[note#section]]` shows a section indicator instead of scrolling to the heading, and vaults refresh on open, save, or manual refresh rather than through a file watcher.
 - **Auto-update**: in-app install is Windows only.
 - **Window opacity**: not available on Windows (the graphics backend only offers opaque windows there); on Linux it needs a window compositor.
+- **Font ligatures**: Iced 0.13 splits text at Unicode line-break opportunities before shaping, so `=>`, `<=`, `>=`, `==`, and `===` join, but `!=`, `->`, and `|>` stay separate.
 - **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
 - **Orbit Remote**: relay state (pairings, push subscriptions) is held in memory only. See [docs/REMOTE.md](docs/REMOTE.md).
 

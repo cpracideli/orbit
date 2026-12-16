@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.63.0] - 2026-12-16
+
+### Added
+- **Blocos em SSH, docker e subshells**: `Ctrl+K` > "Ligar blocos neste shell" digita uma linha que instala os marcadores OSC 133 no bash ou zsh em execucao (sessao SSH, `docker exec`, `kubectl exec`, subshell), sem gravar arquivo do outro lado. fish e PowerShell remotos recebem um aviso.
+- **Compartilhar aba por link (so leitura)**: com o Orbit Remote conectado, "Compartilhar esta aba por link (so leitura)" na paleta copia um link de uso unico, com a mesma criptografia ponta a ponta. O convidado ve so aquela aba, sem digitar nem ver outras abas ou agentes, e perde o acesso em 8 horas, quando a aba fecha ou com "Parar de compartilhar esta aba".
+
+## [0.62.0] - 2026-12-16
+
+### Added
+- **Enderecos orbit:// para lancadores**: com Configuracoes > Terminal > Janela > "Abrir enderecos orbit://" ligado (desligado por padrao), Raycast, Alfred, PowerToys Run e Flow Launcher abrem o Orbit com `orbit://open?path=PASTA`, `orbit://new-tab?cwd=PASTA&text=COMANDO` (o comando so fica digitado, sem rodar) e `orbit://palette`. Uma segunda execucao do `orbit` entrega o endereco a janela aberta por um socket local protegido por token.
+- **Ligaduras de fonte no terminal**: Configuracoes > Aparencia > Fontes > Ligaduras (desligado por padrao) desenha `=>`, `<=` e `===` como um so desenho, sem sair da grade de colunas. `!=`, `->` e `|>` ainda ficam separados por limite do Iced 0.13.
+
 ## [0.61.0] - 2026-12-16
 
 ### Added
