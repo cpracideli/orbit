@@ -83,7 +83,6 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 - Follow and control sessions from a phone through an end-to-end encrypted relay (X25519, HKDF-SHA256, ChaCha20-Poly1305). The desktop only makes outbound connections, over `ws://` or TLS `wss://` (rustls, no OpenSSL).
 - Installable mobile web app served by `orbit-relay`: QR pairing (live camera via jsQR, works on iPhone Safari, or a photo of the QR) or code pairing, terminal with touch keys and composer, approvals, agent start, orchestrator graph, and Web Push notifications. See [docs/REMOTE.md](docs/REMOTE.md).
-- Share one tab by link, read only: Command Palette > "Share this tab by link (read-only)" copies a one-time pairing link (same end-to-end encryption) that opens the mobile web app on just that tab. The guest can watch but not type, cannot see other tabs or agents, and loses access after 8 hours, when the tab closes, or with "Stop sharing this tab". Needs Orbit Remote connected. See [docs/REMOTE.md](docs/REMOTE.md#compartilhar-uma-aba-por-link).
 
 ## Keyboard shortcuts
 
