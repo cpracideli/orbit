@@ -165,6 +165,8 @@ pub struct TerminalAppearance {
     pub always_show_block_actions: bool,
     /// Pin the command of the block at the top of the viewport while its output scrolls.
     pub sticky_command_header: bool,
+    /// Draw the context chips (folder and Git branch) at the right of the prompt.
+    pub prompt_chips: bool,
     /// Preferred cursor shape; a program may override it via DECSCUSR.
     pub cursor_style: TerminalCursorStyle,
     /// Blink the cursor while the pane is focused.
@@ -189,6 +191,7 @@ impl TerminalAppearance {
             density: DensityMetrics::for_density(config.block_density),
             always_show_block_actions: config.always_show_block_actions,
             sticky_command_header: config.sticky_command_header,
+            prompt_chips: config.prompt_chips,
             cursor_style: config.cursor_style,
             cursor_blink: config.cursor_blink,
             cursor_blink_visible: true,
@@ -267,6 +270,14 @@ pub struct TerminalSession {
     graphics: kitty::KittyGraphics,
     /// Seleção rápida por teclado aberta (Ctrl+Shift+Space): rótulos sobre os alvos visíveis.
     quick_select: Option<QuickSelectState>,
+    /// Chips de contexto (pasta e branch do Git) à direita do prompt.
+    prompt_chips: Vec<PromptChip>,
+}
+
+/// Um chip de contexto desenhado na linha do prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptChip {
+    pub text: String,
 }
 
 /// Rótulos da seleção rápida e as letras já digitadas.
@@ -314,6 +325,7 @@ impl TerminalSession {
             apc: kitty::ApcFilter::default(),
             graphics: kitty::KittyGraphics::default(),
             quick_select: None,
+            prompt_chips: Vec::new(),
         }
     }
 
@@ -972,6 +984,33 @@ impl TerminalSession {
         };
         let one = encode_key(&key, TermModifiers::NONE, None, self.emulator.mode())?;
         Some(one.repeat(steps.unsigned_abs() as usize))
+    }
+
+    pub fn prompt_chips(&self) -> &[PromptChip] {
+        &self.prompt_chips
+    }
+
+    /// Troca os chips do prompt; redesenha só quando mudaram.
+    pub fn set_prompt_chips(&mut self, chips: Vec<PromptChip>) {
+        if self.prompt_chips != chips {
+            self.prompt_chips = chips;
+            self.cache.clear();
+        }
+    }
+
+    /// Linha da tela (viewport) onde o usuário digita o comando, enquanto o prompt está
+    /// ativo: sem comando rodando, fora da tela alternativa e sem rolar para o histórico.
+    pub fn prompt_cursor_row(&self) -> Option<usize> {
+        if self.is_alt_screen()
+            || self.emulator.display_offset() != 0
+            || self.has_running_block()
+            || self.blocks.prompt_input_start().is_none()
+        {
+            return None;
+        }
+        let (top, bottom) = self.emulator.viewport_abs_line_range();
+        let line = self.emulator.cursor_abs_line();
+        (line >= top && line < bottom).then(|| (line - top) as usize)
     }
 
     pub fn clear(&mut self) {
