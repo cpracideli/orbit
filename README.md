@@ -78,7 +78,6 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Keyboard `Tab` / `Shift+Tab` field navigation across Settings, snippet forms, and Project Links.
 - `config.toml` is reloaded automatically; an invalid file keeps the previous configuration.
 - Comfortable or compact density, embedded Inter and JetBrains Mono fonts, vector icons, and no emojis.
-- Optional font ligatures in the terminal (Settings > Appearance > Fonts > Ligatures, off by default): with a ligature font such as the embedded JetBrains Mono, Fira Code, or Cascadia Code, sequences like `=>`, `<=`, and `===` are drawn as one glyph while keeping the cell grid.
 
 ### Orbit Remote
 
