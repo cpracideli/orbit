@@ -11,6 +11,8 @@ mod closed_tabs;
 mod detached;
 mod first_run;
 mod floating;
+mod launch_configs;
+mod suggestions;
 mod vertical_tabs;
 
 use chrono::{DateTime, Timelike as _, Utc};
@@ -75,6 +77,7 @@ use crate::editor::{
     WorkspaceFileEntry,
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
+use crate::external_editor::{self, ExternalEditor};
 use crate::git_blame;
 use crate::git_panel::{self, GitPanel};
 use crate::global_search;
@@ -86,6 +89,7 @@ use crate::links::{
     file_in_workspace, file_uri_path, is_blocked_link_scheme, normalize_web_url, open_url,
     open_url_after_confirmation, suspicious_hyperlink, suspicious_link, SuspiciousLink,
 };
+use crate::note_cells;
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
     state_color, GraphCanvas, GraphView, OrchestratorState, Phase, ProviderPick, RunnerConfig,
@@ -465,6 +469,9 @@ pub enum Message {
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
+    SetHideSecretsOnScreen(bool),
+    SetPromptSuggestions(bool),
+    SetPromptNaturalLanguage(bool),
     SetVerticalTabs(bool),
     SetPanels(orbit_core::PanelVisibility),
     SetUiLanguage(orbit_core::UiLanguage),
@@ -684,6 +691,7 @@ pub enum Message {
     TabRenameCancel,
     ExplorerDelete(PathBuf),
     ExplorerOpenTerminalAt(PathBuf),
+    ExplorerOpenInExternalEditor(PathBuf),
 
     // Smart Links & Project Links
     OpenProjectLinksModal,
@@ -752,6 +760,8 @@ pub enum Message {
     NotesOpenInEditorTab(PathBuf),
     NotesOpenInObsidian,
     NotesMarkdownLinkClicked(markdown::Url),
+    /// Command of a note's shell block: run it (`true`) or type it at the prompt.
+    NotesRunCommand(String, bool),
     NotesOpenProjectNote,
     NotesOpenDailyNote,
     NotesBeginCreate,
@@ -904,6 +914,8 @@ pub struct OrbitApp {
     /// Painel Git: status e diff do repositorio da sessao ativa.
     git: GitPanel,
     history: history_search::HistorySearch,
+    /// Saved command history per workspace, for the gray prompt suggestion.
+    saved_history: suggestions::SavedHistory,
     /// Filtro de linhas da saída de um bloco (ver `block_filter`).
     block_filter: block_filter::BlockFilter,
     global: global_search::GlobalSearch,
@@ -1422,6 +1434,7 @@ impl OrbitApp {
             processes: ProcessPanel::default(),
             git: GitPanel::default(),
             history: history_search::HistorySearch::default(),
+            saved_history: HashMap::new(),
             block_filter: block_filter::BlockFilter::default(),
             global: global_search::GlobalSearch::default(),
             block_ai: BlockAi::default(),
@@ -2547,9 +2560,33 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
+            Message::SetPromptSuggestions(on) => {
+                if self.config.prompt_suggestions != on {
+                    self.config.prompt_suggestions = on;
+                    self.persist_config();
+                    if !on {
+                        for term in self.terminals.values_mut() {
+                            term.set_ghost_suggestion(None);
+                        }
+                    }
+                }
+            }
+            Message::SetPromptNaturalLanguage(on) => {
+                if self.config.prompt_natural_language != on {
+                    self.config.prompt_natural_language = on;
+                    self.persist_config();
+                }
+            }
             Message::SetStickyCommandHeader(on) => {
                 if self.config.sticky_command_header != on {
                     self.config.sticky_command_header = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::SetHideSecretsOnScreen(on) => {
+                if self.config.hide_secrets_on_screen != on {
+                    self.config.hide_secrets_on_screen = on;
                     self.persist_config();
                     self.apply_config_live(false);
                 }
@@ -3521,6 +3558,12 @@ impl OrbitApp {
                     self.explorer.set_error(err);
                 }
             }
+            Message::ExplorerOpenInExternalEditor(path) => {
+                match ExternalEditor::first_installed() {
+                    Some(editor) => self.open_in_external_editor(editor, &path, None),
+                    None => self.block_notice = Some(external_editor::none_installed_notice()),
+                }
+            }
             Message::ExplorerOpenTerminalAt(dir) => {
                 let target = if dir.is_dir() {
                     dir
@@ -3760,6 +3803,26 @@ impl OrbitApp {
                 if let Err(err) = self.notes.save_active_note(&self.config.vaults) {
                     self.notes.error = Some(err);
                 }
+            }
+            Message::NotesRunCommand(code, run) => {
+                let name = self
+                    .notes
+                    .active_note_meta()
+                    .map(|meta| meta.title.clone())
+                    .unwrap_or_else(|| tr("Nota").to_string());
+                let outcome = self.snippet_runner.start(orbit_core::snippets::Snippet {
+                    name,
+                    command: code,
+                    description: String::new(),
+                });
+                // Sem variáveis o runner já devolve "rodar"; o botão Inserir vira inserir.
+                let outcome = match outcome {
+                    snippet_runner::Outcome::Run { name, command } if !run => {
+                        snippet_runner::Outcome::Insert { name, command }
+                    }
+                    other => other,
+                };
+                return self.apply_snippet_outcome(outcome);
             }
             Message::NotesOpenInEditorTab(path) => {
                 return self.open_file_in_active_workspace(path, None, None);
@@ -6191,6 +6254,48 @@ impl OrbitApp {
             .into()
     }
 
+    /// A shell code block of a note, with buttons to run it or type it at the prompt.
+    fn view_note_command_cell<'a>(&self, lang: &'a str, code: &'a str) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let run = button(
+            row![
+                icons::icon(Icon::Zap, 11.0, tokens.on_accent),
+                ui_text(tr("Rodar"), tokens).size(11),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 8])
+        .style(theme::primary_button)
+        .on_press(Message::NotesRunCommand(code.to_string(), true));
+        let insert = button(ui_text(tr("Inserir no prompt"), tokens).size(11))
+            .padding([3, 8])
+            .style(theme::secondary_button)
+            .on_press(Message::NotesRunCommand(code.to_string(), false));
+        let header = row![
+            text(lang).size(10).color(tokens.text_muted),
+            horizontal_space(),
+            insert,
+            run,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        container(
+            column![
+                header,
+                text(code)
+                    .font(self.appearance.font_for_style(false, false))
+                    .size(12)
+                    .color(tokens.text_primary),
+            ]
+            .spacing(6),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(theme::settings_section_card)
+        .into()
+    }
+
     fn view_explorer_panel(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let target_dir = self.explorer.target_dir();
@@ -6412,6 +6517,10 @@ impl OrbitApp {
                 action(
                     Icon::Terminal,
                     Message::ExplorerOpenTerminalAt(terminal_target)
+                ),
+                action(
+                    Icon::ExternalLink,
+                    Message::ExplorerOpenInExternalEditor(sel.clone())
                 ),
                 horizontal_space(),
                 action(Icon::Edit, Message::ExplorerStartRename(sel.clone())),
@@ -11673,6 +11782,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let hide_secrets_toggle = toggler(self.config.hide_secrets_on_screen)
+            .size(18)
+            .on_toggle(Message::SetHideSecretsOnScreen);
+        let secrets_block = column![
+            settings_ui::section_title(tr("Segredos"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Ocultar segredos na tela"),
+                tr("Tokens, chaves de API, senhas e credenciais em URL aparecem como pontos no terminal. Copiar uma seleção ainda copia o valor real."),
+                hide_secrets_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let focus_mouse_toggle = toggler(self.config.focus_follows_mouse)
             .size(18)
             .on_toggle(Message::SetFocusFollowsMouse);
@@ -11699,6 +11824,38 @@ impl OrbitApp {
                 tr("Protocolo de teclado Kitty"),
                 tr("Programas que pedem o protocolo (Neovim, Helix, fish) distinguem atalhos como Shift+Enter, Ctrl+I e Tab. Desligado, as teclas seguem a codificação tradicional."),
                 kitty_keyboard_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
+        let prompt_suggestions_toggle = toggler(self.config.prompt_suggestions)
+            .size(18)
+            .on_toggle(Message::SetPromptSuggestions);
+        let suggestions_block = column![
+            settings_ui::section_title(tr("Sugestões no prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Sugerir comandos do histórico"),
+                tr("Mostra em cinza, depois do cursor, o resto do último comando que começa com o que você digitou, ou, com o prompt vazio, o comando que costuma vir depois do último. A seta para a direita aceita."),
+                prompt_suggestions_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
+        let prompt_ai_toggle = toggler(self.config.prompt_natural_language)
+            .size(18)
+            .on_toggle(Message::SetPromptNaturalLanguage);
+        let prompt_ai_block = column![
+            settings_ui::section_title(tr("IA no prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Pedir comandos em linguagem natural com #"),
+                tr("Escreva # e o que quer fazer no prompt (por exemplo, # achar arquivos maiores que 1 GB) e aperte Enter: a IA devolve o comando no prompt, para você conferir antes de rodar."),
+                prompt_ai_toggle.into(),
                 narrow,
                 density,
                 tokens,
@@ -12042,8 +12199,11 @@ impl OrbitApp {
                 cursor_block,
                 paste_block,
                 blocks_scroll_block,
+                secrets_block,
                 focus_block,
                 keyboard_block,
+                suggestions_block,
+                prompt_ai_block,
                 inherit_block,
                 restore_block,
                 notify_block,
@@ -13068,6 +13228,20 @@ impl OrbitApp {
             Command::ClearTerminal => self.clear_active_terminal(),
             Command::SendInterrupt => self.send_interrupt_to_active(),
             Command::ToggleBroadcastInput => self.toggle_broadcast_input(),
+            Command::ToggleHideSecrets => {
+                let on = !self.config.hide_secrets_on_screen;
+                self.config.hide_secrets_on_screen = on;
+                self.persist_config();
+                self.apply_config_live(false);
+                self.block_notice = Some(
+                    if on {
+                        tr("Segredos ocultos na tela")
+                    } else {
+                        tr("Segredos visíveis na tela")
+                    }
+                    .to_string(),
+                );
+            }
             Command::NewWorkspace => {
                 task = self.open_new_workspace_form();
             }
@@ -13214,6 +13388,9 @@ impl OrbitApp {
                     }
                 }
             }
+            Command::SaveLaunchConfig => task = self.save_launch_config(),
+            Command::EditLaunchConfigs => task = self.edit_launch_configs(),
+            Command::OpenLaunchConfig { name } => self.open_launch_config(&name),
             Command::RunProjectTask { name, command } => {
                 self.run_project_task(&name, &command);
             }
@@ -13223,6 +13400,14 @@ impl OrbitApp {
             Command::FileAction(action) => {
                 if let Some(target) = file_target {
                     task = self.run_palette_file_action(action, target);
+                }
+            }
+            Command::OpenFolderInExternalEditor(editor) => {
+                if let Some(folder) = self
+                    .active_live_cwd()
+                    .or_else(|| self.active_workspace_root())
+                {
+                    self.open_in_external_editor(editor, &folder, None);
                 }
             }
         }
@@ -14914,6 +15099,27 @@ impl OrbitApp {
             self.block_notice = Some(tr("Abra um terminal para gerar um comando").into());
             return Task::none();
         };
+        self.open_generate_for(sid)
+    }
+
+    /// Enter on a `# pedido` prompt line: the line is erased and the request goes to the AI,
+    /// whose command comes back to the prompt for the user to check and run.
+    fn ask_ai_from_prompt(&mut self, sid: SessionId, request: String) -> Task<Message> {
+        let program = orbit_pty::resolve_shell_program(self.config.normalized_default_shell()).0;
+        let clear_line: &[u8] = match orbit_pty::detect_shell_kind(&program) {
+            // PSReadLine: Esc reverts the line.
+            orbit_pty::ShellKind::PowerShell => b"\x1b",
+            // End of line, then erase back to its start (bash, zsh, fish).
+            _ => b"\x05\x15",
+        };
+        self.write_to_pty(sid, clear_line);
+        let open = self.open_generate_for(sid);
+        let _ = self.block_ai.update(block_ai::Msg::Input(request));
+        let (_, submit) = self.block_ai.update(block_ai::Msg::Submit);
+        Task::batch([open, submit.map(Message::BlockAi)])
+    }
+
+    fn open_generate_for(&mut self, sid: SessionId) -> Task<Message> {
         let cwd = self
             .terminals
             .get(&sid)
@@ -15037,6 +15243,7 @@ impl OrbitApp {
                 }
             }
         }
+        self.reload_launch_configs(show_errors);
     }
 
     fn start_snippet(&mut self, name: &str) -> Task<Message> {
@@ -15797,6 +16004,16 @@ impl OrbitApp {
     ) -> Task<Message> {
         match event {
             TerminalEvent::Input(bytes) => {
+                if bytes.as_slice() == b"\r" && self.config.prompt_natural_language {
+                    if let Some(request) = self
+                        .terminals
+                        .get(&session_id)
+                        .and_then(|t| t.prompt_input_text())
+                        .and_then(|line| block_ai::prompt_request(&line))
+                    {
+                        return self.ask_ai_from_prompt(session_id, request);
+                    }
+                }
                 self.block_notice = None;
                 // Digitar mantem o cursor visivel; o piscar recomeca dai.
                 self.cursor_blink_visible = true;
@@ -16311,6 +16528,9 @@ impl OrbitApp {
 
             for reply in term_writebacks {
                 self.write_to_pty(session_id, &reply);
+            }
+            if !raw_bytes.is_empty() {
+                self.refresh_suggestion(session_id);
             }
         }
 
@@ -17689,6 +17909,15 @@ impl OrbitApp {
             FileAction::OpenInEditor => {
                 self.open_file_in_active_workspace(target.path, target.line, None)
             }
+            FileAction::OpenInVsCode | FileAction::OpenInCursor => {
+                let editor = if action == FileAction::OpenInVsCode {
+                    ExternalEditor::VsCode
+                } else {
+                    ExternalEditor::Cursor
+                };
+                self.open_in_external_editor(editor, &target.path, target.line);
+                Task::none()
+            }
             FileAction::CopyRelativePath => {
                 self.block_notice = Some(tr("Caminho relativo copiado").to_string());
                 iced::clipboard::write(target.relative)
@@ -17742,6 +17971,21 @@ impl OrbitApp {
                 self.git.open_at(cwd, target.path).map(Message::Git)
             }
         }
+    }
+
+    /// Opens a folder or a file in VS Code / Cursor, inside the workspace folder's window.
+    fn open_in_external_editor(
+        &mut self,
+        editor: ExternalEditor,
+        target: &Path,
+        line: Option<usize>,
+    ) {
+        let root = self.active_workspace_root();
+        let folder = root.as_deref().filter(|root| target.starts_with(root));
+        self.block_notice = Some(match editor.open(target, line, folder) {
+            Ok(()) => trf("Abrindo no {editor}", &[("editor", &editor.label())]),
+            Err(err) => err,
+        });
     }
 
     fn active_workspace_root(&self) -> Option<PathBuf> {
@@ -19620,21 +19864,26 @@ impl OrbitApp {
                     inline_code_color: tokens.text_primary,
                     link_color: tokens.accent,
                 };
-                let md_view = markdown::view(
-                    self.notes.markdown_items(),
-                    markdown::Settings {
-                        h1_size: Pixels(22.0),
-                        h2_size: Pixels(19.0),
-                        h3_size: Pixels(16.0),
-                        h4_size: Pixels(14.0),
-                        code_size: Pixels(12.0),
-                        ..markdown::Settings::with_text_size(13)
-                    },
-                    md_style,
-                )
-                .map(Message::NotesMarkdownLinkClicked);
-
-                reader_col = reader_col.push(container(md_view).width(Length::Fill));
+                let md_settings = markdown::Settings {
+                    h1_size: Pixels(22.0),
+                    h2_size: Pixels(19.0),
+                    h3_size: Pixels(16.0),
+                    h4_size: Pixels(14.0),
+                    code_size: Pixels(12.0),
+                    ..markdown::Settings::with_text_size(13)
+                };
+                for segment in self.notes.segments() {
+                    let piece: Element<'_, Message> = match segment {
+                        note_cells::NoteSegment::Markdown(items) => {
+                            markdown::view(items, md_settings, md_style)
+                                .map(Message::NotesMarkdownLinkClicked)
+                        }
+                        note_cells::NoteSegment::Command { lang, code } => {
+                            self.view_note_command_cell(lang, code)
+                        }
+                    };
+                    reader_col = reader_col.push(container(piece).width(Length::Fill));
+                }
 
                 let backlinks = self.notes.active_backlinks();
                 reader_col = reader_col.push(horizontal_rule(1).style(theme::subtle_rule));
