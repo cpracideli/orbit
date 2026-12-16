@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod bell;
+mod closed_tabs;
 mod detached;
 mod first_run;
 mod floating;
@@ -61,6 +63,7 @@ use crate::background::{
     decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
 };
 use crate::block_ai::{self, BlockAi};
+use crate::block_filter;
 use crate::browser::{BrowserRoute, BrowserState, NativeBrowser, WEBVIEW2_MISSING_NOTICE};
 use crate::close_guard::{self, CloseChoice};
 use crate::composer::{self, ComposerState};
@@ -73,6 +76,7 @@ use crate::editor::{
     WorkspaceFileEntry,
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
+use crate::external_editor::{self, ExternalEditor};
 use crate::git_blame;
 use crate::git_panel::{self, GitPanel};
 use crate::global_search;
@@ -464,6 +468,7 @@ pub enum Message {
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
     SetPromptChips(bool),
+    SetPromptNaturalLanguage(bool),
     SetVerticalTabs(bool),
     SetPanels(orbit_core::PanelVisibility),
     SetUiLanguage(orbit_core::UiLanguage),
@@ -471,6 +476,7 @@ pub enum Message {
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
+    SetTerminalBell(orbit_core::TerminalBell),
     /// Compacta o histórico antigo de sessões paradas fora da aba visível.
     CompactIdleScrollback,
     /// Abre o histórico completo (arquivo compactado + scrollback) num buffer.
@@ -682,6 +688,7 @@ pub enum Message {
     TabRenameCancel,
     ExplorerDelete(PathBuf),
     ExplorerOpenTerminalAt(PathBuf),
+    ExplorerOpenInExternalEditor(PathBuf),
 
     // Smart Links & Project Links
     OpenProjectLinksModal,
@@ -791,6 +798,7 @@ pub enum Message {
     /// Painel Git (paleta: "Git", Ctrl+Shift+G).
     Git(git_panel::Msg),
     History(history_search::Msg),
+    BlockFilter(block_filter::Msg),
     Global(global_search::Msg),
     BlockAi(block_ai::Msg),
     Docker(docker_panel::Msg),
@@ -901,6 +909,8 @@ pub struct OrbitApp {
     /// Painel Git: status e diff do repositorio da sessao ativa.
     git: GitPanel,
     history: history_search::HistorySearch,
+    /// Filtro de linhas da saída de um bloco (ver `block_filter`).
+    block_filter: block_filter::BlockFilter,
     global: global_search::GlobalSearch,
     block_ai: BlockAi,
     docker: DockerPanel,
@@ -1048,6 +1058,10 @@ pub struct OrbitApp {
     remote: RemoteState,
     /// Cursor position of each shell session at its last scrollback save.
     scrollback_saved: HashMap<SessionId, (i64, usize)>,
+    /// Sessões que tocaram o sino fora de vista; a aba mostra um sino até ser vista.
+    bell_marks: HashSet<SessionId>,
+    /// Abas e painéis fechados, para o Ctrl+Shift+T (ver `closed_tabs`).
+    closed_tabs: closed_tabs::ClosedStack,
 }
 
 struct PendingSessionRestore {
@@ -1413,6 +1427,7 @@ impl OrbitApp {
             processes: ProcessPanel::default(),
             git: GitPanel::default(),
             history: history_search::HistorySearch::default(),
+            block_filter: block_filter::BlockFilter::default(),
             global: global_search::GlobalSearch::default(),
             block_ai: BlockAi::default(),
             docker: DockerPanel::default(),
@@ -1531,6 +1546,8 @@ impl OrbitApp {
             pty_wakeup_tx: Arc::new(Mutex::new(None)),
             remote,
             scrollback_saved: HashMap::new(),
+            bell_marks: HashSet::new(),
+            closed_tabs: closed_tabs::ClosedStack::default(),
         };
 
         app.refresh_active_workspace_links_state();
@@ -1652,6 +1669,8 @@ impl OrbitApp {
             event::listen_with(listen_git_events)
         } else if self.history.is_open() {
             event::listen_with(listen_history_events)
+        } else if self.block_filter.is_open() {
+            event::listen_with(listen_block_filter_events)
         } else if self.global.is_open() {
             event::listen_with(listen_global_events)
         } else if self.docker.is_open() {
@@ -2422,6 +2441,15 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
+            Message::SetTerminalBell(mode) => {
+                if self.config.terminal_bell != mode {
+                    self.config.terminal_bell = mode;
+                    if mode == orbit_core::TerminalBell::Off {
+                        self.bell_marks.clear();
+                    }
+                    self.persist_config();
+                }
+            }
             Message::CompactIdleScrollback => self.compact_idle_scrollback(),
             Message::OpenFullScrollback(sid) => return self.open_full_scrollback(sid),
             Message::SetGlobalHotkey(on) => {
@@ -2521,6 +2549,12 @@ impl OrbitApp {
                 if self.config.language != language {
                     self.config.language = language;
                     crate::i18n::apply_preference(language);
+                    self.persist_config();
+                }
+            }
+            Message::SetPromptNaturalLanguage(on) => {
+                if self.config.prompt_natural_language != on {
+                    self.config.prompt_natural_language = on;
                     self.persist_config();
                 }
             }
@@ -3506,6 +3540,12 @@ impl OrbitApp {
                     self.explorer.set_error(err);
                 }
             }
+            Message::ExplorerOpenInExternalEditor(path) => {
+                match ExternalEditor::first_installed() {
+                    Some(editor) => self.open_in_external_editor(editor, &path, None),
+                    None => self.block_notice = Some(external_editor::none_installed_notice()),
+                }
+            }
             Message::ExplorerOpenTerminalAt(dir) => {
                 let target = if dir.is_dir() {
                     dir
@@ -3998,6 +4038,20 @@ impl OrbitApp {
                 }
                 history_search::Outcome::Closed => self.sync_terminal_focus(),
                 history_search::Outcome::None => {}
+            },
+            Message::BlockFilter(msg) => match self.block_filter.update(msg) {
+                block_filter::Outcome::Copy(text) => {
+                    self.block_notice = Some(tr("Linhas filtradas copiadas").to_string());
+                    self.sync_terminal_focus();
+                    return iced::clipboard::write(text);
+                }
+                block_filter::Outcome::OpenInEditor(title, text) => {
+                    let task = self.open_virtual_buffer(title, &text);
+                    self.sync_terminal_focus();
+                    return task;
+                }
+                block_filter::Outcome::Closed => self.sync_terminal_focus(),
+                block_filter::Outcome::None => {}
             },
             Message::AgentOptions(msg) => match self.agent_options.update(msg) {
                 agent_options::Outcome::Apply(session, options) => {
@@ -5196,6 +5250,36 @@ impl OrbitApp {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
+        } else if self.block_filter.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::BlockFilter(block_filter::Msg::Close));
+            let card = self
+                .block_filter
+                .view(
+                    self.active_tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::BlockFilter);
+            let overlay =
+                container(mouse_area(card).on_press(Message::BlockFilter(block_filter::Msg::Noop)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 68.0,
+                        right: 24.0,
+                        bottom: 24.0,
+                        left: 24.0,
+                    });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         } else if self.global.is_open() {
             let backdrop = mouse_area(
                 container(horizontal_space())
@@ -6354,6 +6438,10 @@ impl OrbitApp {
                     Icon::Terminal,
                     Message::ExplorerOpenTerminalAt(terminal_target)
                 ),
+                action(
+                    Icon::ExternalLink,
+                    Message::ExplorerOpenInExternalEditor(sel.clone())
+                ),
                 horizontal_space(),
                 action(Icon::Edit, Message::ExplorerStartRename(sel.clone())),
                 action(Icon::Trash, Message::ExplorerDelete(sel)),
@@ -7387,6 +7475,9 @@ impl OrbitApp {
                     tokens.text_muted
                 },
             ));
+        }
+        if self.tab_rang_bell(tab) {
+            label = label.push(icons::icon(Icon::Bell, 11.0, tokens.warning));
         }
         if let Some((_, draft)) = self.tab_rename.as_ref().filter(|(id, _)| *id == tab.id) {
             label = label.push(
@@ -11443,6 +11534,26 @@ impl OrbitApp {
         let notify_agent_toggle = toggler(self.config.notify_agent_events)
             .size(18)
             .on_toggle(Message::SetNotifyAgentEvents);
+        let bell_segment = |mode: orbit_core::TerminalBell| {
+            button(
+                container(ui_text(tr(mode.label()), tokens).size(12))
+                    .center_x(Length::Shrink)
+                    .padding([0, 4]),
+            )
+            .padding([5, 12])
+            .style(theme::settings_segment_button(
+                self.config.terminal_bell == mode,
+            ))
+            .on_press(Message::SetTerminalBell(mode))
+        };
+        let bell_control = container(
+            row(orbit_core::TerminalBell::ALL
+                .into_iter()
+                .map(|mode| bell_segment(mode).into()))
+            .spacing(2),
+        )
+        .padding(2)
+        .style(theme::settings_segment_track);
         let notify_test = button(ui_text(tr("Testar notificação"), tokens).size(11))
             .padding([4, 9])
             .style(theme::choice_button(false))
@@ -11639,6 +11750,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let prompt_ai_toggle = toggler(self.config.prompt_natural_language)
+            .size(18)
+            .on_toggle(Message::SetPromptNaturalLanguage);
+        let prompt_ai_block = column![
+            settings_ui::section_title(tr("IA no prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Pedir comandos em linguagem natural com #"),
+                tr("Escreva # e o que quer fazer no prompt (por exemplo, # achar arquivos maiores que 1 GB) e aperte Enter: a IA devolve o comando no prompt, para você conferir antes de rodar."),
+                prompt_ai_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let notify_block = column![
             settings_ui::section_title(tr("Notificações"), tokens),
             settings_ui::hairline(),
@@ -11655,6 +11782,14 @@ impl OrbitApp {
                     tr("Notificar agentes (aguardando/encerrado)"),
                     tr("Aviso quando um agente passa a aguardar você ou é encerrado."),
                     notify_agent_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    tr("Sino do terminal"),
+                    tr("O que fazer quando um programa toca o sino (BEL). Marcar põe um sino na aba que tocou fora de vista; notificar também avisa pelo sistema."),
+                    bell_control.into(),
                     narrow,
                     density,
                     tokens,
@@ -11971,6 +12106,7 @@ impl OrbitApp {
                 prompt_chips_block,
                 focus_block,
                 keyboard_block,
+                prompt_ai_block,
                 inherit_block,
                 restore_block,
                 notify_block,
@@ -12726,6 +12862,7 @@ impl OrbitApp {
                 Task::none()
             }
             AppShortcut::NewTab => self.execute_command(Command::NewTab),
+            AppShortcut::ReopenClosed => self.execute_command(Command::ReopenClosed),
             AppShortcut::ClosePane => self.execute_command(Command::ClosePane),
             AppShortcut::SplitVertical => self.execute_command(Command::SplitVertical),
             AppShortcut::SplitHorizontal => self.execute_command(Command::SplitHorizontal),
@@ -12856,6 +12993,7 @@ impl OrbitApp {
         let mut task = Task::none();
         match command {
             Command::NewTab => self.open_new_tab(SessionKind::Shell),
+            Command::ReopenClosed => task = self.reopen_closed(),
             Command::OpenAgentPicker => self.open_agent_picker(),
             Command::ToggleAgentInbox => self.toggle_agent_inbox(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
@@ -12919,6 +13057,13 @@ impl OrbitApp {
             Command::CopyBlockOutput => {
                 if let Some((sid, bid)) = self.active_selected_block_ids() {
                     task = self.copy_block_output(sid, bid);
+                }
+            }
+            Command::FilterBlockOutput => {
+                if let Some((sid, bid)) = self.active_selected_block_ids() {
+                    task = self.open_block_filter(sid, bid);
+                } else {
+                    self.block_notice = Some(tr("Selecione um bloco primeiro").to_string());
                 }
             }
             Command::CopyBlockMarkdown | Command::CopyBlockMarkdownRaw => {
@@ -13125,6 +13270,14 @@ impl OrbitApp {
                     task = self.run_palette_file_action(action, target);
                 }
             }
+            Command::OpenFolderInExternalEditor(editor) => {
+                if let Some(folder) = self
+                    .active_live_cwd()
+                    .or_else(|| self.active_workspace_root())
+                {
+                    self.open_in_external_editor(editor, &folder, None);
+                }
+            }
         }
 
         self.sync_terminal_focus();
@@ -13284,6 +13437,7 @@ impl OrbitApp {
             || self.processes.is_open()
             || self.agent_run.is_some()
             || self.history.is_open()
+            || self.block_filter.is_open()
             || self.global.is_open()
             || self.docker.is_open()
             || self.azure.is_open()
@@ -14623,6 +14777,26 @@ impl OrbitApp {
         Task::none()
     }
 
+    /// Abre o filtro de linhas com a saída atual do bloco.
+    fn open_block_filter(&mut self, session_id: SessionId, block_id: BlockId) -> Task<Message> {
+        let Some(term) = self.terminals.get(&session_id) else {
+            return Task::none();
+        };
+        let Some(command) = term
+            .blocks()
+            .block_by_id(block_id)
+            .map(|b| b.command.clone())
+        else {
+            return Task::none();
+        };
+        let output = term.extract_block_output(block_id).unwrap_or_default();
+        self.palette.close();
+        self.history.close();
+        let task = self.block_filter.open(&command, &output);
+        self.sync_terminal_focus();
+        task
+    }
+
     /// Abre `text` num buffer virtual (sem arquivo) numa aba de editor do workspace ativo.
     fn open_virtual_buffer(&mut self, title: String, text: &str) -> Task<Message> {
         let doc = EditorDocument::from_virtual(title, text);
@@ -14692,6 +14866,7 @@ impl OrbitApp {
         match action {
             BlockAction::CopyCommand => return self.copy_block_command(session_id, block_id),
             BlockAction::CopyOutput => return self.copy_block_output(session_id, block_id),
+            BlockAction::Filter => return self.open_block_filter(session_id, block_id),
             BlockAction::CopyMarkdown => {
                 return self.copy_block_markdown(session_id, block_id, true)
             }
@@ -14774,6 +14949,27 @@ impl OrbitApp {
             self.block_notice = Some(tr("Abra um terminal para gerar um comando").into());
             return Task::none();
         };
+        self.open_generate_for(sid)
+    }
+
+    /// Enter on a `# pedido` prompt line: the line is erased and the request goes to the AI,
+    /// whose command comes back to the prompt for the user to check and run.
+    fn ask_ai_from_prompt(&mut self, sid: SessionId, request: String) -> Task<Message> {
+        let program = orbit_pty::resolve_shell_program(self.config.normalized_default_shell()).0;
+        let clear_line: &[u8] = match orbit_pty::detect_shell_kind(&program) {
+            // PSReadLine: Esc reverts the line.
+            orbit_pty::ShellKind::PowerShell => b"\x1b",
+            // End of line, then erase back to its start (bash, zsh, fish).
+            _ => b"\x05\x15",
+        };
+        self.write_to_pty(sid, clear_line);
+        let open = self.open_generate_for(sid);
+        let _ = self.block_ai.update(block_ai::Msg::Input(request));
+        let (_, submit) = self.block_ai.update(block_ai::Msg::Submit);
+        Task::batch([open, submit.map(Message::BlockAi)])
+    }
+
+    fn open_generate_for(&mut self, sid: SessionId) -> Task<Message> {
         let cwd = self
             .terminals
             .get(&sid)
@@ -15108,6 +15304,7 @@ impl OrbitApp {
         let Some(idx) = self.workspaces.iter().position(|w| w.id == workspace_id) else {
             return;
         };
+        self.closed_tabs.forget_workspace(workspace_id);
 
         let session_ids: Vec<SessionId> =
             self.workspaces[idx].sessions.iter().map(|s| s.id).collect();
@@ -15414,6 +15611,7 @@ impl OrbitApp {
     }
 
     fn close_focused_pane_now(&mut self) {
+        self.remember_closed_pane(None);
         let outcome = self
             .active_tabs_mut()
             .and_then(TabManager::close_focused_pane);
@@ -15464,6 +15662,7 @@ impl OrbitApp {
     }
 
     fn close_pane_now(&mut self, pane: pane_grid::Pane) {
+        self.remember_closed_pane(Some(pane));
         let outcome = self
             .active_tabs_mut()
             .and_then(|tabs| tabs.close_pane_in_active_tab(pane));
@@ -15475,6 +15674,7 @@ impl OrbitApp {
     }
 
     fn close_tab(&mut self, tab_id: TabId) {
+        self.remember_closed_tab(tab_id);
         let outcome = self
             .active_tabs_mut()
             .and_then(|tabs| tabs.close_tab(tab_id));
@@ -15538,6 +15738,7 @@ impl OrbitApp {
             self.session_inner_bounds.remove(&sid);
             self.agent_trackers.remove(&sid);
             self.notifier.forget(sid);
+            self.bell_marks.remove(&sid);
             for ws in &mut self.workspaces {
                 if ws.remove_session(sid).is_some() {
                     break;
@@ -15652,6 +15853,16 @@ impl OrbitApp {
     ) -> Task<Message> {
         match event {
             TerminalEvent::Input(bytes) => {
+                if bytes.as_slice() == b"\r" && self.config.prompt_natural_language {
+                    if let Some(request) = self
+                        .terminals
+                        .get(&session_id)
+                        .and_then(|t| t.prompt_input_text())
+                        .and_then(|line| block_ai::prompt_request(&line))
+                    {
+                        return self.ask_ai_from_prompt(session_id, request);
+                    }
+                }
                 self.block_notice = None;
                 // Digitar mantem o cursor visivel; o piscar recomeca dai.
                 self.cursor_blink_visible = true;
@@ -15823,6 +16034,7 @@ impl OrbitApp {
         for (&sid, term) in &mut self.terminals {
             term.set_focused(Some(sid) == focused_session);
         }
+        self.clear_seen_bells();
     }
 
     /// Depois de cada mensagem: a aba ativa vai para o topo da ordem de uso do workspace
@@ -16021,6 +16233,7 @@ impl OrbitApp {
         let mut exited_sessions = Vec::new();
         let mut finished_commands: Vec<(SessionId, String, StdDuration, Option<i32>)> = Vec::new();
         let mut terminal_notifications: Vec<(SessionId, Option<String>, String)> = Vec::new();
+        let mut bells: Vec<SessionId> = Vec::new();
         // Sessoes em que um pedido de senha ou confirmacao acabou de aparecer.
         let mut credential_prompts: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
@@ -16147,7 +16360,7 @@ impl OrbitApp {
                                     Instant::now(),
                                 );
                             }
-                            TermEvent::Bell => {}
+                            TermEvent::Bell => bells.push(session_id),
                         }
                     }
                 }
@@ -16166,6 +16379,10 @@ impl OrbitApp {
             for reply in term_writebacks {
                 self.write_to_pty(session_id, &reply);
             }
+        }
+
+        for sid in bells {
+            self.ring_bell(sid);
         }
 
         for (sid, title, body) in terminal_notifications {
@@ -17539,6 +17756,15 @@ impl OrbitApp {
             FileAction::OpenInEditor => {
                 self.open_file_in_active_workspace(target.path, target.line, None)
             }
+            FileAction::OpenInVsCode | FileAction::OpenInCursor => {
+                let editor = if action == FileAction::OpenInVsCode {
+                    ExternalEditor::VsCode
+                } else {
+                    ExternalEditor::Cursor
+                };
+                self.open_in_external_editor(editor, &target.path, target.line);
+                Task::none()
+            }
             FileAction::CopyRelativePath => {
                 self.block_notice = Some(tr("Caminho relativo copiado").to_string());
                 iced::clipboard::write(target.relative)
@@ -17592,6 +17818,21 @@ impl OrbitApp {
                 self.git.open_at(cwd, target.path).map(Message::Git)
             }
         }
+    }
+
+    /// Opens a folder or a file in VS Code / Cursor, inside the workspace folder's window.
+    fn open_in_external_editor(
+        &mut self,
+        editor: ExternalEditor,
+        target: &Path,
+        line: Option<usize>,
+    ) {
+        let root = self.active_workspace_root();
+        let folder = root.as_deref().filter(|root| target.starts_with(root));
+        self.block_notice = Some(match editor.open(target, line, folder) {
+            Ok(()) => trf("Abrindo no {editor}", &[("editor", &editor.label())]),
+            Err(err) => err,
+        });
     }
 
     fn active_workspace_root(&self) -> Option<PathBuf> {
@@ -20346,6 +20587,17 @@ fn listen_agent_options_events(
         return Some(msg);
     }
     agent_options::key_msg(&event, status).map(Message::AgentOptions)
+}
+
+fn listen_block_filter_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    block_filter::key_msg(&event, status).map(Message::BlockFilter)
 }
 
 fn listen_history_events(

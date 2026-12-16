@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-16
+
+### Added
+- **Filtrar a saida de um bloco**: o funil na barra do bloco (ou `Ctrl+K` > "Filtrar saida do bloco") abre a saida com filtro ao vivo (texto sem diferenciar maiusculas por padrao, com Regex, Aa e Inverter) e numeros de linha; `Enter` copia as linhas que batem e "Abrir no editor" leva o resultado para um buffer nao salvo.
+- **Blocos no fish**: o fish ganha a mesma integracao de Bash, Zsh e PowerShell (pasta, duracao e codigo de saida por bloco). O script carrega depois do `config.fish`, entao prompts como starship e tide continuam iguais; as marcas OSC 133 proprias do fish 4 nao geram bloco duplicado.
+
+## [0.55.0] - 2026-12-16
+
+### Added
+- **Reabrir aba fechada**: `Ctrl+Shift+T` (ou a paleta, "Reabrir aba fechada") traz de volta a ultima aba ou painel fechado do workspace, ate 20 na memoria. O shell volta na mesma pasta com a tela e os blocos anteriores, a aba de agente retoma a mesma conversa e o painel volta como divisao da aba de origem.
+- **Sino do terminal**: Configuracoes > Notificacoes > "Sino do terminal" com Ignorar (padrao), Marcar a aba e Marcar e notificar (`terminal_bell` no `config.toml`). A marca some quando a aba e vista; o aviso do sistema sai uma vez por aba ate ela ser vista.
+
 ## [0.54.0] - 2026-12-15
 
 ### Added
