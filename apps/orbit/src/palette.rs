@@ -39,6 +39,9 @@ pub enum Command {
     ToggleBlocksMode,
     SelectPrevBlock,
     SelectNextBlock,
+    ToggleBlockBookmark,
+    SelectPrevBookmarkedBlock,
+    SelectNextBookmarkedBlock,
     CopyBlockCmd,
     CopyBlockOutput,
     FilterBlockOutput,
@@ -60,6 +63,8 @@ pub enum Command {
     /// Reabre o guia do primeiro uso.
     OpenFirstRun,
     SelectTheme(String),
+    /// Escolhe uma imagem e cria um tema com as cores dela.
+    ThemeFromImage,
     QuickOpenFile,
     OpenFileDialog,
     SaveFile,
@@ -423,6 +428,27 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "proximo bloco navegar next block down",
     },
     StaticCommand {
+        command: Command::ToggleBlockBookmark,
+        title: "Favoritar ou desfavoritar o bloco selecionado",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "favorito favoritar estrela marcar bookmark star block bloco",
+    },
+    StaticCommand {
+        command: Command::SelectPrevBookmarkedBlock,
+        title: "Bloco favorito anterior",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "favorito anterior estrela bookmark previous star block bloco",
+    },
+    StaticCommand {
+        command: Command::SelectNextBookmarkedBlock,
+        title: "Próximo bloco favorito",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "favorito proximo estrela bookmark next star block bloco",
+    },
+    StaticCommand {
         command: Command::CopyBlockCmd,
         title: "Copiar comando do bloco",
         category: "Blocks",
@@ -534,6 +560,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Settings",
         shortcut: Some("Ctrl+,"),
         keywords: "settings configuracoes preferences preferencias theme tema font fonte shell",
+    },
+    StaticCommand {
+        command: Command::ThemeFromImage,
+        title: "Criar tema a partir de uma imagem...",
+        category: "Themes",
+        shortcut: None,
+        keywords: "tema theme imagem image foto photo wallpaper papel de parede cores colors paleta palette gerar generate",
     },
     StaticCommand {
         command: Command::OpenFirstRun,

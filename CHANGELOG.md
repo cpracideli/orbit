@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-16
+
+### Added
+- **Opacidade da janela**: Configuracoes > Aparencia > Transparencia > "Opacidade da janela" (50% a 100%, `window_opacity` no `config.toml`, opaca por padrao) deixa a area de trabalho aparecer atras do Orbit. Passar de opaca para transparente pede reinicio; no Linux precisa de compositor. Ainda indisponivel no Windows.
+- **Blocos favoritos**: a estrela na barra de acoes do bloco marca o bloco como favorito; na paleta, "Proximo bloco favorito" e "Bloco favorito anterior" pulam entre eles. A marca fica salva com o historico de blocos.
+
+## [0.60.0] - 2026-12-16
+
+### Added
+- **Chips de contexto no prompt**: com Configuracoes > Terminal > "Contexto do prompt" ligado (desligado por padrao), a pasta do shell e a branch do Git aparecem a direita da linha do prompt e somem quando o comando digitado chega perto.
+- **Tema a partir de uma imagem**: em Configuracoes > Aparencia > Imagem de fundo > Mais ajustes, "Criar tema com estas cores" (ou o comando da paleta "Criar tema a partir de uma imagem...") gera um tema claro ou escuro com a cor dominante e a mais viva da imagem, com texto em contraste AA, salva em `themes/` e ja aplica.
+
 ## [0.59.0] - 2026-12-16
 
 ### Added

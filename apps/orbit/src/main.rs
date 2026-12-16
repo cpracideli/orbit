@@ -14,6 +14,7 @@ mod block_markdown;
 mod browser;
 mod close_guard;
 mod composer;
+mod deep_link;
 mod density;
 mod diagnostics;
 mod docker_panel;
@@ -73,8 +74,10 @@ pub(crate) fn load_window_icon() -> Option<window::Icon> {
 
 /// Janela principal. Com `iced::daemon` ela e aberta pelo proprio app em `OrbitApp::new`,
 /// o que permite abrir janelas extras (abas destacadas) no mesmo processo.
-pub(crate) fn main_window_settings() -> window::Settings {
+/// `transparent` cria a janela com canal alfa (opacidade da janela abaixo de 100%).
+pub(crate) fn main_window_settings(transparent: bool) -> window::Settings {
     window::Settings {
+        transparent,
         size: Size::new(1280.0, 800.0),
         min_size: Some(window_chrome::MIN_WINDOW_SIZE),
         icon: load_window_icon(),
@@ -86,6 +89,14 @@ pub(crate) fn main_window_settings() -> window::Settings {
 }
 
 fn main() -> iced::Result {
+    // `orbit orbit://...` (Raycast, Alfred, atalhos): entrega ao Orbit aberto e sai.
+    if let Some(link) = deep_link::from_args(std::env::args()) {
+        let config_dir = orbit_core::resolve_config_dir();
+        if deep_link::forward_to_running(&config_dir, &link) {
+            return Ok(());
+        }
+        deep_link::set_pending(link);
+    }
     // Depois de cada mensagem, o WebView embutido (janela nativa filha) acompanha a tela:
     // aparece so com a aba do navegador visivel e sem nada do Orbit por cima.
     let update = |app: &mut OrbitApp, message| {
@@ -96,6 +107,7 @@ fn main() -> iced::Result {
     };
     iced::daemon(OrbitApp::title, update, OrbitApp::view)
         .theme(OrbitApp::theme)
+        .style(OrbitApp::window_style)
         .subscription(OrbitApp::subscription)
         .antialiasing(true)
         .default_font(theme::UI_FONT_REGULAR)
