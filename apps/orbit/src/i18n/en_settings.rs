@@ -360,4 +360,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Agente ou comando ativo", "Active agent or command"),
     ("Várias abas", "Multiple tabs"),
     ("Sem bracketed paste", "Without bracketed paste"),
+    ("Comando não encontrado", "Command not found"),
+    ("Sugerir correção de comando", "Suggest command corrections"),
+    ("Quando o shell não acha o programa (\"gti status\"), escreve no prompt o nome mais parecido (\"git status\") sem rodar. Enter roda, Ctrl+U apaga.", "When the shell can't find the program (\"gti status\"), writes the closest name at the prompt (\"git status\") without running it. Enter runs it, Ctrl+U clears it."),
+    ("Escreve no prompt o programa mais parecido quando o comando não existe.", "Writes the closest program at the prompt when the command doesn't exist."),
 ];

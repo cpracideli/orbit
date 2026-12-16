@@ -12,6 +12,7 @@ mod block_ai;
 mod block_markdown;
 mod browser;
 mod close_guard;
+mod command_correction;
 mod composer;
 mod density;
 mod diagnostics;
