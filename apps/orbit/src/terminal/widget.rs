@@ -627,6 +627,19 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     }
                 }
 
+                // → no fim do prompt aceita a sugestão em cinza.
+                if let Some(ghost) = self.session.ghost_suggestion() {
+                    if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowRight))
+                        && modifiers.is_empty()
+                    {
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::Input(ghost.as_bytes().to_vec()),
+                        ));
+                        return event::Status::Captured;
+                    }
+                }
+
                 let mode = self.session.emulator().mode();
                 if let Some(action) =
                     map_iced_key(&key, &modified_key, modifiers, text.as_deref(), mode)
@@ -942,6 +955,20 @@ fn draw_terminal(
     let mut text_run: Option<TextRun> = None;
     let mut cursor_cell_char: Option<(char, bool, bool)> = None;
 
+    // Segredos na tela: as células deles saem como pontos (o texto da grade não muda).
+    let secret_cols: Vec<Vec<std::ops::Range<usize>>> = if appearance.hide_secrets {
+        (0..usize::from(emu.size().rows))
+            .map(|row| secret_columns(&emu.visible_line_text(row)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let secret_fg = Rgb {
+        r: (appearance.tokens.text_muted.r * 255.0).round() as u8,
+        g: (appearance.tokens.text_muted.g * 255.0).round() as u8,
+        b: (appearance.tokens.text_muted.b * 255.0).round() as u8,
+    };
+
     // Track visible viewport rows for smart-link detection & underlining.
     let grid_rows = usize::from(emu.size().rows);
     let mut visible_rows: Vec<(String, Vec<(usize, usize)>)> =
@@ -1034,7 +1061,13 @@ fn draw_terminal(
 
         let bold = flags.contains(CellFlags::BOLD) || quick_label.is_some();
         let italic = flags.contains(CellFlags::ITALIC);
-        let c = cell.c;
+        let is_secret = secret_cols
+            .get(row)
+            .is_some_and(|ranges| ranges.iter().any(|r| r.contains(&col)));
+        let c = if is_secret { '•' } else { cell.c };
+        if is_secret {
+            fg = secret_fg;
+        }
 
         if cursor_is_filled_block && cursor_vp == Some(vp) {
             cursor_cell_char = Some((c, bold, italic));
@@ -1231,6 +1264,28 @@ fn draw_terminal(
         }
     }
 
+    // Sugestão em cinza depois do cursor do prompt (histórico do workspace).
+    if let (Some(ghost), Some(vp), 0) = (session.ghost_suggestion(), cursor_vp, display_offset) {
+        let free = usize::from(emu.size().cols).saturating_sub(vp.column.0);
+        let shown: String = ghost.chars().take(free).collect();
+        if !shown.is_empty() && !row_layout.is_hidden_row(vp.line) {
+            frame.fill_text(CanvasText {
+                content: shown,
+                position: Point::new(
+                    TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w,
+                    TERMINAL_PADDING + row_layout.row_y(vp.line),
+                ),
+                color: appearance.tokens.text_muted,
+                size: Pixels(appearance.font_size),
+                line_height: LineHeight::Absolute(Pixels(cell_h)),
+                font: appearance.font_for_style(false, false),
+                horizontal_alignment: alignment::Horizontal::Left,
+                vertical_alignment: alignment::Vertical::Top,
+                shaping: Shaping::Advanced,
+            });
+        }
+    }
+
     // Draw terminal cursor.
     if let Some(effective_shape) = cursor_shape {
         if let Some(vp) = cursor_vp {
@@ -1293,6 +1348,10 @@ fn draw_terminal(
         draw_search_highlights(frame, search, emu, &row_layout, appearance);
     }
 
+    if appearance.prompt_chips {
+        draw_prompt_chips(frame, session, size, appearance, &row_layout);
+    }
+
     // Hover/focus background, metadata and the floating action bar go on top of the grid.
     if blocks_mode {
         draw_block_overlay(frame, session, size, appearance, hover.0, hover.1);
@@ -1319,6 +1378,86 @@ fn draw_terminal(
             ),
         );
     }
+}
+
+/// Horizontal room the chips take, or `None` when they would cover the typed text.
+fn prompt_chips_x(chip_widths: &[f32], gap: f32, right_edge: f32, text_end: f32) -> Option<f32> {
+    if chip_widths.is_empty() {
+        return None;
+    }
+    let total: f32 = chip_widths.iter().sum::<f32>() + gap * (chip_widths.len() - 1) as f32;
+    let x = right_edge - total;
+    (x >= text_end).then_some(x)
+}
+
+/// Chips de contexto à direita da linha do prompt, só quando o texto digitado não chega lá.
+fn draw_prompt_chips(
+    frame: &mut Frame,
+    session: &TerminalSession,
+    size: Size,
+    appearance: TerminalAppearance,
+    row_layout: &BlockRowLayout,
+) {
+    let chips = session.prompt_chips();
+    let Some(row) = session.prompt_cursor_row() else {
+        return;
+    };
+    if chips.is_empty() || row_layout.is_hidden_row(row) {
+        return;
+    }
+    let cell_w = appearance.cell_width;
+    let cell_h = appearance.cell_height;
+    let font_size = (appearance.font_size * 0.85).max(9.0);
+    let char_w = cell_w * 0.85;
+    let pad = 6.0;
+    let gap = 6.0;
+    let widths: Vec<f32> = chips
+        .iter()
+        .map(|c| c.text.chars().count() as f32 * char_w + pad * 2.0)
+        .collect();
+    let used_cols = session
+        .emulator()
+        .visible_line_text(row)
+        .chars()
+        .count()
+        .max(session.emulator().cursor_column() + 1);
+    let text_end = TERMINAL_LEFT_PADDING + (used_cols + 2) as f32 * cell_w;
+    let Some(mut x) = prompt_chips_x(&widths, gap, size.width - 16.0, text_end) else {
+        return;
+    };
+    let tokens = &appearance.tokens;
+    let y = TERMINAL_PADDING + row_layout.row_y(row) + 1.0;
+    let h = (cell_h - 2.0).max(1.0);
+    for (chip, width) in chips.iter().zip(widths) {
+        let base = tokens.text_muted;
+        frame.fill(
+            &Path::rounded_rectangle(Point::new(x, y), Size::new(width, h), (h / 2.0).into()),
+            Color::from_rgba(base.r, base.g, base.b, 0.22),
+        );
+        frame.fill_text(CanvasText {
+            content: chip.text.clone(),
+            position: Point::new(x + pad, y + h / 2.0),
+            color: tokens.text_secondary,
+            size: Pixels(font_size),
+            line_height: LineHeight::Absolute(Pixels(h)),
+            font: appearance.font_for_style(false, false),
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Center,
+            shaping: Shaping::Advanced,
+        });
+        x += width + gap;
+    }
+}
+/// Columns of each secret in a visible row, where `line` has one char per column (as
+/// `visible_line_text` gives it).
+fn secret_columns(line: &str) -> Vec<std::ops::Range<usize>> {
+    orbit_core::secrets::secret_ranges(line)
+        .into_iter()
+        .map(|range| {
+            let start = line[..range.start].chars().count();
+            start..start + line[range].chars().count()
+        })
+        .collect()
 }
 
 /// Destaca as ocorrencias visiveis da busca: a atual com fundo de acento quase opaco (o texto
@@ -1453,7 +1592,11 @@ pub enum BlockAction {
     CopyCommand,
     CopyOutput,
     CopyMarkdown,
+    /// Filtrar as linhas da saída (ver `block_filter`).
+    Filter,
     Rerun,
+    /// Marca ou desmarca o bloco como favorito.
+    Bookmark,
     More,
 }
 
@@ -1466,7 +1609,9 @@ impl BlockAction {
             Self::CopyCommand => tr("Copiar comando"),
             Self::CopyOutput => tr("Copiar saída"),
             Self::CopyMarkdown => tr("Copiar como Markdown"),
+            Self::Filter => tr("Filtrar saída"),
             Self::Rerun => tr("Reexecutar"),
+            Self::Bookmark => tr("Favoritar bloco"),
             Self::More => tr("Mais"),
         }
     }
@@ -1482,13 +1627,29 @@ pub fn block_actions(status: BlockStatus) -> &'static [BlockAction] {
             CopyCommand,
             CopyOutput,
             CopyMarkdown,
+            Filter,
             Rerun,
+            Bookmark,
             More,
         ],
-        BlockStatus::Running | BlockStatus::Pending => {
-            &[Stop, CopyCommand, CopyOutput, CopyMarkdown, More]
-        }
-        BlockStatus::Succeeded => &[CopyCommand, CopyOutput, CopyMarkdown, Rerun, More],
+        BlockStatus::Running | BlockStatus::Pending => &[
+            Stop,
+            CopyCommand,
+            CopyOutput,
+            CopyMarkdown,
+            Filter,
+            Bookmark,
+            More,
+        ],
+        BlockStatus::Succeeded => &[
+            CopyCommand,
+            CopyOutput,
+            CopyMarkdown,
+            Filter,
+            Rerun,
+            Bookmark,
+            More,
+        ],
     }
 }
 
@@ -2073,7 +2234,7 @@ fn draw_block_overlay(
             );
             if bar.x > TERMINAL_LEFT_PADDING + 80.0 {
                 let hovered = hovered_block.and(hovered_action);
-                draw_action_bar(frame, bar, actions, appearance, hovered);
+                draw_action_bar(frame, bar, actions, appearance, hovered, block.bookmarked);
                 continue;
             }
         }
@@ -2108,8 +2269,22 @@ fn draw_block_overlay(
             },
         };
         let right = size.width - TERMINAL_PADDING;
+        let text_w = content.chars().count() as f32 * meta_size * 0.6;
+        if block.bookmarked {
+            let running = matches!(block.status, BlockStatus::Running | BlockStatus::Pending);
+            let offset = if running { 30.0 } else { 12.0 };
+            draw_star(
+                frame,
+                Point::new(
+                    right - text_w - offset,
+                    visible.y_top + appearance.cell_height / 2.0,
+                ),
+                meta_size,
+                tokens.accent,
+                true,
+            );
+        }
         if matches!(block.status, BlockStatus::Running | BlockStatus::Pending) {
-            let text_w = content.chars().count() as f32 * meta_size * 0.6;
             let center = Point::new(
                 right - text_w - 10.0,
                 visible.y_top + appearance.cell_height / 2.0,
@@ -2260,6 +2435,7 @@ fn draw_action_bar(
     actions: &[BlockAction],
     appearance: TerminalAppearance,
     hovered_action: Option<BlockAction>,
+    bookmarked: bool,
 ) {
     let tokens = &appearance.tokens;
     let panel_bg = rgb_to_color(appearance.palette().default_bg);
@@ -2288,12 +2464,20 @@ fn draw_action_bar(
         } else {
             tokens.text_muted
         };
-        draw_action_icon(frame, *action, rect.center(), ACTION_ICON_SIZE, color);
+        if *action == BlockAction::Bookmark && bookmarked {
+            draw_star(frame, rect.center(), ACTION_ICON_SIZE, tokens.accent, true);
+        } else {
+            draw_action_icon(frame, *action, rect.center(), ACTION_ICON_SIZE, color);
+        }
     }
 
     if let Some((action, rect)) = tooltip {
         let font_size = 11.5;
-        let label = action.label();
+        let label = if action == BlockAction::Bookmark && bookmarked {
+            tr("Tirar dos favoritos")
+        } else {
+            action.label()
+        };
         let width = label.chars().count() as f32 * font_size * 0.6 + 16.0;
         let height = 24.0;
         let x = (rect.center_x() - width / 2.0).min(bar.x + bar.width - width);
@@ -2421,6 +2605,7 @@ fn draw_action_icon(
     };
 
     match action {
+        BlockAction::Bookmark => draw_star(frame, center, size, color, false),
         BlockAction::CopyCommand => {
             frame.stroke(
                 &Path::rounded_rectangle(
@@ -2437,6 +2622,21 @@ fn draw_action_icon(
                     (2.0, 2.0),
                     (16.0, 2.0),
                     (16.0, 8.0),
+                ]),
+                stroke,
+            );
+        }
+        BlockAction::Filter => {
+            // Funil, como o "filter" do Lucide.
+            frame.stroke(
+                &polyline(&[
+                    (3.0, 4.0),
+                    (21.0, 4.0),
+                    (14.0, 12.5),
+                    (14.0, 19.0),
+                    (10.0, 21.0),
+                    (10.0, 12.5),
+                    (3.0, 4.0),
                 ]),
                 stroke,
             );
@@ -2538,6 +2738,39 @@ fn draw_action_icon(
     }
 }
 
+/// Estrela de cinco pontas (favorito): contorno, ou cheia quando `filled`.
+fn draw_star(frame: &mut Frame, center: Point, size: f32, color: Color, filled: bool) {
+    let outer = size * 0.46;
+    let inner = outer * 0.45;
+    let star = Path::new(|b| {
+        for i in 0..10 {
+            let radius = if i % 2 == 0 { outer } else { inner };
+            let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+            let point = Point::new(
+                center.x + radius * angle.cos(),
+                center.y + radius * angle.sin(),
+            );
+            if i == 0 {
+                b.move_to(point);
+            } else {
+                b.line_to(point);
+            }
+        }
+        b.close();
+    });
+    if filled {
+        frame.fill(&star, color);
+    } else {
+        frame.stroke(
+            &star,
+            Stroke::default()
+                .with_color(color)
+                .with_width(1.5)
+                .with_line_join(iced::widget::canvas::LineJoin::Round),
+        );
+    }
+}
+
 fn draw_chevron(frame: &mut Frame, center: Point, size: f32, color: Color, up: bool) {
     let half = size / 2.0;
     let flip = if up { -1.0 } else { 1.0 };
@@ -2588,6 +2821,22 @@ fn draw_spinner(frame: &mut Frame, center: Point, radius: f32, millis: u32, colo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_chips_sit_at_the_right_and_give_way_to_long_input() {
+        assert_eq!(
+            prompt_chips_x(&[40.0, 60.0], 6.0, 500.0, 100.0),
+            Some(394.0)
+        );
+        assert_eq!(prompt_chips_x(&[40.0, 60.0], 6.0, 500.0, 395.0), None);
+        assert_eq!(prompt_chips_x(&[], 6.0, 500.0, 0.0), None);
+    }
+
+    #[test]
+    fn secret_columns_count_chars_not_bytes() {
+        assert_eq!(secret_columns("ação pwd=hunter2 ok"), vec![9..16]);
+        assert!(secret_columns("ls -la").is_empty());
+    }
     use crate::terminal::{cell_metrics_for_font_size, FONT_SIZE};
 
     #[test]
@@ -2864,7 +3113,7 @@ mod tests {
         let actions = block_actions(BlockStatus::Failed(2));
         assert_eq!(actions[0], BlockAction::FixWithAgent);
         let bar = action_bar_rect(1000.0, 100.0, 20.0, actions.len());
-        assert_eq!(bar.width, 7.0 * 28.0 + 4.0);
+        assert_eq!(bar.width, 9.0 * 28.0 + 4.0);
         assert_eq!(bar.height, 32.0);
         assert_eq!(bar.x + bar.width, 1000.0 - ACTION_BAR_RIGHT_INSET);
         assert_eq!(bar.y, 94.0);
@@ -2892,10 +3141,18 @@ mod tests {
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(5)),
-            Some(BlockAction::Rerun)
+            Some(BlockAction::Filter)
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(6)),
+            Some(BlockAction::Rerun)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(7)),
+            Some(BlockAction::Bookmark)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(8)),
             Some(BlockAction::More)
         );
         // Bar padding, above the bar and left of it are not buttons.
@@ -2921,7 +3178,9 @@ mod tests {
                 BlockAction::CopyCommand,
                 BlockAction::CopyOutput,
                 BlockAction::CopyMarkdown,
+                BlockAction::Filter,
                 BlockAction::Rerun,
+                BlockAction::Bookmark,
                 BlockAction::More
             ]
         );

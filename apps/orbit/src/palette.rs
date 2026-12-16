@@ -5,6 +5,7 @@ use iced::widget::text_input;
 use orbit_core::{AgentKind, DetectedAgent, ProjectLink, ProjectTask, ResolvedTheme};
 
 use crate::editor::{resolve_workspace_file_query, score_workspace_file, WorkspaceFileEntry};
+use crate::external_editor::ExternalEditor;
 use crate::i18n::trf;
 
 /// Extensible command catalog for Orbit's Command Palette (`Ctrl+K`) and shortcuts.
@@ -40,8 +41,12 @@ pub enum Command {
     StopSharingTab,
     SelectPrevBlock,
     SelectNextBlock,
+    ToggleBlockBookmark,
+    SelectPrevBookmarkedBlock,
+    SelectNextBookmarkedBlock,
     CopyBlockCmd,
     CopyBlockOutput,
+    FilterBlockOutput,
     CopyBlockMarkdown,
     CopyBlockMarkdownRaw,
     OpenBlockOutputInEditor,
@@ -52,12 +57,16 @@ pub enum Command {
     ClearTerminal,
     SendInterrupt,
     ToggleBroadcastInput,
+    /// Liga/desliga os pontos sobre segredos no terminal.
+    ToggleHideSecrets,
     ToggleFocusMode,
     NewWorkspace,
     OpenSettings,
     /// Reabre o guia do primeiro uso.
     OpenFirstRun,
     SelectTheme(String),
+    /// Escolhe uma imagem e cria um tema com as cores dela.
+    ThemeFromImage,
     QuickOpenFile,
     OpenFileDialog,
     SaveFile,
@@ -97,18 +106,29 @@ pub enum Command {
         name: String,
     },
     EditSnippets,
+    /// Guarda as abas do workspace como layout nomeado em `layouts.toml`.
+    SaveLaunchConfig,
+    /// Abre as abas de um layout salvo.
+    OpenLaunchConfig {
+        name: String,
+    },
+    EditLaunchConfigs,
     OpenWorkspaceFile {
         path: PathBuf,
         line: Option<usize>,
     },
     /// Action of the file submenu (`Tab` on a file in the palette).
     FileAction(FileAction),
+    /// Opens the current folder (the pane's or the workspace's) in VS Code or Cursor.
+    OpenFolderInExternalEditor(ExternalEditor),
 }
 
 /// Actions offered for a file highlighted in the palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileAction {
     OpenInEditor,
+    OpenInVsCode,
+    OpenInCursor,
     CopyRelativePath,
     CopyAbsolutePath,
     RevealInExplorer,
@@ -117,8 +137,10 @@ pub enum FileAction {
 }
 
 impl FileAction {
-    pub const ALL: [FileAction; 6] = [
+    pub const ALL: [FileAction; 8] = [
         FileAction::OpenInEditor,
+        FileAction::OpenInVsCode,
+        FileAction::OpenInCursor,
         FileAction::CopyRelativePath,
         FileAction::CopyAbsolutePath,
         FileAction::RevealInExplorer,
@@ -129,6 +151,8 @@ impl FileAction {
     pub fn title(self) -> &'static str {
         match self {
             Self::OpenInEditor => "Abrir no editor",
+            Self::OpenInVsCode => "Abrir no VS Code",
+            Self::OpenInCursor => "Abrir no Cursor",
             Self::CopyRelativePath => "Copiar caminho relativo",
             Self::CopyAbsolutePath => "Copiar caminho absoluto",
             Self::RevealInExplorer => "Revelar no explorador",
@@ -140,6 +164,8 @@ impl FileAction {
     fn keywords(self) -> &'static str {
         match self {
             Self::OpenInEditor => "open edit editar",
+            Self::OpenInVsCode => "vscode code visual studio externo external",
+            Self::OpenInCursor => "cursor ide externo external",
             Self::CopyRelativePath => "copy relative path copiar",
             Self::CopyAbsolutePath => "copy absolute full path copiar completo",
             Self::RevealInExplorer => "reveal show explorer arvore files mostrar",
@@ -418,6 +444,27 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "proximo bloco navegar next block down",
     },
     StaticCommand {
+        command: Command::ToggleBlockBookmark,
+        title: "Favoritar ou desfavoritar o bloco selecionado",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "favorito favoritar estrela marcar bookmark star block bloco",
+    },
+    StaticCommand {
+        command: Command::SelectPrevBookmarkedBlock,
+        title: "Bloco favorito anterior",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "favorito anterior estrela bookmark previous star block bloco",
+    },
+    StaticCommand {
+        command: Command::SelectNextBookmarkedBlock,
+        title: "Próximo bloco favorito",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "favorito proximo estrela bookmark next star block bloco",
+    },
+    StaticCommand {
         command: Command::CopyBlockCmd,
         title: "Copiar comando do bloco",
         category: "Blocks",
@@ -430,6 +477,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Blocks",
         shortcut: None,
         keywords: "copiar saida bloco copy selected block output",
+    },
+    StaticCommand {
+        command: Command::FilterBlockOutput,
+        title: "Filtrar saída do bloco",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "filtrar filtro linhas saida bloco grep buscar filter lines block output regex",
     },
     StaticCommand {
         command: Command::CopyBlockMarkdown,
@@ -495,6 +549,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "interromper cancelar send interrupt stop sigint",
     },
     StaticCommand {
+        command: Command::ToggleHideSecrets,
+        title: "Ocultar ou mostrar segredos na tela",
+        category: "Terminal",
+        shortcut: None,
+        keywords: "segredos secrets redact redaction ocultar mostrar token senha password chave api mask mascarar",
+    },
+    StaticCommand {
         command: Command::ToggleBroadcastInput,
         title: "Transmitir entrada para os painéis",
         category: "Terminal",
@@ -515,6 +576,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Settings",
         shortcut: Some("Ctrl+,"),
         keywords: "settings configuracoes preferences preferencias theme tema font fonte shell",
+    },
+    StaticCommand {
+        command: Command::ThemeFromImage,
+        title: "Criar tema a partir de uma imagem...",
+        category: "Themes",
+        shortcut: None,
+        keywords: "tema theme imagem image foto photo wallpaper papel de parede cores colors paleta palette gerar generate",
     },
     StaticCommand {
         command: Command::OpenFirstRun,
@@ -578,6 +646,20 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Layout",
         shortcut: Some("Ctrl+I"),
         keywords: "inspector inspetor contexto links projeto painel lateral direito",
+    },
+    StaticCommand {
+        command: Command::OpenFolderInExternalEditor(ExternalEditor::VsCode),
+        title: "Abrir pasta no VS Code",
+        category: "Files",
+        shortcut: None,
+        keywords: "vscode code visual studio editor externo external folder pasta projeto",
+    },
+    StaticCommand {
+        command: Command::OpenFolderInExternalEditor(ExternalEditor::Cursor),
+        title: "Abrir pasta no Cursor",
+        category: "Files",
+        shortcut: None,
+        keywords: "cursor ide editor externo external folder pasta projeto",
     },
     StaticCommand {
         command: Command::ToggleExplorer,
@@ -690,6 +772,20 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Snippets",
         shortcut: None,
         keywords: "snippet snippets workflow modelo comando salvo variaveis",
+    },
+    StaticCommand {
+        command: Command::SaveLaunchConfig,
+        title: "Salvar abas como layout",
+        category: "Layout",
+        shortcut: None,
+        keywords: "layout launch configuration configuracao abertura salvar abas paineis save tabs",
+    },
+    StaticCommand {
+        command: Command::EditLaunchConfigs,
+        title: "Editar layouts (layouts.toml)",
+        category: "Layout",
+        shortcut: None,
+        keywords: "layout launch configuration configuracao abertura editar edit",
     },
     StaticCommand {
         command: Command::AzureBoards,
@@ -853,6 +949,24 @@ fn snippet_descriptor(snippet: &orbit_core::snippets::Snippet) -> CommandDescrip
         keywords: Cow::Owned(format!(
             "snippet workflow {} {}",
             snippet.description, snippet.command
+        )),
+        task_source: None,
+    }
+}
+
+fn launch_config_descriptor(
+    config: &orbit_core::launch_configs::LaunchConfig,
+) -> CommandDescriptor {
+    CommandDescriptor {
+        command: Command::OpenLaunchConfig {
+            name: config.name.clone(),
+        },
+        title: Cow::Owned(format!("Layout: {}", config.name)),
+        category: Cow::Borrowed("Layout"),
+        shortcut: None,
+        keywords: Cow::Owned(format!(
+            "layout launch configuration configuracao abertura abrir abas open tabs {}",
+            config.name
         )),
         task_source: None,
     }
@@ -1180,6 +1294,8 @@ pub struct CommandPalette {
     project_tasks: Vec<ProjectTask>,
     /// One entry per saved snippet, listed after the built-in commands.
     snippet_commands: Vec<CommandDescriptor>,
+    /// Um `Layout: <nome>` por layout salvo.
+    launch_config_commands: Vec<CommandDescriptor>,
     workspace_root: Option<PathBuf>,
     ssh_targets: Vec<orbit_core::ssh::SshTarget>,
     commands: Vec<CommandDescriptor>,
@@ -1212,6 +1328,7 @@ impl CommandPalette {
             project_links: Vec::new(),
             project_tasks: Vec::new(),
             snippet_commands: Vec::new(),
+            launch_config_commands: Vec::new(),
             workspace_root: None,
             ssh_targets: Vec::new(),
             commands: static_commands(),
@@ -1324,6 +1441,8 @@ impl CommandPalette {
                 .insert(at + offset, custom_agent_descriptor(id, name));
         }
         self.commands.extend(self.snippet_commands.iter().cloned());
+        self.commands
+            .extend(self.launch_config_commands.iter().cloned());
         let panels = self.panels;
         self.commands
             .retain(|c| command_panel_visible(&c.command, panels));
@@ -1380,6 +1499,16 @@ impl CommandPalette {
         let commands: Vec<CommandDescriptor> = snippets.iter().map(snippet_descriptor).collect();
         if commands != self.snippet_commands {
             self.snippet_commands = commands;
+            self.rebuild_commands();
+        }
+    }
+
+    /// Lista os layouts salvos como `Layout: <nome>`.
+    pub fn set_launch_configs(&mut self, configs: &[orbit_core::launch_configs::LaunchConfig]) {
+        let commands: Vec<CommandDescriptor> =
+            configs.iter().map(launch_config_descriptor).collect();
+        if commands != self.launch_config_commands {
+            self.launch_config_commands = commands;
             self.rebuild_commands();
         }
     }
@@ -2189,14 +2318,14 @@ mod tests {
             .iter()
             .map(|d| d.title.to_string())
             .collect();
-        assert_eq!(titles.len(), 5, "sem alteração Git não oferece diff");
+        assert_eq!(titles.len(), 7, "sem alteração Git não oferece diff");
         assert!(!titles.contains(&"Abrir diff no painel Git".to_string()));
 
         // O status Git de outro arquivo não muda nada; o do arquivo libera o diff.
         palette.set_file_action_changed(Path::new("/ws/outro.rs"), true);
-        assert_eq!(palette.filtered_commands().len(), 5);
+        assert_eq!(palette.filtered_commands().len(), 7);
         palette.set_file_action_changed(&file, true);
-        assert_eq!(palette.filtered_commands().len(), 6);
+        assert_eq!(palette.filtered_commands().len(), 8);
 
         palette.set_query("rel".into());
         assert_eq!(
@@ -2253,6 +2382,8 @@ mod tests {
         }
         for action in [
             FileAction::OpenInEditor,
+            FileAction::OpenInVsCode,
+            FileAction::OpenInCursor,
             FileAction::CopyRelativePath,
             FileAction::CopyAbsolutePath,
             FileAction::RevealInExplorer,
