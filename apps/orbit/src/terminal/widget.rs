@@ -627,6 +627,19 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     }
                 }
 
+                // → no fim do prompt aceita a sugestão em cinza.
+                if let Some(ghost) = self.session.ghost_suggestion() {
+                    if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowRight))
+                        && modifiers.is_empty()
+                    {
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::Input(ghost.as_bytes().to_vec()),
+                        ));
+                        return event::Status::Captured;
+                    }
+                }
+
                 let mode = self.session.emulator().mode();
                 if let Some(action) =
                     map_iced_key(&key, &modified_key, modifiers, text.as_deref(), mode)
@@ -1231,6 +1244,28 @@ fn draw_terminal(
         }
     }
 
+    // Sugestão em cinza depois do cursor do prompt (histórico do workspace).
+    if let (Some(ghost), Some(vp), 0) = (session.ghost_suggestion(), cursor_vp, display_offset) {
+        let free = usize::from(emu.size().cols).saturating_sub(vp.column.0);
+        let shown: String = ghost.chars().take(free).collect();
+        if !shown.is_empty() && !row_layout.is_hidden_row(vp.line) {
+            frame.fill_text(CanvasText {
+                content: shown,
+                position: Point::new(
+                    TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w,
+                    TERMINAL_PADDING + row_layout.row_y(vp.line),
+                ),
+                color: appearance.tokens.text_muted,
+                size: Pixels(appearance.font_size),
+                line_height: LineHeight::Absolute(Pixels(cell_h)),
+                font: appearance.font_for_style(false, false),
+                horizontal_alignment: alignment::Horizontal::Left,
+                vertical_alignment: alignment::Vertical::Top,
+                shaping: Shaping::Advanced,
+            });
+        }
+    }
+
     // Draw terminal cursor.
     if let Some(effective_shape) = cursor_shape {
         if let Some(vp) = cursor_vp {
@@ -1453,6 +1488,8 @@ pub enum BlockAction {
     CopyCommand,
     CopyOutput,
     CopyMarkdown,
+    /// Filtrar as linhas da saída (ver `block_filter`).
+    Filter,
     Rerun,
     More,
 }
@@ -1466,6 +1503,7 @@ impl BlockAction {
             Self::CopyCommand => tr("Copiar comando"),
             Self::CopyOutput => tr("Copiar saída"),
             Self::CopyMarkdown => tr("Copiar como Markdown"),
+            Self::Filter => tr("Filtrar saída"),
             Self::Rerun => tr("Reexecutar"),
             Self::More => tr("Mais"),
         }
@@ -1482,13 +1520,14 @@ pub fn block_actions(status: BlockStatus) -> &'static [BlockAction] {
             CopyCommand,
             CopyOutput,
             CopyMarkdown,
+            Filter,
             Rerun,
             More,
         ],
         BlockStatus::Running | BlockStatus::Pending => {
-            &[Stop, CopyCommand, CopyOutput, CopyMarkdown, More]
+            &[Stop, CopyCommand, CopyOutput, CopyMarkdown, Filter, More]
         }
-        BlockStatus::Succeeded => &[CopyCommand, CopyOutput, CopyMarkdown, Rerun, More],
+        BlockStatus::Succeeded => &[CopyCommand, CopyOutput, CopyMarkdown, Filter, Rerun, More],
     }
 }
 
@@ -2441,6 +2480,21 @@ fn draw_action_icon(
                 stroke,
             );
         }
+        BlockAction::Filter => {
+            // Funil, como o "filter" do Lucide.
+            frame.stroke(
+                &polyline(&[
+                    (3.0, 4.0),
+                    (21.0, 4.0),
+                    (14.0, 12.5),
+                    (14.0, 19.0),
+                    (10.0, 21.0),
+                    (10.0, 12.5),
+                    (3.0, 4.0),
+                ]),
+                stroke,
+            );
+        }
         BlockAction::CopyOutput => {
             frame.stroke(
                 &Path::rounded_rectangle(
@@ -2864,7 +2918,7 @@ mod tests {
         let actions = block_actions(BlockStatus::Failed(2));
         assert_eq!(actions[0], BlockAction::FixWithAgent);
         let bar = action_bar_rect(1000.0, 100.0, 20.0, actions.len());
-        assert_eq!(bar.width, 7.0 * 28.0 + 4.0);
+        assert_eq!(bar.width, 8.0 * 28.0 + 4.0);
         assert_eq!(bar.height, 32.0);
         assert_eq!(bar.x + bar.width, 1000.0 - ACTION_BAR_RIGHT_INSET);
         assert_eq!(bar.y, 94.0);
@@ -2892,10 +2946,14 @@ mod tests {
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(5)),
-            Some(BlockAction::Rerun)
+            Some(BlockAction::Filter)
         );
         assert_eq!(
             action_hit_test(bar, actions, center_of(6)),
+            Some(BlockAction::Rerun)
+        );
+        assert_eq!(
+            action_hit_test(bar, actions, center_of(7)),
             Some(BlockAction::More)
         );
         // Bar padding, above the bar and left of it are not buttons.
@@ -2921,6 +2979,7 @@ mod tests {
                 BlockAction::CopyCommand,
                 BlockAction::CopyOutput,
                 BlockAction::CopyMarkdown,
+                BlockAction::Filter,
                 BlockAction::Rerun,
                 BlockAction::More
             ]

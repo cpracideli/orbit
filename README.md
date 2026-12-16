@@ -12,9 +12,10 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Terminal and command blocks
 
 - Full VT/ANSI emulation through `alacritty_terminal`: 16/256/truecolor, scrollback, selection, bracketed paste, Kitty keyboard protocol (`CSI u`, configurable in Settings > Terminal > Keyboard), explicit OSC 8 hyperlinks (hover destination tooltip, `Ctrl+click` open, `Shift+click` Peek, misleading-text/suspicious-link guard, workspace-scoped `file://`), dynamic PTY resizing, and interactive TUIs (`vim`, `htop`, `less`, agent CLIs; the mouse wheel is forwarded to TUIs that request mouse reporting).
-- Shell integration for Bash, Zsh, and PowerShell (OSC 133 / 633 / 7) turns each command into a borderless block with working directory, duration, and exit code. On Windows, PowerShell 7 is discovered automatically across `PATH`, Microsoft Store/MSIX (`WindowsApps` and `Microsoft.PowerShell*` packages), `Program Files`, and `App Paths`, preferring PowerShell 7 over Windows PowerShell 5.1. A floating action bar offers Copy command, Copy output, Rerun, and More; failed blocks offer "fix with agent" and running blocks offer Stop. Scrolling a long block keeps a sticky command header pinned at the top (click to jump back to the block start; configurable in Settings > Terminal > Scroll), and clicking inside an active prompt repositions the shell cursor.
+- Shell integration for Bash, Zsh, fish, and PowerShell (OSC 133 / 633 / 7) turns each command into a borderless block with working directory, duration, and exit code. fish is loaded after `config.fish`, so prompts such as starship or tide keep working. On Windows, PowerShell 7 is discovered automatically across `PATH`, Microsoft Store/MSIX (`WindowsApps` and `Microsoft.PowerShell*` packages), `Program Files`, and `App Paths`, preferring PowerShell 7 over Windows PowerShell 5.1. A floating action bar offers Copy command, Copy output, Rerun, and More; failed blocks offer "fix with agent" and running blocks offer Stop. Scrolling a long block keeps a sticky command header pinned at the top (click to jump back to the block start; configurable in Settings > Terminal > Scroll), and clicking inside an active prompt repositions the shell cursor.
 - Drag and drop files from the OS or from Orbit's file explorer onto any terminal pane (including detached windows and floating panes) to insert shell-quoted paths at the prompt without executing them, with per-shell escaping (PowerShell, cmd, POSIX/ANSI-C, and automatic `/mnt/<drive>` / `\\wsl$` path conversion for WSL).
 - Safety guards for everyday terminal work: multiline/escape paste confirmation (with single-line paste option and control-sequence sanitization) and close confirmation before closing a tab, pane, or window with a running command or live agent, both configurable in Settings > Terminal.
+- Filter a block's output lines: the funnel button on the block action bar (or `Ctrl+K` > "Filter block output") opens the output with a live filter (case-insensitive text by default, with Regex, case-sensitive, and Invert toggles) and line numbers; `Enter` copies the matching lines and "Open in editor" puts them in an unsaved editor buffer.
 - Blocks and raw mode toggle per session (`Ctrl+Shift+B`); pagers and other alt-screen programs take over the terminal automatically.
 - Copy a block as Markdown with secrets masked (Azure DevOps PATs, `ghp_`/`sk-`/`AIza` tokens, `Bearer`, `password=`, URL credentials), ready to paste into Azure DevOps or Teams.
 - Keyboard Quick Select (`Ctrl+Shift+Space`): overlays short 1-2 letter labels over visible git hashes, `path:line` references, URLs, IPs, GUIDs, and work items; typing a label copies the match, `Shift+label` pastes it directly into the prompt, and `Esc` cancels.
@@ -30,6 +31,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Workspaces, tabs, splits, open files, and block history persist across restarts. The Welcome screen lists recent workspaces.
 - Frameless window with a custom title bar and integrated tabs; optional vertical tab bar (Settings > Appearance).
 - Floating panel: the palette command makes the active terminal tab float over the layout.
+- Reopen a closed tab or pane with `Ctrl+Shift+T` (or the palette, "Reopen closed tab"): up to 20 per workspace; shells come back in the same folder with the previous screen and blocks, agent tabs resume the same conversation, panes return as a split of their tab.
 - Close terminals and agents from the Sessions sidebar: hover shows a close button, middle-click closes, right-click opens a menu; running commands or agents ask for confirmation first.
 - First-run guide: on a fresh install (no `config.toml` and no `state.json`) a welcome card shows the detected shell and agents, language, theme, and Claude defaults; reopen it from the palette ("First run: setup guide").
 - Essential mode: fresh installs start with Notes, Docker, and Azure DevOps hidden from the activity bar and palette; turn each on in Settings > Appearance > Panels (`[panels]` in `config.toml`). Older configs without `[panels]` keep every panel visible.
@@ -41,6 +43,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
 - Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output. Selecting a subagent opens its own inner steps (Claude Code 2.x per-subagent transcripts).
+- Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
 - Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
 ### Editor and explorer
@@ -48,6 +51,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Lazy-loaded file explorer (`Ctrl+B`) with CRUD, OS trash, per-file Git status, and inline create/rename.
 - Integrated Git panel (`Ctrl+Shift+G`) with status, path filter, collapsible test and generated files (`*_test.*`, `*.test.*`, `*.spec.*`, `tests/`, lockfiles, `*.snap`, persisted via `git_collapse_generated`), diff scope selector (Changes, Staged, Uncommitted, and Against `<branch>` with automatic base branch resolution), staging, commits, branches, worktrees, agent diff review, and a pre-commit secret guard that scans staged added lines for PATs, tokens, passwords, and URL credentials with inline masked warnings ("Review" / "Commit anyway").
 - Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find and replace (`Ctrl+F`, with a collapsible replace row, case sensitivity, Replace / Replace all with match count, and single-step `Ctrl+Z` undo), smart Markdown link paste (`Ctrl+V` with a URL over a single-line selection in `.md`/`.markdown` files creates `[text](url)` with one-step `Ctrl+Z` undo; `Ctrl+Shift+V` pastes plain text), on-demand Git Blame (`Ctrl+K` > "Alternar Git Blame", off by default; displays cursor-line author, relative age, short hash, and commit summary in the editor header with click-to-copy full hash), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, vector SVG preview (live buffer, zoom controls, light/dark backdrop), image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed.
+- Open in VS Code or Cursor: the palette has "Abrir pasta no VS Code" / "Abrir pasta no Cursor" for the current folder, the file submenu (`Tab` on a file in `Ctrl+K`) opens the file at its line, and the Files panel footer opens the selected item in the first one installed. Orbit uses the editor's `code` / `cursor` command when it finds it, and the `vscode://` / `cursor://` address otherwise.
 - `Ctrl+click` on `path:line[:col]` in terminal output opens the file at that line.
 
 ### Command palette and search
@@ -69,6 +73,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Notifications
 
 - Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
+- Terminal bell (`BEL`), off by default: Settings > Notifications > "Terminal bell" can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
 - Update check against GitHub Releases, with in-app download and install on Windows (disable with `ORBIT_NO_UPDATE_CHECK`).
 
 ### Themes and appearance
@@ -86,7 +91,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ## Keyboard shortcuts
 
-- `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs switcher, `F2` rename tab, `Ctrl+1..9` select tab
+- `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Shift+T` reopen closed tab or pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs switcher, `F2` rename tab, `Ctrl+1..9` select tab
 - `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally, `Ctrl+Shift+Arrows` (`Home`/`End`) resize split
 - `Ctrl+K` command palette, `Ctrl+,` settings
 - `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy, `Ctrl+Shift+Space` quick select
