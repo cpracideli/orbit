@@ -955,6 +955,20 @@ fn draw_terminal(
     let mut text_run: Option<TextRun> = None;
     let mut cursor_cell_char: Option<(char, bool, bool)> = None;
 
+    // Segredos na tela: as células deles saem como pontos (o texto da grade não muda).
+    let secret_cols: Vec<Vec<std::ops::Range<usize>>> = if appearance.hide_secrets {
+        (0..usize::from(emu.size().rows))
+            .map(|row| secret_columns(&emu.visible_line_text(row)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let secret_fg = Rgb {
+        r: (appearance.tokens.text_muted.r * 255.0).round() as u8,
+        g: (appearance.tokens.text_muted.g * 255.0).round() as u8,
+        b: (appearance.tokens.text_muted.b * 255.0).round() as u8,
+    };
+
     // Track visible viewport rows for smart-link detection & underlining.
     let grid_rows = usize::from(emu.size().rows);
     let mut visible_rows: Vec<(String, Vec<(usize, usize)>)> =
@@ -1047,7 +1061,13 @@ fn draw_terminal(
 
         let bold = flags.contains(CellFlags::BOLD) || quick_label.is_some();
         let italic = flags.contains(CellFlags::ITALIC);
-        let c = cell.c;
+        let is_secret = secret_cols
+            .get(row)
+            .is_some_and(|ranges| ranges.iter().any(|r| r.contains(&col)));
+        let c = if is_secret { '•' } else { cell.c };
+        if is_secret {
+            fg = secret_fg;
+        }
 
         if cursor_is_filled_block && cursor_vp == Some(vp) {
             cursor_cell_char = Some((c, bold, italic));
@@ -1427,6 +1447,17 @@ fn draw_prompt_chips(
         });
         x += width + gap;
     }
+}
+/// Columns of each secret in a visible row, where `line` has one char per column (as
+/// `visible_line_text` gives it).
+fn secret_columns(line: &str) -> Vec<std::ops::Range<usize>> {
+    orbit_core::secrets::secret_ranges(line)
+        .into_iter()
+        .map(|range| {
+            let start = line[..range.start].chars().count();
+            start..start + line[range].chars().count()
+        })
+        .collect()
 }
 
 /// Destaca as ocorrencias visiveis da busca: a atual com fundo de acento quase opaco (o texto
@@ -2724,6 +2755,12 @@ mod tests {
         );
         assert_eq!(prompt_chips_x(&[40.0, 60.0], 6.0, 500.0, 395.0), None);
         assert_eq!(prompt_chips_x(&[], 6.0, 500.0, 0.0), None);
+    }
+
+    #[test]
+    fn secret_columns_count_chars_not_bytes() {
+        assert_eq!(secret_columns("ação pwd=hunter2 ok"), vec![9..16]);
+        assert!(secret_columns("ls -la").is_empty());
     }
     use crate::terminal::{cell_metrics_for_font_size, FONT_SIZE};
 

@@ -167,6 +167,8 @@ pub struct TerminalAppearance {
     pub sticky_command_header: bool,
     /// Draw the context chips (folder and Git branch) at the right of the prompt.
     pub prompt_chips: bool,
+    /// Draw dots over tokens, passwords and URL credentials found in the visible rows.
+    pub hide_secrets: bool,
     /// Preferred cursor shape; a program may override it via DECSCUSR.
     pub cursor_style: TerminalCursorStyle,
     /// Blink the cursor while the pane is focused.
@@ -192,6 +194,7 @@ impl TerminalAppearance {
             always_show_block_actions: config.always_show_block_actions,
             sticky_command_header: config.sticky_command_header,
             prompt_chips: config.prompt_chips,
+            hide_secrets: config.hide_secrets_on_screen,
             cursor_style: config.cursor_style,
             cursor_blink: config.cursor_blink,
             cursor_blink_visible: true,
