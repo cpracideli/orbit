@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-16
+
+### Added
+- **Sugestao do proximo comando**: com Configuracoes > Terminal > "Sugestoes no prompt" ligado (desligado por padrao), texto cinza depois do cursor completa o ultimo comando do historico do workspace que comeca com o que foi digitado, ou, com o prompt vazio, sugere o comando que costuma vir depois do ultimo; a seta para a direita aceita. No fish so aparece a sugestao do prompt vazio.
+- **Cadernos nas Notas**: no modo leitura, blocos cercados de shell (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd` e afins) viram celulas com **Rodar** e **Inserir no prompt**; variaveis `{{assim}}` abrem o formulario dos snippets e, em blocos `console`, so as linhas com `$ `/`> ` sao usadas.
+
+## [0.57.0] - 2026-12-16
+
+### Added
+- **Pedir comando a IA com #**: com Configuracoes > Terminal > "IA no prompt" ligado (desligado por padrao), escrever `# o que quero fazer` no prompt e apertar Enter apaga a linha e envia o pedido ao CLI de IA local; o comando gerado volta ao prompt para conferir antes de rodar. `#!` e `#` sozinho seguem para o shell.
+- **Abrir no VS Code ou no Cursor**: a paleta abre a pasta atual no VS Code ou no Cursor, o submenu de arquivo (`Tab` em `Ctrl+K`) abre o arquivo na linha e o rodape do painel Arquivos abre o item selecionado no primeiro editor instalado (comando `code`/`cursor` ou endereco `vscode://`/`cursor://`).
+
+## [0.56.0] - 2026-12-16
+
+### Added
+- **Filtrar a saida de um bloco**: o funil na barra do bloco (ou `Ctrl+K` > "Filtrar saida do bloco") abre a saida com filtro ao vivo (texto sem diferenciar maiusculas por padrao, com Regex, Aa e Inverter) e numeros de linha; `Enter` copia as linhas que batem e "Abrir no editor" leva o resultado para um buffer nao salvo.
+- **Blocos no fish**: o fish ganha a mesma integracao de Bash, Zsh e PowerShell (pasta, duracao e codigo de saida por bloco). O script carrega depois do `config.fish`, entao prompts como starship e tide continuam iguais; as marcas OSC 133 proprias do fish 4 nao geram bloco duplicado.
+
+## [0.55.0] - 2026-12-16
+
+### Added
+- **Reabrir aba fechada**: `Ctrl+Shift+T` (ou a paleta, "Reabrir aba fechada") traz de volta a ultima aba ou painel fechado do workspace, ate 20 na memoria. O shell volta na mesma pasta com a tela e os blocos anteriores, a aba de agente retoma a mesma conversa e o painel volta como divisao da aba de origem.
+- **Sino do terminal**: Configuracoes > Notificacoes > "Sino do terminal" com Ignorar (padrao), Marcar a aba e Marcar e notificar (`terminal_bell` no `config.toml`). A marca some quando a aba e vista; o aviso do sistema sai uma vez por aba ate ela ser vista.
+
 ## [0.54.0] - 2026-12-15
 
 ### Added

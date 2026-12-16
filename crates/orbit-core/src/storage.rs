@@ -96,6 +96,9 @@ pub struct AppConfig {
     /// Pin the command of the block at the top of the viewport while scrolling its output.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sticky_command_header: bool,
+    /// Esconde na tela do terminal tokens, senhas e credenciais em URL (Configurações > Terminal).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_secrets_on_screen: bool,
     /// New tabs start in the active session's current folder instead of the workspace root.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub inherit_cwd_new_tab: bool,
@@ -108,6 +111,9 @@ pub struct AppConfig {
     /// Native notification when a terminal agent starts waiting for you or exits.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub notify_agent_events: bool,
+    /// What the terminal bell (`BEL`, `\x07`) does (Settings > Notifications). Off by default.
+    #[serde(default, skip_serializing_if = "TerminalBell::is_default")]
+    pub terminal_bell: TerminalBell,
     /// Prevent idle system sleep while an agent or a long command runs.
     #[serde(default, skip_serializing_if = "KeepAwakeMode::is_default")]
     pub keep_awake: KeepAwakeMode,
@@ -115,6 +121,14 @@ pub struct AppConfig {
     /// (Settings > Terminal). On by default; off keeps the legacy encoding.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub kitty_keyboard: bool,
+    /// Gray suggestion after the prompt cursor from the workspace's command history,
+    /// accepted with the right arrow (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_suggestions: bool,
+    /// Pressing Enter on a prompt line that starts with `# ` asks the AI for a shell
+    /// command instead of running the line (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_natural_language: bool,
     /// Preferred terminal cursor shape (Settings > Terminal). Programs may
     /// still request another shape temporarily (DECSCUSR).
     #[serde(default, skip_serializing_if = "TerminalCursorStyle::is_default")]
@@ -284,6 +298,36 @@ impl KeepAwakeMode {
     }
 }
 
+/// What Orbit does when a program rings the terminal bell (`BEL`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalBell {
+    /// Ignore the bell (the behavior before this option existed).
+    #[default]
+    Off,
+    /// Mark the tab with a bell until it is seen.
+    Mark,
+    /// Mark the tab and send a native notification when the tab is not in view.
+    Notify,
+}
+
+impl TerminalBell {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Mark, Self::Notify];
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Off
+    }
+
+    /// Portuguese label; the UI translates it at display time.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Ignorar",
+            Self::Mark => "Marcar a aba",
+            Self::Notify => "Marcar e notificar",
+        }
+    }
+}
+
 /// Preferred terminal cursor shape (Settings > Terminal).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -378,11 +422,15 @@ impl Default for AppConfig {
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_suggestions: false,
+            prompt_natural_language: false,
             notify_agent_events: true,
+            terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::default(),
             keep_awake: KeepAwakeMode::OnAc,
@@ -1230,6 +1278,22 @@ pub fn atomic_write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_bell_is_off_by_default_and_round_trips() {
+        assert_eq!(AppConfig::default().terminal_bell, TerminalBell::Off);
+        let config = AppConfig {
+            terminal_bell: TerminalBell::Notify,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("terminal_bell = \"notify\""), "{text}");
+        let back: AppConfig = toml::from_str(&text).unwrap();
+        assert_eq!(back.terminal_bell, TerminalBell::Notify);
+        assert!(!toml::to_string(&AppConfig::default())
+            .unwrap()
+            .contains("terminal_bell"));
+    }
     use chrono::Duration;
     use uuid::Uuid;
 
@@ -1512,6 +1576,20 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn hide_secrets_on_screen_defaults_off_and_round_trips() {
+        let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n").expect("old config");
+        assert!(!old.hide_secrets_on_screen);
+        let cfg = AppConfig {
+            hide_secrets_on_screen: true,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&cfg).expect("serialize hide_secrets_on_screen");
+        assert!(text.contains("hide_secrets_on_screen = true"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse hide_secrets_on_screen");
+        assert!(back.hide_secrets_on_screen);
+    }
+
+    #[test]
     fn sticky_command_header_defaults_on_and_round_trips() {
         let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n")
             .expect("old config without sticky_command_header");
@@ -1600,11 +1678,15 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
             sticky_command_header: true,
+            hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: false,
+            prompt_suggestions: false,
+            prompt_natural_language: false,
             notify_agent_events: true,
+            terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::MultipleTabs,
             keep_awake: KeepAwakeMode::Always,
@@ -1684,11 +1766,15 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_suggestions: false,
+            prompt_natural_language: false,
             notify_agent_events: true,
+            terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::Never,
             keep_awake: KeepAwakeMode::OnAc,
