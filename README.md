@@ -69,7 +69,6 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 ### Notifications
 
 - Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
-- Terminal bell (`BEL`), off by default: Settings > Notifications > "Terminal bell" can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
 - Update check against GitHub Releases, with in-app download and install on Windows (disable with `ORBIT_NO_UPDATE_CHECK`).
 
 ### Themes and appearance
