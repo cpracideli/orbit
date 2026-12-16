@@ -35,6 +35,7 @@ pub mod storage;
 pub mod text_fold;
 pub mod theme;
 pub mod theme_editor;
+pub mod theme_from_image;
 pub mod theme_import;
 pub mod ui_language;
 
@@ -103,15 +104,15 @@ pub use remote::{
     SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,
 };
 pub use storage::{
-    atomic_write, atomic_write_private, persist_blocks, resolve_config_dir,
+    atomic_write, atomic_write_private, clamp_window_opacity, persist_blocks, resolve_config_dir,
     resolve_config_dir_with, resolve_existing_dir, truncate_output_bytes, AppConfig, BlockDensity,
     DisplayMode, KeepAwakeMode, OrbitStorage, PanelVisibility, PasteConfirmMode, PersistedBlock,
     PersistedPaneNode, PersistedSession, PersistedSplitAxis, PersistedState, PersistedTab,
     PersistedTabKind, PersistedWorkspace, RemoteConfig, TerminalBell, TerminalCursorStyle,
     ThemeMode, CONFIG_DIR_ENV, CONFIG_FILE_NAME, DEFAULT_FONT_FAMILY, DEFAULT_FONT_SIZE,
     FONT_SIZE_STEP, MAX_FONT_SIZE, MAX_PERSISTED_BLOCKS_PER_SESSION,
-    MAX_PERSISTED_BLOCK_OUTPUT_BYTES, MIN_FONT_SIZE, REMOTE_FILE_NAME, STATE_FILE_NAME,
-    STATE_SCHEMA_VERSION, THEMES_DIR_NAME,
+    MAX_PERSISTED_BLOCK_OUTPUT_BYTES, MIN_FONT_SIZE, MIN_WINDOW_OPACITY, REMOTE_FILE_NAME,
+    STATE_FILE_NAME, STATE_SCHEMA_VERSION, THEMES_DIR_NAME,
 };
 pub use theme::{
     accent_preset, builtin_theme_file, builtin_theme_files, is_builtin_theme_id,
@@ -129,6 +130,7 @@ pub use theme_editor::{
     ThemeOperationError, ThemeTokenGroup, ALL_THEME_COLOR_TOKENS, ANSI_BRIGHT_TOKENS,
     ANSI_NORMAL_TOKENS, INTERFACE_TOKENS, TERMINAL_TOKENS, WCAG_AA_MIN_CONTRAST,
 };
+pub use theme_from_image::{extract_palette, theme_from_palette, ImagePalette};
 pub use theme_import::{
     export_alacritty_toml, export_theme, export_windows_terminal_json, import_themes_from_path,
     import_themes_from_str, strip_jsonc, ThemeExportFormat, ThemeImportError, ThemeImportFormat,

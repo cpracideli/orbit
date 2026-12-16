@@ -100,6 +100,10 @@ pub struct AppConfig {
     /// prompt without running it (Settings > Terminal). Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub command_corrections: bool,
+    /// Opacidade da janela principal (`0.5..=1.0`; 1.0 = opaca). Abaixo de 1.0 a janela
+    /// e criada transparente; mudar de opaca para transparente pede reiniciar o Orbit.
+    #[serde(default = "default_window_opacity", skip_serializing_if = "is_one")]
+    pub window_opacity: f32,
     /// Chips de contexto (pasta e branch do Git) à direita do prompt.
     #[serde(default, skip_serializing_if = "is_false")]
     pub prompt_chips: bool,
@@ -236,6 +240,25 @@ fn default_true() -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+pub const MIN_WINDOW_OPACITY: f32 = 0.5;
+
+fn default_window_opacity() -> f32 {
+    1.0
+}
+
+fn is_one(value: &f32) -> bool {
+    *value >= 1.0
+}
+
+/// Limita a opacidade da janela a `MIN_WINDOW_OPACITY..=1.0` (NaN vira 1.0).
+pub fn clamp_window_opacity(value: f32) -> f32 {
+    if value.is_nan() {
+        1.0
+    } else {
+        value.clamp(MIN_WINDOW_OPACITY, 1.0)
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -427,6 +450,7 @@ impl Default for AppConfig {
             always_show_block_actions: false,
             sticky_command_header: true,
             command_corrections: false,
+            window_opacity: 1.0,
             prompt_chips: false,
             hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
@@ -550,6 +574,7 @@ impl AppConfig {
         self.vaults = deduped_vaults;
         self.background = self.background.sanitized();
         self.remote = self.remote.sanitized();
+        self.window_opacity = clamp_window_opacity(self.window_opacity);
 
         self
     }
@@ -1581,6 +1606,28 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn window_opacity_defaults_opaque_clamps_and_round_trips() {
+        let old: AppConfig = toml::from_str("").expect("old config without window_opacity");
+        assert_eq!(old.window_opacity, 1.0);
+        let text = toml::to_string(&old).expect("serialize default");
+        assert!(!text.contains("window_opacity"), "{text}");
+
+        let cfg = AppConfig {
+            window_opacity: 0.8,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&cfg).expect("serialize window_opacity");
+        assert!(text.contains("window_opacity = 0.8"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse window_opacity");
+        assert_eq!(back.window_opacity, 0.8);
+
+        let low: AppConfig = toml::from_str("window_opacity = 0.1").expect("parse low");
+        assert_eq!(low.sanitized().window_opacity, MIN_WINDOW_OPACITY);
+        assert_eq!(clamp_window_opacity(f32::NAN), 1.0);
+        assert_eq!(clamp_window_opacity(3.0), 1.0);
+    }
+
+    #[test]
     fn hide_secrets_on_screen_defaults_off_and_round_trips() {
         let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n").expect("old config");
         assert!(!old.hide_secrets_on_screen);
@@ -1684,6 +1731,7 @@ host = "-oProxyCommand=x"
             always_show_block_actions: true,
             sticky_command_header: true,
             command_corrections: false,
+            window_opacity: 1.0,
             prompt_chips: false,
             hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
@@ -1773,6 +1821,7 @@ host = "-oProxyCommand=x"
             always_show_block_actions: false,
             sticky_command_header: true,
             command_corrections: false,
+            window_opacity: 1.0,
             prompt_chips: false,
             hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,

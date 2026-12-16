@@ -62,7 +62,8 @@ use crate::agent_inbox;
 use crate::agent_options;
 use crate::agents_settings;
 use crate::background::{
-    decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
+    build_theme_from_image_async, decode_background_image_async, BackgroundImageMessage,
+    BackgroundImageState,
 };
 use crate::block_ai::{self, BlockAi};
 use crate::block_filter;
@@ -223,6 +224,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Ações dos blocos sempre visíveis",
             description: "Barra de ações no bloco mais recente sem passar o mouse.",
             keywords: "botoes blocos acoes",
+        },
+        E {
+            section: A,
+            label: "Opacidade da janela",
+            description: "Deixa a área de trabalho aparecer atrás do Orbit.",
+            keywords: "transparencia transparente transparency opacity janela window vidro",
         },
         E {
             section: A,
@@ -478,6 +485,8 @@ pub enum Message {
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
     SetCommandCorrections(bool),
+    /// Opacidade da janela em porcentagem (50 a 100).
+    SetWindowOpacity(f32),
     SetPromptChips(bool),
     SetHideSecretsOnScreen(bool),
     SetPromptSuggestions(bool),
@@ -895,6 +904,8 @@ pub struct OrbitApp {
     theme_compare: ThemeCompare,
     theme_editor: ThemeEditorState,
     background_image: BackgroundImageState,
+    /// A janela principal foi criada transparente (opacidade abaixo de 100% ao abrir).
+    window_transparent: bool,
     appearance: TerminalAppearance,
     workspaces: Vec<Workspace>,
     active_workspace: WorkspaceId,
@@ -1155,6 +1166,9 @@ fn hover_focus_allowed(
 
 /// Escala de fonte do painel focado com o modo foco ligado.
 const FOCUS_ZOOM_SCALE: f32 = 1.2;
+/// A janela transparente depende do driver grafico. No Windows o wgpu do Iced 0.13 so
+/// oferece superficie opaca, e a janela ficaria apenas mais escura.
+const WINDOW_OPACITY_SUPPORTED: bool = !cfg!(windows);
 
 /// Aparencia com zoom do modo foco: fonte maior (respeitando o teto da
 /// configuracao) e metricas de celula recalculadas, sem tocar na aparencia
@@ -1245,8 +1259,14 @@ impl OrbitApp {
         let initial_theme = theme_catalog.resolve_or_default(config.theme.resolved_id(os_dark));
         let active_theme_id = initial_theme.id.clone();
         let active_theme_name = initial_theme.name.clone();
+        let window_transparent = WINDOW_OPACITY_SUPPORTED && config.window_opacity < 1.0;
         let active_tokens =
-            ThemeTokens::from_resolved(&apply_accent(initial_theme, config.accent.as_deref()));
+            ThemeTokens::from_resolved(&apply_accent(initial_theme, config.accent.as_deref()))
+                .with_window_opacity(if window_transparent {
+                    config.window_opacity
+                } else {
+                    1.0
+                });
         let theme_editor = ThemeEditorState::new(initial_theme);
         let appearance = TerminalAppearance::from_config_and_tokens(&config, active_tokens);
         let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -1428,6 +1448,7 @@ impl OrbitApp {
             theme_compare: ThemeCompare::default(),
             theme_editor,
             background_image: BackgroundImageState::new(),
+            window_transparent,
             appearance,
             workspaces,
             active_workspace: active_workspace_id,
@@ -1616,7 +1637,7 @@ impl OrbitApp {
         let mut startup_tasks = vec![
             Task::batch(pdf_tasks),
             app.spawn_background_decode_task(),
-            window::open(crate::main_window_settings())
+            window::open(crate::main_window_settings(app.window_transparent))
                 .1
                 .map(|id| Message::MainWindowResolved(Some(id))),
         ];
@@ -1657,6 +1678,75 @@ impl OrbitApp {
 
     pub fn theme(&self, _window: window::Id) -> Theme {
         theme::orbit_theme_from_tokens(&self.active_theme_id, self.active_tokens)
+    }
+
+    /// Fundo limpo da janela: transparente quando ela foi criada translucida, para a
+    /// opacidade dos paineis deixar a area de trabalho aparecer.
+    pub fn window_style(&self, theme: &Theme) -> iced::daemon::Appearance {
+        use iced::daemon::DefaultStyle;
+        let mut appearance = theme.default_style();
+        if self.window_transparent && self.effective_window_opacity() < 1.0 {
+            appearance.background_color = Color::TRANSPARENT;
+        }
+        appearance
+    }
+
+    fn view_window_opacity_row(
+        &self,
+        narrow: bool,
+        density: DensityMetrics,
+    ) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        if !WINDOW_OPACITY_SUPPORTED {
+            return settings_ui::settings_row(
+                tr("Opacidade da janela"),
+                tr("Ainda não funciona no Windows: a biblioteca gráfica só desenha janelas opacas."),
+                ui_text(tr("Indisponível"), tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted)
+                    .into(),
+                narrow,
+                density,
+                tokens,
+            );
+        }
+        let pct = self.config.window_opacity * 100.0;
+        let hint = if self.config.window_opacity < 1.0 && !self.window_transparent {
+            tr("Reinicie o Orbit para a janela ficar transparente.")
+        } else {
+            tr("Deixa a área de trabalho aparecer atrás do Orbit. No Linux, precisa de um compositor de janelas.")
+        };
+        let control = column![
+            row![
+                horizontal_space(),
+                ui_text(format!("{pct:.0}%"), tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+            ],
+            iced::widget::slider(50.0..=100.0, pct, Message::SetWindowOpacity)
+                .step(5.0_f32)
+                .width(Length::Fill)
+                .style(theme::settings_row_slider(tokens.accent)),
+        ]
+        .spacing(4)
+        .width(Length::Fixed(180.0));
+        settings_ui::settings_row(
+            tr("Opacidade da janela"),
+            hint,
+            control.into(),
+            narrow,
+            density,
+            tokens,
+        )
+    }
+
+    /// Opacidade aplicada agora: so vale quando a janela foi criada transparente.
+    fn effective_window_opacity(&self) -> f32 {
+        if self.window_transparent {
+            self.config.window_opacity
+        } else {
+            1.0
+        }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -2583,6 +2673,14 @@ impl OrbitApp {
                     if !on {
                         self.pending_corrections.clear();
                     }
+                }
+            }
+            Message::SetWindowOpacity(pct) => {
+                let next = orbit_core::clamp_window_opacity(pct.round() / 100.0);
+                if (self.config.window_opacity - next).abs() > f32::EPSILON {
+                    self.config.window_opacity = next;
+                    self.persist_config();
+                    self.apply_config_live(false);
                 }
             }
             Message::SetPromptSuggestions(on) => {
@@ -11563,6 +11661,12 @@ impl OrbitApp {
             ]),
         ];
 
+        let transparency_block = column![
+            settings_ui::section_title(tr("Transparência"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![self.view_window_opacity_row(narrow, density)]),
+        ];
+
         let background_block = column![
             settings_ui::section_title(tr("Imagem de fundo"), tokens),
             settings_ui::hairline(),
@@ -12255,6 +12359,7 @@ impl OrbitApp {
                 panels_block,
                 density_block,
                 language_block,
+                transparency_block,
                 background_block
             ]
             .spacing(26)
@@ -13297,6 +13402,11 @@ impl OrbitApp {
             Command::OpenSettings => task = self.open_settings(),
             Command::OpenFirstRun => self.open_first_run(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
+            Command::ThemeFromImage => {
+                task = self.update(Message::BackgroundImage(
+                    BackgroundImageMessage::PickThemeImage,
+                ));
+            }
             Command::QuickOpenFile => task = self.toggle_file_finder(),
             Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
             Command::SaveFile => task = self.save_active_editor(),
@@ -14136,6 +14246,55 @@ impl OrbitApp {
                 return self.spawn_background_decode_task();
             }
             BackgroundImageMessage::FilePicked(None) => {}
+            BackgroundImageMessage::ThemeFromImage => {
+                if let Some(path) = self.config.background.normalized_path() {
+                    return Task::perform(
+                        build_theme_from_image_async(path.to_path_buf()),
+                        Message::BackgroundImage,
+                    );
+                }
+            }
+            BackgroundImageMessage::PickThemeImage => {
+                let start_dir = self
+                    .config
+                    .background
+                    .normalized_path()
+                    .and_then(|p| p.parent().map(PathBuf::from))
+                    .or_else(|| self.active_workspace().map(|w| w.cwd.clone()));
+                return Task::perform(pick_theme_image_file(start_dir), |path| {
+                    Message::BackgroundImage(BackgroundImageMessage::ThemeImagePicked(path))
+                });
+            }
+            BackgroundImageMessage::ThemeImagePicked(Some(path)) => {
+                return Task::perform(build_theme_from_image_async(path), Message::BackgroundImage);
+            }
+            BackgroundImageMessage::ThemeImagePicked(None) => {}
+            BackgroundImageMessage::ThemeFromImageBuilt(Ok(file)) => {
+                let themes_dir = self.theme_watcher.themes_dir().to_path_buf();
+                let name = file.name.clone();
+                return match save_as_new_theme(&themes_dir, &file, &name) {
+                    Ok(saved) => {
+                        self.reload_themes_after_internal_write();
+                        self.config.theme = ThemeSelection::new(&saved.id);
+                        self.persist_config();
+                        self.sync_active_theme_live();
+                        self.flash_update_notice(&trf(
+                            "Tema \"{name}\" criado e aplicado ({id}.toml).",
+                            &[("name", &saved.name), ("id", &saved.id)],
+                        ))
+                    }
+                    Err(err) => self.flash_update_notice(&trf(
+                        "Não foi possível criar o tema: {err}",
+                        &[("err", &err.to_string())],
+                    )),
+                };
+            }
+            BackgroundImageMessage::ThemeFromImageBuilt(Err(err)) => {
+                return self.flash_update_notice(&trf(
+                    "Não foi possível criar o tema: {err}",
+                    &[("err", &err)],
+                ));
+            }
             BackgroundImageMessage::RemoveImage => {
                 self.config.background.path = None;
                 self.background_image.clear();
@@ -14256,6 +14415,7 @@ impl OrbitApp {
                 self.config.background.scope,
                 self.config.background.overlay,
             )
+            .with_window_opacity(self.effective_window_opacity())
     }
 
     fn sync_active_theme_live(&mut self) {
@@ -20572,6 +20732,21 @@ async fn pick_theme_export_file(
     }
     dialog
         .save_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+async fn pick_theme_image_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(tr("Escolher imagem para o tema"))
+        .add_filter(tr("Imagens"), SUPPORTED_BACKGROUND_EXTENSIONS);
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .pick_file()
         .await
         .map(|handle| handle.path().to_path_buf())
 }
