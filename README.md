@@ -30,7 +30,6 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Workspaces, tabs, splits, open files, and block history persist across restarts. The Welcome screen lists recent workspaces.
 - Frameless window with a custom title bar and integrated tabs; optional vertical tab bar (Settings > Appearance).
 - Floating panel: the palette command makes the active terminal tab float over the layout.
-- Reopen closed tab (`Ctrl+Shift+T` or `Ctrl+K` > "Reopen closed tab"): brings back the last closed tab or pane of the workspace (up to 20, kept in memory). Shells come back in the same folder with the previous screen above the prompt and their blocks; agent tabs resume the same conversation; a closed pane returns as a split of its original tab; file tabs reopen by path.
 - Close terminals and agents from the Sessions sidebar: hover shows a close button, middle-click closes, right-click opens a menu; running commands or agents ask for confirmation first.
 - First-run guide: on a fresh install (no `config.toml` and no `state.json`) a welcome card shows the detected shell and agents, language, theme, and Claude defaults; reopen it from the palette ("First run: setup guide").
 - Essential mode: fresh installs start with Notes, Docker, and Azure DevOps hidden from the activity bar and palette; turn each on in Settings > Appearance > Panels (`[panels]` in `config.toml`). Older configs without `[panels]` keep every panel visible.
@@ -87,7 +86,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 
 ## Keyboard shortcuts
 
-- `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Shift+T` reopen closed tab or pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs switcher, `F2` rename tab, `Ctrl+1..9` select tab
+- `Ctrl+T` new tab, `Ctrl+W` close pane, `Ctrl+Tab` / `Ctrl+Shift+Tab` recent tabs switcher, `F2` rename tab, `Ctrl+1..9` select tab
 - `Ctrl+Shift+D` split vertically, `Ctrl+Shift+E` split horizontally, `Ctrl+Shift+Arrows` (`Home`/`End`) resize split
 - `Ctrl+K` command palette, `Ctrl+,` settings
 - `Ctrl+Shift+B` toggle blocks/raw, `Ctrl+Up` / `Ctrl+Down` navigate blocks, `Ctrl+Shift+C` copy, `Ctrl+Shift+Space` quick select
