@@ -100,6 +100,9 @@ pub struct AppConfig {
     /// prompt without running it (Settings > Terminal). Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub command_corrections: bool,
+    /// Chips de contexto (pasta e branch do Git) à direita do prompt.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_chips: bool,
     /// Esconde na tela do terminal tokens, senhas e credenciais em URL (Configurações > Terminal).
     #[serde(default, skip_serializing_if = "is_false")]
     pub hide_secrets_on_screen: bool,
@@ -424,6 +427,7 @@ impl Default for AppConfig {
             always_show_block_actions: false,
             sticky_command_header: true,
             command_corrections: false,
+            prompt_chips: false,
             hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
@@ -1680,6 +1684,7 @@ host = "-oProxyCommand=x"
             always_show_block_actions: true,
             sticky_command_header: true,
             command_corrections: false,
+            prompt_chips: false,
             hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
@@ -1768,6 +1773,7 @@ host = "-oProxyCommand=x"
             always_show_block_actions: false,
             sticky_command_header: true,
             command_corrections: false,
+            prompt_chips: false,
             hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
