@@ -57,6 +57,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Global search (`Ctrl+Shift+F`): files (name and content, respecting `.gitignore`), vault notes, and command blocks of the workspace, grouped; Enter opens the file at the line, the note, or jumps to the block.
 - Searchable command history (`Ctrl+R`).
 - Snippets with `{{name}}` / `{{name:default}}` variables from `snippets.toml`, run from the palette with a preview form.
+- Named layouts (launch configurations) in `layouts.toml`: **Save tabs as layout** in the palette stores the workspace tabs with their split panes and folders; `Layout: <name>` reopens them, running each pane's `commands` or opening an `agent` (`claude`, `codex`, `gemini`, `agy`) in it.
 - Visual shortcut editor in Settings > Shortcuts, with conflict warnings.
 
 ### Notes, links, and browser
