@@ -115,6 +115,10 @@ pub struct AppConfig {
     /// (Settings > Terminal). On by default; off keeps the legacy encoding.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub kitty_keyboard: bool,
+    /// Gray suggestion after the prompt cursor from the workspace's command history,
+    /// accepted with the right arrow (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_suggestions: bool,
     /// Preferred terminal cursor shape (Settings > Terminal). Programs may
     /// still request another shape temporarily (DECSCUSR).
     #[serde(default, skip_serializing_if = "TerminalCursorStyle::is_default")]
@@ -379,6 +383,7 @@ impl Default for AppConfig {
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_suggestions: false,
             notify_agent_events: true,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::default(),
@@ -1600,6 +1605,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: false,
+            prompt_suggestions: false,
             notify_agent_events: true,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::MultipleTabs,
@@ -1683,6 +1689,7 @@ host = "-oProxyCommand=x"
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_suggestions: false,
             notify_agent_events: true,
             global_hotkey: true,
             close_confirm: CloseConfirmMode::Never,
