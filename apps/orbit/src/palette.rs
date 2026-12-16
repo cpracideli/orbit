@@ -14,6 +14,8 @@ use crate::i18n::trf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     NewTab,
+    /// Reabre a última aba ou painel fechado do workspace.
+    ReopenClosed,
     OpenAgentPicker,
     ToggleAgentInbox,
     LaunchAgent(AgentKind),
@@ -38,6 +40,7 @@ pub enum Command {
     SelectNextBlock,
     CopyBlockCmd,
     CopyBlockOutput,
+    FilterBlockOutput,
     CopyBlockMarkdown,
     CopyBlockMarkdownRaw,
     OpenBlockOutputInEditor,
@@ -260,6 +263,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "nova aba new tab open shell terminal create",
     },
     StaticCommand {
+        command: Command::ReopenClosed,
+        title: "Reabrir aba fechada",
+        category: "Tabs",
+        shortcut: Some("Ctrl+Shift+T"),
+        keywords: "reabrir aba fechada painel desfazer fechar reopen closed tab pane undo restore",
+    },
+    StaticCommand {
         command: Command::OpenAgentPicker,
         title: "Novo agente...",
         category: "Agents",
@@ -405,6 +415,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Blocks",
         shortcut: None,
         keywords: "copiar saida bloco copy selected block output",
+    },
+    StaticCommand {
+        command: Command::FilterBlockOutput,
+        title: "Filtrar saída do bloco",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "filtrar filtro linhas saida bloco grep buscar filter lines block output regex",
     },
     StaticCommand {
         command: Command::CopyBlockMarkdown,
