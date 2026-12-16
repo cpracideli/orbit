@@ -264,6 +264,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Alternar modo blocos", "Toggle blocks mode"),
     ("Bloco anterior", "Previous block"),
     ("Próximo bloco", "Next block"),
+    ("Favoritar ou desfavoritar o bloco selecionado", "Bookmark or unbookmark the selected block"),
+    ("Bloco favorito anterior", "Previous bookmarked block"),
+    ("Próximo bloco favorito", "Next bookmarked block"),
     ("Buscar no terminal", "Search in terminal"),
     ("Abrir arquivo rápido", "Quick open file"),
     ("Abrir arquivo", "Open file"),
@@ -400,4 +403,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("No compositor (Ctrl+Shift+I), Esc vai para o modo normal, com h j k l, w b, 0 $, gg G, x, dd, dw, cw, C, D, o O e p. i ou a voltam a inserir; Esc no modo normal fecha.", "In the composer (Ctrl+Shift+I), Esc switches to normal mode, with h j k l, w b, 0 $, gg G, x, dd, dw, cw, C, D, o O and p. i or a go back to inserting; Esc in normal mode closes it."),
     ("Modos normal e de inserção do Vim no compositor de prompt.", "Vim normal and insert modes in the prompt composer."),
     ("Compositor de prompt", "Prompt composer"),
+    ("Abrir endereços orbit://", "Open orbit:// addresses"),
+    ("Deixa Raycast, Alfred e lançadores abrirem pastas e abas no Orbit.", "Lets Raycast, Alfred and launchers open folders and tabs in Orbit."),
+    ("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://open?path=PASTA, orbit://new-tab?cwd=PASTA&text=COMANDO (o comando só fica digitado, sem rodar) e orbit://palette.", "Raycast, Alfred and other launchers open Orbit with orbit://open?path=FOLDER, orbit://new-tab?cwd=FOLDER&text=COMMAND (the command is only typed, never run) and orbit://palette."),
+    ("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://. Disponível no Windows e no Linux.", "Raycast, Alfred and other launchers open Orbit with orbit://. Available on Windows and Linux."),
 ];

@@ -156,6 +156,9 @@ pub struct AppConfig {
     /// Global show/hide shortcut (Win + the key left of 1). Windows only.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub global_hotkey: bool,
+    /// Orbit registrado como programa dos enderecos `orbit://` (Raycast, Alfred, lancadores).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub url_scheme: bool,
     /// Ask before closing a tab, pane or the window with an agent or command still running.
     #[serde(default, skip_serializing_if = "CloseConfirmMode::is_default")]
     pub close_confirm: CloseConfirmMode,
@@ -461,6 +464,7 @@ impl Default for AppConfig {
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
+            url_scheme: false,
             close_confirm: CloseConfirmMode::default(),
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::Block,
@@ -665,6 +669,8 @@ pub struct PersistedBlock {
     pub finished_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bookmarked: bool,
 }
 
 impl PersistedBlock {
@@ -685,6 +691,7 @@ impl PersistedBlock {
             started_at: block.started_at,
             finished_at: block.finished_at,
             duration_us: block.duration_us,
+            bookmarked: block.bookmarked,
         })
     }
 
@@ -705,6 +712,7 @@ impl PersistedBlock {
             started_at: self.started_at,
             finished_at: self.finished_at,
             duration_us: self.duration_us,
+            bookmarked: self.bookmarked,
         }
     }
 
@@ -1605,6 +1613,24 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn bookmarked_blocks_survive_persistence() {
+        let mut block = CommandBlock::new("cargo test");
+        block.status = BlockStatus::Succeeded;
+        block.finished_at = Some(block.started_at);
+        block.bookmarked = true;
+        let persisted = PersistedBlock::from_command_block(&block).expect("finished block");
+        assert!(persisted.bookmarked);
+        let json = serde_json::to_string(&persisted).expect("serialize block");
+        let back: PersistedBlock = serde_json::from_str(&json).expect("parse block");
+        assert!(back.to_command_block().bookmarked);
+
+        block.bookmarked = false;
+        let plain = PersistedBlock::from_command_block(&block).expect("finished block");
+        let json = serde_json::to_string(&plain).expect("serialize plain block");
+        assert!(!json.contains("bookmarked"), "{json}");
+    }
+
+    #[test]
     fn window_opacity_defaults_opaque_clamps_and_round_trips() {
         let old: AppConfig = toml::from_str("").expect("old config without window_opacity");
         assert_eq!(old.window_opacity, 1.0);
@@ -1742,6 +1768,7 @@ host = "-oProxyCommand=x"
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
+            url_scheme: false,
             close_confirm: CloseConfirmMode::MultipleTabs,
             keep_awake: KeepAwakeMode::Always,
             cursor_style: TerminalCursorStyle::Beam,
@@ -1832,6 +1859,7 @@ host = "-oProxyCommand=x"
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
+            url_scheme: false,
             close_confirm: CloseConfirmMode::Never,
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::default(),
