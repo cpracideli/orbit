@@ -91,6 +91,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Could not write the temporary file",
     ),
     (
+        "Atualizacao automatica indisponivel nesta plataforma",
+        "Automatic update is not available on this platform",
+    ),
+    (
+        "Nao foi possivel iniciar a instalacao da atualizacao",
+        "Could not start installing the update",
+    ),
+    (
         "Atualizacao automatica disponivel apenas no Windows",
         "Automatic update is only available on Windows",
     ),

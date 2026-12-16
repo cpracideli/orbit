@@ -36,8 +36,25 @@ pub struct DownloadInfo {
     pub size: Option<u64>,
 }
 
-/// Nome do asset que o auto-update procura na release.
+/// Nome do asset que o auto-update procura na release (Windows).
 pub const WINDOWS_ASSET_NAME: &str = "orbit-windows-x86_64.exe";
+/// Asset do pacote RPM (Linux).
+pub const LINUX_RPM_ASSET_NAME: &str = "orbit-linux-x86_64.rpm";
+
+/// Asset que esta instalacao sabe aplicar sozinha. No Linux so quando o Orbit foi
+/// instalado por RPM (`/usr/bin/orbit`); AppImage e binario solto seguem so com o aviso.
+fn wanted_asset_name() -> Option<&'static str> {
+    if cfg!(windows) {
+        return Some(WINDOWS_ASSET_NAME);
+    }
+    if cfg!(target_os = "linux") {
+        let exe = std::env::current_exe().ok()?;
+        let rpm_install = exe == std::path::Path::new("/usr/bin/orbit")
+            && std::path::Path::new("/usr/bin/rpm").exists();
+        return rpm_install.then_some(LINUX_RPM_ASSET_NAME);
+    }
+    None
+}
 
 #[derive(Debug, Deserialize)]
 struct ReleaseInfo {
@@ -59,9 +76,13 @@ struct AssetInfo {
 }
 
 fn find_download(assets: &[AssetInfo]) -> Option<DownloadInfo> {
+    find_asset(assets, wanted_asset_name()?)
+}
+
+fn find_asset(assets: &[AssetInfo], wanted: &str) -> Option<DownloadInfo> {
     assets
         .iter()
-        .find(|a| a.name == WINDOWS_ASSET_NAME && a.browser_download_url.starts_with("https://"))
+        .find(|a| a.name == wanted && a.browser_download_url.starts_with("https://"))
         .map(|a| DownloadInfo {
             url: a.browser_download_url.clone(),
             size: a.size.filter(|s| *s > 0),
@@ -227,16 +248,24 @@ mod tests {
 
     #[test]
     fn extracts_windows_asset() {
-        let body = release_with_assets(
+        let assets: Vec<AssetInfo> = serde_json::from_str(
             r#"[{"name":"orbit-windows-x86_64.exe","browser_download_url":"https://github.com/cpracideli/orbit/releases/download/v0.26.0/orbit-windows-x86_64.exe","size":5242880}]"#,
-        );
-        let UpdateStatus::Available { download, .. } = evaluate_release_json(&body, "0.25.0")
-        else {
-            panic!("esperava Available");
-        };
-        let d = download.expect("asset");
+        )
+        .unwrap();
+        let d = find_asset(&assets, WINDOWS_ASSET_NAME).expect("asset");
         assert!(d.url.ends_with("orbit-windows-x86_64.exe"));
         assert_eq!(d.size, Some(5_242_880));
+    }
+
+    #[test]
+    fn extracts_linux_rpm_asset() {
+        let assets: Vec<AssetInfo> = serde_json::from_str(
+            r#"[{"name":"orbit-linux-x86_64.deb","browser_download_url":"https://x/a.deb","size":1},{"name":"orbit-linux-x86_64.rpm","browser_download_url":"https://x/a.rpm","size":7}]"#,
+        )
+        .unwrap();
+        let d = find_asset(&assets, LINUX_RPM_ASSET_NAME).expect("rpm");
+        assert_eq!(d.url, "https://x/a.rpm");
+        assert!(find_asset(&assets, WINDOWS_ASSET_NAME).is_none());
     }
 
     #[test]

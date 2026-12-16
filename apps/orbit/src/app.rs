@@ -3373,11 +3373,11 @@ impl OrbitApp {
                 };
                 match (&self.update_phase, self.update_download.clone()) {
                     (UpdatePhase::Downloading(_), _) => {}
-                    (UpdatePhase::Ready(_), _) if cfg!(windows) => {
+                    (UpdatePhase::Ready(_), _) if crate::update_install::auto_install_supported() => {
                         let UpdatePhase::Ready(path) = &self.update_phase else {
                             return Task::none();
                         };
-                        match crate::update_install::install_on_windows(path) {
+                        match crate::update_install::install(path) {
                             Ok(()) => {
                                 if let Some(id) = self.main_window_id {
                                     return self.finalize_window_close(id);
@@ -3412,7 +3412,7 @@ impl OrbitApp {
                 }
             }
             Message::UpdateDownloadDone(path) => {
-                if cfg!(windows) {
+                if crate::update_install::auto_install_supported() {
                     self.update_phase = UpdatePhase::Ready(path);
                 } else {
                     self.update_phase = UpdatePhase::Idle;

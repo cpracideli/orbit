@@ -1,4 +1,4 @@
-//! Download e instalacao da nova versao (Windows).
+//! Download e instalacao da nova versao (Windows e Linux com pacote RPM).
 //!
 //! O download e validado (tamanho, cabecalho PE) antes de qualquer troca. A troca
 //! do executavel e feita por um script `.cmd` desanexado que espera o app sair.
@@ -18,7 +18,72 @@ pub fn download_path(version: &str) -> PathBuf {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
         .collect();
-    std::env::temp_dir().join(format!("orbit-update-{safe}.exe"))
+    let ext = if cfg!(windows) { "exe" } else { "rpm" };
+    std::env::temp_dir().join(format!("orbit-update-{safe}.{ext}"))
+}
+
+/// Cabecalho de um pacote RPM: magic `ED AB EE DB`.
+pub fn looks_like_rpm(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xED, 0xAB, 0xEE, 0xDB])
+}
+
+/// Cabecalho esperado do instalador baixado nesta plataforma.
+pub fn looks_like_installer(bytes: &[u8]) -> bool {
+    if cfg!(windows) {
+        looks_like_pe(bytes)
+    } else {
+        looks_like_rpm(bytes)
+    }
+}
+
+/// Se o app sabe se atualizar sozinho nesta plataforma.
+pub fn auto_install_supported() -> bool {
+    cfg!(windows) || cfg!(target_os = "linux")
+}
+
+/// Instala o arquivo baixado conforme a plataforma. O chamador fecha o app em seguida.
+pub fn install(path: &Path) -> Result<(), String> {
+    if cfg!(windows) {
+        install_on_windows(path)
+    } else {
+        install_on_linux(path)
+    }
+}
+
+/// Script `sh` que espera o app sair, instala o RPM com `pkexec dnf` (a senha e pedida pelo
+/// polkit) e relanca o Orbit, mesmo se a instalacao falhar ou for cancelada.
+pub fn build_linux_update_script(rpm: &Path, exe: &Path) -> String {
+    let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+    format!(
+        "sleep 1\n\
+if pkexec dnf install -y {rpm}; then rm -f {rpm}; fi\n\
+exec {exe}\n",
+        rpm = q(rpm),
+        exe = q(exe)
+    )
+}
+
+/// Dispara a instalacao do RPM (so quando o Orbit veio de um pacote RPM).
+pub fn install_on_linux(rpm: &Path) -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Err(tr("Atualizacao automatica indisponivel nesta plataforma").into());
+    }
+    if !rpm.is_file() {
+        return Err(tr("Arquivo da atualizacao nao encontrado").into());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|_| tr("Nao foi possivel localizar o executavel atual").to_string())?;
+    let script = build_linux_update_script(rpm, &exe);
+    std::process::Command::new("setsid")
+        .arg("sh")
+        .arg("-c")
+        .arg(script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| tr("Nao foi possivel iniciar a instalacao da atualizacao").to_string())
 }
 
 /// Cabecalho PE: os dois primeiros bytes sao "MZ".
@@ -36,7 +101,7 @@ pub fn validate_download(len: u64, head: &[u8], expected_size: Option<u64>) -> R
             return Err(tr("Tamanho do arquivo baixado difere do publicado").into());
         }
     }
-    if !looks_like_pe(head) {
+    if !looks_like_installer(head) {
         return Err(tr("Arquivo baixado nao e um executavel valido").into());
     }
     Ok(())
@@ -84,7 +149,7 @@ fn write_stream(
         .map_err(|_| tr("Nao foi possivel criar o arquivo temporario").to_string())?;
     let mut buf = [0u8; 64 * 1024];
     let mut done = 0u64;
-    let mut head = Vec::with_capacity(2);
+    let mut head = Vec::with_capacity(4);
     loop {
         let n = reader
             .read(&mut buf)
@@ -92,8 +157,8 @@ fn write_stream(
         if n == 0 {
             break;
         }
-        if head.len() < 2 {
-            head.extend_from_slice(&buf[..n.min(2 - head.len())]);
+        if head.len() < 4 {
+            head.extend_from_slice(&buf[..n.min(4 - head.len())]);
         }
         file.write_all(&buf[..n])
             .map_err(|_| tr("Nao foi possivel gravar o arquivo temporario").to_string())?;
@@ -228,10 +293,15 @@ mod tests {
     #[test]
     fn validation_rules() {
         let big = 2 * 1024 * 1024;
-        assert!(validate_download(big, b"MZ", None).is_ok());
-        assert!(validate_download(big, b"MZ", Some(big)).is_ok());
-        assert!(validate_download(100, b"MZ", None).is_err());
-        assert!(validate_download(big, b"MZ", Some(big + 1)).is_err());
+        let magic: &[u8] = if cfg!(windows) {
+            b"MZ\x90\x00"
+        } else {
+            &[0xED, 0xAB, 0xEE, 0xDB]
+        };
+        assert!(validate_download(big, magic, None).is_ok());
+        assert!(validate_download(big, magic, Some(big)).is_ok());
+        assert!(validate_download(100, magic, None).is_err());
+        assert!(validate_download(big, magic, Some(big + 1)).is_err());
         assert!(validate_download(big, b"<h", None).is_err());
     }
 
@@ -242,8 +312,12 @@ mod tests {
         let dest = dir.join("a.exe");
 
         let mut data = vec![0u8; 2 * 1024 * 1024];
-        data[0] = b'M';
-        data[1] = b'Z';
+        let magic: &[u8] = if cfg!(windows) {
+            b"MZ\x90\x00"
+        } else {
+            &[0xED, 0xAB, 0xEE, 0xDB]
+        };
+        data[..4].copy_from_slice(magic);
         let seen = std::cell::Cell::new(0u64);
         let r = write_stream(
             &mut &data[..],
@@ -303,6 +377,25 @@ mod tests {
         assert!(err.contains("apenas no Windows"));
         assert_eq!(script.exists(), existed);
         assert!(!new_exe.exists());
+    }
+
+    #[test]
+    fn rpm_header_detection() {
+        assert!(looks_like_rpm(&[0xED, 0xAB, 0xEE, 0xDB, 3, 0]));
+        assert!(!looks_like_rpm(b"<html>"));
+        assert!(!looks_like_rpm(&[0xED, 0xAB]));
+    }
+
+    #[test]
+    fn linux_script_quotes_paths_and_relaunches() {
+        let s = build_linux_update_script(
+            Path::new("/tmp/orbit-update-0.65.0.rpm"),
+            Path::new("/usr/bin/orbit"),
+        );
+        assert!(s.contains("pkexec dnf install -y '/tmp/orbit-update-0.65.0.rpm'"));
+        assert!(s.trim_end().ends_with("exec '/usr/bin/orbit'"));
+        let weird = build_linux_update_script(Path::new("/tmp/a'b.rpm"), Path::new("/usr/bin/orbit"));
+        assert!(weird.contains("'/tmp/a'\\''b.rpm'"));
     }
 
     #[test]
