@@ -96,6 +96,16 @@ pub struct AppConfig {
     /// Pin the command of the block at the top of the viewport while scrolling its output.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sticky_command_header: bool,
+    /// Opacidade da janela principal (`0.5..=1.0`; 1.0 = opaca). Abaixo de 1.0 a janela
+    /// e criada transparente; mudar de opaca para transparente pede reiniciar o Orbit.
+    #[serde(default = "default_window_opacity", skip_serializing_if = "is_one")]
+    pub window_opacity: f32,
+    /// Chips de contexto (pasta e branch do Git) à direita do prompt.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_chips: bool,
+    /// Esconde na tela do terminal tokens, senhas e credenciais em URL (Configurações > Terminal).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_secrets_on_screen: bool,
     /// New tabs start in the active session's current folder instead of the workspace root.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub inherit_cwd_new_tab: bool,
@@ -118,6 +128,14 @@ pub struct AppConfig {
     /// (Settings > Terminal). On by default; off keeps the legacy encoding.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub kitty_keyboard: bool,
+    /// Gray suggestion after the prompt cursor from the workspace's command history,
+    /// accepted with the right arrow (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_suggestions: bool,
+    /// Pressing Enter on a prompt line that starts with `# ` asks the AI for a shell
+    /// command instead of running the line (Settings > Terminal). Off by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_natural_language: bool,
     /// Preferred terminal cursor shape (Settings > Terminal). Programs may
     /// still request another shape temporarily (DECSCUSR).
     #[serde(default, skip_serializing_if = "TerminalCursorStyle::is_default")]
@@ -135,6 +153,9 @@ pub struct AppConfig {
     /// Global show/hide shortcut (Win + the key left of 1). Windows only.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub global_hotkey: bool,
+    /// Orbit registrado como programa dos enderecos `orbit://` (Raycast, Alfred, lancadores).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub url_scheme: bool,
     /// Ask before closing a tab, pane or the window with an agent or command still running.
     #[serde(default, skip_serializing_if = "CloseConfirmMode::is_default")]
     pub close_confirm: CloseConfirmMode,
@@ -218,6 +239,25 @@ fn default_true() -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+pub const MIN_WINDOW_OPACITY: f32 = 0.5;
+
+fn default_window_opacity() -> f32 {
+    1.0
+}
+
+fn is_one(value: &f32) -> bool {
+    *value >= 1.0
+}
+
+/// Limita a opacidade da janela a `MIN_WINDOW_OPACITY..=1.0` (NaN vira 1.0).
+pub fn clamp_window_opacity(value: f32) -> f32 {
+    if value.is_nan() {
+        1.0
+    } else {
+        value.clamp(MIN_WINDOW_OPACITY, 1.0)
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -408,13 +448,19 @@ impl Default for AppConfig {
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            window_opacity: 1.0,
+            prompt_chips: false,
+            hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_suggestions: false,
+            prompt_natural_language: false,
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
+            url_scheme: false,
             close_confirm: CloseConfirmMode::default(),
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::Block,
@@ -527,6 +573,7 @@ impl AppConfig {
         self.vaults = deduped_vaults;
         self.background = self.background.sanitized();
         self.remote = self.remote.sanitized();
+        self.window_opacity = clamp_window_opacity(self.window_opacity);
 
         self
     }
@@ -618,6 +665,8 @@ pub struct PersistedBlock {
     pub finished_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bookmarked: bool,
 }
 
 impl PersistedBlock {
@@ -638,6 +687,7 @@ impl PersistedBlock {
             started_at: block.started_at,
             finished_at: block.finished_at,
             duration_us: block.duration_us,
+            bookmarked: block.bookmarked,
         })
     }
 
@@ -658,6 +708,7 @@ impl PersistedBlock {
             started_at: self.started_at,
             finished_at: self.finished_at,
             duration_us: self.duration_us,
+            bookmarked: self.bookmarked,
         }
     }
 
@@ -1558,6 +1609,60 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn bookmarked_blocks_survive_persistence() {
+        let mut block = CommandBlock::new("cargo test");
+        block.status = BlockStatus::Succeeded;
+        block.finished_at = Some(block.started_at);
+        block.bookmarked = true;
+        let persisted = PersistedBlock::from_command_block(&block).expect("finished block");
+        assert!(persisted.bookmarked);
+        let json = serde_json::to_string(&persisted).expect("serialize block");
+        let back: PersistedBlock = serde_json::from_str(&json).expect("parse block");
+        assert!(back.to_command_block().bookmarked);
+
+        block.bookmarked = false;
+        let plain = PersistedBlock::from_command_block(&block).expect("finished block");
+        let json = serde_json::to_string(&plain).expect("serialize plain block");
+        assert!(!json.contains("bookmarked"), "{json}");
+    }
+
+    #[test]
+    fn window_opacity_defaults_opaque_clamps_and_round_trips() {
+        let old: AppConfig = toml::from_str("").expect("old config without window_opacity");
+        assert_eq!(old.window_opacity, 1.0);
+        let text = toml::to_string(&old).expect("serialize default");
+        assert!(!text.contains("window_opacity"), "{text}");
+
+        let cfg = AppConfig {
+            window_opacity: 0.8,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&cfg).expect("serialize window_opacity");
+        assert!(text.contains("window_opacity = 0.8"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse window_opacity");
+        assert_eq!(back.window_opacity, 0.8);
+
+        let low: AppConfig = toml::from_str("window_opacity = 0.1").expect("parse low");
+        assert_eq!(low.sanitized().window_opacity, MIN_WINDOW_OPACITY);
+        assert_eq!(clamp_window_opacity(f32::NAN), 1.0);
+        assert_eq!(clamp_window_opacity(3.0), 1.0);
+    }
+
+    #[test]
+    fn hide_secrets_on_screen_defaults_off_and_round_trips() {
+        let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n").expect("old config");
+        assert!(!old.hide_secrets_on_screen);
+        let cfg = AppConfig {
+            hide_secrets_on_screen: true,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&cfg).expect("serialize hide_secrets_on_screen");
+        assert!(text.contains("hide_secrets_on_screen = true"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse hide_secrets_on_screen");
+        assert!(back.hide_secrets_on_screen);
+    }
+
+    #[test]
     fn sticky_command_header_defaults_on_and_round_trips() {
         let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n")
             .expect("old config without sticky_command_header");
@@ -1646,13 +1751,19 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
             sticky_command_header: true,
+            window_opacity: 1.0,
+            prompt_chips: false,
+            hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: false,
+            prompt_suggestions: false,
+            prompt_natural_language: false,
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
+            url_scheme: false,
             close_confirm: CloseConfirmMode::MultipleTabs,
             keep_awake: KeepAwakeMode::Always,
             cursor_style: TerminalCursorStyle::Beam,
@@ -1730,13 +1841,19 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            window_opacity: 1.0,
+            prompt_chips: false,
+            hide_secrets_on_screen: false,
             inherit_cwd_new_tab: true,
             inherit_cwd_split: true,
             notify_long_commands: true,
             kitty_keyboard: true,
+            prompt_suggestions: false,
+            prompt_natural_language: false,
             notify_agent_events: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
+            url_scheme: false,
             close_confirm: CloseConfirmMode::Never,
             keep_awake: KeepAwakeMode::OnAc,
             cursor_style: TerminalCursorStyle::default(),

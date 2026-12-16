@@ -165,6 +165,10 @@ pub struct TerminalAppearance {
     pub always_show_block_actions: bool,
     /// Pin the command of the block at the top of the viewport while its output scrolls.
     pub sticky_command_header: bool,
+    /// Draw the context chips (folder and Git branch) at the right of the prompt.
+    pub prompt_chips: bool,
+    /// Draw dots over tokens, passwords and URL credentials found in the visible rows.
+    pub hide_secrets: bool,
     /// Preferred cursor shape; a program may override it via DECSCUSR.
     pub cursor_style: TerminalCursorStyle,
     /// Blink the cursor while the pane is focused.
@@ -189,6 +193,8 @@ impl TerminalAppearance {
             density: DensityMetrics::for_density(config.block_density),
             always_show_block_actions: config.always_show_block_actions,
             sticky_command_header: config.sticky_command_header,
+            prompt_chips: config.prompt_chips,
+            hide_secrets: config.hide_secrets_on_screen,
             cursor_style: config.cursor_style,
             cursor_blink: config.cursor_blink,
             cursor_blink_visible: true,
@@ -267,6 +273,16 @@ pub struct TerminalSession {
     graphics: kitty::KittyGraphics,
     /// Seleção rápida por teclado aberta (Ctrl+Shift+Space): rótulos sobre os alvos visíveis.
     quick_select: Option<QuickSelectState>,
+    /// Gray text drawn after the cursor at the prompt; `→` types it.
+    ghost_suggestion: Option<String>,
+    /// Chips de contexto (pasta e branch do Git) à direita do prompt.
+    prompt_chips: Vec<PromptChip>,
+}
+
+/// Um chip de contexto desenhado na linha do prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptChip {
+    pub text: String,
 }
 
 /// Rótulos da seleção rápida e as letras já digitadas.
@@ -314,6 +330,8 @@ impl TerminalSession {
             apc: kitty::ApcFilter::default(),
             graphics: kitty::KittyGraphics::default(),
             quick_select: None,
+            ghost_suggestion: None,
+            prompt_chips: Vec::new(),
         }
     }
 
@@ -854,6 +872,31 @@ impl TerminalSession {
         true
     }
 
+    /// Marca ou desmarca o bloco como favorito. Devolve o novo estado.
+    pub fn toggle_block_bookmark(&mut self, block_id: BlockId) -> Option<bool> {
+        let state = self.blocks.toggle_bookmark(block_id)?;
+        self.cache.clear();
+        Some(state)
+    }
+
+    /// Seleciona o proximo bloco favorito (`older` = para cima) e rola ate ele.
+    pub fn select_bookmarked_block(&mut self, older: bool) -> bool {
+        let Some(block) = self.blocks.select_bookmarked(older) else {
+            return false;
+        };
+        let id = block.id;
+        let line = block
+            .prompt_start_line
+            .or(block.command_start_line)
+            .or(block.output_start_line);
+        self.focused_block = Some(id);
+        if let Some(line) = line {
+            self.emulator.scroll_to_abs_line(line);
+        }
+        self.cache.clear();
+        true
+    }
+
     /// Scroll back so the header of `block_id` shows again (sticky command header click).
     pub fn scroll_to_block_start(&mut self, block_id: BlockId) -> bool {
         let Some(block) = self.blocks.block_by_id(block_id) else {
@@ -941,6 +984,66 @@ impl TerminalSession {
         self.emulator.selection_text()
     }
 
+    /// Text typed at the active prompt (OSC 133 `B` seen, nothing running), or `None`
+    /// when there is no prompt waiting for input (alternate screen, command running).
+    pub fn prompt_input_text(&self) -> Option<String> {
+        if self.is_alt_screen() || self.has_running_block() {
+            return None;
+        }
+        let start = self.blocks.prompt_input_start()?;
+        let cursor_line = self.emulator.cursor_abs_line();
+        if cursor_line < start.0 {
+            return None;
+        }
+        let text = self.emulator.extract_inline_range(
+            start.0,
+            start.1,
+            cursor_line,
+            usize::from(self.size().cols),
+        );
+        Some(text.trim_end().to_string())
+    }
+
+    /// What was typed at the prompt, when the cursor sits at the end of it (nothing typed
+    /// after the cursor) and the view is not scrolled back. `None` otherwise.
+    pub fn prompt_input_at_end(&self) -> Option<String> {
+        if self.is_alt_screen() || self.has_running_block() || self.emulator.display_offset() != 0 {
+            return None;
+        }
+        let start = self.blocks.prompt_input_start()?;
+        let cursor_line = self.emulator.cursor_abs_line();
+        let cursor_col = self.emulator.cursor_column();
+        // Only a single-line input: wrapped input is left alone.
+        if cursor_line != start.0 || cursor_col < start.1 {
+            return None;
+        }
+        let cols = usize::from(self.size().cols);
+        let after = self
+            .emulator
+            .extract_inline_range(cursor_line, cursor_col, cursor_line, cols);
+        if !after.trim().is_empty() {
+            return None;
+        }
+        let typed = self
+            .emulator
+            .extract_inline_range(start.0, start.1, cursor_line, cursor_col);
+        // The grid read trims spaces; put back the ones typed before the cursor.
+        let width = cursor_col - start.1;
+        let trailing = width.saturating_sub(typed.chars().count());
+        Some(format!("{typed}{}", " ".repeat(trailing)))
+    }
+
+    pub fn ghost_suggestion(&self) -> Option<&str> {
+        self.ghost_suggestion.as_deref()
+    }
+
+    pub fn set_ghost_suggestion(&mut self, ghost: Option<String>) {
+        if self.ghost_suggestion != ghost {
+            self.ghost_suggestion = ghost;
+            self.cache.clear();
+        }
+    }
+
     /// Arrow-key bytes that move the shell cursor to the clicked cell of the
     /// active prompt input (OSC 133 `B` seen, command not submitted yet), or
     /// `None` when the click is not on the prompt: alternate screen (vim,
@@ -974,7 +1077,35 @@ impl TerminalSession {
         Some(one.repeat(steps.unsigned_abs() as usize))
     }
 
+    pub fn prompt_chips(&self) -> &[PromptChip] {
+        &self.prompt_chips
+    }
+
+    /// Troca os chips do prompt; redesenha só quando mudaram.
+    pub fn set_prompt_chips(&mut self, chips: Vec<PromptChip>) {
+        if self.prompt_chips != chips {
+            self.prompt_chips = chips;
+            self.cache.clear();
+        }
+    }
+
+    /// Linha da tela (viewport) onde o usuário digita o comando, enquanto o prompt está
+    /// ativo: sem comando rodando, fora da tela alternativa e sem rolar para o histórico.
+    pub fn prompt_cursor_row(&self) -> Option<usize> {
+        if self.is_alt_screen()
+            || self.emulator.display_offset() != 0
+            || self.has_running_block()
+            || self.blocks.prompt_input_start().is_none()
+        {
+            return None;
+        }
+        let (top, bottom) = self.emulator.viewport_abs_line_range();
+        let line = self.emulator.cursor_abs_line();
+        (line >= top && line < bottom).then(|| (line - top) as usize)
+    }
+
     pub fn clear(&mut self) {
+        self.ghost_suggestion = None;
         self.emulator.clear_screen_and_scrollback();
         self.blocks.clear();
         self.expanded_blocks.clear();

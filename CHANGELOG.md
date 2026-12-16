@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-16
+
+### Added
+- **Opacidade da janela**: Configuracoes > Aparencia > Transparencia > "Opacidade da janela" (50% a 100%, `window_opacity` no `config.toml`, opaca por padrao) deixa a area de trabalho aparecer atras do Orbit. Passar de opaca para transparente pede reinicio; no Linux precisa de compositor. Ainda indisponivel no Windows.
+- **Blocos favoritos**: a estrela na barra de acoes do bloco marca o bloco como favorito; na paleta, "Proximo bloco favorito" e "Bloco favorito anterior" pulam entre eles. A marca fica salva com o historico de blocos.
+
+## [0.60.0] - 2026-12-16
+
+### Added
+- **Chips de contexto no prompt**: com Configuracoes > Terminal > "Contexto do prompt" ligado (desligado por padrao), a pasta do shell e a branch do Git aparecem a direita da linha do prompt e somem quando o comando digitado chega perto.
+- **Tema a partir de uma imagem**: em Configuracoes > Aparencia > Imagem de fundo > Mais ajustes, "Criar tema com estas cores" (ou o comando da paleta "Criar tema a partir de uma imagem...") gera um tema claro ou escuro com a cor dominante e a mais viva da imagem, com texto em contraste AA, salva em `themes/` e ja aplica.
+
+## [0.59.0] - 2026-12-16
+
+### Added
+- **Layouts nomeados**: a paleta ganha "Salvar abas como layout", que grava as abas do workspace com paineis divididos e pastas em `layouts.toml`; `Layout: <nome>` reabre tudo, rodando os `commands` de cada painel ou abrindo um `agent` (`claude`, `codex`, `gemini`, `agy`).
+- **Ocultar segredos na tela**: com Configuracoes > Terminal > Segredos ligado (desligado por padrao) ou pela paleta ("Ocultar ou mostrar segredos na tela"), tokens, senhas e credenciais em URL aparecem como pontos no terminal, no comando e na saida, usando os mesmos padroes do mascaramento do Markdown. Copiar uma selecao ainda copia o valor real; um segredo quebrado em duas linhas nao e reconhecido.
+
+## [0.58.0] - 2026-12-16
+
+### Added
+- **Sugestao do proximo comando**: com Configuracoes > Terminal > "Sugestoes no prompt" ligado (desligado por padrao), texto cinza depois do cursor completa o ultimo comando do historico do workspace que comeca com o que foi digitado, ou, com o prompt vazio, sugere o comando que costuma vir depois do ultimo; a seta para a direita aceita. No fish so aparece a sugestao do prompt vazio.
+- **Cadernos nas Notas**: no modo leitura, blocos cercados de shell (`bash`, `sh`, `zsh`, `fish`, `console`, `powershell`, `cmd` e afins) viram celulas com **Rodar** e **Inserir no prompt**; variaveis `{{assim}}` abrem o formulario dos snippets e, em blocos `console`, so as linhas com `$ `/`> ` sao usadas.
+
+## [0.57.0] - 2026-12-16
+
+### Added
+- **Pedir comando a IA com #**: com Configuracoes > Terminal > "IA no prompt" ligado (desligado por padrao), escrever `# o que quero fazer` no prompt e apertar Enter apaga a linha e envia o pedido ao CLI de IA local; o comando gerado volta ao prompt para conferir antes de rodar. `#!` e `#` sozinho seguem para o shell.
+- **Abrir no VS Code ou no Cursor**: a paleta abre a pasta atual no VS Code ou no Cursor, o submenu de arquivo (`Tab` em `Ctrl+K`) abre o arquivo na linha e o rodape do painel Arquivos abre o item selecionado no primeiro editor instalado (comando `code`/`cursor` ou endereco `vscode://`/`cursor://`).
+
+## [0.56.0] - 2026-12-16
+
+### Added
+- **Filtrar a saida de um bloco**: o funil na barra do bloco (ou `Ctrl+K` > "Filtrar saida do bloco") abre a saida com filtro ao vivo (texto sem diferenciar maiusculas por padrao, com Regex, Aa e Inverter) e numeros de linha; `Enter` copia as linhas que batem e "Abrir no editor" leva o resultado para um buffer nao salvo.
+- **Blocos no fish**: o fish ganha a mesma integracao de Bash, Zsh e PowerShell (pasta, duracao e codigo de saida por bloco). O script carrega depois do `config.fish`, entao prompts como starship e tide continuam iguais; as marcas OSC 133 proprias do fish 4 nao geram bloco duplicado.
+
 ## [0.55.0] - 2026-12-16
 
 ### Added

@@ -11,6 +11,9 @@ mod closed_tabs;
 mod detached;
 mod first_run;
 mod floating;
+mod launch_configs;
+mod prompt_chips;
+mod suggestions;
 mod vertical_tabs;
 
 use chrono::{DateTime, Timelike as _, Utc};
@@ -59,7 +62,8 @@ use crate::agent_inbox;
 use crate::agent_options;
 use crate::agents_settings;
 use crate::background::{
-    decode_background_image_async, BackgroundImageMessage, BackgroundImageState,
+    build_theme_from_image_async, decode_background_image_async, BackgroundImageMessage,
+    BackgroundImageState,
 };
 use crate::block_ai::{self, BlockAi};
 use crate::block_filter;
@@ -75,6 +79,7 @@ use crate::editor::{
     WorkspaceFileEntry,
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
+use crate::external_editor::{self, ExternalEditor};
 use crate::git_blame;
 use crate::git_panel::{self, GitPanel};
 use crate::global_search;
@@ -86,6 +91,7 @@ use crate::links::{
     file_in_workspace, file_uri_path, is_blocked_link_scheme, normalize_web_url, open_url,
     open_url_after_confirmation, suspicious_hyperlink, suspicious_link, SuspiciousLink,
 };
+use crate::note_cells;
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
     state_color, GraphCanvas, GraphView, OrchestratorState, Phase, ProviderPick, RunnerConfig,
@@ -220,6 +226,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: A,
+            label: "Opacidade da janela",
+            description: "Deixa a área de trabalho aparecer atrás do Orbit.",
+            keywords: "transparencia transparente transparency opacity janela window vidro",
+        },
+        E {
+            section: A,
             label: "Imagem de fundo",
             description: "Imagem atrás do terminal, com opacidade.",
             keywords: "background wallpaper papel de parede opacidade",
@@ -301,6 +313,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Testar notificação",
             description: "Dispara uma notificação de exemplo.",
             keywords: "notificacao notificacoes",
+        },
+        E {
+            section: T,
+            label: "Abrir endereços orbit://",
+            description: "Deixa Raycast, Alfred e lançadores abrirem pastas e abas no Orbit.",
+            keywords: "url endereco link raycast alfred lancador deep link protocolo orbit://",
         },
         E {
             section: T,
@@ -465,6 +483,12 @@ pub enum Message {
     SetBlockDensity(BlockDensity),
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
+    /// Opacidade da janela em porcentagem (50 a 100).
+    SetWindowOpacity(f32),
+    SetPromptChips(bool),
+    SetHideSecretsOnScreen(bool),
+    SetPromptSuggestions(bool),
+    SetPromptNaturalLanguage(bool),
     SetVerticalTabs(bool),
     SetPanels(orbit_core::PanelVisibility),
     SetUiLanguage(orbit_core::UiLanguage),
@@ -478,6 +502,12 @@ pub enum Message {
     /// Abre o histórico completo (arquivo compactado + scrollback) num buffer.
     OpenFullScrollback(SessionId),
     SetGlobalHotkey(bool),
+    /// Registra ou desfaz o Orbit como programa dos enderecos `orbit://`.
+    SetUrlScheme(bool),
+    /// Endereco `orbit://` vindo da linha de comando ou de outro processo `orbit`.
+    DeepLink(String),
+    /// Digita (sem Enter) o texto pendente de um `orbit://new-tab` na aba.
+    DeepLinkType(SessionId),
     GlobalHotkey(crate::global_hotkey::Event),
     SetKeepAwake(KeepAwakeMode),
     SetCursorStyle(TerminalCursorStyle),
@@ -684,6 +714,7 @@ pub enum Message {
     TabRenameCancel,
     ExplorerDelete(PathBuf),
     ExplorerOpenTerminalAt(PathBuf),
+    ExplorerOpenInExternalEditor(PathBuf),
 
     // Smart Links & Project Links
     OpenProjectLinksModal,
@@ -752,6 +783,8 @@ pub enum Message {
     NotesOpenInEditorTab(PathBuf),
     NotesOpenInObsidian,
     NotesMarkdownLinkClicked(markdown::Url),
+    /// Command of a note's shell block: run it (`true`) or type it at the prompt.
+    NotesRunCommand(String, bool),
     NotesOpenProjectNote,
     NotesOpenDailyNote,
     NotesBeginCreate,
@@ -875,6 +908,8 @@ pub struct OrbitApp {
     theme_compare: ThemeCompare,
     theme_editor: ThemeEditorState,
     background_image: BackgroundImageState,
+    /// A janela principal foi criada transparente (opacidade abaixo de 100% ao abrir).
+    window_transparent: bool,
     appearance: TerminalAppearance,
     workspaces: Vec<Workspace>,
     active_workspace: WorkspaceId,
@@ -904,6 +939,8 @@ pub struct OrbitApp {
     /// Painel Git: status e diff do repositorio da sessao ativa.
     git: GitPanel,
     history: history_search::HistorySearch,
+    /// Saved command history per workspace, for the gray prompt suggestion.
+    saved_history: suggestions::SavedHistory,
     /// Filtro de linhas da saída de um bloco (ver `block_filter`).
     block_filter: block_filter::BlockFilter,
     global: global_search::GlobalSearch,
@@ -973,6 +1010,8 @@ pub struct OrbitApp {
     main_window_id: Option<window::Id>,
     /// A janela foi escondida pelo atalho global.
     window_hidden: bool,
+    /// Texto de um `orbit://new-tab?text=` esperando o primeiro prompt da aba nova.
+    deep_link_typed: HashMap<SessionId, String>,
     detached: detached::DetachedWindows,
     floating: floating::FloatingPanel,
     window_maximized: bool,
@@ -1129,6 +1168,9 @@ fn hover_focus_allowed(
 
 /// Escala de fonte do painel focado com o modo foco ligado.
 const FOCUS_ZOOM_SCALE: f32 = 1.2;
+/// A janela transparente depende do driver grafico. No Windows o wgpu do Iced 0.13 so
+/// oferece superficie opaca, e a janela ficaria apenas mais escura.
+const WINDOW_OPACITY_SUPPORTED: bool = !cfg!(windows);
 
 /// Aparencia com zoom do modo foco: fonte maior (respeitando o teto da
 /// configuracao) e metricas de celula recalculadas, sem tocar na aparencia
@@ -1219,8 +1261,14 @@ impl OrbitApp {
         let initial_theme = theme_catalog.resolve_or_default(config.theme.resolved_id(os_dark));
         let active_theme_id = initial_theme.id.clone();
         let active_theme_name = initial_theme.name.clone();
+        let window_transparent = WINDOW_OPACITY_SUPPORTED && config.window_opacity < 1.0;
         let active_tokens =
-            ThemeTokens::from_resolved(&apply_accent(initial_theme, config.accent.as_deref()));
+            ThemeTokens::from_resolved(&apply_accent(initial_theme, config.accent.as_deref()))
+                .with_window_opacity(if window_transparent {
+                    config.window_opacity
+                } else {
+                    1.0
+                });
         let theme_editor = ThemeEditorState::new(initial_theme);
         let appearance = TerminalAppearance::from_config_and_tokens(&config, active_tokens);
         let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -1402,6 +1450,7 @@ impl OrbitApp {
             theme_compare: ThemeCompare::default(),
             theme_editor,
             background_image: BackgroundImageState::new(),
+            window_transparent,
             appearance,
             workspaces,
             active_workspace: active_workspace_id,
@@ -1422,6 +1471,7 @@ impl OrbitApp {
             processes: ProcessPanel::default(),
             git: GitPanel::default(),
             history: history_search::HistorySearch::default(),
+            saved_history: HashMap::new(),
             block_filter: block_filter::BlockFilter::default(),
             global: global_search::GlobalSearch::default(),
             block_ai: BlockAi::default(),
@@ -1473,6 +1523,7 @@ impl OrbitApp {
             window_focused: true,
             main_window_id: None,
             window_hidden: false,
+            deep_link_typed: HashMap::new(),
             detached: detached::DetachedWindows::default(),
             floating: floating::FloatingPanel::default(),
             window_maximized: false,
@@ -1587,7 +1638,7 @@ impl OrbitApp {
         let mut startup_tasks = vec![
             Task::batch(pdf_tasks),
             app.spawn_background_decode_task(),
-            window::open(crate::main_window_settings())
+            window::open(crate::main_window_settings(app.window_transparent))
                 .1
                 .map(|id| Message::MainWindowResolved(Some(id))),
         ];
@@ -1628,6 +1679,75 @@ impl OrbitApp {
 
     pub fn theme(&self, _window: window::Id) -> Theme {
         theme::orbit_theme_from_tokens(&self.active_theme_id, self.active_tokens)
+    }
+
+    /// Fundo limpo da janela: transparente quando ela foi criada translucida, para a
+    /// opacidade dos paineis deixar a area de trabalho aparecer.
+    pub fn window_style(&self, theme: &Theme) -> iced::daemon::Appearance {
+        use iced::daemon::DefaultStyle;
+        let mut appearance = theme.default_style();
+        if self.window_transparent && self.effective_window_opacity() < 1.0 {
+            appearance.background_color = Color::TRANSPARENT;
+        }
+        appearance
+    }
+
+    fn view_window_opacity_row(
+        &self,
+        narrow: bool,
+        density: DensityMetrics,
+    ) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        if !WINDOW_OPACITY_SUPPORTED {
+            return settings_ui::settings_row(
+                tr("Opacidade da janela"),
+                tr("Ainda não funciona no Windows: a biblioteca gráfica só desenha janelas opacas."),
+                ui_text(tr("Indisponível"), tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted)
+                    .into(),
+                narrow,
+                density,
+                tokens,
+            );
+        }
+        let pct = self.config.window_opacity * 100.0;
+        let hint = if self.config.window_opacity < 1.0 && !self.window_transparent {
+            tr("Reinicie o Orbit para a janela ficar transparente.")
+        } else {
+            tr("Deixa a área de trabalho aparecer atrás do Orbit. No Linux, precisa de um compositor de janelas.")
+        };
+        let control = column![
+            row![
+                horizontal_space(),
+                ui_text(format!("{pct:.0}%"), tokens)
+                    .size(11.5)
+                    .color(tokens.text_muted),
+            ],
+            iced::widget::slider(50.0..=100.0, pct, Message::SetWindowOpacity)
+                .step(5.0_f32)
+                .width(Length::Fill)
+                .style(theme::settings_row_slider(tokens.accent)),
+        ]
+        .spacing(4)
+        .width(Length::Fixed(180.0));
+        settings_ui::settings_row(
+            tr("Opacidade da janela"),
+            hint,
+            control.into(),
+            narrow,
+            density,
+            tokens,
+        )
+    }
+
+    /// Opacidade aplicada agora: so vale quando a janela foi criada transparente.
+    fn effective_window_opacity(&self) -> f32 {
+        if self.window_transparent {
+            self.config.window_opacity
+        } else {
+            1.0
+        }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -1793,6 +1913,12 @@ impl OrbitApp {
             crate::global_hotkey::subscription(self.config.global_hotkey)
                 .map(Message::GlobalHotkey),
         );
+        if self.config.url_scheme {
+            subs.push(
+                crate::deep_link::subscription(self.storage.config_dir().to_path_buf())
+                    .map(Message::DeepLink),
+            );
+        }
         if self.manual_resize.is_some() {
             subs.push(event::listen_with(listen_manual_resize_events));
         }
@@ -2136,8 +2262,12 @@ impl OrbitApp {
             Message::MainWindowResolved(id) => {
                 self.main_window_id = id;
                 if let Some(id) = id {
-                    return crate::browser::parent_window_task(id)
-                        .map(Message::BrowserParentWindow);
+                    let browser =
+                        crate::browser::parent_window_task(id).map(Message::BrowserParentWindow);
+                    return match crate::deep_link::take_pending() {
+                        Some(link) => Task::batch([browser, self.handle_deep_link(&link)]),
+                        None => browser,
+                    };
                 }
             }
             Message::TitleBarPressed => {
@@ -2454,6 +2584,24 @@ impl OrbitApp {
                 }
             }
             Message::GlobalHotkey(event) => return self.handle_global_hotkey(event),
+            Message::SetUrlScheme(on) => {
+                if self.config.url_scheme != on {
+                    match crate::deep_link::set_registered(on) {
+                        Ok(()) => {
+                            self.config.url_scheme = on;
+                            self.persist_config();
+                        }
+                        Err(err) => {
+                            self.block_notice = Some(trf(
+                                "Não foi possível registrar os endereços orbit://: {err}",
+                                &[("err", &err)],
+                            ));
+                        }
+                    }
+                }
+            }
+            Message::DeepLink(raw) => return self.handle_deep_link(&raw),
+            Message::DeepLinkType(session_id) => self.type_deep_link_text(session_id),
             Message::SetKeepAwake(mode) => {
                 if self.config.keep_awake != mode {
                     self.config.keep_awake = mode;
@@ -2547,9 +2695,49 @@ impl OrbitApp {
                     self.persist_config();
                 }
             }
+            Message::SetWindowOpacity(pct) => {
+                let next = orbit_core::clamp_window_opacity(pct.round() / 100.0);
+                if (self.config.window_opacity - next).abs() > f32::EPSILON {
+                    self.config.window_opacity = next;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::SetPromptSuggestions(on) => {
+                if self.config.prompt_suggestions != on {
+                    self.config.prompt_suggestions = on;
+                    self.persist_config();
+                    if !on {
+                        for term in self.terminals.values_mut() {
+                            term.set_ghost_suggestion(None);
+                        }
+                    }
+                }
+            }
+            Message::SetPromptNaturalLanguage(on) => {
+                if self.config.prompt_natural_language != on {
+                    self.config.prompt_natural_language = on;
+                    self.persist_config();
+                }
+            }
             Message::SetStickyCommandHeader(on) => {
                 if self.config.sticky_command_header != on {
                     self.config.sticky_command_header = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::SetPromptChips(on) => {
+                if self.config.prompt_chips != on {
+                    self.config.prompt_chips = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                    self.refresh_all_prompt_chips();
+                }
+            }
+            Message::SetHideSecretsOnScreen(on) => {
+                if self.config.hide_secrets_on_screen != on {
+                    self.config.hide_secrets_on_screen = on;
                     self.persist_config();
                     self.apply_config_live(false);
                 }
@@ -3521,6 +3709,12 @@ impl OrbitApp {
                     self.explorer.set_error(err);
                 }
             }
+            Message::ExplorerOpenInExternalEditor(path) => {
+                match ExternalEditor::first_installed() {
+                    Some(editor) => self.open_in_external_editor(editor, &path, None),
+                    None => self.block_notice = Some(external_editor::none_installed_notice()),
+                }
+            }
             Message::ExplorerOpenTerminalAt(dir) => {
                 let target = if dir.is_dir() {
                     dir
@@ -3760,6 +3954,26 @@ impl OrbitApp {
                 if let Err(err) = self.notes.save_active_note(&self.config.vaults) {
                     self.notes.error = Some(err);
                 }
+            }
+            Message::NotesRunCommand(code, run) => {
+                let name = self
+                    .notes
+                    .active_note_meta()
+                    .map(|meta| meta.title.clone())
+                    .unwrap_or_else(|| tr("Nota").to_string());
+                let outcome = self.snippet_runner.start(orbit_core::snippets::Snippet {
+                    name,
+                    command: code,
+                    description: String::new(),
+                });
+                // Sem variáveis o runner já devolve "rodar"; o botão Inserir vira inserir.
+                let outcome = match outcome {
+                    snippet_runner::Outcome::Run { name, command } if !run => {
+                        snippet_runner::Outcome::Insert { name, command }
+                    }
+                    other => other,
+                };
+                return self.apply_snippet_outcome(outcome);
             }
             Message::NotesOpenInEditorTab(path) => {
                 return self.open_file_in_active_workspace(path, None, None);
@@ -6191,6 +6405,48 @@ impl OrbitApp {
             .into()
     }
 
+    /// A shell code block of a note, with buttons to run it or type it at the prompt.
+    fn view_note_command_cell<'a>(&self, lang: &'a str, code: &'a str) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let run = button(
+            row![
+                icons::icon(Icon::Zap, 11.0, tokens.on_accent),
+                ui_text(tr("Rodar"), tokens).size(11),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 8])
+        .style(theme::primary_button)
+        .on_press(Message::NotesRunCommand(code.to_string(), true));
+        let insert = button(ui_text(tr("Inserir no prompt"), tokens).size(11))
+            .padding([3, 8])
+            .style(theme::secondary_button)
+            .on_press(Message::NotesRunCommand(code.to_string(), false));
+        let header = row![
+            text(lang).size(10).color(tokens.text_muted),
+            horizontal_space(),
+            insert,
+            run,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        container(
+            column![
+                header,
+                text(code)
+                    .font(self.appearance.font_for_style(false, false))
+                    .size(12)
+                    .color(tokens.text_primary),
+            ]
+            .spacing(6),
+        )
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(theme::settings_section_card)
+        .into()
+    }
+
     fn view_explorer_panel(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let target_dir = self.explorer.target_dir();
@@ -6412,6 +6668,10 @@ impl OrbitApp {
                 action(
                     Icon::Terminal,
                     Message::ExplorerOpenTerminalAt(terminal_target)
+                ),
+                action(
+                    Icon::ExternalLink,
+                    Message::ExplorerOpenInExternalEditor(sel.clone())
                 ),
                 horizontal_space(),
                 action(Icon::Edit, Message::ExplorerStartRename(sel.clone())),
@@ -7147,6 +7407,99 @@ impl OrbitApp {
                 }
             },
         }
+    }
+
+    /// Trata um endereco `orbit://` (ou uma pasta solta): traz a janela para frente e faz
+    /// o pedido. Nada roda sozinho: um comando so fica digitado no prompt.
+    fn handle_deep_link(&mut self, raw: &str) -> Task<Message> {
+        use crate::deep_link::DeepLink;
+        let link = match crate::deep_link::parse(raw) {
+            Ok(link) => link,
+            Err(err) => {
+                self.block_notice =
+                    Some(trf("Endereço orbit:// inválido: {err}", &[("err", &err)]));
+                return self.bring_main_window_to_front();
+            }
+        };
+        let front = self.bring_main_window_to_front();
+        let action = match link {
+            DeepLink::Open { path } => {
+                if !path.is_dir() {
+                    self.block_notice = Some(trf(
+                        "Pasta não encontrada: {path}",
+                        &[("path", &path.display().to_string())],
+                    ));
+                    return front;
+                }
+                let path = dunce::canonicalize(&path).unwrap_or(path);
+                if let Some(id) = self.workspaces.iter().find(|w| w.cwd == path).map(|w| w.id) {
+                    self.update(Message::SelectWorkspace(id))
+                } else {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| path.display().to_string());
+                    self.add_workspace_with(name, path);
+                    Task::none()
+                }
+            }
+            DeepLink::NewTab { cwd, text } => {
+                let cwd = cwd.filter(|c| c.is_dir());
+                if let Some((session_id, title)) =
+                    self.create_session_in_active_workspace_with_cwd(SessionKind::Shell, cwd)
+                {
+                    let ws_id = self.active_workspace;
+                    self.workspace_tabs
+                        .entry(ws_id)
+                        .or_default()
+                        .open_tab(session_id, title);
+                    self.sync_terminal_focus();
+                    self.persist_state();
+                    if let Some(text) = text {
+                        // Digita quando o shell mostra o prompt (OSC 133 B); sem integracao,
+                        // digita depois de 3 s.
+                        self.deep_link_typed.insert(session_id, text);
+                        return Task::batch([
+                            front,
+                            Task::perform(
+                                async { std::thread::sleep(StdDuration::from_secs(3)) },
+                                move |()| Message::DeepLinkType(session_id),
+                            ),
+                        ]);
+                    }
+                }
+                Task::none()
+            }
+            DeepLink::Palette => {
+                if self.palette.is_open() {
+                    Task::none()
+                } else {
+                    self.handle_shortcut(AppShortcut::ToggleCommandPalette)
+                }
+            }
+        };
+        Task::batch([front, action])
+    }
+
+    fn type_deep_link_text(&mut self, session_id: SessionId) {
+        if let Some(text) = self.deep_link_typed.remove(&session_id) {
+            if let Some(pty) = self.ptys.get(&session_id) {
+                let _ = pty.write_bytes(text.as_bytes());
+            }
+        }
+    }
+
+    fn bring_main_window_to_front(&mut self) -> Task<Message> {
+        let Some(id) = self.main_window_id else {
+            return Task::none();
+        };
+        self.window_hidden = false;
+        Task::batch([
+            window::change_mode(id, window::Mode::Windowed),
+            window::minimize(id, false),
+            window::gain_focus(id),
+        ])
     }
 
     fn refresh_keep_awake(&mut self) {
@@ -11421,6 +11774,12 @@ impl OrbitApp {
             ]),
         ];
 
+        let transparency_block = column![
+            settings_ui::section_title(tr("Transparência"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![self.view_window_opacity_row(narrow, density)]),
+        ];
+
         let background_block = column![
             settings_ui::section_title(tr("Imagem de fundo"), tokens),
             settings_ui::hairline(),
@@ -11559,6 +11918,17 @@ impl OrbitApp {
         } else {
             tr("Win + ` (a tecla à esquerda do 1). Disponível só no Windows.")
         };
+        let url_toggle =
+            toggler(self.config.url_scheme && crate::deep_link::REGISTRATION_SUPPORTED)
+                .size(18)
+                .on_toggle_maybe(
+                    crate::deep_link::REGISTRATION_SUPPORTED.then_some(Message::SetUrlScheme),
+                );
+        let url_hint = if crate::deep_link::REGISTRATION_SUPPORTED {
+            tr("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://open?path=PASTA, orbit://new-tab?cwd=PASTA&text=COMANDO (o comando só fica digitado, sem rodar) e orbit://palette.")
+        } else {
+            tr("Raycast, Alfred e outros lançadores abrem o Orbit com orbit://. Disponível no Windows e no Linux.")
+        };
         let window_block = column![
             settings_ui::section_title(tr("Janela"), tokens),
             settings_ui::hairline(),
@@ -11567,6 +11937,14 @@ impl OrbitApp {
                     tr("Atalho global para mostrar e esconder"),
                     hotkey_hint,
                     hotkey_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    tr("Abrir endereços orbit://"),
+                    url_hint,
+                    url_toggle.into(),
                     narrow,
                     density,
                     tokens,
@@ -11673,6 +12051,38 @@ impl OrbitApp {
             )]),
         ];
 
+        let prompt_chips_toggle = toggler(self.config.prompt_chips)
+            .size(18)
+            .on_toggle(Message::SetPromptChips);
+        let prompt_chips_block = column![
+            settings_ui::section_title(tr("Contexto do prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Chips de contexto no prompt"),
+                tr("Mostra a pasta e o branch do Git à direita da linha do prompt. Somem quando o comando digitado chega perto."),
+                prompt_chips_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
+        let hide_secrets_toggle = toggler(self.config.hide_secrets_on_screen)
+            .size(18)
+            .on_toggle(Message::SetHideSecretsOnScreen);
+        let secrets_block = column![
+            settings_ui::section_title(tr("Segredos"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Ocultar segredos na tela"),
+                tr("Tokens, chaves de API, senhas e credenciais em URL aparecem como pontos no terminal. Copiar uma seleção ainda copia o valor real."),
+                hide_secrets_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let focus_mouse_toggle = toggler(self.config.focus_follows_mouse)
             .size(18)
             .on_toggle(Message::SetFocusFollowsMouse);
@@ -11699,6 +12109,38 @@ impl OrbitApp {
                 tr("Protocolo de teclado Kitty"),
                 tr("Programas que pedem o protocolo (Neovim, Helix, fish) distinguem atalhos como Shift+Enter, Ctrl+I e Tab. Desligado, as teclas seguem a codificação tradicional."),
                 kitty_keyboard_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
+        let prompt_suggestions_toggle = toggler(self.config.prompt_suggestions)
+            .size(18)
+            .on_toggle(Message::SetPromptSuggestions);
+        let suggestions_block = column![
+            settings_ui::section_title(tr("Sugestões no prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Sugerir comandos do histórico"),
+                tr("Mostra em cinza, depois do cursor, o resto do último comando que começa com o que você digitou, ou, com o prompt vazio, o comando que costuma vir depois do último. A seta para a direita aceita."),
+                prompt_suggestions_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
+        let prompt_ai_toggle = toggler(self.config.prompt_natural_language)
+            .size(18)
+            .on_toggle(Message::SetPromptNaturalLanguage);
+        let prompt_ai_block = column![
+            settings_ui::section_title(tr("IA no prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Pedir comandos em linguagem natural com #"),
+                tr("Escreva # e o que quer fazer no prompt (por exemplo, # achar arquivos maiores que 1 GB) e aperte Enter: a IA devolve o comando no prompt, para você conferir antes de rodar."),
+                prompt_ai_toggle.into(),
                 narrow,
                 density,
                 tokens,
@@ -12033,6 +12475,7 @@ impl OrbitApp {
                 panels_block,
                 density_block,
                 language_block,
+                transparency_block,
                 background_block
             ]
             .spacing(26)
@@ -12042,8 +12485,12 @@ impl OrbitApp {
                 cursor_block,
                 paste_block,
                 blocks_scroll_block,
+                prompt_chips_block,
+                secrets_block,
                 focus_block,
                 keyboard_block,
+                suggestions_block,
+                prompt_ai_block,
                 inherit_block,
                 restore_block,
                 notify_block,
@@ -12979,6 +13426,24 @@ impl OrbitApp {
                     }
                 }
             }
+            Command::ToggleBlockBookmark => {
+                if let Some((sid, bid)) = self.active_selected_block_ids() {
+                    self.toggle_block_bookmark(sid, bid);
+                }
+            }
+            Command::SelectPrevBookmarkedBlock | Command::SelectNextBookmarkedBlock => {
+                let older = command == Command::SelectPrevBookmarkedBlock;
+                if let Some(sid) = self.active_session_id() {
+                    let found = self
+                        .terminals
+                        .get_mut(&sid)
+                        .is_some_and(|term| term.select_bookmarked_block(older));
+                    self.block_notice = (!found).then(|| {
+                        tr("Nenhum bloco favorito nesta aba. Marque um pela estrela na barra do bloco.")
+                            .to_string()
+                    });
+                }
+            }
             Command::SelectNextBlock => {
                 if let Some(sid) = self.active_session_id() {
                     self.block_notice = None;
@@ -13051,12 +13516,31 @@ impl OrbitApp {
             Command::ClearTerminal => self.clear_active_terminal(),
             Command::SendInterrupt => self.send_interrupt_to_active(),
             Command::ToggleBroadcastInput => self.toggle_broadcast_input(),
+            Command::ToggleHideSecrets => {
+                let on = !self.config.hide_secrets_on_screen;
+                self.config.hide_secrets_on_screen = on;
+                self.persist_config();
+                self.apply_config_live(false);
+                self.block_notice = Some(
+                    if on {
+                        tr("Segredos ocultos na tela")
+                    } else {
+                        tr("Segredos visíveis na tela")
+                    }
+                    .to_string(),
+                );
+            }
             Command::NewWorkspace => {
                 task = self.open_new_workspace_form();
             }
             Command::OpenSettings => task = self.open_settings(),
             Command::OpenFirstRun => self.open_first_run(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
+            Command::ThemeFromImage => {
+                task = self.update(Message::BackgroundImage(
+                    BackgroundImageMessage::PickThemeImage,
+                ));
+            }
             Command::QuickOpenFile => task = self.toggle_file_finder(),
             Command::OpenFileDialog => task = self.trigger_open_file_dialog(),
             Command::SaveFile => task = self.save_active_editor(),
@@ -13197,6 +13681,9 @@ impl OrbitApp {
                     }
                 }
             }
+            Command::SaveLaunchConfig => task = self.save_launch_config(),
+            Command::EditLaunchConfigs => task = self.edit_launch_configs(),
+            Command::OpenLaunchConfig { name } => self.open_launch_config(&name),
             Command::RunProjectTask { name, command } => {
                 self.run_project_task(&name, &command);
             }
@@ -13206,6 +13693,14 @@ impl OrbitApp {
             Command::FileAction(action) => {
                 if let Some(target) = file_target {
                     task = self.run_palette_file_action(action, target);
+                }
+            }
+            Command::OpenFolderInExternalEditor(editor) => {
+                if let Some(folder) = self
+                    .active_live_cwd()
+                    .or_else(|| self.active_workspace_root())
+                {
+                    self.open_in_external_editor(editor, &folder, None);
                 }
             }
         }
@@ -13885,6 +14380,55 @@ impl OrbitApp {
                 return self.spawn_background_decode_task();
             }
             BackgroundImageMessage::FilePicked(None) => {}
+            BackgroundImageMessage::ThemeFromImage => {
+                if let Some(path) = self.config.background.normalized_path() {
+                    return Task::perform(
+                        build_theme_from_image_async(path.to_path_buf()),
+                        Message::BackgroundImage,
+                    );
+                }
+            }
+            BackgroundImageMessage::PickThemeImage => {
+                let start_dir = self
+                    .config
+                    .background
+                    .normalized_path()
+                    .and_then(|p| p.parent().map(PathBuf::from))
+                    .or_else(|| self.active_workspace().map(|w| w.cwd.clone()));
+                return Task::perform(pick_theme_image_file(start_dir), |path| {
+                    Message::BackgroundImage(BackgroundImageMessage::ThemeImagePicked(path))
+                });
+            }
+            BackgroundImageMessage::ThemeImagePicked(Some(path)) => {
+                return Task::perform(build_theme_from_image_async(path), Message::BackgroundImage);
+            }
+            BackgroundImageMessage::ThemeImagePicked(None) => {}
+            BackgroundImageMessage::ThemeFromImageBuilt(Ok(file)) => {
+                let themes_dir = self.theme_watcher.themes_dir().to_path_buf();
+                let name = file.name.clone();
+                return match save_as_new_theme(&themes_dir, &file, &name) {
+                    Ok(saved) => {
+                        self.reload_themes_after_internal_write();
+                        self.config.theme = ThemeSelection::new(&saved.id);
+                        self.persist_config();
+                        self.sync_active_theme_live();
+                        self.flash_update_notice(&trf(
+                            "Tema \"{name}\" criado e aplicado ({id}.toml).",
+                            &[("name", &saved.name), ("id", &saved.id)],
+                        ))
+                    }
+                    Err(err) => self.flash_update_notice(&trf(
+                        "Não foi possível criar o tema: {err}",
+                        &[("err", &err.to_string())],
+                    )),
+                };
+            }
+            BackgroundImageMessage::ThemeFromImageBuilt(Err(err)) => {
+                return self.flash_update_notice(&trf(
+                    "Não foi possível criar o tema: {err}",
+                    &[("err", &err)],
+                ));
+            }
             BackgroundImageMessage::RemoveImage => {
                 self.config.background.path = None;
                 self.background_image.clear();
@@ -14005,6 +14549,7 @@ impl OrbitApp {
                 self.config.background.scope,
                 self.config.background.overlay,
             )
+            .with_window_opacity(self.effective_window_opacity())
     }
 
     fn sync_active_theme_live(&mut self) {
@@ -14678,6 +15223,23 @@ impl OrbitApp {
             .unwrap_or(false)
     }
 
+    fn toggle_block_bookmark(&mut self, session_id: SessionId, block_id: BlockId) {
+        let state = self
+            .terminals
+            .get_mut(&session_id)
+            .and_then(|term| term.toggle_block_bookmark(block_id));
+        if let Some(on) = state {
+            self.block_notice = Some(
+                if on {
+                    tr("Bloco favoritado")
+                } else {
+                    tr("Bloco tirado dos favoritos")
+                }
+                .to_string(),
+            );
+        }
+    }
+
     fn active_selected_block_ids(&self) -> Option<(SessionId, BlockId)> {
         let sid = self.active_session_id()?;
         let bid = self.terminals.get(&sid)?.blocks().selected_block()?.id;
@@ -14848,6 +15410,7 @@ impl OrbitApp {
             }
             BlockAction::FixWithAgent => self.fix_block_with_agent(session_id, block_id),
             BlockAction::ExplainError => return self.explain_block_error(session_id, block_id),
+            BlockAction::Bookmark => self.toggle_block_bookmark(session_id, block_id),
             BlockAction::More => {
                 // Focus the block so the palette's block commands act on it.
                 if let Some(term) = self.terminals.get_mut(&session_id) {
@@ -14911,6 +15474,27 @@ impl OrbitApp {
             self.block_notice = Some(tr("Abra um terminal para gerar um comando").into());
             return Task::none();
         };
+        self.open_generate_for(sid)
+    }
+
+    /// Enter on a `# pedido` prompt line: the line is erased and the request goes to the AI,
+    /// whose command comes back to the prompt for the user to check and run.
+    fn ask_ai_from_prompt(&mut self, sid: SessionId, request: String) -> Task<Message> {
+        let program = orbit_pty::resolve_shell_program(self.config.normalized_default_shell()).0;
+        let clear_line: &[u8] = match orbit_pty::detect_shell_kind(&program) {
+            // PSReadLine: Esc reverts the line.
+            orbit_pty::ShellKind::PowerShell => b"\x1b",
+            // End of line, then erase back to its start (bash, zsh, fish).
+            _ => b"\x05\x15",
+        };
+        self.write_to_pty(sid, clear_line);
+        let open = self.open_generate_for(sid);
+        let _ = self.block_ai.update(block_ai::Msg::Input(request));
+        let (_, submit) = self.block_ai.update(block_ai::Msg::Submit);
+        Task::batch([open, submit.map(Message::BlockAi)])
+    }
+
+    fn open_generate_for(&mut self, sid: SessionId) -> Task<Message> {
         let cwd = self
             .terminals
             .get(&sid)
@@ -15034,6 +15618,7 @@ impl OrbitApp {
                 }
             }
         }
+        self.reload_launch_configs(show_errors);
     }
 
     fn start_snippet(&mut self, name: &str) -> Task<Message> {
@@ -15794,6 +16379,16 @@ impl OrbitApp {
     ) -> Task<Message> {
         match event {
             TerminalEvent::Input(bytes) => {
+                if bytes.as_slice() == b"\r" && self.config.prompt_natural_language {
+                    if let Some(request) = self
+                        .terminals
+                        .get(&session_id)
+                        .and_then(|t| t.prompt_input_text())
+                        .and_then(|line| block_ai::prompt_request(&line))
+                    {
+                        return self.ask_ai_from_prompt(session_id, request);
+                    }
+                }
                 self.block_notice = None;
                 // Digitar mantem o cursor visivel; o piscar recomeca dai.
                 self.cursor_blink_visible = true;
@@ -16167,6 +16762,7 @@ impl OrbitApp {
         let mut bells: Vec<SessionId> = Vec::new();
         // Sessoes em que um pedido de senha ou confirmacao acabou de aparecer.
         let mut credential_prompts: Vec<SessionId> = Vec::new();
+        let mut prompt_ready: Vec<SessionId> = Vec::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
 
@@ -16208,6 +16804,9 @@ impl OrbitApp {
                                 }
                             }
                         } else if let Some(session) = self.session_mut(session_id) {
+                            if matches!(osc_event, Osc133Event::CommandStart) {
+                                prompt_ready.push(session_id);
+                            }
                             let finished = matches!(osc_event, Osc133Event::CommandFinished { .. });
                             apply_osc133_to_session(session, osc_event);
                             if finished {
@@ -16304,10 +16903,14 @@ impl OrbitApp {
                         }
                     }
                 }
+                self.refresh_prompt_chips(session_id);
             }
 
             for reply in term_writebacks {
                 self.write_to_pty(session_id, &reply);
+            }
+            if !raw_bytes.is_empty() {
+                self.refresh_suggestion(session_id);
             }
         }
 
@@ -16330,6 +16933,9 @@ impl OrbitApp {
             }
         }
 
+        for sid in prompt_ready {
+            self.type_deep_link_text(sid);
+        }
         for sid in credential_prompts {
             self.notify_credential_prompt(sid);
         }
@@ -17686,6 +18292,15 @@ impl OrbitApp {
             FileAction::OpenInEditor => {
                 self.open_file_in_active_workspace(target.path, target.line, None)
             }
+            FileAction::OpenInVsCode | FileAction::OpenInCursor => {
+                let editor = if action == FileAction::OpenInVsCode {
+                    ExternalEditor::VsCode
+                } else {
+                    ExternalEditor::Cursor
+                };
+                self.open_in_external_editor(editor, &target.path, target.line);
+                Task::none()
+            }
             FileAction::CopyRelativePath => {
                 self.block_notice = Some(tr("Caminho relativo copiado").to_string());
                 iced::clipboard::write(target.relative)
@@ -17739,6 +18354,21 @@ impl OrbitApp {
                 self.git.open_at(cwd, target.path).map(Message::Git)
             }
         }
+    }
+
+    /// Opens a folder or a file in VS Code / Cursor, inside the workspace folder's window.
+    fn open_in_external_editor(
+        &mut self,
+        editor: ExternalEditor,
+        target: &Path,
+        line: Option<usize>,
+    ) {
+        let root = self.active_workspace_root();
+        let folder = root.as_deref().filter(|root| target.starts_with(root));
+        self.block_notice = Some(match editor.open(target, line, folder) {
+            Ok(()) => trf("Abrindo no {editor}", &[("editor", &editor.label())]),
+            Err(err) => err,
+        });
     }
 
     fn active_workspace_root(&self) -> Option<PathBuf> {
@@ -19617,21 +20247,26 @@ impl OrbitApp {
                     inline_code_color: tokens.text_primary,
                     link_color: tokens.accent,
                 };
-                let md_view = markdown::view(
-                    self.notes.markdown_items(),
-                    markdown::Settings {
-                        h1_size: Pixels(22.0),
-                        h2_size: Pixels(19.0),
-                        h3_size: Pixels(16.0),
-                        h4_size: Pixels(14.0),
-                        code_size: Pixels(12.0),
-                        ..markdown::Settings::with_text_size(13)
-                    },
-                    md_style,
-                )
-                .map(Message::NotesMarkdownLinkClicked);
-
-                reader_col = reader_col.push(container(md_view).width(Length::Fill));
+                let md_settings = markdown::Settings {
+                    h1_size: Pixels(22.0),
+                    h2_size: Pixels(19.0),
+                    h3_size: Pixels(16.0),
+                    h4_size: Pixels(14.0),
+                    code_size: Pixels(12.0),
+                    ..markdown::Settings::with_text_size(13)
+                };
+                for segment in self.notes.segments() {
+                    let piece: Element<'_, Message> = match segment {
+                        note_cells::NoteSegment::Markdown(items) => {
+                            markdown::view(items, md_settings, md_style)
+                                .map(Message::NotesMarkdownLinkClicked)
+                        }
+                        note_cells::NoteSegment::Command { lang, code } => {
+                            self.view_note_command_cell(lang, code)
+                        }
+                    };
+                    reader_col = reader_col.push(container(piece).width(Length::Fill));
+                }
 
                 let backlinks = self.notes.active_backlinks();
                 reader_col = reader_col.push(horizontal_rule(1).style(theme::subtle_rule));
@@ -20221,6 +20856,21 @@ async fn pick_theme_export_file(
     }
     dialog
         .save_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
+async fn pick_theme_image_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(tr("Escolher imagem para o tema"))
+        .add_filter(tr("Imagens"), SUPPORTED_BACKGROUND_EXTENSIONS);
+    if let Some(dir) = start_dir {
+        if dir.is_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+    }
+    dialog
+        .pick_file()
         .await
         .map(|handle| handle.path().to_path_buf())
 }
