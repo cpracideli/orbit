@@ -76,6 +76,7 @@ use crate::editor::{
     WorkspaceFileEntry,
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
+use crate::external_editor::{self, ExternalEditor};
 use crate::git_blame;
 use crate::git_panel::{self, GitPanel};
 use crate::global_search;
@@ -467,6 +468,7 @@ pub enum Message {
     SetAlwaysShowBlockActions(bool),
     SetStickyCommandHeader(bool),
     SetPromptSuggestions(bool),
+    SetPromptNaturalLanguage(bool),
     SetVerticalTabs(bool),
     SetPanels(orbit_core::PanelVisibility),
     SetUiLanguage(orbit_core::UiLanguage),
@@ -686,6 +688,7 @@ pub enum Message {
     TabRenameCancel,
     ExplorerDelete(PathBuf),
     ExplorerOpenTerminalAt(PathBuf),
+    ExplorerOpenInExternalEditor(PathBuf),
 
     // Smart Links & Project Links
     OpenProjectLinksModal,
@@ -2563,6 +2566,12 @@ impl OrbitApp {
                     }
                 }
             }
+            Message::SetPromptNaturalLanguage(on) => {
+                if self.config.prompt_natural_language != on {
+                    self.config.prompt_natural_language = on;
+                    self.persist_config();
+                }
+            }
             Message::SetStickyCommandHeader(on) => {
                 if self.config.sticky_command_header != on {
                     self.config.sticky_command_header = on;
@@ -3535,6 +3544,12 @@ impl OrbitApp {
             Message::ExplorerDelete(path) => {
                 if let Err(err) = self.explorer.delete_to_trash(&path) {
                     self.explorer.set_error(err);
+                }
+            }
+            Message::ExplorerOpenInExternalEditor(path) => {
+                match ExternalEditor::first_installed() {
+                    Some(editor) => self.open_in_external_editor(editor, &path, None),
+                    None => self.block_notice = Some(external_editor::none_installed_notice()),
                 }
             }
             Message::ExplorerOpenTerminalAt(dir) => {
@@ -6428,6 +6443,10 @@ impl OrbitApp {
                 action(
                     Icon::Terminal,
                     Message::ExplorerOpenTerminalAt(terminal_target)
+                ),
+                action(
+                    Icon::ExternalLink,
+                    Message::ExplorerOpenInExternalEditor(sel.clone())
                 ),
                 horizontal_space(),
                 action(Icon::Edit, Message::ExplorerStartRename(sel.clone())),
@@ -11737,6 +11756,22 @@ impl OrbitApp {
             )]),
         ];
 
+        let prompt_ai_toggle = toggler(self.config.prompt_natural_language)
+            .size(18)
+            .on_toggle(Message::SetPromptNaturalLanguage);
+        let prompt_ai_block = column![
+            settings_ui::section_title(tr("IA no prompt"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Pedir comandos em linguagem natural com #"),
+                tr("Escreva # e o que quer fazer no prompt (por exemplo, # achar arquivos maiores que 1 GB) e aperte Enter: a IA devolve o comando no prompt, para você conferir antes de rodar."),
+                prompt_ai_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ];
+
         let notify_block = column![
             settings_ui::section_title(tr("Notificações"), tokens),
             settings_ui::hairline(),
@@ -12077,6 +12112,7 @@ impl OrbitApp {
                 focus_block,
                 keyboard_block,
                 suggestions_block,
+                prompt_ai_block,
                 inherit_block,
                 restore_block,
                 notify_block,
@@ -13238,6 +13274,14 @@ impl OrbitApp {
             Command::FileAction(action) => {
                 if let Some(target) = file_target {
                     task = self.run_palette_file_action(action, target);
+                }
+            }
+            Command::OpenFolderInExternalEditor(editor) => {
+                if let Some(folder) = self
+                    .active_live_cwd()
+                    .or_else(|| self.active_workspace_root())
+                {
+                    self.open_in_external_editor(editor, &folder, None);
                 }
             }
         }
@@ -14911,6 +14955,27 @@ impl OrbitApp {
             self.block_notice = Some(tr("Abra um terminal para gerar um comando").into());
             return Task::none();
         };
+        self.open_generate_for(sid)
+    }
+
+    /// Enter on a `# pedido` prompt line: the line is erased and the request goes to the AI,
+    /// whose command comes back to the prompt for the user to check and run.
+    fn ask_ai_from_prompt(&mut self, sid: SessionId, request: String) -> Task<Message> {
+        let program = orbit_pty::resolve_shell_program(self.config.normalized_default_shell()).0;
+        let clear_line: &[u8] = match orbit_pty::detect_shell_kind(&program) {
+            // PSReadLine: Esc reverts the line.
+            orbit_pty::ShellKind::PowerShell => b"\x1b",
+            // End of line, then erase back to its start (bash, zsh, fish).
+            _ => b"\x05\x15",
+        };
+        self.write_to_pty(sid, clear_line);
+        let open = self.open_generate_for(sid);
+        let _ = self.block_ai.update(block_ai::Msg::Input(request));
+        let (_, submit) = self.block_ai.update(block_ai::Msg::Submit);
+        Task::batch([open, submit.map(Message::BlockAi)])
+    }
+
+    fn open_generate_for(&mut self, sid: SessionId) -> Task<Message> {
         let cwd = self
             .terminals
             .get(&sid)
@@ -15794,6 +15859,16 @@ impl OrbitApp {
     ) -> Task<Message> {
         match event {
             TerminalEvent::Input(bytes) => {
+                if bytes.as_slice() == b"\r" && self.config.prompt_natural_language {
+                    if let Some(request) = self
+                        .terminals
+                        .get(&session_id)
+                        .and_then(|t| t.prompt_input_text())
+                        .and_then(|line| block_ai::prompt_request(&line))
+                    {
+                        return self.ask_ai_from_prompt(session_id, request);
+                    }
+                }
                 self.block_notice = None;
                 // Digitar mantem o cursor visivel; o piscar recomeca dai.
                 self.cursor_blink_visible = true;
@@ -17689,6 +17764,15 @@ impl OrbitApp {
             FileAction::OpenInEditor => {
                 self.open_file_in_active_workspace(target.path, target.line, None)
             }
+            FileAction::OpenInVsCode | FileAction::OpenInCursor => {
+                let editor = if action == FileAction::OpenInVsCode {
+                    ExternalEditor::VsCode
+                } else {
+                    ExternalEditor::Cursor
+                };
+                self.open_in_external_editor(editor, &target.path, target.line);
+                Task::none()
+            }
             FileAction::CopyRelativePath => {
                 self.block_notice = Some(tr("Caminho relativo copiado").to_string());
                 iced::clipboard::write(target.relative)
@@ -17742,6 +17826,21 @@ impl OrbitApp {
                 self.git.open_at(cwd, target.path).map(Message::Git)
             }
         }
+    }
+
+    /// Opens a folder or a file in VS Code / Cursor, inside the workspace folder's window.
+    fn open_in_external_editor(
+        &mut self,
+        editor: ExternalEditor,
+        target: &Path,
+        line: Option<usize>,
+    ) {
+        let root = self.active_workspace_root();
+        let folder = root.as_deref().filter(|root| target.starts_with(root));
+        self.block_notice = Some(match editor.open(target, line, folder) {
+            Ok(()) => trf("Abrindo no {editor}", &[("editor", &editor.label())]),
+            Err(err) => err,
+        });
     }
 
     fn active_workspace_root(&self) -> Option<PathBuf> {
