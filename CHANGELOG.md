@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-12-16
+
+### Added
+- **Chips de contexto no prompt**: com Configuracoes > Terminal > "Contexto do prompt" ligado (desligado por padrao), a pasta do shell e a branch do Git aparecem a direita da linha do prompt e somem quando o comando digitado chega perto.
+- **Tema a partir de uma imagem**: em Configuracoes > Aparencia > Imagem de fundo > Mais ajustes, "Criar tema com estas cores" (ou o comando da paleta "Criar tema a partir de uma imagem...") gera um tema claro ou escuro com a cor dominante e a mais viva da imagem, com texto em contraste AA, salva em `themes/` e ja aplica.
+
+## [0.59.0] - 2026-12-16
+
+### Added
+- **Layouts nomeados**: a paleta ganha "Salvar abas como layout", que grava as abas do workspace com paineis divididos e pastas em `layouts.toml`; `Layout: <nome>` reabre tudo, rodando os `commands` de cada painel ou abrindo um `agent` (`claude`, `codex`, `gemini`, `agy`).
+- **Ocultar segredos na tela**: com Configuracoes > Terminal > Segredos ligado (desligado por padrao) ou pela paleta ("Ocultar ou mostrar segredos na tela"), tokens, senhas e credenciais em URL aparecem como pontos no terminal, no comando e na saida, usando os mesmos padroes do mascaramento do Markdown. Copiar uma selecao ainda copia o valor real; um segredo quebrado em duas linhas nao e reconhecido.
+
 ## [0.58.0] - 2026-12-16
 
 ### Added
