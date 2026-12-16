@@ -360,4 +360,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Agente ou comando ativo", "Active agent or command"),
     ("Várias abas", "Multiple tabs"),
     ("Sem bracketed paste", "Without bracketed paste"),
+    ("Ligaduras", "Ligatures"),
+    ("Junta => != -> e outras sequências em um só desenho no terminal, quando a fonte tem ligaduras (JetBrains Mono, Fira Code, Cascadia Code).", "Joins => != -> and other sequences into a single glyph in the terminal when the font has ligatures (JetBrains Mono, Fira Code, Cascadia Code)."),
+    ("Junta => != -> em um só desenho no terminal.", "Joins => != -> into a single glyph in the terminal."),
 ];

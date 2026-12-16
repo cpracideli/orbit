@@ -199,6 +199,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: A,
+            label: "Ligaduras",
+            description: "Junta => != -> em um só desenho no terminal.",
+            keywords: "ligadura ligaduras ligatures font fonte fira code cascadia jetbrains",
+        },
+        E {
+            section: A,
             label: "Fonte do terminal",
             description: "Fonte monoespaçada do terminal e do editor.",
             keywords: "font fonte jetbrains mono tamanho",
@@ -478,6 +484,7 @@ pub enum Message {
     SetKeepAwake(KeepAwakeMode),
     SetCursorStyle(TerminalCursorStyle),
     SetCursorBlink(bool),
+    SetFontLigatures(bool),
     SetPasteConfirm(PasteConfirmMode),
     SetFocusFollowsMouse(bool),
     SetKittyKeyboard(bool),
@@ -2440,6 +2447,13 @@ impl OrbitApp {
                 if self.config.cursor_style != style {
                     self.config.cursor_style = style;
                     self.cursor_blink_visible = true;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
+            Message::SetFontLigatures(on) => {
+                if self.config.font_ligatures != on {
+                    self.config.font_ligatures = on;
                     self.persist_config();
                     self.apply_config_live(false);
                 }
@@ -11201,6 +11215,17 @@ impl OrbitApp {
                     tr("Outra fonte"),
                     tr("Nome de qualquer fonte monoespaçada instalada."),
                     font_input.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    tr("Ligaduras"),
+                    tr("Junta => != -> e outras sequências em um só desenho no terminal, quando a fonte tem ligaduras (JetBrains Mono, Fira Code, Cascadia Code)."),
+                    toggler(self.config.font_ligatures)
+                        .size(18)
+                        .on_toggle(Message::SetFontLigatures)
+                        .into(),
                     narrow,
                     density,
                     tokens,
