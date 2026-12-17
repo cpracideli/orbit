@@ -43,10 +43,14 @@ pub enum AppShortcut {
     ToggleProcesses,
     /// Ctrl+Shift+G: painel Git (status e diff).
     ToggleGit,
+    /// Ctrl+Shift+L: painel do fluxo ao vivo ao lado da aba do Claude.
+    ToggleAgentFlow,
     /// Ctrl+R: historico de comandos do workspace (so com blocos; sem eles vai ao shell).
     HistorySearch,
     /// Ctrl+Shift+Space: rotulos sobre hashes, caminhos, URLs e IDs visiveis no terminal.
     QuickSelect,
+    /// Ctrl+Shift+M: voz do agente da aba ativa (segurar repete, como segurar Espaço no Claude).
+    AgentVoice,
 }
 
 impl AppShortcut {
@@ -166,8 +170,14 @@ fn match_default_shortcut(
         if is_char_key(key, modified_key, 'p') {
             return Some(AppShortcut::ToggleProcesses);
         }
+        if is_char_key(key, modified_key, 'l') {
+            return Some(AppShortcut::ToggleAgentFlow);
+        }
         if is_char_key(key, modified_key, 'g') {
             return Some(AppShortcut::ToggleGit);
+        }
+        if is_char_key(key, modified_key, 'm') {
+            return Some(AppShortcut::AgentVoice);
         }
         if is_space_key(key, modified_key) {
             return Some(AppShortcut::QuickSelect);
@@ -577,10 +587,22 @@ pub const REMAPPABLE: &[Remappable] = &[
         Chord::ctrl_shift('p'),
     ),
     entry(
+        AppShortcut::ToggleAgentFlow,
+        "agent_flow",
+        "Fluxo do agente",
+        Chord::ctrl_shift('l'),
+    ),
+    entry(
         AppShortcut::ToggleGit,
         "git",
         "Painel Git",
         Chord::ctrl_shift('g'),
+    ),
+    entry(
+        AppShortcut::AgentVoice,
+        "agent_voice",
+        "Voz do agente",
+        Chord::ctrl_shift('m'),
     ),
 ];
 

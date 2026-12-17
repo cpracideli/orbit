@@ -196,6 +196,10 @@ pub struct AppConfig {
     /// Abas numa coluna a esquerda em vez da barra superior (Configurações > Aparência).
     #[serde(default, skip_serializing_if = "is_false")]
     pub vertical_tabs: bool,
+    /// Painel do fluxo ao vivo ao lado das abas do Claude (Ctrl+Shift+L ou "Fluxo" na barra de
+    /// status). Desligado por padrão.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_flow_panel: bool,
     /// Painel Git: agrupa arquivos de teste e gerados numa linha recolhida.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub git_collapse_generated: bool,
@@ -205,6 +209,13 @@ pub struct AppConfig {
         skip_serializing_if = "crate::agent_options::ClaudeDefaults::is_default"
     )]
     pub claude_defaults: crate::agent_options::ClaudeDefaults,
+    /// Perfis de variáveis de ambiente postos nos terminais e agentes (Configurações >
+    /// Agentes). Segredos ficam no cofre do sistema, nunca aqui.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::env_profiles::EnvSettings::is_default"
+    )]
+    pub environment: crate::env_profiles::EnvSettings,
     /// Painéis menos usados mostrados na barra de atividades e na paleta. Config antiga sem
     /// a chave mostra todos; instalações novas começam no modo essencial.
     #[serde(default, skip_serializing_if = "PanelVisibility::is_default")]
@@ -489,8 +500,10 @@ impl Default for AppConfig {
             orchestrator_advisor: None,
             keybindings: Default::default(),
             vertical_tabs: false,
+            agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            environment: Default::default(),
             panels: PanelVisibility::default(),
         }
     }
@@ -552,6 +565,7 @@ impl AppConfig {
         if let Some(a) = self.orchestrator_advisor.as_mut() {
             a.max_calls = a.call_limit();
         }
+        self.environment = std::mem::take(&mut self.environment).sanitized();
 
         self.default_shell = self
             .default_shell
@@ -1555,6 +1569,8 @@ host = "-oProxyCommand=x"
         assert!(!text.contains("block_density"), "{text}");
         assert!(!text.contains("always_show_block_actions"), "{text}");
         assert!(!text.contains("vertical_tabs"), "{text}");
+        assert!(!old.agent_flow_panel);
+        assert!(!text.contains("agent_flow_panel"), "{text}");
         assert!(old.git_collapse_generated);
         assert!(!text.contains("git_collapse_generated"), "{text}");
 
@@ -1659,6 +1675,27 @@ host = "-oProxyCommand=x"
         assert_eq!(low.sanitized().window_opacity, MIN_WINDOW_OPACITY);
         assert_eq!(clamp_window_opacity(f32::NAN), 1.0);
         assert_eq!(clamp_window_opacity(3.0), 1.0);
+    }
+
+    #[test]
+    fn environment_profiles_round_trip_without_secret_values() {
+        assert!(AppConfig::default().environment.is_default());
+        let mut profile = crate::env_profiles::foundry_template("Foundry");
+        profile.vars[2].value = "should-not-persist".into();
+        let cfg = AppConfig {
+            environment: crate::env_profiles::EnvSettings {
+                profiles: vec![profile],
+                active: Some("foundry".into()),
+            },
+            ..AppConfig::default()
+        }
+        .sanitized();
+        let text = toml::to_string(&cfg).expect("serialize environment");
+        assert!(text.contains("[[environment.profiles]]"), "{text}");
+        assert!(!text.contains("should-not-persist"), "{text}");
+        let back: AppConfig = toml::from_str(&text).expect("parse environment");
+        assert_eq!(back.environment.active.as_deref(), Some("Foundry"));
+        assert_eq!(back.environment, cfg.environment);
     }
 
     #[test]
@@ -1798,12 +1835,14 @@ host = "-oProxyCommand=x"
             }),
             keybindings: Default::default(),
             vertical_tabs: true,
+            agent_flow_panel: true,
             git_collapse_generated: false,
             claude_defaults: crate::agent_options::ClaudeDefaults {
                 skip_permissions: true,
                 model: Some("sonnet".into()),
                 advisor: Some("opus".into()),
             },
+            environment: Default::default(),
             panels: PanelVisibility {
                 docker: true,
                 ..PanelVisibility::ESSENTIAL
@@ -1820,6 +1859,7 @@ host = "-oProxyCommand=x"
         assert_eq!(loaded.block_density, BlockDensity::Compact);
         assert!(loaded.always_show_block_actions);
         assert!(loaded.vertical_tabs);
+        assert!(loaded.agent_flow_panel);
         assert!(loaded.panels.docker && !loaded.panels.notes && !loaded.panels.azure_devops);
         assert_eq!(loaded.orchestrator_provider.as_deref(), Some("codex"));
         assert_eq!(loaded.orchestrator_mode, OrchestratorMode::Manual);
@@ -1891,8 +1931,10 @@ host = "-oProxyCommand=x"
             }),
             keybindings: Default::default(),
             vertical_tabs: false,
+            agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            environment: Default::default(),
             panels: PanelVisibility::default(),
         }
         .sanitized();

@@ -2,6 +2,7 @@ mod ssh_settings;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
@@ -9,6 +10,7 @@ use std::time::Instant;
 mod bell;
 mod closed_tabs;
 mod detached;
+mod env_settings;
 mod first_run;
 mod floating;
 mod launch_configs;
@@ -16,7 +18,7 @@ mod prompt_chips;
 mod suggestions;
 mod vertical_tabs;
 
-use chrono::{DateTime, Timelike as _, Utc};
+use chrono::{DateTime, Utc};
 use iced::event::{self, Event};
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -58,8 +60,10 @@ use orbit_core::{
 use orbit_pty::{LocalPtySession, Osc133Event, PtyEvent, PtyWaker, ShellConfig};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use crate::agent_flow;
 use crate::agent_inbox;
 use crate::agent_options;
+use crate::agent_voice;
 use crate::agents_settings;
 use crate::background::{
     build_theme_from_image_async, decode_background_image_async, BackgroundImageMessage,
@@ -182,6 +186,9 @@ impl SettingsSection {
 }
 
 /// Opcoes que a busca das configuracoes encontra, na ordem em que aparecem nas paginas.
+/// Rolagem do corpo das Configurações (o atalho para as variáveis de ambiente desce até elas).
+const SETTINGS_BODY_SCROLL: &str = "orbit-settings-body";
+
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
@@ -393,6 +400,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Agentes detectados no PATH",
             description: "Claude Code, Codex, Gemini e agy encontrados neste computador.",
             keywords: "agentes cli path detectar reescanear claude codex gemini agy",
+        },
+        E {
+            section: G,
+            label: "Variáveis de ambiente",
+            description: "Perfis de variáveis para terminais e agentes, como o Microsoft Foundry.",
+            keywords: "ambiente variaveis env environment perfil profile foundry azure anthropic chave api key segredo",
         },
         E {
             section: G,
@@ -622,10 +635,21 @@ pub enum Message {
     AgentStatusTick,
     AgentUsageTick,
     AgentUsageLoaded(Vec<(SessionId, UsageReader, Option<SessionUsage>)>),
+    /// Botão do microfone pressionado (ou clicado) na aba de agente ativa.
+    VoicePress,
+    /// Botão do microfone solto, ou o mouse saiu dele.
+    VoiceRelease,
+    /// Repete Espaço enquanto o microfone do Claude está pressionado.
     AgentRunOpen,
     AgentRunClose,
     AgentRunNoop,
     AgentRunTick,
+    /// Liga ou desliga o painel do fluxo ao vivo (Ctrl+Shift+L).
+    AgentFlowToggle,
+    AgentFlowTick,
+    AgentFlowLoaded(SessionId, Box<ClaudeTraceReader>, bool),
+    /// Abre ou fecha o detalhe de um passo no painel do fluxo.
+    AgentFlowExpand(String),
     AgentRunLoaded(SessionId, Box<ClaudeTraceReader>, bool),
     AgentRunSelect(String),
     /// Mostra no grafo os passos de dentro de um subagente (`None` volta a sessao toda).
@@ -763,6 +787,7 @@ pub enum Message {
     SettingsVaultInputChanged(String),
     SettingsNotesTemplate(crate::notes_panel::TemplateChoice),
     SshSettings(ssh_settings::SshSettingsMsg),
+    EnvSettings(env_settings::EnvSettingsMsg),
     SettingsAddVault,
     SettingsPickVaultFolder,
     AgentsSettings(agents_settings::Msg),
@@ -983,6 +1008,7 @@ pub struct OrbitApp {
     browser: BrowserState,
     native_browser: NativeBrowser,
     ssh_form: ssh_settings::SshForm,
+    env_form: env_settings::EnvForm,
     active_activity: ActivityItem,
     sidebar_visible: bool,
     inspector_visible: bool,
@@ -1021,6 +1047,13 @@ pub struct OrbitApp {
     usage_readers: HashMap<SessionId, UsageReader>,
     /// Grafo da execucao da aba do Claude, aberto pela barra de status ou pela paleta.
     agent_run: Option<AgentRunPanel>,
+    /// Fluxo ao vivo da aba do Claude ativa, no painel ao lado do terminal.
+    agent_flow: Option<AgentFlowPanel>,
+    /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
+    /// Espaço.
+    voice_hold: Option<(SessionId, Arc<AtomicBool>)>,
+    /// Última vez que o Orbit digitou `/voice hold` (evita repetir com o atalho segurado).
+    voice_enable_sent: Option<Instant>,
     /// Quando cada agente foi iniciado; liga a aba do Codex ao rollout criado depois disso.
     agent_launched_at: HashMap<SessionId, DateTime<Utc>>,
     usage_polling: bool,
@@ -1518,6 +1551,7 @@ impl OrbitApp {
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             ssh_form: ssh_settings::SshForm::default(),
+            env_form: env_settings::EnvForm::default(),
             active_activity: ActivityItem::Sessions,
             sidebar_visible: false,
             inspector_visible: false,
@@ -1543,6 +1577,9 @@ impl OrbitApp {
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
             agent_run: None,
+            agent_flow: None,
+            voice_hold: None,
+            voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
             usage_polling: false,
             context_warned: HashSet::new(),
@@ -1636,6 +1673,10 @@ impl OrbitApp {
             orbit_core::custom_agents::sanitize(std::mem::take(&mut app.config.custom_agents));
         app.refresh_custom_agents();
         app.reload_snippets(false);
+        // Antes de reabrir as sessões: elas já nascem com o perfil de ambiente ativo.
+        if let Some(warning) = app.apply_env_profile() {
+            app.block_notice = Some(warning);
+        }
 
         for item in pending_restores {
             match item.kind {
@@ -1738,7 +1779,7 @@ impl OrbitApp {
                 tr("Opacidade da janela"),
                 tr("Ainda não funciona no Windows: a biblioteca gráfica só desenha janelas opacas."),
                 ui_text(tr("Indisponível"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted)
                     .into(),
                 narrow,
@@ -1756,7 +1797,7 @@ impl OrbitApp {
             row![
                 horizontal_space(),
                 ui_text(format!("{pct:.0}%"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             ],
             iced::widget::slider(50.0..=100.0, pct, Message::SetWindowOpacity)
@@ -1889,6 +1930,9 @@ impl OrbitApp {
         }
         if self.agent_run.is_some() {
             subs.push(iced::time::every(AGENT_RUN_INTERVAL).map(|_| Message::AgentRunTick));
+        }
+        if self.agent_flow_shown() {
+            subs.push(iced::time::every(AGENT_FLOW_INTERVAL).map(|_| Message::AgentFlowTick));
         }
         if self.processes.is_open() && process_panel::SUPPORTED {
             // Apenas drena o canal da thread de coleta (a coleta em si ocorre a cada 2 s).
@@ -3878,6 +3922,7 @@ impl OrbitApp {
                 self.reload_link_rules_from_disk();
             }
             Message::SshSettings(msg) => return self.handle_ssh_settings(msg),
+            Message::EnvSettings(msg) => return self.handle_env_settings(msg),
             Message::SettingsVaultInputChanged(val) => {
                 self.settings_vault_input = val;
                 self.settings_vault_error = None;
@@ -4419,6 +4464,8 @@ impl OrbitApp {
                 }
                 return task;
             }
+            Message::VoicePress => return self.voice_press(),
+            Message::VoiceRelease => self.voice_release(),
             Message::AgentRunOpen => return self.open_agent_run(),
             Message::AgentRunClose => {
                 self.agent_run = None;
@@ -4426,6 +4473,18 @@ impl OrbitApp {
             }
             Message::AgentRunNoop => {}
             Message::AgentRunTick => return self.poll_agent_run(),
+            Message::AgentFlowToggle => return self.toggle_agent_flow(),
+            Message::AgentFlowTick => return self.poll_agent_flow(),
+            Message::AgentFlowLoaded(sid, reader, found) => {
+                if let Some(panel) = self.agent_flow.as_mut().filter(|p| p.sid == sid) {
+                    panel.loaded(*reader, found);
+                }
+            }
+            Message::AgentFlowExpand(id) => {
+                if let Some(panel) = self.agent_flow.as_mut() {
+                    panel.expanded = (panel.expanded.as_deref() != Some(&id)).then_some(id);
+                }
+            }
             Message::AgentRunLoaded(sid, reader, found) => {
                 if let Some(panel) = self.agent_run.as_mut().filter(|p| p.sid == sid) {
                     panel.loaded(*reader, found);
@@ -4767,7 +4826,7 @@ impl OrbitApp {
                     container(Space::new(6, 6)).style(theme::status_dot(dot, 6.0)),
                     column![
                         text(crate::orchestrator_ui::truncate_chars(&title, 24))
-                            .size(12.5)
+                            .size(13)
                             .font(tokens.font_medium())
                             .color(tokens.text_primary)
                             .wrapping(Wrapping::None),
@@ -4847,7 +4906,7 @@ impl OrbitApp {
         let content = column![
             row![
                 ui_text(tr("Execuções"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_semibold())
                     .color(tokens.text_muted)
                     .width(Length::Fill),
@@ -4983,11 +5042,17 @@ impl OrbitApp {
         } else {
             0.0
         };
+        let flow_width = if self.agent_flow_shown() {
+            AGENT_FLOW_WIDTH + 1.0
+        } else {
+            0.0
+        };
         let rail_width = if focus { 0.0 } else { ACTIVITY_BAR_WIDTH };
         let content_width = (self.window_size.width
             - rail_width
             - theme::dim::PANEL_MARGIN_RIGHT
-            - inspector_width)
+            - inspector_width
+            - flow_width)
             .max(0.0);
         compute_panel_widths_with_sidebar(
             content_width,
@@ -5021,6 +5086,11 @@ impl OrbitApp {
                 .push(vertical_rule(1).style(theme::hairline_rule));
         }
         panel_row = panel_row.push(main_pane);
+        if self.agent_flow_shown() {
+            panel_row = panel_row
+                .push(vertical_rule(1).style(theme::hairline_rule))
+                .push(self.view_agent_flow());
+        }
         if self.inspector_visible && !focus {
             panel_row = panel_row
                 .push(vertical_rule(1).style(theme::hairline_rule))
@@ -6547,7 +6617,7 @@ impl OrbitApp {
         };
         let mut header = row![
             text(self.explorer.root_display_name())
-                .size(11.5)
+                .size(12)
                 .font(tokens.font_medium())
                 .color(tokens.text_muted)
                 .wrapping(Wrapping::None),
@@ -6589,11 +6659,11 @@ impl OrbitApp {
             // Inline row: no card, just the input and two text buttons.
             let inline_row = row![
                 input,
-                button(text("OK").size(11.5).font(tokens.font_medium()))
+                button(text("OK").size(12).font(tokens.font_medium()))
                     .padding([4, 6])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::ExplorerInlineSubmit),
-                button(ui_text(tr("Cancelar"), tokens).size(11.5))
+                button(ui_text(tr("Cancelar"), tokens).size(12))
                     .padding([4, 6])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::ExplorerInlineCancel),
@@ -6606,7 +6676,7 @@ impl OrbitApp {
 
         if let Some(err) = self.explorer.error() {
             panel_col = panel_col.push(
-                container(ui_text(err, tokens).size(11.5).color(tokens.danger))
+                container(ui_text(err, tokens).size(12).color(tokens.danger))
                     .padding([4, 6])
                     .width(Length::Fill),
             );
@@ -6619,7 +6689,7 @@ impl OrbitApp {
             tree_col = tree_col.push(
                 container(
                     ui_text(tr("Pasta vazia ou todos os itens ignorados."), tokens)
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                 )
                 .padding([8, 6])
@@ -6780,7 +6850,7 @@ impl OrbitApp {
             .and_then(|w| self.workspace_git_branches.get(&w.id))
             .and_then(|b| b.as_deref());
 
-        const STATUS_TEXT: f32 = 11.5;
+        const STATUS_TEXT: f32 = theme::type_scale::META;
         let status_text = |label: String| {
             text(label)
                 .size(STATUS_TEXT)
@@ -6926,8 +6996,30 @@ impl OrbitApp {
                 );
             }
         }
+        if let Some(item) = self.view_voice_item(STATUS_TEXT) {
+            right_group = right_group.push(item);
+        }
         if let Some(item) = self.view_agent_usage_item(STATUS_TEXT) {
             right_group = right_group.push(item);
+        }
+        if self.active_claude_sid().is_some() {
+            let on = self.config.agent_flow_panel;
+            right_group = right_group.push(
+                button(
+                    text(tr("Fluxo"))
+                        .size(STATUS_TEXT)
+                        .font(tokens.font_regular())
+                        .color(if on {
+                            tokens.text_primary
+                        } else {
+                            tokens.text_muted
+                        })
+                        .wrapping(Wrapping::None),
+                )
+                .padding([2, 4])
+                .style(theme::status_bar_button)
+                .on_press(Message::AgentFlowToggle),
+            );
         }
         if let Some(remote_item) = crate::remote_settings::status_indicator(&self.remote, tokens) {
             right_group = right_group.push(remote_item.map(Message::Remote));
@@ -7238,6 +7330,598 @@ impl OrbitApp {
         )
     }
 
+    /// Aba do Claude em foco, se houver.
+    fn active_claude_sid(&self) -> Option<SessionId> {
+        self.active_session_id().filter(|sid| {
+            self.session_ref(*sid).and_then(|s| s.agent_kind) == Some(AgentKind::Claude)
+        })
+    }
+
+    /// O painel do fluxo aparece quando está ligado, fora do modo foco e numa aba do Claude.
+    fn agent_flow_shown(&self) -> bool {
+        self.config.agent_flow_panel
+            && !self.focus_mode.is_on()
+            && self.active_claude_sid().is_some()
+    }
+
+    fn toggle_agent_flow(&mut self) -> Task<Message> {
+        if !self.config.agent_flow_panel && self.active_claude_sid().is_none() {
+            self.block_notice =
+                Some(tr("Abra uma aba do Claude para ver o fluxo ao vivo").to_string());
+            return Task::none();
+        }
+        self.config.agent_flow_panel = !self.config.agent_flow_panel;
+        self.persist_config();
+        if self.config.agent_flow_panel {
+            self.poll_agent_flow()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Lê as linhas novas do transcript da aba do Claude ativa numa thread.
+    fn poll_agent_flow(&mut self) -> Task<Message> {
+        let Some(sid) = self.active_claude_sid() else {
+            return Task::none();
+        };
+        if self.agent_flow.as_ref().map(|p| p.sid) != Some(sid) {
+            self.agent_flow = Some(AgentFlowPanel::new(sid));
+        }
+        let Some(dir) = agent_resume::claude_config_dir() else {
+            return Task::none();
+        };
+        let Some(mut reader) = self.agent_flow.as_mut().and_then(|p| p.reader.take()) else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                let (tx, rx) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let found = reader.poll(&dir, sid).is_some();
+                    let _ = tx.send((reader, found));
+                });
+                rx.await.unwrap_or_default()
+            },
+            move |(reader, found)| Message::AgentFlowLoaded(sid, Box::new(reader), found),
+        )
+    }
+
+    /// Painel do fluxo ao vivo: resumo do pedido atual e os passos em ordem, cada um com o
+    /// estado, a ferramenta, o alvo e quanto levou. Um clique abre a entrada e o resultado.
+    fn view_agent_flow(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let mono = self.appearance.font_for_style(false, false);
+        let panel = self
+            .agent_flow
+            .as_ref()
+            .filter(|p| Some(p.sid) == self.active_claude_sid());
+        let steps: &[TraceStep] = panel.map_or(&[], |p| p.steps.as_slice());
+        let summary = agent_flow::summarize(agent_flow::last_turn(steps));
+        let working = summary.running > 0 || (!steps.is_empty() && !summary.answered);
+        let (state_color, state_label) = if steps.is_empty() {
+            (tokens.text_muted, tr("Parado"))
+        } else if working {
+            (tokens.accent, tr("Trabalhando"))
+        } else {
+            (tokens.success, tr("Pronto"))
+        };
+
+        let header = row![
+            ui_text(tr("Fluxo"), tokens)
+                .size(13)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            row![
+                status_dot(state_color, 6.0),
+                ui_text(state_label, tokens)
+                    .size(11)
+                    .color(tokens.text_muted)
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+            horizontal_space(),
+            button(
+                ui_text(tr("Grafo"), tokens)
+                    .size(11)
+                    .color(tokens.text_secondary)
+            )
+            .padding([3, 7])
+            .style(theme::icon_ghost_button)
+            .on_press(Message::AgentRunOpen),
+            button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                .padding(4)
+                .style(theme::icon_ghost_button)
+                .on_press(Message::AgentFlowToggle),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut top = column![header].spacing(10);
+        if summary.tools > 0 {
+            let mut facts = vec![if summary.tools == 1 {
+                tr("1 ferramenta").to_string()
+            } else {
+                trf("{count} ferramentas", &[("count", &summary.tools)])
+            }];
+            match summary.files.len() {
+                0 => {}
+                1 => facts.push(tr("1 arquivo alterado").to_string()),
+                n => facts.push(trf("{count} arquivos alterados", &[("count", &n)])),
+            }
+            let mut line = row![ui_text(facts.join(" · "), tokens)
+                .size(11)
+                .color(tokens.text_secondary)]
+            .spacing(4);
+            if summary.failed > 0 {
+                line = line.push(ui_text("·", tokens).size(11).color(tokens.text_muted));
+                line = line.push(
+                    ui_text(
+                        trf("{count} com erro", &[("count", &summary.failed)]),
+                        tokens,
+                    )
+                    .size(11)
+                    .color(tokens.danger),
+                );
+            }
+            top = top.push(line);
+        }
+        if !summary.files.is_empty() {
+            let shown = 4;
+            let mut chips = row![].spacing(4);
+            for file in summary.files.iter().take(shown) {
+                chips = chips.push(
+                    container(
+                        text(truncate_single_line(file, 22))
+                            .size(11)
+                            .font(mono)
+                            .color(tokens.text_secondary)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([2, 6])
+                    .style(theme::shortcut_badge),
+                );
+            }
+            if summary.files.len() > shown {
+                chips = chips.push(
+                    ui_text(format!("+{}", summary.files.len() - shown), tokens)
+                        .size(11)
+                        .color(tokens.text_muted),
+                );
+            }
+            top = top.push(chips.wrap());
+        }
+
+        let now = Utc::now();
+        let comma = crate::i18n::language() == crate::i18n::Language::Portuguese;
+        let expanded = panel.and_then(|p| p.expanded.as_deref());
+        let mut list = column![].spacing(2);
+        for step in steps {
+            match step.kind {
+                StepKind::Prompt => {
+                    list = list.push(
+                        column![
+                            ui_text(tr("Pedido"), tokens)
+                                .size(11)
+                                .color(tokens.text_muted),
+                            ui_text(
+                                truncate_single_line(&agent_flow::step_title(step), 180),
+                                tokens
+                            )
+                            .size(12)
+                            .color(tokens.text_primary),
+                        ]
+                        .spacing(3)
+                        .padding(Padding {
+                            top: 12.0,
+                            right: 8.0,
+                            bottom: 6.0,
+                            left: 8.0,
+                        }),
+                    );
+                }
+                StepKind::Reply => {
+                    let reply = if step.output.trim().is_empty() {
+                        agent_flow::step_title(step)
+                    } else {
+                        step.output.clone()
+                    };
+                    list = list.push(
+                        column![
+                            row![
+                                status_dot(tokens.success, 6.0),
+                                ui_text(tr("Resposta"), tokens)
+                                    .size(11)
+                                    .color(tokens.text_muted),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            ui_text(truncate_single_line(&reply, 160), tokens)
+                                .size(12)
+                                .color(tokens.text_secondary),
+                        ]
+                        .spacing(3)
+                        .padding([6, 8]),
+                    );
+                }
+                StepKind::Tool | StepKind::Subagent => {
+                    let open = expanded == Some(step.id.as_str());
+                    let mut tool = step.tool.clone();
+                    if step.kind == StepKind::Subagent && !step.inner.is_empty() {
+                        tool = format!("{tool} · {}", step.inner.len());
+                    }
+                    let duration = agent_flow::duration_ms(step, now)
+                        .map(|ms| agent_flow::duration_label(ms, comma))
+                        .unwrap_or_default();
+                    let line = row![
+                        status_dot(
+                            crate::orchestrator_ui::state_color(step.state, &tokens),
+                            6.0
+                        ),
+                        container(
+                            text(truncate_single_line(&tool, 9))
+                                .size(11)
+                                .font(mono)
+                                .color(tokens.text_secondary)
+                                .wrapping(Wrapping::None),
+                        )
+                        .width(Length::Fixed(60.0))
+                        .clip(true),
+                        container(
+                            ui_text(
+                                truncate_single_line(&agent_flow::step_title(step), 24),
+                                tokens
+                            )
+                            .size(12)
+                            .color(tokens.text_primary)
+                            .wrapping(Wrapping::None),
+                        )
+                        .width(Length::Fill)
+                        .clip(true),
+                        text(duration)
+                            .size(11)
+                            .font(mono)
+                            .color(tokens.text_muted)
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    list = list.push(
+                        button(line)
+                            .width(Length::Fill)
+                            .padding([5, 8])
+                            .style(theme::explorer_row_button(open))
+                            .on_press(Message::AgentFlowExpand(step.id.clone())),
+                    );
+                    if open {
+                        let mut detail = column![].spacing(4);
+                        if !step.input.trim().is_empty() {
+                            detail = detail.push(
+                                ui_text(tr("Entrada"), tokens)
+                                    .size(11)
+                                    .color(tokens.text_muted),
+                            );
+                            detail = detail.push(
+                                text(step.input.clone())
+                                    .size(11)
+                                    .font(mono)
+                                    .color(tokens.text_secondary),
+                            );
+                        }
+                        if !step.output.trim().is_empty() {
+                            detail = detail.push(
+                                ui_text(tr("Resultado"), tokens)
+                                    .size(11)
+                                    .color(tokens.text_muted),
+                            );
+                            detail = detail.push(
+                                text(step.output.clone())
+                                    .size(11)
+                                    .font(mono)
+                                    .color(tokens.text_secondary),
+                            );
+                        }
+                        list = list.push(
+                            container(detail)
+                                .width(Length::Fill)
+                                .padding([8, 10])
+                                .style(theme::sidebar_empty_card),
+                        );
+                    }
+                }
+            }
+        }
+
+        let body: Element<'_, Message> = if steps.is_empty() {
+            let hint = if panel.is_some_and(|p| p.found) {
+                tr("Nenhum passo ainda. Mande um pedido ao Claude e cada ferramenta aparece aqui enquanto roda.")
+            } else {
+                tr("Esperando a conversa do Claude começar. Os passos aparecem aqui enquanto ele trabalha.")
+            };
+            container(ui_text(hint, tokens).size(12).color(tokens.text_muted))
+                .padding([12, 8])
+                .width(Length::Fill)
+                .into()
+        } else {
+            scrollable(list.padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 8.0,
+                left: 0.0,
+            }))
+            .anchor_bottom()
+            .height(Length::Fill)
+            .style(theme::subtle_scrollbar)
+            .into()
+        };
+
+        container(
+            column![
+                container(top).padding(Padding {
+                    top: 12.0,
+                    right: 12.0,
+                    bottom: 10.0,
+                    left: 12.0,
+                }),
+                horizontal_rule(1).style(theme::hairline_rule),
+                container(body)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 2.0,
+                        bottom: 0.0,
+                        left: 4.0,
+                    })
+                    .height(Length::Fill),
+            ]
+            .height(Length::Fill),
+        )
+        .width(Length::Fixed(AGENT_FLOW_WIDTH))
+        .height(Length::Fill)
+        .style(theme::sidebar_container)
+        .into()
+    }
+
+    /// Aba de agente ativa com voz, viva.
+    fn active_agent_voice(&self) -> Option<(SessionId, AgentKind)> {
+        let sid = self.active_session_id()?;
+        let kind = self.session_ref(sid)?.agent_kind?;
+        agent_voice::voice_kind(kind)?;
+        self.ptys.contains_key(&sid).then_some((sid, kind))
+    }
+
+    fn claude_voice_mode(kind: AgentKind) -> agent_voice::ClaudeVoiceMode {
+        if kind != AgentKind::Claude {
+            return agent_voice::ClaudeVoiceMode::Off;
+        }
+        agent_resume::claude_config_dir()
+            .map(|dir| agent_voice::claude_mode(&dir))
+            .unwrap_or(agent_voice::ClaudeVoiceMode::Off)
+    }
+
+    fn voice_unavailable_notice(&mut self) {
+        self.block_notice = Some(
+            tr("Voz funciona em abas do Claude Code, do Codex e do Antigravity. O Gemini CLI não tem voz.")
+                .to_string(),
+        );
+    }
+
+    /// Liga o ditado do Claude digitando `/voice hold`, no máximo uma vez a cada 3 s.
+    fn enable_claude_voice(&mut self, sid: SessionId) {
+        if self
+            .voice_enable_sent
+            .is_some_and(|at| at.elapsed() < StdDuration::from_secs(3))
+        {
+            return;
+        }
+        self.voice_enable_sent = Some(Instant::now());
+        self.write_to_pty(sid, agent_voice::CLAUDE_ENABLE);
+        self.block_notice = Some(
+            tr("Ditado ligado no Claude. Segure o microfone, Ctrl+Shift+M ou Espaço enquanto fala.")
+                .to_string(),
+        );
+    }
+
+    /// Botão do microfone: no Claude (modo segurar) grava enquanto estiver pressionado; no
+    /// Codex e no Antigravity liga ou desliga a conversa de voz.
+    /// Solta o microfone: para a thread que repete o Espaço.
+    fn voice_release(&mut self) {
+        if let Some((_, stop)) = self.voice_hold.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn voice_press(&mut self) -> Task<Message> {
+        let Some((sid, kind)) = self.active_agent_voice() else {
+            self.voice_unavailable_notice();
+            return Task::none();
+        };
+        let mode = Self::claude_voice_mode(kind);
+        match agent_voice::action(kind, mode) {
+            Some(agent_voice::VoiceAction::HoldSpace) => {
+                self.voice_release();
+                self.write_to_pty(sid, b" ");
+                if let Some(pty) = self.ptys.get(&sid) {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    agent_voice::spawn_hold_repeat(pty.writer(), Arc::clone(&stop));
+                    self.voice_hold = Some((sid, stop));
+                }
+            }
+            Some(agent_voice::VoiceAction::Send(bytes)) => {
+                if kind == AgentKind::Claude && mode == agent_voice::ClaudeVoiceMode::Off {
+                    self.enable_claude_voice(sid);
+                } else {
+                    self.write_to_pty(sid, &bytes);
+                }
+            }
+            None => {}
+        }
+        self.sync_terminal_focus();
+        Task::none()
+    }
+
+    /// Ctrl+Shift+M: cada repetição da tecla vira um Espaço no modo segurar do Claude.
+    fn voice_shortcut(&mut self) {
+        let Some((sid, kind)) = self.active_agent_voice() else {
+            self.voice_unavailable_notice();
+            return;
+        };
+        let mode = Self::claude_voice_mode(kind);
+        if kind == AgentKind::Claude && mode == agent_voice::ClaudeVoiceMode::Off {
+            self.enable_claude_voice(sid);
+        } else if let Some(bytes) = agent_voice::shortcut_action(kind, mode) {
+            self.write_to_pty(sid, &bytes);
+        }
+    }
+
+    /// Pela paleta não dá para segurar: no modo segurar do Claude, só explica como falar.
+    fn voice_from_palette(&mut self) {
+        let Some((sid, kind)) = self.active_agent_voice() else {
+            self.voice_unavailable_notice();
+            return;
+        };
+        let mode = Self::claude_voice_mode(kind);
+        match agent_voice::action(kind, mode) {
+            Some(agent_voice::VoiceAction::HoldSpace) => {
+                self.block_notice = Some(
+                    tr("Segure o microfone na barra de status, Ctrl+Shift+M ou Espaço enquanto fala.")
+                        .to_string(),
+                );
+            }
+            Some(agent_voice::VoiceAction::Send(bytes)) => {
+                if kind == AgentKind::Claude && mode == agent_voice::ClaudeVoiceMode::Off {
+                    self.enable_claude_voice(sid);
+                } else {
+                    self.write_to_pty(sid, &bytes);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// F5 no Antigravity: ditado (a fala vira texto no prompt, sem enviar).
+    fn agy_dictate(&mut self) {
+        match self.active_agent_voice() {
+            Some((sid, AgentKind::Agy)) => self.write_to_pty(sid, agent_voice::AGY_DICTATE_KEY),
+            _ => {
+                self.block_notice =
+                    Some(tr("Abra uma aba do Antigravity para usar o ditado.").to_string())
+            }
+        }
+    }
+
+    /// Windows: abre Privacidade > Microfone. Nos outros sistemas, explica onde fica.
+    fn open_microphone_settings(&mut self) {
+        if cfg!(windows) {
+            if open::that_detached("ms-settings:privacy-microphone").is_err() {
+                self.block_notice = Some(
+                    tr("Abra Configurações do Windows > Privacidade e segurança > Microfone e ligue o acesso para aplicativos da área de trabalho.")
+                        .to_string(),
+                );
+            }
+        } else {
+            self.block_notice = Some(
+                tr("O agente usa o microfone padrão do sistema. Se ele não gravar, confira a entrada de áudio nas configurações de som.")
+                    .to_string(),
+            );
+        }
+    }
+
+    /// Últimas linhas visíveis da aba, para ver se o ditado do Claude está gravando.
+    fn claude_dictation_recording(&self, sid: SessionId) -> bool {
+        let Some(term) = self.terminals.get(&sid) else {
+            return false;
+        };
+        let emulator = term.emulator();
+        let rows = emulator.size().rows as usize;
+        let lines: Vec<String> = (rows.saturating_sub(6)..rows)
+            .map(|row| emulator.visible_line_text(row))
+            .collect();
+        agent_voice::claude_is_recording(&lines)
+    }
+
+    /// Microfone da barra de status, só em abas de agente com voz.
+    fn view_voice_item(&self, status_size: f32) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let (sid, kind) = self.active_agent_voice()?;
+        let recording = (kind == AgentKind::Claude && self.claude_dictation_recording(sid))
+            || self
+                .voice_hold
+                .as_ref()
+                .is_some_and(|(held, _)| *held == sid);
+        let (label, help) = match agent_voice::voice_kind(kind)? {
+            agent_voice::VoiceKind::Dictation => (
+                if recording { tr("Ouvindo") } else { tr("Ditar") },
+                tr("Ditado do Claude Code: segure para falar e solte para terminar. A fala vira texto no prompt e o Claude responde em texto. Precisa de login no claude.ai. Ctrl+Shift+M"),
+            ),
+            agent_voice::VoiceKind::Conversation => (
+                tr("Chamada de voz"),
+                if kind == AgentKind::Codex {
+                    tr("Conversa de voz do Codex (/voice): ele responde falando. Clique de novo para encerrar. Ctrl+Shift+M")
+                } else {
+                    tr("Modo de voz do Antigravity (F6): ele responde falando. Clique de novo para encerrar. Ditado: F5. Ctrl+Shift+M")
+                },
+            ),
+        };
+        let reserve = if kind == AgentKind::Claude {
+            [tr("Ditar"), tr("Ouvindo")]
+                .into_iter()
+                .max_by_key(|l| l.chars().count())
+                .unwrap_or(label)
+        } else {
+            label
+        };
+        let color = if recording {
+            tokens.danger
+        } else {
+            tokens.text_muted
+        };
+        let content = container(
+            row![
+                // O ícone mantém a cor; só o texto muda, para não redesenhar o canvas a cada
+                // quadro enquanto grava.
+                icons::icon(Icon::Mic, 13.0, tokens.text_muted),
+                // Reserva a largura do rótulo mais longo para o item não andar ao gravar (o
+                // cursor sairia do botão e soltaria a gravação).
+                stack![
+                    text(reserve.to_string())
+                        .size(status_size)
+                        .font(tokens.font_regular())
+                        .color(Color::TRANSPARENT)
+                        .wrapping(Wrapping::None),
+                    text(label.to_string())
+                        .size(status_size)
+                        .font(tokens.font_regular())
+                        .color(color)
+                        .wrapping(Wrapping::None),
+                ],
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 4]);
+        let area = mouse_area(content)
+            .on_press(Message::VoicePress)
+            .on_release(Message::VoiceRelease)
+            .on_exit(Message::VoiceRelease)
+            .interaction(iced::mouse::Interaction::Pointer);
+        Some(
+            tooltip(
+                area,
+                container(
+                    text(help.to_string())
+                        .size(11)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_secondary),
+                )
+                .max_width(320.0)
+                .padding([6, 10])
+                .style(theme::tooltip_box),
+                tooltip::Position::Top,
+            )
+            .gap(6)
+            .into(),
+        )
+    }
+
     /// Abre o grafo da execucao da aba ativa (so abas do Claude).
     fn open_agent_run(&mut self) -> Task<Message> {
         let sid = self.active_session_id().filter(|sid| {
@@ -7342,7 +8026,7 @@ impl OrbitApp {
             None
         };
         if let Some(msg) = empty {
-            body = body.push(ui_text(msg, tokens).size(12.5).color(tokens.text_muted));
+            body = body.push(ui_text(msg, tokens).size(13).color(tokens.text_muted));
         } else {
             let graph = GraphCanvas::from_trace(
                 steps,
@@ -7383,7 +8067,7 @@ impl OrbitApp {
                         ),
                         tokens,
                     )
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 );
             }
@@ -8169,7 +8853,7 @@ impl OrbitApp {
         };
         let title_col = column![
             text(title)
-                .size(20)
+                .size(18)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary)
                 .wrapping(Wrapping::None),
@@ -8367,7 +9051,7 @@ impl OrbitApp {
                     tr("Nenhum provider disponivel: instale claude, codex, gemini ou agy no PATH."),
                     tokens,
                 )
-                .size(11.5)
+                .size(12)
                 .color(tokens.warning),
             );
         }
@@ -8377,7 +9061,7 @@ impl OrbitApp {
                     trf("Nao foi possivel planejar: {err}", &[("err", e)]),
                     tokens,
                 )
-                .size(11.5)
+                .size(12)
                 .color(tokens.danger),
             );
         }
@@ -8428,7 +9112,7 @@ impl OrbitApp {
                                 text_editor(&orch.summary_content)
                                     .on_action(Message::OrchestratorSummaryAction)
                                     .font(crate::terminal::FONT_REGULAR)
-                                    .size(11.5)
+                                    .size(12)
                                     .padding(10)
                                     .height(Length::Fixed(170.0)),
                             )
@@ -8514,7 +9198,7 @@ impl OrbitApp {
             col = col.push(
                 row![
                     ui_text(tr(tier.display_name()), tokens)
-                        .size(12.5)
+                        .size(13)
                         .color(tokens.text_secondary)
                         .width(Length::Fixed(64.0)),
                     provider_pick,
@@ -8577,7 +9261,7 @@ impl OrbitApp {
     /// Label/value row of the orchestrator inspector.
     fn orchestrator_kv(&self, k: &'static str, v: String, mono: bool) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let value = text(v).size(12.5).color(tokens.text_primary).font(if mono {
+        let value = text(v).size(13).color(tokens.text_primary).font(if mono {
             crate::terminal::FONT_REGULAR
         } else {
             tokens.font_regular()
@@ -8602,7 +9286,7 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let (used, limit) = orch.advisor_budget();
         let mut col = column![ui_text(tr("Consumo por papel"), tokens)
-            .size(11.5)
+            .size(12)
             .color(tokens.text_muted)]
         .spacing(8);
         for role in [Role::Executor, Role::Advisor] {
@@ -8660,7 +9344,7 @@ impl OrbitApp {
                 container(Space::new(7, 7))
                     .style(theme::status_dot(state_color(call.state, &tokens), 7.0)),
                 text(tr("Conselheiro"))
-                    .size(14)
+                    .size(15)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
             ]
@@ -8673,10 +9357,10 @@ impl OrbitApp {
             col = col.push(
                 column![
                     ui_text(tr("Resultado"), tokens)
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                     ui_text(outcome.clone(), tokens)
-                        .size(12.5)
+                        .size(13)
                         .color(tokens.text_secondary),
                 ]
                 .spacing(6),
@@ -8689,7 +9373,7 @@ impl OrbitApp {
         col = col.push(
             column![
                 ui_text(tr("Última saída"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 scrollable(
                     text(if tail.is_empty() {
@@ -8697,7 +9381,7 @@ impl OrbitApp {
                     } else {
                         tail
                     })
-                    .size(11.5)
+                    .size(12)
                     .font(crate::terminal::FONT_REGULAR)
                     .color(tokens.text_secondary),
                 )
@@ -8730,7 +9414,7 @@ impl OrbitApp {
         let sub = orch.selected_subtask()?;
         let now = Instant::now();
         let kv = |k: &'static str, v: String, mono: bool| -> Element<'_, Message> {
-            let value = text(v).size(12.5).color(tokens.text_primary).font(if mono {
+            let value = text(v).size(13).color(tokens.text_primary).font(if mono {
                 crate::terminal::FONT_REGULAR
             } else {
                 tokens.font_regular()
@@ -8847,7 +9531,7 @@ impl OrbitApp {
                 container(Space::new(7, 7))
                     .style(theme::status_dot(state_color(run.state, &tokens), 7.0)),
                 text(run.title.clone())
-                    .size(14)
+                    .size(15)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
             ]
@@ -8856,10 +9540,10 @@ impl OrbitApp {
             details,
             column![
                 ui_text(tr("Por que este modelo"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 ui_text(reason, tokens)
-                    .size(12.5)
+                    .size(13)
                     .color(tokens.text_secondary),
             ]
             .spacing(6),
@@ -8871,14 +9555,14 @@ impl OrbitApp {
         if sub.changes_code {
             col = col.push(
                 ui_text(tr("Altera código: executa em git worktree isolado"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             );
         }
         col = col.push(
             column![
                 ui_text(tr("Última saída"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 scrollable(
                     text(if tail.is_empty() {
@@ -8886,7 +9570,7 @@ impl OrbitApp {
                     } else {
                         tail
                     })
-                    .size(11.5)
+                    .size(12)
                     .font(crate::terminal::FONT_REGULAR)
                     .color(tokens.text_secondary),
                 )
@@ -8897,7 +9581,7 @@ impl OrbitApp {
         );
         let footer = self.view_orchestrator_footer();
         if let Some(hint) = orch.skipped_hint(&sub.id) {
-            col = col.push(ui_text(hint, tokens).size(11.5).color(tokens.text_muted));
+            col = col.push(ui_text(hint, tokens).size(12).color(tokens.text_muted));
         }
         let node_action: Option<(Icon, &'static str, Message)> = if orch.can_stop_node(&sub.id) {
             Some((
@@ -8971,13 +9655,13 @@ impl OrbitApp {
                 }
                 crumb_row = crumb_row.push(if i == last {
                     text(seg)
-                        .size(12.5)
+                        .size(13)
                         .font(tokens.font_medium())
                         .color(tokens.text_primary)
                         .wrapping(Wrapping::None)
                 } else {
                     text(seg)
-                        .size(12.5)
+                        .size(13)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted)
                         .wrapping(Wrapping::None)
@@ -9015,7 +9699,7 @@ impl OrbitApp {
 
             let meta_text = |label: String| {
                 text(label)
-                    .size(11.5)
+                    .size(12)
                     .font(FONT_REGULAR)
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::None)
@@ -9427,7 +10111,7 @@ impl OrbitApp {
                 tokens.text_muted
             };
         let regex_on = search.options.regex;
-        let regex_btn = button(text(".*").size(11.5).font(FONT_REGULAR).color(if regex_on {
+        let regex_btn = button(text(".*").size(12).font(FONT_REGULAR).color(if regex_on {
             tokens.accent
         } else {
             tokens.text_muted
@@ -9455,7 +10139,7 @@ impl OrbitApp {
         if let Some(err) = &search.error {
             bar = bar.push(
                 ui_text(trf("padrão inválido: {err}", &[("err", err)]), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.warning)
                     .wrapping(Wrapping::None),
             );
@@ -9465,7 +10149,7 @@ impl OrbitApp {
             .push(horizontal_space())
             .push(
                 text(search.counter())
-                    .size(11.5)
+                    .size(12)
                     .font(FONT_REGULAR)
                     .color(counter_color),
             )
@@ -9786,7 +10470,7 @@ impl OrbitApp {
         if !process_panel::SUPPORTED {
             body = body.push(
                 ui_text(tr("Processos nao disponiveis nesta plataforma"), tokens)
-                    .size(12.5)
+                    .size(13)
                     .color(tokens.text_muted),
             );
             return container(body)
@@ -9830,7 +10514,7 @@ impl OrbitApp {
         };
         let head = |label: &'static str, width: f32| {
             ui_text(label, tokens)
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted)
                 .width(Length::Fixed(width))
                 .align_x(alignment::Horizontal::Right)
@@ -9838,7 +10522,7 @@ impl OrbitApp {
         body = body.push(
             row![
                 ui_text(tr("Processo"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted)
                     .width(Length::Fill),
                 head("PID", 64.0),
@@ -9857,7 +10541,7 @@ impl OrbitApp {
             None => {
                 list = list.push(
                     ui_text(tr("Coletando..."), tokens)
-                        .size(12.5)
+                        .size(13)
                         .color(tokens.text_muted),
                 );
             }
@@ -9873,7 +10557,7 @@ impl OrbitApp {
                     list = list.push(
                         container(
                             ui_text(group.title.clone(), tokens)
-                                .size(11.5)
+                                .size(12)
                                 .font(tokens.font_medium())
                                 .color(tokens.text_muted),
                         )
@@ -9929,7 +10613,7 @@ impl OrbitApp {
                 if shown == 0 {
                     list = list.push(
                         ui_text(tr("Nenhum processo encontrado"), tokens)
-                            .size(12.5)
+                            .size(13)
                             .color(tokens.text_muted),
                     );
                 }
@@ -9991,11 +10675,11 @@ impl OrbitApp {
                 icons::icon(Icon::Terminal, 12.0, tokens.text_muted),
                 text(truncate_single_line(&run.command, 80))
                     .font(mono)
-                    .size(12.5)
+                    .size(13)
                     .color(tokens.text_primary)
                     .wrapping(Wrapping::None),
                 text(run.status_label())
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_regular())
                     .color(status_color)
                     .wrapping(Wrapping::None),
@@ -10082,9 +10766,7 @@ impl OrbitApp {
             Some(VimMode::Insert) => tr("INSERIR · Ctrl Enter envia · Esc vai para o modo normal"),
             None => hint_text,
         };
-        let hint = ui_text(hint_text, tokens)
-            .size(11.5)
-            .color(tokens.text_muted);
+        let hint = ui_text(hint_text, tokens).size(12).color(tokens.text_muted);
         let card = container(
             column![
                 editor,
@@ -10435,7 +11117,7 @@ impl OrbitApp {
                             .wrapping(Wrapping::None),
                         horizontal_space(),
                         text(format!("Ln {}", item.line + 1))
-                            .size(11.5)
+                            .size(12)
                             .font(FONT_REGULAR)
                             .color(tokens.text_muted)
                             .wrapping(Wrapping::None),
@@ -10817,17 +11499,17 @@ impl OrbitApp {
         let tokens = self.active_tokens;
 
         let logo = icons::orbit_logo(36.0, tokens.text_primary);
-        let greeting = text(format!("{}, {}.", greeting_for_now(), welcome_user_name()))
+        let greeting = text("Orbit")
             .size(28)
             .font(tokens.font_semibold())
             .color(tokens.text_primary);
         let subtitle = ui_text(tr("Abra um projeto ou comece direto no terminal."), tokens)
-            .size(14)
+            .size(15)
             .color(tokens.text_secondary);
 
         let group_label = |label: &'static str| {
             text(label)
-                .size(11.5)
+                .size(12)
                 .font(tokens.font_medium())
                 .color(tokens.text_muted)
         };
@@ -10850,7 +11532,7 @@ impl OrbitApp {
             if let Some(shortcut) = shortcut {
                 row = row.push(
                     text(shortcut)
-                        .size(11.5)
+                        .size(12)
                         .font(FONT_REGULAR)
                         .color(tokens.text_muted),
                 );
@@ -10913,12 +11595,12 @@ impl OrbitApp {
                     .font(tokens.font_regular())
                     .color(tokens.text_primary),
                 text(path)
-                    .size(12.5)
+                    .size(13)
                     .font(FONT_REGULAR)
                     .color(tokens.text_muted),
                 horizontal_space(),
                 text(age)
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_regular())
                     .color(tokens.text_muted),
             ]
@@ -10937,22 +11619,22 @@ impl OrbitApp {
         let footer = row![
             row![
                 text("Ctrl K")
-                    .size(11.5)
+                    .size(12)
                     .font(FONT_REGULAR)
                     .color(tokens.text_secondary),
                 ui_text("comandos", tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
             row![
                 text("Ctrl ,")
-                    .size(11.5)
+                    .size(12)
                     .font(FONT_REGULAR)
                     .color(tokens.text_secondary),
                 ui_text(tr("configurações"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             ]
             .spacing(6)
@@ -11014,7 +11696,7 @@ impl OrbitApp {
                 .padding(0)
                 .size(15)
                 .style(theme::palette_search_input),
-                ui_text("Esc", tokens).size(11.5).color(tokens.text_muted),
+                ui_text("Esc", tokens).size(12).color(tokens.text_muted),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -11044,7 +11726,7 @@ impl OrbitApp {
                     list = list.push(
                         container(
                             ui_text(tr(group.label()), tokens)
-                                .size(11.5)
+                                .size(12)
                                 .color(tokens.text_muted),
                         )
                         .padding(Padding {
@@ -11103,7 +11785,7 @@ impl OrbitApp {
                         item_row = item_row.push(swatches);
                         if self.config.theme.as_str() == theme_entry.id {
                             item_row = item_row
-                                .push(ui_text(tr("Ativo"), tokens).size(11.5).color(tokens.accent));
+                                .push(ui_text(tr("Ativo"), tokens).size(12).color(tokens.accent));
                         }
                     }
                 }
@@ -11114,7 +11796,7 @@ impl OrbitApp {
                 {
                     item_row = item_row.push(
                         text(command.clone())
-                            .size(11.5)
+                            .size(12)
                             .font(iced::Font::with_name("JetBrains Mono"))
                             .color(tokens.text_muted),
                     );
@@ -11122,7 +11804,7 @@ impl OrbitApp {
                 if let Some(ref shortcut) = desc.shortcut {
                     item_row = item_row.push(
                         ui_text(shortcut.to_string(), tokens)
-                            .size(11.5)
+                            .size(12)
                             .color(tokens.text_muted),
                     );
                 }
@@ -11182,7 +11864,7 @@ impl OrbitApp {
                 },
                 tokens,
             )
-            .size(11.5)
+            .size(12)
             .color(tokens.text_muted),
         )
         .padding([10, 18]);
@@ -11222,7 +11904,7 @@ impl OrbitApp {
         let (state, attention) = palette_context_state(running, waiting, unsaved);
         let muted = |label: String| {
             text(label)
-                .size(11.5)
+                .size(12)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted)
                 .wrapping(Wrapping::None)
@@ -11250,7 +11932,7 @@ impl OrbitApp {
                     6.0
                 ),
                 text(state)
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_regular())
                     .color(if attention {
                         tokens.text_secondary
@@ -11275,7 +11957,7 @@ impl OrbitApp {
                 .style(theme::brand_badge),
             column![
                 text(tr("Configurações"))
-                    .size(17)
+                    .size(18)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
                 ui_text(
@@ -11375,7 +12057,7 @@ impl OrbitApp {
                             }
                         ),
                         ui_text(tr("Comparar"), tokens)
-                            .size(11.5)
+                            .size(12)
                             .wrapping(Wrapping::None),
                     ]
                     .spacing(5)
@@ -11399,7 +12081,7 @@ impl OrbitApp {
                             ),
                             tokens,
                         )
-                        .size(11.5),
+                        .size(12),
                     )
                     .padding([4, 8])
                     .style(theme::tooltip_box),
@@ -11434,7 +12116,7 @@ impl OrbitApp {
                             tokens.text_muted
                         }
                     ),
-                    ui_text(label, tokens).size(11.5).wrapping(Wrapping::None),
+                    ui_text(label, tokens).size(12).wrapping(Wrapping::None),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -11580,7 +12262,7 @@ impl OrbitApp {
         accent_row = accent_row.push(
             button(
                 ui_text(tr("Do tema"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .wrapping(Wrapping::None),
             )
             .padding([4, 9])
@@ -12633,15 +13315,20 @@ impl OrbitApp {
             .spacing(16)
             .into(),
             SettingsSection::Notes => column![vaults_section, template_section].spacing(10).into(),
-            SettingsSection::Agents => agents_settings::view_section(
-                &self.agents_form,
-                &self.custom_agent_paths,
-                &self.detected_agents,
-                &self.config.claude_defaults,
-                tokens,
-                self.appearance.font_for_style(false, false),
-            )
-            .map(Message::AgentsSettings),
+            SettingsSection::Agents => column![
+                agents_settings::view_section(
+                    &self.agents_form,
+                    &self.custom_agent_paths,
+                    &self.detected_agents,
+                    &self.config.claude_defaults,
+                    tokens,
+                    self.appearance.font_for_style(false, false),
+                )
+                .map(Message::AgentsSettings),
+                self.view_env_settings(),
+            ]
+            .spacing(16)
+            .into(),
             SettingsSection::Orchestrator => crate::advisor_settings::view(
                 &self.advisor_settings(),
                 self.manual_provider_picks(),
@@ -12672,7 +13359,7 @@ impl OrbitApp {
             .on_input(Message::SettingsQuery)
             .on_submit(Message::SettingsQuerySubmit)
             .font(tokens.font_regular())
-            .size(12.5)
+            .size(13)
             .padding([6, 10])
             .style(theme::command_input_style);
         let mut section_nav = column![container(search).padding(Padding {
@@ -12746,6 +13433,7 @@ impl OrbitApp {
             })
             .width(Length::Fill),
         )
+        .id(scrollable::Id::new(SETTINGS_BODY_SCROLL))
         .height(Length::Fill)
         .width(Length::Fill)
         .style(theme::subtle_scrollbar);
@@ -12801,7 +13489,7 @@ impl OrbitApp {
         let hits = settings_ui::search(SETTINGS_INDEX, &self.settings_query);
         if hits.is_empty() {
             return ui_text(tr("Nenhuma opção encontrada"), tokens)
-                .size(12.5)
+                .size(13)
                 .color(tokens.text_muted)
                 .into();
         }
@@ -12810,7 +13498,7 @@ impl OrbitApp {
             let line = row![
                 settings_ui::row_label(tr(hit.label), tr(hit.description), tokens),
                 ui_text(hit.section.label(), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::None),
             ]
@@ -12882,7 +13570,7 @@ impl OrbitApp {
             column![
                 frame,
                 text(label)
-                    .size(11.5)
+                    .size(12)
                     .font(if ring_on {
                         tokens.font_medium()
                     } else {
@@ -12956,7 +13644,7 @@ impl OrbitApp {
             column![
                 frame,
                 text(tr("Sistema"))
-                    .size(11.5)
+                    .size(12)
                     .font(if ring_on {
                         tokens.font_medium()
                     } else {
@@ -13003,7 +13691,7 @@ impl OrbitApp {
                 .style(theme::brand_badge),
             column![
                 text(tr("Novo agente"))
-                    .size(16)
+                    .size(18)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
                 text(trf(
@@ -13367,6 +14055,10 @@ impl OrbitApp {
                 self.inspector_visible = !self.inspector_visible;
                 Task::none()
             }
+            AppShortcut::AgentVoice => {
+                self.voice_shortcut();
+                Task::none()
+            }
             AppShortcut::OpenAgentPicker => {
                 if self.agent_picker_open {
                     self.agent_picker_open = false;
@@ -13472,6 +14164,7 @@ impl OrbitApp {
             AppShortcut::ToggleNotes => self.execute_command(Command::ToggleNotes),
             AppShortcut::ToggleProcesses => self.execute_command(Command::ToggleProcesses),
             AppShortcut::ToggleGit => self.execute_command(Command::ToggleGit),
+            AppShortcut::ToggleAgentFlow => self.toggle_agent_flow(),
             AppShortcut::QuickSelect => {
                 self.toggle_quick_select();
                 Task::none()
@@ -13517,6 +14210,10 @@ impl OrbitApp {
             Command::RescanAgents => self.rescan_agents(),
             Command::CompactAgentContext => self.compact_agent_context(),
             Command::ShowAgentRun => return self.open_agent_run(),
+            Command::ToggleAgentFlow => return self.toggle_agent_flow(),
+            Command::AgentVoice => self.voice_from_palette(),
+            Command::AgentDictateAgy => self.agy_dictate(),
+            Command::MicrophoneSettings => self.open_microphone_settings(),
             Command::ClosePane => self.close_focused_pane(),
             Command::SplitVertical => self.split_active_pane(pane_grid::Axis::Vertical),
             Command::AgentGrid => self.open_agent_grid(),
@@ -13816,6 +14513,20 @@ impl OrbitApp {
             }
             Command::SaveLaunchConfig => task = self.save_launch_config(),
             Command::EditLaunchConfigs => task = self.edit_launch_configs(),
+            Command::ActivateEnvProfile { name } => {
+                self.block_notice = Some(self.activate_env_profile(name));
+            }
+            Command::OpenEnvSettings => {
+                // O cartão de variáveis é o último de Agentes.
+                task = Task::batch([
+                    self.open_settings(),
+                    scrollable::snap_to(
+                        scrollable::Id::new(SETTINGS_BODY_SCROLL),
+                        scrollable::RelativeOffset::END,
+                    ),
+                ]);
+                self.settings_section = SettingsSection::Agents;
+            }
             Command::OpenLaunchConfig { name } => self.open_launch_config(&name),
             Command::RunProjectTask { name, command } => {
                 self.run_project_task(&name, &command);
@@ -16902,7 +17613,7 @@ impl OrbitApp {
                     }
                 ),
                 text(truncate_single_line(&self.tab_display_title(tab), 40))
-                    .size(12.5)
+                    .size(13)
                     .font(tokens.font_regular())
                     .color(tokens.text_primary)
                     .wrapping(Wrapping::None)
@@ -16967,7 +17678,8 @@ impl OrbitApp {
         self.terminals.insert(session_id, term);
 
         let config = ShellConfig::for_cwd_with_shell(cwd, self.config.normalized_default_shell())
-            .with_size(size.cols, size.rows);
+            .with_size(size.cols, size.rows)
+            .with_extra_env(orbit_core::env_profiles::session_env());
         let waker = self.make_pty_waker();
 
         match LocalPtySession::spawn_with_waker(config, Some(waker)) {
@@ -17398,7 +18110,8 @@ impl OrbitApp {
                     args,
                     cwd,
                 )
-                .with_size(size.cols, size.rows);
+                .with_size(size.cols, size.rows)
+                .with_extra_env(orbit_core::env_profiles::session_env());
                 match LocalPtySession::spawn_with_waker(config, Some(self.make_pty_waker())) {
                     Ok(pty) => {
                         self.session_shells.insert(session_id, agent.name.clone());
@@ -17679,6 +18392,7 @@ impl OrbitApp {
             });
         let config = ShellConfig::for_agent_with_args(program_str, args, cwd)
             .with_size(size.cols, size.rows)
+            .with_extra_env(orbit_core::env_profiles::session_env())
             .with_extra_env(agent_resume::vault_env(&vaults))
             .with_extra_env(agent_path.map(|path| ("PATH".to_string(), path)));
         let waker = self.make_pty_waker();
@@ -20498,7 +21212,7 @@ impl OrbitApp {
                 let note_editor = text_editor(&self.notes.editor_content)
                     .placeholder(tr("Escreva sua nota em Markdown..."))
                     .font(FONT_REGULAR)
-                    .size(Pixels(12.5))
+                    .size(Pixels(13.0))
                     .padding(10)
                     .height(Length::Fill)
                     .highlight("md", syntax_theme)
@@ -21355,12 +22069,10 @@ fn view_agent_run_step(
     };
     let head = row![
         text(kind)
-            .size(12.5)
+            .size(13)
             .font(tokens.font_semibold())
             .color(tokens.text_primary),
-        text(state)
-            .size(11.5)
-            .color(state_color(step.state, &tokens)),
+        text(state).size(12).color(state_color(step.state, &tokens)),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -21373,7 +22085,7 @@ fn view_agent_run_step(
                 tr("Os passos deste subagente não aparecem no registro local do Claude Code."),
                 tokens,
             )
-            .size(11.5)
+            .size(12)
             .color(tokens.text_muted),
         ]
         .spacing(4)
@@ -21403,7 +22115,7 @@ fn view_agent_run_step(
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
             text(value.to_string())
-                .size(11.5)
+                .size(12)
                 .font(mono)
                 .color(tokens.text_primary),
         ]
@@ -22519,6 +23231,10 @@ const ACTIVITY_BAR_WIDTH: f32 = theme::dim::RAIL_WIDTH;
 const AGENT_USAGE_INTERVAL: StdDuration = StdDuration::from_secs(5);
 /// Releitura do transcript enquanto o grafo da execucao esta aberto.
 const AGENT_RUN_INTERVAL: StdDuration = StdDuration::from_secs(1);
+/// Leitura do transcript para o painel do fluxo; também atualiza o tempo dos passos rodando.
+const AGENT_FLOW_INTERVAL: StdDuration = StdDuration::from_millis(750);
+/// Largura do painel do fluxo ao vivo (sem a linha divisória).
+const AGENT_FLOW_WIDTH: f32 = 300.0;
 /// Passos mostrados no grafo da execucao (os pedidos mais recentes que cabem).
 const AGENT_RUN_MAX_STEPS: usize = 40;
 const STATUS_BAR_HEIGHT: f32 = theme::dim::STATUS_HEIGHT;
@@ -22795,35 +23511,6 @@ fn truncate_single_line(raw: &str, max_chars: usize) -> String {
     }
 }
 
-/// "Bom dia" / "Boa tarde" / "Boa noite" for the local clock.
-fn greeting_for_now() -> &'static str {
-    match chrono::Local::now().hour() {
-        5..=11 => tr("Bom dia"),
-        12..=17 => tr("Boa tarde"),
-        _ => tr("Boa noite"),
-    }
-}
-
-/// First name of the OS account, falling back to a generic greeting.
-fn welcome_user_name() -> String {
-    let raw = std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_default();
-    let name = raw.trim();
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_alphabetic() || c == ' ' || c == '-')
-    {
-        return tr("você").to_string();
-    }
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase()),
-        None => tr("você").to_string(),
-    }
-}
-
 /// Compact Portuguese age label for the recents list ("agora", "5 min", "ontem", "3 dias").
 fn relative_age_label(then: DateTime<Utc>) -> String {
     let secs = (Utc::now() - then).num_seconds().max(0);
@@ -22969,6 +23656,36 @@ pub struct AgentRunPanel {
     view: GraphView,
     /// Subagente aberto no grafo, pelo id do passo que o chamou.
     focus: Option<String>,
+}
+
+/// Fluxo ao vivo de uma aba do Claude: os passos dos pedidos mais recentes.
+pub struct AgentFlowPanel {
+    sid: SessionId,
+    /// `None` enquanto uma leitura roda numa thread.
+    reader: Option<ClaudeTraceReader>,
+    /// O transcript da conversa já foi encontrado.
+    found: bool,
+    steps: Vec<TraceStep>,
+    /// Passo com o detalhe aberto.
+    expanded: Option<String>,
+}
+
+impl AgentFlowPanel {
+    fn new(sid: SessionId) -> Self {
+        Self {
+            sid,
+            reader: Some(ClaudeTraceReader::default()),
+            found: false,
+            steps: Vec::new(),
+            expanded: None,
+        }
+    }
+
+    fn loaded(&mut self, reader: ClaudeTraceReader, found: bool) {
+        self.found |= found;
+        self.steps = recent_steps(reader.turns(), agent_flow::MAX_STEPS).0;
+        self.reader = Some(reader);
+    }
 }
 
 impl AgentRunPanel {
