@@ -1,7 +1,7 @@
 //! Textos em inglês dos agentes, do orquestrador e da IA do terminal.
 
 pub const ENTRIES: &[(&str, &str)] = &[
-    ("PADRÕES DO CLAUDE", "CLAUDE DEFAULTS"),
+    ("Padrões do Claude", "Claude defaults"),
     ("Nenhum", "None"),
     ("Pular permissões", "Skip permissions"),
     ("Padrão do Claude", "Claude default"),
@@ -41,7 +41,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Agente {title} aguardando entrada", "Agent {title} waiting for input"),
     ("Altera código: executa em git worktree isolado", "Changes code: runs in an isolated git worktree"),
     ("Ausente", "Missing"),
-    ("CONTEXTO", "CONTEXT"),
+    ("Contexto", "Context"),
     ("Chamadas", "Calls"),
     ("Conselheiro revisando o plano", "Advisor reviewing the plan"),
     ("Consumo por papel", "Usage by role"),
@@ -58,7 +58,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Disponível", "Available"),
     ("Dividindo a tarefa em etapas...", "Splitting the task into steps..."),
     ("Duração", "Duration"),
-    ("EXECUÇÕES", "RUNS"),
     ("Enter: Abrir", "Enter: Open"),
     ("Escreva o prompt...", "Write the prompt..."),
     ("Etapa", "Step"),
@@ -89,7 +88,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nova", "New"),
     ("Novo agente", "New agent"),
     ("Não enviar ao agente", "Do not send to the agent"),
-    ("PERFIL MANUAL", "MANUAL PROFILE"),
+    ("Perfil manual", "Manual profile"),
     ("Parar etapa", "Stop step"),
     ("Parar tudo", "Stop all"),
     ("Planejando com {name}", "Planning with {name}"),
@@ -97,7 +96,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Por que este modelo", "Why this model"),
     ("Pronto para executar com {name}", "Ready to run with {name}"),
     ("R: Reescanear", "R: Rescan"),
-    ("RESUMO", "SUMMARY"),
+    ("Resumo", "Summary"),
     ("Reescanear", "Rescan"),
     ("Reexecutar etapa", "Rerun step"),
     ("Reexecutar tudo", "Rerun all"),
@@ -214,8 +213,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Ver os {count} passos", "Show its {count} steps"),
     ("Este subagente ainda não tem passos no registro.", "This subagent has no logged steps yet."),
     ("Os passos deste subagente não aparecem no registro local do Claude Code.", "This subagent's steps aren't in Claude Code's local log."),
-    ("TEXTO", "TEXT"),
-    ("ENTRADA", "INPUT"),
-    ("RESULTADO", "RESULT"),
     ("Ver execução do agente em grafo", "Show agent execution graph"),
 ];
