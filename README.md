@@ -50,6 +50,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
 - Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output. Selecting a subagent opens its own inner steps (Claude Code 2.x per-subagent transcripts).
 - Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
+- Voice on agent tabs: a microphone in the status bar (or `Ctrl+Shift+M`) drives the agent's own voice feature; Orbit records nothing itself. Claude Code: hold to dictate (`/voice` hold mode; the first press turns it on, and tap mode is respected), and Claude answers in text. Codex: `/voice` starts or ends a spoken conversation. Antigravity: F6 voice mode, with F5 dictation in the palette. Gemini has no voice. The agent needs microphone access (on Windows, "Microphone permissions" in the palette opens the privacy setting).
 - Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
 ### Editor and explorer
@@ -111,7 +112,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - `Ctrl+F` find (terminal) / find and replace (editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history
 - `Ctrl+P` quick open, `Ctrl+O` open file, `Ctrl+S` save
 - `Ctrl+B` explorer, `Ctrl+Shift+G` Git panel, `Ctrl+I` inspector, `Ctrl+Shift+N` notes, `Ctrl+Shift+O` browser
-- `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes
+- `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes, `Ctrl+Shift+M` agent voice
 
 ## Known limitations
 
