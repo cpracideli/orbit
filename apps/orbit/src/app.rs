@@ -1733,7 +1733,7 @@ impl OrbitApp {
                 tr("Opacidade da janela"),
                 tr("Ainda não funciona no Windows: a biblioteca gráfica só desenha janelas opacas."),
                 ui_text(tr("Indisponível"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted)
                     .into(),
                 narrow,
@@ -1751,7 +1751,7 @@ impl OrbitApp {
             row![
                 horizontal_space(),
                 ui_text(format!("{pct:.0}%"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             ],
             iced::widget::slider(50.0..=100.0, pct, Message::SetWindowOpacity)
@@ -4754,7 +4754,7 @@ impl OrbitApp {
                     container(Space::new(6, 6)).style(theme::status_dot(dot, 6.0)),
                     column![
                         text(crate::orchestrator_ui::truncate_chars(&title, 24))
-                            .size(12.5)
+                            .size(13)
                             .font(tokens.font_medium())
                             .color(tokens.text_primary)
                             .wrapping(Wrapping::None),
@@ -4834,7 +4834,7 @@ impl OrbitApp {
         let content = column![
             row![
                 ui_text(tr("Execuções"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_semibold())
                     .color(tokens.text_muted)
                     .width(Length::Fill),
@@ -6534,7 +6534,7 @@ impl OrbitApp {
         };
         let mut header = row![
             text(self.explorer.root_display_name())
-                .size(11.5)
+                .size(12)
                 .font(tokens.font_medium())
                 .color(tokens.text_muted)
                 .wrapping(Wrapping::None),
@@ -6576,11 +6576,11 @@ impl OrbitApp {
             // Inline row: no card, just the input and two text buttons.
             let inline_row = row![
                 input,
-                button(text("OK").size(11.5).font(tokens.font_medium()))
+                button(text("OK").size(12).font(tokens.font_medium()))
                     .padding([4, 6])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::ExplorerInlineSubmit),
-                button(ui_text(tr("Cancelar"), tokens).size(11.5))
+                button(ui_text(tr("Cancelar"), tokens).size(12))
                     .padding([4, 6])
                     .style(theme::icon_ghost_button)
                     .on_press(Message::ExplorerInlineCancel),
@@ -6593,7 +6593,7 @@ impl OrbitApp {
 
         if let Some(err) = self.explorer.error() {
             panel_col = panel_col.push(
-                container(ui_text(err, tokens).size(11.5).color(tokens.danger))
+                container(ui_text(err, tokens).size(12).color(tokens.danger))
                     .padding([4, 6])
                     .width(Length::Fill),
             );
@@ -6606,7 +6606,7 @@ impl OrbitApp {
             tree_col = tree_col.push(
                 container(
                     ui_text(tr("Pasta vazia ou todos os itens ignorados."), tokens)
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                 )
                 .padding([8, 6])
@@ -6767,7 +6767,7 @@ impl OrbitApp {
             .and_then(|w| self.workspace_git_branches.get(&w.id))
             .and_then(|b| b.as_deref());
 
-        const STATUS_TEXT: f32 = 11.5;
+        const STATUS_TEXT: f32 = theme::type_scale::META;
         let status_text = |label: String| {
             text(label)
                 .size(STATUS_TEXT)
@@ -7329,7 +7329,7 @@ impl OrbitApp {
             None
         };
         if let Some(msg) = empty {
-            body = body.push(ui_text(msg, tokens).size(12.5).color(tokens.text_muted));
+            body = body.push(ui_text(msg, tokens).size(13).color(tokens.text_muted));
         } else {
             let graph = GraphCanvas::from_trace(
                 steps,
@@ -7370,7 +7370,7 @@ impl OrbitApp {
                         ),
                         tokens,
                     )
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 );
             }
@@ -8156,7 +8156,7 @@ impl OrbitApp {
         };
         let title_col = column![
             text(title)
-                .size(20)
+                .size(18)
                 .font(tokens.font_semibold())
                 .color(tokens.text_primary)
                 .wrapping(Wrapping::None),
@@ -8354,7 +8354,7 @@ impl OrbitApp {
                     tr("Nenhum provider disponivel: instale claude, codex, gemini ou agy no PATH."),
                     tokens,
                 )
-                .size(11.5)
+                .size(12)
                 .color(tokens.warning),
             );
         }
@@ -8364,7 +8364,7 @@ impl OrbitApp {
                     trf("Nao foi possivel planejar: {err}", &[("err", e)]),
                     tokens,
                 )
-                .size(11.5)
+                .size(12)
                 .color(tokens.danger),
             );
         }
@@ -8415,7 +8415,7 @@ impl OrbitApp {
                                 text_editor(&orch.summary_content)
                                     .on_action(Message::OrchestratorSummaryAction)
                                     .font(crate::terminal::FONT_REGULAR)
-                                    .size(11.5)
+                                    .size(12)
                                     .padding(10)
                                     .height(Length::Fixed(170.0)),
                             )
@@ -8501,7 +8501,7 @@ impl OrbitApp {
             col = col.push(
                 row![
                     ui_text(tr(tier.display_name()), tokens)
-                        .size(12.5)
+                        .size(13)
                         .color(tokens.text_secondary)
                         .width(Length::Fixed(64.0)),
                     provider_pick,
@@ -8564,7 +8564,7 @@ impl OrbitApp {
     /// Label/value row of the orchestrator inspector.
     fn orchestrator_kv(&self, k: &'static str, v: String, mono: bool) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let value = text(v).size(12.5).color(tokens.text_primary).font(if mono {
+        let value = text(v).size(13).color(tokens.text_primary).font(if mono {
             crate::terminal::FONT_REGULAR
         } else {
             tokens.font_regular()
@@ -8589,7 +8589,7 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let (used, limit) = orch.advisor_budget();
         let mut col = column![ui_text(tr("Consumo por papel"), tokens)
-            .size(11.5)
+            .size(12)
             .color(tokens.text_muted)]
         .spacing(8);
         for role in [Role::Executor, Role::Advisor] {
@@ -8647,7 +8647,7 @@ impl OrbitApp {
                 container(Space::new(7, 7))
                     .style(theme::status_dot(state_color(call.state, &tokens), 7.0)),
                 text(tr("Conselheiro"))
-                    .size(14)
+                    .size(15)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
             ]
@@ -8660,10 +8660,10 @@ impl OrbitApp {
             col = col.push(
                 column![
                     ui_text(tr("Resultado"), tokens)
-                        .size(11.5)
+                        .size(12)
                         .color(tokens.text_muted),
                     ui_text(outcome.clone(), tokens)
-                        .size(12.5)
+                        .size(13)
                         .color(tokens.text_secondary),
                 ]
                 .spacing(6),
@@ -8676,7 +8676,7 @@ impl OrbitApp {
         col = col.push(
             column![
                 ui_text(tr("Última saída"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 scrollable(
                     text(if tail.is_empty() {
@@ -8684,7 +8684,7 @@ impl OrbitApp {
                     } else {
                         tail
                     })
-                    .size(11.5)
+                    .size(12)
                     .font(crate::terminal::FONT_REGULAR)
                     .color(tokens.text_secondary),
                 )
@@ -8717,7 +8717,7 @@ impl OrbitApp {
         let sub = orch.selected_subtask()?;
         let now = Instant::now();
         let kv = |k: &'static str, v: String, mono: bool| -> Element<'_, Message> {
-            let value = text(v).size(12.5).color(tokens.text_primary).font(if mono {
+            let value = text(v).size(13).color(tokens.text_primary).font(if mono {
                 crate::terminal::FONT_REGULAR
             } else {
                 tokens.font_regular()
@@ -8834,7 +8834,7 @@ impl OrbitApp {
                 container(Space::new(7, 7))
                     .style(theme::status_dot(state_color(run.state, &tokens), 7.0)),
                 text(run.title.clone())
-                    .size(14)
+                    .size(15)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
             ]
@@ -8843,10 +8843,10 @@ impl OrbitApp {
             details,
             column![
                 ui_text(tr("Por que este modelo"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 ui_text(reason, tokens)
-                    .size(12.5)
+                    .size(13)
                     .color(tokens.text_secondary),
             ]
             .spacing(6),
@@ -8858,14 +8858,14 @@ impl OrbitApp {
         if sub.changes_code {
             col = col.push(
                 ui_text(tr("Altera código: executa em git worktree isolado"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             );
         }
         col = col.push(
             column![
                 ui_text(tr("Última saída"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
                 scrollable(
                     text(if tail.is_empty() {
@@ -8873,7 +8873,7 @@ impl OrbitApp {
                     } else {
                         tail
                     })
-                    .size(11.5)
+                    .size(12)
                     .font(crate::terminal::FONT_REGULAR)
                     .color(tokens.text_secondary),
                 )
@@ -8884,7 +8884,7 @@ impl OrbitApp {
         );
         let footer = self.view_orchestrator_footer();
         if let Some(hint) = orch.skipped_hint(&sub.id) {
-            col = col.push(ui_text(hint, tokens).size(11.5).color(tokens.text_muted));
+            col = col.push(ui_text(hint, tokens).size(12).color(tokens.text_muted));
         }
         let node_action: Option<(Icon, &'static str, Message)> = if orch.can_stop_node(&sub.id) {
             Some((
@@ -8958,13 +8958,13 @@ impl OrbitApp {
                 }
                 crumb_row = crumb_row.push(if i == last {
                     text(seg)
-                        .size(12.5)
+                        .size(13)
                         .font(tokens.font_medium())
                         .color(tokens.text_primary)
                         .wrapping(Wrapping::None)
                 } else {
                     text(seg)
-                        .size(12.5)
+                        .size(13)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted)
                         .wrapping(Wrapping::None)
@@ -9002,7 +9002,7 @@ impl OrbitApp {
 
             let meta_text = |label: String| {
                 text(label)
-                    .size(11.5)
+                    .size(12)
                     .font(FONT_REGULAR)
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::None)
@@ -9414,7 +9414,7 @@ impl OrbitApp {
                 tokens.text_muted
             };
         let regex_on = search.options.regex;
-        let regex_btn = button(text(".*").size(11.5).font(FONT_REGULAR).color(if regex_on {
+        let regex_btn = button(text(".*").size(12).font(FONT_REGULAR).color(if regex_on {
             tokens.accent
         } else {
             tokens.text_muted
@@ -9442,7 +9442,7 @@ impl OrbitApp {
         if let Some(err) = &search.error {
             bar = bar.push(
                 ui_text(trf("padrão inválido: {err}", &[("err", err)]), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.warning)
                     .wrapping(Wrapping::None),
             );
@@ -9452,7 +9452,7 @@ impl OrbitApp {
             .push(horizontal_space())
             .push(
                 text(search.counter())
-                    .size(11.5)
+                    .size(12)
                     .font(FONT_REGULAR)
                     .color(counter_color),
             )
@@ -9773,7 +9773,7 @@ impl OrbitApp {
         if !process_panel::SUPPORTED {
             body = body.push(
                 ui_text(tr("Processos nao disponiveis nesta plataforma"), tokens)
-                    .size(12.5)
+                    .size(13)
                     .color(tokens.text_muted),
             );
             return container(body)
@@ -9817,7 +9817,7 @@ impl OrbitApp {
         };
         let head = |label: &'static str, width: f32| {
             ui_text(label, tokens)
-                .size(11.5)
+                .size(12)
                 .color(tokens.text_muted)
                 .width(Length::Fixed(width))
                 .align_x(alignment::Horizontal::Right)
@@ -9825,7 +9825,7 @@ impl OrbitApp {
         body = body.push(
             row![
                 ui_text(tr("Processo"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted)
                     .width(Length::Fill),
                 head("PID", 64.0),
@@ -9844,7 +9844,7 @@ impl OrbitApp {
             None => {
                 list = list.push(
                     ui_text(tr("Coletando..."), tokens)
-                        .size(12.5)
+                        .size(13)
                         .color(tokens.text_muted),
                 );
             }
@@ -9860,7 +9860,7 @@ impl OrbitApp {
                     list = list.push(
                         container(
                             ui_text(group.title.clone(), tokens)
-                                .size(11.5)
+                                .size(12)
                                 .font(tokens.font_medium())
                                 .color(tokens.text_muted),
                         )
@@ -9916,7 +9916,7 @@ impl OrbitApp {
                 if shown == 0 {
                     list = list.push(
                         ui_text(tr("Nenhum processo encontrado"), tokens)
-                            .size(12.5)
+                            .size(13)
                             .color(tokens.text_muted),
                     );
                 }
@@ -9978,11 +9978,11 @@ impl OrbitApp {
                 icons::icon(Icon::Terminal, 12.0, tokens.text_muted),
                 text(truncate_single_line(&run.command, 80))
                     .font(mono)
-                    .size(12.5)
+                    .size(13)
                     .color(tokens.text_primary)
                     .wrapping(Wrapping::None),
                 text(run.status_label())
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_regular())
                     .color(status_color)
                     .wrapping(Wrapping::None),
@@ -10069,9 +10069,7 @@ impl OrbitApp {
             Some(VimMode::Insert) => tr("INSERIR · Ctrl Enter envia · Esc vai para o modo normal"),
             None => hint_text,
         };
-        let hint = ui_text(hint_text, tokens)
-            .size(11.5)
-            .color(tokens.text_muted);
+        let hint = ui_text(hint_text, tokens).size(12).color(tokens.text_muted);
         let card = container(
             column![
                 editor,
@@ -10422,7 +10420,7 @@ impl OrbitApp {
                             .wrapping(Wrapping::None),
                         horizontal_space(),
                         text(format!("Ln {}", item.line + 1))
-                            .size(11.5)
+                            .size(12)
                             .font(FONT_REGULAR)
                             .color(tokens.text_muted)
                             .wrapping(Wrapping::None),
@@ -10809,12 +10807,12 @@ impl OrbitApp {
             .font(tokens.font_semibold())
             .color(tokens.text_primary);
         let subtitle = ui_text(tr("Abra um projeto ou comece direto no terminal."), tokens)
-            .size(14)
+            .size(15)
             .color(tokens.text_secondary);
 
         let group_label = |label: &'static str| {
             text(label)
-                .size(11.5)
+                .size(12)
                 .font(tokens.font_medium())
                 .color(tokens.text_muted)
         };
@@ -10837,7 +10835,7 @@ impl OrbitApp {
             if let Some(shortcut) = shortcut {
                 row = row.push(
                     text(shortcut)
-                        .size(11.5)
+                        .size(12)
                         .font(FONT_REGULAR)
                         .color(tokens.text_muted),
                 );
@@ -10900,12 +10898,12 @@ impl OrbitApp {
                     .font(tokens.font_regular())
                     .color(tokens.text_primary),
                 text(path)
-                    .size(12.5)
+                    .size(13)
                     .font(FONT_REGULAR)
                     .color(tokens.text_muted),
                 horizontal_space(),
                 text(age)
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_regular())
                     .color(tokens.text_muted),
             ]
@@ -10924,22 +10922,22 @@ impl OrbitApp {
         let footer = row![
             row![
                 text("Ctrl K")
-                    .size(11.5)
+                    .size(12)
                     .font(FONT_REGULAR)
                     .color(tokens.text_secondary),
                 ui_text("comandos", tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
             row![
                 text("Ctrl ,")
-                    .size(11.5)
+                    .size(12)
                     .font(FONT_REGULAR)
                     .color(tokens.text_secondary),
                 ui_text(tr("configurações"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted),
             ]
             .spacing(6)
@@ -11001,7 +10999,7 @@ impl OrbitApp {
                 .padding(0)
                 .size(15)
                 .style(theme::palette_search_input),
-                ui_text("Esc", tokens).size(11.5).color(tokens.text_muted),
+                ui_text("Esc", tokens).size(12).color(tokens.text_muted),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -11031,7 +11029,7 @@ impl OrbitApp {
                     list = list.push(
                         container(
                             ui_text(tr(group.label()), tokens)
-                                .size(11.5)
+                                .size(12)
                                 .color(tokens.text_muted),
                         )
                         .padding(Padding {
@@ -11090,7 +11088,7 @@ impl OrbitApp {
                         item_row = item_row.push(swatches);
                         if self.config.theme.as_str() == theme_entry.id {
                             item_row = item_row
-                                .push(ui_text(tr("Ativo"), tokens).size(11.5).color(tokens.accent));
+                                .push(ui_text(tr("Ativo"), tokens).size(12).color(tokens.accent));
                         }
                     }
                 }
@@ -11101,7 +11099,7 @@ impl OrbitApp {
                 {
                     item_row = item_row.push(
                         text(command.clone())
-                            .size(11.5)
+                            .size(12)
                             .font(iced::Font::with_name("JetBrains Mono"))
                             .color(tokens.text_muted),
                     );
@@ -11109,7 +11107,7 @@ impl OrbitApp {
                 if let Some(ref shortcut) = desc.shortcut {
                     item_row = item_row.push(
                         ui_text(shortcut.to_string(), tokens)
-                            .size(11.5)
+                            .size(12)
                             .color(tokens.text_muted),
                     );
                 }
@@ -11169,7 +11167,7 @@ impl OrbitApp {
                 },
                 tokens,
             )
-            .size(11.5)
+            .size(12)
             .color(tokens.text_muted),
         )
         .padding([10, 18]);
@@ -11209,7 +11207,7 @@ impl OrbitApp {
         let (state, attention) = palette_context_state(running, waiting, unsaved);
         let muted = |label: String| {
             text(label)
-                .size(11.5)
+                .size(12)
                 .font(tokens.font_regular())
                 .color(tokens.text_muted)
                 .wrapping(Wrapping::None)
@@ -11237,7 +11235,7 @@ impl OrbitApp {
                     6.0
                 ),
                 text(state)
-                    .size(11.5)
+                    .size(12)
                     .font(tokens.font_regular())
                     .color(if attention {
                         tokens.text_secondary
@@ -11262,7 +11260,7 @@ impl OrbitApp {
                 .style(theme::brand_badge),
             column![
                 text(tr("Configurações"))
-                    .size(17)
+                    .size(18)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
                 ui_text(
@@ -11362,7 +11360,7 @@ impl OrbitApp {
                             }
                         ),
                         ui_text(tr("Comparar"), tokens)
-                            .size(11.5)
+                            .size(12)
                             .wrapping(Wrapping::None),
                     ]
                     .spacing(5)
@@ -11386,7 +11384,7 @@ impl OrbitApp {
                             ),
                             tokens,
                         )
-                        .size(11.5),
+                        .size(12),
                     )
                     .padding([4, 8])
                     .style(theme::tooltip_box),
@@ -11421,7 +11419,7 @@ impl OrbitApp {
                             tokens.text_muted
                         }
                     ),
-                    ui_text(label, tokens).size(11.5).wrapping(Wrapping::None),
+                    ui_text(label, tokens).size(12).wrapping(Wrapping::None),
                 ]
                 .spacing(5)
                 .align_y(Alignment::Center),
@@ -11567,7 +11565,7 @@ impl OrbitApp {
         accent_row = accent_row.push(
             button(
                 ui_text(tr("Do tema"), tokens)
-                    .size(11.5)
+                    .size(12)
                     .wrapping(Wrapping::None),
             )
             .padding([4, 9])
@@ -12659,7 +12657,7 @@ impl OrbitApp {
             .on_input(Message::SettingsQuery)
             .on_submit(Message::SettingsQuerySubmit)
             .font(tokens.font_regular())
-            .size(12.5)
+            .size(13)
             .padding([6, 10])
             .style(theme::command_input_style);
         let mut section_nav = column![container(search).padding(Padding {
@@ -12788,7 +12786,7 @@ impl OrbitApp {
         let hits = settings_ui::search(SETTINGS_INDEX, &self.settings_query);
         if hits.is_empty() {
             return ui_text(tr("Nenhuma opção encontrada"), tokens)
-                .size(12.5)
+                .size(13)
                 .color(tokens.text_muted)
                 .into();
         }
@@ -12797,7 +12795,7 @@ impl OrbitApp {
             let line = row![
                 settings_ui::row_label(tr(hit.label), tr(hit.description), tokens),
                 ui_text(hit.section.label(), tokens)
-                    .size(11.5)
+                    .size(12)
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::None),
             ]
@@ -12869,7 +12867,7 @@ impl OrbitApp {
             column![
                 frame,
                 text(label)
-                    .size(11.5)
+                    .size(12)
                     .font(if ring_on {
                         tokens.font_medium()
                     } else {
@@ -12943,7 +12941,7 @@ impl OrbitApp {
             column![
                 frame,
                 text(tr("Sistema"))
-                    .size(11.5)
+                    .size(12)
                     .font(if ring_on {
                         tokens.font_medium()
                     } else {
@@ -12990,7 +12988,7 @@ impl OrbitApp {
                 .style(theme::brand_badge),
             column![
                 text(tr("Novo agente"))
-                    .size(16)
+                    .size(18)
                     .font(tokens.font_semibold())
                     .color(tokens.text_primary),
                 text(trf(
@@ -16889,7 +16887,7 @@ impl OrbitApp {
                     }
                 ),
                 text(truncate_single_line(&self.tab_display_title(tab), 40))
-                    .size(12.5)
+                    .size(13)
                     .font(tokens.font_regular())
                     .color(tokens.text_primary)
                     .wrapping(Wrapping::None)
@@ -20468,7 +20466,7 @@ impl OrbitApp {
                 let note_editor = text_editor(&self.notes.editor_content)
                     .placeholder(tr("Escreva sua nota em Markdown..."))
                     .font(FONT_REGULAR)
-                    .size(Pixels(12.5))
+                    .size(Pixels(13.0))
                     .padding(10)
                     .height(Length::Fill)
                     .highlight("md", syntax_theme)
@@ -21325,12 +21323,10 @@ fn view_agent_run_step(
     };
     let head = row![
         text(kind)
-            .size(12.5)
+            .size(13)
             .font(tokens.font_semibold())
             .color(tokens.text_primary),
-        text(state)
-            .size(11.5)
-            .color(state_color(step.state, &tokens)),
+        text(state).size(12).color(state_color(step.state, &tokens)),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -21343,7 +21339,7 @@ fn view_agent_run_step(
                 tr("Os passos deste subagente não aparecem no registro local do Claude Code."),
                 tokens,
             )
-            .size(11.5)
+            .size(12)
             .color(tokens.text_muted),
         ]
         .spacing(4)
@@ -21373,7 +21369,7 @@ fn view_agent_run_step(
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
             text(value.to_string())
-                .size(11.5)
+                .size(12)
                 .font(mono)
                 .color(tokens.text_primary),
         ]
