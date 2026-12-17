@@ -196,6 +196,10 @@ pub struct AppConfig {
     /// Abas numa coluna a esquerda em vez da barra superior (Configurações > Aparência).
     #[serde(default, skip_serializing_if = "is_false")]
     pub vertical_tabs: bool,
+    /// Painel do fluxo ao vivo ao lado das abas do Claude (Ctrl+Shift+L ou "Fluxo" na barra de
+    /// status). Desligado por padrão.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_flow_panel: bool,
     /// Painel Git: agrupa arquivos de teste e gerados numa linha recolhida.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub git_collapse_generated: bool,
@@ -489,6 +493,7 @@ impl Default for AppConfig {
             orchestrator_advisor: None,
             keybindings: Default::default(),
             vertical_tabs: false,
+            agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
             panels: PanelVisibility::default(),
@@ -1555,6 +1560,8 @@ host = "-oProxyCommand=x"
         assert!(!text.contains("block_density"), "{text}");
         assert!(!text.contains("always_show_block_actions"), "{text}");
         assert!(!text.contains("vertical_tabs"), "{text}");
+        assert!(!old.agent_flow_panel);
+        assert!(!text.contains("agent_flow_panel"), "{text}");
         assert!(old.git_collapse_generated);
         assert!(!text.contains("git_collapse_generated"), "{text}");
 
@@ -1798,6 +1805,7 @@ host = "-oProxyCommand=x"
             }),
             keybindings: Default::default(),
             vertical_tabs: true,
+            agent_flow_panel: true,
             git_collapse_generated: false,
             claude_defaults: crate::agent_options::ClaudeDefaults {
                 skip_permissions: true,
@@ -1820,6 +1828,7 @@ host = "-oProxyCommand=x"
         assert_eq!(loaded.block_density, BlockDensity::Compact);
         assert!(loaded.always_show_block_actions);
         assert!(loaded.vertical_tabs);
+        assert!(loaded.agent_flow_panel);
         assert!(loaded.panels.docker && !loaded.panels.notes && !loaded.panels.azure_devops);
         assert_eq!(loaded.orchestrator_provider.as_deref(), Some("codex"));
         assert_eq!(loaded.orchestrator_mode, OrchestratorMode::Manual);
@@ -1891,6 +1900,7 @@ host = "-oProxyCommand=x"
             }),
             keybindings: Default::default(),
             vertical_tabs: false,
+            agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
             panels: PanelVisibility::default(),

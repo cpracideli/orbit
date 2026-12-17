@@ -26,6 +26,8 @@ pub enum Command {
     RescanAgents,
     CompactAgentContext,
     ShowAgentRun,
+    /// Painel do fluxo ao vivo ao lado da aba do Claude.
+    ToggleAgentFlow,
     ClosePane,
     SplitVertical,
     SplitHorizontal,
@@ -331,6 +333,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "execucao grafo graph fluxo passos ferramentas subagentes linha do tempo trace claude agente",
+    },
+    StaticCommand {
+        command: Command::ToggleAgentFlow,
+        title: "Fluxo do agente ao vivo",
+        category: "Agents",
+        shortcut: Some("Ctrl+Shift+L"),
+        keywords: "fluxo flow ao vivo live tempo real passos ferramentas comandos arquivos painel lateral claude agente",
     },
     StaticCommand {
         command: Command::RescanAgents,

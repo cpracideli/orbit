@@ -49,6 +49,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
 - Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output. Selecting a subagent opens its own inner steps (Claude Code 2.x per-subagent transcripts).
+- Live agent flow beside Claude tabs (`Ctrl+Shift+L`, "Flow" in the status bar, or `Ctrl+K` > "Live agent flow"): a side panel that follows the conversation while Claude works, with each request, every tool call and subagent in order, its state, target (command, file, pattern), and duration, a summary of tools run, failures and files changed, and a click to see a step's input and result. Read from the same local transcript as the execution graph, which opens from the panel. Off by default; the choice is remembered.
 - Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
 - Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
@@ -111,7 +112,7 @@ Orbit is a native, 100% Rust desktop terminal, workspace IDE, and local AI agent
 - `Ctrl+F` find (terminal) / find and replace (editor), `Ctrl+Shift+F` global search, `Ctrl+R` command history
 - `Ctrl+P` quick open, `Ctrl+O` open file, `Ctrl+S` save
 - `Ctrl+B` explorer, `Ctrl+Shift+G` Git panel, `Ctrl+I` inspector, `Ctrl+Shift+N` notes, `Ctrl+Shift+O` browser
-- `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes
+- `Ctrl+Shift+A` agent launcher, `Ctrl+Shift+I` prompt composer, `Ctrl+Shift+P` processes, `Ctrl+Shift+L` live agent flow
 
 ## Known limitations
 
