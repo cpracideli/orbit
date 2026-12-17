@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Enter do celular**: no Orbit Remote, o Enter de uma mensagem mandada pelo celular agora envia no Claude Code e nos outros agentes, em vez de so quebrar a linha. O computador espera um instante entre o texto e o Enter, mesmo quando os dois chegam juntos pela rede.
 
+## [0.65.1] - 2026-12-17
+
+### Changed
+- Rotulos de secao sem caixa alta em todas as telas.
+- "Ctrl K" aparece uma vez so: na busca da barra de cima; a barra de status so mostra o atalho no modo foco, quando a busca some.
+
 ## [0.65.0] - 2026-12-17
 
 ### Added
