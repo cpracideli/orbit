@@ -13,11 +13,11 @@ pub const BODY_MAX_WIDTH: f32 = 660.0;
 /// Below this body width, wide controls stack under their label instead of sitting to the right.
 pub const STACK_BELOW: f32 = 560.0;
 
-/// Section title: small caps label at the top of a [`card`].
+/// Section title at the top of a [`card`]: sentence case, 12px, medium, `fg-3`.
 pub fn section_title<'a, M: 'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a, M> {
-    text(label.to_uppercase())
-        .size(11)
-        .font(tokens.font_semibold())
+    text(label)
+        .size(12)
+        .font(tokens.font_medium())
         .color(tokens.text_muted)
         .into()
 }
