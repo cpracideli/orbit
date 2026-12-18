@@ -6,6 +6,7 @@ const SHELL = [
   "./crypto.js",
   "./push.js",
   "./ui.js",
+  "./term.js",
   "./vendor/noble-crypto.js",
   "./vendor/jsQR.min.js",
   "./manifest.webmanifest",
