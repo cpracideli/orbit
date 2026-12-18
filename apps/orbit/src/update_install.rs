@@ -42,7 +42,11 @@ pub fn validate_download(len: u64, head: &[u8], expected_size: Option<u64>) -> R
             return Err(tr("Tamanho do arquivo baixado difere do publicado").into());
         }
     }
-    let ok = if cfg!(windows) { looks_like_pe(head) } else { looks_like_elf(head) };
+    let ok = if cfg!(windows) {
+        looks_like_pe(head)
+    } else {
+        looks_like_elf(head)
+    };
     if !ok {
         return Err(tr("Arquivo baixado não é um executável válido").into());
     }

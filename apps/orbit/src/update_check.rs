@@ -278,7 +278,11 @@ mod tests {
 
     #[test]
     fn asset_with_other_name_is_ignored() {
-        let other = if cfg!(windows) { "orbit-linux-x86_64" } else { "orbit-windows-x86_64.exe" };
+        let other = if cfg!(windows) {
+            "orbit-linux-x86_64"
+        } else {
+            "orbit-windows-x86_64.exe"
+        };
         let body = release_with_assets(&format!(
             r#"[{{"name":"{other}","browser_download_url":"https://x/y","size":10}},{{"name":"orbit-linux-x86_64.sha256","browser_download_url":"https://x/z","size":10}}]"#
         ));
