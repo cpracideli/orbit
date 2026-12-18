@@ -394,7 +394,8 @@ mod tests {
         );
         assert!(s.contains("pkexec dnf install -y '/tmp/orbit-update-0.65.0.rpm'"));
         assert!(s.trim_end().ends_with("exec '/usr/bin/orbit'"));
-        let weird = build_linux_update_script(Path::new("/tmp/a'b.rpm"), Path::new("/usr/bin/orbit"));
+        let weird =
+            build_linux_update_script(Path::new("/tmp/a'b.rpm"), Path::new("/usr/bin/orbit"));
         assert!(weird.contains("'/tmp/a'\\''b.rpm'"));
     }
 

@@ -3373,7 +3373,9 @@ impl OrbitApp {
                 };
                 match (&self.update_phase, self.update_download.clone()) {
                     (UpdatePhase::Downloading(_), _) => {}
-                    (UpdatePhase::Ready(_), _) if crate::update_install::auto_install_supported() => {
+                    (UpdatePhase::Ready(_), _)
+                        if crate::update_install::auto_install_supported() =>
+                    {
                         let UpdatePhase::Ready(path) = &self.update_phase else {
                             return Task::none();
                         };
