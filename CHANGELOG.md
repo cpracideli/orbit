@@ -8,8 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Conflitos em tres colunas na area de Git**: um arquivo em conflito abre lado a lado a minha versao, o resultado e a versao deles. Cada conflito tem "Usar a minha", "Usar a deles", "As duas" e "Deles e minha", ou tudo de uma vez; as linhas iguais ficam resumidas. "Salvar e marcar resolvido" grava o arquivo e o prepara, mantendo quebras de linha CRLF e o fim do arquivo como estavam.
 - **Custos e uso do Claude**: o Orbit registra o custo de cada sessao do Claude Code e mostra, para quem usa assinatura (Pro, Max, Ultra), o percentual usado da janela de 5 horas e da semana, com o horario em que cada uma reinicia; para quem usa a API da Anthropic, o Microsoft Foundry, o Bedrock ou o Vertex, mostra o custo da aba, do dia, de 7 e de 30 dias. O dado e o mesmo do `/usage`, lido pela linha de status do Claude Code (uma linha de status sua continua aparecendo); sem ele, o custo e estimado pelos tokens com a tabela de precos. Fica na barra de status da aba do Claude e na tela "Custos e uso" (paleta ou clique na barra), com historico das sessoes, exportar CSV e limpar. Configuracoes > Agentes > "Custos e uso" escolhe Automatico, Assinatura ou API e desliga a leitura.
+
+## [0.70.0] - 2026-12-18
+
+### Added
+- **Conflitos em tres colunas na area de Git**: um arquivo em conflito abre lado a lado a minha versao, o resultado e a versao deles. Cada conflito tem "Usar a minha", "Usar a deles", "As duas" e "Deles e minha", ou tudo de uma vez; as linhas iguais ficam resumidas. "Salvar e marcar resolvido" grava o arquivo e o prepara, mantendo quebras de linha CRLF e o fim do arquivo como estavam.
+- **Rebase interativo na area de Git**: no detalhe de um commit da branch atual, "Rebase interativo" abre a lista dos commits depois dele. Cada um pode ser mantido, ter a mensagem trocada, ser juntado ao anterior (com ou sem a mensagem) ou removido, e as setas mudam a ordem. A lista avisa antes de comecar quando algo nao fecha, e o rebase so roda com a arvore limpa; conflitos caem na mesma faixa de Continuar e Abortar.
 
 ## [0.69.0] - 2026-12-18
 
