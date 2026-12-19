@@ -54,18 +54,26 @@ jobs:
           echo "MANIFEST_DIR=$dir" >> "$GITHUB_ENV"
           for f in "$dir"/*.yaml; do echo "--- $f"; cat "$f"; done
 
-      # A imagem do runner traz um winget antigo, que nao conhece o esquema 1.28.0 e
-      # devolve aviso (codigo de saida diferente de zero) no `winget validate`.
-      - name: Install the latest WinGet
-        shell: pwsh
-        run: |
-          Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery -Scope AllUsers -AllowClobber
-          Repair-WinGetPackageManager -AllUsers -Latest
-          winget --version
-
+      # O winget da imagem do runner pode ser mais antigo que o esquema 1.28.0. Nesse
+      # caso ele so avisa que o cabecalho `$schema` nao bate com o padrao que conhece
+      # e sai com codigo diferente de zero. Esse aviso e aceito; qualquer outro aviso
+      # ou erro reprova. O pipeline do winget-pkgs valida de novo com o cliente atual.
       - name: winget validate
         shell: pwsh
-        run: winget validate --manifest "$env:MANIFEST_DIR" --disable-interactivity
+        run: |
+          winget --version
+          $out = winget validate --manifest "$env:MANIFEST_DIR" --disable-interactivity 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) {
+            $issues = $out -split "`n" | Where-Object { $_ -match 'Manifest (Warning|Error)' }
+            $other = $issues | Where-Object { $_ -notmatch 'schema header URL does not match the expected pattern' }
+            if ($out -notmatch 'succeeded with warnings' -or $other) {
+              throw "winget validate falhou ($code)"
+            }
+            Write-Host "::notice::Unico aviso: cabecalho do esquema 1.28.0, que este winget ainda nao conhece."
+          }
+          exit 0
 
       - name: Install, check and uninstall from the manifest
         shell: pwsh
@@ -82,6 +90,7 @@ jobs:
           winget list --id $env:PACKAGE_ID --exact --disable-interactivity
           winget uninstall --id $env:PACKAGE_ID --exact --disable-interactivity
           if ($LASTEXITCODE -ne 0) { throw "winget uninstall falhou ($LASTEXITCODE)" }
+          exit 0
 
       - name: Upload generated manifest
         uses: actions/upload-artifact@v6
