@@ -79,7 +79,7 @@ jobs:
         shell: pwsh
         run: |
           winget settings --enable LocalManifestFiles
-          winget install --manifest "$env:MANIFEST_DIR" --accept-package-agreements --accept-source-agreements --disable-interactivity
+          winget install --manifest "$env:MANIFEST_DIR" --disable-interactivity
           if ($LASTEXITCODE -ne 0) { throw "winget install falhou ($LASTEXITCODE)" }
           $link = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\orbit.exe"
           if (-not (Test-Path $link)) {
@@ -87,6 +87,9 @@ jobs:
           }
           if (-not (Test-Path $link)) { throw "o comando 'orbit' nao foi criado pelo winget" }
           Write-Host "Atalho do comando: $link"
+          # list e uninstall consultam as fontes; a msstore pede aceite de termos, entao
+          # sai do runner em vez de ser aceita.
+          winget source remove msstore --disable-interactivity
           winget list --id $env:PACKAGE_ID --exact --disable-interactivity
           winget uninstall --id $env:PACKAGE_ID --exact --disable-interactivity
           if ($LASTEXITCODE -ne 0) { throw "winget uninstall falhou ($LASTEXITCODE)" }
