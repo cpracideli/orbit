@@ -251,4 +251,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Página {page} de {total}", "Page {page} of {total}"),
     ("Sem páginas", "No pages"),
     ("Somente leitura", "Read-only"),
+    ("Agora não", "Not now"),
+    ("Confiar", "Trust"),
+    (
+        "Ligar a análise de código nesta pasta?",
+        "Turn on code analysis in this folder?",
+    ),
+    (
+        "O servidor de linguagem roda código do projeto (build.rs, macros). Confie só em pastas que você conhece.",
+        "The language server runs the project's code (build.rs, macros). Only trust folders you know.",
+    ),
 ];
