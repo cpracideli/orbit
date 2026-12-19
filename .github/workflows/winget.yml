@@ -54,14 +54,14 @@ jobs:
           echo "MANIFEST_DIR=$dir" >> "$GITHUB_ENV"
           for f in "$dir"/*.yaml; do echo "--- $f"; cat "$f"; done
 
-      - name: Ensure WinGet is available
+      # A imagem do runner traz um winget antigo, que nao conhece o esquema 1.28.0 e
+      # devolve aviso (codigo de saida diferente de zero) no `winget validate`.
+      - name: Install the latest WinGet
         shell: pwsh
         run: |
-          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            Install-PackageProvider -Name NuGet -Force | Out-Null
-            Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery
-            Repair-WinGetPackageManager -AllUsers -Latest
-          }
+          Install-PackageProvider -Name NuGet -Force | Out-Null
+          Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery
+          Repair-WinGetPackageManager -AllUsers -Latest
           winget --version
 
       - name: winget validate
