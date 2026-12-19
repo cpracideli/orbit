@@ -1506,31 +1506,6 @@ mod tests {
     }
 
     #[test]
-    fn detects_syntax_tokens_for_common_extensions_and_special_filenames() {
-        assert_eq!(detect_syntax(Path::new("src/main.rs")), ("rs", "Rust"));
-        assert_eq!(detect_syntax(Path::new("Cargo.toml")), ("toml", "TOML"));
-        assert_eq!(detect_syntax(Path::new("package.json")), ("json", "JSON"));
-        assert_eq!(detect_syntax(Path::new("README.md")), ("md", "Markdown"));
-        assert_eq!(detect_syntax(Path::new("web/app.tsx")), ("tsx", "TSX"));
-        assert_eq!(
-            detect_syntax(Path::new("scripts/deploy.sh")),
-            ("sh", "Shell")
-        );
-        assert_eq!(
-            detect_syntax(Path::new("Dockerfile")),
-            ("Dockerfile", "Dockerfile")
-        );
-        assert_eq!(
-            detect_syntax(Path::new("Makefile")),
-            ("Makefile", "Makefile")
-        );
-        assert_eq!(
-            detect_syntax(Path::new("notes.unknown")),
-            ("txt", "Plain Text")
-        );
-    }
-
-    #[test]
     fn text_equals_agrees_with_serialize_text() {
         let samples = [
             "",
@@ -1597,6 +1572,31 @@ mod tests {
         let m = find_text_matches(&["ação AÇÃO"], "ação", false);
         assert_eq!(m.len(), 2);
         assert_eq!(m[1].col_char, 5);
+    }
+
+    #[test]
+    fn detects_syntax_tokens_for_common_extensions_and_special_filenames() {
+        assert_eq!(detect_syntax(Path::new("src/main.rs")), ("rs", "Rust"));
+        assert_eq!(detect_syntax(Path::new("Cargo.toml")), ("toml", "TOML"));
+        assert_eq!(detect_syntax(Path::new("package.json")), ("json", "JSON"));
+        assert_eq!(detect_syntax(Path::new("README.md")), ("md", "Markdown"));
+        assert_eq!(detect_syntax(Path::new("web/app.tsx")), ("tsx", "TSX"));
+        assert_eq!(
+            detect_syntax(Path::new("scripts/deploy.sh")),
+            ("sh", "Shell")
+        );
+        assert_eq!(
+            detect_syntax(Path::new("Dockerfile")),
+            ("Dockerfile", "Dockerfile")
+        );
+        assert_eq!(
+            detect_syntax(Path::new("Makefile")),
+            ("Makefile", "Makefile")
+        );
+        assert_eq!(
+            detect_syntax(Path::new("notes.unknown")),
+            ("txt", "Plain Text")
+        );
     }
 
     #[test]
