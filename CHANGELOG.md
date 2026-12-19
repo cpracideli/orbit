@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Atualizador no Windows**: quando o Orbit foi instalado pelo winget, o aviso de nova versao diz "disponivel no winget" e o clique copia `winget upgrade --id cpracideli.Orbit --exact` em vez de trocar o executavel, para o winget continuar atualizando e desinstalando o pacote.
 
+### Fixed
+- Area de Git em ingles: o botao de fetch dizia "Search" e o de recarregar dizia "Update"; agora sao "Fetch" e "Reload", ao lado de "Pull" e "Push". Em portugues o botao de recarregar passa a se chamar "Recarregar".
+
 ## [0.70.0] - 2026-12-18
 
 ### Added
