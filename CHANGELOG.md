@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Winget**: manifesto do pacote `cpracideli.Orbit` (`packaging/winget/generate.sh`, esquema 1.28.0, instalador portable com o comando `orbit`), validacao com `winget validate` e instalacao de teste num Windows limpo em PRs que mexem no empacotamento, e envio automatico de cada nova release ao winget-pkgs pelo job `WinGet` do CI quando o segredo `WINGET_TOKEN` existe. Passo a passo em `packaging/winget/README.md`.
+
+### Changed
+- **Atualizador no Windows**: quando o Orbit foi instalado pelo winget, o aviso de nova versao diz "disponivel no winget" e o clique copia `winget upgrade --id cpracideli.Orbit --exact` em vez de trocar o executavel, para o winget continuar atualizando e desinstalando o pacote.
+
 ## [0.70.0] - 2026-12-18
 
 ### Added
