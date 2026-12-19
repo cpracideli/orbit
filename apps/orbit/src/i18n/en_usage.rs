@@ -8,7 +8,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Histórico salvo em {path}", "History saved to {path}"),
     ("Histórico de custos apagado", "Cost history cleared"),
     ("Apagar todo o histórico de custos?", "Clear the whole cost history?"),
-    ("Apagar", "Clear"),
     ("Limpar histórico", "Clear history"),
     ("Assinatura", "Subscription"),
     ("API da Anthropic", "Anthropic API"),
