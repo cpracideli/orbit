@@ -34,7 +34,20 @@ pub enum UpdateStatus {
 pub struct DownloadInfo {
     pub url: String,
     pub size: Option<u64>,
+    /// Checksums assinados da release (SHA256SUMS e a assinatura GPG).
+    pub checksums: Option<ChecksumAssets>,
 }
+
+/// Arquivos publicados na release para verificar o download antes de instalar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChecksumAssets {
+    pub sums_url: String,
+    pub sig_url: String,
+}
+
+/// Nome do arquivo de checksums e da assinatura GPG publicados na release.
+pub const SUMS_ASSET_NAME: &str = "SHA256SUMS";
+pub const SUMS_SIG_ASSET_NAME: &str = "SHA256SUMS.asc";
 
 /// Nome do asset que o auto-update procura na release.
 pub const WINDOWS_ASSET_NAME: &str = "orbit-windows-x86_64.exe";
@@ -78,13 +91,23 @@ struct AssetInfo {
 
 fn find_download(assets: &[AssetInfo]) -> Option<DownloadInfo> {
     let wanted = platform_asset_name()?;
-    assets
-        .iter()
-        .find(|a| a.name == wanted && a.browser_download_url.starts_with("https://"))
-        .map(|a| DownloadInfo {
-            url: a.browser_download_url.clone(),
-            size: a.size.filter(|s| *s > 0),
-        })
+    let find = |name: &str| {
+        assets
+            .iter()
+            .find(|a| a.name == name && a.browser_download_url.starts_with("https://"))
+    };
+    let binary = find(wanted)?;
+    // Sem checksums assinados publicados, o atualizador nao instala sozinho.
+    let sums = find(SUMS_ASSET_NAME)?;
+    let sig = find(SUMS_SIG_ASSET_NAME)?;
+    Some(DownloadInfo {
+        url: binary.browser_download_url.clone(),
+        size: binary.size.filter(|s| *s > 0),
+        checksums: Some(ChecksumAssets {
+            sums_url: sums.browser_download_url.clone(),
+            sig_url: sig.browser_download_url.clone(),
+        }),
+    })
 }
 
 /// Versao numerica `major.minor.patch` com marcador de pre-release.
@@ -178,7 +201,11 @@ pub fn check_blocking() -> UpdateStatus {
         if let (UpdateStatus::Available { download, .. }, Ok(url)) =
             (&mut status, std::env::var(FAKE_ASSET_ENV))
         {
-            *download = Some(DownloadInfo { url, size: None });
+            *download = Some(DownloadInfo {
+                url,
+                size: None,
+                checksums: None,
+            });
         }
         return status;
     }
@@ -247,8 +274,9 @@ mod tests {
     #[test]
     fn extracts_platform_asset() {
         let name = platform_asset_name().expect("plataforma suportada");
+        let base = "https://github.com/cpracideli/orbit/releases/download/v0.26.0";
         let body = release_with_assets(&format!(
-            r#"[{{"name":"{name}","browser_download_url":"https://github.com/cpracideli/orbit/releases/download/v0.26.0/{name}","size":5242880}}]"#
+            r#"[{{"name":"{name}","browser_download_url":"{base}/{name}","size":5242880}},{{"name":"SHA256SUMS","browser_download_url":"{base}/SHA256SUMS","size":100}},{{"name":"SHA256SUMS.asc","browser_download_url":"{base}/SHA256SUMS.asc","size":200}}]"#
         ));
         let UpdateStatus::Available { download, .. } = evaluate_release_json(&body, "0.25.0")
         else {
@@ -257,6 +285,21 @@ mod tests {
         let d = download.expect("asset");
         assert!(d.url.ends_with(name));
         assert_eq!(d.size, Some(5_242_880));
+        let sums = d.checksums.expect("checksums assinados");
+        assert!(sums.sums_url.ends_with("/SHA256SUMS"));
+        assert!(sums.sig_url.ends_with("/SHA256SUMS.asc"));
+    }
+
+    #[test]
+    fn release_without_signed_checksums_gives_no_download() {
+        let name = platform_asset_name().expect("plataforma suportada");
+        let body = release_with_assets(&format!(
+            r#"[{{"name":"{name}","browser_download_url":"https://x/{name}","size":5242880}}]"#
+        ));
+        assert!(matches!(
+            evaluate_release_json(&body, "0.25.0"),
+            UpdateStatus::Available { download: None, .. }
+        ));
     }
 
     #[test]

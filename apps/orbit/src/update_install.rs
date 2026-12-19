@@ -12,6 +12,100 @@ use crate::i18n::{tr, trf};
 /// Abaixo disso o arquivo nao pode ser um executavel valido do Orbit.
 const MIN_EXE_SIZE: u64 = 1024 * 1024;
 
+/// Chave publica GPG usada para assinar os releases (fingerprint ABAF67223F22E2EAF7543702F2D581D8563F8510).
+const RELEASE_KEY: &str = include_str!("release_key.asc");
+/// Limite para os arquivos pequenos de verificacao (SHA256SUMS e assinatura).
+const MAX_VERIFY_FILE: u64 = 64 * 1024;
+
+/// Confere a assinatura GPG (destacada) de `sums` com a chave publica embutida no app.
+pub fn verify_release_signature(sums: &[u8], sig_armored: &str) -> Result<(), String> {
+    use pgp::composed::{Deserializable, DetachedSignature, SignedPublicKey};
+    let (key, _) = SignedPublicKey::from_string(RELEASE_KEY)
+        .map_err(|_| tr("Chave de verificação da atualização inválida").to_string())?;
+    let (sig, _) = DetachedSignature::from_string(sig_armored)
+        .map_err(|_| tr("Assinatura da atualização inválida; instalação cancelada").to_string())?;
+    sig.verify(&key, sums)
+        .map_err(|_| tr("Assinatura da atualização inválida; instalação cancelada").to_string())
+}
+
+/// Hash SHA-256 (minusculo) que o SHA256SUMS lista para `asset`.
+pub fn expected_sha256(sums: &str, asset: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        (name == asset && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| hash.to_ascii_lowercase())
+    })
+}
+
+/// SHA-256 do arquivo em `path`, em hexadecimal minusculo.
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)
+        .map_err(|_| tr("Arquivo da atualização não encontrado").to_string())?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)
+        .map_err(|_| tr("Falha ao ler o arquivo da atualização").to_string())?;
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Baixa um arquivo pequeno de verificacao (https, limite de tamanho).
+fn fetch_small(url: &str) -> Result<Vec<u8>, String> {
+    if !url.starts_with("https://") {
+        return Err(tr("Falha ao baixar a verificação da atualização").into());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .user_agent(concat!("orbit/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| tr("Falha ao baixar a verificação da atualização").to_string())?;
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|_| tr("Falha ao baixar a verificação da atualização").to_string())?;
+    if !resp.status().is_success() {
+        return Err(tr("Falha ao baixar a verificação da atualização").into());
+    }
+    let mut buf = Vec::new();
+    resp.take(MAX_VERIFY_FILE + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| tr("Falha ao baixar a verificação da atualização").to_string())?;
+    if buf.len() as u64 > MAX_VERIFY_FILE {
+        return Err(tr("Falha ao baixar a verificação da atualização").into());
+    }
+    Ok(buf)
+}
+
+/// Verifica o download contra SHA256SUMS assinado. Sem checksums, recusa a instalacao.
+pub fn verify_download(
+    dest: &Path,
+    checksums: Option<&crate::update_check::ChecksumAssets>,
+) -> Result<(), String> {
+    let assets = checksums
+        .ok_or_else(|| tr("Atualização sem assinatura publicada; baixe manualmente").to_string())?;
+    let asset = crate::update_check::platform_asset_name()
+        .ok_or_else(|| tr("Plataforma sem atualização automática").to_string())?;
+    let sums = fetch_small(&assets.sums_url)?;
+    let sig = fetch_small(&assets.sig_url)?;
+    let sig = String::from_utf8(sig)
+        .map_err(|_| tr("Assinatura da atualização inválida; instalação cancelada").to_string())?;
+    verify_release_signature(&sums, &sig)?;
+    let sums = String::from_utf8(sums)
+        .map_err(|_| tr("Checksum da atualização não confere; instalação cancelada").to_string())?;
+    let expected = expected_sha256(&sums, asset).ok_or_else(|| {
+        tr("Verificação da atualização sem entrada para este arquivo").to_string()
+    })?;
+    if sha256_file(dest)? != expected {
+        return Err(tr("Checksum da atualização não confere; instalação cancelada").into());
+    }
+    Ok(())
+}
+
 /// Caminho temporario do executavel baixado.
 pub fn download_path(version: &str) -> PathBuf {
     let safe: String = version
@@ -251,6 +345,7 @@ pub fn download_stream(
     url: String,
     version: String,
     expected_size: Option<u64>,
+    checksums: Option<crate::update_check::ChecksumAssets>,
 ) -> impl iced::futures::Stream<Item = DownloadEvent> {
     let (tx, rx) = iced::futures::channel::mpsc::unbounded();
     std::thread::spawn(move || {
@@ -266,6 +361,12 @@ pub fn download_stream(
                 last.set(pct);
                 let _ = tx_p.unbounded_send(DownloadEvent::Progress(pct));
             }
+        })
+        .and_then(|()| {
+            // Verificacao antes de liberar o arquivo para instalacao.
+            verify_download(&dest, checksums.as_ref()).inspect_err(|_| {
+                let _ = std::fs::remove_file(&dest);
+            })
         });
         let _ = tx.unbounded_send(match res {
             Ok(()) => DownloadEvent::Done(dest),
@@ -371,5 +472,56 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .starts_with("orbit-update-"));
+    }
+}
+
+#[cfg(test)]
+mod verify_tests {
+    use super::*;
+
+    const SUMS: &str = include_str!("testdata/SHA256SUMS");
+    const SIG: &str = include_str!("testdata/SHA256SUMS.asc");
+
+    #[test]
+    fn accepts_release_signed_with_embedded_key() {
+        assert!(verify_release_signature(SUMS.as_bytes(), SIG).is_ok());
+    }
+
+    #[test]
+    fn rejects_tampered_checksums() {
+        let tampered = SUMS.replace("f20016f9", "00000000");
+        assert!(verify_release_signature(tampered.as_bytes(), SIG).is_err());
+    }
+
+    #[test]
+    fn rejects_garbage_signature() {
+        assert!(verify_release_signature(SUMS.as_bytes(), "nao e uma assinatura").is_err());
+    }
+
+    #[test]
+    fn finds_hash_for_asset_only() {
+        let hash = "f20016f9c8e33305c3a0852765315044b623200c9f8d7a96e635c0901f169cb5";
+        assert_eq!(
+            expected_sha256(SUMS, "orbit-linux-x86_64").as_deref(),
+            Some(hash)
+        );
+        assert_eq!(expected_sha256(SUMS, "orbit-windows-x86_64.exe"), None);
+        let star = format!("{}  *orbit-linux-x86_64\n", hash.to_uppercase());
+        assert_eq!(
+            expected_sha256(&star, "orbit-linux-x86_64").as_deref(),
+            Some(hash)
+        );
+    }
+
+    #[test]
+    fn sha256_of_file_matches_known_value() {
+        let dir = std::env::temp_dir().join("orbit-verify-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.bin");
+        std::fs::write(&file, b"hello orbit\n").unwrap();
+        assert_eq!(
+            sha256_file(&file).unwrap(),
+            "f20016f9c8e33305c3a0852765315044b623200c9f8d7a96e635c0901f169cb5"
+        );
     }
 }
