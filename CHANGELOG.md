@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Area de Git em ingles: o botao de fetch dizia "Search" e o de recarregar dizia "Update"; agora sao "Fetch" e "Reload", ao lado de "Pull" e "Push". Em portugues o botao de recarregar passa a se chamar "Recarregar".
+
 ## [0.70.0] - 2026-12-18
 
 ### Added
