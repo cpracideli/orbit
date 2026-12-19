@@ -57,21 +57,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # O iced_graphics corrigido em vendor/ entra no cache (cache-workspace-crates),
-      # mas o Cargo julga dependencias por caminho pela data dos arquivos, e o checkout
-      # sempre traz datas novas: sem este passo o iced inteiro era recompilado em toda
-      # execucao. Data fixa antiga + hash do vendor/ na chave do cache: o cache so e
-      # reaproveitado quando o vendor/ e identico. Os crates do workspace continuam com
-      # a data do checkout e sao recompilados como antes.
-      - name: Pin vendored crate timestamps
-        shell: bash
-        run: find vendor -type f -exec touch -d '2000-01-01T00:00:00Z' {} +
-
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: local-${{ hashFiles('vendor/**') }}
-          cache-workspace-crates: true
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Check formatting
@@ -96,19 +84,13 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # Mesmo motivo do passo igual no job `check`.
-      - name: Pin vendored crate timestamps
-        shell: bash
-        run: find vendor -type f -exec touch -d '2000-01-01T00:00:00Z' {} +
-
       # O `cargo check` que vinha antes compilava de novo, em modo dev, o mesmo pacote
       # com as mesmas features que o build release abaixo ja compila: so gastava tempo.
       # A chave nova descarta o cache antigo, que ainda carregava esse build dev.
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-local-${{ hashFiles('vendor/**') }}
-          cache-workspace-crates: true
+          key: release
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Build release binary
@@ -147,20 +129,13 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      # Mesmo motivo do passo igual no job `check`.
-      - name: Pin vendored crate timestamps
-        shell: bash
-        run: find vendor -type f -exec touch -d '2000-01-01T00:00:00Z' {} +
-
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: local-${{ hashFiles('vendor/**') }}
-          cache-workspace-crates: true
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Build release binary
-        run: cargo build --release --package orbit -v 2>&1 | grep -E 'Dirty|Fresh iced|Compiling' # TEMP diagnostico
+        run: cargo build --release --package orbit
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v6
