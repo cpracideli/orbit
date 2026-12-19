@@ -453,12 +453,12 @@ impl EditorDocument {
         }
         let cursor = self.cursor_position();
         let viewport_y = self.viewport_y;
+        let text = fresh.buffer_text();
         self.line_ending = fresh.line_ending;
         self.trailing_newline = fresh.trailing_newline;
         self.saved_text = fresh.saved_text;
         self.replace_undo.clear();
         self.link_paste_undo = None;
-        let text = fresh.buffer_text();
         self.set_buffer(&text, cursor, line_height_px);
         self.highlight_line = None;
         self.viewport_y = viewport_y;
