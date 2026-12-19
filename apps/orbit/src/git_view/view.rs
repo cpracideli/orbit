@@ -4589,7 +4589,10 @@ fn diff_body<'a>(
      -> Column<'a, Msg> {
         let mut col = col;
         for r in split_rows(pending) {
-            let side = |cell: Option<(usize, &'a DiffLine)>, left: bool| -> Element<'a, Msg> {
+            let side = |cell: Option<(usize, &'a DiffLine)>,
+                        left: bool,
+                        paint: CellPaint|
+             -> Element<'a, Msg> {
                 match cell {
                     Some((index, line)) => line_cell(
                         line,
@@ -4598,29 +4601,48 @@ fn diff_body<'a>(
                         DiffNumbers::Side(if left { line.old_no } else { line.new_no }),
                         hunk_actions.is_some(),
                         selected,
+                        paint,
                         tokens,
                         mono,
                     ),
                     None => container(Space::new(Length::Fill, Length::Fixed(18.0)))
                         .width(Length::Fill)
-                        .style(|theme: &Theme| {
+                        .height(if paint == CellPaint::Ghost {
+                            Length::Shrink
+                        } else {
+                            Length::Fill
+                        })
+                        .style(move |theme: &Theme| {
                             let t = theme::tokens_from_theme(theme);
                             container::Style {
-                                background: Some(Background::Color(with_alpha(t.text_muted, 0.05))),
+                                background: (paint != CellPaint::Ghost)
+                                    .then(|| Background::Color(with_alpha(t.text_muted, 0.05))),
                                 ..Default::default()
                             }
                         })
                         .into(),
                 }
             };
-            col = col.push(
+            let pair = |paint: CellPaint| {
+                let height = if paint == CellPaint::Ghost {
+                    Length::Shrink
+                } else {
+                    Length::Fill
+                };
                 row![
-                    container(side(r.left, true)).width(Length::FillPortion(1)),
+                    container(side(r.left, true, paint))
+                        .width(Length::FillPortion(1))
+                        .height(height),
                     vertical_rule(1).style(theme::hairline_rule),
-                    container(side(r.right, false)).width(Length::FillPortion(1)),
+                    container(side(r.right, false, paint))
+                        .width(Length::FillPortion(1))
+                        .height(height),
                 ]
-                .height(Length::Shrink),
-            );
+                .height(height)
+            };
+            // A primeira camada, invisivel, mede a linha mais alta dos dois lados; a de cima
+            // ocupa essa altura inteira, entao as duas colunas ficam sempre alinhadas.
+            col = col.push(stack![pair(CellPaint::Ghost), pair(CellPaint::Fill)]);
         }
         pending.clear();
         col
@@ -4646,6 +4668,7 @@ fn diff_body<'a>(
                         DiffNumbers::Both(line.old_no, line.new_no),
                         hunk_actions.is_some(),
                         selected,
+                        CellPaint::Normal,
                         tokens,
                         mono,
                     ));
@@ -4768,6 +4791,17 @@ enum DiffNumbers {
     Side(Option<u32>),
 }
 
+/// Como uma celula do diff e desenhada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellPaint {
+    /// Altura do proprio texto (diff unificado).
+    Normal,
+    /// Invisivel, so para medir a altura da linha no lado a lado.
+    Ghost,
+    /// Ocupa a altura toda que recebe (lado a lado, por cima da medida).
+    Fill,
+}
+
 /// Uma linha do diff com numeros, marcador e cor; nas alteracoes locais, clicar numa linha
 /// alterada a escolhe.
 #[allow(clippy::too_many_arguments)]
@@ -4778,9 +4812,11 @@ fn line_cell<'a>(
     numbers: DiffNumbers,
     pickable: bool,
     selected: &std::collections::BTreeSet<(usize, usize)>,
+    paint: CellPaint,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
+    let ghost = paint == CellPaint::Ghost;
     let (marker, fg, bg) = match line.kind {
         DiffLineKind::Added => (
             "+",
@@ -4795,13 +4831,23 @@ fn line_cell<'a>(
         DiffLineKind::NoNewline => ("", tokens.text_muted, Color::TRANSPARENT),
         _ => (" ", tokens.text_secondary, Color::TRANSPARENT),
     };
+    let (fg, bg) = if ghost {
+        (Color::TRANSPARENT, Color::TRANSPARENT)
+    } else {
+        (fg, bg)
+    };
     let changed = matches!(line.kind, DiffLineKind::Added | DiffLineKind::Removed);
-    let picked = hunk.is_some_and(|h| selected.contains(&(h, index)));
+    let picked = !ghost && hunk.is_some_and(|h| selected.contains(&(h, index)));
+    let number_color = if ghost {
+        Color::TRANSPARENT
+    } else {
+        tokens.fg4
+    };
     let number = |n: Option<u32>| {
         text(n.map(|n| n.to_string()).unwrap_or_default())
             .font(mono)
             .size(12)
-            .color(tokens.fg4)
+            .color(number_color)
             .width(Length::Fixed(40.0))
             .align_x(alignment::Horizontal::Right)
     };
@@ -4832,6 +4878,11 @@ fn line_cell<'a>(
     let accent = tokens.accent;
     let cell = container(content)
         .width(Length::Fill)
+        .height(if paint == CellPaint::Fill {
+            Length::Fill
+        } else {
+            Length::Shrink
+        })
         .padding([1, 12])
         .style(move |_: &Theme| container::Style {
             background: Some(Background::Color(if picked {
@@ -4847,7 +4898,7 @@ fn line_cell<'a>(
             ..Default::default()
         });
     match hunk {
-        Some(h) if pickable && changed => mouse_area(cell)
+        Some(h) if pickable && changed && !ghost => mouse_area(cell)
             .interaction(iced::mouse::Interaction::Pointer)
             .on_press(Msg::ToggleLine(h, index))
             .into(),
