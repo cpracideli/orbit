@@ -90,9 +90,12 @@ jobs:
           # list e uninstall consultam as fontes; a msstore pede aceite de termos, entao
           # sai do runner em vez de ser aceita.
           winget source remove msstore --disable-interactivity
-          winget list --id $env:PACKAGE_ID --exact --disable-interactivity
-          winget uninstall --id $env:PACKAGE_ID --exact --disable-interactivity
+          winget list --name Orbit --disable-interactivity
+          # Instalado de um manifesto local, o pacote nao casa com --id; desinstala pelo
+          # mesmo manifesto.
+          winget uninstall --manifest "$env:MANIFEST_DIR" --disable-interactivity
           if ($LASTEXITCODE -ne 0) { throw "winget uninstall falhou ($LASTEXITCODE)" }
+          if (Test-Path $link) { throw "o comando 'orbit' continuou depois da desinstalacao" }
           exit 0
 
       - name: Upload generated manifest
