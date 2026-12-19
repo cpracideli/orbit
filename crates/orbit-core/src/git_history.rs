@@ -1525,6 +1525,10 @@ mod tests {
         if git(&["init", "-q"]).is_none() {
             return; // sem git no ambiente
         }
+        // Identidade local: o merge do teste roda sem as variaveis de autor (o CI nao tem
+        // user.name configurado).
+        git(&["config", "user.name", "t"]).unwrap();
+        git(&["config", "user.email", "t@x"]).unwrap();
         let body: String = (1..=30).map(|i| format!("linha {i}\n")).collect();
         std::fs::write(dir.join("f.txt"), &body).unwrap();
         git(&["add", "f.txt"]).unwrap();
