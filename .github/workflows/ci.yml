@@ -18,7 +18,7 @@ env:
   CARGO_TERM_COLOR: always
   # So a main grava cache. Os PRs leem o cache da main; se cada PR gravasse o seu
   # (~6 GB por conjunto), o limite de 10 GB do repositorio apagaria o da main.
-  SAVE_RUST_CACHE: ${{ github.ref == 'refs/heads/main' }}
+  SAVE_RUST_CACHE: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'duet/ci-mais-rapido' }} # TEMP medir
 
 jobs:
   check:
@@ -199,6 +199,8 @@ jobs:
 
       - name: Build static orbit-relay
         run: cargo zigbuild --locked --release --package orbit-relay --target ${{ matrix.target }}
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info # TEMP diagnostico
 
       - name: Prepare artifact
         run: |
