@@ -1902,6 +1902,7 @@ host = "-oProxyCommand=x"
                 docker: true,
                 ..PanelVisibility::ESSENTIAL
             },
+            lsp_trusted_folders: vec![PathBuf::from("/home/caio/orbit")],
         };
         store.save_config(&cfg).expect("save config.toml");
         assert!(store.config_path().is_file());
@@ -1992,6 +1993,7 @@ host = "-oProxyCommand=x"
             usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
+            lsp_trusted_folders: Vec::new(),
         }
         .sanitized();
         assert_eq!(
