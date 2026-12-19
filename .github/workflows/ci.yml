@@ -18,7 +18,7 @@ env:
   CARGO_TERM_COLOR: always
   # So a main grava cache. Os PRs leem o cache da main; se cada PR gravasse o seu
   # (~6 GB por conjunto), o limite de 10 GB do repositorio apagaria o da main.
-  SAVE_RUST_CACHE: ${{ github.ref == 'refs/heads/main' }}
+  SAVE_RUST_CACHE: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'duet/ci-mais-rapido' }} # TEMP medir
 
 jobs:
   check:
@@ -57,10 +57,12 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # O Cargo decide se uma dependencia por caminho (vendor/) mudou pela data dos
-      # arquivos, e o checkout sempre traz datas novas: sem isto o iced inteiro era
-      # recompilado em toda execucao. Data fixa antiga + hash do vendor/ na chave do
-      # cache: o cache so e reaproveitado quando o vendor/ e identico.
+      # O iced_graphics corrigido em vendor/ entra no cache (cache-workspace-crates),
+      # mas o Cargo julga dependencias por caminho pela data dos arquivos, e o checkout
+      # sempre traz datas novas: sem este passo o iced inteiro era recompilado em toda
+      # execucao. Data fixa antiga + hash do vendor/ na chave do cache: o cache so e
+      # reaproveitado quando o vendor/ e identico. Os crates do workspace continuam com
+      # a data do checkout e sao recompilados como antes.
       - name: Pin vendored crate timestamps
         shell: bash
         run: find vendor -type f -exec touch -d '2000-01-01T00:00:00Z' {} +
@@ -68,7 +70,8 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: vendor-${{ hashFiles('vendor/**') }}
+          key: local-${{ hashFiles('vendor/**') }}
+          cache-workspace-crates: true
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Check formatting
@@ -104,7 +107,8 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ hashFiles('vendor/**') }}
+          key: release-local-${{ hashFiles('vendor/**') }}
+          cache-workspace-crates: true
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Build release binary
@@ -151,7 +155,8 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: vendor-${{ hashFiles('vendor/**') }}
+          key: local-${{ hashFiles('vendor/**') }}
+          cache-workspace-crates: true
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Build release binary
