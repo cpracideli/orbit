@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about_settings;
 mod advisor_settings;
 mod agent_flow;
 mod agent_inbox;
@@ -57,7 +58,6 @@ mod process_panel;
 mod remote;
 mod remote_input;
 mod remote_settings;
-mod about_settings;
 mod settings_ui;
 mod shortcut_settings;
 mod shortcuts;

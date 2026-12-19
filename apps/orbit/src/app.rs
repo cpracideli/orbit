@@ -217,8 +217,8 @@ const SETTINGS_BODY_SCROLL: &str = "orbit-settings-body";
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
-        About as B, Agents as G, Appearance as A, Notes as N, Orchestrator as O, Remote as R, Shortcuts as S,
-        Terminal as T,
+        About as B, Agents as G, Appearance as A, Notes as N, Orchestrator as O, Remote as R,
+        Shortcuts as S, Terminal as T,
     };
     &[
         E {

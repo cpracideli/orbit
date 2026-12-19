@@ -155,9 +155,13 @@ pub fn view<'a>(
         .spacing(0),
     );
 
-    container(column![identity, links].spacing(16).align_x(Alignment::Start))
-        .width(Length::Fill)
-        .into()
+    container(
+        column![identity, links]
+            .spacing(16)
+            .align_x(Alignment::Start),
+    )
+    .width(Length::Fill)
+    .into()
 }
 
 #[cfg(test)]
@@ -167,7 +171,10 @@ mod tests {
     #[test]
     fn urls_are_https_and_point_to_the_repo() {
         for url in [REPO_URL, RELEASES_URL, ISSUES_URL, LICENSE_URL, PRIVACY_URL] {
-            assert!(url.starts_with("https://github.com/cpracideli/orbit"), "{url}");
+            assert!(
+                url.starts_with("https://github.com/cpracideli/orbit"),
+                "{url}"
+            );
         }
     }
 
