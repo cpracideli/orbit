@@ -7496,7 +7496,15 @@ impl OrbitApp {
         let Ok(script) = agent_costs::ensure_hook_script(config_dir, windows) else {
             return Vec::new();
         };
-        let user = agent_costs::user_status_line(agent_resume::claude_config_dir().as_deref(), cwd);
+        let claude_dir = agent_resume::claude_config_dir();
+        let trusted =
+            agent_costs::project_trusted(agent_costs::claude_global_config_path().as_deref(), cwd);
+        let user = match agent_costs::plan_status_line(claude_dir.as_deref(), cwd, trusted) {
+            agent_costs::StatusLinePlan::Chain(user) => user,
+            // Linha de status do projeto numa pasta ainda não confiável: sem --settings, o
+            // Claude Code decide (o custo cai na estimativa do Orbit).
+            agent_costs::StatusLinePlan::LeaveToClaude => return Vec::new(),
+        };
         let Some(command) = agent_costs::status_line_command(
             &script,
             &agent_costs::status_dir(config_dir),

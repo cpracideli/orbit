@@ -596,21 +596,88 @@ fn read_status_line(path: &Path) -> Option<Option<UserStatusLine>> {
     }))
 }
 
-/// Linha de status do usuário, na ordem de prioridade do Claude Code: `.claude/settings.local.json`
-/// e `.claude/settings.json` da pasta do projeto, depois `settings.json` do usuário. Configurações
-/// gerenciadas pela empresa vencem o `--settings` e não entram aqui.
-pub fn user_status_line(claude_dir: Option<&Path>, cwd: &Path) -> Option<UserStatusLine> {
-    let mut candidates = vec![
+/// O que fazer com a linha de status já configurada no Claude Code.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StatusLinePlan {
+    /// Passa o `--settings` do Orbit, encadeando esta linha de status (se houver).
+    Chain(Option<UserStatusLine>),
+    /// O projeto define uma linha de status e a pasta não foi marcada como confiável no Claude
+    /// Code: o Orbit não passa `--settings`, para o comando do repositório não rodar sem o aviso
+    /// de confiança, e deixa o Claude Code decidir.
+    LeaveToClaude,
+}
+
+/// Arquivo de configuração global do Claude Code (`.claude.json`): dentro de
+/// `CLAUDE_CONFIG_DIR` quando ele está definido, senão na pasta do usuário.
+pub fn claude_global_config(config_dir_env: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    match config_dir_env {
+        Some(dir) => Some(dir.join(".claude.json")),
+        None => home.map(|h| h.join(".claude.json")),
+    }
+}
+
+/// [`claude_global_config`] com `CLAUDE_CONFIG_DIR` e a pasta do usuário desta máquina.
+pub fn claude_global_config_path() -> Option<PathBuf> {
+    let env = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+    claude_global_config(env.as_deref(), home.as_deref())
+}
+
+fn normalized(path: &str) -> String {
+    let text = path.replace('\\', "/");
+    let text = text.trim_end_matches('/').to_string();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+/// A pasta `cwd` (ou uma pasta acima dela) foi marcada como confiável no Claude Code
+/// (`projects[<pasta>].hasTrustDialogAccepted` em `.claude.json`).
+pub fn project_trusted(global_config: Option<&Path>, cwd: &Path) -> bool {
+    let Some(text) = global_config.and_then(|p| fs::read_to_string(p).ok()) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(projects) = value.get("projects").and_then(|p| p.as_object()) else {
+        return false;
+    };
+    let trusted: Vec<String> = projects
+        .iter()
+        .filter(|(_, v)| v.get("hasTrustDialogAccepted").and_then(|t| t.as_bool()) == Some(true))
+        .map(|(k, _)| normalized(k))
+        .collect();
+    cwd.ancestors()
+        .map(|p| normalized(&p.to_string_lossy()))
+        .filter(|p| !p.is_empty())
+        .any(|p| trusted.contains(&p))
+}
+
+/// Linha de status a encadear, na ordem de prioridade do Claude Code: `.claude/settings.local.json`
+/// e `.claude/settings.json` da pasta do projeto, depois `settings.json` do usuário. A do projeto
+/// só entra com a pasta marcada como confiável (`trusted`). Configurações gerenciadas pela empresa
+/// vencem o `--settings` e não entram aqui.
+pub fn plan_status_line(claude_dir: Option<&Path>, cwd: &Path, trusted: bool) -> StatusLinePlan {
+    let project = [
         cwd.join(".claude").join("settings.local.json"),
         cwd.join(".claude").join("settings.json"),
-    ];
-    if let Some(dir) = claude_dir {
-        candidates.push(dir.join("settings.json"));
+    ]
+    .iter()
+    .find_map(|p| read_status_line(p));
+    match project {
+        Some(Some(_)) if !trusted => return StatusLinePlan::LeaveToClaude,
+        Some(line) if trusted => return StatusLinePlan::Chain(line),
+        _ => {}
     }
-    candidates
-        .iter()
-        .find_map(|p| read_status_line(p))
-        .flatten()
+    let user = claude_dir
+        .and_then(|dir| read_status_line(&dir.join("settings.json")))
+        .flatten();
+    StatusLinePlan::Chain(user)
 }
 
 /// Comando final: a captura do Orbit e, se houver, a linha de status do usuário recebendo o JSON.
@@ -1216,8 +1283,15 @@ mod tests {
         assert_eq!(value["statusLine"]["padding"], 0);
     }
 
+    fn chained(plan: StatusLinePlan) -> Option<String> {
+        match plan {
+            StatusLinePlan::Chain(line) => line.map(|l| l.command),
+            StatusLinePlan::LeaveToClaude => Some("<claude>".into()),
+        }
+    }
+
     #[test]
-    fn reads_the_users_status_line_by_priority() {
+    fn project_status_line_needs_a_trusted_folder() {
         let base = std::env::temp_dir().join(format!("orbit-costs-{}", Uuid::new_v4()));
         let home = base.join("home");
         let project = base.join("proj");
@@ -1229,25 +1303,63 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            user_status_line(Some(&home), &project).unwrap().command,
-            "user-line"
+            chained(plan_status_line(Some(&home), &project, false)).as_deref(),
+            Some("user-line")
         );
         fs::write(
             project.join(".claude").join("settings.json"),
             r#"{"statusLine":{"type":"command","command":"project-line","refreshInterval":5}}"#,
         )
         .unwrap();
-        let line = user_status_line(Some(&home), &project).unwrap();
-        assert_eq!(line.command, "project-line");
-        assert_eq!(line.refresh_interval, Some(serde_json::json!(5)));
+        // Pasta não confiável: o comando do repositório nunca entra no --settings do Orbit.
+        let untrusted = plan_status_line(Some(&home), &project, false);
+        assert_eq!(untrusted, StatusLinePlan::LeaveToClaude);
+        let global = base.join(".claude.json");
+        assert!(!project_trusted(Some(&global), &project));
         fs::write(
-            project.join(".claude").join("settings.local.json"),
+            &global,
+            serde_json::json!({"projects": {
+                project.to_string_lossy(): {"hasTrustDialogAccepted": false}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!project_trusted(Some(&global), &project));
+        // Confiança dada a uma pasta acima também vale, como no Claude Code.
+        fs::write(
+            &global,
+            serde_json::json!({"projects": {
+                base.to_string_lossy(): {"hasTrustDialogAccepted": true}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let trusted = project_trusted(Some(&global), &project);
+        assert!(trusted);
+        match plan_status_line(Some(&home), &project, trusted) {
+            StatusLinePlan::Chain(Some(line)) => {
+                assert_eq!(line.command, "project-line");
+                assert_eq!(line.refresh_interval, Some(serde_json::json!(5)));
+            }
+            other => panic!("esperado a linha do projeto, veio {other:?}"),
+        }
+        // Projeto sem linha de status: vale a do usuário, mesmo sem confiança.
+        fs::write(
+            project.join(".claude").join("settings.json"),
             r#"{"model":"opus"}"#,
         )
         .unwrap();
         assert_eq!(
-            user_status_line(Some(&home), &project).unwrap().command,
-            "project-line"
+            chained(plan_status_line(Some(&home), &project, false)).as_deref(),
+            Some("user-line")
+        );
+        assert_eq!(
+            claude_global_config(None, Some(Path::new("/h"))),
+            Some(PathBuf::from("/h/.claude.json"))
+        );
+        assert_eq!(
+            claude_global_config(Some(Path::new("/c")), Some(Path::new("/h"))),
+            Some(PathBuf::from("/c/.claude.json"))
         );
         let _ = fs::remove_dir_all(base);
     }
