@@ -91,9 +91,9 @@ jobs:
           # sai do runner em vez de ser aceita.
           winget source remove msstore --disable-interactivity
           winget list --name Orbit --disable-interactivity
-          # Instalado de um manifesto local, o pacote nao casa com --id; desinstala pelo
-          # mesmo manifesto.
-          winget uninstall --manifest "$env:MANIFEST_DIR" --disable-interactivity
+          # Instalado de um manifesto local, o pacote aparece como
+          # ARP\User\X64\cpracideli.Orbit__DefaultSource e nao casa com o --id do pacote.
+          winget uninstall --id "ARP\User\X64\${env:PACKAGE_ID}__DefaultSource" --exact --disable-interactivity
           if ($LASTEXITCODE -ne 0) { throw "winget uninstall falhou ($LASTEXITCODE)" }
           if (Test-Path $link) { throw "o comando 'orbit' continuou depois da desinstalacao" }
           exit 0
