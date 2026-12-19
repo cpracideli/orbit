@@ -34,13 +34,14 @@ use iced::{
     alignment, window, Alignment, Color, Element, Length, Padding, Pixels, Size, Subscription,
     Task, Theme,
 };
+use orbit_core::agent_costs::{self, Billing, StatusSnapshot, UsageHistory};
 use orbit_core::agent_resume::{self, LaunchMode};
 use orbit_core::agent_trace::{ClaudeTraceReader, StepKind, TraceStep, TraceTurn};
 use orbit_core::agent_usage::{self, ClaudeUsageReader, SessionUsage};
 use orbit_core::agent_worktree::{self, IsolatedStart};
 use orbit_core::codex_usage::{self, CodexUsageReader};
 use orbit_core::command_history;
-use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspSeverity};
+use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspServerRegistry, LspSeverity};
 use orbit_core::orchestrator_advisor::{AdvisorSettings, Role, Usage};
 use orbit_core::{
     build_ai_vault_context, decode_orbit_note_url, delete_user_theme, detect_agents,
@@ -76,13 +77,13 @@ use crate::close_guard::{self, CloseChoice};
 use crate::command_correction;
 use crate::composer::{self, ComposerState};
 use crate::composer_vim::{self, VimMode};
+use crate::costs_panel::{self, CostsPanel};
 use crate::density::DensityMetrics;
 use crate::docker_panel::{self, DockerPanel};
 use crate::drop_paths;
 use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
-    scan_workspace_files, syntax_theme_for_tokens, EditorDocument, FileFinder, LineNumberGutter,
-    WorkspaceFileEntry,
+    scan_workspace_files, EditorDocument, FileFinder, LineNumberGutter, WorkspaceFileEntry,
 };
 use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
 use crate::external_editor::{self, ExternalEditor};
@@ -598,10 +599,16 @@ pub enum Message {
     ReloadThemesNow,
     ThemeWatchTick,
     ConfigWatchTick,
+    /// Confere se o arquivo da aba ativa mudou fora do Orbit (agente, Git, outro editor).
+    EditorDiskTick,
     /// Sincroniza texto com o LSP (debounce) e atualiza diagnosticos.
     LspTick,
     LspToggleList,
     LspJump(FileId, usize, usize),
+    /// Confia na pasta pendente e liga os servidores de linguagem dos arquivos abertos nela.
+    LspTrustFolder,
+    /// "Agora não": não liga nem pergunta de novo nesta execução.
+    LspTrustDismiss,
     SystemThemeTick,
     SystemThemeDetected(bool),
     ThemeEditor(ThemeEditorMessage),
@@ -653,7 +660,11 @@ pub enum Message {
     LaunchAgent(AgentKind),
     AgentStatusTick,
     AgentUsageTick,
-    AgentUsageLoaded(Vec<(SessionId, UsageReader, Option<SessionUsage>)>),
+    AgentUsageLoaded(Vec<UsageResult>),
+    /// Tela "Custos e uso".
+    Costs(costs_panel::Msg),
+    CostsOpen,
+    CostsSettings(costs_panel::SettingsMsg),
     /// Botão do microfone pressionado (ou clicado) na aba de agente ativa.
     VoicePress,
     /// Botão do microfone solto, ou o mouse saiu dele.
@@ -1058,6 +1069,11 @@ pub struct OrbitApp {
     lsp_pending: HashSet<FileId>,
     lsp_diags: HashMap<FileId, Vec<LspDiagnostic>>,
     lsp_list_open: bool,
+    /// Pasta ainda não confiável onde um arquivo aberto ligaria um servidor de linguagem;
+    /// a barra do editor pergunta antes de ligar.
+    lsp_trust_pending: Option<PathBuf>,
+    /// Pastas em que a pessoa respondeu "Agora não" nesta execução.
+    lsp_trust_declined: HashSet<PathBuf>,
     modifiers: keyboard::Modifiers,
     /// Abas usadas por ultimo (por workspace) e o alternador Ctrl+Tab.
     tab_mru: MruOrder,
@@ -1072,6 +1088,11 @@ pub struct OrbitApp {
     /// Consumo de tokens por sessao de agente, lido dos logs locais da CLI.
     agent_usage: HashMap<SessionId, SessionUsage>,
     usage_readers: HashMap<SessionId, UsageReader>,
+    /// Histórico de custos do Claude e últimos limites da assinatura (`usage-history.json`).
+    usage_history: UsageHistory,
+    /// Forma de cobrança de cada aba do Claude, pelas variáveis de ambiente ao abrir.
+    session_billing: HashMap<SessionId, Billing>,
+    costs: CostsPanel,
     /// Grafo da execucao da aba do Claude, aberto pela barra de status ou pela paleta.
     agent_run: Option<AgentRunPanel>,
     /// Fluxo ao vivo da aba do Claude ativa, no painel ao lado do terminal.
@@ -1328,6 +1349,12 @@ impl OrbitApp {
         crate::i18n::apply_preference(config.language);
         crate::shortcuts::set_overrides(&config.keybindings);
         let mut remote = RemoteState::load(storage.config_dir());
+        let usage_history = UsageHistory::load(&agent_costs::history_path(storage.config_dir()));
+        // JSON de linhas de status de abas que sumiram há mais de um mês.
+        agent_costs::prune_status_files(
+            storage.config_dir(),
+            StdDuration::from_secs(30 * 24 * 60 * 60),
+        );
         if config.remote.relay_url.is_empty() && !remote.settings.relay_url.is_empty() {
             config.remote.relay_url = remote.settings.relay_url.clone();
             if let Err(err) = storage.save_config(&config) {
@@ -1594,6 +1621,8 @@ impl OrbitApp {
             lsp_pending: HashSet::new(),
             lsp_diags: HashMap::new(),
             lsp_list_open: false,
+            lsp_trust_pending: None,
+            lsp_trust_declined: HashSet::new(),
             modifiers: keyboard::Modifiers::empty(),
             tab_mru: MruOrder::default(),
             tab_switcher: TabSwitcher::default(),
@@ -1604,6 +1633,9 @@ impl OrbitApp {
             remote_input: Default::default(),
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
+            usage_history,
+            session_billing: HashMap::new(),
+            costs: CostsPanel::default(),
             agent_run: None,
             agent_flow: None,
             voice_hold: None,
@@ -1880,6 +1912,8 @@ impl OrbitApp {
             event::listen_with(listen_settings_events)
         } else if self.agent_run.is_some() {
             event::listen_with(listen_agent_run_events)
+        } else if self.costs.open {
+            event::listen_with(listen_costs_events)
         } else if self.processes.is_open() {
             event::listen_with(listen_processes_events)
         } else if self.snippet_runner.is_open() {
@@ -1932,6 +1966,11 @@ impl OrbitApp {
             iced::time::every(StdDuration::from_millis(200)).map(|_| Message::ConfigWatchTick);
 
         let mut subs = vec![pty_sub, event_sub, theme_watch_sub, config_watch_sub];
+        if self.active_file_id().is_some() {
+            subs.push(
+                iced::time::every(StdDuration::from_millis(1500)).map(|_| Message::EditorDiskTick),
+            );
+        }
         if self.floating.tracks_pointer() {
             subs.push(event::listen_with(floating::listen_float_pointer));
         }
@@ -3026,6 +3065,18 @@ impl OrbitApp {
                     self.sync_active_theme_live();
                 }
             }
+            Message::EditorDiskTick => {
+                let lh = self.editor_line_height();
+                if let Some(id) = self.active_file_id() {
+                    let reloaded = self
+                        .editors
+                        .get_mut(&id)
+                        .is_some_and(|doc| doc.reload_if_changed_on_disk(lh));
+                    if reloaded && self.lsp_files.contains_key(&id) {
+                        self.lsp_pending.insert(id);
+                    }
+                }
+            }
             Message::ThemeWatchTick => {
                 if self.theme_watcher.poll() {
                     self.reload_themes_from_disk();
@@ -3245,15 +3296,44 @@ impl OrbitApp {
             Message::AgentUsageTick => return self.poll_agent_usage(),
             Message::AgentUsageLoaded(results) => {
                 self.usage_polling = false;
-                for (sid, reader, usage) in results {
+                let now = Utc::now();
+                let mut history_changed = false;
+                for UsageResult {
+                    sid,
+                    reader,
+                    usage,
+                    status,
+                } in results
+                {
                     if self.session_ref(sid).is_none() {
                         continue;
                     }
+                    let is_claude = matches!(reader, UsageReader::Claude(_));
                     self.usage_readers.insert(sid, reader);
+                    if let Some(usage) = &usage {
+                        self.warn_agent_context(sid, usage);
+                    }
+                    if is_claude {
+                        let update = self.cost_update(sid, usage.as_ref(), status);
+                        history_changed |= self.usage_history.apply(&update, now);
+                    }
                     if let Some(usage) = usage {
-                        self.warn_agent_context(sid, &usage);
                         self.agent_usage.insert(sid, usage);
                     }
+                }
+                if history_changed {
+                    self.save_usage_history();
+                }
+            }
+            Message::Costs(msg) => return self.handle_costs(msg),
+            Message::CostsOpen => return self.open_costs(),
+            Message::CostsSettings(msg) => {
+                if matches!(msg, costs_panel::SettingsMsg::Open) {
+                    self.close_settings();
+                    return self.open_costs();
+                }
+                if costs_panel::update_settings(&mut self.config.usage, msg) {
+                    self.persist_config();
                 }
             }
             Message::AgentStatusTick => {
@@ -3460,6 +3540,17 @@ impl OrbitApp {
                 let Some((version, _)) = self.update_available.clone() else {
                     return Task::none();
                 };
+                // Instalado pelo winget: quem troca o executavel e o winget, senao ele
+                // perde o controle do pacote. Copia o comando em vez de baixar.
+                if crate::update_install::installed_by_winget() {
+                    let command = crate::update_install::winget_upgrade_command();
+                    return Task::batch([
+                        iced::clipboard::write(command),
+                        self.flash_update_notice(tr(
+                            "Instalado pelo winget: feche o Orbit e rode o comando copiado num terminal",
+                        )),
+                    ]);
+                }
                 match (&self.update_phase, self.update_download.clone()) {
                     (UpdatePhase::Downloading(_), _) => {}
                     (UpdatePhase::Ready(_), _) => {
@@ -3478,8 +3569,12 @@ impl OrbitApp {
                     }
                     (UpdatePhase::Idle, Some(info)) => {
                         self.update_phase = UpdatePhase::Downloading(0);
-                        let stream =
-                            crate::update_install::download_stream(info.url, version, info.size);
+                        let stream = crate::update_install::download_stream(
+                            info.url,
+                            version,
+                            info.size,
+                            info.sha256,
+                        );
                         return Task::run(stream, |event| match event {
                             crate::update_install::DownloadEvent::Progress(p) => {
                                 Message::UpdateDownloadProgress(p)
@@ -3566,6 +3661,12 @@ impl OrbitApp {
                 }
             }
             Message::LspTick => self.lsp_tick(),
+            Message::LspTrustFolder => self.trust_pending_lsp_folder(),
+            Message::LspTrustDismiss => {
+                if let Some(root) = self.lsp_trust_pending.take() {
+                    self.lsp_trust_declined.insert(root);
+                }
+            }
             Message::LspToggleList => {
                 self.lsp_list_open = !self.lsp_list_open;
             }
@@ -5473,6 +5574,38 @@ impl OrbitApp {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
+        } else if self.costs.open {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Costs(costs_panel::Msg::Close));
+            let card = costs_panel::view(
+                &self.costs,
+                &self.usage_history,
+                &self.config.usage,
+                self.active_tokens,
+                self.appearance.font_for_style(false, false),
+                Utc::now(),
+            )
+            .map(Message::Costs);
+            let overlay =
+                container(mouse_area(card).on_press(Message::Costs(costs_panel::Msg::Noop)))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .padding(Padding {
+                        top: 56.0,
+                        right: 24.0,
+                        bottom: 40.0,
+                        left: 24.0,
+                    });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         } else if self.processes.is_open() {
             let backdrop = mouse_area(
                 container(horizontal_space())
@@ -7031,6 +7164,10 @@ impl OrbitApp {
         }
         if let Some((version, _)) = self.update_available.as_ref() {
             let label = match &self.update_phase {
+                UpdatePhase::Idle if crate::update_install::installed_by_winget() => trf(
+                    "Atualização v{version} disponível no winget",
+                    &[("version", version)],
+                ),
                 UpdatePhase::Idle => {
                     trf("Atualização v{version} disponível", &[("version", version)])
                 }
@@ -7141,6 +7278,9 @@ impl OrbitApp {
             }
         }
         if let Some(item) = self.view_voice_item(STATUS_TEXT) {
+            right_group = right_group.push(item);
+        }
+        if let Some(item) = self.view_agent_cost_item(STATUS_TEXT) {
             right_group = right_group.push(item);
         }
         if let Some(item) = self.view_agent_usage_item(STATUS_TEXT) {
@@ -7399,6 +7539,171 @@ impl OrbitApp {
         ));
     }
 
+    /// `--settings` com a linha de status do Orbit, que grava custo e limites de uso da aba.
+    /// Vazio com a leitura desligada ou se não der para gravar o script.
+    fn claude_status_line_args(&self, session_id: SessionId, cwd: &std::path::Path) -> Vec<String> {
+        if !self.config.usage.read_status_line {
+            return Vec::new();
+        }
+        let config_dir = self.storage.config_dir();
+        let windows = cfg!(windows);
+        let Ok(script) = agent_costs::ensure_hook_script(config_dir, windows) else {
+            return Vec::new();
+        };
+        let claude_dir = agent_resume::claude_config_dir();
+        let trusted =
+            agent_costs::project_trusted(agent_costs::claude_global_config_path().as_deref(), cwd);
+        let user = match agent_costs::plan_status_line(claude_dir.as_deref(), cwd, trusted) {
+            agent_costs::StatusLinePlan::Chain(user) => user,
+            // Linha de status do projeto numa pasta ainda não confiável: sem --settings, o
+            // Claude Code decide (o custo cai na estimativa do Orbit).
+            agent_costs::StatusLinePlan::LeaveToClaude => return Vec::new(),
+        };
+        let Some(command) = agent_costs::status_line_command(
+            &script,
+            &agent_costs::status_dir(config_dir),
+            session_id,
+            user.as_ref(),
+            windows,
+        ) else {
+            return Vec::new();
+        };
+        vec![
+            "--settings".to_string(),
+            agent_costs::settings_arg(&command, user.as_ref()),
+        ]
+    }
+
+    /// Abre a tela "Custos e uso".
+    fn open_costs(&mut self) -> Task<Message> {
+        if self.palette.is_open() {
+            self.palette.close();
+        }
+        self.costs.open();
+        self.sync_terminal_focus();
+        Task::none()
+    }
+
+    fn handle_costs(&mut self, msg: costs_panel::Msg) -> Task<Message> {
+        match self.costs.update(msg) {
+            costs_panel::Outcome::None => Task::none(),
+            costs_panel::Outcome::Closed => {
+                self.sync_terminal_focus();
+                Task::none()
+            }
+            costs_panel::Outcome::Clear => {
+                self.usage_history.clear();
+                self.save_usage_history();
+                Task::none()
+            }
+            costs_panel::Outcome::Export => {
+                let csv = self.usage_history.to_csv();
+                let name = format!(
+                    "orbit-custos-{}.csv",
+                    chrono::Local::now().format("%Y-%m-%d")
+                );
+                Task::perform(
+                    async move {
+                        let path = pick_csv_save_file(name).await?;
+                        std::fs::write(&path, csv).ok()?;
+                        Some(path)
+                    },
+                    |path| Message::Costs(costs_panel::Msg::Exported(path)),
+                )
+            }
+        }
+    }
+
+    fn save_usage_history(&self) {
+        let _ = self
+            .usage_history
+            .save(&agent_costs::history_path(self.storage.config_dir()));
+    }
+
+    /// Custo ou limites da aba do Claude em foco, na barra de status.
+    fn view_agent_cost_item(&self, size: f32) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let sid = self.active_claude_sid()?;
+        let billing = self
+            .session_billing
+            .get(&sid)
+            .copied()
+            .unwrap_or(Billing::Unknown);
+        let item = costs_panel::status_item(
+            &self.usage_history,
+            &self.config.usage,
+            billing,
+            sid,
+            Utc::now(),
+        )?;
+        let label = text(item.label)
+            .size(size)
+            .font(tokens.font_regular())
+            .color(if item.warn {
+                tokens.warning
+            } else {
+                tokens.text_muted
+            })
+            .wrapping(Wrapping::None);
+        let mut detail = column![].spacing(3);
+        for line in item.detail {
+            detail = detail.push(
+                text(line)
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_secondary),
+            );
+        }
+        Some(
+            tooltip(
+                mouse_area(container(label).padding([2, 4]))
+                    .on_press(Message::CostsOpen)
+                    .interaction(iced::mouse::Interaction::Pointer),
+                container(detail).padding([6, 10]).style(theme::tooltip_box),
+                tooltip::Position::Top,
+            )
+            .gap(6)
+            .into(),
+        )
+    }
+
+    /// Dados de uma aba do Claude para o histórico de custos.
+    fn cost_update(
+        &mut self,
+        sid: SessionId,
+        usage: Option<&SessionUsage>,
+        status: Option<StatusSnapshot>,
+    ) -> agent_costs::SessionUpdate {
+        let project = self
+            .workspaces
+            .iter()
+            .find(|w| w.sessions.iter().any(|s| s.id == sid))
+            .map(|w| w.name.clone())
+            .unwrap_or_default();
+        let mut billing = self
+            .session_billing
+            .get(&sid)
+            .copied()
+            .unwrap_or(Billing::Unknown);
+        if let Some(status) = &status {
+            billing = agent_costs::refine_billing(billing, &status.limits);
+            self.session_billing.insert(sid, billing);
+        }
+        let estimated_usd = usage.and_then(|u| {
+            let (cost, _missing) = agent_costs::estimate_by_model(&u.by_model);
+            (cost > 0.0).then_some(cost)
+        });
+        agent_costs::SessionUpdate {
+            tab: sid,
+            project,
+            billing,
+            status,
+            tokens: usage.map(|u| u.totals),
+            model: usage.and_then(|u| u.model.clone()),
+            estimated_usd,
+        }
+    }
+
     fn has_usage_tracked_session(&self) -> bool {
         self.workspaces
             .iter()
@@ -7414,6 +7719,7 @@ impl OrbitApp {
         }
         let claude_dir = agent_resume::claude_config_dir();
         let codex_home = codex_usage::codex_home();
+        let config_dir = self.storage.config_dir().to_path_buf();
         let mut sessions: Vec<(SessionId, AgentKind, PathBuf, DateTime<Utc>)> = self
             .workspaces
             .iter()
@@ -7435,6 +7741,7 @@ impl OrbitApp {
             .collect();
         let alive: HashSet<SessionId> = sessions.iter().map(|(sid, ..)| *sid).collect();
         self.usage_readers.retain(|sid, _| alive.contains(sid));
+        self.session_billing.retain(|sid, _| alive.contains(sid));
         self.agent_usage.retain(|sid, _| alive.contains(sid));
         self.agent_launched_at.retain(|sid, _| alive.contains(sid));
         if sessions.is_empty() {
@@ -7458,11 +7765,14 @@ impl OrbitApp {
                         claimed.insert(path.to_path_buf());
                     }
                 }
+                let status_path =
+                    (kind == AgentKind::Claude).then(|| agent_costs::status_file(&config_dir, sid));
                 UsageJob {
                     sid,
                     reader,
                     cwd,
                     launched_at,
+                    status_path,
                 }
             })
             .collect();
@@ -7484,7 +7794,17 @@ impl OrbitApp {
                                     })
                                 }
                             };
-                            (job.sid, job.reader, usage)
+                            let status = job
+                                .status_path
+                                .as_deref()
+                                .and_then(|p| std::fs::read_to_string(p).ok())
+                                .and_then(|t| agent_costs::parse_status(&t));
+                            UsageResult {
+                                sid: job.sid,
+                                reader: job.reader,
+                                usage,
+                                status,
+                            }
                         })
                         .collect();
                     let _ = tx.send(results);
@@ -10084,6 +10404,48 @@ impl OrbitApp {
                 );
             }
 
+            if self
+                .lsp_trust_pending
+                .as_ref()
+                .is_some_and(|root| doc.path.starts_with(root))
+            {
+                bar_row = bar_row
+                    .push(
+                        tooltip(
+                            ui_text(tr("Ligar a análise de código nesta pasta?"), tokens)
+                                .size(11)
+                                .wrapping(Wrapping::None),
+                            container(
+                                ui_text(
+                                    tr("O servidor de linguagem roda código do projeto (build.rs, macros). Confie só em pastas que você conhece."),
+                                    tokens,
+                                )
+                                .size(11),
+                            )
+                            .padding([4, 8])
+                            .max_width(320.0)
+                            .style(theme::tooltip_box),
+                            tooltip::Position::Bottom,
+                        ),
+                    )
+                    .push(
+                        button(ui_text(tr("Confiar"), tokens).size(11).wrapping(Wrapping::None))
+                            .padding(find_pad)
+                            .style(theme::secondary_button)
+                            .on_press(Message::LspTrustFolder),
+                    )
+                    .push(
+                        button(
+                            ui_text(tr("Agora não"), tokens)
+                                .size(11)
+                                .wrapping(Wrapping::None),
+                        )
+                        .padding(find_pad)
+                        .style(theme::secondary_button)
+                        .on_press(Message::LspTrustDismiss),
+                    );
+            }
+
             bar_row = bar_row
                 .push(
                     button(
@@ -11165,7 +11527,6 @@ impl OrbitApp {
         }
         .into_element();
 
-        let syntax_theme = syntax_theme_for_tokens(&tokens);
         let markdown = crate::markdown_paste::is_markdown_path(&doc.path);
         let editor_widget = text_editor(&doc.content)
             .placeholder(tr("Arquivo vazio..."))
@@ -11185,7 +11546,10 @@ impl OrbitApp {
                 padding_top,
                 padding_bottom,
             )))
-            .highlight(&doc.syntax_token, syntax_theme)
+            .highlight_with::<crate::code_highlight::Highlighter>(
+                crate::code_highlight::Settings::new(&doc.syntax_token, &tokens),
+                crate::code_highlight::Highlight::editor_format,
+            )
             .on_action(move |action| Message::EditorAction(file_id, action))
             .key_binding({
                 let find_open = doc.find_open;
@@ -13621,6 +13985,7 @@ impl OrbitApp {
                     self.appearance.font_for_style(false, false),
                 )
                 .map(Message::AgentsSettings),
+                costs_panel::view_settings(&self.config.usage, tokens).map(Message::CostsSettings),
                 self.view_env_settings(),
             ]
             .spacing(16)
@@ -14554,6 +14919,7 @@ impl OrbitApp {
             Command::RescanAgents => self.rescan_agents(),
             Command::CompactAgentContext => self.compact_agent_context(),
             Command::ShowAgentRun => return self.open_agent_run(),
+            Command::ShowCosts => return self.open_costs(),
             Command::ToggleAgentFlow => return self.toggle_agent_flow(),
             Command::AgentVoice => self.voice_from_palette(),
             Command::AgentDictateAgy => self.agy_dictate(),
@@ -15054,6 +15420,7 @@ impl OrbitApp {
             || self.agent_picker_open
             || self.settings_open
             || self.processes.is_open()
+            || self.costs.open
             || self.agent_run.is_some()
             || self.history.is_open()
             || self.block_filter.is_open()
@@ -18865,6 +19232,11 @@ impl OrbitApp {
                 ));
             }
         }
+        if kind == AgentKind::Claude {
+            args.extend(self.claude_status_line_args(session_id, &cwd));
+            let billing = agent_costs::detect_billing(claude_env_lookup);
+            self.session_billing.insert(session_id, billing);
+        }
         let vaults = self.active_linked_vaults();
         if !vaults.is_empty() {
             let context = self.active_vault_context(None, 2000);
@@ -19519,7 +19891,17 @@ impl OrbitApp {
         let Some(doc) = self.editors.get(&file_id) else {
             return;
         };
-        if LspLanguage::from_path(&doc.path).is_none() {
+        let Some(language) = LspLanguage::from_path(&doc.path) else {
+            return;
+        };
+        if !self.config.lsp_trusts(&root) {
+            // Um servidor de linguagem roda código do projeto (build.rs, macros, plugins):
+            // numa pasta nova, só depois de a pessoa confiar nela.
+            if !self.lsp_trust_declined.contains(&root)
+                && LspServerRegistry::from_env().resolve(language).is_some()
+            {
+                self.lsp_trust_pending = Some(root);
+            }
             return;
         }
         let text = doc.serialize_text();
@@ -19532,6 +19914,25 @@ impl OrbitApp {
             self.lsp_files.insert(file_id, root);
         } else if !manager.is_open(&path) && manager.running_servers().is_empty() {
             self.lsp.remove(&root);
+        }
+    }
+
+    /// Grava a pasta pendente como confiável e liga o LSP dos arquivos já abertos nela.
+    fn trust_pending_lsp_folder(&mut self) {
+        let Some(root) = self.lsp_trust_pending.take() else {
+            return;
+        };
+        if self.config.trust_lsp_folder(root.clone()) {
+            self.persist_config();
+        }
+        let waiting: Vec<FileId> = self
+            .editors
+            .iter()
+            .filter(|(id, doc)| !self.lsp_files.contains_key(id) && doc.path.starts_with(&root))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in waiting {
+            self.lsp_open_file(id, root.clone());
         }
     }
 
@@ -21702,14 +22103,16 @@ impl OrbitApp {
             }
 
             if self.notes.is_editing() {
-                let syntax_theme = syntax_theme_for_tokens(&tokens);
                 let note_editor = text_editor(&self.notes.editor_content)
                     .placeholder(tr("Escreva sua nota em Markdown..."))
                     .font(FONT_REGULAR)
                     .size(Pixels(13.0))
                     .padding(10)
                     .height(Length::Fill)
-                    .highlight("md", syntax_theme)
+                    .highlight_with::<crate::code_highlight::Highlighter>(
+                        crate::code_highlight::Settings::new("md", &tokens),
+                        crate::code_highlight::Highlight::editor_format,
+                    )
                     .on_action(Message::NotesEditorAction)
                     .key_binding(notes_editor_key_binding)
                     .style(theme::code_editor_style);
@@ -22357,6 +22760,19 @@ async fn pick_scrollback_save_file(start_dir: Option<PathBuf>, name: String) -> 
         .map(|handle| handle.path().to_path_buf())
 }
 
+async fn pick_csv_save_file(name: String) -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("ORBIT_SAVE_OUTPUT_DIR").map(PathBuf::from) {
+        return Some(dir.join(&name));
+    }
+    rfd::AsyncFileDialog::new()
+        .set_title(tr("Exportar custos"))
+        .set_file_name(&name)
+        .add_filter("CSV", &["csv"])
+        .save_file()
+        .await
+        .map(|handle| handle.path().to_path_buf())
+}
+
 async fn pick_virtual_save_file(start_dir: Option<PathBuf>, name: String) -> Option<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new()
         .set_title(tr("Salvar como"))
@@ -22648,9 +23064,9 @@ fn view_flow_details<'a>(
     let head = row![
         container(Space::new(Length::Fixed(4.0), Length::Fixed(14.0)))
             .style(theme::flow_kind_bar(color)),
-        ui_text(label.to_uppercase(), tokens)
-            .size(type_scale::CAPTION)
-            .font(tokens.font_semibold())
+        ui_text(label, tokens)
+            .size(type_scale::META)
+            .font(tokens.font_medium())
             .color(color),
         horizontal_space(),
         flow_icon_button(Icon::Close, tr("Fechar"), on_select(id.to_string()), tokens),
@@ -22800,6 +23216,26 @@ fn listen_agent_run_events(
             key: Key::Named(Named::Escape),
             ..
         }) => Some(Message::AgentRunClose),
+        _ => None,
+    }
+}
+
+fn listen_costs_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::Costs(costs_panel::Msg::Close)),
         _ => None,
     }
 }
@@ -24500,6 +24936,27 @@ struct UsageJob {
     reader: UsageReader,
     cwd: PathBuf,
     launched_at: DateTime<Utc>,
+    /// JSON da linha de status do Orbit (só abas do Claude).
+    status_path: Option<PathBuf>,
+}
+
+/// Leitura de uma aba: tokens do log da CLI e, no Claude, a linha de status mais recente.
+#[derive(Debug, Clone)]
+pub struct UsageResult {
+    sid: SessionId,
+    reader: UsageReader,
+    usage: Option<SessionUsage>,
+    status: Option<StatusSnapshot>,
+}
+
+/// Variável de ambiente como a aba do agente vê: o perfil ativo do Orbit vence o sistema.
+fn claude_env_lookup(key: &str) -> Option<String> {
+    orbit_core::env_profiles::session_env()
+        .into_iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+        .or_else(|| std::env::var(key).ok())
 }
 
 /// Aviso de `config.toml` depois de reler o arquivo. Rejeitado mostra o erro e guarda o texto

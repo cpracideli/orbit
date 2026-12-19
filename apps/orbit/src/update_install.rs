@@ -1,9 +1,12 @@
 //! Download e instalacao da nova versao (Windows e Linux x86_64).
 //!
-//! O download e validado (tamanho, cabecalho PE) antes de qualquer troca. A troca
-//! do executavel e feita por um script `.cmd` desanexado que espera o app sair.
+//! O download e validado (tamanho, SHA-256 publicado pelo GitHub, cabecalho PE/ELF)
+//! antes de qualquer troca. A troca do executavel e feita por um script `.cmd`
+//! desanexado que espera o app sair.
 
 use std::io::{Read, Write};
+
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,6 +14,34 @@ use crate::i18n::{tr, trf};
 
 /// Abaixo disso o arquivo nao pode ser um executavel valido do Orbit.
 const MIN_EXE_SIZE: u64 = 1024 * 1024;
+
+/// Identificador do Orbit no repositorio do winget.
+pub const WINGET_PACKAGE_ID: &str = "cpracideli.Orbit";
+
+/// Comando que atualiza uma instalacao feita pelo winget.
+pub fn winget_upgrade_command() -> String {
+    format!("winget upgrade --id {WINGET_PACKAGE_ID} --exact")
+}
+
+/// Caminho dentro das pastas em que o winget guarda pacotes portateis
+/// (`...\WinGet\Packages\<id>_<origem>\` ou o atalho em `...\WinGet\Links\`).
+pub fn is_winget_path(path: &Path) -> bool {
+    let p = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    p.contains("\\winget\\packages\\") || p.contains("\\winget\\links\\")
+}
+
+/// O Orbit em execucao foi instalado pelo winget. Nesse caso a troca do executavel
+/// fica com o winget: trocar o arquivo por fora faz o winget recusar a desinstalacao
+/// e a atualizacao seguintes, porque o hash deixa de bater com o que ele registrou.
+pub fn installed_by_winget() -> bool {
+    cfg!(windows)
+        && std::env::current_exe()
+            .map(|exe| is_winget_path(&exe))
+            .unwrap_or(false)
+}
 
 /// Caminho temporario do executavel baixado.
 pub fn download_path(version: &str) -> PathBuf {
@@ -59,6 +90,7 @@ pub fn download_blocking(
     url: &str,
     dest: &Path,
     expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
     progress: impl Fn(u64, Option<u64>),
 ) -> Result<(), String> {
     let client = reqwest::blocking::Client::builder()
@@ -77,7 +109,14 @@ pub fn download_blocking(
         ));
     }
     let total = resp.content_length().or(expected_size);
-    let result = write_stream(&mut resp, dest, total, expected_size, &progress);
+    let result = write_stream(
+        &mut resp,
+        dest,
+        total,
+        expected_size,
+        expected_sha256,
+        &progress,
+    );
     if result.is_err() {
         let _ = std::fs::remove_file(dest);
     }
@@ -89,6 +128,7 @@ fn write_stream(
     dest: &Path,
     total: Option<u64>,
     expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
     progress: &impl Fn(u64, Option<u64>),
 ) -> Result<(), String> {
     let mut file = std::fs::File::create(dest)
@@ -96,6 +136,7 @@ fn write_stream(
     let mut buf = [0u8; 64 * 1024];
     let mut done = 0u64;
     let mut head = Vec::with_capacity(4);
+    let mut hasher = Sha256::new();
     loop {
         let n = reader
             .read(&mut buf)
@@ -106,6 +147,7 @@ fn write_stream(
         if head.len() < 4 {
             head.extend_from_slice(&buf[..n.min(4 - head.len())]);
         }
+        hasher.update(&buf[..n]);
         file.write_all(&buf[..n])
             .map_err(|_| tr("Não foi possível gravar o arquivo temporário").to_string())?;
         done += n as u64;
@@ -113,7 +155,31 @@ fn write_stream(
     }
     file.flush()
         .map_err(|_| tr("Não foi possível gravar o arquivo temporário").to_string())?;
-    validate_download(done, &head, expected_size)
+    validate_download(done, &head, expected_size)?;
+    if let Some(expected) = expected_sha256 {
+        if !sha256_matches(&hasher.finalize(), expected) {
+            return Err(tr(
+                "O arquivo baixado não confere com o código SHA-256 publicado na versão",
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Compara o SHA-256 calculado com o hex publicado (maiúsculas ou minúsculas).
+fn sha256_matches(actual: &[u8], expected_hex: &str) -> bool {
+    let expected = expected_hex.trim();
+    expected.len() == actual.len() * 2
+        && actual
+            .iter()
+            .zip(expected.as_bytes().chunks(2))
+            .all(|(byte, pair)| {
+                std::str::from_utf8(pair)
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                    == Some(*byte)
+            })
 }
 
 /// Conteudo do `orbit-update.cmd`: espera o app sair, troca o exe e relanca.
@@ -251,22 +317,29 @@ pub fn download_stream(
     url: String,
     version: String,
     expected_size: Option<u64>,
+    expected_sha256: Option<String>,
 ) -> impl iced::futures::Stream<Item = DownloadEvent> {
     let (tx, rx) = iced::futures::channel::mpsc::unbounded();
     std::thread::spawn(move || {
         let dest = download_path(&version);
         let last = std::cell::Cell::new(255u8);
         let tx_p = tx.clone();
-        let res = download_blocking(&url, &dest, expected_size, |done, total| {
-            let pct = match total {
-                Some(t) if t > 0 => ((done.saturating_mul(100)) / t).min(100) as u8,
-                _ => 0,
-            };
-            if pct != last.get() {
-                last.set(pct);
-                let _ = tx_p.unbounded_send(DownloadEvent::Progress(pct));
-            }
-        });
+        let res = download_blocking(
+            &url,
+            &dest,
+            expected_size,
+            expected_sha256.as_deref(),
+            |done, total| {
+                let pct = match total {
+                    Some(t) if t > 0 => ((done.saturating_mul(100)) / t).min(100) as u8,
+                    _ => 0,
+                };
+                if pct != last.get() {
+                    last.set(pct);
+                    let _ = tx_p.unbounded_send(DownloadEvent::Progress(pct));
+                }
+            },
+        );
         let _ = tx.unbounded_send(match res {
             Ok(()) => DownloadEvent::Done(dest),
             Err(e) => DownloadEvent::Failed(e),
@@ -313,13 +386,40 @@ mod tests {
             &dest,
             Some(data.len() as u64),
             Some(data.len() as u64),
+            None,
             &|d, _| seen.set(d),
         );
         assert!(r.is_ok(), "{r:?}");
         assert_eq!(seen.get(), data.len() as u64);
 
         let html = b"<html>not found</html>".to_vec();
-        assert!(write_stream(&mut &html[..], &dest, None, None, &|_, _| {}).is_err());
+        assert!(write_stream(&mut &html[..], &dest, None, None, None, &|_, _| {}).is_err());
+
+        // Com o SHA-256 publicado: o certo passa (maiúsculas ou minúsculas), outro falha.
+        let digest: String = Sha256::digest(&data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        for good in [digest.clone(), digest.to_ascii_uppercase()] {
+            let r = write_stream(&mut &data[..], &dest, None, None, Some(&good), &|_, _| {});
+            assert!(r.is_ok(), "{r:?}");
+        }
+        let mut tampered = data.clone();
+        tampered[100] ^= 1;
+        let r = write_stream(
+            &mut &tampered[..],
+            &dest,
+            None,
+            None,
+            Some(&digest),
+            &|_, _| {},
+        );
+        assert!(r.is_err());
+        assert!(!sha256_matches(&Sha256::digest(&data), &digest[..62]));
+        assert!(!sha256_matches(
+            &Sha256::digest(&data),
+            &format!("{}zz", &digest[..62])
+        ));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -360,6 +460,30 @@ mod tests {
     fn elf_header_detection() {
         assert!(looks_like_elf(b"\x7fELF\x02"));
         assert!(!looks_like_elf(b"MZ"));
+    }
+
+    #[test]
+    fn winget_paths_are_detected() {
+        let user = Path::new(
+            r"C:\Users\ana\AppData\Local\Microsoft\WinGet\Packages\cpracideli.Orbit_Microsoft.Winget.Source_8wekyb3d8bbwe\orbit-windows-x86_64.exe",
+        );
+        let machine = Path::new(
+            r"C:\Program Files\WinGet\Packages\cpracideli.Orbit_x\orbit-windows-x86_64.exe",
+        );
+        let link = Path::new(r"C:\Users\ana\AppData\Local\Microsoft\WinGet\Links\orbit.exe");
+        assert!(is_winget_path(user));
+        assert!(is_winget_path(machine));
+        assert!(is_winget_path(link));
+        assert!(!is_winget_path(Path::new(
+            r"C:\Users\ana\Downloads\orbit-windows-x86_64.exe"
+        )));
+        assert!(!is_winget_path(Path::new(
+            r"C:\Tools\wingetpackages\orbit.exe"
+        )));
+        assert_eq!(
+            winget_upgrade_command(),
+            "winget upgrade --id cpracideli.Orbit --exact"
+        );
     }
 
     #[test]

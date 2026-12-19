@@ -2943,8 +2943,6 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba25a18cfa6d5cc160aca7e1b34f73ccdff21680fa8702168c09739767b6c66f"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -4558,7 +4556,7 @@ dependencies = [
 
 [[package]]
 name = "orbit"
-version = "0.70.0"
+version = "0.76.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -4581,11 +4579,14 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "syntect",
  "sysinfo",
  "tao",
  "tiny-skia",
  "tokio",
  "trash",
+ "two-face",
  "usvg",
  "uuid",
  "windows-sys 0.52.0",
@@ -4595,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-core"
-version = "0.70.0"
+version = "0.76.0"
 dependencies = [
  "chrono",
  "directories",
@@ -4611,7 +4612,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-pty"
-version = "0.70.0"
+version = "0.76.0"
 dependencies = [
  "portable-pty",
  "thiserror 2.0.21",
@@ -4621,7 +4622,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-relay"
-version = "0.70.0"
+version = "0.76.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4642,7 +4643,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-remote-client"
-version = "0.70.0"
+version = "0.76.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4666,7 +4667,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-term"
-version = "0.70.0"
+version = "0.76.0"
 dependencies = [
  "alacritty_terminal",
  "chrono",
@@ -7214,6 +7215,17 @@ dependencies = [
  "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "two-face"
+version = "0.5.3+bat-0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8476eba391d01c32d3ef40325aa305a890d797aa57d906d14ac632479ceb22b5"
+dependencies = [
+ "serde",
+ "serde_derive",
+ "syntect",
 ]
 
 [[package]]

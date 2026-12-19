@@ -51,12 +51,20 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Enter avança. Esc fecha.", "Enter moves on. Esc closes."),
     ("Inserir no terminal", "Insert into terminal"),
     (
+        "Instalado pelo winget: feche o Orbit e rode o comando copiado num terminal",
+        "Installed with winget: close Orbit and run the copied command in a terminal",
+    ),
+    (
         "Arquivo baixado pequeno demais para ser o Orbit",
         "Downloaded file is too small to be Orbit",
     ),
     (
         "Tamanho do arquivo baixado difere do publicado",
         "Downloaded file size differs from the published one",
+    ),
+    (
+        "O arquivo baixado não confere com o código SHA-256 publicado na versão",
+        "The downloaded file does not match the SHA-256 code published with the release",
     ),
     (
         "Arquivo baixado não é um executável válido",

@@ -2,7 +2,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use iced::alignment;
-use iced::highlighter;
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path as CanvasPath, Text as CanvasText};
 use iced::widget::text::{LineHeight, Shaping};
 use iced::widget::{scrollable, text_editor, text_input};
@@ -103,6 +102,29 @@ pub struct EditorDocument {
     dirty: bool,
     /// Desfazer da última colagem de URL que virou link Markdown.
     link_paste_undo: Option<crate::markdown_paste::LinkPasteUndo>,
+    /// Tamanho e data do arquivo no disco quando foi lido ou salvo pela última vez.
+    disk_stamp: Option<DiskStamp>,
+    /// O arquivo mudou fora do Orbit e a pessoa já foi avisada: o próximo salvar
+    /// substitui a versão do disco.
+    overwrite_armed: bool,
+}
+
+/// Marca do arquivo no disco para perceber mudanças feitas fora do Orbit (agentes, Git,
+/// outro editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DiskStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl DiskStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        meta.is_file().then(|| Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
 }
 
 impl EditorDocument {
@@ -151,7 +173,13 @@ impl EditorDocument {
             )
         })?;
 
-        Ok(Self::from_raw(path, &raw))
+        let stamp = DiskStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        };
+        let mut doc = Self::from_raw(path, &raw);
+        doc.disk_stamp = Some(stamp);
+        Ok(doc)
     }
 
     /// Construct an [`EditorDocument`] directly from an in-memory string.
@@ -199,6 +227,8 @@ impl EditorDocument {
             virtual_title: None,
             dirty: false,
             link_paste_undo: None,
+            disk_stamp: None,
+            overwrite_armed: false,
         };
         doc.saved_text = doc.serialize_text();
         doc
@@ -237,6 +267,8 @@ impl EditorDocument {
             self.syntax_token = token.to_string();
             self.language_label = label;
         }
+        self.disk_stamp = DiskStamp::read(&path);
+        self.overwrite_armed = false;
         self.path = path;
         self.virtual_title = None;
         self.saved_text = serialized;
@@ -299,6 +331,44 @@ impl EditorDocument {
         out
     }
 
+    /// O mesmo que `self.serialize_text() == other`, sem montar o texto: compara linha a
+    /// linha e para na primeira diferença. Roda a cada tecla, então não pode copiar o
+    /// arquivo inteiro.
+    pub fn text_equals(&self, other: &str) -> bool {
+        let sep = self.line_ending.as_str();
+        let mut rest = other;
+        let mut count = 0usize;
+        let mut first_empty = true;
+        let mut last_empty = true;
+        for (idx, line) in self.content.lines().enumerate() {
+            let line: &str = &line;
+            if idx > 0 {
+                match rest.strip_prefix(sep) {
+                    Some(after) => rest = after,
+                    None => return false,
+                }
+            }
+            match rest.strip_prefix(line) {
+                Some(after) => rest = after,
+                None => return false,
+            }
+            if idx == 0 {
+                first_empty = line.is_empty();
+            }
+            last_empty = line.is_empty();
+            count += 1;
+        }
+        let out_empty = count == 0 || (count == 1 && first_empty);
+        let ends_with_newline = count > 1 && last_empty;
+        if self.trailing_newline && (count > 1 || !out_empty) && !ends_with_newline {
+            match rest.strip_prefix(sep) {
+                Some(after) => rest = after,
+                None => return false,
+            }
+        }
+        rest.is_empty()
+    }
+
     /// Apply a `text_editor::Action`, keeping dirty state and search matches synchronized.
     pub fn perform(&mut self, action: text_editor::Action) {
         let is_edit = action.is_edit();
@@ -331,7 +401,7 @@ impl EditorDocument {
     }
 
     fn after_edit(&mut self) {
-        self.dirty = self.serialize_text() != self.saved_text;
+        self.dirty = !self.text_equals(&self.saved_text);
         self.status_notice = None;
         if self.find_open && !self.find_query.is_empty() {
             self.recompute_matches();
@@ -343,6 +413,17 @@ impl EditorDocument {
         if self.is_virtual() {
             return Err(tr("Buffer virtual: use Salvar como").to_string());
         }
+        if !self.overwrite_armed && self.changed_on_disk() {
+            // Um agente, o Git ou outro editor gravou o arquivo depois que ele foi aberto:
+            // salvar agora apagaria essas mudanças sem aviso. O segundo salvar confirma.
+            self.overwrite_armed = true;
+            let message = trf(
+                "{name} mudou fora do Orbit depois de aberto. Salve de novo para substituir a versão do disco.",
+                &[("name", &self.file_name())],
+            );
+            self.status_notice = Some(message.clone());
+            return Err(message);
+        }
         let serialized = self.serialize_text();
         fs::write(&self.path, serialized.as_bytes()).map_err(|err| {
             trf(
@@ -352,9 +433,74 @@ impl EditorDocument {
         })?;
         self.saved_text = serialized;
         self.dirty = false;
+        self.disk_stamp = DiskStamp::read(&self.path);
+        self.overwrite_armed = false;
         // The status bar already shows a "Salvo" state badge; keep notices for other messages.
         self.status_notice = None;
         Ok(())
+    }
+
+    /// O arquivo no disco tem outro conteúdo que o lido ou salvo pela última vez.
+    /// Só lê o arquivo quando o tamanho ou a data mudaram.
+    fn changed_on_disk(&self) -> bool {
+        if self.is_virtual() {
+            return false;
+        }
+        let Some(known) = self.disk_stamp else {
+            return false;
+        };
+        let Some(now) = DiskStamp::read(&self.path) else {
+            // Apagado ou inacessível: salvar recria o arquivo.
+            return false;
+        };
+        if now == known {
+            return false;
+        }
+        match fs::read(&self.path) {
+            Ok(bytes) => bytes != self.saved_text.as_bytes(),
+            Err(_) => false,
+        }
+    }
+
+    /// Recarrega o arquivo quando ele mudou fora do Orbit e a aba não tem alterações
+    /// próprias. Devolve `true` quando o texto do buffer mudou.
+    pub fn reload_if_changed_on_disk(&mut self, line_height_px: f32) -> bool {
+        if self.is_virtual() || self.dirty {
+            return false;
+        }
+        let Some(known) = self.disk_stamp else {
+            return false;
+        };
+        let Some(now) = DiskStamp::read(&self.path) else {
+            return false;
+        };
+        if now == known {
+            return false;
+        }
+        let Ok(fresh) = Self::from_file(self.path.clone()) else {
+            // Binário, grande demais ou ilegível agora: mantém o que está na tela e
+            // não tenta de novo até o arquivo mudar outra vez.
+            self.disk_stamp = Some(now);
+            return false;
+        };
+        self.disk_stamp = fresh.disk_stamp;
+        self.overwrite_armed = false;
+        if fresh.saved_text == self.saved_text {
+            return false;
+        }
+        let cursor = self.cursor_position();
+        let viewport_y = self.viewport_y;
+        let text = fresh.buffer_text();
+        self.line_ending = fresh.line_ending;
+        self.trailing_newline = fresh.trailing_newline;
+        self.saved_text = fresh.saved_text;
+        self.replace_undo.clear();
+        self.link_paste_undo = None;
+        self.set_buffer(&text, cursor, line_height_px);
+        self.highlight_line = None;
+        self.viewport_y = viewport_y;
+        self.status_notice = Some(tr("Recarregado: o arquivo mudou fora do Orbit").to_string());
+        true
     }
 
     pub fn open_find(&mut self) {
@@ -380,10 +526,13 @@ impl EditorDocument {
     }
 
     pub fn recompute_matches(&mut self) {
-        let owned_lines: Vec<String> = self.content.lines().map(|l| l.to_string()).collect();
-        let line_refs: Vec<&str> = owned_lines.iter().map(String::as_str).collect();
-        self.find_matches =
-            find_text_matches(&line_refs, &self.find_query, self.find_case_sensitive);
+        // As linhas são emprestadas do editor, sem cópia do arquivo a cada tecla.
+        let matches = {
+            let lines: Vec<_> = self.content.lines().collect();
+            let line_refs: Vec<&str> = lines.iter().map(|l| &**l).collect();
+            find_text_matches(&line_refs, &self.find_query, self.find_case_sensitive)
+        };
+        self.find_matches = matches;
 
         if self.find_matches.is_empty() {
             self.find_current = None;
@@ -537,7 +686,7 @@ impl EditorDocument {
         line_height_px: f32,
     ) -> scrollable::AbsoluteOffset {
         self.content = text_editor::Content::with_text(text);
-        self.dirty = self.serialize_text() != self.saved_text;
+        self.dirty = !self.text_equals(&self.saved_text);
         let (line, col) = clamp_cursor(text, cursor);
         let offset = self.goto_line_and_col(line + 1, Some(col + 1), 0, line_height_px);
         if self.find_open && !self.find_query.is_empty() {
@@ -733,7 +882,13 @@ pub fn find_text_matches(lines: &[&str], query: &str, case_sensitive: bool) -> V
         if q_len == 0 {
             return Vec::new();
         }
+        let ascii_query = query.is_ascii();
         for (line_idx, line) in lines.iter().enumerate() {
+            if ascii_query && line.is_ascii() {
+                // Caminho rápido (quase todo código): sem alocar nada por linha.
+                find_ascii_ignore_case(line, query.as_bytes(), line_idx, &mut matches);
+                continue;
+            }
             let line_chars: Vec<char> = line.chars().collect();
             let line_lower: Vec<char> = line_chars
                 .iter()
@@ -758,6 +913,29 @@ pub fn find_text_matches(lines: &[&str], query: &str, case_sensitive: bool) -> V
         }
     }
     matches
+}
+
+/// Ocorrências sem diferenciar maiúsculas de `query` em `line`, os dois em ASCII. Mesmo
+/// resultado do caminho por caracteres: posições em caracteres, sem sobreposição.
+fn find_ascii_ignore_case(line: &str, query: &[u8], line_idx: usize, out: &mut Vec<SearchMatch>) {
+    let hay = line.as_bytes();
+    let q_len = query.len();
+    if q_len == 0 || hay.len() < q_len {
+        return;
+    }
+    let mut pos = 0usize;
+    while pos + q_len <= hay.len() {
+        if hay[pos..pos + q_len].eq_ignore_ascii_case(query) {
+            out.push(SearchMatch {
+                line: line_idx,
+                col_char: pos,
+                len_chars: q_len,
+            });
+            pos += q_len;
+        } else {
+            pos += 1;
+        }
+    }
 }
 
 /// Infere `(token, rótulo)` do conteúdo de um buffer virtual: JSON, log/erro de compilador
@@ -840,15 +1018,6 @@ pub fn detect_syntax(path: &Path) -> (&'static str, &'static str) {
         Some("diff" | "patch") => ("diff", "Diff"),
         Some("bat" | "cmd") => ("bat", "Batch"),
         _ => ("txt", "Plain Text"),
-    }
-}
-
-/// Select the best built-in `iced::highlighter::Theme` matching the active Orbit theme tone.
-pub fn syntax_theme_for_tokens(tokens: &ThemeTokens) -> highlighter::Theme {
-    if tokens.is_light {
-        highlighter::Theme::InspiredGitHub
-    } else {
-        highlighter::Theme::Base16Ocean
     }
 }
 
@@ -1436,6 +1605,75 @@ mod tests {
     }
 
     #[test]
+    fn text_equals_agrees_with_serialize_text() {
+        let samples = [
+            "",
+            "\n",
+            "a",
+            "a\n",
+            "a\nb",
+            "a\nb\n",
+            "a\n\n",
+            "\n\n",
+            "a\r\nb\r\n",
+            "a\r\nb",
+            "x\r\n\r\n",
+            "fn main() {}\n",
+        ];
+        for raw in samples {
+            let doc = EditorDocument::from_raw(PathBuf::from("t.txt"), raw);
+            let serialized = doc.serialize_text();
+            assert!(doc.text_equals(&serialized), "{raw:?}");
+            for other in samples {
+                assert_eq!(
+                    doc.text_equals(other),
+                    serialized == other,
+                    "{raw:?} vs {other:?}"
+                );
+            }
+            assert!(!doc.text_equals(&format!("{serialized}x")), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn ascii_search_matches_the_unicode_path() {
+        let lines = [
+            "Foo foo FOO fOo",
+            "aaaa",
+            "",
+            "sem nada aqui",
+            "foofoo",
+            "x",
+        ];
+        for query in ["foo", "AA", "a", "Aqui", "xyz", "o f"] {
+            let fast = find_text_matches(&lines, query, false);
+            let mut slow = Vec::new();
+            let q: Vec<char> = query.chars().flat_map(|c| c.to_lowercase()).collect();
+            for (idx, line) in lines.iter().enumerate() {
+                let lower: Vec<char> = line.chars().flat_map(|c| c.to_lowercase()).collect();
+                let mut pos = 0;
+                while pos + q.len() <= lower.len() {
+                    if lower[pos..pos + q.len()] == q[..] {
+                        slow.push(SearchMatch {
+                            line: idx,
+                            col_char: pos,
+                            len_chars: q.len(),
+                        });
+                        pos += q.len();
+                    } else {
+                        pos += 1;
+                    }
+                }
+            }
+            assert_eq!(fast, slow, "{query}");
+        }
+        // Linha com acento continua no caminho por caracteres.
+        let m = find_text_matches(&["ação AÇÃO"], "ação", false);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[1].col_char, 5);
+    }
+
+    #[test]
     fn detects_syntax_tokens_for_common_extensions_and_special_filenames() {
         assert_eq!(detect_syntax(Path::new("src/main.rs")), ("rs", "Rust"));
         assert_eq!(detect_syntax(Path::new("Cargo.toml")), ("toml", "TOML"));
@@ -1458,6 +1696,77 @@ mod tests {
             detect_syntax(Path::new("notes.unknown")),
             ("txt", "Plain Text")
         );
+    }
+
+    #[test]
+    fn save_does_not_silently_overwrite_changes_made_outside_orbit() {
+        let dir = temp_dir("disk-conflict");
+        let file = dir.join("lib.rs");
+        fs::write(&file, "fn a() {}\n").unwrap();
+        let mut doc = EditorDocument::from_file(file.clone()).expect("load");
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('/')));
+        assert!(doc.is_dirty());
+
+        // Um agente grava o arquivo enquanto a aba tem alterações próprias.
+        fs::write(&file, "fn a() {}\nfn b() {}\n").unwrap();
+        let first = doc.save();
+        assert!(first.is_err(), "first save must warn");
+        assert!(doc.is_dirty());
+        assert!(doc.status_notice.is_some());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "fn a() {}\nfn b() {}\n");
+
+        // O segundo salvar confirma e substitui a versão do disco.
+        doc.save().expect("second save overwrites");
+        assert!(!doc.is_dirty());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "/fn a() {}\n");
+
+        // Depois de salvar, um novo salvar sem mudança externa não avisa.
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('/')));
+        doc.save().expect("save without external change");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_ignores_touch_without_content_change() {
+        let dir = temp_dir("disk-touch");
+        let file = dir.join("notes.md");
+        fs::write(&file, "# a\n").unwrap();
+        let mut doc = EditorDocument::from_file(file.clone()).expect("load");
+        // Mesmo conteúdo regravado (data nova): não é conflito.
+        doc.disk_stamp = Some(DiskStamp {
+            len: 0,
+            modified: None,
+        });
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('x')));
+        doc.save().expect("same content on disk is not a conflict");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x# a\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_tab_reloads_when_file_changes_on_disk_and_dirty_tab_waits() {
+        let dir = temp_dir("disk-reload");
+        let file = dir.join("main.py");
+        fs::write(&file, "print(1)\n").unwrap();
+        let mut doc = EditorDocument::from_file(file.clone()).expect("load");
+        assert!(!doc.reload_if_changed_on_disk(18.0));
+
+        fs::write(&file, "print(1)\nprint(2)\n").unwrap();
+        assert!(doc.reload_if_changed_on_disk(18.0));
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.line_count(), 2);
+        assert_eq!(doc.serialize_text(), "print(1)\nprint(2)\n");
+        assert!(doc.status_notice.is_some());
+        // Nada mudou desde a recarga.
+        assert!(!doc.reload_if_changed_on_disk(18.0));
+
+        // Com alterações próprias, a aba não é trocada pelo disco.
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('#')));
+        fs::write(&file, "print(3)\n").unwrap();
+        assert!(!doc.reload_if_changed_on_disk(18.0));
+        assert!(doc.is_dirty());
+        assert!(doc.serialize_text().starts_with('#'));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

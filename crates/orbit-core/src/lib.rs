@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_costs;
 pub mod agent_options;
 pub mod agent_resume;
 pub mod agent_trace;
@@ -14,6 +15,8 @@ pub mod custom_agents;
 pub mod env_profiles;
 pub mod git;
 pub mod git_conflict;
+pub mod git_extras;
+pub mod git_files;
 pub mod git_history;
 pub mod git_rebase;
 pub mod i18n;

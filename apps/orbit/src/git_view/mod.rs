@@ -8,6 +8,8 @@
 //! sobrescrevem trabalho passam por uma confirmacao na tela.
 
 mod graph;
+mod prs;
+mod syntax;
 mod view;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -16,8 +18,10 @@ use std::time::{Duration, Instant};
 
 use iced::widget::{scrollable, text_editor, text_input};
 use iced::Task;
-use orbit_core::git::{self, DiffSide, FileDiff, GitError, RepoStatus, ScopeFiles};
+use orbit_core::git::{self, DiffSide, FileDiff, GitError, RepoStatus, ScopeFiles, Worktree};
 use orbit_core::git_conflict::{self, Choice, ConflictFile};
+use orbit_core::git_extras::{self, PullRequest, Submodule};
+use orbit_core::git_files::{self, BlameRow, BlobText, CommitFileDiff, FileCommit};
 use orbit_core::git_history::{
     self, CommitDetail, CommitInfo, GraphRow, HunkAction, InProgress, RefLabel, RepoRefs,
     ResetMode, StashEntry,
@@ -57,6 +61,31 @@ pub enum Mode {
     Changes,
     /// Todos os commits com o grafo.
     History,
+    /// Historico e blame de um arquivo.
+    File,
+}
+
+/// Aba da tela de um arquivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileTab {
+    #[default]
+    History,
+    Blame,
+}
+
+/// Arquivo aberto na tela de historico e blame.
+#[derive(Debug, Clone)]
+pub struct FileState {
+    pub path: String,
+    /// Versao de onde o historico e o blame partem; `None` e o HEAD.
+    pub rev: Option<String>,
+    pub tab: FileTab,
+    /// Tela de onde veio, para o Voltar.
+    pub back: Mode,
+    pub commits: Option<Result<Vec<FileCommit>, GitError>>,
+    pub selected: Option<usize>,
+    pub diff: Option<Result<FileDiff, GitError>>,
+    pub blame: Option<Result<Vec<BlameRow>, GitError>>,
 }
 
 /// Aba do detalhe do commit.
@@ -65,6 +94,30 @@ pub enum DetailTab {
     #[default]
     Commit,
     Changes,
+    /// Todos os arquivos do commit, com o conteudo de cada um naquela versao.
+    Tree,
+}
+
+/// Como o diff aparece: uma coluna so ou a versao antiga ao lado da nova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiffLayout {
+    #[default]
+    Unified,
+    Split,
+}
+
+/// Arvore de arquivos de um commit e o arquivo aberto nela.
+#[derive(Debug, Clone, Default)]
+pub struct TreeState {
+    pub oid: String,
+    pub paths: Vec<String>,
+    pub truncated: bool,
+    pub loading: bool,
+    pub error: Option<GitError>,
+    /// Pastas abertas, pelo caminho completo.
+    pub open_dirs: HashSet<String>,
+    pub selected: Option<String>,
+    pub content: Option<Result<BlobText, GitError>>,
 }
 
 /// Arquivo de alteracoes locais em revisao.
@@ -78,10 +131,14 @@ pub struct ChangeSel {
 /// Secoes da barra lateral que podem ser recolhidas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
+    Favorites,
     Branches,
     Remotes,
     Tags,
     Stashes,
+    Submodules,
+    Worktrees,
+    PullRequests,
 }
 
 /// Item escolhido na barra lateral; mostra as acoes dele logo abaixo.
@@ -91,6 +148,9 @@ pub enum SideItem {
     Remote(String),
     Tag(String),
     Stash(String),
+    Submodule(String),
+    Worktree(PathBuf),
+    PullRequest(u64),
 }
 
 /// Operacao que escreve no repositorio.
@@ -174,13 +234,31 @@ pub enum Op {
         op: InProgress,
         abort: bool,
     },
+    /// Marca ou desmarca uma branch (ref completa) como favorita.
+    Favorite {
+        refname: String,
+        on: bool,
+    },
+    /// Mescla `source` em `target`, fazendo checkout de `target` antes se precisar.
+    MergeInto {
+        source: String,
+        target: String,
+    },
+    /// Rebase de `branch` sobre `onto`, fazendo checkout de `branch` antes se precisar.
+    RebaseOnto {
+        branch: String,
+        onto: String,
+    },
+    /// Baixa o submodulo ou o poe no commit que o repositorio espera.
+    UpdateSubmodule(String),
+    RemoveWorktree(PathBuf),
 }
 
 impl Op {
     /// Texto da barra enquanto roda.
     fn busy_label(&self) -> String {
         match self {
-            Op::Fetch => tr("Buscando...").into(),
+            Op::Fetch => tr("Baixando dos remotos...").into(),
             Op::Pull { .. } => tr("Puxando...").into(),
             Op::Push { .. } => tr("Enviando...").into(),
             Op::Commit { .. } => tr("Fazendo commit...").into(),
@@ -200,6 +278,7 @@ impl Op {
                 | Op::Hunk { .. }
                 | Op::Resolve { .. }
                 | Op::SaveResolution { .. }
+                | Op::Favorite { .. }
         )
     }
 
@@ -313,6 +392,39 @@ impl Op {
             }
             Op::Resolve { path, ours } => h::resolve_with_side(root, path, *ours)
                 .map(|_| trf("{path} resolvido", &[("path", path)])),
+            Op::MergeInto { source, target } => {
+                if refs.head_branch.as_deref() != Some(target.as_str()) {
+                    git::switch_branch(root, target)?;
+                }
+                h::merge(root, source).map(|_| {
+                    trf(
+                        "{source} mesclada em {target}",
+                        &[("source", source), ("target", target)],
+                    )
+                })
+            }
+            Op::RebaseOnto { branch, onto } => {
+                if refs.head_branch.as_deref() != Some(branch.as_str()) {
+                    git::switch_branch(root, branch)?;
+                }
+                h::rebase_onto(root, onto).map(|_| {
+                    trf(
+                        "Rebase de {branch} sobre {onto} feito",
+                        &[("branch", branch), ("onto", onto)],
+                    )
+                })
+            }
+            Op::UpdateSubmodule(path) => git_extras::update_submodule(root, path)
+                .map(|_| trf("Submódulo {path} atualizado", &[("path", path)])),
+            Op::RemoveWorktree(path) => git::remove_worktree(root, path).map(|_| {
+                trf(
+                    "Worktree {path} removida",
+                    &[("path", &path.display().to_string())],
+                )
+            }),
+            Op::Favorite { refname, on } => {
+                git_files::set_favorite(root, refname, *on).map(|_| String::new())
+            }
             Op::Finish { op, abort } => h::finish_in_progress(root, *op, *abort).map(|_| {
                 if *abort {
                     tr("Operação abortada").into()
@@ -355,6 +467,11 @@ pub enum Dialog {
     },
     /// Segredos nas linhas preparadas: revisar ou commitar mesmo assim.
     Secrets(Vec<StagedSecret>),
+    /// Uma branch solta sobre outra: mesclar ou fazer rebase.
+    Drop {
+        source: String,
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,16 +496,66 @@ pub struct MergeState {
     pub path: String,
     pub file: ConflictFile,
     pub choices: Vec<Option<Choice>>,
+    /// Texto digitado na coluna do meio; vence a escolha do mesmo conflito.
+    pub custom: Vec<Option<String>>,
 }
 
 impl MergeState {
+    pub fn new(path: String, file: ConflictFile) -> Self {
+        let n = file.conflict_count();
+        Self {
+            path,
+            file,
+            choices: vec![None; n],
+            custom: vec![None; n],
+        }
+    }
+
+    fn is_resolved(&self, index: usize) -> bool {
+        self.custom.get(index).is_some_and(Option::is_some)
+            || self.choices.get(index).is_some_and(Option::is_some)
+    }
+
     pub fn chosen(&self) -> usize {
-        self.choices.iter().filter(|c| c.is_some()).count()
+        (0..self.choices.len())
+            .filter(|i| self.is_resolved(*i))
+            .count()
     }
 
     pub fn complete(&self) -> bool {
-        !self.choices.is_empty() && self.choices.iter().all(Option::is_some)
+        !self.choices.is_empty() && (0..self.choices.len()).all(|i| self.is_resolved(i))
     }
+
+    /// Linhas que ficam no lugar do conflito `index`: o texto digitado ou a escolha.
+    pub fn result_lines(&self, index: usize) -> Option<Vec<String>> {
+        if let Some(Some(typed)) = self.custom.get(index) {
+            return Some(typed_lines(typed));
+        }
+        let choice = self.choices.get(index).copied().flatten()?;
+        self.file
+            .conflicts()
+            .nth(index)
+            .map(|c| c.lines_for(choice))
+    }
+
+    /// O arquivo com tudo resolvido como esta na tela.
+    pub fn resolved_text(&self) -> String {
+        let picks: Vec<Option<Vec<String>>> = (0..self.choices.len())
+            .map(|i| self.result_lines(i))
+            .collect();
+        self.file.resolve_lines(&picks)
+    }
+}
+
+/// Linhas de um texto do editor (que sempre termina com uma quebra de linha).
+fn typed_lines(text: &str) -> Vec<String> {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if body.is_empty() {
+        return Vec::new();
+    }
+    body.split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
+        .collect()
 }
 
 /// Leitura rapida do estado do repositorio (a cada atualizacao).
@@ -399,6 +566,9 @@ pub struct Snapshot {
     pub refs: RepoRefs,
     pub stashes: Vec<StashEntry>,
     pub in_progress: Option<InProgress>,
+    pub favorites: Vec<String>,
+    pub submodules: Vec<Submodule>,
+    pub worktrees: Vec<Worktree>,
 }
 
 fn read_snapshot(cwd: &Path) -> Result<Snapshot, GitError> {
@@ -407,12 +577,18 @@ fn read_snapshot(cwd: &Path) -> Result<Snapshot, GitError> {
     let refs = git_history::read_refs(&root)?;
     let stashes = git_history::read_stashes(&root).unwrap_or_default();
     let in_progress = git_history::in_progress(&root);
+    let favorites = git_files::read_favorites(&root);
+    let submodules = git_extras::list_submodules(&root).unwrap_or_default();
+    let worktrees = git::list_worktrees(&root).unwrap_or_default();
     Ok(Snapshot {
         root,
         status,
         refs,
         stashes,
         in_progress,
+        favorites,
+        submodules,
+        worktrees,
     })
 }
 
@@ -431,6 +607,46 @@ pub enum Msg {
     SetDetailTab(DetailTab),
     SelectDetailFile(String, Option<String>),
     DetailDiffLoaded(u64, Result<FileDiff, GitError>),
+    /// Diffs de todos os arquivos do commit, para a aba Commit.
+    DetailDiffsLoaded(u64, (Vec<CommitFileDiff>, bool)),
+    /// Recolhe ou abre o diff de um arquivo na aba Commit.
+    ToggleCommitFile(String),
+    SetDiffLayout(DiffLayout),
+    TreeLoaded(u64, Result<(Vec<String>, bool), GitError>),
+    ToggleTreeDir(String),
+    SelectTreeFile(String),
+    BlobLoaded(u64, String, Result<BlobText, GitError>),
+    /// Abre o historico ou o blame de um arquivo a partir de uma versao (`None`: HEAD).
+    OpenFile {
+        path: String,
+        rev: Option<String>,
+        tab: FileTab,
+    },
+    CloseFile,
+    SetFileTab(FileTab),
+    FileHistoryLoaded(u64, Result<Vec<FileCommit>, GitError>),
+    SelectFileCommit(usize),
+    FileDiffLoaded(u64, Result<FileDiff, GitError>),
+    BlameLoaded(u64, Result<Vec<BlameRow>, GitError>),
+    /// Vai para um commit no historico (do blame ou do historico de um arquivo).
+    GotoCommit(String),
+    /// Mostra no grafo so estas branches (refs completas); vazio mostra todas.
+    GraphOnly(Vec<String>),
+    PullRequestsLoaded(PathBuf, Result<Option<Vec<PullRequest>>, String>),
+    /// Abre um endereco http(s) no navegador do sistema.
+    OpenUrl(String),
+    /// Botao apertado numa branch da barra lateral: escolhe e comeca a arrastar.
+    SidePress(SideItem),
+    /// Botao solto numa branch da barra lateral: solta o que estava sendo arrastado.
+    SideRelease(SideItem),
+    /// O mouse entrou (`true`) ou saiu de um item da barra lateral.
+    SideHover(SideItem, bool),
+    /// Botao solto fora de um alvo: cancela o arraste.
+    DragEnd,
+    /// Comeca a arrastar o passo `n` do rebase interativo.
+    RebaseDragStart(usize),
+    /// O passo arrastado passou por cima da posicao `n`.
+    RebaseDragOver(usize),
     CommitFilter(String),
     CopyText(String),
     // Barra lateral
@@ -446,6 +662,10 @@ pub enum Msg {
     ChooseConflict(usize, Choice),
     /// A mesma escolha para todos os conflitos do arquivo.
     ChooseAll(Choice),
+    /// Passa o conflito `n` para edicao livre na coluna do meio.
+    EditConflict(usize),
+    /// Digitacao no editor do conflito `n`.
+    ConflictEdit(usize, text_editor::Action),
     SaveResolution,
     /// Abre o rebase interativo a partir do commit (exclusivo).
     StartRebase(String),
@@ -499,6 +719,25 @@ pub struct GitView {
     labels: HashMap<String, Vec<RefLabel>>,
     stashes: Vec<StashEntry>,
     in_progress: Option<InProgress>,
+    /// Branches favoritas (refs completas), guardadas no `.git/config` do repositorio.
+    favorites: Vec<String>,
+    submodules: Vec<Submodule>,
+    worktrees: Vec<Worktree>,
+    /// Pull requests do GitHub; `Ok(None)` quando o repositorio nao e do GitHub.
+    prs: Option<Result<Option<Vec<PullRequest>>, String>>,
+    prs_loading: bool,
+    /// Raiz para a qual os pull requests foram lidos.
+    prs_root: Option<PathBuf>,
+    /// So estas branches no grafo (refs completas); vazio mostra todas.
+    graph_only: Vec<String>,
+    file: Option<FileState>,
+    file_gen: u64,
+    /// Branch sendo arrastada e a branch embaixo do mouse.
+    drag: Option<SideItem>,
+    drag_over: Option<SideItem>,
+    hover_side: Option<SideItem>,
+    /// Passo do rebase interativo sendo arrastado.
+    rebase_drag: Option<usize>,
 
     commits: Vec<CommitInfo>,
     graph: Vec<GraphRow>,
@@ -513,6 +752,13 @@ pub struct GitView {
     detail_tab: DetailTab,
     detail_file: Option<(String, Option<String>)>,
     detail_diff: Option<Result<FileDiff, GitError>>,
+    /// Diffs de todos os arquivos do commit e se algum ficou de fora.
+    detail_diffs: Option<(Vec<CommitFileDiff>, bool)>,
+    /// Arquivos recolhidos na aba Commit.
+    collapsed_files: HashSet<String>,
+    pub diff_layout: DiffLayout,
+    tree: Option<TreeState>,
+    tree_gen: u64,
     commit_filter: String,
 
     selected_change: Option<ChangeSel>,
@@ -521,6 +767,8 @@ pub struct GitView {
     selected_lines: BTreeSet<(usize, usize)>,
     /// Arquivo em conflito aberto no editor de tres paineis.
     merge: Option<MergeState>,
+    /// Editores da coluna do meio, por conflito, quando a pessoa digita o resultado.
+    merge_editors: HashMap<usize, text_editor::Content>,
     summary: String,
     description: text_editor::Content,
     amend: bool,
@@ -534,6 +782,8 @@ pub struct GitView {
     notice: Option<(Notice, Instant)>,
     dialog: Option<Dialog>,
     last_click: Option<(ClickTarget, Instant)>,
+    /// Cores de sintaxe ja calculadas para o codigo mostrado.
+    syntax: syntax::SyntaxCache,
 }
 
 impl Default for GitView {
@@ -555,6 +805,19 @@ impl Default for GitView {
             labels: HashMap::new(),
             stashes: Vec::new(),
             in_progress: None,
+            favorites: Vec::new(),
+            submodules: Vec::new(),
+            worktrees: Vec::new(),
+            prs: None,
+            prs_loading: false,
+            prs_root: None,
+            graph_only: Vec::new(),
+            file: None,
+            file_gen: 0,
+            drag: None,
+            drag_over: None,
+            hover_side: None,
+            rebase_drag: None,
             commits: Vec::new(),
             graph: Vec::new(),
             log_loading: false,
@@ -566,11 +829,17 @@ impl Default for GitView {
             detail_tab: DetailTab::Commit,
             detail_file: None,
             detail_diff: None,
+            detail_diffs: None,
+            collapsed_files: HashSet::new(),
+            diff_layout: DiffLayout::Unified,
+            tree: None,
+            tree_gen: 0,
             commit_filter: String::new(),
             selected_change: None,
             change_diff: None,
             selected_lines: BTreeSet::new(),
             merge: None,
+            merge_editors: HashMap::new(),
             summary: String::new(),
             description: text_editor::Content::new(),
             amend: false,
@@ -582,6 +851,7 @@ impl Default for GitView {
             notice: None,
             dialog: None,
             last_click: None,
+            syntax: syntax::SyntaxCache::default(),
         }
     }
 }
@@ -623,9 +893,11 @@ impl GitView {
     pub fn open(&mut self, cwd: Option<PathBuf>) -> Task<Msg> {
         if cwd.is_some() && self.cwd != cwd {
             let mode = self.mode;
+            let diff_layout = self.diff_layout;
             let collapsed = std::mem::take(&mut self.collapsed);
             *self = Self {
                 mode,
+                diff_layout,
                 collapsed,
                 ..Self::default()
             };
@@ -659,8 +931,9 @@ impl GitView {
         }
         self.log_loading = true;
         let generation = self.log_gen;
+        let only = self.graph_only.clone();
         Task::perform(
-            run_blocking(move || git_history::read_log(&root, skip, git_history::LOG_PAGE)),
+            run_blocking(move || git_files::read_log_of(&root, &only, skip, git_history::LOG_PAGE)),
             move |result| {
                 Msg::LogLoaded(
                     generation,
@@ -686,6 +959,181 @@ impl GitView {
             move |result| {
                 Msg::DetailLoaded(
                     generation,
+                    result.unwrap_or(Err(GitError::Failed(tr("Leitura interrompida").into()))),
+                )
+            },
+        )
+    }
+
+    pub(super) fn pull_request(&self, number: u64) -> Option<&PullRequest> {
+        self.prs
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(Option::as_ref)
+            .and_then(|prs| prs.iter().find(|p| p.number == number))
+    }
+
+    fn load_pull_requests(&mut self) -> Task<Msg> {
+        let Some(root) = self.root.clone() else {
+            return Task::none();
+        };
+        if self.prs_loading {
+            return Task::none();
+        }
+        self.prs_root = Some(root.clone());
+        self.prs_loading = true;
+        let request = root.clone();
+        Task::perform(
+            run_blocking(move || prs::fetch_pull_requests(&request)),
+            move |result| {
+                Msg::PullRequestsLoaded(
+                    root.clone(),
+                    result.unwrap_or(Err(tr("Leitura interrompida").to_string())),
+                )
+            },
+        )
+    }
+
+    /// Escolhe o commit do detalhe e le tudo dele de novo.
+    fn show_commit(&mut self, oid: String) -> Task<Msg> {
+        self.selected_commit = Some(oid.clone());
+        self.detail_file = None;
+        self.detail_diff = None;
+        self.detail_diffs = None;
+        self.collapsed_files.clear();
+        let tree = self.load_tree();
+        Task::batch([self.load_detail(oid), tree])
+    }
+
+    /// Le o que falta da aba aberta na tela do arquivo.
+    fn load_file(&mut self) -> Task<Msg> {
+        let Some(root) = self.root.clone() else {
+            return Task::none();
+        };
+        let Some(file) = &self.file else {
+            return Task::none();
+        };
+        let path = file.path.clone();
+        let rev = file.rev.clone();
+        let (tab, need_history, need_blame, selected) = (
+            file.tab,
+            file.commits.is_none(),
+            file.blame.is_none(),
+            file.selected,
+        );
+        self.file_gen += 1;
+        let generation = self.file_gen;
+        match tab {
+            FileTab::History if need_history => Task::perform(
+                run_blocking(move || git_files::file_history(&root, rev.as_deref(), &path)),
+                move |result| {
+                    Msg::FileHistoryLoaded(
+                        generation,
+                        result.unwrap_or(Err(GitError::Failed(tr("Leitura interrompida").into()))),
+                    )
+                },
+            ),
+            // Ja lido: rele so o diff do commit escolhido (a geracao mudou).
+            FileTab::History => match selected {
+                Some(i) => self.update(Msg::SelectFileCommit(i)),
+                None => Task::none(),
+            },
+            FileTab::Blame if need_blame => {
+                let head = self.refs.head_oid.clone();
+                Task::perform(
+                    run_blocking(move || {
+                        let rev = rev.or(head).ok_or_else(|| {
+                            GitError::Failed(tr("O repositório ainda não tem commits").into())
+                        })?;
+                        git_files::blame_at(&root, &rev, &path)
+                    }),
+                    move |result| {
+                        Msg::BlameLoaded(
+                            generation,
+                            result.unwrap_or(Err(GitError::Failed(
+                                tr("Leitura interrompida").into(),
+                            ))),
+                        )
+                    },
+                )
+            }
+            FileTab::Blame => Task::none(),
+        }
+    }
+
+    fn load_detail_diffs(&mut self) -> Task<Msg> {
+        let (Some(root), Some(detail), Some(files)) = (
+            self.root.clone(),
+            self.detail.clone(),
+            self.detail_files.clone(),
+        ) else {
+            return Task::none();
+        };
+        let generation = self.detail_gen;
+        Task::perform(
+            run_blocking(move || git_files::commit_diffs(&root, &detail, &files.files)),
+            move |result| Msg::DetailDiffsLoaded(generation, result.unwrap_or((Vec::new(), false))),
+        )
+    }
+
+    /// Le a arvore do commit escolhido, se a aba de arvore esta aberta e ela mudou.
+    fn load_tree(&mut self) -> Task<Msg> {
+        if self.detail_tab != DetailTab::Tree {
+            return Task::none();
+        }
+        let (Some(root), Some(oid)) = (self.root.clone(), self.selected_commit.clone()) else {
+            return Task::none();
+        };
+        if self.tree.as_ref().is_some_and(|t| t.oid == oid) {
+            return Task::none();
+        }
+        // Mantem as pastas abertas e o arquivo escolhido ao trocar de commit.
+        let (open_dirs, selected) = self
+            .tree
+            .take()
+            .map(|t| (t.open_dirs, t.selected))
+            .unwrap_or_default();
+        self.tree = Some(TreeState {
+            oid: oid.clone(),
+            loading: true,
+            open_dirs,
+            selected,
+            ..TreeState::default()
+        });
+        self.tree_gen += 1;
+        let generation = self.tree_gen;
+        Task::perform(
+            run_blocking(move || git_files::list_tree(&root, &oid)),
+            move |result| {
+                Msg::TreeLoaded(
+                    generation,
+                    result.unwrap_or(Err(GitError::Failed(tr("Leitura interrompida").into()))),
+                )
+            },
+        )
+    }
+
+    fn load_blob(&mut self) -> Task<Msg> {
+        let Some(root) = self.root.clone() else {
+            return Task::none();
+        };
+        let Some(tree) = &mut self.tree else {
+            return Task::none();
+        };
+        let Some(path) = tree.selected.clone() else {
+            return Task::none();
+        };
+        tree.content = None;
+        let oid = tree.oid.clone();
+        self.tree_gen += 1;
+        let generation = self.tree_gen;
+        let request = path.clone();
+        Task::perform(
+            run_blocking(move || git_files::read_blob(&root, &oid, &request)),
+            move |result| {
+                Msg::BlobLoaded(
+                    generation,
+                    path.clone(),
                     result.unwrap_or(Err(GitError::Failed(tr("Leitura interrompida").into()))),
                 )
             },
@@ -931,6 +1379,15 @@ impl GitView {
                 "Fazer rebase",
                 false,
             )),
+            Op::RemoveWorktree(path) => Some(c(
+                trf(
+                    "Remover a worktree {path}?",
+                    &[("path", &path.display().to_string())],
+                ),
+                tr("A pasta é apagada do disco. O git recusa se ela tiver alterações sem commit; a branch continua.").into(),
+                "Remover",
+                true,
+            )),
             Op::Finish { abort: true, op } => Some(c(
                 trf("Abortar: {op}?", &[("op", &tr(op.label()))]),
                 tr("O repositório volta para o estado de antes da operação.").into(),
@@ -968,6 +1425,8 @@ impl GitView {
             Msg::Noop => Task::none(),
             Msg::Refresh => {
                 self.log_key = None;
+                // Os pull requests sao relidos quando o snapshot chega.
+                self.prs_root = None;
                 self.load_snapshot()
             }
             Msg::Tick => {
@@ -1002,11 +1461,18 @@ impl GitView {
                 self.refs = snapshot.refs;
                 self.stashes = snapshot.stashes;
                 self.in_progress = snapshot.in_progress;
+                self.favorites = snapshot.favorites;
+                self.submodules = snapshot.submodules;
+                self.worktrees = snapshot.worktrees;
                 let mut tasks = Vec::new();
-                let key = refs_key(&self.refs);
+                let mut key = refs_key(&self.refs);
+                key.push_str(&self.graph_only.join(" "));
                 if self.log_key.as_ref() != Some(&key) {
                     self.log_key = Some(key);
                     tasks.push(self.load_log(0));
+                }
+                if self.prs_root.as_ref() != self.root.as_ref() {
+                    tasks.push(self.load_pull_requests());
                 }
                 let switched = self.reconcile_change();
                 if switched || (status_changed && self.selected_change.is_some()) {
@@ -1088,10 +1554,7 @@ impl GitView {
                 if self.selected_commit.as_ref() == Some(&oid) && self.detail.is_some() {
                     return Task::none();
                 }
-                self.selected_commit = Some(oid.clone());
-                self.detail_file = None;
-                self.detail_diff = None;
-                self.load_detail(oid)
+                self.show_commit(oid)
             }
             Msg::DetailLoaded(generation, result) => {
                 if generation != self.detail_gen {
@@ -1112,10 +1575,12 @@ impl GitView {
                         if !keep {
                             self.detail_file = first;
                         }
+                        let diffs = self.load_detail_diffs();
                         if self.detail_file.is_some() {
-                            return self.load_detail_diff();
+                            return Task::batch([diffs, self.load_detail_diff()]);
                         }
                         self.detail_diff = None;
+                        return diffs;
                     }
                     Err(err) => self.set_notice(err.to_string(), true),
                 }
@@ -1123,6 +1588,291 @@ impl GitView {
             }
             Msg::SetDetailTab(tab) => {
                 self.detail_tab = tab;
+                self.load_tree()
+            }
+            Msg::DetailDiffsLoaded(generation, diffs) => {
+                if generation == self.detail_gen {
+                    self.detail_diffs = Some(diffs);
+                }
+                Task::none()
+            }
+            Msg::ToggleCommitFile(path) => {
+                if !self.collapsed_files.remove(&path) {
+                    self.collapsed_files.insert(path);
+                }
+                Task::none()
+            }
+            Msg::SetDiffLayout(layout) => {
+                self.diff_layout = layout;
+                Task::none()
+            }
+            Msg::TreeLoaded(generation, result) => {
+                if generation != self.tree_gen {
+                    return Task::none();
+                }
+                let Some(tree) = &mut self.tree else {
+                    return Task::none();
+                };
+                tree.loading = false;
+                match result {
+                    Ok((paths, truncated)) => {
+                        tree.paths = paths;
+                        tree.truncated = truncated;
+                        tree.error = None;
+                        if tree.open_dirs.is_empty() {
+                            // Primeira vez: abre as pastas dos arquivos alterados no commit.
+                            if let Some(files) = &self.detail_files {
+                                for f in &files.files {
+                                    tree.open_dirs.extend(view::parent_dirs(&f.path));
+                                }
+                            }
+                        }
+                        let keep = tree
+                            .selected
+                            .as_ref()
+                            .is_some_and(|p| tree.paths.iter().any(|x| x == p));
+                        if !keep {
+                            tree.selected = self
+                                .detail_files
+                                .as_ref()
+                                .and_then(|f| {
+                                    f.files
+                                        .iter()
+                                        .find(|f| tree.paths.contains(&f.path))
+                                        .map(|f| f.path.clone())
+                                })
+                                .or_else(|| tree.paths.first().cloned());
+                        }
+                        if let Some(path) = tree.selected.clone() {
+                            tree.open_dirs.extend(view::parent_dirs(&path));
+                        }
+                        return self.load_blob();
+                    }
+                    Err(err) => tree.error = Some(err),
+                }
+                Task::none()
+            }
+            Msg::ToggleTreeDir(dir) => {
+                if let Some(tree) = &mut self.tree {
+                    if !tree.open_dirs.remove(&dir) {
+                        tree.open_dirs.insert(dir);
+                    }
+                }
+                Task::none()
+            }
+            Msg::SelectTreeFile(path) => {
+                if let Some(tree) = &mut self.tree {
+                    if tree.selected.as_ref() == Some(&path) {
+                        return Task::none();
+                    }
+                    tree.selected = Some(path);
+                }
+                self.load_blob()
+            }
+            Msg::OpenFile { path, rev, tab } => {
+                let back = match self.mode {
+                    Mode::File => self.file.as_ref().map_or(Mode::History, |f| f.back),
+                    other => other,
+                };
+                self.file = Some(FileState {
+                    path,
+                    rev,
+                    tab,
+                    back,
+                    commits: None,
+                    selected: None,
+                    diff: None,
+                    blame: None,
+                });
+                self.mode = Mode::File;
+                self.side_item = None;
+                self.load_file()
+            }
+            Msg::CloseFile => {
+                if let Some(file) = self.file.take() {
+                    self.mode = file.back;
+                }
+                Task::none()
+            }
+            Msg::SetFileTab(tab) => {
+                if let Some(file) = &mut self.file {
+                    file.tab = tab;
+                }
+                self.load_file()
+            }
+            Msg::FileHistoryLoaded(generation, result) => {
+                if generation != self.file_gen {
+                    return Task::none();
+                }
+                let Some(file) = &mut self.file else {
+                    return Task::none();
+                };
+                let first = result.as_ref().is_ok_and(|c| !c.is_empty());
+                file.commits = Some(result);
+                if first && file.selected.is_none() {
+                    return self.update(Msg::SelectFileCommit(0));
+                }
+                Task::none()
+            }
+            Msg::SelectFileCommit(index) => {
+                let Some(root) = self.root.clone() else {
+                    return Task::none();
+                };
+                let Some(file) = &mut self.file else {
+                    return Task::none();
+                };
+                let Some(item) = file
+                    .commits
+                    .as_ref()
+                    .and_then(|c| c.as_ref().ok())
+                    .and_then(|c| c.get(index))
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                file.selected = Some(index);
+                file.diff = None;
+                self.file_gen += 1;
+                let generation = self.file_gen;
+                Task::perform(
+                    run_blocking(move || git_files::file_commit_diff(&root, &item)),
+                    move |result| {
+                        Msg::FileDiffLoaded(
+                            generation,
+                            result.unwrap_or(Err(GitError::Failed(
+                                tr("Leitura interrompida").into(),
+                            ))),
+                        )
+                    },
+                )
+            }
+            Msg::FileDiffLoaded(generation, result) => {
+                if generation == self.file_gen {
+                    if let Some(file) = &mut self.file {
+                        file.diff = Some(result);
+                    }
+                }
+                Task::none()
+            }
+            Msg::BlameLoaded(generation, result) => {
+                if generation == self.file_gen {
+                    if let Some(file) = &mut self.file {
+                        file.blame = Some(result);
+                    }
+                }
+                Task::none()
+            }
+            Msg::GotoCommit(oid) => {
+                self.mode = Mode::History;
+                match self.commits.iter().position(|c| c.oid == oid) {
+                    Some(i) => {
+                        let scroll = scrollable::scroll_to(
+                            commit_list_id(),
+                            scrollable::AbsoluteOffset {
+                                x: 0.0,
+                                y: (i as f32 * ROW_HEIGHT - ROW_HEIGHT * 4.0).max(0.0),
+                            },
+                        );
+                        let select = if self.selected_commit.as_ref() != Some(&oid) {
+                            self.show_commit(oid)
+                        } else {
+                            Task::none()
+                        };
+                        Task::batch([scroll, select])
+                    }
+                    None => self.show_commit(oid),
+                }
+            }
+            Msg::SidePress(item) => {
+                self.drag =
+                    matches!(item, SideItem::Local(_) | SideItem::Remote(_)).then(|| item.clone());
+                self.drag_over = None;
+                self.update(Msg::SelectSide(item))
+            }
+            Msg::SideRelease(target) => {
+                let source = self.drag.take();
+                self.drag_over = None;
+                if let (Some(source), SideItem::Local(target)) = (source, &target) {
+                    let source = match source {
+                        SideItem::Local(name) | SideItem::Remote(name) => name,
+                        _ => return Task::none(),
+                    };
+                    if &source != target && self.busy.is_none() {
+                        self.dialog = Some(Dialog::Drop {
+                            source,
+                            target: target.clone(),
+                        });
+                    }
+                }
+                Task::none()
+            }
+            Msg::SideHover(item, entered) => {
+                if entered {
+                    if self.drag.is_some() {
+                        self.drag_over = Some(item.clone());
+                    }
+                    self.hover_side = Some(item);
+                } else {
+                    if self.hover_side.as_ref() == Some(&item) {
+                        self.hover_side = None;
+                    }
+                    if self.drag_over.as_ref() == Some(&item) {
+                        self.drag_over = None;
+                    }
+                }
+                Task::none()
+            }
+            Msg::DragEnd => {
+                self.drag = None;
+                self.drag_over = None;
+                self.rebase_drag = None;
+                Task::none()
+            }
+            Msg::RebaseDragStart(index) => {
+                self.rebase_drag = Some(index);
+                Task::none()
+            }
+            Msg::RebaseDragOver(target) => {
+                if let (Some(from), Some(Dialog::Rebase { steps, .. })) =
+                    (self.rebase_drag, &mut self.dialog)
+                {
+                    if from != target && from < steps.len() && target < steps.len() {
+                        let step = steps.remove(from);
+                        steps.insert(target, step);
+                        self.rebase_drag = Some(target);
+                    }
+                }
+                Task::none()
+            }
+            Msg::PullRequestsLoaded(root, result) => {
+                if self.root.as_ref() == Some(&root) {
+                    self.prs_loading = false;
+                    self.prs = Some(result);
+                }
+                Task::none()
+            }
+            Msg::OpenUrl(url) => {
+                if let Err(err) = crate::links::open_url(&url, true) {
+                    self.set_notice(err, true);
+                }
+                Task::none()
+            }
+            Msg::GraphOnly(refs) => {
+                self.graph_only = refs;
+                self.mode = Mode::History;
+                self.log_key = None;
+                self.commits.clear();
+                self.graph.clear();
+                self.load_snapshot()
+            }
+            Msg::BlobLoaded(generation, path, result) => {
+                if generation == self.tree_gen {
+                    if let Some(tree) = &mut self.tree {
+                        if tree.selected.as_ref() == Some(&path) {
+                            tree.content = Some(result);
+                        }
+                    }
+                }
                 Task::none()
             }
             Msg::SelectDetailFile(path, orig) => {
@@ -1206,6 +1956,9 @@ impl GitView {
                         .iter()
                         .find(|s| &s.selector == sel)
                         .map(|s| s.oid.clone()),
+                    SideItem::Submodule(_) | SideItem::Worktree(_) | SideItem::PullRequest(_) => {
+                        None
+                    }
                 };
                 self.side_item = if self.side_item.as_ref() == Some(&item) && !double {
                     None
@@ -1218,9 +1971,7 @@ impl GitView {
                 self.mode = Mode::History;
                 if matches!(item, SideItem::Stash(_)) {
                     // Stash nao esta no historico: mostra so o detalhe.
-                    self.selected_commit = Some(oid.clone());
-                    self.detail_file = None;
-                    return self.load_detail(oid);
+                    return self.show_commit(oid);
                 }
                 match self.commits.iter().position(|c| c.oid == oid) {
                     Some(i) => {
@@ -1232,9 +1983,7 @@ impl GitView {
                             },
                         );
                         let select = if self.selected_commit.as_ref() != Some(&oid) {
-                            self.selected_commit = Some(oid.clone());
-                            self.detail_file = None;
-                            self.load_detail(oid)
+                            self.show_commit(oid)
                         } else {
                             Task::none()
                         };
@@ -1283,12 +2032,8 @@ impl GitView {
                             .as_ref()
                             .is_some_and(|m| m.path == path && m.file == file);
                         if !same {
-                            let n = file.conflict_count();
-                            self.merge = Some(MergeState {
-                                path,
-                                file,
-                                choices: vec![None; n],
-                            });
+                            self.merge_editors.clear();
+                            self.merge = Some(MergeState::new(path, file));
                         }
                     }
                     Err(_) => self.merge = None,
@@ -1297,8 +2042,11 @@ impl GitView {
             }
             Msg::ChooseConflict(index, choice) => {
                 if let Some(merge) = &mut self.merge {
+                    // Escolher um lado troca o texto digitado pela escolha.
+                    let typed = merge.custom.get_mut(index).and_then(Option::take).is_some();
+                    self.merge_editors.remove(&index);
                     if let Some(slot) = merge.choices.get_mut(index) {
-                        *slot = if *slot == Some(choice) {
+                        *slot = if *slot == Some(choice) && !typed {
                             None
                         } else {
                             Some(choice)
@@ -1310,6 +2058,41 @@ impl GitView {
             Msg::ChooseAll(choice) => {
                 if let Some(merge) = &mut self.merge {
                     merge.choices.iter_mut().for_each(|c| *c = Some(choice));
+                    merge.custom.iter_mut().for_each(|c| *c = None);
+                    self.merge_editors.clear();
+                }
+                Task::none()
+            }
+            Msg::EditConflict(index) => {
+                let Some(merge) = &mut self.merge else {
+                    return Task::none();
+                };
+                if index >= merge.choices.len() || self.merge_editors.contains_key(&index) {
+                    return Task::none();
+                }
+                // Comeca do que ja esta no resultado; sem escolha, das duas versoes.
+                let start = merge.result_lines(index).unwrap_or_else(|| {
+                    merge
+                        .file
+                        .conflicts()
+                        .nth(index)
+                        .map(|c| c.lines_for(Choice::OursThenTheirs))
+                        .unwrap_or_default()
+                });
+                let text = start.join("\n");
+                merge.custom[index] = Some(format!("{text}\n"));
+                self.merge_editors
+                    .insert(index, text_editor::Content::with_text(&text));
+                Task::none()
+            }
+            Msg::ConflictEdit(index, action) => {
+                if let (Some(merge), Some(editor)) =
+                    (&mut self.merge, self.merge_editors.get_mut(&index))
+                {
+                    editor.perform(action);
+                    if let Some(slot) = merge.custom.get_mut(index) {
+                        *slot = Some(editor.text());
+                    }
                 }
                 Task::none()
             }
@@ -1319,7 +2102,7 @@ impl GitView {
                 };
                 let op = Op::SaveResolution {
                     path: merge.path.clone(),
-                    content: merge.file.resolve(&merge.choices),
+                    content: merge.resolved_text(),
                 };
                 self.update(Msg::Run(op))
             }
@@ -1512,6 +2295,7 @@ impl GitView {
                         }
                         if matches!(op, Op::SaveResolution { .. } | Op::Resolve { .. }) {
                             self.merge = None;
+                            self.merge_editors.clear();
                         }
                         if matches!(
                             op,
@@ -1519,6 +2303,7 @@ impl GitView {
                                 | Op::DeleteRemoteBranch(_)
                                 | Op::DeleteTag(_)
                                 | Op::StashDrop(_)
+                                | Op::RemoveWorktree(_)
                         ) {
                             self.side_item = None;
                         }
@@ -1548,6 +2333,9 @@ impl GitView {
                 }
                 if op.changes_history() {
                     self.log_key = None;
+                }
+                if matches!(op, Op::Fetch | Op::Push { .. }) {
+                    self.prs_root = None;
                 }
                 self.load_snapshot()
             }
@@ -1608,7 +2396,7 @@ impl GitView {
                         return self.update(Msg::Run(confirm.op));
                     }
                     Dialog::Secrets(_) => return self.update(Msg::CommitAnyway),
-                    Dialog::Reset(_) => return Task::none(),
+                    Dialog::Reset(_) | Dialog::Drop { .. } => return Task::none(),
                     Dialog::Rebase { base, steps } => {
                         if git_rebase::validate_steps(&steps).is_some() {
                             self.dialog = Some(Dialog::Rebase { base, steps });
@@ -1628,6 +2416,7 @@ impl GitView {
             },
             Msg::CloseDialog => {
                 self.dialog = None;
+                self.rebase_drag = None;
                 Task::none()
             }
             Msg::DismissNotice => {
@@ -1646,6 +2435,27 @@ impl GitView {
         } else {
             format!("{}\n\n{}", self.summary.trim(), body)
         }
+    }
+
+    /// Por que o commit ainda nao pode ser feito, ja traduzido, ou `None`.
+    pub fn commit_blocked_reason(&self) -> Option<&'static str> {
+        if self.busy.is_some() {
+            return None;
+        }
+        if self.in_progress == Some(InProgress::Rebase) {
+            return Some(tr("Termine o rebase para fazer commit"));
+        }
+        let staged = self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.staged().next().is_some());
+        if !staged && !(self.amend && self.has_head()) {
+            return Some(tr("Prepare arquivos, trechos ou linhas para o commit"));
+        }
+        if self.summary.trim().is_empty() {
+            return Some(tr("Escreva um resumo para o commit"));
+        }
+        None
     }
 
     pub fn can_commit(&self) -> bool {
@@ -1760,11 +2570,7 @@ mod tests {
                 orig_path: None,
                 side: DiffSide::Unstaged,
             }),
-            merge: Some(MergeState {
-                path: "f".into(),
-                file,
-                choices: vec![None, None],
-            }),
+            merge: Some(MergeState::new("f".into(), file)),
             ..GitView::default()
         };
         let _ = view.update(Msg::ChooseConflict(0, Choice::Ours));
@@ -1775,7 +2581,119 @@ mod tests {
         let _ = view.update(Msg::ChooseAll(Choice::Theirs));
         let merge = view.merge.as_ref().unwrap();
         assert!(merge.complete());
-        assert_eq!(merge.file.resolve(&merge.choices), "b\nmeio\nd\n");
+        assert_eq!(merge.resolved_text(), "b\nmeio\nd\n");
+    }
+
+    #[test]
+    fn typed_result_wins_until_a_side_is_picked() {
+        let file = git_conflict::parse_conflicts(
+            "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\nmeio\n<<<<<<< HEAD\nc\n=======\nd\n>>>>>>> x\n",
+        );
+        let mut view = GitView {
+            merge: Some(MergeState::new("f".into(), file)),
+            ..GitView::default()
+        };
+        // Editar sem escolha comeca com as duas versoes.
+        let _ = view.update(Msg::EditConflict(0));
+        let merge = view.merge.as_ref().unwrap();
+        assert_eq!(merge.result_lines(0), Some(vec!["a".into(), "b".into()]));
+        assert_eq!(merge.chosen(), 1);
+        let _ = view.update(Msg::ConflictEdit(
+            0,
+            text_editor::Action::Edit(text_editor::Edit::Insert('z')),
+        ));
+        let _ = view.update(Msg::ChooseConflict(1, Choice::Theirs));
+        let merge = view.merge.as_ref().unwrap();
+        assert!(merge.complete());
+        assert_eq!(merge.resolved_text(), "za\nb\nmeio\nd\n");
+        // Escolher um lado descarta o texto digitado.
+        let _ = view.update(Msg::ChooseConflict(0, Choice::Ours));
+        let merge = view.merge.as_ref().unwrap();
+        assert_eq!(merge.resolved_text(), "a\nmeio\nd\n");
+        assert!(view.merge_editors.is_empty());
+    }
+
+    #[test]
+    fn graph_filter_and_file_view_switch_modes() {
+        let mut view = GitView {
+            log_key: Some("x".into()),
+            ..GitView::default()
+        };
+        let _ = view.update(Msg::GraphOnly(vec!["refs/heads/main".into()]));
+        assert_eq!(view.graph_only, vec!["refs/heads/main".to_string()]);
+        assert_eq!(view.log_key, None);
+        assert_eq!(view.mode, Mode::History);
+        let _ = view.update(Msg::OpenFile {
+            path: "src/a.rs".into(),
+            rev: None,
+            tab: FileTab::Blame,
+        });
+        assert_eq!(view.mode, Mode::File);
+        let _ = view.update(Msg::CloseFile);
+        assert_eq!(view.mode, Mode::History);
+        assert!(view.file.is_none());
+    }
+
+    #[test]
+    fn dropping_a_branch_on_another_asks_what_to_do() {
+        let mut view = GitView::default();
+        let _ = view.update(Msg::SidePress(SideItem::Remote("origin/x".into())));
+        let _ = view.update(Msg::SideHover(SideItem::Local("main".into()), true));
+        assert_eq!(view.drag_over, Some(SideItem::Local("main".into())));
+        let _ = view.update(Msg::SideRelease(SideItem::Local("main".into())));
+        assert_eq!(
+            view.dialog,
+            Some(Dialog::Drop {
+                source: "origin/x".into(),
+                target: "main".into(),
+            })
+        );
+        assert!(view.drag.is_none());
+        // Soltar na mesma branch ou numa remota nao abre nada.
+        view.dialog = None;
+        let _ = view.update(Msg::SidePress(SideItem::Local("main".into())));
+        let _ = view.update(Msg::SideRelease(SideItem::Local("main".into())));
+        let _ = view.update(Msg::SidePress(SideItem::Local("main".into())));
+        let _ = view.update(Msg::SideRelease(SideItem::Remote("origin/x".into())));
+        assert!(view.dialog.is_none());
+    }
+
+    #[test]
+    fn dragging_a_rebase_step_moves_it() {
+        let step = |oid: &str| RebaseStep {
+            oid: oid.into(),
+            subject: oid.into(),
+            message: oid.into(),
+            action: RebaseAction::Pick,
+        };
+        let mut view = GitView {
+            dialog: Some(Dialog::Rebase {
+                base: "aaaa".into(),
+                steps: vec![step("a"), step("b"), step("c")],
+            }),
+            ..GitView::default()
+        };
+        let _ = view.update(Msg::RebaseDragStart(2));
+        let _ = view.update(Msg::RebaseDragOver(1));
+        let _ = view.update(Msg::RebaseDragOver(0));
+        let _ = view.update(Msg::DragEnd);
+        let _ = view.update(Msg::RebaseDragOver(2));
+        let Some(Dialog::Rebase { steps, .. }) = &view.dialog else {
+            panic!("rebase fechou");
+        };
+        let order: Vec<&str> = steps.iter().map(|s| s.oid.as_str()).collect();
+        assert_eq!(order, vec!["c", "a", "b"]);
+    }
+
+    #[test]
+    fn commit_reason_explains_the_disabled_button() {
+        let mut view = GitView::default();
+        assert!(view.commit_blocked_reason().is_some());
+        view.summary = "Arruma".into();
+        view.amend = true;
+        view.refs.head_oid = Some("abc".into());
+        assert_eq!(view.commit_blocked_reason(), None);
+        assert!(view.can_commit());
     }
 
     #[test]

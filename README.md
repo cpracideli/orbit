@@ -52,7 +52,7 @@ Every command becomes a block with its folder, duration and exit code. Copy, rer
 <td width="33%" valign="top">
 
 ### One window for the whole project
-File explorer, editor with previews and LSP, Git panel, Obsidian notes, global search and a browser sit next to your terminals.
+File explorer, editor with previews and LSP, a full Git client, Obsidian notes, global search and a browser sit next to your terminals.
 
 </td>
 <td width="33%" valign="top">
@@ -109,6 +109,7 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 - **Timeline view** of the same run, so the slow step stands out.
 - **Model orchestrator**: AUTO mode splits a task into subtasks that run up to three at a time in isolated worktrees, with an optional advisor that reviews the plan.
 - **Voice** (`Ctrl+Shift+M`) for the agents that support it, named environment profiles, and Claude defaults for model, advisor and permissions.
+- **Claude costs and usage**: on a subscription, the share used of the 5-hour and weekly windows and when each resets; on the API (Anthropic, Microsoft Foundry, Bedrock, Vertex), the cost per tab, day, 7 and 30 days. Shown in the Claude tab status bar and in a "Costs and usage" screen with session history and CSV export.
 
 <img src="docs/images/readme/agent-timeline.png" alt="Timeline of the same run, with one bar per tool and the subagent's steps nested under it" width="100%">
 
@@ -123,6 +124,7 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 - Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
 - Environment profiles in Settings > Agents > Environment variables: named profiles (including a Microsoft Foundry template for Claude Code) applied to every terminal, agent tab, orchestrator run, and Block AI opened afterwards; switch with `Ctrl+K` > "Environment: ...". Secret values stay out of `config.toml` (Credential Manager, secret-tool, or a 0600 file) and are shown masked.
 - Agent voice: a microphone in the status bar (`Ctrl+Shift+M`) holds to dictate in Claude Code, toggles `/voice` in Codex, and uses F6/F5 in Antigravity. Gemini has no voice mode.
+- Claude costs and usage: read from the same data as `/usage` through the Claude Code status line (your own status line keeps showing); without it, cost is estimated from tokens with the price table. Settings > Agents > "Costs and usage" picks Automatic, Subscription or API, or turns reading off. Open the screen from `Ctrl+K` or by clicking the status bar.
 - Live flow panel beside Claude tabs (`Ctrl+Shift+L`): a left-to-right tree of each request, its tools, subagents, and answer in typed cards, plus the same tree as a timeline, with step details, Live/Errors filters, tool grouping, zoom, fit to screen, and full screen, read live from the local transcript.
 - Claude defaults in Settings > Agents (`[claude_defaults]` in `config.toml`): skip permissions, default model, and `--advisor` model for new and restored Claude tabs; the per-tab model choice wins.
 
@@ -178,11 +180,11 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 
 ### Everything you need beside the terminal
 
-<img src="docs/images/readme/git-panel.png" alt="Git panel showing staged and changed files on a feature branch, with the diff of a new file" width="100%">
+<img src="docs/images/readme/git-area.png" alt="Git area with branches in folders, remotes, tags and stashes on the left, a colored branch graph with branch and tag labels, and the selected commit's details below" width="100%">
 
+- **Git area** (Git item in the side rail, or `Ctrl+K` > "Git area"): a full-screen Git view in its own tab with a colored branch graph, branches in folders, remotes, tags and stashes, commit details with the diff of every file and a browsable file tree at that commit, unified or side-by-side diffs, staging by file, hunk or single lines, fetch, pull (merge or rebase), push (force only with lease), stash, cherry-pick, revert, reset, interactive rebase (keep, reword, squash, fixup, drop and reorder commits by dragging, without an editor), drag a branch onto another to merge or rebase, file history and blame, favorite branches and a graph filtered to one branch or the favorites, submodules, worktrees and the repository's open GitHub pull requests in the sidebar, and conflict handling with Continue and Abort plus a three-column merge editor (mine, result, theirs) where the result can also be typed by hand. The commit button says what is missing while it is off, and the summary has a character counter. Anything that discards work asks first.
 - **Git panel** (`Ctrl+Shift+G`): status, staging, commits, branches, worktrees, diffs against any branch, review of agent changes and a guard that warns before you commit a secret.
-- **Git area** (Git item in the side rail, or `Ctrl+K` > "Git area"): a full-screen Git view in its own tab with a colored branch graph, branches in folders, remotes, tags and stashes, commit details, staging by file, hunk or single lines, fetch, pull (merge or rebase), push (force only with lease), stash, cherry-pick, revert, reset, interactive rebase (keep, reword, squash, fixup, drop and reorder commits without an editor), and conflict handling with Continue and Abort plus a three-column merge editor (mine, result, theirs). Anything that discards work asks first.
-- **Editor** with syntax highlighting, find and replace, Git Blame, LSP diagnostics and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
+- **Editor** with syntax highlighting, find and replace, protection against overwriting changes made outside Orbit (an agent, Git or another editor), Git Blame, LSP diagnostics (the language server only starts in a folder you trust, since it runs the project's own code) and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
 - **Notes** from your Obsidian vault, with wikilinks, backlinks and shell blocks you can run from the note.
 - **Global search** (`Ctrl+Shift+F`) across files, notes and past command blocks.
 - **Integrated browser** (`Ctrl+Shift+O`), an Azure DevOps sprint panel and smart links for work items, issues and PRs.
@@ -192,7 +194,7 @@ All builds are on the [Releases](https://github.com/cpracideli/orbit/releases) p
 
 - Lazy-loaded file explorer (`Ctrl+B`) with CRUD, OS trash, per-file Git status, and inline create/rename.
 - Integrated Git panel (`Ctrl+Shift+G`) with status, path filter, collapsible test and generated files (`*_test.*`, `*.test.*`, `*.spec.*`, `tests/`, lockfiles, `*.snap`, persisted via `git_collapse_generated`), diff scope selector (Changes, Staged, Uncommitted, and Against `<branch>` with automatic base branch resolution), staging, commits, branches, worktrees, agent diff review, and a pre-commit secret guard that scans staged added lines for PATs, tokens, passwords, and URL credentials with inline masked warnings ("Review" / "Commit anyway").
-- Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find and replace (`Ctrl+F`, with a collapsible replace row, case sensitivity, Replace / Replace all with match count, and single-step `Ctrl+Z` undo), smart Markdown link paste (`Ctrl+V` with a URL over a single-line selection in `.md`/`.markdown` files creates `[text](url)` with one-step `Ctrl+Z` undo; `Ctrl+Shift+V` pastes plain text), on-demand Git Blame (`Ctrl+K` > "Alternar Git Blame", off by default; displays cursor-line author, relative age, short hash, and commit summary in the editor header with click-to-copy full hash), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, vector SVG preview (live buffer, zoom controls, light/dark backdrop), image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed.
+- Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find and replace (`Ctrl+F`, with a collapsible replace row, case sensitivity, Replace / Replace all with match count, and single-step `Ctrl+Z` undo), smart Markdown link paste (`Ctrl+V` with a URL over a single-line selection in `.md`/`.markdown` files creates `[text](url)` with one-step `Ctrl+Z` undo; `Ctrl+Shift+V` pastes plain text), on-demand Git Blame (`Ctrl+K` > "Alternar Git Blame", off by default; displays cursor-line author, relative age, short hash, and commit summary in the editor header with click-to-copy full hash), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, vector SVG preview (live buffer, zoom controls, light/dark backdrop), image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed; the first time in a folder Orbit asks before starting it (Trust / Not now, saved in `lsp_trusted_folders` and valid for subfolders). Typing and find stay responsive in large files.
 - Open in VS Code or Cursor: the palette has "Abrir pasta no VS Code" / "Abrir pasta no Cursor" for the current folder, the file submenu (`Tab` on a file in `Ctrl+K`) opens the file at its line, and the Files panel footer opens the selected item in the first one installed. Orbit uses the editor's `code` / `cursor` command when it finds it, and the `vscode://` / `cursor://` address otherwise.
 - `Ctrl+click` on `path:line[:col]` in terminal output opens the file at that line.
 
@@ -306,7 +308,7 @@ Shortcuts can be changed in Settings > Shortcuts, which warns about conflicts.
 - **Links in the editor**: Iced's `text_editor` cannot underline inline alongside syntax highlighting; `Ctrl+click` at the cursor still opens links. Underlines appear in the terminal.
 - **Integrated browser**: on Windows (WebView2) and Linux (WebKitGTK) it is a dedicated window rather than an embedded view; macOS uses the OS default browser. Linux builds need `libwebkit2gtk-4.1-dev` and `libgtk-3-dev`.
 - **Notes**: `[[note#section]]` shows a section indicator instead of scrolling to the heading, and vaults refresh on open, save, or manual refresh rather than through a file watcher.
-- **Auto-update**: in-app install covers Windows and the Linux AppImage/binary; `.deb` and `.rpm` installs (or binaries without write permission) are updated by downloading the new package.
+- **Auto-update**: in-app install covers Windows and the Linux AppImage/binary and only installs a download whose SHA-256 matches the one GitHub publishes for the release asset; `.deb` and `.rpm` installs (or binaries without write permission) are updated by downloading the new package.
 - **Window opacity**: not available on Windows (the graphics backend only offers opaque windows there); on Linux it needs a window compositor.
 - **Font ligatures**: Iced 0.13 splits text at Unicode line-break opportunities before shaping, so `=>`, `<=`, `>=`, `==`, and `===` join, but `!=`, `->`, and `|>` stay separate.
 - **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
@@ -344,6 +346,7 @@ orbit/
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   └── THEMES.md               # TOML theme format and hot-reload guide
 ├── packaging/                  # Linux AppImage packaging script
+├── vendor/iced_graphics/       # Patched iced_graphics 0.13 (software renderer fix, via [patch.crates-io])
 └── .github/workflows/ci.yml    # Format, Clippy, tests, Windows/Linux builds, releases
 ```
 

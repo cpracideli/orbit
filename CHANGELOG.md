@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-19
+
+### Security
+- **Servidor de linguagem so liga em pasta confiavel**: abrir um arquivo numa pasta nova nao liga mais na hora o rust-analyzer, typescript-language-server, pyright e afins, que rodam codigo do proprio projeto. A barra do editor pergunta "Ligar a analise de codigo nesta pasta?" com Confiar e Agora nao; a confianca fica em `lsp_trusted_folders` no `config.toml` e vale para as subpastas. Na primeira vez depois de atualizar, cada pasta pergunta uma vez.
+
+### Changed
+- **Editor mais rapido em arquivos grandes**: saber se a aba tem alteracoes nao monta mais o texto inteiro a cada tecla, e a busca (`Ctrl+F`) usa as linhas direto do editor, com caminho rapido sem alocacao para texto sem acento.
+
+## [0.75.0] - 2026-12-19
+
+### Added
+- **Submodulos, worktrees e pull requests na area de Git**: a barra lateral mostra os submodulos (com rotulo quando nao foram baixados, estao em outro commit ou tem conflito, e "Baixar ou atualizar"), as worktrees (abrir terminal, copiar caminho, remover com confirmacao) e os pull requests abertos do GitHub (pelo `gh` ou pela API REST), com abrir no GitHub, checkout e filtro do grafo. Os PRs sao so leitura.
+
+### Security
+- **Atualizacao automatica confere o SHA-256**: o Orbit calcula o SHA-256 do arquivo baixado e so instala se bater com o codigo que o GitHub publica para o arquivo da release; se nao bater, apaga o arquivo e avisa. Release sem esse codigo nao instala sozinha: o aviso leva a pagina da release.
+
+## [0.74.0] - 2026-12-19
+
+### Added
+- **Historico e blame de arquivo na area de Git**: no cabecalho do arquivo (alteracoes locais, commit e arvore de arquivos), um botao abre os commits que mexeram naquele arquivo e outro mostra quem escreveu cada linha; um clique leva ao commit no historico.
+- **Branches favoritas**: marcar pelo menu da branch; ficam numa secao com estrela no topo da barra lateral e sao guardadas no `.git/config` do repositorio.
+- **Grafo de uma branch so**: "Mostrar so esta no grafo" ou so as favoritas, com um botao no cabecalho do historico para voltar a mostrar todas.
+- **Arrastar branch para mesclar ou fazer rebase**: solte uma branch (local ou remota) numa branch local e escolha entre mesclar ou fazer rebase; se o destino nao e a branch atual, o Orbit faz checkout antes.
+- **Reordenar o rebase interativo arrastando**: cada commit ganha uma alca para mudar de lugar; as setas continuam funcionando.
+
+### Fixed
+- Diff lado a lado: quando uma linha longa quebra so de um lado, o outro lado acompanha a altura.
+
+## [0.73.0] - 2026-12-19
+
+### Added
+- **Diff no detalhe do commit na area de Git**: a aba Commit mostra, depois da mensagem, o diff de cada arquivo um embaixo do outro; um clique no cabecalho recolhe ou abre o arquivo. Commits muito grandes mostram os primeiros 60 arquivos (ou cerca de 6 mil linhas) e avisam que o resto esta em Alteracoes.
+- **Arvore de arquivos do commit**: nova aba com todos os arquivos do repositorio naquela versao, com os alterados em destaque; clicar num arquivo mostra o conteudo dele naquela versao, com numeros de linha. Pastas abertas e arquivo escolhido continuam ao trocar de commit.
+- **Diff lado a lado**: um botao no cabecalho do diff alterna entre unificado e lado a lado, nas alteracoes locais, na aba Alteracoes e na aba Commit; nas alteracoes locais ainda da para escolher linhas para preparar, tirar ou descartar.
+
+### Changed
+- O cabecalho do commit ficou mais baixo (SHA e pais na mesma linha) para sobrar espaco para o diff.
+
+### Fixed
+- Agentes instalados pelo npm no Windows (Claude, Codex, Gemini) abrem sem passar pelo `cmd /C`: a linha de status no `--settings`, prompts com quebra de linha e nomes de arquivo com `&` ou `%` nao quebram mais a aba nem viram comando.
+
+### Security
+- Enderecos `orbit://` com pasta de rede (`\\servidor\pasta`) sao recusados, para que um link de pagina nao faca o Windows se conectar ao servidor e entregar o hash NTLM.
+
+## [0.72.0] - 2026-12-19
+
+### Added
+- **Resultado do conflito editavel na area de Git**: no conflito em tres colunas, "Editar" abre o resultado num editor, comecando pela escolha feita ou pelas duas versoes juntas. O texto digitado conta como resolvido e e o que vai para o arquivo; escolher um lado depois troca o texto pela escolha.
+- **Botao de commit explica o que falta**: desligado, fica cinza com borda e diz embaixo o motivo (preparar arquivos, escrever o resumo ou terminar o rebase). O resumo ganha contador de caracteres (aviso acima de 50, perigo acima de 72).
+
+### Changed
+- Area de Git: o fetch se chama "Fetch" tambem em portugues, cada botao da barra de cima tem dica ao passar o mouse e a caixa do historico vira "Filtrar por mensagem, autor ou hash".
+- Rotulos do painel de fluxo sem caixa alta.
+
+### Fixed
+- **Editor nao apaga mais mudancas feitas fora do Orbit**: ao salvar, se o arquivo mudou no disco (agente, Git ou outro editor), o Orbit avisa e so grava no segundo `Ctrl+S`. Uma aba sem alteracoes proprias recarrega sozinha o arquivo novo.
+- O Orbit nao fecha mais ao trocar ou abrir abas em maquinas sem placa de video (acesso remoto, maquina virtual): o renderizador por software ordenava regioes de redesenho invalidas e entrava em panico.
+
+## [0.71.0] - 2026-12-19
+
+### Added
+- **Custos e uso do Claude**: o Orbit registra o custo de cada sessao do Claude Code e mostra, para quem usa assinatura (Pro, Max, Ultra), o percentual usado da janela de 5 horas e da semana, com o horario em que cada uma reinicia; para quem usa a API da Anthropic, o Microsoft Foundry, o Bedrock ou o Vertex, mostra o custo da aba, do dia, de 7 e de 30 dias. O dado e o mesmo do `/usage`, lido pela linha de status do Claude Code (uma linha de status sua continua aparecendo); sem ele, o custo e estimado pelos tokens com a tabela de precos. Fica na barra de status da aba do Claude e na tela "Custos e uso" (paleta ou clique na barra), com historico das sessoes, exportar CSV e limpar. Configuracoes > Agentes > "Custos e uso" escolhe Automatico, Assinatura ou API e desliga a leitura.
+
+### Fixed
+- Area de Git em ingles: o botao de fetch dizia "Search" e o de recarregar dizia "Update"; agora sao "Fetch" e "Reload", ao lado de "Pull" e "Push". Em portugues o botao de recarregar passa a se chamar "Recarregar".
+
 ## [0.70.0] - 2026-12-18
 
 ### Added
