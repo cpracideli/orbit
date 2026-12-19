@@ -161,6 +161,8 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --package orbit
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info # TEMP diagnostico
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v6
