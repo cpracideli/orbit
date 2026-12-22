@@ -3200,6 +3200,8 @@ impl OrbitApp {
                 }
             }
             Message::ConfigWatchReady(tx) => {
+                // Confere uma vez o que mudou antes de o aviso estar ligado.
+                let _ = tx.unbounded_send(());
                 self.config_watcher.set_waker(move || {
                     let _ = tx.unbounded_send(());
                 });
@@ -19117,8 +19119,6 @@ impl OrbitApp {
         self.clear_seen_bells();
     }
 
-    /// Depois de cada mensagem: a aba ativa vai para o topo da ordem de uso do workspace
-    /// (menos durante o alternador, para a lista nao mudar enquanto se escolhe).
     /// Fecha o que ficou sem dono (janela destacada ou painel flutuante de uma aba que não
     /// existe mais). Barato: roda depois de cada mensagem.
     pub fn prune_orphans(&mut self) -> Task<Message> {
@@ -19126,6 +19126,8 @@ impl OrbitApp {
         self.prune_detached_windows()
     }
 
+    /// Depois de cada mensagem: a aba ativa vai para o topo da ordem de uso do workspace
+    /// (menos durante o alternador, para a lista nao mudar enquanto se escolhe).
     pub fn track_tab_mru(&mut self) {
         if self.tab_switcher.is_active() {
             return;
