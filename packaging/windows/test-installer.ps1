@@ -49,6 +49,9 @@ Write-Host '--- pasta padrao, sem administrador'
 $default = Join-Path $env:LOCALAPPDATA 'Programs\Orbit'
 Check ((Run $Setup $silent) -eq 0) 'instala em silencio'
 Check (Test-Path "$default\orbit.exe") "instala em $default"
+# O runner ja tem o runtime do Visual C++, entao abrir aqui nao prova que ele e dispensavel.
+$bytes = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$default\orbit.exe"))
+Check (-not $bytes.Contains('VCRUNTIME140')) 'o orbit.exe nao depende do Visual C++ Redistributable'
 Check (Test-Path $menu) 'cria o atalho do menu Iniciar'
 Check ((Get-ItemProperty $arp).DisplayVersion -eq $Version) "Aplicativos instalados mostra $Version"
 Check (-not (Test-Path $url)) 'nao liga orbit:// por conta propria'
