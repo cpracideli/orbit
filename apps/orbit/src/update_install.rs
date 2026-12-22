@@ -885,6 +885,19 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn tmp_real_setup_update() {
+        let app = PathBuf::from(std::env::var_os("T_APP").unwrap());
+        let setup = PathBuf::from(std::env::var_os("T_SETUP").unwrap());
+        assert!(is_exe_in_dir(&app, &setup_install_dir().unwrap()));
+        assert!(!installed_by_setup());
+        let script = std::env::temp_dir().join("orbit-update.cmd");
+        std::fs::write(&script, setup_update_script()).unwrap();
+        spawn_detached(&script, &[app, setup]).unwrap();
+    }
+
     #[test]
     fn download_path_is_sanitized() {
         let p = download_path("../0.26.0");
