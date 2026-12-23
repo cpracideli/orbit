@@ -402,60 +402,21 @@ pub fn normalize_windows_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Conteudo do `orbit-update.cmd`: espera o app sair, troca o exe e relanca.
-///
-/// O Windows deixa renomear um exe em execucao, mas nao abri-lo para escrita. Por
-/// isso o laco testa a abertura para escrita (`>>` sem gravar nada) e so depois
-/// faz o `move`. Nao depende de PID nem de parsing do `tasklist`. A espera usa
-/// `ping` porque `timeout` falha na hora quando nao ha console interativo.
-/// Falhas sao registradas em `%TEMP%\orbit-update.log`.
-pub fn build_update_script(current_exe: &Path, new_exe: &Path) -> String {
-    let cur = normalize_windows_path(current_exe);
-    let new = normalize_windows_path(new_exe);
-    let cur = cur.display();
-    let new = new.display();
-    format!(
-        "@echo off\r\n\
-setlocal\r\n\
-set \"log=%TEMP%\\orbit-update.log\"\r\n\
-set /a tries=0\r\n\
-:wait\r\n\
-set /a tries+=1\r\n\
-if %tries% gtr 60 goto failwait\r\n\
-2>nul (>>\"{cur}\" (call )) || (ping -n 2 127.0.0.1 >nul & goto wait)\r\n\
-del /f /q \"{cur}.old\" >nul 2>nul\r\n\
-move /y \"{cur}\" \"{cur}.old\" >nul\r\n\
-if errorlevel 1 goto failmove\r\n\
-copy /y \"{new}\" \"{cur}\" >nul\r\n\
-if errorlevel 1 (\r\n\
-  move /y \"{cur}.old\" \"{cur}\" >nul\r\n\
-  goto failcopy\r\n\
-)\r\n\
-start \"\" \"{cur}\"\r\n\
-del /f /q \"{cur}.old\" >nul 2>nul\r\n\
-del /f /q \"{new}\" >nul 2>nul\r\n\
-goto end\r\n\
-:failwait\r\n\
-echo %date% %time% timeout aguardando o Orbit fechar: {cur} >> \"%log%\"\r\n\
-goto fail\r\n\
-:failmove\r\n\
-echo %date% %time% erro no move de {cur} para .old >> \"%log%\"\r\n\
-goto fail\r\n\
-:failcopy\r\n\
-echo %date% %time% erro no copy de {new} para {cur} >> \"%log%\"\r\n\
-:fail\r\n\
-start \"\" \"{cur}\"\r\n\
-:end\r\n\
-(goto) 2>nul & del \"%~f0\"\r\n"
-    )
+/// Script que atualiza a copia instalada pelo setup. Os dois scripts recebem o `orbit.exe`
+/// atual e o arquivo baixado como argumentos: escritos no texto, caminhos com acento
+/// (`C:\Users\João`) chegariam errados, porque o `cmd` le o script na pagina de codigo do
+/// Windows, e o Orbit fecharia sem atualizar nem reabrir.
+pub fn setup_update_script() -> String {
+    with_windows_line_endings(include_str!("update_setup.cmd"))
 }
 
-/// Script que atualiza a copia instalada, com quebras de linha do Windows. Recebe o
-/// `orbit.exe` e o instalador como argumentos.
-pub fn setup_update_script() -> String {
-    include_str!("update_setup.cmd")
-        .replace("\r\n", "\n")
-        .replace('\n', "\r\n")
+/// Script que troca o executavel portatil.
+pub fn portable_update_script() -> String {
+    with_windows_line_endings(include_str!("update_portable.cmd"))
+}
+
+fn with_windows_line_endings(script: &str) -> String {
+    script.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 /// Confirma que da para gravar na pasta do executavel (cria e apaga um arquivo).
@@ -488,14 +449,14 @@ pub fn install_on_windows(new_exe: &Path) -> Result<(), String> {
     }
     check_dir_writable(&current)?;
     let script = std::env::temp_dir().join("orbit-update.cmd");
-    let (body, args) = if installed_by_setup() {
-        (setup_update_script(), vec![current, new_exe])
+    let body = if installed_by_setup() {
+        setup_update_script()
     } else {
-        (build_update_script(&current, &new_exe), Vec::new())
+        portable_update_script()
     };
     std::fs::write(&script, body)
         .map_err(|_| tr("Não foi possível preparar o script de atualização").to_string())?;
-    spawn_detached(&script, &args)
+    spawn_detached(&script, &[current, new_exe])
 }
 
 /// Executavel a substituir no Linux: o AppImage, se houver, senao o binario atual.
@@ -706,40 +667,25 @@ mod tests {
     }
 
     #[test]
-    fn script_waits_for_write_unlock_without_pid_matching() {
-        let s = build_update_script(
-            Path::new(r"C:\Orbit\orbit.exe"),
-            Path::new(r"C:\Temp\orbit-update-0.26.0.exe"),
+    fn portable_script_waits_swaps_and_reopens() {
+        let s = portable_update_script();
+        assert!(
+            s.is_ascii(),
+            "o cmd le o script na pagina de codigo do Windows"
         );
-        assert!(!s.contains("tasklist"));
-        assert!(!s.contains("find \""));
-        assert!(!s.contains("PID"));
-        assert!(s.contains("if %tries% gtr 60 goto failwait"));
-        assert!(s.contains("ping -n 2 127.0.0.1 >nul"));
-        assert!(!s.contains("timeout /t"));
-        let mv = "move /y \"C:\\Orbit\\orbit.exe\" \"C:\\Orbit\\orbit.exe.old\"";
-        let mv_at = s.find(mv).unwrap();
-        let wait_at = s.find(":wait").unwrap();
-        let lock = s
-            .find("2>nul (>>\"C:\\Orbit\\orbit.exe\" (call )) || (ping -n 2 127.0.0.1 >nul & goto wait)")
-            .unwrap();
-        let cp = s.find("copy /y").unwrap();
-        let restore = s
-            .find("move /y \"C:\\Orbit\\orbit.exe.old\" \"C:\\Orbit\\orbit.exe\"")
-            .unwrap();
-        let start = s.find("start \"\"").unwrap();
-        let pre_del = s.find("del /f /q \"C:\\Orbit\\orbit.exe.old\"").unwrap();
-        let del = s.rfind("del /f /q \"C:\\Orbit\\orbit.exe.old\"").unwrap();
-        assert!(lock < pre_del && pre_del < mv_at);
-        // espera a trava de escrita antes do move; move falho vai para :fail
-        assert!(wait_at < lock && lock < mv_at && mv_at < cp);
-        assert!(s[mv_at..cp].contains("if errorlevel 1 goto failmove"));
-        assert!(s.contains("orbit-update.log"));
-        assert!(cp < restore && restore < start && start < del);
-        assert!(s.contains(r"C:\Temp\orbit-update-0.26.0.exe"));
-        // :fail relanca o exe atual
-        let fail = s.find(":fail").unwrap();
-        assert!(s[fail..].contains("start \"\" \"C:\\Orbit\\orbit.exe\""));
+        assert!(!s.replace("\r\n", "").contains(['\r', '\n']));
+        let at = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        // Espera a trava de escrita antes do move; move ou copia com erro reabre o atual.
+        let lock = at("2>nul (>>\"%~1\" (call )) || (ping -n 2 127.0.0.1 >nul & goto wait)");
+        let mv = at("move /y \"%~1\" \"%~1.old\"");
+        let cp = at("copy /y \"%~2\" \"%~1\"");
+        let start = at("start \"\" \"%~1\"");
+        let fail = at("\r\n:fail\r\n");
+        assert!(lock < mv && mv < cp && cp < start && start < fail);
+        assert!(s[mv..cp].contains("if errorlevel 1 goto failmove"));
+        assert!(s[cp..start].contains("if errorlevel 1 goto failcopy"));
+        assert!(s[at("\r\n:failcopy\r\n")..fail].contains("move /y \"%~1.old\" \"%~1\""));
+        assert!(s[fail..].contains("start \"\" \"%~1\""));
     }
 
     #[test]
@@ -753,16 +699,6 @@ mod tests {
         assert_eq!(n(r"\\?\UNC\srv\share\orbit.exe"), r"\\srv\share\orbit.exe");
         assert_eq!(n(r"C:\Orbit\orbit.exe"), r"C:\Orbit\orbit.exe");
         assert_eq!(n(r"\\srv\share\o.exe"), r"\\srv\share\o.exe");
-    }
-
-    #[test]
-    fn script_normalizes_verbatim_paths() {
-        let s = build_update_script(
-            Path::new(r"\\?\C:\Orbit\orbit.exe"),
-            Path::new(r"\\?\C:\Temp\n.exe"),
-        );
-        assert!(!s.contains(r"\\?\"));
-        assert!(s.contains("\"C:\\Orbit\\orbit.exe\""));
     }
 
     #[test]
