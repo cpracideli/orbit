@@ -343,7 +343,14 @@ impl<Message> MapCanvas<Message> {
         // O iced não tem degradê radial: círculos um dentro do outro, cada vez mais claros e
         // puxados para a luz, dão o volume.
         let radius = PLANET * spot.scale;
-        let shade = mix(color, t.bg_root, if t.is_light { 0.25 } else { 0.5 });
+        let (shade, lit) = if t.is_light {
+            (
+                mix(color, Color::BLACK, 0.08),
+                mix(color, Color::WHITE, 0.45),
+            )
+        } else {
+            (mix(color, t.bg_root, 0.5), color)
+        };
         const LAYERS: usize = 14;
         for i in 0..LAYERS {
             let k = i as f32 / (LAYERS - 1) as f32;
@@ -353,7 +360,7 @@ impl<Message> MapCanvas<Message> {
                     Point::new(spot.center.x - away, spot.center.y - away),
                     radius * (1.0 - 0.82 * k),
                 ),
-                fade(mix(shade, color, k)),
+                fade(mix(shade, lit, k)),
             );
         }
         if chosen {
