@@ -3,7 +3,7 @@ import json, time, re, subprocess
 from orbitlab import *
 home = pathlib.Path('/tmp/home'); (home / '.claude').mkdir(parents=True, exist_ok=True)
 CFG.mkdir(parents=True, exist_ok=True); p = project('/tmp/loja')
-(home / '.claude.json').write_text(json.dumps({'hasCompletedOnboarding': True, 'theme': 'dark', 'customApiKeyResponses': {'approved': ['fake-key-for-local-mock'], 'rejected': []}, 'projects': {str(p): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True}}}))
+(home / '.claude.json').write_text(json.dumps({'hasCompletedOnboarding': True, 'theme': 'dark', 'customApiKeyResponses': {'approved': ['fake-key-for-local-mock'[-20:]], 'rejected': []}, 'projects': {str(p): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True}}}))
 (home / '.gitconfig').write_text('[user]\nname=Ana\nemail=ana@example.com\n')
 subprocess.Popen([sys.executable, '-I', 'mock_api.py', '8899'])
 (CFG / 'config.toml').write_text('api_access = "full"\nlanguage = "pt"\nglobal_hotkey = false\nagent_flow_panel = true\n')
