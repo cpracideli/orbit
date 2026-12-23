@@ -74,6 +74,9 @@ jobs:
       - name: Test file uploads from the phone app
         run: node --test crates/orbit-relay/web/tests/uploads.test.mjs
 
+      - name: Test the queue of the phone app
+        run: node --test crates/orbit-relay/web/tests/queue.test.mjs
+
       - name: Check the phone app's English
         run: node --test crates/orbit-relay/web/tests/i18n.test.mjs
 

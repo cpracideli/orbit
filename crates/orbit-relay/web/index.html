@@ -289,6 +289,26 @@
     .start-actions .button { min-height: 46px; }
 
     /* Settings rows inside inset group */
+    .queue-head { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
+    .queue-head .label { margin: 0 4px; }
+    .queue-reason { margin: 0 4px 10px; color: var(--warn); font-size: 13.5px; line-height: 1.45; }
+    .queue-item { display: flex; align-items: flex-start; gap: 8px; padding: 13px 8px 13px 15px; }
+    .queue-item + .queue-item, .queue-confirm + .queue-item { border-top: 1px solid var(--line); }
+    .queue-item.running { box-shadow: inset 2px 0 0 var(--accent); }
+    .queue-item.sending { opacity: .6; }
+    .queue-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
+    .queue-copy small { color: var(--fg-3); font-size: 12.5px; }
+    .queue-text { margin: 0; max-height: 40dvh; overflow: auto; font-size: 14.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .queue-item.done .queue-text { color: var(--fg-2); }
+    .queue-confirm { display: flex; justify-content: flex-end; padding: 0 6px 6px; }
+    .queue-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .queue-form textarea { min-height: 84px; line-height: 1.5; resize: vertical; }
+    .queue-send { display: flex; gap: 8px; }
+    .queue-send .field { min-width: 0; flex: 1; }
+    .queue-send .button { flex: none; }
+    .queue-done { margin-top: 14px; }
+    .queue-done summary { min-height: 44px; padding: 0 4px; display: flex; align-items: center; color: var(--fg-3); font-size: 13px; font-weight: 600; }
+    .ds-panel-scroll .queue { max-width: 720px; }
     .setting-row { min-height: 58px; padding: 11px 15px; display: flex; align-items: center; gap: 12px; position: relative; }
     .setting-row + .setting-row::before { content: ""; position: absolute; left: 15px; right: 0; top: 0; height: 1px; background: var(--line); }
     .setting-row .session-copy small { white-space: normal; }

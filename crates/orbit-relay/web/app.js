@@ -81,6 +81,7 @@ import {
 } from "./ui.js";
 
 import { language, languageMode, saveLanguageMode, savedLanguageMode, t } from "./i18n.js";
+import { PhoneQueue, renderQueue } from "./queue.js";
 import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -119,6 +120,14 @@ const state = {
   pendingOpen: null,
   /** O computador desta conexão já se apresentou (os antigos não respondem ao hello). */
   hostGreeted: false,
+  queue: new PhoneQueue({
+    send: (message) => {
+      if (!connected()) return false;
+      sendApp(message);
+      return true;
+    },
+    refused: (_, reason) => setError(reason),
+  }),
   activity: new Map(),
   pasteOpen: false,
   pasteValue: "",
@@ -655,6 +664,7 @@ async function connectPairing(pairing) {
       peerEphemeralPublic: decodeBase64(paired.desktop_ephemeral_key),
     });
     await saveDesktop();
+    state.queue.clear();
     activateSocket(ws);
     state.hostCapabilities = [];
     state.hostVersion = 1;
@@ -804,6 +814,7 @@ async function switchDesktop(desktop) {
   if (state.desktop?.id === desktop.id && connected()) return;
   disconnect();
   uploads.clear();
+  state.queue.clear();
   state.workspaces = [];
   selectProject(null);
   clearStarting();
@@ -825,6 +836,7 @@ async function forgetDesktop(id) {
   await refreshDesktops();
   if (state.desktop?.id === id) {
     disconnect();
+    state.queue.clear();
     state.desktop = null;
     state.workspaces = [];
     selectProject(null);
@@ -1045,11 +1057,26 @@ function activateSocket(socket) {
   });
 }
 
+function hasQueue() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "queue");
+}
+
+function renderProjectQueue(workspaceId) {
+  const session = (id) => state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === id);
+  return renderQueue(state.queue, workspaceId, {
+    escapeHtml,
+    icon,
+    titleOf: (id) => session(id)?.title,
+    since: (seconds) => relativeTime(seconds * 1000),
+  });
+}
+
 /** Once per connection, when it is known what the computer can do. */
 function greetHost() {
   if (state.hostGreeted) return;
   state.hostGreeted = true;
   syncPush();
+  if (hasQueue()) state.queue.resume();
 }
 
 /** `approvals`: este app mostra o pedido de um agente por inteiro e o tira quando já foi respondido. */
@@ -1076,6 +1103,14 @@ function handleRemoteMessage(message) {
         submitWhenReady();
       }
       greetHost();
+      render();
+      break;
+    case "queue_state":
+      state.queue.onState(message);
+      render();
+      break;
+    case "queue_added":
+      state.queue.onAdded(message);
       render();
       break;
     case "push_set":
@@ -2436,7 +2471,8 @@ function renderProject() {
     <section class="section">
       <p class="label">${project?.rows.length ? t("Abertos ({0})", project.rows.length) : t("Terminais")}</p>
       <div class="list-group">${body}</div>
-    </section>`;
+    </section>
+    ${workspace && hasQueue() ? renderProjectQueue(state.projectId) : ""}`;
   }
   return `<main class="page project-page">
     <header class="project-head">
@@ -2843,6 +2879,8 @@ function renderWideShell() {
     mainBody = `<div class="ds-panel-scroll">${renderProjectGit()}</div>`;
   } else if (state.widePanel === "graph" && activeWs) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectGraph()}</div>`;
+  } else if (state.widePanel === "queue" && activeWs && hasQueue()) {
+    mainBody = `<div class="ds-panel-scroll">${renderProjectQueue(String(activeWs.id))}</div>`;
   } else if (state.widePanel === "notes" && activeWs) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectNotes()}</div>`;
   } else if (state.activeSession) {
@@ -2882,7 +2920,7 @@ function renderWideShell() {
           ${tabs}
           ${activeWs ? `<button class="ds-ws-act" data-start-terminal="${escapeHtml(String(activeWs.id))}" title="${t("Novo terminal (Alt+T)")}" aria-label="${t("Novo terminal")}">${icon("plus", "icon-xs")}</button>` : ""}
         </div>
-        ${activeWs ? `<div class="seg" role="group" aria-label="${t("Painel")}">${panelBtn("terminal", "Terminal")}${panelBtn("files", t("Arquivos"))}${panelBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? panelBtn("graph", t("Grafo")) : ""}${panelBtn("notes", t("Notas"))}</div>` : ""}
+        ${activeWs ? `<div class="seg" role="group" aria-label="${t("Painel")}">${panelBtn("terminal", "Terminal")}${hasQueue() ? panelBtn("queue", t("Fila")) : ""}${panelBtn("files", t("Arquivos"))}${panelBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? panelBtn("graph", t("Grafo")) : ""}${panelBtn("notes", t("Notas"))}</div>` : ""}
         ${canUpload() && state.activeSession && state.widePanel === "terminal" ? `<button class="ds-ws-act" data-action="attach" title="${t("Anexar foto ou arquivo")}" aria-label="${t("Anexar foto ou arquivo")}">${icon("clip", "icon-xs")}</button>` : ""}
         <button class="ds-ws-act" data-open-sheet="palette" title="${t("Paleta (Alt+K)")}" aria-label="${t("Paleta rápida")}">${icon("zap", "icon-xs")}</button>
         <button class="ds-ws-act" data-action="refresh" title="${t("Atualizar")}" aria-label="${t("Atualizar")}">${icon("refresh", "icon-xs")}</button>
@@ -3181,6 +3219,8 @@ function render() {
   const noteEditDraft = captureInput("#note-edit-text");
   const noteNewTitleDraft = captureInput("#note-new-title");
   const noteNewBodyDraft = captureInput("#note-new-body");
+  const queueDraft = captureInput("#queue-text");
+  const queueOf = $("#queue-form")?.dataset.workspace;
   const plainDrafts = PLAIN_FIELDS.map((selector) => [selector, captureInput(selector)]);
   if (longDraft) state.longPromptDraft = longDraft.value;
   if (gitCommitDraft) state.gitCommitDraft = gitCommitDraft.value;
@@ -3223,6 +3263,10 @@ function render() {
   restoreInput("#note-edit-text", noteEditDraft);
   restoreInput("#note-new-title", noteNewTitleDraft);
   restoreInput("#note-new-body", noteNewBodyDraft);
+  if ($("#queue-form")?.dataset.workspace === queueOf && queueDraft) {
+    // The text itself comes from the queue's draft: it is emptied when it goes out.
+    restoreInput("#queue-text", { ...queueDraft, value: $("#queue-text").value });
+  }
   for (const [selector, draft] of plainDrafts) restoreInput(selector, draft);
 
   attachScan();
@@ -3621,6 +3665,7 @@ function bindEvents() {
       window.scrollTo(0, 0);
     });
   });
+  bindQueue();
   app.querySelectorAll("[data-project-tab]").forEach((button) => {
     button.addEventListener("click", () => {
       const tab = button.dataset.projectTab;
@@ -4159,6 +4204,40 @@ async function resumeAfterUnlock() {
   } else if (state.pendingOpen) {
     await openFromNotice(state.pendingOpen);
   }
+}
+
+function bindQueue() {
+  const form = $("#queue-form");
+  if (!form) return;
+  const { queue } = state;
+  const workspace = form.dataset.workspace;
+  const text = $("#queue-text");
+  text.addEventListener("input", () => {
+    queue.drafts.set(workspace, text.value);
+    form.querySelector("[type=submit]").disabled = !text.value.trim();
+  });
+  $("#queue-target").addEventListener("change", (event) => queue.targets.set(workspace, event.target.value));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    // Room for the ids that go with the text.
+    if (!fitsRelayFrame({ text: text.value.padEnd(text.value.length + 400) })) {
+      setError(t("Texto grande demais para enviar pelo celular."));
+      return;
+    }
+    if (queue.add(workspace)) render();
+  });
+  const each = (selector, act) => app.querySelectorAll(selector).forEach((button) => {
+    button.addEventListener("click", () => {
+      act(button);
+      render();
+    });
+  });
+  const online = (act) => (button) => (connected() ? act(button) : showToast(t("Sem conexão")));
+  each("[data-queue-pause]", online((button) => queue.setPaused(button.dataset.queuePause === "1")));
+  each("[data-queue-remove]", (button) => { queue.removing = Number(button.dataset.queueRemove); });
+  each("[data-queue-keep]", () => { queue.removing = null; });
+  each("[data-queue-drop]", online((button) => queue.remove(Number(button.dataset.queueDrop))));
+  app.querySelector(".queue-done")?.addEventListener("toggle", (event) => { queue.showDone = event.target.open; });
 }
 
 function decideApproval(id, approve, answers) {
