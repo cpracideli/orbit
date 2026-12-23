@@ -676,7 +676,7 @@ test("phone gives the computer its own push subscription and a tapped notice ope
     { id: "session-2", title: "Claude", kind: "agent", status: "awaiting_approval" },
   ];
   const baseUrl = await relay.listen();
-  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const browser = await chromium.launch({ channel: "chromium", headless: true, args: ["--no-sandbox"] });
   const shots = process.env.ORBIT_SHOTS_DIR;
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
