@@ -31,6 +31,8 @@ pub struct OpenWork {
     pub locked: bool,
     /// A pasta foi apagada por fora.
     pub missing: bool,
+    /// O git não conseguiu ler esta worktree: os números acima não valem e a branch fica.
+    pub unreadable: bool,
 }
 
 /// As worktrees de um repositório.
@@ -66,7 +68,7 @@ pub fn read(dir: &Path) -> Result<Overview, GitError> {
                 missing: w.prunable,
                 ..OpenWork::default()
             };
-            refresh(&root, &bases, &mut work);
+            work.unreadable = refresh(&root, &bases, &mut work).is_err();
             work
         })
         .collect();
@@ -97,46 +99,40 @@ fn text(dir: &Path, args: &[&str]) -> Result<String, GitError> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-fn refresh(root: &Path, bases: &[String], work: &mut OpenWork) {
+fn refresh(root: &Path, bases: &[String], work: &mut OpenWork) -> Result<(), GitError> {
+    if work.missing && work.branch.is_none() {
+        return Ok(());
+    }
     let tip = match &work.branch {
         Some(branch) => format!("refs/heads/{branch}"),
         None => "HEAD".to_string(),
     };
     let dir = if work.missing { root } else { &work.path };
-    if work.missing && work.branch.is_none() {
-        return;
-    }
-    work.head = text(dir, &["rev-parse", "--verify", "--quiet", &tip]).unwrap_or_default();
+    work.head = text(dir, &["rev-parse", "--verify", "--quiet", &tip])?;
     if !work.missing {
-        work.dirty = git::read_status(&work.path).map_or(0, |s| s.entries.len());
+        work.dirty = git::read_status(&work.path)?.entries.len();
     }
-    if work.head.is_empty() || bases.is_empty() {
-        return;
+    if bases.is_empty() {
+        return Ok(());
     }
-    let mut args = vec!["rev-list", "--count", &work.head, "--not"];
-    args.extend(bases.iter().map(String::as_str));
-    work.ahead = text(dir, &args)
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0);
-    let mut args = vec![
-        "log",
-        "--format=%s",
-        "--no-merges",
-        MAX_SUBJECTS,
-        &work.head,
-    ];
-    args.push("--not");
-    args.extend(bases.iter().map(String::as_str));
-    if work.ahead > 0 {
-        let mut subjects: Vec<String> = text(dir, &args)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect();
+    let outside = |command: &[&str]| {
+        let mut args = command.to_vec();
+        args.extend([work.head.as_str(), "--not"]);
+        args.extend(bases.iter().map(String::as_str));
+        text(dir, &args)
+    };
+    let ahead = outside(&["rev-list", "--count"])?;
+    let ahead = ahead
+        .parse()
+        .map_err(|_| GitError::Failed(tr("git falhou").into()))?;
+    if ahead > 0 {
+        let log = outside(&["log", "--format=%s", "--no-merges", MAX_SUBJECTS])?;
+        let mut subjects: Vec<String> = log.lines().map(str::to_string).collect();
         subjects.reverse();
         work.subjects = subjects;
     }
+    work.ahead = ahead;
+    Ok(())
 }
 
 /// Envia `branch`, que está em uso em `path`, para uma branch de mesmo nome no remoto.
@@ -171,7 +167,7 @@ impl OpenWork {
             return BranchFate::NoBranch;
         }
         // Sem branch principal conhecida não dá para saber se o trabalho entrou.
-        let merged = base.is_some() && self.ahead == 0;
+        let merged = base.is_some() && !self.unreadable && self.ahead == 0;
         if !self.head.is_empty() && (merged || merged_head == Some(self.head.as_str())) {
             BranchFate::Deleted
         } else {
@@ -188,7 +184,7 @@ pub fn check(root: &Path, seen: &OpenWork) -> Result<(), GitError> {
         missing: seen.missing,
         ..OpenWork::default()
     };
-    refresh(root, &main_refs(root)?, &mut now);
+    refresh(root, &main_refs(root)?, &mut now)?;
     if now.head != seen.head || now.dirty != seen.dirty {
         return Err(GitError::Failed(
             tr("A worktree mudou desde que você abriu esta tela. Confira de novo antes de concluir.")
@@ -385,6 +381,20 @@ mod tests {
         repo.commit("novo");
         assert!(finish(&repo.root, &work, fate, true).is_err());
         assert!(repo.wt.join("novo").exists() && repo.has_branch());
+    }
+
+    #[test]
+    fn a_worktree_git_cannot_read_is_never_removed() {
+        let repo = repo();
+        repo.commit("dois");
+        let index = repo.root.join(".git/worktrees/loja-claude/index");
+        std::fs::write(&index, "estragado").unwrap();
+        let work = repo.work();
+        assert!(work.unreadable);
+        let fate = work.branch_fate(Some("main"), None);
+        assert_eq!(fate, BranchFate::Kept);
+        assert!(finish(&repo.root, &work, fate, true).is_err());
+        assert!(repo.wt.join("dois").exists() && repo.has_branch());
     }
 
     #[test]

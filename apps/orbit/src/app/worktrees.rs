@@ -60,28 +60,47 @@ impl OrbitApp {
 
     /// Abas, de qualquer projeto, que estão dentro de `path`.
     fn tabs_in(&self, path: &Path) -> Vec<TabHere> {
-        let real = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let root = real(path);
+        tabs_under(&self.tab_folders(), path)
+    }
+
+    /// Todas as abas com a pasta de cada uma, já resolvida.
+    fn tab_folders(&self) -> Vec<(PathBuf, TabHere)> {
         self.workspaces
             .iter()
             .flat_map(|w| w.sessions.iter())
-            .filter(|s| real(&s.cwd).starts_with(&root))
-            .map(|s| TabHere {
-                session: s.id,
-                title: self.session_tab_title(s.id),
-                agent: self
-                    .agent_trackers
-                    .get(&s.id)
-                    .is_some_and(|t| !t.status().is_exited()),
-                busy: self.agent_trackers.contains_key(&s.id)
-                    && self.agent_status(s.id) == AgentStatus::Running,
+            .map(|s| {
+                let tab = TabHere {
+                    session: s.id,
+                    title: self.session_tab_title(s.id),
+                    agent: self
+                        .agent_trackers
+                        .get(&s.id)
+                        .is_some_and(|t| !t.status().is_exited()),
+                    busy: self.agent_trackers.contains_key(&s.id)
+                        && self.agent_status(s.id) == AgentStatus::Running,
+                };
+                (real_path(&s.cwd), tab)
             })
             .collect()
     }
 
     pub(super) fn view_worktrees(&self) -> Element<'_, Message> {
+        let folders = self.tab_folders();
         self.worktrees
-            .view(&|path| self.tabs_in(path), self.active_tokens)
+            .view(&|path| tabs_under(&folders, path), self.active_tokens)
             .map(Message::Worktrees)
     }
+}
+
+fn real_path(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn tabs_under(folders: &[(PathBuf, TabHere)], path: &Path) -> Vec<TabHere> {
+    let root = real_path(path);
+    folders
+        .iter()
+        .filter(|(dir, _)| dir.starts_with(&root))
+        .map(|(_, tab)| tab.clone())
+        .collect()
 }
