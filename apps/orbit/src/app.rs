@@ -865,9 +865,9 @@ pub enum Message {
     OpenAgentPicker,
     ToggleAgentInbox,
     AgentInbox(agent_inbox::Msg),
-    AgentMap(agent_map::Msg),
     /// Resumo de enquanto você estava fora.
     Away(away::Msg),
+    AgentMap(agent_map::Msg),
     /// Fila de pedidos para os agentes.
     Queue(crate::queue_panel::Msg),
     QueueOpen,
@@ -1434,8 +1434,8 @@ pub struct OrbitApp {
     agent_run: Option<AgentRunPanel>,
     /// Fluxo ao vivo da aba do Claude ativa, no painel ao lado do terminal.
     agent_flow: Option<AgentFlowPanel>,
-    agent_map: agent_map::AgentMapState,
     away: away::AwayState,
+    agent_map: agent_map::AgentMapState,
     /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
     /// Espaço.
     voice_hold: Option<(SessionId, Arc<AtomicBool>)>,
@@ -2026,8 +2026,8 @@ impl OrbitApp {
             costs: CostsPanel::default(),
             agent_run: None,
             agent_flow: None,
-            agent_map: agent_map::AgentMapState::default(),
             away,
+            agent_map: agent_map::AgentMapState::default(),
             voice_hold: None,
             voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
@@ -4002,8 +4002,8 @@ impl OrbitApp {
             }
             Message::AgentInbox(agent_inbox::Msg::Queue) => return self.open_queue(),
             Message::AgentInbox(agent_inbox::Msg::Map) => return self.open_agent_map(),
-            Message::AgentMap(msg) => return self.handle_agent_map(msg),
             Message::Away(msg) => return self.handle_away(msg),
+            Message::AgentMap(msg) => return self.handle_agent_map(msg),
             Message::AgentInbox(agent_inbox::Msg::Noop) => {}
             Message::AgentInbox(agent_inbox::Msg::Decide(id, decision))
             | Message::DecideAsk(id, decision) => {
