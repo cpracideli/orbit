@@ -2,7 +2,7 @@
 //! sozinho; um texto novo nessa hora cancela a espera dele. Aqui fica quem está parado e até
 //! quando a fila deve deixar cada um quieto.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Days, Duration, NaiveTime, TimeZone, Utc};
 
 use crate::SessionId;
 
@@ -34,6 +34,43 @@ pub fn limit_scope(message: &str) -> Option<LimitScope> {
     } else {
         LimitScope::Account
     })
+}
+
+/// Horário da volta escrito na mensagem do limite (`resets 3:45pm`, `resets 5am (UTC)`), no fuso
+/// de `now`: o próximo que ainda não passou. `None` se ela traz também um dia, como no limite da
+/// semana, ou outro formato.
+pub fn reset_in_message<Tz: TimeZone>(message: &str, now: &DateTime<Tz>) -> Option<DateTime<Utc>> {
+    let (_, rest) = message.lines().next()?.rsplit_once("resets ")?;
+    let (time, zone) = match rest.split_once('(') {
+        Some((time, zone)) => (time, Some(zone.trim_end().trim_end_matches(')'))),
+        None => (rest, None),
+    };
+    let time = time.trim().trim_end_matches('.').to_lowercase();
+    let (clock, evening) = match (time.strip_suffix("am"), time.strip_suffix("pm")) {
+        (Some(clock), _) => (clock.trim(), false),
+        (_, Some(clock)) => (clock.trim(), true),
+        _ => return None,
+    };
+    let (hour, minute) = clock.split_once(':').unwrap_or((clock, "0"));
+    let (hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
+    if !(1..=12).contains(&hour) {
+        return None;
+    }
+    let time = NaiveTime::from_hms_opt(hour % 12 + if evening { 12 } else { 0 }, minute, 0)?;
+    fn next<Tz: TimeZone>(time: NaiveTime, now: &DateTime<Tz>) -> Option<DateTime<Utc>> {
+        (0..=1)
+            .find_map(|days| {
+                let day = now.date_naive().checked_add_days(Days::new(days))?;
+                let at = now.timezone().from_local_datetime(&day.and_time(time));
+                at.earliest().filter(|at| at > now)
+            })
+            .map(|at| at.to_utc())
+    }
+    if zone == Some("UTC") {
+        next(time, &now.to_utc())
+    } else {
+        next(time, now)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +187,29 @@ mod tests {
 
     fn at(minutes: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000, 0).unwrap() + Duration::minutes(minutes)
+    }
+
+    #[test]
+    fn the_message_gives_the_next_reset() {
+        let zone = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        let now = zone.with_ymd_and_hms(2026, 12, 23, 14, 30, 0).unwrap();
+        let read = |text: &str| {
+            reset_in_message(text, &now)
+                .map(|at| at.with_timezone(&zone).format("%d %H:%M").to_string())
+        };
+        let says = |when: &str| read(&format!("You've hit your session limit · resets {when}"));
+        assert_eq!(says("3:45pm").as_deref(), Some("23 15:45"));
+        assert_eq!(says("2pm").as_deref(), Some("24 14:00"));
+        assert_eq!(says("12:10am").as_deref(), Some("24 00:10"));
+        assert_eq!(
+            says("3:45pm (America/Sao_Paulo)").as_deref(),
+            Some("23 15:45")
+        );
+        assert_eq!(says("6pm (UTC)").as_deref(), Some("23 15:00"));
+        for other in ["Mon 12:00am", "Dec 30, 5am", "13pm", "3:75pm", "soon", ""] {
+            assert_eq!(says(other), None, "{other}");
+        }
+        assert_eq!(read("Credit balance is too low"), None);
     }
 
     #[test]

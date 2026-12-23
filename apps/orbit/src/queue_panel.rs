@@ -12,6 +12,7 @@ use iced::widget::{
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 use orbit_core::agent_queue::{AgentQueue, Pause, QueueTask, TaskId, TaskState};
 use orbit_core::{SessionId, WorkspaceId};
+pub use orbit_host::queue::Hold;
 
 use crate::costs_panel::clock;
 use crate::i18n::{tr, trf};
@@ -40,38 +41,6 @@ pub struct AgentRow {
     pub session: SessionId,
     pub title: String,
     pub hold: Option<Hold>,
-}
-
-/// Por que um agente não recebe o próximo agora.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hold {
-    Working,
-    /// Espera uma resposta da pessoa.
-    Asking,
-    /// Há texto digitado no campo dele.
-    Draft,
-    /// Parado no limite de uso da conta, até este horário se ela o informou.
-    UsageLimit(Option<DateTime<Utc>>),
-}
-
-impl Hold {
-    /// Como o motivo vai para o celular.
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Asking => "asking",
-            Self::Draft => "draft",
-            Self::UsageLimit(_) => "limit",
-            Self::Working => "working",
-        }
-    }
-
-    /// Quando o motivo passa sozinho, se dá para saber.
-    pub fn until(self) -> Option<DateTime<Utc>> {
-        match self {
-            Self::UsageLimit(reset) => reset,
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -181,12 +150,10 @@ fn elapsed(from: DateTime<Utc>, to: DateTime<Utc>) -> String {
 
 /// Numera as abas de mesmo nome, na ordem em que aparecem: `claude 1`, `claude 2`.
 pub fn number_repeated(agents: &mut [AgentRow]) {
-    let titles: Vec<String> = agents.iter().map(|a| a.title.clone()).collect();
-    for (i, agent) in agents.iter_mut().enumerate() {
-        if titles.iter().filter(|t| **t == titles[i]).count() > 1 {
-            let n = titles[..=i].iter().filter(|t| **t == titles[i]).count();
-            agent.title = format!("{} {n}", titles[i]);
-        }
+    let mut titles: Vec<String> = agents.iter().map(|a| a.title.clone()).collect();
+    orbit_host::queue::number_repeated(&mut titles);
+    for (agent, title) in agents.iter_mut().zip(titles) {
+        agent.title = title;
     }
 }
 

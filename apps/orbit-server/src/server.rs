@@ -2,6 +2,7 @@
 //! - `SessionHost` (PTYs) + `TerminalEmulator` + `AgentStateMachine` por sessao;
 //! - conexao de saida ao `orbit-relay` via `DesktopHandle` com reconexao exponencial (1s..30s);
 //! - protocolo v2 via `orbit_host::remote::dispatch_or_passthrough` + extensoes Fase 4 (arquivos, Git, notas);
+//! - fila de pedidos para os agentes (`server/queue.rs`);
 //! - persistencia de `sessions.json` e `scrollback/` a cada 30s, ao mudar e em SIGTERM.
 
 use std::collections::{BTreeMap, HashMap};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use orbit_api::hooks::{Answered, HookEvent, HookServer};
-use orbit_core::agent::{detect_agents, DetectedAgent};
+use orbit_core::agent::{detect_agents, is_meaningful_agent_output, DetectedAgent};
 use orbit_core::agent_hooks::{self, Decision};
 use orbit_core::agent_options::{AgentRunOptions, ClaudeDefaults};
 use orbit_core::agent_resume::LaunchMode;
@@ -38,6 +39,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
+
+mod queue;
+
+pub(crate) use queue::StoredQueue;
 
 use crate::config::ServerConfig;
 use crate::control::{ControlRequest, ControlResponse};
@@ -113,6 +118,7 @@ struct RuntimeCore {
     /// Inscricoes que o servico de push recusou, com o endereco recusado.
     gone_targets: Arc<Mutex<Vec<(String, String)>>>,
     notice_limiter: NoticeLimiter,
+    queue: queue::ServerQueue,
 }
 
 impl RuntimeCore {
@@ -150,8 +156,10 @@ impl RuntimeCore {
             push_targets,
             gone_targets: Arc::default(),
             notice_limiter: NoticeLimiter::default(),
+            queue: queue::ServerQueue::default(),
         };
         core.restore_workspaces_and_sessions();
+        core.restore_queue();
         Ok(core)
     }
 
@@ -488,6 +496,10 @@ impl RuntimeCore {
     fn run_input_plan(&mut self, sid: SessionId, plan: Plan) {
         if !plan.write.is_empty() {
             let _ = self.host.write(sid, &plan.write);
+            // Conta o que ficou digitado sem Enter: a fila nao pode misturar um pedido a ele.
+            if let Some(tracker) = self.trackers.get_mut(&sid) {
+                tracker.on_pty_write(&plan.write, Utc::now());
+            }
         }
         match plan.enter_after {
             Some(wait) => {
@@ -554,6 +566,7 @@ impl RuntimeCore {
         self.enter_due.remove(&sid);
         self.pending_prompts.remove(&sid);
         self.pushed_status.remove(&sid.to_string());
+        self.queue_forget(sid);
         for ws in &mut self.workspaces {
             ws.sessions.retain(|s| s.id != sid);
         }
@@ -588,6 +601,9 @@ impl RuntimeCore {
                         };
                         if let Some(tracker) = self.trackers.get_mut(&sid) {
                             tracker.on_output(&bytes, now);
+                            if is_meaningful_agent_output(&bytes) {
+                                self.queue_drawn(sid);
+                            }
                         }
                         outbound.extend(self.proto.publish_terminal_output(&sid_str, &bytes, size));
                     }
@@ -651,6 +667,7 @@ impl RuntimeCore {
             }
         }
         outbound.extend(self.drain_hooks());
+        outbound.extend(self.tick_queue(Instant::now()));
         (outbound, pushes)
     }
 }
@@ -678,6 +695,7 @@ impl HostBackend for ServerBackend<'_> {
             capabilities::GIT.to_string(),
             capabilities::NOTES.to_string(),
             capabilities::UPLOADS.to_string(),
+            capabilities::QUEUE.to_string(),
         ]
     }
 
@@ -934,6 +952,27 @@ impl HostBackend for ServerBackend<'_> {
         self.core.decide_ask(id, decision)
     }
 
+    fn queue_state(&self) -> Option<RemoteMessage> {
+        Some(self.core.queue_state())
+    }
+
+    fn queue_add(
+        &mut self,
+        workspace: WorkspaceId,
+        text: &str,
+        target: Option<SessionId>,
+    ) -> Result<(), &'static str> {
+        self.core.queue_add(workspace, text, target)
+    }
+
+    fn queue_remove(&mut self, id: u64) {
+        self.core.queue_remove(id);
+    }
+
+    fn queue_pause(&mut self, paused: bool) {
+        self.core.queue_pause(paused);
+    }
+
     fn access_log(&self, limit: usize) -> Vec<String> {
         self.core.access_log.tail(limit)
     }
@@ -1097,16 +1136,19 @@ impl RuntimeCore {
         match event {
             HookEvent::Prompt { session, .. } => {
                 self.trackers.get_mut(&session)?.on_prompt(now);
+                self.queue_resumed(session);
                 self.expect_notice(session);
                 None
             }
             HookEvent::Finished { session, message } => {
                 self.trackers.get_mut(&session)?.on_finished(now);
+                self.queue_finished(session);
                 self.approvals.finished(session, message);
                 None
             }
-            HookEvent::Failed { session, .. } => {
+            HookEvent::Failed { session, message } => {
                 self.trackers.get_mut(&session)?.on_failed(now);
+                self.queue_failed(session, message.as_deref());
                 None
             }
             HookEvent::Asked { id, session, ask } => {
@@ -1341,6 +1383,7 @@ pub async fn run_server(
 
     // Desligamento gracioso: salva sessoes e telas ANTES de fechar os PTYs.
     core.persist_all();
+    core.store_queue();
     core.host.close_all();
     if let Some(task) = connecting.take() {
         task.abort();
@@ -1452,6 +1495,8 @@ async fn handle_control_request(
             sessions: core.total_sessions(),
             connected_devices: core.proto.connected_count(),
             uptime_secs: core.started_at.elapsed().as_secs(),
+            queue_waiting: core.queue.list.waiting_count(),
+            queue_pause: core.queue.list.pause().map(|p| p.code().to_string()),
         },
         ControlRequest::Log { lines } => ControlResponse::Log {
             lines: core.access_log.tail(lines.clamp(1, 500)),
@@ -1495,6 +1540,7 @@ async fn handle_relay_event(
                 dispatch_or_passthrough(&mut backend, &mut proto, &device_id, None, message)
             };
             core.proto = proto;
+            core.store_queue();
 
             let Some(handle) = relay_handle.as_ref().cloned() else {
                 return;
@@ -1863,13 +1909,13 @@ mod tests {
     use super::*;
     use crate::config::WorkspaceConfig;
 
-    fn temp_dir(name: &str) -> PathBuf {
+    pub(super) fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("orbit-srv-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::canonicalize(&dir).unwrap()
     }
 
-    fn boot(base: &Path, project: &Path) -> RuntimeCore {
+    pub(super) fn boot(base: &Path, project: &Path) -> RuntimeCore {
         let config = ServerConfig {
             relay_url: "http://127.0.0.1:9".to_string(),
             server_name: "Teste".to_string(),
@@ -1877,6 +1923,7 @@ mod tests {
             max_sessions: None,
             default_shell: Some("/bin/sh".to_string()),
             vaults: Vec::new(),
+            resume_queue_after_restart: false,
             workspaces: vec![WorkspaceConfig {
                 name: "demo".to_string(),
                 path: project.to_path_buf(),
@@ -1888,7 +1935,11 @@ mod tests {
         core
     }
 
-    fn drain_until(core: &mut RuntimeCore, what: &str, mut done: impl FnMut(&RuntimeCore) -> bool) {
+    pub(super) fn drain_until(
+        core: &mut RuntimeCore,
+        what: &str,
+        mut done: impl FnMut(&RuntimeCore) -> bool,
+    ) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done(core) {
             assert!(Instant::now() < deadline, "tempo esgotado: {what}");
@@ -1900,7 +1951,7 @@ mod tests {
     /// Um agente de mentira: terminal em modo cru, como os de verdade, com uma linha no
     /// registro para cada leitura. Responde a `--version`, que o servidor pergunta antes de
     /// abrir o Claude, sem ler nada.
-    fn fake_agent(base: &Path) -> (PathBuf, PathBuf) {
+    pub(super) fn fake_agent(base: &Path) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let (script, log) = (base.join("agent.sh"), base.join("agent.log"));
         std::fs::write(
@@ -1917,7 +1968,7 @@ mod tests {
         (script, log)
     }
 
-    fn hex(text: &str) -> String {
+    pub(super) fn hex(text: &str) -> String {
         text.bytes().map(|b| format!("{b:02x}")).collect()
     }
 

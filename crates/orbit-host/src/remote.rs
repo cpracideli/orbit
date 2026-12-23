@@ -260,6 +260,15 @@ impl RemoteProtocolState {
         }
     }
 
+    /// Pedidos ja postos na fila, para um host que precisa lembrar deles depois de reiniciar.
+    pub fn received(&self) -> impl Iterator<Item = &(String, String)> {
+        self.queued.iter()
+    }
+
+    pub fn restore_received(&mut self, received: Vec<(String, String)>) {
+        self.queued = received.into();
+    }
+
     pub fn connected_count(&self) -> usize {
         self.connected.len()
     }

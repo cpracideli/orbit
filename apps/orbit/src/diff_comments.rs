@@ -503,38 +503,6 @@ fn position(diff: &FileDiff, anchor: &Anchor) -> Option<usize> {
         .map(|(_, pos)| pos)
 }
 
-/// Linhas do fim da tela em que uma pergunta aberta aparece.
-const CHOICE_LINES: usize = 14;
-
-/// O fim da tela do agente mostra uma escolha: uma opção numerada marcada (`❯ 1. Sim`) ou o
-/// rodapé de confirmação do Claude Code. Colar um texto e apertar Enter ali responderia a ela.
-pub fn screen_asks_choice(screen: &str) -> bool {
-    screen
-        .lines()
-        .rev()
-        .filter(|line| !line.trim().is_empty())
-        .take(CHOICE_LINES)
-        .any(|line| picked_option(line) || confirm_footer(line))
-}
-
-fn picked_option(line: &str) -> bool {
-    let line = line.trim_start_matches([' ', '│', '┃', '|']);
-    let Some(rest) = line.strip_prefix('❯').or_else(|| line.strip_prefix('›')) else {
-        return false;
-    };
-    let rest = rest.trim_start();
-    let digits = rest.chars().take_while(char::is_ascii_digit).count();
-    digits > 0 && rest[digits..].starts_with(". ")
-}
-
-/// `enter to confirm · esc to cancel` e variações.
-fn confirm_footer(line: &str) -> bool {
-    let line = line.to_lowercase();
-    ["enter to confirm", "enter to select"]
-        .iter()
-        .any(|hint| line.contains(hint))
-}
-
 /// Comentários de um arquivo aberto, já na posição de cada um.
 pub struct OnDiff<'a> {
     path: &'a str,
@@ -845,23 +813,5 @@ mod tests {
         assert_eq!(c.target().unwrap().label, "b novo");
         c.set_targets(vec![t(1, "a")]);
         assert_eq!(c.target().unwrap().label, "a");
-    }
-
-    #[test]
-    fn open_choice_on_the_agent_screen_is_noticed() {
-        assert!(screen_asks_choice(
-            "Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No"
-        ));
-        assert!(screen_asks_choice("│ ❯ 2. No, exit"));
-        assert!(screen_asks_choice("› 1. Approve and run now"));
-        assert!(screen_asks_choice(
-            "❯ No, exit\n  Yes, I trust this folder\n\n enter to confirm · esc to cancel"
-        ));
-        // Uma pergunta já respondida que ficou para trás na tela não conta.
-        let answered = format!("❯ 1. Yes\n{}❯ ", "● feito\n".repeat(20));
-        assert!(!screen_asks_choice(&answered));
-        assert!(!screen_asks_choice("❯ \n  ? for shortcuts"));
-        assert!(!screen_asks_choice("❯ corrija 1. o nome"));
-        assert!(!screen_asks_choice("1. primeiro passo"));
     }
 }

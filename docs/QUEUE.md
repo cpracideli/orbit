@@ -27,7 +27,22 @@ ordem e editar continuam só no computador.
   Tocar duas vezes, ou cair no meio do envio, não põe o pedido duas vezes.
 - Convidados de um link de compartilhamento não veem a fila.
 - Precisa do Orbit do computador e do relay atualizados. Com um dos dois antigo, a fila só não
-  aparece no celular. O `orbit-server` ainda não tem fila.
+  aparece no celular.
+
+## No Orbit Server
+
+O `orbit-server` tem a fila dele, com as mesmas regras, e ela anda com o seu computador desligado.
+Quem a mostra é o app do celular, ou o navegador, conectado ao servidor: abra um agente no projeto
+e escreva os pedidos. O app do computador ainda não mostra a fila de um servidor.
+
+- **Depois de um reinício** a fila volta pausada, até você tocar em **Retomar**. Para ela seguir
+  sozinha, ponha `resume_queue_after_restart = true` no `config.toml` do servidor.
+- Mesmo com essa opção, ela espera por você em dois casos: se você tinha pausado, ou se um pedido
+  estava no meio. O Orbit não manda esse pedido de novo, porque parte dele pode já estar feita. O
+  texto está na conversa do agente.
+- `orbit-server status` diz quantos pedidos esperam e se a fila está pausada.
+- O registro de acessos anota quando um pedido entra, sai para um agente ou é apagado, nunca o
+  texto dele.
 
 ## Quando um pedido sai
 

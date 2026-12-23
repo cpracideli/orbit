@@ -170,6 +170,8 @@ async fn main() {
                 sessions,
                 connected_devices,
                 uptime_secs,
+                queue_waiting,
+                queue_pause,
             }) => {
                 println!("Servidor:     {server_name}");
                 println!(
@@ -184,6 +186,13 @@ async fn main() {
                 println!("Workspaces:   {workspaces}");
                 println!("Sessoes:      {sessions}");
                 println!("Conectados:   {connected_devices}");
+                let paused = match queue_pause.as_deref() {
+                    None => "",
+                    Some("restored") => ", pausada desde o reinicio",
+                    Some("interrupted") => ", pausada: um agente parou no meio de um pedido",
+                    Some(_) => ", pausada",
+                };
+                println!("Fila:         {queue_waiting} esperando{paused}");
                 println!("Uptime:       {uptime_secs}s");
                 Ok(())
             }

@@ -140,3 +140,15 @@ test("the screen shows the whole text of its project, escaped, and asks before r
   assert.match(html, /data-queue-drop="3"/);
   assert.ok(!html.includes('data-queue-remove="3"'));
 });
+
+test("on a server the screen speaks of the server", () => {
+  const { queue } = setup();
+  queue.onState({ tasks: [task(1, "waiting", { truncated: true })], agents: [], pause: "restored" });
+  queue.drafts.set("w1", "novo");
+  queue.add("w1");
+  const html = renderQueue(queue, "w1", { ...helpers, server: true });
+  assert.match(html, /porque o servidor reiniciou/);
+  assert.match(html, /Enviando ao servidor/);
+  assert.match(html, /continua no servidor/);
+  assert.doesNotMatch(html, /computador|Orbit foi reaberto/);
+});

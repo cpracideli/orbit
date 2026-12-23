@@ -37,6 +37,9 @@ pub struct ServerConfig {
     pub default_shell: Option<String>,
     /// Cofres Obsidian globais expostos na aba Notas.
     pub vaults: Vec<PathBuf>,
+    /// A fila de pedidos segue sozinha depois que o servidor reinicia. Desligado, ela volta
+    /// pausada. O que a pessoa pausou, ou parou no meio, espera por ela de qualquer jeito.
+    pub resume_queue_after_restart: bool,
     /// Projetos abertos inicialmente pelo servidor.
     #[serde(default, rename = "workspace")]
     pub workspaces: Vec<WorkspaceConfig>,
@@ -51,6 +54,7 @@ impl Default for ServerConfig {
             max_sessions: None,
             default_shell: None,
             vaults: Vec::new(),
+            resume_queue_after_restart: false,
             workspaces: Vec::new(),
         }
     }

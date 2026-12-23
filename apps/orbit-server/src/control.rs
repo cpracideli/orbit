@@ -47,6 +47,11 @@ pub enum ControlResponse {
         sessions: usize,
         connected_devices: usize,
         uptime_secs: u64,
+        #[serde(default)]
+        queue_waiting: usize,
+        /// Por que a fila de pedidos parou (`asked`, `restored`, `interrupted`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue_pause: Option<String>,
     },
     Log {
         lines: Vec<String>,

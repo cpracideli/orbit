@@ -2,36 +2,16 @@
 //! quando um agente fica livre e acompanha até ele terminar.
 
 use orbit_core::agent_queue::{AgentQueue, Pause, TaskState};
+use orbit_core::remote::RemoteQueueAgent;
 use orbit_core::usage_stop::{self, Held, UsageStops};
+use orbit_host::queue::{draft_in_doubt, prompt_is_empty, remote_state, Agent, Outcome};
 
 use crate::queue_panel::{self, AgentRow, Hold, QueueForm, Scene};
 
 use super::*;
 
-/// Um agente que não avisa quando termina precisa de ao menos este tempo num pedido para a tela
-/// parada valer como fim.
-const MIN_TASK_TIME: chrono::Duration = chrono::Duration::seconds(5);
-
 /// Uso, em porcento, a partir do qual uma janela é a que parou o agente.
 const FULL_WINDOW: f64 = 99.5;
-
-/// Depois deste tempo sem tecla, a tela já mostra o que ficou no campo do agente.
-const DRAFT_CHECK: chrono::Duration = chrono::Duration::seconds(2);
-
-/// Linhas do fim da tela em que fica o campo do agente.
-const PROMPT_LINES: usize = 6;
-
-/// O campo do agente aparece na tela e não tem nada escrito.
-fn prompt_is_empty(screen: &str) -> bool {
-    screen
-        .lines()
-        .rev()
-        .map(|line| line.trim_matches([' ', '\u{a0}', '│', '┃', '|']))
-        .filter(|line| !line.is_empty())
-        .take(PROMPT_LINES)
-        .find(|line| line.starts_with(['❯', '›']))
-        .is_some_and(|line| line.chars().count() == 1)
-}
 
 #[derive(Default)]
 pub(crate) struct QueueState {
@@ -285,56 +265,53 @@ impl OrbitApp {
     /// Pedidos cujo agente parou sem avisar ou sumiu.
     fn settle_queue(&mut self) {
         let now = Utc::now();
-        let running: Vec<(SessionId, DateTime<Utc>, bool)> = self
-            .queue
-            .list
-            .tasks()
-            .iter()
-            .filter_map(|t| match t.state {
-                TaskState::Running { session, since } => {
-                    Some((session, since, t.text.starts_with('/')))
-                }
-                _ => None,
-            })
-            .collect();
-        for (session, since, command) in running {
-            let tracker = self
-                .agent_trackers
-                .get(&session)
-                .filter(|t| !t.status().is_exited() && self.host.contains(session));
-            let Some(tracker) = tracker else {
-                self.interrupt_queue(session);
+        let mut ended = Vec::new();
+        for task in self.queue.list.tasks() {
+            let TaskState::Running { session, since } = task.state else {
                 continue;
             };
-            if now.signed_duration_since(since) < MIN_TASK_TIME || !tracker.is_free(now) {
-                continue;
-            }
-            // Parado no limite de uso: ele mesmo continua quando voltar.
-            if self.usage_hold(session).is_some() {
-                continue;
-            }
-            // `/clear` e `/compact` terminam sem aviso.
-            if tracker.is_guided() && !command {
-                // Parou sem dizer que terminou: Esc, limite de uso ou erro.
-                self.interrupt_queue(session);
-            } else if self.agent_hold(session).is_none() {
-                self.queue.list.finish(session, now);
+            let gone = self
+                .agent_trackers
+                .get(&session)
+                .is_none_or(|t| t.status().is_exited())
+                || !self.host.contains(session);
+            let outcome = if gone {
+                Outcome::Stopped
+            } else {
+                self.with_agent(session, |agent| agent.outcome(&task.text, since, now))
+                    .unwrap_or(Outcome::Stopped)
+            };
+            ended.push((session, outcome));
+        }
+        for (session, outcome) in ended {
+            match outcome {
+                Outcome::Going => {}
+                Outcome::Done => self.queue.list.finish(session, now),
+                Outcome::Stopped => self.interrupt_queue(session),
             }
         }
     }
 
+    /// O que se sabe do agente, para as regras da fila.
+    fn with_agent<T>(&self, session: SessionId, ask: impl FnOnce(Agent) -> T) -> Option<T> {
+        let tracker = self.agent_trackers.get(&session)?;
+        Some(ask(Agent {
+            tracker,
+            asking: self.approvals.pending.first_of(session).is_some()
+                || self.session_credential_prompt(session).is_some(),
+            usage: self.usage_hold(session),
+            busy: !self.host.contains(session) || self.pending_agent_input.contains_key(&session),
+            screen: &|| self.agent_screen(session),
+        }))
+    }
+
     /// Confere na tela um texto que a contagem de teclas ainda dá como digitado.
     fn check_draft(&mut self, session: SessionId) {
-        let quiet = |at: DateTime<Utc>| Utc::now().signed_duration_since(at) >= DRAFT_CHECK;
         let doubt = self
             .agent_trackers
             .get(&session)
-            .is_some_and(|t| t.has_draft() && t.last_input_at().is_some_and(quiet));
-        let empty = doubt
-            && self
-                .terminals
-                .get(&session)
-                .is_some_and(|t| prompt_is_empty(&t.emulator().screen_snapshot(0)));
+            .is_some_and(|t| draft_in_doubt(t, Utc::now()));
+        let empty = doubt && prompt_is_empty(&self.agent_screen(session));
         if let Some(tracker) = self.agent_trackers.get_mut(&session).filter(|_| empty) {
             tracker.forget_draft();
         }
@@ -365,61 +342,11 @@ impl OrbitApp {
 
     /// O que impede o agente de receber um pedido agora.
     pub(super) fn agent_hold(&self, session: SessionId) -> Option<Hold> {
-        let tracker = self.agent_trackers.get(&session)?;
-        if self.approvals.pending.first_of(session).is_some()
-            || self.session_credential_prompt(session).is_some()
-        {
-            return Some(Hold::Asking);
-        }
-        if tracker.has_draft() {
-            return Some(Hold::Draft);
-        }
-        // Um texto novo cancelaria a espera do próprio agente.
-        if let Some(held) = self.usage_hold(session) {
-            return Some(Hold::UsageLimit(held.reset));
-        }
-        if !tracker.is_free(Utc::now())
-            || !self.host.contains(session)
-            || self.pending_agent_input.contains_key(&session)
-        {
-            return Some(Hold::Working);
-        }
-        self.agent_asks_choice(session).then_some(Hold::Asking)
+        self.with_agent(session, |agent| agent.hold(Utc::now()))?
     }
 
     /// A fila como o celular a mostra.
     pub(super) fn remote_queue_state(&self) -> RemoteMessage {
-        use orbit_core::remote::{RemoteQueueAgent, RemoteQueueTask, MAX_REMOTE_QUEUE};
-
-        let secs = |at: DateTime<Utc>| at.timestamp();
-        let tasks = self.queue.list.tasks().iter().take(MAX_REMOTE_QUEUE);
-        let tasks = tasks.map(|t| {
-            let (state, session, started_at, finished_at) = match t.state {
-                TaskState::Waiting => ("waiting", None, None, None),
-                TaskState::Running { session, since } => {
-                    ("running", Some(session), Some(secs(since)), None)
-                }
-                TaskState::Done { session, since, at } => {
-                    ("done", Some(session), Some(secs(since)), Some(secs(at)))
-                }
-            };
-            RemoteQueueTask {
-                id: t.id,
-                workspace_id: t.workspace.to_string(),
-                text: t.text.clone(),
-                truncated: false,
-                target: t.target.map(|s| s.to_string()),
-                state: state.to_string(),
-                session_id: session.map(|s| s.to_string()),
-                started_at,
-                finished_at,
-            }
-        });
-        let pause = self.queue.list.pause().map(|pause| match pause {
-            Pause::Asked => "asked",
-            Pause::Restored => "restored",
-            Pause::Interrupted => "interrupted",
-        });
         let agents = self.workspaces.iter().flat_map(|w| {
             let agents = self.queue_agents(Some(w)).into_iter();
             agents.map(|agent| RemoteQueueAgent {
@@ -427,14 +354,10 @@ impl OrbitApp {
                 workspace_id: w.id.to_string(),
                 title: agent.title,
                 hold: agent.hold.map(|hold| hold.code().to_string()),
-                hold_until: agent.hold.and_then(Hold::until).map(secs),
+                hold_until: agent.hold.and_then(Hold::until).map(|at| at.timestamp()),
             })
         });
-        RemoteMessage::QueueState {
-            tasks: tasks.collect(),
-            pause: pause.map(str::to_string),
-            agents: agents.collect(),
-        }
+        remote_state(&self.queue.list, agents.collect())
     }
 
     /// Pedido vindo do celular. O erro é um de [`queue_errors`].
@@ -607,21 +530,4 @@ fn focus_last_editor() -> Task<Message> {
     }
 
     operate(Count(0))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::prompt_is_empty;
-
-    #[test]
-    fn the_screen_tells_whether_the_agent_field_is_empty() {
-        let screen = |field: &str| {
-            format!("❯ pedido um\n\n● Pronto.\n\n────\n{field}\n────\n\n  ⏸ manual mode on\n\n")
-        };
-        assert!(prompt_is_empty(&screen("❯ ")));
-        assert!(prompt_is_empty(&screen("❯\u{a0}")));
-        assert!(!prompt_is_empty(&screen("❯ estou escrevendo")));
-        assert!(!prompt_is_empty(&screen("❯ duas\n  linhas")));
-        assert!(!prompt_is_empty("$ npm test\n"));
-    }
 }

@@ -1,7 +1,9 @@
 //! Manda os comentários do diff ([`crate::diff_comments`]) para um agente aberto na pasta do
 //! repositório, ou para um novo.
 
-use crate::diff_comments::{self, screen_asks_choice, Target};
+use orbit_host::queue::screen_asks_choice;
+
+use crate::diff_comments::{self, Target};
 
 use super::*;
 
@@ -156,9 +158,15 @@ impl OrbitApp {
 
     /// O agente mostra uma pergunta com opções na tela.
     pub(super) fn agent_asks_choice(&self, sid: SessionId) -> bool {
+        screen_asks_choice(&self.agent_screen(sid))
+    }
+
+    /// A tela do agente, sem o histórico; vazia se a aba não tem terminal.
+    pub(super) fn agent_screen(&self, sid: SessionId) -> String {
         self.terminals
             .get(&sid)
-            .is_some_and(|t| screen_asks_choice(&t.emulator().screen_snapshot(0)))
+            .map(|t| t.emulator().screen_snapshot(0))
+            .unwrap_or_default()
     }
 }
 

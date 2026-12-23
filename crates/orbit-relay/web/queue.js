@@ -133,10 +133,14 @@ function clock(seconds) {
 }
 
 /** Why nothing goes out, or "" when there is nothing to explain. */
-export function queueReason({ waiting, agents }, pause) {
+export function queueReason({ waiting, agents }, pause, server = false) {
   if (pause === "asked") return t("Fila pausada.");
   if (!waiting.length) return "";
-  if (pause === "restored") return t("A fila voltou pausada porque o Orbit foi reaberto.");
+  if (pause === "restored") {
+    return server
+      ? t("A fila voltou pausada porque o servidor reiniciou.")
+      : t("A fila voltou pausada porque o Orbit foi reaberto.");
+  }
   if (pause) return t("A fila pausou porque um agente parou no meio de um pedido. Veja a aba dele antes de retomar.");
   if (!agents.length) return t("Abra um agente neste projeto para a fila começar.");
   if (agents.some((agent) => !agent.hold)) return "";
@@ -153,13 +157,16 @@ export function queueReason({ waiting, agents }, pause) {
   return "";
 }
 
-/** Queue of a project. `titleOf` gives the title of a tab; `since` tells how long ago, in words. */
-export function renderQueue(queue, workspace, { escapeHtml, icon, titleOf, since }) {
+/**
+ * Queue of a project. `titleOf` gives the title of a tab; `since` tells how long ago, in words;
+ * `server` is true when the queue is on an Orbit Server and not on a computer.
+ */
+export function renderQueue(queue, workspace, { escapeHtml, icon, titleOf, since, server = false }) {
   const mine = queue.of(workspace);
   const { running, waiting, done, sending, agents } = mine;
   const name = (session) => agents.find((agent) => agent.session_id === session)?.title ?? titleOf(session) ?? t("aba fechada");
   const row = (task, meta, action = "") => `<div class="queue-item ${task.state ?? "sending"}">
-      <div class="queue-copy"><p class="queue-text">${escapeHtml(task.text)}</p>${task.truncated ? `<small>${t("O texto continua no computador.")}</small>` : ""}<small>${escapeHtml(meta)}</small></div>${action}
+      <div class="queue-copy"><p class="queue-text">${escapeHtml(task.text)}</p>${task.truncated ? `<small>${server ? t("O texto continua no servidor.") : t("O texto continua no computador.")}</small>` : ""}<small>${escapeHtml(meta)}</small></div>${action}
     </div>`;
   const waitingRow = (task) => {
     const meta = task.target ? t("Para {0}", name(task.target)) : t("Para o primeiro agente livre");
@@ -180,9 +187,9 @@ export function renderQueue(queue, workspace, { escapeHtml, icon, titleOf, since
   const rows = [
     ...running.map((task) => row(task, doing(task), jump(task))),
     ...waiting.map(waitingRow),
-    ...sending.map((entry) => row(entry, t("Enviando ao computador…"))),
+    ...sending.map((entry) => row(entry, server ? t("Enviando ao servidor…") : t("Enviando ao computador…"))),
   ];
-  const reason = queueReason(mine, queue.pause);
+  const reason = queueReason(mine, queue.pause, server);
   const target = queue.targetOf(workspace);
   const options = [`<option value="">${t("Primeiro agente livre")}</option>`,
     ...agents.map((agent) => `<option value="${escapeHtml(agent.session_id)}"${agent.session_id === target ? " selected" : ""}>${escapeHtml(agent.title)}</option>`)];

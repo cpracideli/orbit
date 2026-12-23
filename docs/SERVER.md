@@ -16,7 +16,8 @@ agentes de IA (Claude Code, Codex, Antigravity, Gemini) ligados 24 horas e acess
   (`orbit`) **fora do grupo `docker`** (na Oracle Cloud, o Coolify controla o Docker da
   máquina).
 - **Chaves protegidas (`0600`):** `identity.json`, `devices.json` e `push.json` são criados com permissão
-  `0600` e o servidor recusa iniciar se estiverem mais abertos.
+  `0600` e o servidor recusa iniciar se estiverem mais abertos. A fila de pedidos
+  (`agent_queue.json`) também é gravada com `0600`.
 - **Caminhos confinados:** `CreateWorkspace`, arquivos e notas resolvem symlinks com
   `canonicalize` e rejeitam qualquer caminho fora de `allowed_roots` / do workspace / do vault.
 - **Registro de acessos:** `access.log` registra pareamento, revogação, conexões e abertura/
@@ -59,6 +60,8 @@ allowed_roots = ["/home/orbit/projects"]
 # Opcional: omita ou deixe 0 para sem limite artificial de sessões
 # max_sessions = 0
 # default_shell = "/bin/bash"
+# Opcional: a fila de pedidos segue sozinha depois que o servidor reinicia (padrão: volta pausada)
+# resume_queue_after_restart = true
 
 [[workspace]]
 name = "orbit"
@@ -119,6 +122,15 @@ sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-serv
 sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server log --lines 50
 ```
 
+## Deixar pedidos para os agentes
+
+O celular e o navegador mostram a fila de pedidos do servidor na tela do projeto. Abra um agente,
+escreva o que vem depois e desligue o computador: cada pedido sai quando o agente termina o
+anterior. As regras, as pausas e o limite de uso estão em [QUEUE.md](QUEUE.md).
+
+A fila espera uma resposta sua quando o agente pede permissão. O aviso chega ao celular, e dá para
+responder por ele.
+
 ## Usar o servidor no app desktop
 
 No Orbit desktop, abra **Configurações › Remoto › Servidores**, cole o link gerado por
@@ -147,6 +159,7 @@ Guarde com segurança (fora da máquina, criptografado):
   precisam parear de novo)
 - `/var/lib/orbit-server/devices.json`
 - `/var/lib/orbit-server/push.json` (para onde mandar os avisos de cada celular)
+- `/var/lib/orbit-server/agent_queue.json` (pedidos que esperam na fila; o texto deles está aqui)
 
 ## Imagem Docker opcional
 

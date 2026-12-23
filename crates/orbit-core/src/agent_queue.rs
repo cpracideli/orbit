@@ -18,7 +18,8 @@ const MAX_DONE: usize = 20;
 
 pub type TaskId = u64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TaskState {
     #[default]
     Waiting,
@@ -47,7 +48,8 @@ pub struct QueueTask {
 }
 
 /// Por que a fila parou.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Pause {
     /// A pessoa pausou.
     Asked,
@@ -55,6 +57,29 @@ pub enum Pause {
     Restored,
     /// Um agente parou no meio de um pedido da fila.
     Interrupted,
+}
+
+impl Pause {
+    /// Como o motivo vai para o celular.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Asked => "asked",
+            Self::Restored => "restored",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+/// A fila inteira, como o `orbit-server` a guarda: ele pode reiniciar sem ninguém por perto, e
+/// precisa saber depois se algo rodava e se a pessoa tinha pausado.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedQueue {
+    #[serde(default)]
+    tasks: Vec<(QueueTask, TaskState)>,
+    #[serde(default)]
+    next_id: TaskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pause: Option<Pause>,
 }
 
 #[derive(Debug, Default)]
@@ -92,6 +117,45 @@ impl AgentQueue {
         let raw = serde_json::to_vec_pretty(&waiting)?;
         // Um pedido pode ter algo só da pessoa.
         crate::storage::atomic_write_private(&path, &raw)
+    }
+
+    pub fn saved(&self) -> SavedQueue {
+        SavedQueue {
+            tasks: self.tasks.iter().map(|t| (t.clone(), t.state)).collect(),
+            next_id: self.next_id,
+            pause: self.pause,
+        }
+    }
+
+    /// A fila guardada, com os projetos que ainda existem. Volta pausada, a menos que
+    /// `keep_going` peça para seguir. Nem assim ela segue se a pessoa tinha pausado ou se um
+    /// pedido rodava: ele parou no meio, e mandá-lo de novo poderia repetir o que já foi feito.
+    pub fn restored(saved: SavedQueue, workspaces: &[WorkspaceId], keep_going: bool) -> Self {
+        let mut queue = Self {
+            next_id: saved.next_id,
+            pause: saved.pause.filter(|pause| *pause != Pause::Restored),
+            tasks: Vec::new(),
+        };
+        let mut cut = false;
+        for (task, state) in saved.tasks {
+            queue.next_id = queue.next_id.max(task.id);
+            if !workspaces.contains(&task.workspace) || task.text.trim().is_empty() {
+                continue;
+            }
+            if matches!(state, TaskState::Running { .. }) {
+                cut = true;
+                continue;
+            }
+            queue.tasks.push(QueueTask { state, ..task });
+        }
+        if queue.pause.is_none() && queue.waiting_count() > 0 {
+            queue.pause = if cut {
+                Some(Pause::Interrupted)
+            } else {
+                (!keep_going).then_some(Pause::Restored)
+            };
+        }
+        queue
     }
 
     pub fn tasks(&self) -> &[QueueTask] {
@@ -362,6 +426,46 @@ mod tests {
         assert!(back.tasks()[0].id < new);
         assert!(AgentQueue::load(&dir.join("nada"), &[ws]).pause().is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_server_restart_never_resumes_by_surprise_nor_repeats_a_request() {
+        let ws = id(100);
+        let back = |q: &AgentQueue, keep_going| {
+            let raw = serde_json::to_vec(&q.saved()).unwrap();
+            AgentQueue::restored(serde_json::from_slice(&raw).unwrap(), &[ws], keep_going)
+        };
+        let mut q = AgentQueue::default();
+        let a = q.add(ws, "feito", None).unwrap();
+        q.start(a, id(1), t0());
+        q.finish(id(1), t0());
+        assert_eq!(back(&q, false).pause(), None);
+        let b = q.add(ws, "espera", Some(id(5))).unwrap();
+        q.add(id(200), "projeto que sumiu", None);
+
+        // O que terminou continua na lista, e a escolha da pessoa decide se ela segue.
+        let kept = back(&q, false);
+        assert_eq!(kept.pause(), Some(Pause::Restored));
+        assert!(matches!(
+            kept.task(a).unwrap().state,
+            TaskState::Done { .. }
+        ));
+        assert_eq!(kept.task(b).unwrap().target, Some(id(5)));
+        assert_eq!(kept.tasks().len(), 2);
+        assert_eq!(back(&q, true).pause(), None);
+        // Uma volta pausada, outra vez reiniciada, segue a escolha de agora.
+        assert_eq!(back(&kept, true).pause(), None);
+
+        q.set_pause(Some(Pause::Asked));
+        assert_eq!(back(&q, true).pause(), Some(Pause::Asked));
+        q.set_pause(None);
+        q.start(b, id(5), t0());
+        let c = q.add(ws, "depois", None).unwrap();
+        let mut cut = back(&q, true);
+        assert_eq!(cut.pause(), Some(Pause::Interrupted));
+        assert!(cut.task(b).is_none());
+        assert_eq!(cut.waiting_count(), 1);
+        assert!(cut.add(ws, "novo", None).unwrap() > c);
     }
 
     #[test]

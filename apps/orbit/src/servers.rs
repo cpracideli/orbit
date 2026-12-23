@@ -1040,6 +1040,7 @@ pub(super) mod e2e {
                 allowed_roots: vec![base.clone()],
                 max_sessions: None,
                 default_shell: Some("/bin/sh".to_string()),
+                resume_queue_after_restart: false,
                 vaults: Vec::new(),
                 workspaces: vec![WorkspaceConfig {
                     name: "demo".to_string(),

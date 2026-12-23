@@ -1068,6 +1068,11 @@ function activateSocket(socket) {
   });
 }
 
+/** Connected to an Orbit Server and not to a computer. */
+function onServer() {
+  return hasCapability(state.hostCapabilities, "server");
+}
+
 function hasQueue() {
   return !readOnly() && hasCapability(state.hostCapabilities, "queue");
 }
@@ -1088,6 +1093,7 @@ function renderProjectQueue(workspaceId) {
     icon,
     titleOf: (id) => session(id)?.title,
     since: (seconds) => relativeTime(seconds * 1000),
+    server: onServer(),
   });
 }
 
@@ -3188,7 +3194,7 @@ function renderSheet() {
       message: reviewMessage(),
       agents: mine.agents,
       target: state.queue.targetOf(state.projectId),
-      reason: queueReason({ ...mine, waiting: [true] }, state.queue.pause),
+      reason: queueReason({ ...mine, waiting: [true] }, state.queue.pause, onServer()),
     }, { escapeHtml })}</div></div>`;
   }
   const fixing = state.sheet === "work-fix" && state.worktrees.find(state.worktrees.fixing);
