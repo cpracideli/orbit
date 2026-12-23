@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod agent_library;
 mod agent_race;
 mod api;
 mod approvals;
@@ -563,6 +564,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
+            label: "Skills, agentes e instruções",
+            description: "Ver, criar, editar e apagar o que cada agente lê do projeto e da sua pasta de usuário.",
+            keywords: "skill skills subagente subagent agent comando command claude.md agents.md gemini.md mcp hook hooks regra rule",
+        },
+        E {
+            section: G,
             label: "Agentes personalizados",
             description: "Cadastrar um CLI próprio que aparece no iniciador de agentes.",
             keywords: "agente personalizado custom cadastrar adicionar comando cli aider",
@@ -849,6 +856,9 @@ pub enum Message {
     QueueOpen,
     /// Worktrees do projeto: PR, testes e limpeza.
     Worktrees(crate::worktrees_panel::Msg),
+    /// Skills, agentes e instruções do projeto e do usuário.
+    Library(crate::library_panel::Msg),
+    LibraryOpen,
     /// Resposta a um pedido do agente (permissao, pergunta ou plano).
     DecideAsk(
         orbit_host::approvals::AskId,
@@ -1473,6 +1483,7 @@ pub struct OrbitApp {
     agent_inbox_open: bool,
     queue: queue::QueueState,
     worktrees: crate::worktrees_panel::WorktreesPanel,
+    library: crate::library_panel::LibraryPanel,
     agent_picker_selected: usize,
     /// Abrir o agente do iniciador numa worktree própria.
     agent_picker_isolate: bool,
@@ -2036,6 +2047,7 @@ impl OrbitApp {
             agent_inbox_open: false,
             queue: queue::QueueState::default(),
             worktrees: crate::worktrees_panel::WorktreesPanel::default(),
+            library: crate::library_panel::LibraryPanel::default(),
             agent_picker_selected: initial_agent_sel,
             agent_picker_isolate: false,
             worktree_project: Default::default(),
@@ -2325,6 +2337,8 @@ impl OrbitApp {
             event::listen_with(listen_global_events)
         } else if self.docker.is_open() {
             event::listen_with(listen_docker_events)
+        } else if self.library.is_open() {
+            event::listen_with(listen_library_events)
         } else if self.worktrees.is_open() {
             event::listen_with(listen_worktrees_events)
         } else if self.queue.form.open {
@@ -2394,6 +2408,13 @@ impl OrbitApp {
         if self.tab_switcher.is_active() && !self.tab_switcher.is_visible() {
             subs.push(
                 iced::time::every(StdDuration::from_millis(30)).map(|_| Message::TabSwitcherTick),
+            );
+        }
+        if self.library.is_open() {
+            // Um agente pode criar uma skill enquanto a tela está aberta.
+            subs.push(
+                iced::time::every(StdDuration::from_secs(5))
+                    .map(|_| Message::Library(crate::library_panel::Msg::Tick)),
             );
         }
         if self.worktrees.is_open() {
@@ -3925,6 +3946,8 @@ impl OrbitApp {
             }
             Message::ToggleAgentInbox => self.toggle_agent_inbox(),
             Message::Worktrees(msg) => return self.handle_worktrees(msg),
+            Message::Library(msg) => return self.handle_library(msg),
+            Message::LibraryOpen => return self.open_library(),
             Message::QueueOpen => return self.open_queue(),
             Message::Queue(msg) => return self.handle_queue(msg),
             Message::AgentInbox(agent_inbox::Msg::Jump(session_id)) => {
@@ -6670,6 +6693,30 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
+            stack![behind(base), backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.library.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Library(crate::library_panel::Msg::Close));
+            let card = mouse_area(self.library.view(self.active_tokens).map(Message::Library))
+                .on_press(Message::Library(crate::library_panel::Msg::Noop));
+            let overlay = container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 56.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
             stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -15340,6 +15387,10 @@ impl OrbitApp {
                     self.appearance.font_for_style(false, false),
                 )
                 .map(Message::AgentsSettings),
+                settings_ui::anchor(
+                    tr("Skills, agentes e instruções"),
+                    self.view_library_settings()
+                ),
                 costs_panel::view_settings(&self.costs, &self.config.usage, tokens)
                     .map(Message::CostsSettings),
                 settings_ui::anchor(tr("Desfazer pedidos"), self.view_request_undo_settings()),
@@ -16416,6 +16467,7 @@ impl OrbitApp {
             Command::NextWaitingAgent => self.go_to_next_waiting_agent(),
             Command::OpenQueue => task = self.open_queue(),
             Command::OpenWorktrees => task = self.open_worktrees(),
+            Command::OpenLibrary => task = self.open_library(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
             Command::ConnectSsh(name) => self.connect_ssh(&name),
             Command::LaunchCustomAgent(id) => {
@@ -16948,6 +17000,7 @@ impl OrbitApp {
             || self.race_panel.is_open()
             || self.queue.form.open
             || self.worktrees.is_open()
+            || self.library.is_open()
             || self.block_filter.is_open()
             || self.global.is_open()
             || self.docker.is_open()
@@ -25504,6 +25557,26 @@ fn listen_queue_events(
     }
 }
 
+fn listen_library_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::Library(crate::library_panel::Msg::Back)),
+        _ => None,
+    }
+}
+
 fn listen_worktrees_events(
     event: Event,
     _status: event::Status,
@@ -26960,6 +27033,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::UndoRequest => Icon::History,
         Command::OpenQueue => Icon::Rows,
         Command::OpenWorktrees => Icon::GitFork,
+        Command::OpenLibrary => Icon::Package,
         Command::RescanAgents => Icon::Refresh,
         Command::ClearTerminal => Icon::Clear,
         Command::SendInterrupt => Icon::Interrupt,

@@ -26,6 +26,7 @@ mod en_editor;
 mod en_env;
 mod en_git;
 mod en_git_view;
+mod en_library;
 mod en_messages;
 mod en_misc;
 mod en_notices;
@@ -58,6 +59,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_usage::ENTRIES,
     en_diff_comments::ENTRIES,
     en_whats_new::ENTRIES,
+    en_library::ENTRIES,
     en_worktree::ENTRIES,
     en_worktrees::ENTRIES,
     en_queue::ENTRIES,

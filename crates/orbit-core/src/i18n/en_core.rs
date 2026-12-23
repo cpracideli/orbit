@@ -193,4 +193,14 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("fora da área protegida do Claude", "outside Claude's sandbox"),
     ("a worktree ficou em {path}", "the worktree was left at {path}"),
     ("{path} está em uso por outro programa", "{path} is in use by another program"),
+    // Skills, agentes e instruções
+    ("Já existe um item com este nome aqui.", "An item with this name already exists here."),
+    ("Não foi possível criar {path}: {err}", "Could not create {path}: {err}"),
+    ("Não foi possível apagar {path}: {err}", "Could not delete {path}: {err}"),
+    ("Este item já não está mais no disco.", "This item is no longer on disk."),
+    ("Este item mora dentro de um arquivo de configuração.", "This item lives inside a settings file."),
+    ("Escreva aqui o passo a passo que o agente deve seguir.", "Write the steps the agent should follow here."),
+    ("Escreva aqui o papel deste agente e como ele deve trabalhar.", "Write this agent's role and how it should work here."),
+    ("Escreva aqui o pedido que este comando manda ao agente.", "Write the request this command sends to the agent here."),
+    ("Escreva aqui o que o agente precisa saber.", "Write what the agent needs to know here."),
 ];

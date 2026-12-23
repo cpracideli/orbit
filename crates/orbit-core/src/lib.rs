@@ -2,6 +2,7 @@ pub mod agent;
 pub mod agent_conversations;
 pub mod agent_costs;
 pub mod agent_hooks;
+pub mod agent_library;
 pub mod agent_options;
 pub mod agent_queue;
 pub mod agent_race;
