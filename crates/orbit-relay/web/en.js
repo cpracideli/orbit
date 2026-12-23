@@ -557,6 +557,10 @@ export const EN = {
   "Pedido na fila do agente": "Request in the agent's queue",
   "O pedido vai quando a conexão voltar": "The request goes out when the connection is back",
 
+  "A nota mudou no computador depois que você a abriu. Nada foi gravado. Copie o seu texto antes de sair e abra a nota de novo.": "The note changed on the computer after you opened it. Nothing was saved. Copy your text before you leave and open the note again.",
+  "Fechar este terminal no computador? O que estiver rodando nele para.": "Close this terminal on the computer? Whatever is running in it stops.",
+  "Fechar terminal no computador": "Close terminal on the computer",
+
   // Skills e agentes
   "Comandos": "Commands",
   "Instruções": "Instructions",

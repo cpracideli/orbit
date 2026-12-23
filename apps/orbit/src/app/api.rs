@@ -1701,7 +1701,7 @@ impl OrbitApp {
         let create = args.flag("create");
         work(move || {
             remote_values(r::save_vault_note(
-                &vaults, ws, vault, &path, &content, create,
+                &vaults, ws, vault, &path, &content, create, None,
             ))
         })
     }

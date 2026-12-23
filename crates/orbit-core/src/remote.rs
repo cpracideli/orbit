@@ -101,6 +101,8 @@ pub mod error_codes {
     pub const INTERNAL_ERROR: &str = "internal_error";
     /// O aparelho entrou por um link de compartilhamento: só lê uma aba.
     pub const READ_ONLY: &str = "read_only";
+    /// The note changed after the client read it, so it was not saved.
+    pub const NOTE_CHANGED: &str = "note_changed";
 }
 
 /// Why a [`RemoteMessage::QueueAdd`] was refused.
@@ -1013,6 +1015,9 @@ pub enum RemoteMessage {
         tags: Vec<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        /// Goes back in [`RemoteMessage::SaveNote`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     /// Save an existing note or create a new note inside the vault.
     SaveNote {
@@ -1023,6 +1028,10 @@ pub enum RemoteMessage {
         vault_index: usize,
         #[serde(default, skip_serializing_if = "is_false")]
         create: bool,
+        /// What the client read. If the note changed since, the host refuses to write over it
+        /// ([`error_codes::NOTE_CHANGED`]). Older clients do not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     /// Confirmation after saving or creating a note.
     NoteSaved {
@@ -2210,7 +2219,10 @@ pub fn read_vault_note(
                         .unwrap_or(&clean)
                         .to_string()
                 });
+            let revision =
+                (!truncated).then(|| crate::remote_library::revision_of(content.as_bytes()));
             RemoteMessage::NoteContent {
+                revision,
                 workspace_id,
                 path: clean,
                 vault_index,
@@ -2245,6 +2257,7 @@ pub fn save_vault_note(
     rel_path: &str,
     content: &str,
     create: bool,
+    revision: Option<&str>,
 ) -> Vec<RemoteMessage> {
     let Some(vault_root) = vaults.get(vault_index) else {
         return vec![RemoteMessage::Error {
@@ -2325,7 +2338,16 @@ pub fn save_vault_note(
                         .to_string(),
             }];
         }
-        if let Err(e) = crate::storage::atomic_write(&target, content.as_bytes()) {
+        let old = std::fs::read(&target).unwrap_or_default();
+        let new = crate::remote_library::keep_form(&String::from_utf8_lossy(&old), content);
+        let changed = revision.is_some_and(|seen| seen != crate::remote_library::revision_of(&old));
+        if changed && new.as_bytes() != old {
+            return vec![RemoteMessage::Error {
+                code: error_codes::NOTE_CHANGED.to_string(),
+                message: "A nota mudou depois de aberta. Nada foi gravado.".to_string(),
+            }];
+        }
+        if let Err(e) = crate::storage::atomic_write(&target, new.as_bytes()) {
             return vec![RemoteMessage::Error {
                 code: error_codes::INTERNAL_ERROR.to_string(),
                 message: e.to_string(),
@@ -3506,7 +3528,7 @@ mod tests {
         std::fs::create_dir_all(&vault).unwrap();
         let vaults = vec![vault.clone()];
         let save = |path: &str, content: &str, create: bool| {
-            save_vault_note(&vaults, "ws".into(), 0, path, content, create)
+            save_vault_note(&vaults, "ws".into(), 0, path, content, create, None)
         };
         let refused = |out: &[RemoteMessage]| matches!(out, [RemoteMessage::Error { .. }]);
 
@@ -3539,6 +3561,59 @@ mod tests {
     }
 
     #[test]
+    fn a_note_changed_on_the_computer_is_not_overwritten() {
+        let vault = std::env::temp_dir().join(format!("orbit-remote-rev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        std::fs::create_dir_all(&vault).unwrap();
+        let vaults = vec![vault.clone()];
+        let note = vault.join("Plano.md");
+        std::fs::write(&note, "um\r\ndois\r\n").unwrap();
+        let RemoteMessage::NoteContent {
+            revision: Some(seen),
+            ..
+        } = read_vault_note(&vaults, "ws".into(), 0, "Plano.md")
+        else {
+            panic!("expected NoteContent");
+        };
+        let save = |content: &str, seen: &str| {
+            save_vault_note(
+                &vaults,
+                "ws".into(),
+                0,
+                "Plano.md",
+                content,
+                false,
+                Some(seen),
+            )
+        };
+
+        // The text field of a browser has no "\r".
+        let saved = save("um\ndois\ntrês\n", &seen);
+        assert!(matches!(
+            saved.first(),
+            Some(RemoteMessage::NoteSaved { .. })
+        ));
+        let text = || std::fs::read_to_string(&note).unwrap();
+        assert_eq!(text(), "um\r\ndois\r\ntrês\r\n");
+
+        // The same request again, after a dropped connection, is fine.
+        let again = save("um\ndois\ntrês\n", &seen);
+        assert!(matches!(
+            again.first(),
+            Some(RemoteMessage::NoteSaved { .. })
+        ));
+
+        std::fs::write(&note, "do computador").unwrap();
+        let refused = save("do celular", &seen);
+        assert!(matches!(
+            refused.as_slice(),
+            [RemoteMessage::Error { code, .. }] if code == error_codes::NOTE_CHANGED
+        ));
+        assert_eq!(text(), "do computador");
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
     fn remote_notes_orchestrator_queue_and_agent_usage() {
         let base = std::env::temp_dir().join(format!("orbit-remote-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -3560,6 +3635,7 @@ mod tests {
             "Arquitetura",
             "# Arquitetura\n\nResumo inicial.\n",
             true,
+            None,
         );
         assert!(matches!(
             created.first(),
@@ -3585,7 +3661,7 @@ mod tests {
             read_vault_note(&vaults, "ws-1".into(), 0, "../escape.md"),
             RemoteMessage::Error { .. }
         ));
-        let bad_create = save_vault_note(&vaults, "ws-1".into(), 0, "../evil", "x", true);
+        let bad_create = save_vault_note(&vaults, "ws-1".into(), 0, "../evil", "x", true, None);
         assert!(matches!(
             bad_create.first(),
             Some(RemoteMessage::Error { .. })

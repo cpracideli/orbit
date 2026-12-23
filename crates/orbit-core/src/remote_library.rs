@@ -442,7 +442,8 @@ fn text_of(raw: &[u8]) -> Result<String, Refusal> {
     Ok(text)
 }
 
-fn revision_of(raw: &[u8]) -> String {
+/// Muda quando qualquer byte do arquivo muda.
+pub(crate) fn revision_of(raw: &[u8]) -> String {
     digest(&[raw])
 }
 
@@ -486,10 +487,7 @@ fn save(
         return Err(errors::BINARY.into());
     }
     let raw = std::str::from_utf8(&raw).map_err(|_| errors::BINARY)?;
-    let mut out = keep_line_ends(raw.strip_prefix(BOM).unwrap_or(raw), &content);
-    if raw.starts_with(BOM) {
-        out.insert(0, BOM);
-    }
+    let out = keep_form(raw, &content);
     let disk = |err: std::io::Error| Refusal(errors::DISK, Some(err.to_string()));
     // Um script da skill continua executável.
     let permissions = path.metadata().map_err(disk)?.permissions();
@@ -498,6 +496,15 @@ fn save(
     }
     crate::storage::atomic_write(&path, out.as_bytes()).map_err(disk)?;
     std::fs::set_permissions(&path, permissions).map_err(disk)
+}
+
+/// `new`, editado num campo de texto, com a marca do começo e os fins de linha de `old`.
+pub(crate) fn keep_form(old: &str, new: &str) -> String {
+    let mut out = keep_line_ends(old.strip_prefix(BOM).unwrap_or(old), new);
+    if old.starts_with(BOM) && !new.starts_with(BOM) {
+        out.insert(0, BOM);
+    }
+    out
 }
 
 /// `new`, com o fim de linha que cada linha já tinha em `old`. As linhas novas usam o mais comum.

@@ -18210,6 +18210,7 @@ impl OrbitApp {
                 content,
                 vault_index,
                 create,
+                revision,
             } => {
                 let Some(vaults) = self.remote_workspace_vaults(&workspace_id) else {
                     return self.send_workspace_not_found(device_id);
@@ -18222,6 +18223,7 @@ impl OrbitApp {
                         &path,
                         &content,
                         create,
+                        revision.as_deref(),
                     )
                 })
             }
@@ -27355,6 +27357,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::QUEUE.to_string(),
             orbit_core::remote::capabilities::WORKTREES.to_string(),
             orbit_core::remote::capabilities::LIBRARY.to_string(),
+            orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
         ]
     }
 
@@ -27450,6 +27453,13 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
 
     fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String> {
         self.app.start_remote_shell(workspace)
+    }
+
+    /// O aparelho já perguntou; a aba pode ser reaberta com Ctrl+Shift+T.
+    fn close_session(&mut self, id: SessionId) -> Result<(), String> {
+        self.app.remember_closed_session(id);
+        self.app.close_exited_session(id);
+        Ok(())
     }
 
     fn set_push(

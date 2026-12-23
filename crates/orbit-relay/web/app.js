@@ -1133,6 +1133,8 @@ function greetHost() {
   syncPush();
   if (hasQueue()) state.queue.resume();
   if (hasLibrary()) state.library.resume();
+  // The answer to a save of the previous connection will not come.
+  state.noteSaving = false;
 }
 
 /** `approvals`: este app mostra o pedido de um agente por inteiro e o tira quando já foi respondido. */
@@ -1248,7 +1250,9 @@ function handleRemoteMessage(message) {
         showToast(t("Esse pedido já foi respondido"));
         break;
       }
-      state.error = `${message.code}: ${message.message}`;
+      state.error = message.code === "note_changed"
+        ? t("A nota mudou no computador depois que você a abriu. Nada foi gravado. Copie o seu texto antes de sair e abra a nota de novo.")
+        : `${message.code}: ${message.message}`;
       clearStarting();
       state.dirLoading = false;
       if (state.fileOpen?.loading) state.fileOpen = null;
@@ -1376,6 +1380,7 @@ function handleRemoteMessage(message) {
           content: message.content ?? "",
           tags: Array.isArray(message.tags) ? message.tags : [],
           truncated: Boolean(message.truncated),
+          revision: message.revision,
           loading: false,
         };
         state.noteEditing = false;
@@ -1914,7 +1919,7 @@ function openNewShell(workspaceId) {
 
 function closeRemoteSession(sessionId) {
   if (!sessionId || !connected() || !hasCapability(state.hostCapabilities, "close_session")) return;
-  if (typeof window !== "undefined" && !window.confirm(t("Encerrar esta sessão no servidor?"))) return;
+  if (typeof window !== "undefined" && !window.confirm(onServer() ? t("Encerrar esta sessão no servidor?") : t("Fechar este terminal no computador? O que estiver rodando nele para."))) return;
   sendApp({ type: "close_session", session_id: sessionId });
   if (state.activeSession === sessionId) {
     disposeXterm();
@@ -3190,7 +3195,7 @@ function renderSheet() {
           <button class="sheet-row" role="menuitem" data-screen="home"><strong>${t("Voltar ao início")}</strong>${icon("home", "icon-sm")}</button>
         </div>
         ${readOnly() ? "" : `<button class="button danger-soft wide" role="menuitem" data-action="send-interrupt">${t("Interromper processo (Ctrl+C)")}</button>`}
-        ${!readOnly() && hasCapability(state.hostCapabilities, "close_session") && state.activeSession ? `<button class="button danger-soft wide" role="menuitem" data-close-session="${escapeHtml(state.activeSession)}">${t("Fechar terminal no servidor")}</button>` : ""}
+        ${!readOnly() && hasCapability(state.hostCapabilities, "close_session") && state.activeSession ? `<button class="button danger-soft wide" role="menuitem" data-close-session="${escapeHtml(state.activeSession)}">${onServer() ? t("Fechar terminal no servidor") : t("Fechar terminal no computador")}</button>` : ""}
       </div>
     </div></div>`;
   }
@@ -4058,6 +4063,7 @@ function bindEvents() {
       content,
       vault_index: state.noteOpen.vaultIndex ?? 0,
       create: false,
+      ...(state.noteOpen.revision ? { revision: state.noteOpen.revision } : {}),
     });
     render();
   });

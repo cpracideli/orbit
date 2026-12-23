@@ -1824,6 +1824,7 @@ fn dispatch_extension_async(
             content,
             vault_index,
             create,
+            revision,
         } => {
             let vaults = workspace_id
                 .parse::<WorkspaceId>()
@@ -1839,6 +1840,7 @@ fn dispatch_extension_async(
                             &path,
                             &content,
                             create,
+                            revision.as_deref(),
                         )
                     })
                     .await
