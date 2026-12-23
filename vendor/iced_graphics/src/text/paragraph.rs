@@ -22,6 +22,7 @@ struct Internal {
     vertical_alignment: alignment::Vertical,
     bounds: Size,
     min_bounds: Size,
+    shortened: bool,
     version: text::Version,
 }
 
@@ -57,6 +58,62 @@ impl Paragraph {
     }
 }
 
+/// Cuts a one-line text that does not fit its bounds and ends it in "…". Returns whether it was
+/// cut. Text with line breaks or written right to left is left alone.
+fn shorten(
+    buffer: &mut cosmic_text::Buffer,
+    font_system: &mut cosmic_text::FontSystem,
+    text: &Text<&str>,
+) -> bool {
+    const ELLIPSIS: &str = "…";
+    // Bounds measured from the text itself can come back a hair narrower.
+    const ROUNDING: f32 = 0.5;
+
+    let room = text.bounds.width + ROUNDING;
+    if !room.is_finite()
+        || text.content.contains('\n')
+        || text::measure(buffer).width <= room
+    {
+        return false;
+    }
+
+    let mut ellipsis =
+        cosmic_text::Buffer::new(font_system, buffer.metrics());
+    ellipsis.set_text(
+        font_system,
+        ELLIPSIS,
+        text::to_attributes(text.font),
+        text::to_shaping(text.shaping),
+    );
+    let ellipsis_width = text::measure(&ellipsis).width;
+
+    let kept = {
+        let Some(run) = buffer.layout_runs().next() else {
+            return false;
+        };
+        if run.rtl {
+            return false;
+        }
+        run.glyphs
+            .iter()
+            .take_while(|glyph| glyph.x + glyph.w + ellipsis_width <= room)
+            .last()
+            .map_or(0, |glyph| glyph.end)
+    };
+    let mut short = text.content.get(..kept).unwrap_or_default().trim_end().to_string();
+    if ellipsis_width <= room {
+        short.push_str(ELLIPSIS);
+    }
+
+    buffer.set_text(
+        font_system,
+        &short,
+        text::to_attributes(text.font),
+        text::to_shaping(text.shaping),
+    );
+    true
+}
+
 impl core::text::Paragraph for Paragraph {
     type Font = Font;
 
@@ -80,6 +137,12 @@ impl core::text::Paragraph for Paragraph {
             Some(text.bounds.height),
         );
 
+        // Orbit: iced 0.13 stored `wrapping` but never used it, so a label asked to stay on one
+        // line was still broken in two, letter by letter when the room was tight.
+        if text.wrapping == Wrapping::None {
+            buffer.set_wrap(font_system.raw(), cosmic_text::Wrap::None);
+        }
+
         buffer.set_text(
             font_system.raw(),
             text.content,
@@ -87,6 +150,8 @@ impl core::text::Paragraph for Paragraph {
             text::to_shaping(text.shaping),
         );
 
+        let shortened = text.wrapping == Wrapping::None
+            && shorten(&mut buffer, font_system.raw(), &text);
         let min_bounds = text::measure(&buffer);
 
         Self(Arc::new(Internal {
@@ -98,6 +163,7 @@ impl core::text::Paragraph for Paragraph {
             wrapping: text.wrapping,
             bounds: text.bounds,
             min_bounds,
+            shortened,
             version: font_system.version(),
         }))
     }
@@ -165,6 +231,7 @@ impl core::text::Paragraph for Paragraph {
             wrapping: text.wrapping,
             bounds: text.bounds,
             min_bounds,
+            shortened: false,
             version: font_system.version(),
         }))
     }
@@ -199,6 +266,13 @@ impl core::text::Paragraph for Paragraph {
             || paragraph.horizontal_alignment != text.horizontal_alignment
             || paragraph.vertical_alignment != text.vertical_alignment
         {
+            core::text::Difference::Shape
+        } else if paragraph.wrapping == Wrapping::None
+            && paragraph.bounds.width != text.bounds.width
+            && (paragraph.shortened
+                || paragraph.min_bounds.width > text.bounds.width)
+        {
+            // The "…" goes somewhere else, and only the whole text knows where.
             core::text::Difference::Shape
         } else if paragraph.bounds != text.bounds {
             core::text::Difference::Bounds
@@ -396,6 +470,7 @@ impl Default for Internal {
             vertical_alignment: alignment::Vertical::Top,
             bounds: Size::ZERO,
             min_bounds: Size::ZERO,
+            shortened: false,
             version: text::Version::default(),
         }
     }
@@ -426,5 +501,74 @@ impl PartialEq for Weak {
             (Some(p1), Some(p2)) => p1 == p2,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::text::Paragraph as _;
+
+    fn one_line(content: &str, width: f32) -> Paragraph {
+        Paragraph::with_text(label(content, width, Wrapping::None))
+    }
+
+    fn label<T>(content: T, width: f32, wrapping: Wrapping) -> Text<T> {
+        Text {
+            content,
+            bounds: Size::new(width, f32::INFINITY),
+            size: Pixels(13.0),
+            line_height: core::text::LineHeight::default(),
+            font: Font::DEFAULT,
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Top,
+            shaping: Shaping::Basic,
+            wrapping,
+        }
+    }
+
+    fn shown(paragraph: &Paragraph) -> String {
+        paragraph.buffer().lines[0].text().to_string()
+    }
+
+    #[test]
+    fn a_one_line_text_that_does_not_fit_ends_in_an_ellipsis() {
+        let content = "Pagamentos API da loja";
+        let whole = one_line(content, f32::INFINITY).min_bounds();
+        // No font in this machine: nothing to measure.
+        if whole.width == 0.0 {
+            return;
+        }
+        let tight = one_line(content, whole.width * 0.6);
+        assert!(tight.min_bounds().width <= whole.width * 0.6 + 0.5);
+        assert_eq!(tight.min_bounds().height, whole.height);
+        assert!(shown(&tight).starts_with("Pag") && shown(&tight).ends_with('…'));
+
+        // As measured, it fits.
+        assert_eq!(shown(&one_line(content, whole.width)), content);
+        // No room at all: nothing is drawn over the neighbour.
+        assert_eq!(one_line(content, 0.0).min_bounds().width, 0.0);
+        // Text free to wrap still does.
+        let free = Paragraph::with_text(label(
+            content,
+            whole.width * 0.6,
+            Wrapping::default(),
+        ));
+        assert!(free.min_bounds().height > whole.height);
+    }
+
+    #[test]
+    fn a_shortened_text_is_shaped_again_when_the_room_changes() {
+        let content = "Pagamentos API da loja";
+        let whole = one_line(content, f32::INFINITY).min_bounds().width;
+        if whole == 0.0 {
+            return;
+        }
+        let bounds = |width| label((), width, Wrapping::None);
+        let tight = one_line(content, whole * 0.5);
+        assert_eq!(tight.compare(bounds(whole * 2.0)), core::text::Difference::Shape);
+        let fits = one_line(content, whole * 2.0);
+        assert_eq!(fits.compare(bounds(whole * 3.0)), core::text::Difference::Bounds);
+        assert_eq!(fits.compare(bounds(whole * 0.5)), core::text::Difference::Shape);
     }
 }

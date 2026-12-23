@@ -222,6 +222,9 @@ fn tool_text(tool: &str, input: &Value) -> (String, String) {
         "WebFetch" => (text("url").to_string(), text("prompt").to_string()),
         "WebSearch" => (text("query").to_string(), String::new()),
         _ => {
+            if let Some(plain) = plain_text(tool, input) {
+                return plain;
+            }
             let shown = match input {
                 Value::Null => String::new(),
                 Value::Object(map) if map.is_empty() => String::new(),
@@ -230,6 +233,43 @@ fn tool_text(tool: &str, input: &Value) -> (String, String) {
             (tool_label(tool), shown)
         }
     }
+}
+
+/// `Read`, `Glob` e parecidas em texto comum: o que a ferramenta vai tocar na primeira linha e o
+/// resto em `campo: valor`. `None`, e vale o JSON, para ferramentas de servidores MCP e para o que
+/// o texto comum confundiria: campos dentro de campos e quebras de linha, que poderiam se passar
+/// por outro campo.
+fn plain_text(tool: &str, input: &Value) -> Option<(String, String)> {
+    const TARGETS: [&str; 6] = [
+        "file_path",
+        "path",
+        "url",
+        "pattern",
+        "query",
+        "description",
+    ];
+    if tool.starts_with("mcp__") {
+        return None;
+    }
+    let map = input.as_object()?;
+    let target = *TARGETS
+        .iter()
+        .find(|key| map.get(**key).is_some_and(Value::is_string))?;
+    let mut lines = Vec::with_capacity(map.len());
+    for (key, value) in map {
+        let shown = match value {
+            Value::String(text) if !text.contains(['\n', '\r']) => text.clone(),
+            Value::Number(_) | Value::Bool(_) => value.to_string(),
+            _ => return None,
+        };
+        if key == target {
+            lines.insert(0, shown);
+        } else {
+            lines.push(format!("{key}: {shown}"));
+        }
+    }
+    let target = lines.first().filter(|text| !text.trim().is_empty())?;
+    Some((target.clone(), lines.join("\n")))
 }
 
 impl Ask {
@@ -641,6 +681,20 @@ mod tests {
         let ask = permission("mcp__github__create_issue", json!({"title": "Oi"}));
         assert_eq!(ask.summary, "github: create_issue");
         assert!(ask.detail.contains("\"title\": \"Oi\""));
+
+        let ask = permission("Read", json!({"file_path": "/casa/README.md"}));
+        assert_eq!(ask.summary, "/casa/README.md");
+        assert!(ask.summary_is_all());
+        let ask = permission(
+            "Grep",
+            json!({"path": "src", "pattern": "total", "-n": true}),
+        );
+        assert_eq!(ask.summary, "src");
+        assert_eq!(ask.detail, "src\n-n: true\npattern: total");
+        // Uma quebra de linha não pode fingir ser outro campo.
+        let ask = permission("Read", json!({"file_path": "/a\nlimit: 1"}));
+        assert_eq!(ask.summary, "Read");
+        assert!(ask.detail.contains("\\n"));
         assert_eq!(wants(&ask), "quer usar github: create_issue");
     }
 
