@@ -305,7 +305,7 @@ impl LibraryPanel {
             }
             Msg::Back => {
                 if self.asking.take().is_some() || self.form.take().is_some() {
-                    return nothing;
+                    return (Outcome::None, self.load());
                 }
                 if !self.query.is_empty() {
                     self.query.clear();
@@ -400,14 +400,15 @@ impl LibraryPanel {
             Msg::Files(root) => {
                 self.files_of = (self.files_of.as_ref() != Some(&root)).then_some(root);
             }
-            Msg::AskConfig(index) => self.asking = Some(Asking::Config(index)),
+            Msg::AskConfig(index) => self.ask(Asking::Config(index)),
             Msg::AskDelete(root) => {
-                self.asking = Some(Asking::Delete(root));
+                self.ask(Asking::Delete(root));
                 self.notice = None;
             }
             Msg::Cancel => {
                 self.asking = None;
                 self.form = None;
+                return (Outcome::None, self.load());
             }
             Msg::Delete => {
                 if let (Some(Asking::Delete(root)), false) = (&self.asking, self.busy) {
@@ -425,6 +426,13 @@ impl LibraryPanel {
             }
         }
         nothing
+    }
+
+    /// Abre uma pergunta. Uma leitura que já estava em andamento é descartada, porque a chegada dela
+    /// fecharia a pergunta.
+    fn ask(&mut self, asking: Asking) {
+        self.generation += 1;
+        self.asking = Some(asking);
     }
 
     /// O item da pergunta aberta é só um atalho: o arquivo de verdade fica.
@@ -896,11 +904,9 @@ impl LibraryPanel {
             } else {
                 tr("O que faz e quando o agente deve usar")
             };
-            body = body.push(label(tr("Descrição"))).push(input(
-                hint,
-                &form.description,
-                Msg::Description,
-            ));
+            body = body
+                .push(label(tr("Descrição")))
+                .push(input(hint, &form.description, Msg::Description).id(description_id()));
         }
         let name = library::clean_name(&form.name);
         let preview = if place.is_single() {
@@ -1084,6 +1090,18 @@ mod tests {
         );
         lab.load();
         assert!(lab.panel.asking.is_none());
+    }
+
+    #[test]
+    fn a_reload_already_under_way_keeps_the_question() {
+        let mut lab = Lab::new(&[(".claude/skills/x/SKILL.md", SKILL)]);
+        let root = lab.home.join(".claude/skills/x");
+        lab.send(Msg::Tick);
+        let under_way = lab.panel.generation;
+        lab.send(Msg::AskDelete(root.clone()));
+        let found = library::scan(lab.panel.cwd.as_deref(), &lab.panel.homes);
+        lab.send(Msg::Loaded(under_way, Box::new(found)));
+        assert_eq!(lab.send(Msg::Delete), Outcome::Delete(root));
     }
 
     #[test]
