@@ -244,33 +244,38 @@ impl Layer {
             &previous.primitives,
             &current.primitives,
             primitive_bounds,
-            |item_a, item_b| match (item_a, item_b) {
-                (
-                    Item::Cached(cache_a, bounds_a, transformation_a),
-                    Item::Cached(cache_b, bounds_b, transformation_b),
-                ) if bounds_a == bounds_b
-                    && transformation_a == transformation_b =>
-                {
-                    if Rc::ptr_eq(cache_a, cache_b) {
+            |item_a, item_b| {
+                let same_place = item_a.clip_bounds() == item_b.clip_bounds()
+                    && item_a.transformation() == item_b.transformation();
+
+                match (item_a, item_b) {
+                    (Item::Live(_), _) | (_, Item::Live(_)) => {}
+                    (Item::Cached(cache_a, ..), Item::Cached(cache_b, ..))
+                        if same_place && Rc::ptr_eq(cache_a, cache_b) =>
+                    {
                         return vec![];
                     }
-
-                    damage::list(
-                        cache_a,
-                        cache_b,
-                        |primitive| {
-                            (primitive.visible_bounds() * *transformation_a)
-                                .intersection(bounds_a)
+                    _ if same_place => {
+                        return damage::list(
+                            item_a.as_slice(),
+                            item_b.as_slice(),
+                            |primitive| {
+                                (primitive.visible_bounds()
+                                    * item_a.transformation())
+                                .intersection(&item_a.clip_bounds())
                                 .into_iter()
                                 .collect()
-                        },
-                        Primitive::eq,
-                    )
+                            },
+                            Primitive::eq,
+                        );
+                    }
+                    _ => {}
                 }
-                _ => primitive_bounds(item_a)
+
+                primitive_bounds(item_a)
                     .into_iter()
                     .chain(primitive_bounds(item_b))
-                    .collect(),
+                    .collect()
             },
         );
 

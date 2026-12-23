@@ -162,7 +162,13 @@ impl Renderer {
                         continue;
                     };
 
-                    engine::adjust_clip_mask(clip_mask, new_clip_bounds);
+                    // Orbit patch: the mask is as big as the window, so it is
+                    // only rebuilt when this canvas really cuts the region.
+                    let is_cut = new_clip_bounds != clip_bounds;
+
+                    if is_cut {
+                        engine::adjust_clip_mask(clip_mask, new_clip_bounds);
+                    }
 
                     for primitive in group.as_slice() {
                         self.engine.draw_primitive(
@@ -171,11 +177,13 @@ impl Renderer {
                                 * Transformation::scale(scale_factor),
                             pixels,
                             clip_mask,
-                            clip_bounds,
+                            new_clip_bounds,
                         );
                     }
 
-                    engine::adjust_clip_mask(clip_mask, clip_bounds);
+                    if is_cut {
+                        engine::adjust_clip_mask(clip_mask, clip_bounds);
+                    }
                 }
 
                 for image in &layer.images {
