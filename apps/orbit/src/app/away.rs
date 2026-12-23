@@ -540,6 +540,7 @@ impl OrbitApp {
         // Com uma janela aberta por cima, a aba espera atrás: nada some da frente de quem estava
         // no meio de alguma coisa.
         let busy = self.input_overlay_active() && !self.composer_active();
+        self.block_notice = None;
         self.open_shared_tool_tab(ToolTabKind::Away);
         if busy && !shown {
             self.go_back_to(current);
@@ -584,6 +585,7 @@ impl OrbitApp {
                 summary.back = current;
             }
         }
+        self.block_notice = None;
         self.open_shared_tool_tab(ToolTabKind::Away);
         self.approvals.pending.moved();
         self.sync_terminal_focus();
@@ -743,6 +745,9 @@ impl OrbitApp {
         for (i, done) in shown.into_iter().take(DONE_ROWS) {
             rows.push(self.view_away_done(done, lines.get(&i).copied(), summary.until));
         }
+        if rows.is_empty() {
+            rows.push(muted(tr("Nada mais espera você.").to_string()).into());
+        }
         let mut list = Column::new();
         for (i, line) in rows.into_iter().enumerate() {
             if i > 0 {
@@ -848,7 +853,12 @@ impl OrbitApp {
                         .unwrap_or_default(),
                 ),
             };
-            let open = away_button(tr("Responder na aba"), Message::Away(Msg::Jump(sid)), false);
+            let open = away_button(
+                tr("Responder na aba"),
+                Message::Away(Msg::Jump(sid)),
+                false,
+                self.active_tokens,
+            );
             return self.away_row(time, color, title, detail, text, vec![open], None);
         };
         let ask = &pending.ask;
@@ -883,7 +893,12 @@ impl OrbitApp {
             .into_iter()
             .map(|(label, decision)| {
                 let primary = decision == Decision::Allow;
-                away_button(&label, Message::DecideAsk(pending.id, decision), primary)
+                away_button(
+                    &label,
+                    Message::DecideAsk(pending.id, decision),
+                    primary,
+                    self.active_tokens,
+                )
             })
             .collect();
         self.away_row(time, color, title, detail, String::new(), actions, below)
@@ -915,12 +930,14 @@ impl OrbitApp {
                     tr("Ver mudanças"),
                     Message::Away(Msg::Review(done.sid)),
                     false,
+                    tokens,
                 ));
             }
             actions.push(away_button(
                 tr("Abrir"),
                 Message::Away(Msg::Jump(done.sid)),
                 false,
+                tokens,
             ));
         }
         self.away_row(
@@ -978,17 +995,26 @@ impl OrbitApp {
     }
 }
 
-fn away_button<'a>(label: &str, msg: Message, primary: bool) -> Element<'a, Message> {
+fn away_button<'a>(
+    label: &str,
+    msg: Message,
+    primary: bool,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
     let style = if primary {
         theme::primary_button
     } else {
         theme::secondary_button
     };
-    button(text(label.to_string()).size(type_scale::META))
-        .padding([5, 12])
-        .style(style)
-        .on_press(msg)
-        .into()
+    button(
+        text(label.to_string())
+            .size(type_scale::META)
+            .font(tokens.font_medium()),
+    )
+    .padding([5, 12])
+    .style(style)
+    .on_press(msg)
+    .into()
 }
 
 #[cfg(test)]
