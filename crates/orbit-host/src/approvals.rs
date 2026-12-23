@@ -1,0 +1,156 @@
+//! Pedidos dos agentes à espera de resposta. O app desktop e o `orbit-server` guardam a mesma
+//! lista e mandam as mesmas mensagens aos aparelhos.
+
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use orbit_core::agent_hooks::{self, Ask, AskKind, Decision};
+use orbit_core::remote::{RemoteAsk, RemoteMessage};
+use orbit_core::{SessionId, WaitReason};
+
+/// Id de um pedido, sorteado pelo ouvinte dos hooks.
+pub type AskId = SessionId;
+
+#[derive(Debug, Clone)]
+pub struct PendingAsk {
+    pub id: AskId,
+    pub session: SessionId,
+    pub ask: Arc<Ask>,
+    pub since: DateTime<Utc>,
+}
+
+/// Pedidos em aberto, do mais antigo para o mais novo.
+#[derive(Debug, Default)]
+pub struct Approvals {
+    list: Vec<PendingAsk>,
+}
+
+impl Approvals {
+    pub fn add(&mut self, pending: PendingAsk) {
+        self.list.retain(|p| p.id != pending.id);
+        self.list.push(pending);
+    }
+
+    pub fn remove(&mut self, id: AskId) -> Option<PendingAsk> {
+        let at = self.list.iter().position(|p| p.id == id)?;
+        Some(self.list.remove(at))
+    }
+
+    pub fn get(&self, id: AskId) -> Option<&PendingAsk> {
+        self.list.iter().find(|p| p.id == id)
+    }
+
+    /// O pedido mais antigo da sessão (um agente com subagentes pode ter vários).
+    pub fn first_of(&self, session: SessionId) -> Option<&PendingAsk> {
+        self.list.iter().find(|p| p.session == session)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &PendingAsk> {
+        self.list.iter()
+    }
+}
+
+/// Motivo da espera que o estado do agente mostra.
+pub fn wait_reason(ask: &Ask) -> WaitReason {
+    match ask.kind {
+        AskKind::Tool => WaitReason::Permission,
+        AskKind::Question => WaitReason::Question,
+        AskKind::Plan => WaitReason::Plan,
+    }
+}
+
+/// Mensagem que mostra o pedido num aparelho. `tab` é o nome da aba.
+pub fn request_message(pending: &PendingAsk, tab: &str) -> RemoteMessage {
+    let ask = &pending.ask;
+    let wants = agent_hooks::wants(ask);
+    RemoteMessage::ApprovalRequest {
+        id: pending.id.to_string(),
+        session_id: pending.session.to_string(),
+        summary: format!("{tab} {wants}: {}", ask.summary),
+        ask: Some(RemoteAsk {
+            kind: ask.kind,
+            tab: tab.to_string(),
+            wants,
+            subject: ask.summary.clone(),
+            detail: ask.detail.clone(),
+            questions: ask.questions.clone(),
+        }),
+    }
+}
+
+/// Decisão que veio de um aparelho.
+pub fn decision(approve: bool, reason: Option<String>, answers: Vec<String>) -> Decision {
+    match (approve, answers.is_empty()) {
+        (false, _) => Decision::Deny(reason),
+        (true, true) => Decision::Allow,
+        (true, false) => Decision::Answer(answers),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_core::agent_hooks::Signal;
+
+    fn pending(session: SessionId, tool: &str, input: &str) -> PendingAsk {
+        let body = format!(
+            r#"{{"hook_event_name":"PermissionRequest","tool_name":"{tool}","tool_input":{input}}}"#
+        );
+        let Some(Signal::Ask(ask)) = agent_hooks::parse(&serde_json::from_str(&body).unwrap())
+        else {
+            panic!("pedido");
+        };
+        PendingAsk {
+            id: AskId::new_v4(),
+            session,
+            ask: Arc::new(*ask),
+            since: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn the_oldest_request_of_a_session_comes_first() {
+        let session = SessionId::new_v4();
+        let mut approvals = Approvals::default();
+        let first = pending(session, "Bash", r#"{"command":"ls"}"#);
+        let second = pending(session, "Write", r#"{"file_path":"/a","content":"x"}"#);
+        approvals.add(first.clone());
+        approvals.add(second.clone());
+        approvals.add(pending(SessionId::new_v4(), "Bash", "{}"));
+        assert_eq!(approvals.first_of(session).map(|p| p.id), Some(first.id));
+        assert!(approvals.remove(first.id).is_some());
+        assert!(approvals.remove(first.id).is_none());
+        assert_eq!(approvals.first_of(session).map(|p| p.id), Some(second.id));
+        assert_eq!(approvals.iter().count(), 2);
+    }
+
+    #[test]
+    fn the_phone_gets_the_request_in_words_and_in_parts() {
+        let p = pending(SessionId::new_v4(), "Bash", r#"{"command":"npm test"}"#);
+        let RemoteMessage::ApprovalRequest { summary, ask, .. } = request_message(&p, "loja")
+        else {
+            panic!("mensagem");
+        };
+        assert_eq!(summary, "loja quer rodar um comando: npm test");
+        let ask = ask.unwrap();
+        assert_eq!(
+            (ask.tab.as_str(), ask.subject.as_str()),
+            ("loja", "npm test")
+        );
+        assert_eq!(ask.kind, AskKind::Tool);
+        assert_eq!(wait_reason(&p.ask), WaitReason::Permission);
+    }
+
+    #[test]
+    fn device_decisions_map_to_the_three_answers() {
+        assert_eq!(decision(true, None, Vec::new()), Decision::Allow);
+        assert_eq!(
+            decision(true, None, vec!["A".into()]),
+            Decision::Answer(vec!["A".into()])
+        );
+        assert_eq!(
+            decision(false, Some("não".into()), vec!["A".into()]),
+            Decision::Deny(Some("não".into()))
+        );
+    }
+}

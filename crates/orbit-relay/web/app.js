@@ -18,6 +18,14 @@ import {
   relayHttpBase,
   sameKey,
 } from "./push.js";
+import {
+  answersFrom,
+  answersInOneTap,
+  questionsOf,
+  renderApproval,
+  togglePick,
+  waitingLabel,
+} from "./approvals.js";
 import { TerminalScreen } from "./term.js";
 import {
   GRAPH,
@@ -64,6 +72,8 @@ import {
   tierLabel,
 } from "./ui.js";
 
+import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $("#app");
 const dbName = "orbit-remote";
@@ -82,6 +92,10 @@ const state = {
   decoder: new TextDecoder("utf-8", { fatal: true }),
   renderQueued: false,
   approvals: new Map(),
+  /** Escolhas marcadas em cada pergunta ainda não respondida. */
+  approvalPicks: new Map(),
+  /** "Depois": os pedidos continuam, recolhidos num aviso pequeno. */
+  approvalsLater: false,
   statuses: new Map(),
   screen: "pairing",
   error: "",
@@ -339,6 +353,7 @@ const icons = {
   expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+  clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/>',
   branch: '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
@@ -662,11 +677,12 @@ function disconnect() {
 async function switchDesktop(desktop) {
   if (state.desktop?.id === desktop.id && connected()) return;
   disconnect();
+  uploads.clear();
   state.workspaces = [];
   state.projectId = null;
   clearStarting();
   state.statuses.clear();
-  state.approvals.clear();
+  clearApprovals();
   state.orchestratorRuns = [];
   state.orchestratorLoaded = false;
   state.activeSession = null;
@@ -853,10 +869,16 @@ function activateSocket(socket) {
 function handleRemoteMessage(message) {
   switch (message.type) {
     case "hello":
+      // Conexão nova: o computador manda de novo os pedidos que ainda valem.
+      clearApprovals();
       state.hostVersion = Number(message.version) || 1;
       state.hostCapabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
       if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
         state.desktop.name = message.device_name;
+      }
+      if (canUpload()) {
+        uploads.resume();
+        submitWhenReady();
       }
       render();
       break;
@@ -883,12 +905,23 @@ function handleRemoteMessage(message) {
       consumeOutput(message);
       break;
     case "approval_request":
+      if (!state.approvals.has(message.id)) state.approvalsLater = false;
       state.approvals.set(message.id, message);
+      render();
+      break;
+    case "approval_resolved":
+      forgetApproval(message.id);
       render();
       break;
     case "session_started":
     case "session_opened":
       if (state.starting) openStartedSession(message.session_id);
+      break;
+    case "upload_progress":
+      uploads.onProgress(message);
+      break;
+    case "upload_failed":
+      uploads.onFailed(message);
       break;
     case "access_log_result":
       state.accessLog = Array.isArray(message.entries) ? message.entries : [];
@@ -896,6 +929,10 @@ function handleRemoteMessage(message) {
       if (state.sheet === "access-log") render();
       break;
     case "error":
+      if (message.code === "approval_not_found") {
+        showToast("Esse pedido já foi respondido");
+        break;
+      }
       state.error = `${message.code}: ${message.message}`;
       clearStarting();
       state.dirLoading = false;
@@ -1296,6 +1333,120 @@ function sendTerminalText(text) {
   // Enter is "\r" there, not "\n".
   sendApp({ type: "input", session_id: sessionId, data: text });
   setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), 60);
+}
+
+const UPLOAD_TICK_MS = 3000;
+/** An agent needs a moment to open a pasted image before the Enter that submits it. */
+const FILES_ENTER_MS = 500;
+
+const uploads = new Uploads({
+  send: (message) => {
+    if (!connected()) return false;
+    sendApp(message);
+    return true;
+  },
+  changed: () => {
+    renderAttachments();
+    if (uploads.active && !uploadTimer) {
+      uploadTimer = setInterval(() => uploads.tick(), UPLOAD_TICK_MS);
+    } else if (!uploads.active && uploadTimer) {
+      clearInterval(uploadTimer);
+      uploadTimer = null;
+    }
+    submitWhenReady();
+  },
+});
+let uploadTimer = null;
+/** `{ sessionId, text }` of the message that goes out as soon as its files arrive. */
+let submitPending = null;
+let filePicker = null;
+
+function canUpload() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "uploads");
+}
+
+// Outside `app`, because a new render replaces everything in it while the camera is open.
+function pickFiles() {
+  if (!filePicker) {
+    filePicker = document.createElement("input");
+    Object.assign(filePicker, { type: "file", multiple: true, hidden: true, id: "attach-input" });
+    filePicker.addEventListener("change", () => {
+      const files = Array.from(filePicker.files ?? []);
+      filePicker.value = "";
+      attachFiles(files);
+    });
+    document.body.append(filePicker);
+  }
+  filePicker.click();
+}
+
+function attachFiles(files) {
+  const sessionId = state.activeSession;
+  if (!sessionId) return;
+  const room = Math.max(0, MAX_FILES - uploads.of(sessionId).length);
+  if (files.length > room) showToast(`Até ${MAX_FILES} arquivos por mensagem`);
+  for (const file of files.slice(0, room)) {
+    uploads.add(sessionId, file.name || "foto.jpg", () => preparePhoto(file));
+  }
+}
+
+function renderAttachments() {
+  const strip = $("#attach-strip");
+  if (!strip) return;
+  const items = uploads.of(state.activeSession);
+  strip.innerHTML = renderUploads(items, { escapeHtml, icon });
+  const shown = !strip.hidden;
+  strip.hidden = !items.length;
+  if (shown === strip.hidden) {
+    // The terminal got shorter or taller: keep its end in view.
+    $(".term")?.classList.toggle("with-files", !strip.hidden);
+    const output = $("#terminal-output");
+    if (output && !state.scrolledAway) output.scrollTop = output.scrollHeight;
+  }
+  $(".send-button")?.classList.toggle("waiting", submitPending?.sessionId === state.activeSession);
+}
+
+/** Sends `text` with the files of the message box. False when there are none, or they are not all
+ *  there yet: then the message goes by itself when the last one arrives. `held` keeps the text
+ *  meanwhile, for a screen that closes; otherwise it stays in the message box. */
+function submitWithFiles(text, { held = false } = {}) {
+  const sessionId = state.activeSession;
+  if (!uploads.of(sessionId).length) return false;
+  if (uploads.failed(sessionId)) {
+    showToast("Tire o arquivo que falhou ou toque nele para tentar de novo");
+    return false;
+  }
+  if (uploads.sending(sessionId) || !connected()) {
+    submitPending = { sessionId, text: held ? text : null };
+    renderAttachments();
+    showToast("A mensagem sai quando o envio terminar");
+    return false;
+  }
+  submitPending = null;
+  const session = state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === sessionId);
+  const long = text.length > 15000;
+  if (long) sendApp({ type: "input", session_id: sessionId, data: text });
+  sendApp({ type: "input_with_files", session_id: sessionId, text: long ? "" : text, uploads: uploads.take(sessionId) });
+  // In a shell, a file alone is only typed: there is no command to run yet.
+  if (session?.kind === "agent" || text.trim()) {
+    setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), FILES_ENTER_MS);
+  }
+  return true;
+}
+
+function submitWhenReady() {
+  if (!submitPending) return;
+  const { sessionId, text } = submitPending;
+  if (sessionId !== state.activeSession || uploads.failed(sessionId) || !uploads.of(sessionId).length) {
+    // Not sent after all: a held text goes back to its screen.
+    if (text !== null) state.longPromptDraft = text;
+    submitPending = null;
+    renderAttachments();
+    return;
+  }
+  const input = $("#terminal-input");
+  if (!input || uploads.sending(sessionId) || !connected()) return;
+  if (submitWithFiles(text ?? input.value) && text === null) input.value = "";
 }
 
 function resetTerminal() {
@@ -2339,8 +2490,9 @@ function renderTerminal() {
         <button class="key-button tinted" data-open-sheet="snippets" aria-label="Comandos rápidos">Snippets</button>
         ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="Enviar ${keyLabel[key] ?? key}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`).join("")}
       </div>
+      <div class="attach-strip" id="attach-strip" hidden></div>
       <form class="composer" id="terminal-form">
-        <span class="prompt-mark" aria-hidden="true">$</span>
+        ${canUpload() ? `<button type="button" class="composer-tool" data-action="attach" aria-label="Anexar foto ou arquivo">${icon("clip", "icon-sm")}</button>` : `<span class="prompt-mark" aria-hidden="true">$</span>`}
         <input id="terminal-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="Comando ou mensagem…" aria-label="Comando do terminal">
         <button type="button" class="composer-tool" data-open-sheet="long-prompt" aria-label="Mensagem longa">${icon("expand", "icon-xs")}</button>
         <button class="send-button" aria-label="Enviar">${icon("send", "icon-sm")}</button>
@@ -2690,14 +2842,9 @@ function renderSheet() {
 }
 
 function renderApprovals() {
-  return `<div class="approval-sheet"><div class="sheet-grabber"></div><p class="label">Precisa de você</p>${Array.from(state.approvals.values()).map((approval) => `
-    <article class="approval-item" data-approval="${escapeHtml(approval.id)}">
-      <p>${escapeHtml(approval.summary)}</p>
-      <div class="decision-actions">
-        <button class="button approve" data-approve="${escapeHtml(approval.id)}">${icon("check", "icon-sm")} Aprovar</button>
-        <button class="button subtle" data-reject="${escapeHtml(approval.id)}">${icon("x", "icon-sm")} Rejeitar</button>
-      </div>
-    </article>`).join("")}</div>`;
+  return `<div class="approval-sheet"><div class="sheet-grabber"></div>
+    <div class="sheet-head"><p class="label">Precisa de você</p><button class="text-button" data-action="approvals-later">Depois</button></div>
+    ${Array.from(state.approvals.values()).map((approval) => renderApproval(approval, state.approvalPicks.get(approval.id), { escapeHtml, icon })).join("")}</div>`;
 }
 
 function render() {
@@ -2728,9 +2875,15 @@ function render() {
     content = renderHome();
   }
   const sheetOverlay = state.screen !== "pairing" ? renderSheet() : "";
-  const approvalOverlay = state.screen !== "pairing" && state.approvals.size
-    ? `<div class="approval-overlay" role="dialog" aria-modal="true" aria-label="Aprovação pendente">${renderApprovals()}</div>`
-    : "";
+  // Já estava aberta: sem repetir a animação nem perder a rolagem a cada novidade.
+  const openAsks = $("#approvals .approval-sheet");
+  const asksScroll = openAsks?.scrollTop ?? 0;
+  let approvalOverlay = "";
+  if (state.screen !== "pairing" && state.approvals.size) {
+    approvalOverlay = state.approvalsLater
+      ? `<button class="approval-pill" data-action="approvals-open">${escapeHtml(waitingLabel(state.approvals.size))}</button>`
+      : `<div id="approvals" class="approval-overlay${openAsks ? " still" : ""}" role="dialog" aria-modal="true" aria-label="Pedidos dos agentes">${renderApprovals()}</div>`;
+  }
   const graphScroll = $("#graph-scroll")?.scrollLeft ?? 0;
   const prevTermOut = $("#terminal-output");
   const prevTermScroll = prevTermOut ? { top: prevTermOut.scrollTop, away: state.scrolledAway } : null;
@@ -2767,7 +2920,9 @@ function render() {
   if (noteNewBodyDraft) state.noteNewBody = noteNewBodyDraft.value;
 
   app.innerHTML = content + sheetOverlay + approvalOverlay;
+  if (asksScroll && !state.approvalsLater) $("#approvals .approval-sheet")?.scrollTo(0, asksScroll);
   bindEvents();
+  renderAttachments();
 
   const restoreInput = (selector, draft) => {
     const el = $(selector);
@@ -3150,6 +3305,13 @@ function bindEvents() {
     if (!text) return;
     state.longPromptDraft = "";
     state.sheet = null;
+    if (uploads.of(state.activeSession).length) {
+      const sent = submitWithFiles(text, { held: true });
+      if (!sent && !submitPending) state.longPromptDraft = text;
+      render();
+      if (sent) showToast("Mensagem enviada");
+      return;
+    }
     sendTerminalText(text);
     render();
     showToast("Mensagem enviada");
@@ -3599,6 +3761,30 @@ function bindEvents() {
   app.querySelectorAll('[data-action="refresh"]').forEach((button) => {
     button.addEventListener("click", () => sendApp({ type: "list_workspaces" }));
   });
+  const laterOrOpen = (later) => () => {
+    state.approvalsLater = later;
+    render();
+  };
+  $('[data-action="approvals-later"]')?.addEventListener("click", laterOrOpen(true));
+  $('[data-action="approvals-open"]')?.addEventListener("click", laterOrOpen(false));
+  // Ver a aba de um pedido recolhe a folha, que cobriria o terminal.
+  app.querySelectorAll("#approvals [data-session]").forEach((button) => {
+    button.addEventListener("click", laterOrOpen(true));
+  });
+  app.querySelectorAll("[data-ask-pick]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const { askPick: id, question, option } = button.dataset;
+      const questions = questionsOf(state.approvals.get(id));
+      const label = questions[question]?.options?.[option]?.label;
+      if (!label) return;
+      state.approvalPicks.set(id, togglePick(questions, state.approvalPicks.get(id), Number(question), label));
+      if (answersInOneTap(questions)) answerApproval(id);
+      else render();
+    });
+  });
+  app.querySelectorAll("[data-ask-answer]").forEach((button) => {
+    button.addEventListener("click", () => answerApproval(button.dataset.askAnswer));
+  });
   app.querySelectorAll("[data-approve]").forEach((button) => {
     button.addEventListener("click", () => decideApproval(button.dataset.approve, true));
   });
@@ -3608,9 +3794,22 @@ function bindEvents() {
   $("#terminal-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const input = $("#terminal-input");
-    if (!input.value) return;
+    if (submitWithFiles(input.value)) {
+      input.value = "";
+      return;
+    }
+    if (!input.value || uploads.of(state.activeSession).length) return;
     sendTerminalText(input.value);
     input.value = "";
+  });
+  app.querySelectorAll('[data-action="attach"]').forEach((button) => {
+    button.addEventListener("click", pickFiles);
+  });
+  $("#attach-strip")?.addEventListener("click", (event) => {
+    const retry = event.target.closest("[data-upload-retry]");
+    const remove = event.target.closest("[data-upload-remove]");
+    if (retry) uploads.retry(retry.dataset.uploadRetry);
+    if (remove) uploads.remove(remove.dataset.uploadRemove);
   });
   app.querySelectorAll("[data-key]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -3729,10 +3928,26 @@ async function resumeAfterUnlock() {
   }
 }
 
-function decideApproval(id, approve) {
-  sendApp({ type: "approval_decision", id, approve });
-  state.approvals.delete(id);
+function decideApproval(id, approve, answers) {
+  sendApp({ type: "approval_decision", id, approve, ...(answers ? { answers } : {}) });
+  forgetApproval(id);
   render();
+}
+
+function answerApproval(id) {
+  const questions = questionsOf(state.approvals.get(id));
+  decideApproval(id, true, answersFrom(questions, state.approvalPicks.get(id)));
+}
+
+function forgetApproval(id) {
+  state.approvals.delete(id);
+  state.approvalPicks.delete(id);
+}
+
+function clearApprovals() {
+  state.approvals.clear();
+  state.approvalPicks.clear();
+  state.approvalsLater = false;
 }
 
 async function start() {

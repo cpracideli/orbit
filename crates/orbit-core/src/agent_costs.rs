@@ -635,6 +635,10 @@ pub struct UsageSettings {
     /// Abre o Claude com a linha de status do Orbit para ler custo e limites.
     #[serde(skip_serializing_if = "is_true")]
     pub read_status_line: bool,
+    /// Abre o Claude com os hooks do Orbit, para saber quando ele pede permissão, pergunta ou
+    /// termina, e responder daqui ou do celular.
+    #[serde(skip_serializing_if = "is_true")]
+    pub follow_agent: bool,
 }
 
 fn is_auto(p: &BillingPreference) -> bool {
@@ -650,6 +654,7 @@ impl Default for UsageSettings {
         Self {
             billing: BillingPreference::Auto,
             read_status_line: true,
+            follow_agent: true,
         }
     }
 }

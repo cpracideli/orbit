@@ -1765,7 +1765,7 @@ mod tests {
         let a = ws.add_session("a", orbit_core::SessionKind::Shell);
         let _b = ws.add_session("b", orbit_core::SessionKind::Shell);
         let other = Workspace::new("x", PathBuf::from("/tmp/x"));
-        let list = guest_workspace_summaries(&[ws, other], &a.to_string(), |_| None);
+        let list = guest_workspace_summaries(&[ws, other], &a.to_string(), |_| None::<AgentStatus>);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].sessions.len(), 1);
         assert_eq!(list[0].sessions[0].id, a.to_string());

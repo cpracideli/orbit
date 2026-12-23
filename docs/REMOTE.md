@@ -259,6 +259,44 @@ memória).
 Fixos no código: 5 tentativas por código, ping a cada 30s, timeout de 60s sem
 resposta, handshake de 15s, até 1024 códigos pendentes no relay.
 
+## Pedidos dos agentes
+
+Quando o Claude Code pede permissão para usar uma ferramenta, faz uma pergunta com
+opções ou quer aprovação de um plano, o pedido aparece em quatro lugares ao mesmo
+tempo: no diálogo do terminal, num cartão no canto do Orbit, na lista de agentes da
+barra de status e nos aparelhos pareados. Vale a primeira resposta, de onde vier; nos
+outros lugares o pedido some.
+
+- No celular, a folha **Precisa de você** mostra a aba, o comando inteiro, o trecho que
+  muda ou o plano, com **Permitir** e **Negar**, ou as opções da pergunta. **Depois**
+  recolhe a folha num aviso, e o agente continua esperando.
+- Um aparelho que conecta depois recebe os pedidos que ainda esperam.
+- Quem entrou por link de compartilhamento não vê nem responde pedidos.
+- Aprovar um plano por aqui volta o Claude ao modo em que ele pergunta antes de editar. O
+  modo automático se escolhe no terminal.
+- Permitir vale para aquele pedido. Regras permanentes ("não perguntar de novo") só no
+  terminal.
+
+**Como funciona.** O Orbit abre a aba do Claude com três hooks do tipo `http`
+(`UserPromptSubmit`, `PermissionRequest` e `Stop`) no `--settings`, sem mudar os
+arquivos de configuração do Claude, e escuta numa porta sorteada de `127.0.0.1`. O
+código de acesso vai pelo ambiente da aba e só serve para avisar: quem o tem não
+consegue responder a um pedido. Os hooks que você já usa continuam valendo. No
+protocolo, o computador manda `approval_request` e `approval_resolved`, e o aparelho
+responde com `approval_decision`, dentro do canal cifrado.
+
+**Limites.**
+
+- Só para abas do Claude Code abertas pelo Orbit, da versão 2.1.80 em diante. Codex,
+  Gemini e Antigravity continuam com o aviso de que esperam você, sem o conteúdo do
+  pedido.
+- Perguntas pelo celular aceitam as opções oferecidas; para escrever outra resposta,
+  abra a aba.
+- Uma organização pode bloquear hooks nas configurações gerenciadas do Claude. Nesse
+  caso o Orbit volta a adivinhar o estado pela tela.
+- Para desligar: Configurações > Agentes > Custos e uso > **Pedidos do Claude Code**
+  (`follow_agent = false` em `[usage]`, no `config.toml`). Vale para abas novas.
+
 ## Notificações push (Web Push / VAPID)
 
 O PWA instalado pode receber um aviso no celular quando um agente remoto passa
@@ -358,6 +396,33 @@ chave continua no fragmento (`#`), que nunca vai ao relay.
 - Convidados não recebem notificações push nem a lista de outras sessões.
 - Só existe uma oferta de pareamento por vez: pedir um link cancela um QR
   aberto, e o contrário também.
+
+### Fotos e arquivos pelo celular
+
+O clipe ao lado do campo de mensagem, na aba de um terminal ou agente, abre a câmera, a galeria
+ou os arquivos do celular. Cada arquivo sobe na hora e fica acima do campo até você enviar a
+mensagem: o texto e os arquivos vão juntos para a aba.
+
+- **Num agente**, a foto entra na mensagem como imagem (testado com o Claude Code) e os outros
+  arquivos entram como caminho, que o agente lê. **Num shell**, os caminhos entram entre aspas no
+  comando; um arquivo sem texto só digita o caminho, sem Enter.
+- Enviar antes de o arquivo terminar segura a mensagem, que sai sozinha quando o último chega. Se
+  a conexão cair no meio, o envio continua de onde parou.
+- Até 6 arquivos por mensagem, de até 20 MB cada. Fotos grandes são reduzidas no celular (2400 px
+  no lado maior, JPEG) antes de subir.
+- O arquivo passa pelo mesmo canal cifrado das outras mensagens: o relay não vê conteúdo nem nome.
+- No computador ele só pode cair na pasta `uploads`, dentro da pasta de configuração do Orbit
+  (no `orbit-server`, dentro de `/var/lib/orbit-server`), com permissão só para o seu usuário. O
+  computador escolhe o nome (`data-hora-nome`); do nome enviado ficam só letras, números, `.`, `-`
+  e `_`. Os arquivos somem depois de 7 dias, ou antes se a pasta passar de 500 MB.
+- Convidados de um link de compartilhamento não enviam arquivos.
+- O botão aparece com o relay e o Orbit atualizados. O relay antigo já repassa os arquivos; ele só
+  não tem a tela nova.
+
+No protocolo, o host anuncia a capability `uploads`. O celular manda `upload_chunk` (96 KiB por
+parte, duas de cada vez) e o host responde `upload_progress` com quanto já tem; uma parte fora de
+ordem é ignorada, e uma parte vazia só pergunta de onde retomar. `input_with_files` cola o texto e
+os caminhos na sessão, sem Enter.
 
 ### Tela larga (desktop no navegador)
 

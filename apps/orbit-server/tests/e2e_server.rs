@@ -9,6 +9,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
+    use base64::Engine as _;
     use orbit_core::remote::{capabilities, RemoteMessage, PROTOCOL_VERSION};
     use orbit_relay::{RelayConfig, RelayServer};
     use orbit_remote_client::{DeviceHandle, DeviceIdentity};
@@ -207,6 +208,57 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             other => panic!("esperava FileContent, veio {other:?}"),
         }
     }
+
+    // 7b. Um arquivo do celular chega em pedacos, cai na pasta do servidor e vai num comando.
+    let photo: Vec<u8> = (0..250_000u32).map(|n| (n % 251) as u8).collect();
+    let mut sent = 0;
+    while sent < photo.len() {
+        let end = (sent + 96 * 1024).min(photo.len());
+        device
+            .send(RemoteMessage::UploadChunk {
+                upload_id: "foto-1".into(),
+                name: "../Erro na tela.png".into(),
+                size: photo.len() as u64,
+                offset: sent as u64,
+                data: base64::engine::general_purpose::STANDARD.encode(&photo[sent..end]),
+            })
+            .await
+            .unwrap();
+        sent = end;
+        loop {
+            match recv_msg(&mut dev_rx).await {
+                RemoteMessage::UploadProgress { received, done, .. } => {
+                    assert_eq!((received, done), (end as u64, end == photo.len()));
+                    break;
+                }
+                RemoteMessage::TerminalOutput { .. } => continue,
+                other => panic!("esperava UploadProgress, veio {other:?}"),
+            }
+        }
+    }
+    device
+        .send(RemoteMessage::InputWithFiles {
+            session_id: session_id.clone(),
+            text: "wc -c <".into(),
+            uploads: vec!["foto-1".into()],
+        })
+        .await
+        .unwrap();
+    device
+        .send(RemoteMessage::Input {
+            session_id: session_id.clone(),
+            data: "\r".into(),
+        })
+        .await
+        .unwrap();
+    wait_terminal_contains(&device, &mut dev_rx, &session_id, "250000").await;
+    let saved: Vec<PathBuf> = std::fs::read_dir(state_dir.join("uploads"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].to_string_lossy().ends_with("-Erro-na-tela.png"));
+    assert_eq!(std::fs::read(&saved[0]).unwrap(), photo);
 
     // 8. Desconecta, reconecta e confere que o retrato da tela traz `ORBIT_SRV_OK`.
     let desktop_pub_b64 = {

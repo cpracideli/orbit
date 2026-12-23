@@ -25,9 +25,10 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_hooks::{AskKind, AskQuestion};
 use crate::orchestrator_history::{OrchestratorRunRecord, RunOutcome, SubtaskRecord};
 use crate::orchestrator_run::SubtaskState;
-use crate::{AgentStatus, SessionKind};
+use crate::{AgentStateMachine, AgentStatus, SessionKind, WaitReason};
 
 /// Current Orbit Remote application protocol version.
 ///
@@ -65,6 +66,8 @@ pub mod capabilities {
     pub const GIT: &str = "git";
     /// Host supports remote Obsidian notes (`ListNotes` / `ReadNote` / `SaveNote`).
     pub const NOTES: &str = "notes";
+    /// Host saves files sent by the client ([`super::RemoteMessage::UploadChunk`]).
+    pub const UPLOADS: &str = "uploads";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -78,9 +81,23 @@ pub mod error_codes {
     pub const WORKSPACE_NOT_FOUND: &str = "workspace_not_found";
     pub const APPROVAL_NOT_FOUND: &str = "approval_not_found";
     pub const INVALID_PAYLOAD: &str = "invalid_payload";
+    /// O arquivo de um `InputWithFiles` nao chegou inteiro ou ja foi esquecido.
+    pub const UPLOAD_NOT_FOUND: &str = "upload_not_found";
     pub const INTERNAL_ERROR: &str = "internal_error";
     /// O aparelho entrou por um link de compartilhamento: só lê uma aba.
     pub const READ_ONLY: &str = "read_only";
+}
+
+/// Reasons carried by [`RemoteMessage::UploadFailed`].
+pub mod upload_errors {
+    /// Empty, or over the host's limit.
+    pub const SIZE: &str = "size";
+    /// Too many files on the way at once.
+    pub const BUSY: &str = "busy";
+    /// The host could not write the file.
+    pub const DISK: &str = "disk";
+    /// The pieces do not add up.
+    pub const INVALID: &str = "invalid";
 }
 
 /// Kind of terminal session exposed over Orbit Remote.
@@ -119,6 +136,15 @@ impl From<AgentStatus> for RemoteAgentStatus {
             AgentStatus::Running => Self::Running,
             AgentStatus::WaitingInput => Self::AwaitingInput,
             AgentStatus::Exited => Self::Done,
+        }
+    }
+}
+
+impl From<&AgentStateMachine> for RemoteAgentStatus {
+    fn from(value: &AgentStateMachine) -> Self {
+        match value.wait_reason() {
+            WaitReason::Permission | WaitReason::Plan => Self::AwaitingApproval,
+            _ => value.status().into(),
         }
     }
 }
@@ -231,6 +257,23 @@ impl From<&OrchestratorRunRecord> for RemoteOrchestratorRun {
     }
 }
 
+/// O que o agente quer, por extenso, num [`RemoteMessage::ApprovalRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAsk {
+    pub kind: AskKind,
+    /// Nome da aba.
+    pub tab: String,
+    /// "quer rodar um comando", "fez uma pergunta".
+    pub wants: String,
+    /// Comando, arquivo ou pergunta, em uma linha.
+    pub subject: String,
+    /// Comando inteiro, trecho que muda ou plano.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<AskQuestion>,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -286,14 +329,22 @@ pub enum RemoteMessage {
     ApprovalRequest {
         id: String,
         session_id: String,
+        /// Uma linha que ja se entende sozinha (clientes antigos so mostram isto).
         summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<RemoteAsk>,
     },
+    /// O pedido foi respondido em outro lugar, ou deixou de valer.
+    ApprovalResolved { id: String },
     /// Mobile user's decision for a pending [`RemoteMessage::ApprovalRequest`].
     ApprovalDecision {
         id: String,
         approve: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// Respostas das perguntas, na ordem do pedido.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<String>,
     },
     /// Request the desktop/server to launch a new agent session in a workspace.
     /// An empty `prompt` opens the agent without typing anything into it.
@@ -340,6 +391,38 @@ pub enum RemoteMessage {
     AccessLogResult {
         #[serde(default)]
         entries: Vec<String>,
+    },
+    /// One piece of a file going from the phone to the host. The host picks the folder and the
+    /// final name; `name` is only a hint. A piece whose `offset` is not what the host has so
+    /// far is ignored and answered with the current [`RemoteMessage::UploadProgress`], so an
+    /// empty `data` asks where to resume after a dropped connection.
+    UploadChunk {
+        upload_id: String,
+        name: String,
+        /// Size of the whole file, in bytes.
+        size: u64,
+        offset: u64,
+        /// Standard base64.
+        #[serde(default)]
+        data: String,
+    },
+    /// How much of a file the host has; `done` once it is saved.
+    UploadProgress {
+        upload_id: String,
+        received: u64,
+        #[serde(default, skip_serializing_if = "is_false")]
+        done: bool,
+    },
+    /// The host gave up on a file. `code` is one of [`upload_errors`].
+    UploadFailed { upload_id: String, code: String },
+    /// Drop a file that was not used in a message yet.
+    UploadCancel { upload_id: String },
+    /// Type `text` and the paths of saved files into a session, as one paste and without Enter.
+    InputWithFiles {
+        session_id: String,
+        #[serde(default)]
+        text: String,
+        uploads: Vec<String>,
     },
     /// Request recent Orchestrator runs (newest first). `limit` defaults to
     /// 20 on the desktop and is capped at 50.
@@ -2123,16 +2206,48 @@ mod tests {
                 id: "apr-1".to_string(),
                 session_id: "sess-2".to_string(),
                 summary: "Run rm -rf target".to_string(),
+                ask: None,
+            },
+            RemoteMessage::ApprovalRequest {
+                id: "apr-3".to_string(),
+                session_id: "sess-2".to_string(),
+                summary: "Loja fez uma pergunta: Qual banco?".to_string(),
+                ask: Some(RemoteAsk {
+                    kind: AskKind::Question,
+                    tab: "Loja".to_string(),
+                    wants: "fez uma pergunta".to_string(),
+                    subject: "Qual banco?".to_string(),
+                    detail: String::new(),
+                    questions: vec![AskQuestion {
+                        question: "Qual banco?".to_string(),
+                        options: vec![crate::agent_hooks::AskOption {
+                            label: "SQLite".to_string(),
+                            description: "simples".to_string(),
+                        }],
+                        multi_select: true,
+                    }],
+                }),
+            },
+            RemoteMessage::ApprovalResolved {
+                id: "apr-3".to_string(),
             },
             RemoteMessage::ApprovalDecision {
                 id: "apr-1".to_string(),
                 approve: true,
                 reason: None,
+                answers: Vec::new(),
             },
             RemoteMessage::ApprovalDecision {
                 id: "apr-2".to_string(),
                 approve: false,
                 reason: Some("Too risky".to_string()),
+                answers: Vec::new(),
+            },
+            RemoteMessage::ApprovalDecision {
+                id: "apr-3".to_string(),
+                approve: true,
+                reason: None,
+                answers: vec!["SQLite".to_string()],
             },
             RemoteMessage::StartAgent {
                 workspace_id: "ws-1".to_string(),
@@ -2250,6 +2365,7 @@ mod tests {
             id: "a1".to_string(),
             approve: true,
             reason: None,
+            answers: Vec::new(),
         };
         let dv = serde_json::to_value(&decision).unwrap();
         assert_eq!(dv["type"], "approval_decision");

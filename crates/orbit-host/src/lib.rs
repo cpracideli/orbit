@@ -5,8 +5,10 @@
 //! terminal e o tratamento de cada [`PtyEvent`] continuam com quem usa o host (o app desktop
 //! hoje, o `orbit-server` depois). Este crate nao depende de Iced nem de tokio.
 
+pub mod approvals;
 pub mod remote;
 pub mod spec;
+pub mod uploads;
 
 use std::collections::HashMap;
 
