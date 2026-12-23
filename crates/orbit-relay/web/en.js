@@ -677,7 +677,7 @@ export const EN = {
   "Esta conversa já está aberta no servidor. Você vai para a aba dela.": "This conversation is already open on the server. You will go to its tab.",
   "Esta conversa não está mais lá. A lista foi atualizada.": "This conversation is not there anymore. The list was updated.",
   "A pasta desta conversa foi apagada, então o agente não tem onde continuar.": "This conversation's folder was deleted, so the agent has nowhere to continue.",
-  "O agente desta conversa não está instalado lá.": "This conversation's agent is not installed there.",
+  "O agente desta conversa não está instalado no computador.": "This conversation's agent is not installed on the computer.",
   "Este projeto foi fechado. Abra um projeto para continuar a conversa.": "This project was closed. Open a project to continue the conversation.",
   "O servidor já tem o máximo de sessões abertas. Feche uma e tente de novo.": "The server already has as many sessions as it accepts. Close one and try again.",
   "O agente não abriu. Tente pelo computador para ver o erro.": "The agent did not start. Try on the computer to see the error.",

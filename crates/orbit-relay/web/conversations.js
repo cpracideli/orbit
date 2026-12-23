@@ -8,7 +8,7 @@ import { agentMark, folderName, relativeTime } from "./ui.js";
 const REFUSALS = {
   gone: t("Esta conversa não está mais lá. A lista foi atualizada."),
   folder: t("A pasta desta conversa foi apagada, então o agente não tem onde continuar."),
-  agent: t("O agente desta conversa não está instalado lá."),
+  agent: t("O agente desta conversa não está instalado no computador."),
   workspace: t("Este projeto foi fechado. Abra um projeto para continuar a conversa."),
   limit: t("O servidor já tem o máximo de sessões abertas. Feche uma e tente de novo."),
   start: t("O agente não abriu. Tente pelo computador para ver o erro."),
