@@ -81,7 +81,8 @@ import {
 } from "./ui.js";
 
 import { language, languageMode, saveLanguageMode, savedLanguageMode, t } from "./i18n.js";
-import { PhoneQueue, renderQueue } from "./queue.js";
+import { PhoneQueue, queueReason, renderQueue } from "./queue.js";
+import { DiffReview, renderCommentSheet, renderDiffLines, renderReviewBar, renderSendSheet } from "./review.js";
 import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -128,6 +129,7 @@ const state = {
     },
     refused: (_, reason) => setError(reason),
   }),
+  review: new DiffReview(),
   activity: new Map(),
   pasteOpen: false,
   pasteValue: "",
@@ -665,6 +667,7 @@ async function connectPairing(pairing) {
     });
     await saveDesktop();
     state.queue.clear();
+    state.review.clear();
     activateSocket(ws);
     state.hostCapabilities = [];
     state.hostVersion = 1;
@@ -815,6 +818,7 @@ async function switchDesktop(desktop) {
   disconnect();
   uploads.clear();
   state.queue.clear();
+  state.review.clear();
   state.workspaces = [];
   selectProject(null);
   clearStarting();
@@ -837,6 +841,7 @@ async function forgetDesktop(id) {
   if (state.desktop?.id === id) {
     disconnect();
     state.queue.clear();
+    state.review.clear();
     state.desktop = null;
     state.workspaces = [];
     selectProject(null);
@@ -1059,6 +1064,10 @@ function activateSocket(socket) {
 
 function hasQueue() {
   return !readOnly() && hasCapability(state.hostCapabilities, "queue");
+}
+
+function reviewMessage() {
+  return state.review.message(state.projectId, state.gitStatus?.root);
 }
 
 function renderProjectQueue(workspaceId) {
@@ -2240,11 +2249,8 @@ function renderGitDiffView(diff) {
   } else if (!diff.lines.length) {
     body = `<p class="empty-note">${t("Nenhuma diferença encontrada.")}</p>`;
   } else {
-    body = `<div class="code-viewer"><div class="code-scroll" style="--term-size:${state.termFontSize}px">${diff.lines.map((l) => {
-      const sign = l.kind === "added" ? "+" : l.kind === "removed" ? "-" : l.kind === "context" ? " " : "";
-      const ln = l.kind === "added" ? (l.new_no ?? "") : l.kind === "removed" ? (l.old_no ?? "") : (l.new_no ?? l.old_no ?? "");
-      return `<div class="diff-line ${escapeHtml(l.kind)}"><span class="diff-ln">${ln}</span><span class="diff-sign">${sign}</span><span class="diff-txt">${escapeHtml(l.text)}</span></div>`;
-    }).join("")}</div></div>`;
+    const comments = hasQueue() ? state.review.onDiff(state.projectId, diff) : null;
+    body = `${comments ? `<p class="push-hint" style="margin:0 2px 8px">${t("Toque numa linha para comentar.")}</p>` : ""}<div class="code-viewer"><div class="code-scroll" id="diff-scroll" style="--term-size:${state.termFontSize}px">${renderDiffLines(diff.lines, comments, { escapeHtml })}</div></div>`;
   }
   return `<section class="section">
     <div class="diff-head">
@@ -2319,6 +2325,10 @@ function renderGitCommitDetail(detail) {
 }
 
 function renderProjectGit() {
+  return `${renderGitArea()}${hasQueue() ? renderReviewBar(state.review, state.projectId) : ""}`;
+}
+
+function renderGitArea() {
   if (state.gitDiff) return renderGitDiffView(state.gitDiff);
   if (state.gitCommitDetail) return renderGitCommitDetail(state.gitCommitDetail);
   if (state.gitLoading && !state.gitStatus) {
@@ -3129,6 +3139,18 @@ function renderSheet() {
       </div>
     </div></div>`;
   }
+  if (state.sheet === "review-comment" && state.review.draft) {
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Comentar a linha")}">${renderCommentSheet(state.review, { escapeHtml })}</div></div>`;
+  }
+  if (state.sheet === "review-send" && state.review.of(state.projectId).length) {
+    const mine = state.queue.of(state.projectId);
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Enviar ao agente")}">${renderSendSheet({
+      message: reviewMessage(),
+      agents: mine.agents,
+      target: state.queue.targetOf(state.projectId),
+      reason: queueReason({ ...mine, waiting: [true] }, state.queue.pause),
+    }, { escapeHtml })}</div></div>`;
+  }
   if (state.sheet === "long-prompt") {
     return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Mensagem longa")}">
       <div class="sheet-grabber"></div>
@@ -3152,7 +3174,7 @@ function renderApprovals() {
 }
 
 // Fields with no copy in `state`: a status update must not empty them half-way.
-const PLAIN_FIELDS = ["#snippet-label", "#snippet-cmd", "#create-ws-name", "#create-ws-path"];
+const PLAIN_FIELDS = ["#review-text", "#snippet-label", "#snippet-cmd", "#create-ws-name", "#create-ws-path"];
 
 function render() {
   if (state.locked && state.lockConfig) {
@@ -3229,6 +3251,7 @@ function render() {
   if (noteNewTitleDraft) state.noteNewTitle = noteNewTitleDraft.value;
   if (noteNewBodyDraft) state.noteNewBody = noteNewBodyDraft.value;
 
+  const diffScroll = { left: $("#diff-scroll")?.scrollLeft, top: $(".ds-panel-scroll")?.scrollTop, path: state.gitDiff?.path };
   app.innerHTML = content + sheetOverlay + approvalOverlay;
   if (asksScroll && !state.approvalsLater) $("#approvals .approval-sheet")?.scrollTo(0, asksScroll);
   bindEvents();
@@ -3268,6 +3291,11 @@ function render() {
     restoreInput("#queue-text", { ...queueDraft, value: $("#queue-text").value });
   }
   for (const [selector, draft] of plainDrafts) restoreInput(selector, draft);
+
+  if ($("#diff-scroll") && diffScroll.path && diffScroll.left !== undefined) {
+    $("#diff-scroll").scrollLeft = diffScroll.left;
+    if ($(".ds-panel-scroll")) $(".ds-panel-scroll").scrollTop = diffScroll.top;
+  }
 
   attachScan();
   mountXtermIntoHost();
@@ -3521,7 +3549,13 @@ function bindEvents() {
   });
   app.querySelectorAll('[data-action="sheet-close"]').forEach((el) => {
     el.addEventListener("click", (event) => {
-      if (el.classList.contains("approval-overlay") && event.target !== el) return;
+      const outside = el.classList.contains("approval-overlay");
+      if (outside && event.target !== el) return;
+      if (state.sheet === "review-comment") {
+        // A tap outside keeps what was written; Cancel drops it.
+        if (outside) state.review.save();
+        else state.review.draft = null;
+      }
       state.sheet = null;
       render();
     });
@@ -3666,6 +3700,7 @@ function bindEvents() {
     });
   });
   bindQueue();
+  bindReview();
   app.querySelectorAll("[data-project-tab]").forEach((button) => {
     button.addEventListener("click", () => {
       const tab = button.dataset.projectTab;
@@ -4206,6 +4241,59 @@ async function resumeAfterUnlock() {
   }
 }
 
+function bindReview() {
+  const { review } = state;
+  const workspace = state.projectId;
+  const openComment = () => {
+    state.sheet = "review-comment";
+    render();
+    $("#review-text")?.focus();
+  };
+  $("#diff-scroll")?.addEventListener("click", (event) => {
+    const note = event.target.closest("[data-review-edit]");
+    if (note) {
+      if (review.edit(workspace, Number(note.dataset.reviewEdit))) openComment();
+      return;
+    }
+    const line = event.target.closest("[data-review-line]");
+    // Selecting text to copy it is not a tap.
+    if (!line || String(window.getSelection()).length) return;
+    if (review.open(workspace, state.gitDiff, Number(line.dataset.reviewLine))) openComment();
+  });
+  $("#review-text")?.addEventListener("input", (event) => { review.draft.text = event.target.value; });
+  $("#review-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    review.save();
+    state.sheet = null;
+    render();
+  });
+  $("[data-review-remove]")?.addEventListener("click", (event) => {
+    review.remove(workspace, Number(event.currentTarget.dataset.reviewRemove));
+    review.draft = null;
+    state.sheet = null;
+    render();
+  });
+  $("#review-target")?.addEventListener("change", (event) => state.queue.targets.set(String(workspace), event.target.value));
+  $("[data-review-send]")?.addEventListener("click", () => {
+    const text = reviewMessage();
+    if (!text) return;
+    if (!fitsQueue(text)) {
+      setError(t("São comentários demais para uma mensagem só. Apague alguns e envie em partes."));
+      return;
+    }
+    const comments = review.take(workspace);
+    state.queue.put(workspace, text, () => review.giveBack(workspace, comments));
+    state.sheet = null;
+    showToast(connected() ? t("Comentários na fila do agente") : t("Os comentários vão quando a conexão voltar"));
+    render();
+  });
+}
+
+/** Room for the ids that go with the text. */
+function fitsQueue(text) {
+  return fitsRelayFrame({ text: text.padEnd(text.length + 400) });
+}
+
 function bindQueue() {
   const form = $("#queue-form");
   if (!form) return;
@@ -4219,8 +4307,7 @@ function bindQueue() {
   $("#queue-target").addEventListener("change", (event) => queue.targets.set(workspace, event.target.value));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    // Room for the ids that go with the text.
-    if (!fitsRelayFrame({ text: text.value.padEnd(text.value.length + 400) })) {
+    if (!fitsQueue(text.value)) {
       setError(t("Texto grande demais para enviar pelo celular."));
       return;
     }

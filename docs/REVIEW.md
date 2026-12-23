@@ -18,6 +18,21 @@ iniciar.
 O diff de um commit no histórico também aceita comentários; a mensagem diz de que commit é a
 linha.
 
+## Pelo celular
+
+1. No projeto, abra **Git** e o arquivo.
+2. Toque na linha, escreva e toque em **Guardar**. Tocar fora da folha também guarda. Tocar num
+   comentário já feito permite corrigir ou apagar.
+3. Em **Ver e enviar**, confira a mensagem inteira, escolha o agente e toque em **Enviar**.
+
+Os comentários entram na fila do projeto (`docs/QUEUE.md`): saem quando o agente está livre e não
+respondem a uma pergunta que ele tenha aberta. Se o computador não aceitar a mensagem, eles voltam
+para o diff. Ficam na memória do celular, à parte dos comentários feitos no computador, e somem se
+o app for fechado antes do envio.
+
+Funciona com um computador que mostra a fila no celular. O `orbit-server` ainda não tem fila, então
+lá o diff continua só para leitura.
+
 ## O que o agente recebe
 
 ```text

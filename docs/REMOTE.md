@@ -480,6 +480,9 @@ celular: repetido, o host confirma com `queue_added` sem pôr de novo. `queue_re
 quem ainda espera, e `queue_pause` diz o estado desejado (`paused`), para dois toques seguidos não
 se anularem.
 
+Os comentários no diff (`docs/REVIEW.md`) vão por essa fila, sem mensagem própria.
+`git_status_result` ganhou `root`, a pasta de onde partem os caminhos.
+
 ### Tela larga (desktop no navegador)
 
 A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop (v1) o terminal segue o tamanho da aba do computador. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.

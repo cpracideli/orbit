@@ -83,7 +83,7 @@ enum DesktopCommand {
     },
     Send {
         device_id: String,
-        message: RemoteMessage,
+        message: Box<RemoteMessage>,
         reply: oneshot::Sender<Result<(), ClientError>>,
     },
     RevokeDevice {
@@ -223,7 +223,7 @@ impl DesktopHandle {
         self.cmd_tx
             .send(DesktopCommand::Send {
                 device_id: device_id.to_string(),
-                message,
+                message: Box::new(message),
                 reply,
             })
             .map_err(|_| ClientError::Closed)?;
@@ -361,7 +361,7 @@ async fn desktop_loop(
                     }
                     DesktopCommand::Send { device_id, message, reply } => {
                         let result = match sessions.get_mut(&device_id) {
-                            Some(session) => match session.encrypt_message(&fit_remote_message(message)) {
+                            Some(session) => match session.encrypt_message(&fit_remote_message(*message)) {
                                 Ok(ciphertext) => {
                                     let env = RelayEnvelope {
                                         from: identity.id().to_string(),
