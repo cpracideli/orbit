@@ -5,27 +5,15 @@ on:
 permissions: {contents: read, actions: read}
 concurrency: {group: tmp-fone, cancel-in-progress: true}
 jobs:
-  e2e:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    strategy: {fail-fast: false, matrix: {parte: ["skill|library|language|queue", "terminal|wide|phone", "PWA|worker|paired|request|connection"]}}
-    steps:
-      - uses: actions/checkout@v5
-      - run: . fone/alvo.sh; echo "REF=$REF" >> $GITHUB_ENV
-      - uses: actions/checkout@v5
-        with: {ref: "${{ env.REF }}", path: pr}
-      - run: |
-          cd pr/crates/orbit-relay/web/tests/e2e; npm ci --silent; npx playwright install --with-deps chromium >/dev/null 2>&1
-          mkdir -p /tmp/shots; ORBIT_SHOTS_DIR=/tmp/shots node --test --test-name-pattern="${{ matrix.parte }}" remote.e2e.test.mjs
   fone:
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     strategy:
       fail-fast: false
       matrix:
-        host: [desktop, server]
-        parte: ["1", "2"]
-        engine: [chromium, webkit]
+        host: [desktop]
+        parte: ["2"]
+        engine: [chromium]
         sand: ["", "1"]
         exclude: [{parte: "1", sand: "1"}, {engine: webkit, sand: "1"}, {host: desktop, sand: "1"}]
     steps:
