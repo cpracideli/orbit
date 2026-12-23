@@ -121,6 +121,7 @@ class MockRelay {
     this.capabilities = null;
     this.sessions = null;
     this.files = new Map();
+    this.queue = null;
     this.holdUploads = false;
     this.heldUploads = [];
     this.peer = null;
@@ -269,6 +270,7 @@ class MockRelay {
         if (this.holdUploads) this.heldUploads.push(remote);
         else this.saveChunk(remote);
       }
+      if (this.queue) this.serveQueue(remote);
       if (remote.type === "list_workspaces") {
         this.sendRemote({
           type: "workspaces",
@@ -304,6 +306,25 @@ class MockRelay {
         this.sendRemote({ type: "orchestrator_runs", runs: this.orchestratorRuns });
       }
     }
+  }
+
+  /** Same rule as the desktop: a request id counts once. */
+  serveQueue(remote) {
+    const { queue } = this;
+    if (remote.type === "queue_add") {
+      if (!queue.seen.has(remote.request_id)) {
+        queue.seen.add(remote.request_id);
+        queue.tasks.push({ id: queue.tasks.length + 1, workspace_id: remote.workspace_id, text: remote.text, target: remote.target, state: "waiting" });
+      }
+      this.sendRemote({ type: "queue_added", request_id: remote.request_id });
+    } else if (remote.type === "queue_remove") {
+      queue.tasks = queue.tasks.filter((task) => task.id !== remote.id);
+    } else if (remote.type === "queue_pause") {
+      queue.pause = remote.paused ? "asked" : undefined;
+    } else if (remote.type !== "watch_queue") {
+      return;
+    }
+    this.sendRemote({ type: "queue_state", tasks: queue.tasks, agents: queue.agents, pause: queue.pause });
   }
 
   /** Same rule as the desktop: only the next piece counts, and the answer says how much it has. */
@@ -444,6 +465,10 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     });
     await page.getByText("Executar uma ação de teste?").waitFor();
     assert.match(await page.locator("#terminal-output").textContent(), /remote\$ ready/);
+    // Um toque logo que o pedido aparece não conta: o dedo podia estar indo para outra coisa.
+    await page.locator('[data-approve="approval-1"]').click();
+    assert.ok(!relay.received.some((message) => message.type === "approval_decision"));
+    await page.waitForTimeout(700);
     await page.locator('[data-approve="approval-1"]').click();
     const decision = await relay.waitForMessage("approval_decision");
     assert.equal(decision.id, "approval-1");
@@ -466,6 +491,7 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     await page.getByText("Qual banco?").waitFor();
     await page.locator('[data-action="approvals-later"]').click();
     await page.getByText("1 pedido esperando você").click();
+    await page.waitForTimeout(700);
     await page.getByRole("button", { name: "Postgres" }).click();
     const answer = await relay.waitForMessage("approval_decision", (message) => message.id === "approval-2");
     assert.deepEqual(answer.answers, ["Postgres"]);
@@ -476,7 +502,8 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     relay.sendRemote({ type: "approval_resolved", id: "approval-3" });
     await page.getByText("Outro pedido").waitFor({ state: "detached" });
 
-    assert.ok(relay.received.some((message) => message.type === "hello"));
+    // O computador só manda pedidos a quem avisa que os mostra por inteiro.
+    assert.ok(relay.received.some((message) => message.type === "hello" && message.capabilities?.includes("approvals")));
     assert.ok(relay.received.some((message) => message.type === "list_workspaces"));
     assert.ok(relay.received.some((message) => message.type === "subscribe"));
 
@@ -920,6 +947,95 @@ test("phone sends a photo to an agent and the message waits for it", { timeout: 
     await relay.waitForMessage("upload_cancel");
     assert.equal(await page.locator(".attach").count(), 0);
     assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone sees the queue, adds to it once and pauses it", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "running" }];
+  relay.queue = {
+    seen: new Set(),
+    agents: [{ session_id: "session-1", workspace_id: "workspace-1", title: "Claude", hold: "working" }],
+    tasks: [
+      { id: 1, workspace_id: "workspace-1", text: "Troque o ícone do botão de sair", state: "running", session_id: "session-1", started_at: Math.floor(Date.now() / 1000) - 180 },
+      { id: 2, workspace_id: "workspace-1", text: "Escreva os testes da tela de login\ne rode todos", state: "waiting" },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.getByText("Fila de pedidos (1)").waitFor();
+    await page.getByText("Claude está fazendo · 3 min").waitFor();
+
+    const field = page.getByRole("textbox", { name: "Pedido" });
+    const add = page.getByRole("button", { name: "Pôr na fila" });
+    assert.equal(await add.isDisabled(), true);
+    await field.fill("Atualize o README");
+    await page.getByLabel("Para", { exact: true }).selectOption("session-1");
+    // Something else changes on the computer meanwhile: the text and the cursor stay.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_input" });
+    await page.waitForTimeout(100);
+    assert.equal(await field.inputValue(), "Atualize o README");
+    if (shots) await page.screenshot({ path: join(shots, "fila.png"), fullPage: true });
+    // Two taps in the same instant.
+    await add.evaluate((button) => { button.click(); button.click(); document.querySelector("#queue-form").requestSubmit(); });
+    await page.getByText("Fila de pedidos (2)").waitFor();
+    const added = relay.received.filter((message) => message.type === "queue_add");
+    assert.equal(added.length, 1);
+    assert.equal(added[0].text, "Atualize o README");
+    assert.equal(added[0].target, "session-1");
+    assert.equal(await field.inputValue(), "");
+
+    await page.getByRole("button", { name: "Pausar" }).click();
+    await page.getByText("Fila pausada.").waitFor();
+    await page.getByRole("button", { name: "Tirar da fila" }).first().click();
+    assert.equal(relay.received.some((message) => message.type === "queue_remove"), false);
+    if (shots) await page.screenshot({ path: join(shots, "fila-pausada.png"), fullPage: true });
+    await page.locator("[data-queue-drop]").click();
+    await page.getByText("Fila de pedidos (1)").waitFor();
+    assert.deepEqual(relay.queue.tasks.map((task) => task.text), ["Troque o ícone do botão de sair", "Atualize o README"]);
+    await page.getByRole("button", { name: "Retomar" }).click();
+    await page.getByRole("button", { name: "Pausar" }).waitFor();
+    assert.deepEqual(relay.received.filter((message) => message.type === "queue_pause").map((message) => message.paused), [true, false]);
+
+    // The same queue in the wide screen.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-wide-panel="queue"]').click();
+    await page.getByText("Fila de pedidos (1)").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "fila-larga.png") });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("a computer without the queue shows no queue", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["uploads"];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.getByText("Abertos (1)").waitFor();
+    assert.equal(await page.locator("#queue-form").count(), 0);
+    assert.equal(relay.received.some((message) => message.type.includes("queue")), false);
   } finally {
     await browser.close();
     await relay.close();

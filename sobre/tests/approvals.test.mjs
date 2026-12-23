@@ -5,6 +5,7 @@ import {
   allAnswered,
   answersFrom,
   answersInOneTap,
+  approvalsSettled,
   questionsOf,
   renderApproval,
   togglePick,
@@ -50,6 +51,19 @@ test("a permission shows the whole command, escaped, with both answers", () => {
   assert.match(html, /data-approve="p1"/);
   assert.match(html, /data-reject="p1"/);
   assert.equal(html.match(/echo/g).length, 1, "o comando não aparece duas vezes");
+});
+
+test("a request that does not fit cannot be allowed from the phone", () => {
+  const html = renderApproval(request({ kind: "tool", tab: "loja", wants: "quer rodar um comando", subject: "ls", detail: "ls…", cut: true }), undefined, helpers);
+  assert.ok(!html.includes("data-approve"));
+  assert.match(html, /data-reject="p1"/);
+  assert.match(html, /data-session="s1"/);
+});
+
+test("a tap right after the list changed does not count", () => {
+  assert.equal(approvalsSettled(1000, 1200), false);
+  assert.equal(approvalsSettled(1000, 1700), true);
+  assert.equal(approvalsSettled(0, Date.now()), true);
 });
 
 test("an edit shows which file and what changes", () => {
