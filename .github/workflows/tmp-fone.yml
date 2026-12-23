@@ -1,0 +1,54 @@
+name: tmp fone
+on:
+  push:
+    branches: ["tmp/celular-modelo"]
+permissions: {contents: read, actions: read}
+concurrency: {group: tmp-fone, cancel-in-progress: true}
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - run: . fone/alvo.sh; echo "REF=$REF" >> $GITHUB_ENV
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.REF }}", path: pr}
+      - run: |
+          sudo mkdir -p /home/node/orbit-night/shots; sudo chmod -R 777 /home/node
+          cd pr/crates/orbit-relay/web/tests/e2e; npm ci --silent; npx playwright install --with-deps chromium >/dev/null 2>&1
+          node --test remote.e2e.test.mjs 2>&1 | grep -E '^(not )?ok|^# (pass|fail)|error:|message' 
+  fone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [desktop, server]
+        parte: ["1", "2", "3", "4"]
+        engine: [chromium, webkit]
+        sand: [""]
+    steps:
+      - uses: actions/checkout@v5
+      - run: . fone/alvo.sh; echo "REF=$REF" >> $GITHUB_ENV; echo "RUN=$RUN" >> $GITHUB_ENV; echo "OLD=$OLD" >> $GITHUB_ENV
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.REF }}", path: pr}
+      - uses: actions/download-artifact@v7
+        with: {name: orbit-relay-linux-x86_64, path: exe, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}"}
+      - uses: actions/download-artifact@v7
+        with: {name: orbit-server-linux-x86_64, path: exe, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}"}
+      - uses: actions/download-artifact@v7
+        if: matrix.host == 'desktop'
+        with: {name: orbit-linux-x86_64, path: exe, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}"}
+      - run: |
+          chmod +x exe/*; ls -la exe
+          sudo apt-get update -q >/dev/null; sudo apt-get install -yq --no-install-recommends xvfb xdotool xclip imagemagick fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 >/dev/null
+          npm i -g --silent @anthropic-ai/claude-code; claude --version
+          cp fone/* pr/crates/orbit-relay/web/tests/e2e/; cd pr/crates/orbit-relay/web/tests/e2e; npm ci --silent; npx playwright install --with-deps ${{ matrix.engine }} >/dev/null 2>&1
+          export PARTE=${{ matrix.parte }} SAND=${{ matrix.sand }} LAB_OUT=/tmp/out EXE=$GITHUB_WORKSPACE/exe
+          timeout -k 5 420 xvfb-run -a -s "-screen 0 1280x800x24" node fone.mjs ${{ matrix.host }} ${{ matrix.engine }} 2>&1 | tee /tmp/run.txt || true
+      - if: always()
+        run: |
+          cd /tmp/out; tail -60 host.log; mkdir -p small; for f in *.png; do convert "$f" -resize '390x>' -quality 78 "small/${f%.png}.jpg"; done; cd small
+          montage -font /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf -label '%t' -pointsize 15 *.jpg -tile 7x2 -geometry +5+5 -quality 78 sheet.jpg
+          for f in sheet*.jpg; do echo "@@BEGIN $f"; base64 -w 3000 $f; echo "@@END"; done
+          for n in $(cat $GITHUB_WORKSPACE/fone/quero 2>/dev/null); do f=$(ls ../*-$n.png | head -1); [ -f "$f" ] && { convert $f -quality 88 q.jpg; echo "@@BEGIN $n.jpg"; base64 -w 3000 q.jpg; echo "@@END"; }; done; true
