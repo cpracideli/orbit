@@ -86,6 +86,7 @@ import {
 import { language, languageMode, saveLanguageMode, savedLanguageMode, t } from "./i18n.js";
 import { PhoneQueue, queueReason, renderQueue } from "./queue.js";
 import { PhoneWorktrees, fixRequest, renderWorktrees } from "./worktrees.js";
+import { PhoneLibrary, renderDeleteSheet, renderLibrary, renderLibraryGroups } from "./library.js";
 import { DiffReview, renderCommentSheet, renderDiffLines, renderReviewBar, renderSendSheet } from "./review.js";
 import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
 
@@ -136,6 +137,14 @@ const state = {
   }),
   review: new DiffReview(),
   worktrees: new PhoneWorktrees(),
+  library: new PhoneLibrary({
+    send: (message) => {
+      if (!connected()) return false;
+      sendApp(message);
+      return true;
+    },
+    fits: fitsRelayFrame,
+  }),
   activity: new Map(),
   pasteOpen: false,
   pasteValue: "",
@@ -379,6 +388,8 @@ const icons = {
   ellipsis: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   "arrow-up": '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  "arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  "arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
   "arrow-down": '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
   graph: '<circle cx="5" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 6h4a3 3 0 0 1 3 3v0a3 3 0 0 0 3 3M7 18h4a3 3 0 0 0 3-3v0a3 3 0 0 1 3-3"/>',
   monitor: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
@@ -456,7 +467,7 @@ function wideShell() {
     && (state.screen === "home" || state.screen === "project" || state.screen === "terminal"));
 }
 
-/** The files, git, graph or notes of the current project are on the screen. */
+/** The files, git, skills, graph or notes of the current project are on the screen. */
 function showingTab(tab) {
   return wideShell() ? state.widePanel === tab : state.screen === "project" && state.projectTab === tab;
 }
@@ -465,9 +476,11 @@ function showingTab(tab) {
 function selectProject(id) {
   if (String(state.projectId) === String(id)) return;
   state.worktrees.clear();
+  state.library.clear();
   // A field still on the screen would bring its text back on the next render.
   clearField("#git-commit-msg");
   clearField("#note-search");
+  clearField("#library-search");
   Object.assign(state, {
     projectId: id == null ? null : String(id),
     projectTab: "sessions",
@@ -511,6 +524,7 @@ function loadProjectTab(tab) {
     if (!state.gitLogLoaded) requestGitLog();
   } else if (tab === "graph") requestOrchestratorState();
   else if (tab === "notes" && !state.notesLoaded) requestNotes();
+  else if (tab === "library") state.library.load(state.projectId);
   render();
 }
 
@@ -676,6 +690,7 @@ async function connectPairing(pairing) {
     state.queue.clear();
     state.review.clear();
     state.worktrees.clear();
+    state.library.clear();
     activateSocket(ws);
     state.hostCapabilities = [];
     state.hostVersion = 1;
@@ -831,6 +846,7 @@ async function switchDesktop(desktop) {
   state.queue.clear();
   state.review.clear();
   state.worktrees.clear();
+  state.library.clear();
   state.workspaces = [];
   selectProject(null);
   clearStarting();
@@ -855,6 +871,7 @@ async function forgetDesktop(id) {
     state.queue.clear();
     state.review.clear();
     state.worktrees.clear();
+    state.library.clear();
     state.desktop = null;
     state.workspaces = [];
     selectProject(null);
@@ -1089,6 +1106,13 @@ function hasWorktrees() {
   return hasQueue() && hasCapability(state.hostCapabilities, "worktrees");
 }
 
+/** Skills and agents of the project and of the user. */
+function hasLibrary() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "library");
+}
+
+const libraryTools = () => ({ escapeHtml, icon, online: connected() });
+
 function reviewMessage() {
   return state.review.message(state.projectId, state.gitStatus?.root);
 }
@@ -1110,6 +1134,9 @@ function greetHost() {
   state.hostGreeted = true;
   syncPush();
   if (hasQueue()) state.queue.resume();
+  if (hasLibrary()) state.library.resume();
+  // The answer to a save of the previous connection will not come.
+  state.noteSaving = false;
 }
 
 /** `approvals`: este app mostra o pedido de um agente por inteiro e o tira quando já foi respondido. */
@@ -1127,6 +1154,10 @@ function handleRemoteMessage(message) {
         if (state.projectTab === "graph") state.projectTab = "sessions";
         if (state.widePanel === "graph") state.widePanel = "terminal";
         if (state.screen === "usage" || state.screen === "graph") state.screen = "home";
+      }
+      if (!hasLibrary()) {
+        if (state.projectTab === "library") state.projectTab = "sessions";
+        if (state.widePanel === "library") state.widePanel = "terminal";
       }
       if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
         state.desktop.name = message.device_name;
@@ -1147,6 +1178,11 @@ function handleRemoteMessage(message) {
         state.worktrees.onResult(message);
         if (showingTab("git")) render();
       }
+      break;
+    case "library":
+    case "library_text":
+    case "library_done":
+      if (String(message.workspace_id) === state.library.workspace) handleLibrary(message);
       break;
     case "queue_added":
       state.queue.onAdded(message);
@@ -1216,7 +1252,9 @@ function handleRemoteMessage(message) {
         showToast(t("Esse pedido já foi respondido"));
         break;
       }
-      state.error = `${message.code}: ${message.message}`;
+      state.error = message.code === "note_changed"
+        ? t("A nota mudou no computador depois que você a abriu. Nada foi gravado. Copie o seu texto antes de sair e abra a nota de novo.")
+        : `${message.code}: ${message.message}`;
       clearStarting();
       state.dirLoading = false;
       if (state.fileOpen?.loading) state.fileOpen = null;
@@ -1344,6 +1382,7 @@ function handleRemoteMessage(message) {
           content: message.content ?? "",
           tags: Array.isArray(message.tags) ? message.tags : [],
           truncated: Boolean(message.truncated),
+          revision: message.revision,
           loading: false,
         };
         state.noteEditing = false;
@@ -1396,6 +1435,22 @@ function handleRemoteMessage(message) {
     default:
       break;
   }
+}
+
+function handleLibrary(message) {
+  const { library } = state;
+  if (message.type === "library") library.onList(message);
+  else if (message.type === "library_text") library.onText(message);
+  else {
+    const name = library.item(message.id)?.name ?? "";
+    const link = library.item(message.id)?.link;
+    const done = library.onDone(message);
+    if (done === "saved") showToast(t("Alterações salvas"));
+    else if (done === "created") showToast(t("Criado no computador"));
+    else if (done === "deleted") showToast(link ? t("Atalho {0} apagado", name) : t("{0} foi para a lixeira", name));
+  }
+  if (state.sheet === "library-delete" && !library.deleting) state.sheet = null;
+  if (showingTab("library")) render();
 }
 
 function consumeOutput(message) {
@@ -1866,7 +1921,7 @@ function openNewShell(workspaceId) {
 
 function closeRemoteSession(sessionId) {
   if (!sessionId || !connected() || !hasCapability(state.hostCapabilities, "close_session")) return;
-  if (typeof window !== "undefined" && !window.confirm(t("Encerrar esta sessão no servidor?"))) return;
+  if (typeof window !== "undefined" && !window.confirm(onServer() ? t("Encerrar esta sessão no servidor?") : t("Fechar este terminal no computador? O que estiver rodando nele para."))) return;
   sendApp({ type: "close_session", session_id: sessionId });
   if (state.activeSession === sessionId) {
     disposeXterm();
@@ -2229,6 +2284,24 @@ function renderProjectNotes() {
     </section>`;
   }
   const hasVault = Boolean(state.notesVaultName);
+  return `<section class="section">
+    <div class="git-commit-row" style="margin-bottom:12px">
+      <input id="note-search" class="field" placeholder="${hasVault ? t("Buscar em {0}…", state.notesVaultName) : t("Buscar notas…")}" value="${escapeHtml(state.notesSearch)}" autocomplete="off">
+      ${hasVault ? `<button class="button primary" data-action="note-new-open" ${!connected() ? "disabled" : ""}>${t("+ Nota")}</button>` : ""}
+      <button class="icon-button" style="width:40px;height:40px" data-action="notes-refresh" aria-label="${t("Atualizar notas")}">${icon("refresh", "icon-xs")}</button>
+    </div>
+    <div class="list-group" id="note-results">${renderNoteList()}</div>
+  </section>`;
+}
+
+function bindNoteList() {
+  app.querySelectorAll("[data-open-note]").forEach((button) => {
+    button.addEventListener("click", () => requestOpenNote(button.dataset.openNote, Number(button.dataset.noteVault) || 0));
+  });
+}
+
+function renderNoteList() {
+  const hasVault = Boolean(state.notesVaultName);
   const query = state.notesSearch.trim().toLowerCase();
   const filtered = query
     ? state.notesList.filter((n) => n.title.toLowerCase().includes(query) || n.path.toLowerCase().includes(query) || (n.tags ?? []).some((t) => t.toLowerCase().includes(query)))
@@ -2251,14 +2324,7 @@ function renderProjectNotes() {
       <span class="saved-chevron">${icon("back", "icon-sm")}</span>
     </button>`).join("");
   }
-  return `<section class="section">
-    <div class="git-commit-row" style="margin-bottom:12px">
-      <input id="note-search" class="field" placeholder="${hasVault ? t("Buscar em {0}…", state.notesVaultName) : t("Buscar notas…")}" value="${escapeHtml(state.notesSearch)}" autocomplete="off">
-      ${hasVault ? `<button class="button primary" data-action="note-new-open" ${!connected() ? "disabled" : ""}>${t("+ Nota")}</button>` : ""}
-      <button class="icon-button" style="width:40px;height:40px" data-action="notes-refresh" aria-label="${t("Atualizar notas")}">${icon("refresh", "icon-xs")}</button>
-    </div>
-    <div class="list-group">${body}</div>
-  </section>`;
+  return body;
 }
 
 function renderUsage() {
@@ -2569,6 +2635,8 @@ function renderProject() {
     content = renderProjectGraph();
   } else if (state.projectTab === "notes" && !readOnly()) {
     content = renderProjectNotes();
+  } else if (state.projectTab === "library" && hasLibrary()) {
+    content = renderLibrary(state.library, libraryTools());
   } else {
     content = `${workspace ? renderStartActions(state.projectId) : ""}
     <section class="section">
@@ -2584,7 +2652,7 @@ function renderProject() {
       <span></span>
     </header>
     ${renderOffline()}
-    ${!readOnly() && workspace ? `<div class="activity-bar" role="group" aria-label="${t("Área do projeto")}">${tabBtn("sessions", t("Sessões"))}${tabBtn("files", t("Arquivos"))}${tabBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? tabBtn("graph", t("Grafo")) : ""}${tabBtn("notes", t("Notas"))}</div>` : ""}
+    ${!readOnly() && workspace ? `<div class="activity-bar" role="group" aria-label="${t("Área do projeto")}">${tabBtn("sessions", t("Sessões"))}${tabBtn("files", t("Arquivos"))}${tabBtn("git", "Git")}${hasLibrary() ? tabBtn("library", "Skills") : ""}${desktopOnlyAreas(state.hostCapabilities) ? tabBtn("graph", t("Grafo")) : ""}${tabBtn("notes", t("Notas"))}</div>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${content}
   </main>
@@ -2903,10 +2971,13 @@ function renderTerminal() {
     ["↑", "arrow-up"],
     ["↓", "arrow-down"],
     ["Enter", "↵"],
+    ["Shift Tab", "⇧Tab"],
+    ["←", "arrow-left"],
+    ["→", "arrow-right"],
     ["Sim", "y↵"],
     ["Não", "n↵"],
   ];
-  const keyLabel = { "↑": t("Seta para cima"), "↓": t("Seta para baixo"), "Ctrl C": t("Interromper (Ctrl C)"), Enter: "Enter", Sim: t("Responder sim (y)"), "Não": t("Responder não (n)") };
+  const keyLabel = { "↑": t("Seta para cima"), "↓": t("Seta para baixo"), "←": t("Seta para a esquerda"), "→": t("Seta para a direita"), "Shift Tab": t("Shift Tab (muda o modo do agente)"), "Ctrl C": t("Interromper (Ctrl C)"), Enter: "Enter", Sim: t("Responder sim (y)"), "Não": t("Responder não (n)") };
   const subtitle = owner && owner.sessions.length > 1
     ? t("{0} · {1} abas", owner.name, owner.sessions.length)
     : status.label;
@@ -3031,6 +3102,8 @@ function renderWideShell() {
     mainBody = `<div class="ds-panel-scroll">${renderProjectGraph()}</div>`;
   } else if (state.widePanel === "queue" && activeWs && hasQueue()) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectQueue(String(activeWs.id))}</div>`;
+  } else if (state.widePanel === "library" && activeWs && hasLibrary()) {
+    mainBody = `<div class="ds-panel-scroll">${renderLibrary(state.library, libraryTools())}</div>`;
   } else if (state.widePanel === "notes" && activeWs) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectNotes()}</div>`;
   } else if (state.activeSession) {
@@ -3070,7 +3143,7 @@ function renderWideShell() {
           ${tabs}
           ${activeWs ? `<button class="ds-ws-act" data-start-terminal="${escapeHtml(String(activeWs.id))}" title="${t("Novo terminal (Alt+T)")}" aria-label="${t("Novo terminal")}">${icon("plus", "icon-xs")}</button>` : ""}
         </div>
-        ${activeWs ? `<div class="seg" role="group" aria-label="${t("Painel")}">${panelBtn("terminal", "Terminal")}${hasQueue() ? panelBtn("queue", t("Fila")) : ""}${panelBtn("files", t("Arquivos"))}${panelBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? panelBtn("graph", t("Grafo")) : ""}${panelBtn("notes", t("Notas"))}</div>` : ""}
+        ${activeWs ? `<div class="seg" role="group" aria-label="${t("Painel")}">${panelBtn("terminal", "Terminal")}${hasQueue() ? panelBtn("queue", t("Fila")) : ""}${panelBtn("files", t("Arquivos"))}${panelBtn("git", "Git")}${hasLibrary() ? panelBtn("library", "Skills") : ""}${desktopOnlyAreas(state.hostCapabilities) ? panelBtn("graph", t("Grafo")) : ""}${panelBtn("notes", t("Notas"))}</div>` : ""}
         ${canUpload() && state.activeSession && state.widePanel === "terminal" ? `<button class="ds-ws-act" data-action="attach" title="${t("Anexar foto ou arquivo")}" aria-label="${t("Anexar foto ou arquivo")}">${icon("clip", "icon-xs")}</button>` : ""}
         <button class="ds-ws-act" data-open-sheet="palette" title="${t("Paleta (Alt+K)")}" aria-label="${t("Paleta rápida")}">${icon("zap", "icon-xs")}</button>
         <button class="ds-ws-act" data-action="refresh" title="${t("Atualizar")}" aria-label="${t("Atualizar")}">${icon("refresh", "icon-xs")}</button>
@@ -3127,7 +3200,7 @@ function renderSheet() {
           <button class="sheet-row" role="menuitem" data-screen="home"><strong>${t("Voltar ao início")}</strong>${icon("home", "icon-sm")}</button>
         </div>
         ${readOnly() ? "" : `<button class="button danger-soft wide" role="menuitem" data-action="send-interrupt">${t("Interromper processo (Ctrl+C)")}</button>`}
-        ${!readOnly() && hasCapability(state.hostCapabilities, "close_session") && state.activeSession ? `<button class="button danger-soft wide" role="menuitem" data-close-session="${escapeHtml(state.activeSession)}">${t("Fechar terminal no servidor")}</button>` : ""}
+        ${!readOnly() && hasCapability(state.hostCapabilities, "close_session") && state.activeSession ? `<button class="button danger-soft wide" role="menuitem" data-close-session="${escapeHtml(state.activeSession)}">${onServer() ? t("Fechar terminal no servidor") : t("Fechar terminal no computador")}</button>` : ""}
       </div>
     </div></div>`;
   }
@@ -3302,6 +3375,9 @@ function renderSheet() {
       reason: agents.length ? queueReason({ agents, waiting: [true] }, state.queue.pause) : "",
     }, { escapeHtml })}</div></div>`;
   }
+  if (state.sheet === "library-delete" && state.library.deleting) {
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Confirmar antes de apagar")}">${renderDeleteSheet(state.library, libraryTools())}</div></div>`;
+  }
   if (state.sheet === "long-prompt") {
     return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Mensagem longa")}">
       <div class="sheet-grabber"></div>
@@ -3324,8 +3400,27 @@ function renderApprovals() {
     ${Array.from(state.approvals.values()).map((approval) => renderApproval(approval, state.approvalPicks.get(approval.id), { escapeHtml, icon })).join("")}</div>`;
 }
 
+// The keyboard is in the middle of a word (Android) or of a character (Japanese, accents):
+// drawing the screen again would replace the field and scramble what is being typed.
+const composing = { field: null, render: false };
+
+function stopComposing() {
+  composing.field = null;
+  if (!composing.render) return;
+  composing.render = false;
+  render();
+}
+
+document.addEventListener("compositionstart", (event) => {
+  if (!event.target.closest?.("#xterm-host")) composing.field = event.target;
+});
+document.addEventListener("compositionend", () => setTimeout(stopComposing));
+document.addEventListener("pointerdown", (event) => {
+  if (composing.field && event.target !== composing.field) composing.field = null;
+}, true);
+
 // Fields with no copy in `state`: a status update must not empty them half-way.
-const PLAIN_FIELDS = ["#review-text", "#snippet-label", "#snippet-cmd", "#create-ws-name", "#create-ws-path"];
+const PLAIN_FIELDS = ["#review-text", "#snippet-label", "#snippet-cmd", "#create-ws-name", "#create-ws-path", "#library-search", "#library-name", "#library-description"];
 
 function render() {
   if (state.locked && state.lockConfig) {
@@ -3335,6 +3430,10 @@ function render() {
   }
   if (pickingOutput() || picking.timer) {
     picking.render = true;
+    return;
+  }
+  if (composing.field?.isConnected) {
+    composing.render = true;
     return;
   }
   const useWide = wideShell();
@@ -3379,6 +3478,7 @@ function render() {
     return {
       value: el.value,
       focused: activeEl === el,
+      scroll: el.scrollTop,
       start: el.selectionStart,
       end: el.selectionEnd,
     };
@@ -3394,6 +3494,7 @@ function render() {
   const orchDraft = captureInput("#orch-task-input");
   const noteSearchDraft = captureInput("#note-search");
   const noteEditDraft = captureInput("#note-edit-text");
+  const libraryDraft = captureInput("#library-text");
   const noteNewTitleDraft = captureInput("#note-new-title");
   const noteNewBodyDraft = captureInput("#note-new-body");
   const queueDraft = captureInput("#queue-text");
@@ -3403,6 +3504,7 @@ function render() {
   if (gitCommitDraft) state.gitCommitDraft = gitCommitDraft.value;
   if (orchDraft) state.orchTaskDraft = orchDraft.value;
   if (noteEditDraft) state.noteEditDraft = noteEditDraft.value;
+  if (libraryDraft && state.library.draft) state.library.draft.text = libraryDraft.value;
   if (noteNewTitleDraft) state.noteNewTitle = noteNewTitleDraft.value;
   if (noteNewBodyDraft) state.noteNewBody = noteNewBodyDraft.value;
 
@@ -3426,6 +3528,7 @@ function render() {
         // Ignore selection errors on unsupported inputs.
       }
     }
+    if (draft.scroll) el.scrollTop = draft.scroll;
   };
   const restored = $(".rename-form input");
   if (restored && renameDraft && restored.form.dataset.renameForm === renameDraft.id) {
@@ -3439,6 +3542,7 @@ function render() {
   restoreInput("#orch-task-input", orchDraft);
   restoreInput("#note-search", noteSearchDraft);
   restoreInput("#note-edit-text", noteEditDraft);
+  restoreInput("#library-text", libraryDraft);
   restoreInput("#note-new-title", noteNewTitleDraft);
   restoreInput("#note-new-body", noteNewBodyDraft);
   if ($("#queue-form")?.dataset.workspace === queueOf && queueDraft) {
@@ -3465,6 +3569,11 @@ function render() {
   }
   const scroller = $("#graph-scroll");
   if (scroller) scroller.scrollLeft = graphScroll;
+  // Tabs that do not fit the screen: the open one stays in sight.
+  for (const bar of app.querySelectorAll(".activity-bar")) {
+    const tab = bar.querySelector(".active");
+    if (tab) bar.scrollLeft = tab.offsetLeft - bar.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2;
+  }
   syncOrchestratorPolling();
   syncWorktreesPolling();
 }
@@ -3713,6 +3822,7 @@ function bindEvents() {
         if (outside) state.review.save();
         else state.review.draft = null;
       }
+      if (state.sheet === "library-delete" && !state.library.deleting?.busy) state.library.deleting = null;
       state.sheet = null;
       render();
     });
@@ -3870,6 +3980,7 @@ function bindEvents() {
   bindQueue();
   bindReview();
   bindWorktrees();
+  bindLibrary();
   app.querySelectorAll("[data-project-tab]").forEach((button) => {
     button.addEventListener("click", () => {
       const tab = button.dataset.projectTab;
@@ -3903,11 +4014,11 @@ function bindEvents() {
   });
   $("#note-search")?.addEventListener("input", (event) => {
     state.notesSearch = event.target.value;
-    render();
+    // Only the list: the field stays as the keyboard left it.
+    $("#note-results").innerHTML = renderNoteList();
+    bindNoteList();
   });
-  app.querySelectorAll("[data-open-note]").forEach((button) => {
-    button.addEventListener("click", () => requestOpenNote(button.dataset.openNote, Number(button.dataset.noteVault) || 0));
-  });
+  bindNoteList();
   app.querySelectorAll('[data-action="note-close"]').forEach((button) => {
     button.addEventListener("click", () => {
       state.noteOpen = null;
@@ -3962,6 +4073,7 @@ function bindEvents() {
       content,
       vault_index: state.noteOpen.vaultIndex ?? 0,
       create: false,
+      ...(state.noteOpen.revision ? { revision: state.noteOpen.revision } : {}),
     });
     render();
   });
@@ -4465,6 +4577,68 @@ function bindReview() {
 /** The second tap of a double one can land on Send, which was not there for the first. */
 function sheetSettled() {
   return approvalsSettled(state.sheetOpenedAt ?? 0, Date.now());
+}
+
+function bindLibrary() {
+  const { library } = state;
+  if (!showingTab("library")) return;
+  // Leaving a screen for another starts at its top.
+  const go = () => {
+    render();
+    (wideShell() ? $(".ds-panel-scroll") : window)?.scrollTo(0, 0);
+  };
+  const fields = () => ({ name: $("#library-name")?.value.trim() ?? "", description: $("#library-description")?.value.trim() ?? "" });
+  const acts = {
+    kind: ({ kind }) => { library.kind = kind; render(); },
+    refresh: () => { if (!library.load(state.projectId)) showToast(t("Sem conexão")); render(); },
+    open: ({ id }) => { library.read(id); go(); },
+    file: ({ id, file }) => { library.read(id, file); go(); },
+    item: () => { library.read(library.open.id); go(); },
+    close: () => { library.close(); go(); },
+    edit: () => { library.edit(); go(); },
+    "edit-cancel": () => { library.leaveEdit($("#library-text").value) ? go() : render(); },
+    "edit-drop": () => { library.leaveEdit($("#library-text").value, { sure: true }); go(); },
+    "edit-keep": () => { library.draft.leaving = false; render(); },
+    reload: () => { library.read(library.open.id, library.open.file); go(); },
+    copy: async () => {
+      try {
+        await navigator.clipboard.writeText($("#library-text").value);
+        showToast(t("Texto copiado"));
+      } catch {
+        setError(t("Não foi possível copiar para a área de transferência."));
+      }
+    },
+    new: () => { library.startCreate(); go(); },
+    place: ({ scope, place }) => { library.pickPlace({ scope, place }); render(); },
+    "form-close": () => { library.form = null; go(); },
+    delete: ({ id }) => {
+      library.askDelete(id);
+      state.sheet = "library-delete";
+      state.sheetOpenedAt = Date.now();
+      render();
+    },
+    "delete-now": () => { if (sheetSettled()) { library.remove(); render(); } },
+  };
+  const bindActs = (root) => root.querySelectorAll("[data-lib]").forEach((button) => {
+    button.addEventListener("click", () => acts[button.dataset.lib](button.dataset));
+  });
+  bindActs(app);
+  $("#library-search")?.addEventListener("input", (event) => {
+    library.query = event.target.value;
+    const groups = $("#library-groups");
+    groups.innerHTML = renderLibraryGroups(library, libraryTools());
+    bindActs(groups);
+  });
+  $("#library-edit-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    library.save($("#library-text").value);
+    render();
+  });
+  $("#library-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    library.create(fields());
+    render();
+  });
 }
 
 function bindWorktrees() {

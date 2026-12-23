@@ -80,6 +80,9 @@ pub mod capabilities {
     /// Host lists the worktrees of a project with their pull requests
     /// ([`super::RemoteMessage::ListWorktrees`]).
     pub const WORKTREES: &str = "worktrees";
+    /// Host lists, creates, edits and deletes the skills, agents and instructions of a project
+    /// and of its user ([`super::RemoteMessage::ListLibrary`]).
+    pub const LIBRARY: &str = "library";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -98,6 +101,8 @@ pub mod error_codes {
     pub const INTERNAL_ERROR: &str = "internal_error";
     /// O aparelho entrou por um link de compartilhamento: só lê uma aba.
     pub const READ_ONLY: &str = "read_only";
+    /// The note changed after the client read it, so it was not saved.
+    pub const NOTE_CHANGED: &str = "note_changed";
 }
 
 /// Why a [`RemoteMessage::QueueAdd`] was refused.
@@ -110,6 +115,32 @@ pub mod queue_errors {
     pub const EMPTY: &str = "empty";
     /// This host has no queue.
     pub const UNSUPPORTED: &str = "unsupported";
+}
+
+/// Why the host did not do what a library message asked ([`RemoteMessage::LibraryDone`]).
+pub mod library_errors {
+    /// The item is not there anymore, or is not the one the client saw.
+    pub const GONE: &str = "gone";
+    /// The file changed after the client read it.
+    pub const CHANGED: &str = "changed";
+    /// Another item already has this name.
+    pub const EXISTS: &str = "exists";
+    /// No agent would accept this name.
+    pub const NAME: &str = "name";
+    /// Skills and agents need a description.
+    pub const DESCRIPTION: &str = "description";
+    /// It leads out of the project, or out of the user's folder.
+    pub const OUTSIDE: &str = "outside";
+    /// Open on the computer with unsaved changes.
+    pub const UNSAVED: &str = "unsaved";
+    /// Too large to edit from a client.
+    pub const SIZE: &str = "size";
+    /// Not a text file.
+    pub const BINARY: &str = "binary";
+    /// The trash refused it, so nothing was deleted.
+    pub const TRASH: &str = "trash";
+    /// The file could not be read or written.
+    pub const DISK: &str = "disk";
 }
 
 /// Reasons carried by [`RemoteMessage::UploadFailed`].
@@ -452,6 +483,58 @@ pub struct RemoteAsk {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// A skill, agent, command, instruction file, MCP server or hook in [`RemoteMessage::Library`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteLibraryItem {
+    /// Made by the host from where the item is. The client only sends it back: the host looks
+    /// for the item again and never takes a path.
+    pub id: String,
+    /// `"skill"`, `"agent"`, `"command"`, `"instructions"`, `"mcp"` or `"hook"`.
+    pub kind: String,
+    /// `"project"` or `"user"`.
+    pub scope: String,
+    pub agents: Vec<String>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Where it is, to show on the screen.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// Other files of a skill, from its folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// `"broken_link"`, `"network_link"`, `"unreadable"`, `"invalid"`, `"no_name"` or
+    /// `"no_description"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shadowed: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub off: bool,
+    /// The host sends its text with [`RemoteMessage::ReadLibraryItem`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opens: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deletes: bool,
+    /// A link out of the project: its text stays on the computer.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outside: bool,
+}
+
+/// Where [`RemoteMessage::CreateLibraryItem`] can put a new item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteLibraryPlace {
+    pub id: String,
+    pub kind: String,
+    pub scope: String,
+    pub agents: Vec<String>,
+    pub path: String,
+    /// A file with a fixed name, such as `CLAUDE.md`: it takes no name.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub single: bool,
 }
 
 /// Application-layer messages exchanged end-to-end encrypted between the
@@ -801,6 +884,76 @@ pub enum RemoteMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Request the skills, agents and instructions of a project and of the host's user
+    /// ([`capabilities::LIBRARY`]).
+    ListLibrary { workspace_id: String },
+    /// What there is, and where a new item can go.
+    Library {
+        workspace_id: String,
+        items: Vec<RemoteLibraryItem>,
+        places: Vec<RemoteLibraryPlace>,
+        /// Settings files with an error, without what the error says: it would quote them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unreadable: Vec<String>,
+        /// There are more items than fit one message.
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// Request the text of an item, or of one of its other files.
+    ReadLibraryItem {
+        workspace_id: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+    },
+    /// Reply to [`RemoteMessage::ReadLibraryItem`].
+    LibraryText {
+        workspace_id: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        content: String,
+        /// Goes back in [`RemoteMessage::SaveLibraryItem`]. Empty when the text was cut, and
+        /// then it can't be saved.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        revision: String,
+    },
+    /// Write the text of an item, if the file is still the one that was read.
+    SaveLibraryItem {
+        workspace_id: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        content: String,
+        revision: String,
+    },
+    /// Create an item. It never writes over what is already there.
+    CreateLibraryItem {
+        workspace_id: String,
+        /// [`RemoteLibraryPlace::id`].
+        place: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        description: String,
+    },
+    /// Move an item to the trash; of a link, only the link goes.
+    DeleteLibraryItem { workspace_id: String, id: String },
+    /// What became of a library message. A new [`RemoteMessage::Library`] follows.
+    LibraryDone {
+        workspace_id: String,
+        /// `"read"`, `"save"`, `"create"` or `"delete"`.
+        op: String,
+        /// The item, which is a new one after `"create"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// One of [`library_errors`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        /// What the system said, when it says something the client can't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// Request branches, tags, and stashes for a workspace.
     GitRefs { workspace_id: String },
     /// Branches, tags, and stashes for a workspace.
@@ -862,6 +1015,9 @@ pub enum RemoteMessage {
         tags: Vec<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        /// Goes back in [`RemoteMessage::SaveNote`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     /// Save an existing note or create a new note inside the vault.
     SaveNote {
@@ -872,6 +1028,10 @@ pub enum RemoteMessage {
         vault_index: usize,
         #[serde(default, skip_serializing_if = "is_false")]
         create: bool,
+        /// What the client read. If the note changed since, the host refuses to write over it
+        /// ([`error_codes::NOTE_CHANGED`]). Older clients do not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     /// Confirmation after saving or creating a note.
     NoteSaved {
@@ -945,7 +1105,7 @@ pub const MAX_REMOTE_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_REMOTE_MESSAGE_BYTES: usize = 180 * 1024;
 /// Part of [`MAX_REMOTE_MESSAGE_BYTES`] a file, note or diff may take; the rest is for the
 /// other fields.
-const MAX_REMOTE_TEXT_JSON: usize = 170 * 1024;
+pub(crate) const MAX_REMOTE_TEXT_JSON: usize = 170 * 1024;
 /// Longest diff line sent whole (a minified file is a single line).
 const MAX_REMOTE_DIFF_LINE_JSON: usize = 8 * 1024;
 
@@ -959,7 +1119,7 @@ fn json_char_len(c: char) -> usize {
 }
 
 /// Cuts `text` so that it takes at most `max` bytes inside JSON. `true` when it was cut.
-fn truncate_json_text(text: &mut String, max: usize) -> bool {
+pub(crate) fn truncate_json_text(text: &mut String, max: usize) -> bool {
     let mut used = 0;
     for (at, c) in text.char_indices() {
         used += json_char_len(c);
@@ -2059,7 +2219,10 @@ pub fn read_vault_note(
                         .unwrap_or(&clean)
                         .to_string()
                 });
+            let revision =
+                (!truncated).then(|| crate::remote_library::revision_of(content.as_bytes()));
             RemoteMessage::NoteContent {
+                revision,
                 workspace_id,
                 path: clean,
                 vault_index,
@@ -2094,6 +2257,7 @@ pub fn save_vault_note(
     rel_path: &str,
     content: &str,
     create: bool,
+    revision: Option<&str>,
 ) -> Vec<RemoteMessage> {
     let Some(vault_root) = vaults.get(vault_index) else {
         return vec![RemoteMessage::Error {
@@ -2174,7 +2338,16 @@ pub fn save_vault_note(
                         .to_string(),
             }];
         }
-        if let Err(e) = crate::storage::atomic_write(&target, content.as_bytes()) {
+        let old = std::fs::read(&target).unwrap_or_default();
+        let new = crate::remote_library::keep_form(&String::from_utf8_lossy(&old), content);
+        let changed = revision.is_some_and(|seen| seen != crate::remote_library::revision_of(&old));
+        if changed && new.as_bytes() != old {
+            return vec![RemoteMessage::Error {
+                code: error_codes::NOTE_CHANGED.to_string(),
+                message: "A nota mudou depois de aberta. Nada foi gravado.".to_string(),
+            }];
+        }
+        if let Err(e) = crate::storage::atomic_write(&target, new.as_bytes()) {
             return vec![RemoteMessage::Error {
                 code: error_codes::INTERNAL_ERROR.to_string(),
                 message: e.to_string(),
@@ -3355,7 +3528,7 @@ mod tests {
         std::fs::create_dir_all(&vault).unwrap();
         let vaults = vec![vault.clone()];
         let save = |path: &str, content: &str, create: bool| {
-            save_vault_note(&vaults, "ws".into(), 0, path, content, create)
+            save_vault_note(&vaults, "ws".into(), 0, path, content, create, None)
         };
         let refused = |out: &[RemoteMessage]| matches!(out, [RemoteMessage::Error { .. }]);
 
@@ -3388,6 +3561,59 @@ mod tests {
     }
 
     #[test]
+    fn a_note_changed_on_the_computer_is_not_overwritten() {
+        let vault = std::env::temp_dir().join(format!("orbit-remote-rev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        std::fs::create_dir_all(&vault).unwrap();
+        let vaults = vec![vault.clone()];
+        let note = vault.join("Plano.md");
+        std::fs::write(&note, "um\r\ndois\r\n").unwrap();
+        let RemoteMessage::NoteContent {
+            revision: Some(seen),
+            ..
+        } = read_vault_note(&vaults, "ws".into(), 0, "Plano.md")
+        else {
+            panic!("expected NoteContent");
+        };
+        let save = |content: &str, seen: &str| {
+            save_vault_note(
+                &vaults,
+                "ws".into(),
+                0,
+                "Plano.md",
+                content,
+                false,
+                Some(seen),
+            )
+        };
+
+        // The text field of a browser has no "\r".
+        let saved = save("um\ndois\ntrês\n", &seen);
+        assert!(matches!(
+            saved.first(),
+            Some(RemoteMessage::NoteSaved { .. })
+        ));
+        let text = || std::fs::read_to_string(&note).unwrap();
+        assert_eq!(text(), "um\r\ndois\r\ntrês\r\n");
+
+        // The same request again, after a dropped connection, is fine.
+        let again = save("um\ndois\ntrês\n", &seen);
+        assert!(matches!(
+            again.first(),
+            Some(RemoteMessage::NoteSaved { .. })
+        ));
+
+        std::fs::write(&note, "do computador").unwrap();
+        let refused = save("do celular", &seen);
+        assert!(matches!(
+            refused.as_slice(),
+            [RemoteMessage::Error { code, .. }] if code == error_codes::NOTE_CHANGED
+        ));
+        assert_eq!(text(), "do computador");
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
     fn remote_notes_orchestrator_queue_and_agent_usage() {
         let base = std::env::temp_dir().join(format!("orbit-remote-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -3409,6 +3635,7 @@ mod tests {
             "Arquitetura",
             "# Arquitetura\n\nResumo inicial.\n",
             true,
+            None,
         );
         assert!(matches!(
             created.first(),
@@ -3434,7 +3661,7 @@ mod tests {
             read_vault_note(&vaults, "ws-1".into(), 0, "../escape.md"),
             RemoteMessage::Error { .. }
         ));
-        let bad_create = save_vault_note(&vaults, "ws-1".into(), 0, "../evil", "x", true);
+        let bad_create = save_vault_note(&vaults, "ws-1".into(), 0, "../evil", "x", true, None);
         assert!(matches!(
             bad_create.first(),
             Some(RemoteMessage::Error { .. })

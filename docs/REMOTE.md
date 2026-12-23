@@ -490,9 +490,35 @@ Como usar está em `docs/WORKTREES.md`. O host anuncia a capability `worktrees`.
 agente aberto nela, que pode estar noutro projeto. `no_prs` diz por que não há PRs (`cli` ou
 `remote`). O pedido de correção vai por `queue_add`.
 
+### Skills e agentes pelo celular
+
+Como usar está em `docs/LIBRARY.md`. O host anuncia a capability `library`; sem ela, a aba não
+aparece. O código do host está em `orbit-core/src/remote_library.rs`, o mesmo no computador e no
+Orbit Server.
+
+| O celular manda | O host responde |
+| --- | --- |
+| `list_library` | `library`: itens, lugares onde cabe um novo, arquivos com erro |
+| `read_library_item` (`id`, `file` opcional) | `library_text` com o texto e a `revision` |
+| `save_library_item` (`id`, `file`, `content`, `revision`) | `library_done`, `library_text` e `library` |
+| `create_library_item` (`place`, `name`, `description`) | `library_done` com o `id` novo e `library` |
+| `delete_library_item` (`id`) | `library_done` e `library` |
+
+- **Nenhum caminho vem do celular.** Ele devolve o `id` da lista, e o host lê as pastas de novo para
+  achar o item. O `id` muda se o item muda de lugar ou vira atalho.
+- **Atalhos para fora** do projeto (ou da pasta do usuário) não são lidos nem gravados. Apagar um
+  atalho tira só o atalho.
+- **Nada é gravado por cima**: `save_library_item` leva a `revision` do texto lido, e o host recusa
+  (`changed`) se o arquivo mudou. Também recusa se o arquivo está aberto no computador com
+  alterações não salvas (`unsaved`). O fim de linha e as permissões do arquivo ficam.
+- **Apagar vai para a lixeira** do sistema. Sem lixeira, nada é apagado (`trash`).
+- **MCP e hooks** só aparecem, sem os valores de senhas e chaves.
+- **Convidados** (link de uma aba) recebem `read_only` em todas estas mensagens. No Orbit Server, o
+  que muda fica no log de acessos.
+
 ### Tela larga (desktop no navegador)
 
-A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop (v1) o terminal segue o tamanho da aba do computador. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.
+A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop o terminal segue o tamanho da aba do computador. O computador anuncia `close_session`: a aba fecha e pode ser reaberta com Ctrl+Shift+T. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.
 
 A trava local (Ajustes) é só uma proteção de conveniência deste navegador: a identidade continua no IndexedDB e quem controla o relay controla o código do PWA (ver `docs/SERVER.md`).
 

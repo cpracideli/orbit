@@ -275,6 +275,7 @@ class MockRelay {
       if (this.git && remote.type === "git_status") {
         this.sendRemote({ type: "git_status_result", workspace_id: remote.workspace_id, is_repo: true, branch: "main", staged: [], unstaged: [], untracked: [], conflicted: [], ...this.git.status });
       }
+      if (this.library) this.serveLibrary(remote);
       if (this.git && remote.type === "list_worktrees") {
         this.sendRemote({ type: "worktrees_result", workspace_id: remote.workspace_id, base: "main", worktrees: this.git.worktrees });
       }
@@ -315,6 +316,30 @@ class MockRelay {
       if (remote.type === "list_orchestrator_runs" && this.orchestratorRuns) {
         this.sendRemote({ type: "orchestrator_runs", runs: this.orchestratorRuns });
       }
+    }
+  }
+
+  /** Like the desktop: a revision that is not the last one is refused. */
+  serveLibrary(remote) {
+    const { library } = this;
+    const reply = (type, fields) => this.sendRemote({ type, workspace_id: remote.workspace_id, ...fields });
+    const list = () => reply("library", { items: library.items, places: library.places });
+    const text = () => reply("library_text", { id: remote.id, content: library.text, revision: `r${library.revision}` });
+    const done = (op, error) => reply("library_done", { op, id: remote.id, error });
+    if (remote.type === "list_library") list();
+    if (remote.type === "read_library_item") text();
+    if (remote.type === "save_library_item") {
+      if (remote.revision !== `r${library.revision}`) return done("save", "changed");
+      library.text = remote.content;
+      library.revision += 1;
+      done("save");
+      text();
+      list();
+    }
+    if (remote.type === "delete_library_item") {
+      library.items = library.items.filter((item) => item.id !== remote.id);
+      done("delete");
+      list();
     }
   }
 
@@ -1224,6 +1249,98 @@ test("phone shows the tests of each worktree and asks for a fix once", { timeout
     await page.locator(".ds-panel-scroll .work-item").first().waitFor();
     if (shots) await page.screenshot({ path: join(shots, "worktrees-3-larga.png") });
     assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone edits a skill without writing over the computer and deletes it once", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["library"];
+  relay.library = {
+    items: [
+      { id: "s1", kind: "skill", scope: "project", agents: ["claude"], name: "revisar-pr", description: "Revisa um PR", path: ".claude/skills/revisar-pr", files: ["guia.md"], opens: true, deletes: true },
+      { id: "s2", kind: "skill", scope: "user", agents: ["codex"], name: "traduzir", path: "~/.agents/skills/traduzir", opens: true, deletes: true },
+    ],
+    places: [{ id: "p1", kind: "skill", scope: "project", agents: ["claude"], path: ".claude/skills" }],
+    text: "\num\n",
+    revision: 1,
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-project-tab="library"]').click();
+    await page.getByText("traduzir").waitFor();
+
+    // Every letter filters the list, and the field stays the same one under the keyboard.
+    const search = await page.locator("#library-search").elementHandle();
+    await search.type("codex");
+    assert.deepEqual(await page.locator(".lib-row strong").allTextContents(), ["traduzir"]);
+    assert.equal(await search.evaluate((field) => field.isConnected && field === document.activeElement), true);
+    await search.fill("");
+
+    const cdp = await context.newCDPSession(page);
+    const area = page.locator("#library-text");
+    const save = page.locator("#library-edit-form [type=submit]");
+    await page.getByText("revisar-pr").click();
+    await page.locator('[data-lib="edit"]').click();
+    assert.equal(await area.inputValue(), "\num\n");
+    await area.click();
+    await page.keyboard.press("Control+End");
+    await cdp.send("Input.imeSetComposition", { text: "doi", selectionStart: 3, selectionEnd: 3 });
+    const typing = await area.elementHandle();
+    relay.sendRemote({ type: "library", workspace_id: "workspace-1", items: relay.library.items, places: relay.library.places });
+    await page.waitForTimeout(300);
+    assert.equal(await typing.evaluate((field) => field.isConnected), true, "a word being typed is not interrupted");
+    await cdp.send("Input.insertText", { text: "dois" });
+    await save.click();
+    await page.getByText("Alterações salvas").waitFor();
+    assert.equal(relay.library.text, "\num\ndois");
+
+    await page.locator('[data-lib="edit"]').click();
+    relay.library.revision += 1;
+    relay.library.text = "do computador";
+    await area.fill("do celular");
+    await save.click();
+    await page.getByText("O arquivo mudou no computador").waitFor();
+    assert.equal(relay.library.text, "do computador");
+    assert.equal(await area.inputValue(), "do celular");
+    await page.locator('[data-lib="reload"]').click();
+    await page.getByText("do computador", { exact: true }).waitFor();
+
+    await page.locator('[data-lib="delete"]').click();
+    await page.getByText("A pasta inteira vai para a lixeira").waitFor();
+    assert.equal(relay.received.some((message) => message.type === "delete_library_item"), false);
+    await page.waitForTimeout(700);
+    await page.locator('[data-lib="delete-now"]').evaluate((button) => { button.click(); button.click(); });
+    await page.getByText("revisar-pr foi para a lixeira").waitFor();
+    assert.equal(relay.received.filter((message) => message.type === "delete_library_item").length, 1);
+    assert.deepEqual(await page.locator(".lib-row strong").allTextContents(), ["traduzir"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("a computer without the library shows no skills tab", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const page = await (await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 } })).newPage();
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-project-tab="notes"]').waitFor();
+    assert.equal(await page.locator('[data-project-tab="library"]').count(), 0);
   } finally {
     await browser.close();
     await relay.close();

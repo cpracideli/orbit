@@ -1169,16 +1169,21 @@ impl<Message> GraphCanvas<Message> {
             _ => node.title.clone(),
         };
         if big {
+            // No cartão compacto só cabem duas linhas: a terceira sairia por cima do título.
+            let sub = if h < 54.0 {
+                String::new()
+            } else {
+                node.subtitle()
+            };
             text(
                 frame,
                 truncate_chars(&title, fits(6.9, 0)),
-                Point::new(left, r.y + h * 0.6),
+                Point::new(left, r.y + h * if h < 54.0 { 0.68 } else { 0.6 }),
                 t.text_primary,
                 12.5,
                 self.strong_font,
                 false,
             );
-            let sub = node.subtitle();
             if !sub.is_empty() {
                 text(
                     frame,

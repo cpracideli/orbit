@@ -236,7 +236,7 @@ pub fn view<'a>(
     }
     for entry in &entries {
         let color = entry.look.color(&tokens);
-        let mut title = row![text(entry.title.clone())
+        let title = text(entry.title.clone())
             .size(13)
             .font(if entry.look.needs_you() {
                 tokens.font_medium()
@@ -244,18 +244,15 @@ pub fn view<'a>(
                 tokens.font_regular()
             })
             .color(tokens.text_primary)
-            .wrapping(Wrapping::None)]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        if let Some(ws) = &entry.workspace {
-            title = title.push(
-                text(ws.clone())
-                    .size(12)
-                    .font(tokens.font_regular())
-                    .color(tokens.text_muted)
-                    .wrapping(Wrapping::None),
-            );
-        }
+            .wrapping(Wrapping::None);
+        // O projeto fica na linha de baixo: na do nome, os dois disputavam a largura.
+        let place = entry.workspace.as_ref().map(|name| {
+            text(format!("· {name}"))
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted)
+                .wrapping(Wrapping::None)
+        });
         let line = row![
             dot(color),
             icons::icon(
@@ -265,15 +262,18 @@ pub fn view<'a>(
             ),
             column![
                 title,
-                text(status_label(entry, now))
+                row![text(status_label(entry, now))
                     .size(11)
                     .font(tokens.font_regular())
                     .color(match entry.look {
                         AgentLook::NeedsYou | AgentLook::Finished { seen: false } => color,
                         _ => tokens.text_muted,
-                    }),
+                    })]
+                .push_maybe(place)
+                .spacing(4),
             ]
-            .spacing(1),
+            .spacing(1)
+            .width(Length::Fill),
         ]
         .spacing(10)
         .align_y(Alignment::Center);

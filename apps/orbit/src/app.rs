@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod agent_library;
 mod agent_race;
 mod api;
 mod approvals;
@@ -242,8 +243,10 @@ impl SettingsSection {
     }
 }
 
-/// Letras do nome de uma aba que cabem numa linha da barra lateral.
-const SIDEBAR_TITLE_CHARS: usize = 26;
+const ORCHESTRATOR_INPUT: &str = "orbit-orchestrator-input";
+
+/// Limite de letras do nome de uma sessão na lateral; quem corta na largura é o próprio texto.
+const SIDEBAR_TITLE_CHARS: usize = 200;
 
 /// Rolagem do corpo das Configurações, para descer até uma opção.
 const SETTINGS_BODY_SCROLL: &str = "orbit-settings-body";
@@ -565,6 +568,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
+            label: "Skills, agentes e instruções",
+            description: "Ver, criar, editar e apagar o que cada agente lê do projeto e da sua pasta de usuário.",
+            keywords: "skill skills subagente subagent agent comando command claude.md agents.md gemini.md mcp hook hooks regra rule",
+        },
+        E {
+            section: G,
             label: "Agentes personalizados",
             description: "Cadastrar um CLI próprio que aparece no iniciador de agentes.",
             keywords: "agente personalizado custom cadastrar adicionar comando cli aider",
@@ -852,6 +861,9 @@ pub enum Message {
     QueueOpen,
     /// Worktrees do projeto: PR, testes e limpeza.
     Worktrees(crate::worktrees_panel::Msg),
+    /// Skills, agentes e instruções do projeto e do usuário.
+    Library(crate::library_panel::Msg),
+    LibraryOpen,
     /// Resposta a um pedido do agente (permissao, pergunta ou plano).
     DecideAsk(
         orbit_host::approvals::AskId,
@@ -871,6 +883,8 @@ pub enum Message {
     OrchestratorOverrideClear(String),
     OrchestratorConfirm,
     OrchestratorTaskInput(String),
+    /// "Nova tarefa" na lateral do Orquestrador: mostra a aba dele com o cursor no campo.
+    FocusOrchestratorInput,
     OrchestratorStart,
     OrchestratorUnqueue(usize),
     OrchestratorTick,
@@ -1477,6 +1491,7 @@ pub struct OrbitApp {
     agent_inbox_open: bool,
     queue: queue::QueueState,
     worktrees: crate::worktrees_panel::WorktreesPanel,
+    library: crate::library_panel::LibraryPanel,
     agent_picker_selected: usize,
     /// Abrir o agente do iniciador numa worktree própria.
     agent_picker_isolate: bool,
@@ -2041,6 +2056,7 @@ impl OrbitApp {
             agent_inbox_open: false,
             queue: queue::QueueState::default(),
             worktrees: crate::worktrees_panel::WorktreesPanel::default(),
+            library: crate::library_panel::LibraryPanel::default(),
             agent_picker_selected: initial_agent_sel,
             agent_picker_isolate: false,
             worktree_project: Default::default(),
@@ -2332,6 +2348,8 @@ impl OrbitApp {
             event::listen_with(listen_global_events)
         } else if self.docker.is_open() {
             event::listen_with(listen_docker_events)
+        } else if self.library.is_open() {
+            event::listen_with(listen_library_events)
         } else if self.worktrees.is_open() {
             event::listen_with(listen_worktrees_events)
         } else if self.queue.form.open {
@@ -2401,6 +2419,13 @@ impl OrbitApp {
         if self.tab_switcher.is_active() && !self.tab_switcher.is_visible() {
             subs.push(
                 iced::time::every(StdDuration::from_millis(30)).map(|_| Message::TabSwitcherTick),
+            );
+        }
+        if self.library.is_open() {
+            // Um agente pode criar uma skill enquanto a tela está aberta.
+            subs.push(
+                iced::time::every(StdDuration::from_secs(5))
+                    .map(|_| Message::Library(crate::library_panel::Msg::Tick)),
             );
         }
         if self.worktrees.is_open() {
@@ -3042,6 +3067,11 @@ impl OrbitApp {
             }
             Message::OrchestratorConfirm => {
                 self.orchestrator.confirm_run();
+            }
+            Message::FocusOrchestratorInput => {
+                self.open_tool_tab(ToolTabKind::Orchestrator);
+                self.sync_terminal_focus();
+                return text_input::focus(text_input::Id::new(ORCHESTRATOR_INPUT));
             }
             Message::OrchestratorTaskInput(value) => {
                 self.orchestrator.task_input = value;
@@ -3922,6 +3952,8 @@ impl OrbitApp {
             }
             Message::ToggleAgentInbox => self.toggle_agent_inbox(),
             Message::Worktrees(msg) => return self.handle_worktrees(msg),
+            Message::Library(msg) => return self.handle_library(msg),
+            Message::LibraryOpen => return self.open_library(),
             Message::QueueOpen => return self.open_queue(),
             Message::Queue(msg) => return self.handle_queue(msg),
             Message::AgentInbox(agent_inbox::Msg::Jump(session_id)) => {
@@ -5456,7 +5488,16 @@ impl OrbitApp {
     }
 
     fn handle_activity_select(&mut self, item: ActivityItem) -> Task<Message> {
-        let same = self.active_activity == item;
+        // Com a aba da ferramenta em segundo plano, o clique a traz para a frente; só com ela já
+        // na tela é que ele recolhe a lateral.
+        let on_screen = match item {
+            ActivityItem::Sessions | ActivityItem::Files => true,
+            ActivityItem::Browser => self.tool_tab_active(ToolTabKind::Browser),
+            ActivityItem::Notes => self.tool_tab_active(ToolTabKind::Notes),
+            ActivityItem::Orchestrator => self.tool_tab_active(ToolTabKind::Orchestrator),
+            ActivityItem::Git => self.git_tab_active(),
+        };
+        let same = self.shown_activity() == item && on_screen;
         self.active_activity = item;
 
         match item {
@@ -5604,7 +5645,7 @@ impl OrbitApp {
                             self.detected_agents
                                 .iter()
                                 .any(|a| a.is_available())
-                                .then_some(Message::OpenAgentPicker)
+                                .then_some(Message::FocusOrchestratorInput)
                         ),
                 ]
                 .spacing(9)
@@ -6673,6 +6714,30 @@ impl OrbitApp {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
+        } else if self.library.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Library(crate::library_panel::Msg::Close));
+            let card = mouse_area(self.library.view(self.active_tokens).map(Message::Library))
+                .on_press(Message::Library(crate::library_panel::Msg::Noop));
+            let overlay = container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 56.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+            stack![behind(base), backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         } else if self.worktrees.is_open() {
             let backdrop = mouse_area(
                 container(horizontal_space())
@@ -6855,9 +6920,22 @@ impl OrbitApp {
 
     /// A aba ativa e a area de Git.
     fn git_tab_active(&self) -> bool {
-        self.active_tab()
-            .and_then(TerminalTab::tool_kind)
-            .is_some_and(|kind| kind == ToolTabKind::Git)
+        self.tool_tab_active(ToolTabKind::Git)
+    }
+
+    fn tool_tab_active(&self, kind: ToolTabKind) -> bool {
+        self.active_tab().and_then(TerminalTab::tool_kind) == Some(kind)
+    }
+
+    /// Item aceso na coluna de ícones. O navegador não tem lateral própria: fora da aba dele, o
+    /// que aparece é a lista de sessões.
+    fn shown_activity(&self) -> ActivityItem {
+        match self.active_activity {
+            ActivityItem::Browser if !self.tool_tab_active(ToolTabKind::Browser) => {
+                ActivityItem::Sessions
+            }
+            item => item,
+        }
     }
 
     /// Fonte mono do terminal, usada em hashes e diffs da area de Git.
@@ -6938,7 +7016,8 @@ impl OrbitApp {
             };
 
         let settings_active = self.settings_open;
-        let is_active = |item: ActivityItem| !settings_active && self.active_activity == item;
+        let shown = self.shown_activity();
+        let is_active = |item: ActivityItem| !settings_active && shown == item;
 
         let mut top_group = Column::new()
             .push(activity_slot(
@@ -7093,6 +7172,31 @@ impl OrbitApp {
             .into()
     }
 
+    /// Quantos agentes do projeto pedem algo (ou acabaram de terminar), ao lado do nome dele: com
+    /// vários projetos abertos, só o da frente mostra as sessões.
+    fn workspace_attention<'a>(&self, workspace: &Workspace) -> Option<Element<'a, Message>> {
+        let tokens = self.active_tokens;
+        let counts = self.workspace_agent_counts(workspace);
+        let (color, count) = match counts {
+            AgentCounts { waiting: 1.., .. } => (tokens.warning, counts.waiting),
+            AgentCounts { finished: 1.., .. } => (tokens.success, counts.finished),
+            AgentCounts { running: 1.., .. } => (tokens.accent, counts.running),
+            _ => return None,
+        };
+        Some(
+            row![
+                status_dot(color, 6.0),
+                text(count.to_string())
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .color(color),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into(),
+        )
+    }
+
     fn view_sidebar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let active_session = self.active_session_id();
@@ -7127,12 +7231,16 @@ impl OrbitApp {
                         tokens.text_primary
                     } else {
                         tokens.text_secondary
-                    }),
-                horizontal_space(),
+                    })
+                    .wrapping(Wrapping::None)
+                    .width(Length::Fill),
+            ]
+            .push_maybe(self.workspace_attention(ws))
+            .push(
                 container(ui_text(format!("{tab_count}"), tokens).size(10))
                     .padding([1, 6])
                     .style(theme::count_pill(active)),
-            ]
+            )
             .spacing(8)
             .align_y(Alignment::Center);
 
@@ -7158,9 +7266,9 @@ impl OrbitApp {
         }
 
         let ws_header = row![
-            text("WORKSPACES")
-                .size(10)
-                .font(tokens.font_semibold())
+            text("Workspaces")
+                .size(12)
+                .font(tokens.font_medium())
                 .color(tokens.text_muted),
             horizontal_space(),
             button(icons::icon(
@@ -7320,29 +7428,27 @@ impl OrbitApp {
                                     tokens.text_primary
                                 } else {
                                     tokens.text_secondary
-                                }),
-                            horizontal_space(),
-                            self.sidebar_session_trailing(session.id, status_dot(dot_color, 7.0)),
+                                })
+                                .wrapping(Wrapping::None)
+                                .width(Length::Fill),
+                            self.sidebar_session_trailing(session.id, Space::new(0, 0).into()),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center);
 
                         let status_row = row![
                             Space::new(Length::Fixed(22.0), Length::Fixed(1.0)),
-                            status_dot(status_color, 5.0),
+                            status_dot(dot_color, 6.0),
                             ui_text(look.label(), tokens).size(11).color(status_color),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center);
 
-                        let btn = button(column![top_row, status_row].spacing(3))
+                        let lines = column![top_row, status_row].spacing(3).width(Length::Fill);
+                        let btn = button(lines)
                             .width(Length::Fill)
                             .padding([7, 10])
-                            .style(theme::nav_item_button_with_alert(
-                                active,
-                                is_waiting,
-                                self.pulse_phase,
-                            ))
+                            .style(theme::nav_item_button_with_alert(active, is_waiting))
                             .on_press(Message::SelectSession(session.id));
                         session_list =
                             session_list.push(self.sidebar_session_item(session.id, btn));
@@ -7368,8 +7474,9 @@ impl OrbitApp {
                                     tokens.text_primary
                                 } else {
                                     tokens.text_secondary
-                                }),
-                            horizontal_space(),
+                                })
+                                .wrapping(Wrapping::None)
+                                .width(Length::Fill),
                             self.sidebar_session_trailing(session.id, Space::new(0, 0).into()),
                         ]
                         .spacing(8)
@@ -10084,8 +10191,20 @@ impl OrbitApp {
     }
 
     fn agent_counts(&self) -> AgentCounts {
+        self.agent_counts_of(|_| true)
+    }
+
+    /// Os agentes de um projeto, para a lista da lateral dizer onde alguém espera você.
+    fn workspace_agent_counts(&self, workspace: &Workspace) -> AgentCounts {
+        self.agent_counts_of(|sid| workspace.session(sid).is_some())
+    }
+
+    fn agent_counts_of(&self, counted: impl Fn(SessionId) -> bool) -> AgentCounts {
         let mut counts = AgentCounts::default();
         for (&sid, machine) in &self.agent_trackers {
+            if !counted(sid) {
+                continue;
+            }
             if self.session_credential_prompt(sid).is_some() {
                 counts.waiting += 1;
                 continue;
@@ -10102,7 +10221,9 @@ impl OrbitApp {
             .terminals
             .iter()
             .filter(|(sid, term)| {
-                !self.agent_trackers.contains_key(sid) && term.credential_prompt().is_some()
+                !self.agent_trackers.contains_key(sid)
+                    && term.credential_prompt().is_some()
+                    && counted(**sid)
             })
             .count();
         counts
@@ -10862,6 +10983,7 @@ impl OrbitApp {
             .style(theme::command_input_style);
         if !reviewing {
             input = input
+                .id(text_input::Id::new(ORCHESTRATOR_INPUT))
                 .on_input(Message::OrchestratorTaskInput)
                 .on_submit(Message::OrchestratorStart);
         }
@@ -11046,7 +11168,7 @@ impl OrbitApp {
             None => {
                 let msg = match &orch.phase {
                     Phase::Planning => tr("Dividindo a tarefa em etapas..."),
-                    _ => tr("Descreva uma tarefa: o planejador divide em etapas e executa cada uma com o modelo adequado ao tier, em paralelo quando possivel."),
+                    _ => tr("Descreva uma tarefa: o planejador divide em etapas e executa cada uma com o modelo adequado ao tier, em paralelo quando possível."),
                 };
                 container(ui_text(msg, tokens).size(12).color(tokens.text_muted))
                     .width(Length::Fill)
@@ -13505,11 +13627,20 @@ impl OrbitApp {
             .size(15)
             .color(tokens.text_secondary);
 
+        // Alinhado aos ícones das linhas, com ar antes da primeira.
         let group_label = |label: &'static str| {
-            text(label)
-                .size(12)
-                .font(tokens.font_medium())
-                .color(tokens.text_muted)
+            container(
+                text(label)
+                    .size(12)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_muted),
+            )
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 6.0,
+                left: 10.0,
+            })
         };
 
         let welcome_row = |icon: Icon,
@@ -13535,7 +13666,7 @@ impl OrbitApp {
                         .color(tokens.text_muted),
                 );
             }
-            button(row)
+            button(container(row).center_y(Length::Fill))
                 .width(Length::Fill)
                 .height(Length::Fixed(40.0))
                 .padding([0, 10])
@@ -13605,7 +13736,7 @@ impl OrbitApp {
             .spacing(8)
             .align_y(Alignment::Center);
             recent_section = recent_section.push(
-                button(row)
+                button(container(row).center_y(Length::Fill))
                     .width(Length::Fill)
                     .height(Length::Fixed(40.0))
                     .padding([0, 10])
@@ -15366,6 +15497,10 @@ impl OrbitApp {
                     self.appearance.font_for_style(false, false),
                 )
                 .map(Message::AgentsSettings),
+                settings_ui::anchor(
+                    tr("Skills, agentes e instruções"),
+                    self.view_library_settings()
+                ),
                 costs_panel::view_settings(&self.costs, &self.config.usage, tokens)
                     .map(Message::CostsSettings),
                 settings_ui::anchor(tr("Desfazer pedidos"), self.view_request_undo_settings()),
@@ -15775,10 +15910,11 @@ impl OrbitApp {
                 ))
                 .size(11)
                 .font(FONT_REGULAR)
-                .color(tokens.text_muted),
+                .color(tokens.text_muted)
+                .wrapping(Wrapping::None),
             ]
             .spacing(2)
-            // Um caminho comprido quebra a linha aqui, em vez de espremer os botões.
+            // Um caminho comprido se corta aqui, em vez de espremer os botões.
             .width(Length::Fill),
             button(
                 row![
@@ -16442,6 +16578,7 @@ impl OrbitApp {
             Command::NextWaitingAgent => self.go_to_next_waiting_agent(),
             Command::OpenQueue => task = self.open_queue(),
             Command::OpenWorktrees => task = self.open_worktrees(),
+            Command::OpenLibrary => task = self.open_library(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
             Command::ConnectSsh(name) => self.connect_ssh(&name),
             Command::LaunchCustomAgent(id) => {
@@ -16674,12 +16811,16 @@ impl OrbitApp {
             }
             Command::RenameTab => return self.start_tab_rename(),
             Command::OpenOrchestrator => {
-                if self.active_activity == ActivityItem::Orchestrator {
+                if self.active_activity == ActivityItem::Orchestrator
+                    && self.tool_tab_active(ToolTabKind::Orchestrator)
+                {
                     return Task::none();
                 }
                 return self.handle_activity_select(ActivityItem::Orchestrator);
             }
             Command::OpenGitArea => {
+                // O painel rápido do Git ficaria por cima da área que ele acabou de abrir.
+                self.git.close();
                 if self.active_activity == ActivityItem::Git && self.git_tab_active() {
                     return Task::none();
                 }
@@ -16975,6 +17116,7 @@ impl OrbitApp {
             || self.race_panel.is_open()
             || self.queue.form.open
             || self.worktrees.is_open()
+            || self.library.is_open()
             || self.block_filter.is_open()
             || self.global.is_open()
             || self.docker.is_open()
@@ -17791,7 +17933,8 @@ impl OrbitApp {
             .cloned()
             .or_else(|| self.session_ref(sid).map(|s| s.title.clone()))
             .unwrap_or_default();
-        self.remote
+        let request = self
+            .remote
             .update(
                 crate::remote::RemoteMsg::RequestShare {
                     session_id: sid.to_string(),
@@ -17799,8 +17942,10 @@ impl OrbitApp {
                 },
                 Vec::new,
             )
-            .map(Message::Remote)
-            .chain(self.take_share_ready_task())
+            .map(Message::Remote);
+        // `Task::chain` do iced 0.13 joga fora a primeira tarefa quando a segunda é vazia, e o
+        // link nunca era pedido.
+        Task::batch([request, self.take_share_ready_task()])
     }
 
     fn take_share_ready_task(&mut self) -> Task<Message> {
@@ -17916,6 +18061,15 @@ impl OrbitApp {
         device_id: String,
         message: RemoteMessage,
     ) -> Task<Message> {
+        if let Some(workspace_id) = orbit_core::remote_library::workspace_of(&message) {
+            let Some(cwd) = self.remote_workspace_cwd(workspace_id) else {
+                return self.send_workspace_not_found(device_id);
+            };
+            let unsaved = self.unsaved_files();
+            return self.run_remote_background(device_id, move || {
+                agent_library::for_phone(message, &cwd, &unsaved)
+            });
+        }
         match message {
             RemoteMessage::ListDir { workspace_id, path } => {
                 let Some(ws) = workspace_id
@@ -18148,6 +18302,7 @@ impl OrbitApp {
                 content,
                 vault_index,
                 create,
+                revision,
             } => {
                 let Some(vaults) = self.remote_workspace_vaults(&workspace_id) else {
                     return self.send_workspace_not_found(device_id);
@@ -18160,6 +18315,7 @@ impl OrbitApp {
                         &path,
                         &content,
                         create,
+                        revision.as_deref(),
                     )
                 })
             }
@@ -18303,13 +18459,22 @@ impl OrbitApp {
         kind: AgentKind,
         prompt: &str,
     ) -> Result<SessionId, String> {
-        let prompt = prompt.trim();
-        let input = if prompt.is_empty() {
-            String::new()
-        } else {
-            format!("{prompt}\n")
-        };
-        self.start_agent_with_input(workspace_id, kind, None, input.as_bytes())
+        // Sem caracteres de controle: um ESC terminaria a colagem no meio.
+        let prompt: String = prompt
+            .trim()
+            .chars()
+            .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+            .collect();
+        let session_id = self.start_agent_tab(workspace_id, kind, None)?;
+        if !prompt.is_empty() {
+            // Escrito já, o texto chegaria antes de o agente desenhar a tela e ficaria no campo
+            // dele sem ser enviado (ver `flush_pending_agent_input`).
+            self.pending_agent_input.insert(
+                session_id,
+                (bracketed_paste_submit(&prompt), Instant::now()),
+            );
+        }
+        Ok(session_id)
     }
 
     /// Abre uma aba de shell na pasta de `workspace_id`, a pedido de um aparelho pareado.
@@ -18350,13 +18515,12 @@ impl OrbitApp {
         Ok(session_id)
     }
 
-    /// Starts `kind` in a new tab of `workspace_id` and writes `input` to its PTY.
-    fn start_agent_with_input(
+    /// Starts `kind` in a new tab of `workspace_id`.
+    fn start_agent_tab(
         &mut self,
         workspace_id: WorkspaceId,
         kind: AgentKind,
         cwd: Option<PathBuf>,
-        input: &[u8],
     ) -> Result<SessionId, String> {
         let binary_path = self
             .detected_agents
@@ -18402,7 +18566,6 @@ impl OrbitApp {
             .entry(workspace_id)
             .or_default()
             .open_tab(session_id, kind.tab_title());
-        self.write_to_pty(session_id, input);
         self.persist_state();
         Ok(session_id)
     }
@@ -19078,7 +19241,7 @@ impl OrbitApp {
         };
         // Writing right away would be echoed by the PTY before the agent switches to raw mode;
         // the prompt is pasted once the agent has drawn its UI (see flush_pending_agent_input).
-        match self.start_agent_with_input(workspace_id, kind, None, &[]) {
+        match self.start_agent_tab(workspace_id, kind, None) {
             Ok(agent_session) => {
                 self.pending_agent_input.insert(
                     agent_session,
@@ -24310,7 +24473,7 @@ impl OrbitApp {
         let mode_badge = container(
             ui_text(
                 if has_native {
-                    "WebView2"
+                    tr("Integrado")
                 } else {
                     tr("Externo")
                 },
@@ -24478,11 +24641,11 @@ impl OrbitApp {
                 .or_else(|| self.browser.current_url())
                 .unwrap_or(tr("Nenhuma página aberta"));
             let status_sub = if self.browser.is_native_window_visible() {
-                tr("Janela nativa WebView2 ativa. Shift+clique abre no navegador do sistema.")
+                tr("Página aberta no Orbit. Shift+clique num link abre no navegador do sistema.")
             } else if self.native_browser.is_running() {
-                tr("Janela WebView2 oculta em segundo plano.")
+                tr("Navegador oculto em segundo plano.")
             } else {
-                tr("Digite uma URL ou clique em um link para abrir no WebView2.")
+                tr("Digite um endereço ou clique num link para abrir aqui.")
             };
 
             let mut actions = row![].spacing(6);
@@ -25533,6 +25696,26 @@ fn listen_queue_events(
             key: Key::Named(Named::Escape),
             ..
         }) => Some(Message::Queue(crate::queue_panel::Msg::Close)),
+        _ => None,
+    }
+}
+
+fn listen_library_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::Library(crate::library_panel::Msg::Back)),
         _ => None,
     }
 }
@@ -26993,6 +27176,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::UndoRequest => Icon::History,
         Command::OpenQueue => Icon::Rows,
         Command::OpenWorktrees => Icon::GitFork,
+        Command::OpenLibrary => Icon::Package,
         Command::RescanAgents => Icon::Refresh,
         Command::ClearTerminal => Icon::Clear,
         Command::SendInterrupt => Icon::Interrupt,
@@ -27271,6 +27455,8 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::PUSH.to_string(),
             orbit_core::remote::capabilities::QUEUE.to_string(),
             orbit_core::remote::capabilities::WORKTREES.to_string(),
+            orbit_core::remote::capabilities::LIBRARY.to_string(),
+            orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
         ]
     }
 
@@ -27366,6 +27552,13 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
 
     fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String> {
         self.app.start_remote_shell(workspace)
+    }
+
+    /// O aparelho já perguntou; a aba pode ser reaberta com Ctrl+Shift+T.
+    fn close_session(&mut self, id: SessionId) -> Result<(), String> {
+        self.app.remember_closed_session(id);
+        self.app.close_exited_session(id);
+        Ok(())
     }
 
     fn set_push(

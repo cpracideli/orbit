@@ -807,14 +807,18 @@ impl TerminalSession {
 
     /// Resize the emulator grid and invalidate cache only when size actually changed.
     pub fn resize(&mut self, cols: u16, rows: u16) -> bool {
-        if self.emulator.resize(cols, rows) {
-            // As colunas mudam com o reflow; os rótulos deixariam de cair nos alvos.
-            self.quick_select = None;
-            self.cache.clear();
-            true
-        } else {
-            false
+        let images = self.graphics.main_screen_anchors();
+        let Some(images) = self.blocks.resize(&mut self.emulator, cols, rows, &images) else {
+            return false;
+        };
+        self.graphics.move_main_screen(&images);
+        if let Some(search) = self.search.as_mut() {
+            search.rescan(&self.emulator, true);
         }
+        // As colunas mudam com o reflow; os rótulos deixariam de cair nos alvos.
+        self.quick_select = None;
+        self.cache.clear();
+        true
     }
 
     pub fn size(&self) -> GridSize {

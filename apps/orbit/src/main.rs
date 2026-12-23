@@ -52,6 +52,7 @@ mod icons;
 mod image_viewer;
 mod keep_awake;
 mod keyboard_focus;
+mod library_panel;
 mod link_peek;
 mod links;
 mod markdown_paste;

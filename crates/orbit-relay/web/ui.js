@@ -144,6 +144,7 @@ export function extractPairingUrl(text = "") {
 export const KEY_SEQUENCES = {
   Esc: "\x1b",
   Tab: "\t",
+  "Shift Tab": "\x1b[Z",
   "Ctrl C": "\x03",
   "Ctrl L": "\x0c",
   "Ctrl D": "\x04",
@@ -152,6 +153,8 @@ export const KEY_SEQUENCES = {
   "Não": "n\r",
   "↑": "\x1b[A",
   "↓": "\x1b[B",
+  "←": "\x1b[D",
+  "→": "\x1b[C",
   PgUp: "\x1b[5~",
   PgDn: "\x1b[6~",
 };

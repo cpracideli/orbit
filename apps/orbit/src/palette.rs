@@ -23,6 +23,8 @@ pub enum Command {
     NextWaitingAgent,
     OpenQueue,
     OpenWorktrees,
+    /// Skills, agentes, comandos e instruções do projeto e do usuário.
+    OpenLibrary,
     LaunchAgent(AgentKind),
     ConnectSsh(String),
     /// Agente cadastrado em Configurações > Agentes, pelo id.
@@ -372,6 +374,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Git",
         shortcut: None,
         keywords: "worktree branch pr pull request testes ci checks merge concluir limpar remover fechar agente isolado",
+    },
+    StaticCommand {
+        command: Command::OpenLibrary,
+        title: "Skills e agentes do projeto e do usuário",
+        category: "Agents",
+        shortcut: None,
+        keywords: "skill skills agente agentes subagente subagent agents comando command commands instrucoes instructions regras rules claude.md agents.md gemini.md mcp hook hooks criar editar apagar gerenciar manage claude codex gemini antigravity",
     },
     StaticCommand {
         command: Command::OpenQueue,

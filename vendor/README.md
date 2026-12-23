@@ -24,6 +24,11 @@ many times.
 In `src/text.rs`, `aligned` is new and `visible_bounds` uses it: text anchored at
 its middle or right is moved to where it is drawn before it is cut to its clip.
 
+In `src/text/paragraph.rs`, `Wrapping::None` works: iced 0.13 kept the value but
+never handed it to the text engine, so labels meant to stay on one line were
+broken in two, and words were cut letter by letter in narrow panels. A one-line
+label that does not fit now ends in "…" (`shorten`).
+
 `src/frame_stats.rs` is new and `src/text/cache.rs` records into it: how long
 text shaping takes, for the `ORBIT_PERF` report.
 

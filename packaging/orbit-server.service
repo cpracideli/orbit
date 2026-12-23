@@ -26,7 +26,7 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 # O "-" deixa o servico abrir sem a pasta de um agente que voce nao usa.
-ReadWritePaths=/home/orbit/projects /home/orbit/.claude -/home/orbit/.codex -/home/orbit/.gemini -/home/orbit/.config
+ReadWritePaths=/home/orbit/projects /home/orbit/.claude -/home/orbit/.codex -/home/orbit/.gemini -/home/orbit/.agents -/home/orbit/.config
 PrivateTmp=yes
 # O Claude Code guarda as respostas dele (como "confiar nesta pasta") em ~/.claude.json, que
 # ProtectHome deixa so para leitura. Com isto elas ficam em ~/.claude, onde ele pode gravar.

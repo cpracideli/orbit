@@ -181,6 +181,16 @@ anterior. As regras, as pausas e o limite de uso estão em [QUEUE.md](QUEUE.md).
 A fila espera uma resposta sua quando o agente pede permissão. O aviso chega ao celular, e dá para
 responder por ele.
 
+## Skills e agentes
+
+O celular mostra e muda as skills, os agentes e as instruções dos projetos e do usuário `orbit`
+([LIBRARY.md](LIBRARY.md)). Cada mudança fica no log de acessos.
+
+- As pastas de `ReadWritePaths=` são as únicas em que dá para criar. A unidade nova inclui
+  `~/.agents`: quem instalou antes precisa atualizar a unidade.
+- O que é apagado vai para a lixeira da pasta gravável, como
+  `/home/orbit/projects/.Trash-<uid>/files`. Esvazie de vez em quando.
+
 ## Usar o servidor no app desktop
 
 No Orbit desktop, abra **Configurações › Remoto › Servidores**, cole o link gerado por
