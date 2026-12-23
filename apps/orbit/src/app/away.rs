@@ -245,7 +245,14 @@ struct Summary {
     changes: Vec<Change>,
     spent: f64,
     /// Para onde voltar ao fechar.
-    back: Option<TabId>,
+    back: Place,
+}
+
+/// A aba que estava na tela; a de um Orbit Server fica por cima da local.
+#[derive(Debug, Clone, Copy, Default)]
+struct Place {
+    tab: Option<TabId>,
+    remote: Option<SessionId>,
 }
 
 #[derive(Default)]
@@ -514,7 +521,7 @@ impl OrbitApp {
             .cloned()
             .collect();
         done.reverse();
-        let current = self.active_tab().map(|t| t.id);
+        let current = self.away_place();
         let previous = self.away.summary.take();
         self.away.summary = Some(Summary {
             from,
@@ -534,10 +541,8 @@ impl OrbitApp {
         // no meio de alguma coisa.
         let busy = self.input_overlay_active() && !self.composer_active();
         self.open_shared_tool_tab(ToolTabKind::Away);
-        if let Some(tab) = current.filter(|_| busy && !shown) {
-            if let Some(tabs) = self.active_tabs_mut() {
-                tabs.select_tab(tab);
-            }
+        if busy && !shown {
+            self.go_back_to(current);
         }
         self.approvals.pending.moved();
         self.sync_terminal_focus();
@@ -574,7 +579,7 @@ impl OrbitApp {
             return;
         }
         if !self.away_shown() {
-            let current = self.active_tab().map(|t| t.id);
+            let current = self.away_place();
             if let Some(summary) = self.away.summary.as_mut() {
                 summary.back = current;
             }
@@ -584,20 +589,32 @@ impl OrbitApp {
         self.sync_terminal_focus();
     }
 
+    fn away_place(&self) -> Place {
+        Place {
+            tab: self.active_tab().map(|t| t.id),
+            remote: self.remote_tabs.active,
+        }
+    }
+
+    fn go_back_to(&mut self, place: Place) {
+        if let (Some(tab), Some(tabs)) = (place.tab, self.active_tabs_mut()) {
+            tabs.select_tab(tab);
+        }
+        self.remote_tabs.active = place.remote.filter(|id| self.remote_tabs.owns_tab(*id));
+    }
+
     /// Fecha a aba e volta para a de antes.
     fn close_away(&mut self) {
         if !self.away_shown() {
             return;
         }
-        let back = self.away.summary.as_ref().and_then(|s| s.back);
+        let back = self.away.summary.as_ref().map(|s| s.back);
         if let Some(tabs) = self.active_tabs_mut() {
             if let Some(id) = tabs.active_tab().map(|t| t.id) {
                 tabs.close_tab(id);
             }
-            if let Some(back) = back {
-                tabs.select_tab(back);
-            }
         }
+        self.go_back_to(back.unwrap_or_default());
         self.acknowledge_focused_agent();
         self.sync_terminal_focus();
     }
