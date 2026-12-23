@@ -64,7 +64,7 @@ impl OrbitApp {
     }
 
     /// Todas as abas com a pasta de cada uma, já resolvida.
-    fn tab_folders(&self) -> Vec<(PathBuf, TabHere)> {
+    pub(super) fn tab_folders(&self) -> Vec<(PathBuf, TabHere)> {
         self.workspaces
             .iter()
             .flat_map(|w| w.sessions.iter())
@@ -96,7 +96,7 @@ fn real_path(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn tabs_under(folders: &[(PathBuf, TabHere)], path: &Path) -> Vec<TabHere> {
+pub(super) fn tabs_under(folders: &[(PathBuf, TabHere)], path: &Path) -> Vec<TabHere> {
     let root = real_path(path);
     folders
         .iter()

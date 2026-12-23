@@ -17926,7 +17926,7 @@ impl OrbitApp {
         } else {
             format!("{prompt}\n")
         };
-        self.start_agent_with_input(workspace_id, kind, input.as_bytes())
+        self.start_agent_with_input(workspace_id, kind, None, input.as_bytes())
     }
 
     /// Abre uma aba de shell na pasta de `workspace_id`, a pedido de um aparelho pareado.
@@ -17972,6 +17972,7 @@ impl OrbitApp {
         &mut self,
         workspace_id: WorkspaceId,
         kind: AgentKind,
+        cwd: Option<PathBuf>,
         input: &[u8],
     ) -> Result<SessionId, String> {
         let binary_path = self
@@ -17986,8 +17987,11 @@ impl OrbitApp {
                 .iter_mut()
                 .find(|workspace| workspace.id == workspace_id)
                 .ok_or_else(|| "The requested workspace does not exist.".to_string())?;
-            let cwd = workspace.cwd.clone();
+            let cwd = cwd.unwrap_or_else(|| workspace.cwd.clone());
             let session_id = workspace.add_agent_session(kind);
+            if let Some(session) = workspace.session_mut(session_id) {
+                session.cwd.clone_from(&cwd);
+            }
             (session_id, cwd)
         };
         self.session_display_modes
@@ -18690,7 +18694,7 @@ impl OrbitApp {
         };
         // Writing right away would be echoed by the PTY before the agent switches to raw mode;
         // the prompt is pasted once the agent has drawn its UI (see flush_pending_agent_input).
-        match self.start_agent_with_input(workspace_id, kind, &[]) {
+        match self.start_agent_with_input(workspace_id, kind, None, &[]) {
             Ok(agent_session) => {
                 self.pending_agent_input.insert(
                     agent_session,

@@ -53,6 +53,8 @@ claude.ai in the browser and the mobile app cannot reach it: they only talk to M
 | Terminals | `create_terminal`, `rename_terminal`, `move_terminal`, `arrange_terminals`, `focus`, `close_terminal` |
 | Commands | `run_command`, `send_input`, `read_terminal`, `list_commands`, `read_command`, `wait_for` |
 | Agents | `list_agents`, `start_agent`, `agent_usage` |
+| Request queue | `list_requests`, `queue_request`, `remove_request`, `pause_requests` |
+| Worktrees | `list_worktrees`, `create_worktree`, `open_pull_request`, `finish_worktree` |
 | Files and search | `list_files`, `read_file`, `open_file`, `search` |
 | Git | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branches`, `git_stage`, `git_commit`, `git_sync`, `git_checkout` |
 | Notes | `list_notes`, `read_note`, `save_note` |
@@ -60,6 +62,27 @@ claude.ai in the browser and the mobile app cannot reach it: they only talk to M
 | App | `app_status`, `list_app_commands`, `run_app_command`, `open_url`, `notify` |
 
 `run_command` waits for the command to end and returns its exit code, duration and output. It relies on Orbit's shell integration (Bash, Zsh, fish and PowerShell). In a shell without it, such as `cmd.exe`, it waits for the output to go quiet and says that there is no exit code. If the command outlives `timeout_seconds`, the answer says it is still running and `wait_for` continues from there.
+
+### Queue and worktrees
+
+These follow the same rules as the [queue](QUEUE.md) and [worktrees](WORKTREES.md) screens.
+
+- `queue_request` leaves the timing to Orbit: the request goes out when an agent is free, never into a question that is waiting for you or over text you are typing. The answer has a number, and `list_requests` shows it go from `waiting` to `running` to `done`.
+- `create_worktree` copies the files you chose for the project, but does not run your setup command. It returns the command, so the caller runs it in a terminal you can see.
+- `finish_worktree` refuses while a terminal is open in the worktree or a file is not committed, and keeps the branch when it has commits that are not in the main one.
+
+For example, one agent per branch from a script:
+
+```bash
+call() {
+  curl -s "$(jq -r .url $api)/v1/call" -H "Authorization: Bearer $(jq -r .token $api)" \
+    -H "Content-Type: application/json" -d "$1" | jq .result
+}
+api=~/.config/orbit/api.json
+folder=$(call '{"tool": "create_worktree", "arguments": {"branch": "fix-login"}}' | jq -r .folder)
+agent=$(call "$(jq -n --arg f "$folder" '{tool: "start_agent", arguments: {cwd: $f, prompt: "Fix the login bug"}}')" | jq -r .terminal)
+call "$(jq -n --arg t "$agent" '{tool: "queue_request", arguments: {terminal: $t, text: "Now write the tests"}}')"
+```
 
 ## HTTP API
 
@@ -92,6 +115,7 @@ Optional headers: `X-Orbit-Client` (name shown in the activity list) and `X-Orbi
 - **Vault values are masked.** Secret values from environment profiles, and text shaped like a known token or key, are replaced by `••••` in every answer. This is a safety net, not a wall: a command can still print a secret in another form, such as Base64.
 - **Orbit's own folder is closed.** The file, search and Git tools do not read the configuration folder, where the access code is.
 - **Nothing running ends by accident.** Closing a terminal or a group with something running needs `force`. A file with unsaved changes is never closed.
+- **Unsaved work stays.** A worktree with uncommitted files is only deleted with `discard_changes`, and a branch whose commits exist nowhere else is never deleted.
 - **Commits with a possible secret are refused.** Only you can approve them, in the Git area.
 
 With Full control, a program that runs as your user can type commands in your terminals. Such a program can already run commands by itself, so this gives it no new power, but it does mean the assistant you connect acts with your permissions. Its own approval prompts still apply.
