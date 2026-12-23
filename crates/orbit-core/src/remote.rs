@@ -66,6 +66,10 @@ pub mod capabilities {
     pub const GIT: &str = "git";
     /// Host supports remote Obsidian notes (`ListNotes` / `ReadNote` / `SaveNote`).
     pub const NOTES: &str = "notes";
+    /// Client shows agent requests in full ([`super::RemoteAsk`]) and follows
+    /// [`super::RemoteMessage::ApprovalResolved`]. Sent by the client in its `Hello`; older
+    /// phone apps only show the first line of a command, so they get no requests to approve.
+    pub const APPROVALS: &str = "approvals";
     /// Host saves files sent by the client ([`super::RemoteMessage::UploadChunk`]).
     pub const UPLOADS: &str = "uploads";
     /// Host sends notifications to the phone's push service by itself
@@ -292,6 +296,9 @@ pub struct RemoteAsk {
     /// Comando inteiro, trecho que muda ou plano.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// `detail` não traz o pedido inteiro: o aparelho manda ver a aba em vez de permitir.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<AskQuestion>,
 }
@@ -2352,6 +2359,7 @@ mod tests {
                     wants: "fez uma pergunta".to_string(),
                     subject: "Qual banco?".to_string(),
                     detail: String::new(),
+                    cut: true,
                     questions: vec![AskQuestion {
                         question: "Qual banco?".to_string(),
                         options: vec![crate::agent_hooks::AskOption {

@@ -542,6 +542,8 @@ pub struct AgentStateMachine {
     busy_since: Option<DateTime<Utc>>,
     /// Letras digitadas que ainda nao foram enviadas (por alto: so conta teclas).
     typed: usize,
+    /// A ultima letra digitada foi `\\`: o Enter seguinte so quebra a linha.
+    typed_backslash: bool,
     last_input_at: Option<DateTime<Utc>>,
 }
 
@@ -587,6 +589,7 @@ impl AgentStateMachine {
             guided: false,
             busy_since: None,
             typed: 0,
+            typed_backslash: false,
             last_input_at: None,
         }
     }
@@ -787,7 +790,12 @@ impl AgentStateMachine {
     /// Guarda se ficou texto sem enviar. Mouse, foco e setas (sequencias de escape) nao contam.
     fn note_typing(&mut self, bytes: &[u8], now: DateTime<Utc>) {
         let pasted = bytes.starts_with(b"\x1b[200~");
+        let continues = self.typed_backslash && matches!(bytes, [b'\r']);
+        self.typed_backslash = matches!(bytes, [.., b'\\']);
         match bytes {
+            // Shift+Enter e `\` + Enter quebram a linha no campo do agente, sem enviar.
+            [0x1b, b'\r'] => self.typed += 1,
+            _ if continues => {}
             // Enter envia; Ctrl+C e Ctrl+U apagam.
             [.., b'\r'] | [0x03] | [0x15] => self.typed = 0,
             [0x7f] | [0x08] => self.typed = self.typed.saturating_sub(1),
@@ -1492,6 +1500,14 @@ mod tests {
         sm.on_pty_write(&[0x15], at(100));
         assert!(!sm.is_free(at(101)));
         assert!(sm.is_free(at(104)));
+        // Uma linha nova no campo ainda nao e um pedido enviado.
+        for line_break in [&b"\x1b\r"[..], &b"\r"[..]] {
+            sm.on_pty_write(b"linha\\", at(104));
+            sm.on_pty_write(line_break, at(104));
+            assert!(sm.has_draft());
+            sm.on_pty_write(b"\r", at(104));
+            assert!(!sm.has_draft());
+        }
         // Escreveu e apagou.
         sm.on_pty_write("é".as_bytes(), at(105));
         assert!(sm.has_draft());
