@@ -273,6 +273,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: A,
+            label: "Outra fonte",
+            description: "Nome de qualquer fonte instalada no computador.",
+            keywords: "font fonte familia instalada nome personalizada",
+        },
+        E {
+            section: A,
             label: "Densidade dos blocos",
             description: "Espaçamento vertical de blocos, árvore de arquivos e listas.",
             keywords: "compacto confortavel espacamento density",
@@ -300,6 +306,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Barra de abas vertical",
             description: "Abas numa coluna à esquerda em vez da barra superior.",
             keywords: "abas tabs vertical lateral coluna esquerda",
+        },
+        E {
+            section: A,
+            label: "Painéis",
+            description: "Notas, Docker e Azure DevOps: mostrar ou esconder.",
+            keywords: "painel barra lateral obsidian notas docker containers azure devops sprint",
         },
         E {
             section: A,
@@ -357,13 +369,49 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Chips de contexto no prompt",
+            description: "Pasta e branch do Git à direita da linha do prompt.",
+            keywords: "chips contexto prompt pasta branch git",
+        },
+        E {
+            section: T,
+            label: "Ocultar segredos na tela",
+            description: "Tokens e chaves cobertos no terminal.",
+            keywords: "segredo segredos token senha chave esconder mascarar secret",
+        },
+        E {
+            section: T,
+            label: "Foco segue o mouse",
+            description: "Passar o mouse por um painel já o deixa em foco.",
+            keywords: "foco mouse painel painel focus follows",
+        },
+        E {
+            section: T,
+            label: "Sugerir comandos do histórico",
+            description: "Completa o comando com o que você já rodou.",
+            keywords: "historico sugestao autocompletar completar suggest autosuggestion",
+        },
+        E {
+            section: T,
+            label: "Pedir comandos em linguagem natural com #",
+            description: "Escreva # e o que você quer; a IA devolve o comando.",
+            keywords: "ia inteligencia artificial linguagem natural comando prompt ai",
+        },
+        E {
+            section: T,
+            label: "Restaurar o conteúdo das abas",
+            description: "Texto do terminal de volta ao reabrir o Orbit.",
+            keywords: "sessao restaurar reabrir conteudo historico scrollback",
+        },
+        E {
+            section: T,
             label: "Cabeçalho fixo do bloco ao rolar",
             description: "Comando do bloco preso no topo ao rolar a saída.",
             keywords: "sticky cabecalho fixo rolagem scroll bloco comando",
         },
         E {
             section: T,
-            label: "Notificar comandos longos",
+            label: "Notificar comandos longos (10 s+)",
             description: "Aviso do sistema quando um comando de 10 s ou mais termina.",
             keywords: "notificacao notificacoes alerta aviso",
         },
@@ -375,15 +423,33 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
-            label: "Notificar agentes",
+            label: "Notificar agentes (aguardando/encerrado)",
             description: "Aviso quando um agente passa a aguardar você ou é encerrado.",
             keywords: "notificacao notificacoes alerta aviso aguardando",
+        },
+        E {
+            section: T,
+            label: "Notificar testes de PR",
+            description: "Aviso quando os testes dos seus PRs terminam.",
+            keywords: "notificacao notificacoes aviso github pull request pr ci checks testes",
+        },
+        E {
+            section: T,
+            label: "Sino do terminal",
+            description: "O que fazer quando um programa toca o sino.",
+            keywords: "sino bell bel som notificacao notificacoes",
         },
         E {
             section: T,
             label: "Testar notificação",
             description: "Dispara uma notificação de exemplo.",
             keywords: "notificacao notificacoes",
+        },
+        E {
+            section: T,
+            label: "Atalho global para mostrar e esconder",
+            description: "Win + ` traz o Orbit para frente de qualquer programa.",
+            keywords: "atalho global hotkey quake janela mostrar esconder windows",
         },
         E {
             section: T,
@@ -399,21 +465,33 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
-            label: "Manter o computador acordado",
+            label: "Manter o Windows acordado",
             description: "Evita a suspensão enquanto um agente trabalha ou um comando longo roda.",
             keywords: "energia suspensao dormir sleep windows acordado",
         },
         E {
             section: T,
-            label: "Diretório de configuração e temas",
+            label: "Pasta de configuração e temas",
             description: "config.toml, state.json e themes/*.toml.",
             keywords: "pasta arquivos config toml",
+        },
+        E {
+            section: T,
+            label: "Conexões SSH",
+            description: "Conexões salvas e chaves para abrir servidores numa aba.",
+            keywords: "ssh servidor conexao remoto chave host",
         },
         E {
             section: N,
             label: "Vaults de notas (Obsidian)",
             description: "Pastas com arquivos .md para notas do projeto e daily notes.",
             keywords: "obsidian vault notas markdown daily",
+        },
+        E {
+            section: N,
+            label: "Modelo de novas notas",
+            description: "Template usado quando uma nota nasce.",
+            keywords: "template modelo nota notas",
         },
         E {
             section: R,
@@ -441,21 +519,51 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: R,
+            label: "Servidores",
+            description: "Outros computadores com o Orbit Server.",
+            keywords: "servidor servidores orbit server linux nuvem",
+        },
+        E {
+            section: R,
             label: "API local e MCP",
             description: "Deixa o Claude e outros programas deste computador usarem o Orbit.",
             keywords: "api mcp claude code desktop integracao automacao externo",
         },
         E {
             section: G,
-            label: "Agentes detectados no PATH",
+            label: "Detectados no PATH",
             description: "Claude Code, Codex, Gemini e agy encontrados neste computador.",
             keywords: "agentes cli path detectar reescanear claude codex gemini agy",
+        },
+        E {
+            section: G,
+            label: "Cobrança",
+            description: "Assinatura ou API: o que a barra de baixo mostra.",
+            keywords: "cobranca assinatura api custo limite plano billing",
         },
         E {
             section: G,
             label: "Avisar gasto de",
             description: "Aviso antes de um agente passar de um valor em dólares.",
             keywords: "gasto custo custos aviso alerta limite valor dolar dolares usd orcamento budget",
+        },
+        E {
+            section: G,
+            label: "Ler pelo Claude Code",
+            description: "Custo e limites lidos da linha de status do agente.",
+            keywords: "status line custo limite uso claude",
+        },
+        E {
+            section: G,
+            label: "Pedidos do Claude Code",
+            description: "Permissões, perguntas e planos num cartão e no celular.",
+            keywords: "permissao permissoes aprovar aprovacao pergunta plano cartao claude hooks",
+        },
+        E {
+            section: G,
+            label: "Desfazer pedidos",
+            description: "Cópia dos arquivos antes de cada pedido a um agente.",
+            keywords: "desfazer undo voltar pedido copia backup checkpoint arquivos",
         },
         E {
             section: G,
@@ -658,6 +766,8 @@ pub enum Message {
     OpenSettings,
     OpenSettingsNotes,
     SettingsSelectSection(SettingsSection),
+    /// Um resultado da busca: a página e o nome da opção.
+    SettingsOpenEntry(SettingsSection, &'static str),
     SettingsQuery(String),
     SettingsQuerySubmit,
     ShortcutSettings(crate::shortcut_settings::Msg),
@@ -3235,10 +3345,10 @@ impl OrbitApp {
                 return task;
             }
             Message::SettingsSelectSection(section) => {
-                self.settings_section = section;
-                self.settings_query.clear();
-                self.shortcut_recording = None;
-                self.shortcut_notice = None;
+                return self.go_to_settings(section, None);
+            }
+            Message::SettingsOpenEntry(section, label) => {
+                return self.go_to_settings(section, Some(label));
             }
             Message::ShortcutSettings(msg) => self.handle_shortcut_settings(msg),
             Message::SettingsQuery(query) => self.settings_query = query,
@@ -3246,8 +3356,7 @@ impl OrbitApp {
                 if let Some(first) =
                     settings_ui::search(SETTINGS_INDEX, &self.settings_query).first()
                 {
-                    self.settings_section = first.section;
-                    self.settings_query.clear();
+                    return self.go_to_settings(first.section, Some(first.label));
                 }
             }
             Message::CloseSettings => {
@@ -14728,10 +14837,7 @@ impl OrbitApp {
 
         let shell_section = container(
             column![
-                text(tr("Shell padrão"))
-                    .size(12)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_muted),
+                settings_ui::section_title(tr("Shell padrão"), tokens),
                 shell_input,
                 shell_presets_row,
                 ui_text(
@@ -14752,10 +14858,7 @@ impl OrbitApp {
         let themes_dir_str = self.storage.themes_dir().display().to_string();
         let storage_section = container(
             column![
-                text(tr("Pasta de configuração e temas"))
-                    .size(12)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_muted),
+                settings_ui::section_title(tr("Pasta de configuração e temas"), tokens),
                 container(
                     text(config_dir_str)
                         .size(11)
@@ -14969,10 +15072,7 @@ impl OrbitApp {
             .as_deref()
             .is_some_and(|p| orbit_core::read_note_template(p).is_none());
         let mut template_col = column![
-            text(tr("Modelo de novas notas"))
-                .size(12)
-                .font(tokens.font_medium())
-                .color(tokens.text_muted),
+            settings_ui::section_title(tr("Modelo de novas notas"), tokens),
             pick_list(
                 template_choices,
                 Some(current_template),
@@ -15043,7 +15143,12 @@ impl OrbitApp {
             ]
             .spacing(16)
             .into(),
-            SettingsSection::Notes => column![vaults_section, template_section].spacing(10).into(),
+            SettingsSection::Notes => column![
+                settings_ui::anchor(tr("Vaults de notas (Obsidian)"), vaults_section),
+                template_section
+            ]
+            .spacing(10)
+            .into(),
             SettingsSection::Agents => column![
                 agents_settings::view_section(
                     &self.agents_form,
@@ -15056,9 +15161,9 @@ impl OrbitApp {
                 .map(Message::AgentsSettings),
                 costs_panel::view_settings(&self.costs, &self.config.usage, tokens)
                     .map(Message::CostsSettings),
-                self.view_request_undo_settings(),
-                self.view_worktree_settings(),
-                self.view_env_settings(),
+                settings_ui::anchor(tr("Desfazer pedidos"), self.view_request_undo_settings()),
+                settings_ui::anchor(tr("Worktrees novas"), self.view_worktree_settings()),
+                settings_ui::anchor(tr("Variáveis de ambiente"), self.view_env_settings()),
             ]
             .spacing(16)
             .into(),
@@ -15272,7 +15377,7 @@ impl OrbitApp {
                     .width(Length::Fill)
                     .padding([8, 10])
                     .style(theme::palette_row_button(idx == 0))
-                    .on_press(Message::SettingsSelectSection(hit.section)),
+                    .on_press(Message::SettingsOpenEntry(hit.section, hit.label)),
             );
         }
         list.into()
@@ -16445,15 +16550,10 @@ impl OrbitApp {
                 self.block_notice = Some(self.activate_env_profile(name));
             }
             Command::OpenEnvSettings => {
-                // O cartão de variáveis é o último de Agentes.
                 task = Task::batch([
                     self.open_settings(),
-                    scrollable::snap_to(
-                        scrollable::Id::new(SETTINGS_BODY_SCROLL),
-                        scrollable::RelativeOffset::END,
-                    ),
+                    self.go_to_settings(SettingsSection::Agents, Some("Variáveis de ambiente")),
                 ]);
-                self.settings_section = SettingsSection::Agents;
             }
             Command::OpenLaunchConfig { name } => self.open_launch_config(&name),
             Command::RunProjectTask { name, command } => {
@@ -16675,6 +16775,23 @@ impl OrbitApp {
         self.refresh_worktree_project();
         self.sync_terminal_focus();
         text_input::focus(text_input::Id::new(settings_ui::SEARCH_INPUT_ID))
+    }
+
+    /// Abre uma página das Configurações no começo dela, ou já na opção `label` da busca.
+    fn go_to_settings(
+        &mut self,
+        section: SettingsSection,
+        label: Option<&'static str>,
+    ) -> Task<Message> {
+        self.settings_section = section;
+        self.settings_query.clear();
+        self.shortcut_recording = None;
+        self.shortcut_notice = None;
+        crate::reveal::reveal(
+            scrollable::Id::new(SETTINGS_BODY_SCROLL),
+            settings_ui::anchor_id(label.map_or("", tr)),
+            crate::reveal::Align::Start,
+        )
     }
 
     fn close_settings(&mut self) {
@@ -26991,6 +27108,93 @@ mod tests {
         }
         for style in orbit_core::TerminalCursorStyle::ALL {
             assert!(crate::i18n::has_english(style.label()), "{}", style.label());
+        }
+    }
+
+    /// A busca das Configurações conhece toda opção das páginas e desce até ela: uma opção nova
+    /// sem linha em `SETTINGS_INDEX`, ou um nome trocado num lugar só, falha aqui.
+    #[test]
+    fn settings_search_knows_every_option_and_where_it_is() {
+        fn read(dir: &std::path::Path, out: &mut String) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() && !path.ends_with("i18n") {
+                    read(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push_str(&std::fs::read_to_string(&path).expect("read source"));
+                }
+            }
+        }
+        let mut source = String::new();
+        read(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut source,
+        );
+        let flat: String = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        let labels_after = |call: &str| -> Vec<&str> {
+            // O parêntese entra aqui para este teste não achar a si mesmo.
+            flat.split(&format!("{call}("))
+                .skip(1)
+                .filter_map(|rest| {
+                    let rest = rest.trim_start();
+                    let rest = rest.strip_prefix(concat!("tr", "(")).unwrap_or(rest);
+                    rest.strip_prefix('"')?.split('"').next()
+                })
+                .collect()
+        };
+        let rows = labels_after("settings_row");
+        assert!(rows.len() > 30, "{}", rows.len());
+
+        // Páginas de um assunto só: a busca leva ao começo delas.
+        const WHOLE_PAGE: &[&str] = &[
+            "Atalhos de teclado",
+            "Versão do Orbit",
+            "Código-fonte e links",
+        ];
+        // Linhas que a busca acha pelo cartão ou pela página em que estão.
+        const UNDER_ANOTHER: &[&str] = &[
+            "Orbit",
+            "Atualizações",
+            "Plataforma",
+            "Licença",
+            "Código-fonte",
+            "Notas de versão",
+            "Reportar problema",
+            "Privacidade",
+            "Acento",
+            "Notas",
+            "Docker",
+            "Azure DevOps",
+            "Arquivo e opacidade",
+            "Executor",
+            "Conselheiro",
+            "Limite de chamadas",
+            "Acesso de outros programas",
+            "Claude Code",
+            "Claude Desktop",
+        ];
+        let indexed: Vec<&str> = super::SETTINGS_INDEX.iter().map(|e| e.label).collect();
+        for row in &rows {
+            assert!(
+                indexed.contains(row) || UNDER_ANOTHER.contains(row),
+                "fora de SETTINGS_INDEX: {row}"
+            );
+        }
+        let places: Vec<&str> = [
+            "settings_row",
+            "section_title",
+            "anchor",
+            // Linhas do cartão de custos.
+            "name",
+        ]
+        .into_iter()
+        .flat_map(labels_after)
+        .collect();
+        for label in indexed {
+            assert!(
+                places.contains(&label) || WHOLE_PAGE.contains(&label),
+                "a busca não acha o lugar de: {label}"
+            );
         }
     }
 

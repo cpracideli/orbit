@@ -63,6 +63,7 @@ mod race_panel;
 mod remote;
 mod remote_settings;
 mod remote_tabs;
+mod reveal;
 mod servers;
 mod servers_settings;
 mod settings_ui;

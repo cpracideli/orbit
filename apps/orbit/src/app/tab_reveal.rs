@@ -5,15 +5,10 @@
 //! inteira: clicar numa aba já visível não mexe na fileira.
 
 use super::*;
-use iced::advanced::widget::operation::scrollable::{scroll_to, AbsoluteOffset};
-use iced::advanced::widget::operation::Outcome;
-use iced::advanced::widget::{operate, Id, Operation};
-use iced::{Rectangle, Vector};
+use crate::reveal::{self, Align};
 
 const STRIP_ID: &str = "tab-strip";
 const ACTIVE_TAB_ID: &str = "tab-strip-active";
-/// Pedaço da vizinha que fica à mostra: diz que há mais abas daquele lado.
-const PEEK: f32 = 24.0;
 /// Menor largura da fileira, para a aba ativa caber mesmo na menor janela.
 const MIN_STRIP_WIDTH: f32 = 96.0;
 /// Pedaço vazio da barra que sempre sobra para arrastar a janela.
@@ -54,22 +49,6 @@ pub(super) fn strip_max_width(window_width: f32, workspace_chars: usize) -> f32 
         .max(MIN_STRIP_WIDTH)
 }
 
-/// Novo deslocamento num eixo para o trecho `start..start + len` caber em `view`, ou `None`
-/// quando ele já está inteiro à mostra.
-fn offset_to_show(start: f32, len: f32, view: f32, content: f32, current: f32) -> Option<f32> {
-    let max = (content - view).max(0.0);
-    let target = if start < current {
-        start - PEEK
-    } else if start + len > current + view {
-        // Uma aba maior que a fileira mostra o começo dela.
-        (start + len + PEEK - view).min(start)
-    } else {
-        return None;
-    };
-    let target = target.clamp(0.0, max);
-    ((target - current).abs() > 0.5).then_some(target)
-}
-
 impl OrbitApp {
     /// Depois de cada mensagem: se a aba ativa mudou de lugar, a fileira rola até ela.
     pub fn reveal_active_tab(&mut self) -> Task<Message> {
@@ -88,76 +67,13 @@ impl OrbitApp {
         }
         self.revealed_tab = revealed;
         if revealed.is_some() {
-            operate(Reveal::default())
+            reveal::reveal(
+                strip_id(),
+                container::Id::new(ACTIVE_TAB_ID),
+                Align::Nearest,
+            )
         } else {
             Task::none()
-        }
-    }
-}
-
-/// Mede a fileira e a aba ativa; ao terminar, encadeia a rolagem que falta.
-#[derive(Default)]
-struct Reveal {
-    strip: Option<(Rectangle, Rectangle, Vector)>,
-    tab: Option<Rectangle>,
-}
-
-impl Reveal {
-    fn offset(&self) -> Option<AbsoluteOffset> {
-        let (view, content, translation) = self.strip?;
-        let tab = self.tab?;
-        let x = offset_to_show(
-            tab.x - content.x,
-            tab.width,
-            view.width,
-            content.width,
-            translation.x,
-        );
-        let y = offset_to_show(
-            tab.y - content.y,
-            tab.height,
-            view.height,
-            content.height,
-            translation.y,
-        );
-        (x.is_some() || y.is_some()).then(|| AbsoluteOffset {
-            x: x.unwrap_or(translation.x),
-            y: y.unwrap_or(translation.y),
-        })
-    }
-}
-
-impl<T: Send + 'static> Operation<T> for Reveal {
-    fn container(
-        &mut self,
-        id: Option<&Id>,
-        bounds: Rectangle,
-        operate_on_children: &mut dyn FnMut(&mut dyn Operation<T>),
-    ) {
-        if id == Some(&container::Id::new(ACTIVE_TAB_ID).into()) {
-            self.tab = Some(bounds);
-        } else {
-            operate_on_children(self);
-        }
-    }
-
-    fn scrollable(
-        &mut self,
-        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
-        id: Option<&Id>,
-        bounds: Rectangle,
-        content_bounds: Rectangle,
-        translation: Vector,
-    ) {
-        if id == Some(&strip_id().into()) {
-            self.strip = Some((bounds, content_bounds, translation));
-        }
-    }
-
-    fn finish(&self) -> Outcome<T> {
-        match self.offset() {
-            Some(offset) => Outcome::Chain(Box::new(scroll_to(strip_id().into(), offset))),
-            None => Outcome::None,
         }
     }
 }
@@ -165,34 +81,6 @@ impl<T: Send + 'static> Operation<T> for Reveal {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_visible_tab_does_not_move_the_strip() {
-        assert_eq!(offset_to_show(100.0, 80.0, 400.0, 2000.0, 50.0), None);
-        assert_eq!(offset_to_show(0.0, 80.0, 400.0, 300.0, 0.0), None);
-    }
-
-    #[test]
-    fn a_hidden_tab_is_brought_whole_into_view_with_a_peek_of_its_neighbour() {
-        // À direita: o fim da aba e mais um pedaço da próxima.
-        assert_eq!(
-            offset_to_show(1000.0, 80.0, 400.0, 2000.0, 0.0),
-            Some(1000.0 + 80.0 + PEEK - 400.0)
-        );
-        // À esquerda: um pedaço da anterior.
-        assert_eq!(
-            offset_to_show(200.0, 80.0, 400.0, 2000.0, 900.0),
-            Some(200.0 - PEEK)
-        );
-        // Nas pontas não passa do conteúdo.
-        assert_eq!(
-            offset_to_show(1920.0, 80.0, 400.0, 2000.0, 0.0),
-            Some(1600.0)
-        );
-        assert_eq!(offset_to_show(0.0, 80.0, 400.0, 2000.0, 900.0), Some(0.0));
-        // Maior que a fileira: mostra o começo.
-        assert_eq!(offset_to_show(500.0, 300.0, 96.0, 2000.0, 0.0), Some(500.0));
-    }
 
     #[test]
     fn the_strip_leaves_room_for_search_and_window_buttons() {

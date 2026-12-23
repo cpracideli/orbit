@@ -15,11 +15,14 @@ pub const STACK_BELOW: f32 = 560.0;
 
 /// Section title at the top of a [`card`]: sentence case, 12px, medium, `fg-3`.
 pub fn section_title<'a, M: 'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a, M> {
-    text(label)
-        .size(12)
-        .font(tokens.font_medium())
-        .color(tokens.text_muted)
-        .into()
+    container(
+        text(label)
+            .size(12)
+            .font(tokens.font_medium())
+            .color(tokens.text_muted),
+    )
+    .id(anchor_id(label))
+    .into()
 }
 
 /// Group of options in a card: the title on top, then rows split by hairlines.
@@ -57,6 +60,19 @@ pub fn row_label<'a, M: 'a>(
     .into()
 }
 
+/// Marca onde fica uma opção (pelo nome mostrado), para a busca descer até ela.
+pub fn anchor<'a, M: 'a>(label: &str, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(content)
+        .id(anchor_id(label))
+        .width(Length::Fill)
+        .into()
+}
+
+/// Id do lugar marcado por [`anchor`].
+pub fn anchor_id(label: &str) -> container::Id {
+    container::Id::new(format!("setting/{label}"))
+}
+
 /// One option row. `stacked` puts the control under the label (narrow windows).
 pub fn settings_row<'a, M: 'a>(
     label: &'a str,
@@ -66,6 +82,7 @@ pub fn settings_row<'a, M: 'a>(
     density: DensityMetrics,
     tokens: ThemeTokens,
 ) -> Element<'a, M> {
+    let id = anchor_id(label);
     let label = row_label(label, description, tokens);
     let content: Element<'a, M> = if stacked {
         column![label, control].spacing(10).into()
@@ -79,6 +96,7 @@ pub fn settings_row<'a, M: 'a>(
         .into()
     };
     container(content)
+        .id(id)
         .padding([density.settings_row_pad, 0])
         .width(Length::Fill)
         .into()

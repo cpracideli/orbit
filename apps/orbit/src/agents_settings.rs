@@ -122,14 +122,6 @@ pub fn update(
     }
 }
 
-fn caption<'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a, Msg> {
-    text(label)
-        .size(12)
-        .font(tokens.font_medium())
-        .color(tokens.text_muted)
-        .into()
-}
-
 pub(crate) fn view_claude_defaults<'a>(
     claude: &'a ClaudeDefaults,
     tokens: ThemeTokens,
@@ -183,7 +175,7 @@ pub(crate) fn view_claude_defaults<'a>(
         skip_row = skip_row.push(icons::icon(Icon::Alert, 12.0, tokens.warning));
     }
     column![
-        caption(tr("Padrões do Claude"), tokens),
+        crate::settings_ui::section_title(tr("Padrões do Claude"), tokens),
         skip_row,
         note(tr(
             "Abre com --dangerously-skip-permissions: o Claude roda comandos e edita arquivos sem perguntar. Use só em pastas em que você confia."
@@ -225,7 +217,11 @@ pub fn view_section<'a>(
         }
     };
 
-    let mut builtins = column![caption(tr("Detectados no PATH"), tokens)].spacing(8);
+    let mut builtins = column![crate::settings_ui::section_title(
+        tr("Detectados no PATH"),
+        tokens
+    )]
+    .spacing(8);
     for agent in detected {
         builtins = builtins.push(
             row![
@@ -241,7 +237,11 @@ pub fn view_section<'a>(
         );
     }
 
-    let mut list = column![caption(tr("Agentes personalizados"), tokens)].spacing(8);
+    let mut list = column![crate::settings_ui::section_title(
+        tr("Agentes personalizados"),
+        tokens
+    )]
+    .spacing(8);
     if custom.is_empty() {
         list = list.push(
             text(tr(
@@ -301,7 +301,7 @@ pub fn view_section<'a>(
             .style(theme::command_input_style)
     };
     let mut add = column![
-        caption(tr("Cadastrar agente"), tokens),
+        crate::settings_ui::section_title(tr("Cadastrar agente"), tokens),
         row![
             input(tr("Nome (ex.: Aider)"), &form.name, Msg::Name)
                 .id(iced::widget::text_input::Id::new(NAME_INPUT_ID))
