@@ -39,6 +39,7 @@ pub mod quick_select;
 pub mod remote;
 pub mod secrets;
 pub mod snippets;
+pub mod spend_alert;
 pub mod ssh;
 pub mod storage;
 pub mod text_fold;
