@@ -53,7 +53,8 @@ pub fn main_repo_root(dir: &Path) -> Option<PathBuf> {
         std::fs::read_to_string(&dot_git)
             .ok()
             .and_then(|text| {
-                let git_dir = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+                // Pode ser relativo a worktree (`worktree.useRelativePaths`).
+                let git_dir = root.join(text.trim().strip_prefix("gitdir:")?.trim());
                 let common = git_dir.parent()?.parent()?;
                 (git_dir.parent()?.file_name()? == "worktrees" && common.file_name()? == ".git")
                     .then(|| common.parent().map(Path::to_path_buf))?
@@ -305,6 +306,13 @@ mod tests {
         // A worktree e uma subpasta dela levam à mesma árvore principal.
         assert_eq!(main_repo_root(&repo.join("src")), Some(repo.clone()));
         assert_eq!(main_repo_root(&wt.join("src")), Some(repo.clone()));
+        // Com `worktree.useRelativePaths`, o endereço é relativo à worktree.
+        let name = repo.file_name().unwrap().to_string_lossy();
+        let admin = std::fs::read_to_string(wt.join(".git")).unwrap();
+        let admin = admin.trim().rsplit('/').next().unwrap();
+        let relative = format!("gitdir: ../{name}/.git/worktrees/{admin}\n");
+        std::fs::write(wt.join(".git"), relative).unwrap();
+        assert_eq!(main_repo_root(&wt), Some(repo.clone()));
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -175,6 +175,8 @@ pub struct RemoteProtocolState {
     output_sizes: HashMap<(String, String), (u16, u16)>,
     reported_agent_status: HashMap<String, RemoteAgentStatus>,
     connected: BTreeSet<String>,
+    /// Aparelhos cujo app mostra os pedidos dos agentes por inteiro (`capabilities::APPROVALS`).
+    shows_approvals: BTreeSet<String>,
     /// Arquivos vindos dos aparelhos. `clear_all` nao mexe aqui: o envio retoma na conexao nova.
     uploads: Uploads,
 }
@@ -190,6 +192,7 @@ impl RemoteProtocolState {
 
     pub fn device_disconnected(&mut self, device_id: &str) {
         self.connected.remove(device_id);
+        self.shows_approvals.remove(device_id);
         self.output_windows
             .retain(|(subscribed_device, _), _| subscribed_device != device_id);
         self.output_sizes
@@ -198,6 +201,7 @@ impl RemoteProtocolState {
 
     pub fn clear_all(&mut self) {
         self.connected.clear();
+        self.shows_approvals.clear();
         self.output_windows.clear();
         self.output_sizes.clear();
     }
@@ -208,6 +212,11 @@ impl RemoteProtocolState {
 
     pub fn connected_devices(&self) -> &BTreeSet<String> {
         &self.connected
+    }
+
+    /// Aparelhos conectados que podem receber pedidos de agentes.
+    pub fn approval_devices(&self) -> impl Iterator<Item = &String> {
+        self.connected.intersection(&self.shows_approvals)
     }
 
     pub fn connected_count(&self) -> usize {
@@ -509,14 +518,21 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
     }
 
     match message {
-        RemoteMessage::Hello { .. } => DispatchOutcome::Handled(vec![(
-            device_id.to_string(),
-            RemoteMessage::Hello {
-                version: PROTOCOL_VERSION,
-                device_name: backend.device_name(),
-                capabilities: backend.capabilities(),
-            },
-        )]),
+        RemoteMessage::Hello { capabilities, .. } => {
+            if capabilities.iter().any(|c| c == capabilities::APPROVALS) {
+                proto.shows_approvals.insert(device_id.to_string());
+            } else {
+                proto.shows_approvals.remove(device_id);
+            }
+            DispatchOutcome::Handled(vec![(
+                device_id.to_string(),
+                RemoteMessage::Hello {
+                    version: PROTOCOL_VERSION,
+                    device_name: backend.device_name(),
+                    capabilities: backend.capabilities(),
+                },
+            )])
+        }
         RemoteMessage::Ping { nonce } => {
             DispatchOutcome::Handled(vec![(device_id.to_string(), RemoteMessage::Pong { nonce })])
         }
@@ -525,9 +541,14 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
             let list = RemoteMessage::Workspaces {
                 workspaces: backend.workspaces(),
             };
+            let asks = if proto.shows_approvals.contains(device_id) {
+                backend.pending_approvals()
+            } else {
+                Vec::new()
+            };
             DispatchOutcome::Handled(
                 std::iter::once(list)
-                    .chain(backend.pending_approvals())
+                    .chain(asks)
                     .map(|message| (device_id.to_string(), message))
                     .collect(),
             )
@@ -1183,6 +1204,25 @@ mod tests {
         ));
         assert!(backend.decided.is_empty());
 
+        // App do celular antigo: mostraria so a primeira linha do comando.
+        let hello = |capabilities: Vec<String>| RemoteMessage::Hello {
+            version: PROTOCOL_VERSION,
+            device_name: "Orbit Web".to_string(),
+            capabilities,
+        };
+        for device in ["d", "old"] {
+            proto.device_connected(device.to_string());
+        }
+        dispatch(&mut backend, &mut proto, "old", None, hello(Vec::new()));
+        let old = dispatch(&mut backend, &mut proto, "old", None, list.clone());
+        assert!(matches!(
+            old.as_slice(),
+            [(_, RemoteMessage::Workspaces { .. })]
+        ));
+
+        let ready = vec![capabilities::APPROVALS.to_string()];
+        dispatch(&mut backend, &mut proto, "d", None, hello(ready));
+        assert_eq!(proto.approval_devices().collect::<Vec<_>>(), ["d"]);
         let owner = dispatch(&mut backend, &mut proto, "d", None, list);
         assert!(matches!(
             owner.as_slice(),
@@ -1202,6 +1242,8 @@ mod tests {
             late.as_slice(),
             [(_, RemoteMessage::Error { code, .. })] if code == error_codes::APPROVAL_NOT_FOUND
         ));
+        proto.device_disconnected("d");
+        assert_eq!(proto.approval_devices().count(), 0);
     }
 
     #[test]

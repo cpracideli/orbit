@@ -83,6 +83,8 @@ pub struct Ask {
     pub summary: String,
     /// O pedido por extenso (comando inteiro, trecho que muda, plano). Pode ser vazio.
     pub detail: String,
+    /// Falta uma parte do pedido em `summary` e `detail`: quem responde precisa ver a aba.
+    pub cut: bool,
     pub questions: Vec<AskQuestion>,
     /// Entrada original, devolvida junto com as respostas de uma pergunta ou a aprovação do
     /// plano: o Claude ignora um "permitir" sem ela nas ferramentas que falam com a pessoa.
@@ -154,11 +156,16 @@ fn ask(tool: &str, input: Value) -> Ask {
             (AskKind::Tool, summary, detail, Vec::new())
         }
     };
+    let detail = detail.trim_end();
+    let short = clip(&first_line(&summary), MAX_SUMMARY_CHARS);
+    // O resumo pode ser só o começo, se o detalhe o repete por inteiro.
+    let summary_lost = short != summary.trim() && !detail.contains(summary.trim());
     Ask {
         kind,
         tool: tool.to_string(),
-        summary: clip(&first_line(&summary), MAX_SUMMARY_CHARS),
-        detail: clip(detail.trim_end(), MAX_DETAIL_CHARS),
+        summary: short,
+        cut: summary_lost || detail.chars().count() > MAX_DETAIL_CHARS,
+        detail: clip(detail, MAX_DETAIL_CHARS),
         questions,
         input,
     }
@@ -168,7 +175,16 @@ fn ask(tool: &str, input: Value) -> Ask {
 fn tool_text(tool: &str, input: &Value) -> (String, String) {
     let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
     match tool {
-        "Bash" | "PowerShell" => (text("command").to_string(), text("command").to_string()),
+        "Bash" | "PowerShell" => {
+            let command = text("command").to_string();
+            let unboxed = input.get("dangerouslyDisableSandbox") == Some(&Value::Bool(true));
+            let detail = if unboxed {
+                format!("[{}]\n{command}", tr("fora da área protegida do Claude"))
+            } else {
+                command.clone()
+            };
+            (command, detail)
+        }
         "Write" => {
             let added = marked(text("content"), '+');
             (text("file_path").to_string(), added)
@@ -202,6 +218,13 @@ fn tool_text(tool: &str, input: &Value) -> (String, String) {
             };
             (tool_label(tool), shown)
         }
+    }
+}
+
+impl Ask {
+    /// O resumo, sozinho, já é o pedido inteiro.
+    pub fn summary_is_all(&self) -> bool {
+        !self.cut && (self.detail.is_empty() || self.detail == self.summary)
     }
 }
 
@@ -608,6 +631,32 @@ mod tests {
         assert_eq!(ask.summary, "github: create_issue");
         assert!(ask.detail.contains("\"title\": \"Oi\""));
         assert_eq!(wants(&ask), "quer usar github: create_issue");
+    }
+
+    #[test]
+    fn a_request_says_when_something_is_missing() {
+        let bash = |command: &str| permission("Bash", json!({"command": command}));
+        assert!(bash("npm test").summary_is_all());
+        // Várias linhas: o resumo é só a primeira, mas o detalhe tem tudo.
+        let script = bash("echo oi\nrm -rf /tmp/loja");
+        assert!(!script.cut && !script.summary_is_all());
+        assert!(script.detail.ends_with("rm -rf /tmp/loja"));
+        let line = bash(&"x".repeat(MAX_SUMMARY_CHARS + 1));
+        assert!(!line.cut && !line.summary_is_all());
+        assert!(bash(&"x".repeat(MAX_DETAIL_CHARS + 1)).cut);
+        // Um endereço cortado não aparece em mais nenhum lugar.
+        let url = format!("https://exemplo.com/{}", "a".repeat(MAX_SUMMARY_CHARS));
+        assert!(permission("WebFetch", json!({"url": url, "prompt": "leia"})).cut);
+
+        let unboxed = permission(
+            "Bash",
+            json!({"command": "npm test", "dangerouslyDisableSandbox": true}),
+        );
+        assert_eq!(
+            unboxed.detail,
+            "[fora da área protegida do Claude]\nnpm test"
+        );
+        assert!(!unboxed.summary_is_all());
     }
 
     #[test]

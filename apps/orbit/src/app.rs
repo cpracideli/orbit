@@ -3730,7 +3730,7 @@ impl OrbitApp {
             Message::AgentInbox(agent_inbox::Msg::Noop) => {}
             Message::AgentInbox(agent_inbox::Msg::Decide(id, decision))
             | Message::DecideAsk(id, decision) => {
-                self.decide_ask(id, &decision);
+                self.click_decision(id, &decision);
             }
             Message::FocusAgentNotification(session_id) => {
                 self.focus_session_anywhere(session_id);
