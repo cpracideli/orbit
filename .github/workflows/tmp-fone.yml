@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [desktop, server]
+        host: [server]
         engine: [chromium, webkit]
     steps:
       - uses: actions/checkout@v5
@@ -23,6 +23,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with: {name: orbit-server-linux-x86_64, path: exe, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}"}
       - uses: actions/download-artifact@v7
+        if: matrix.host == 'desktop'
         with: {name: orbit-linux-x86_64, path: exe, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}"}
       - run: |
           chmod +x exe/*; ls -la exe

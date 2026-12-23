@@ -160,6 +160,7 @@ await step("agente e pedidos", async () => {
   await tap('.tab-bar [data-screen="new-agent"]'); await shot("novo-agente"); await page.selectOption("#agent-provider", "claude"); await page.fill("#agent-prompt", "RUN agora"); await tap('#agent-form [type="submit"]', 1000);
   ok("pedido chega", await until(/Permitir/, 25000)); await wait(900); await shot("pedido"); await tap("[data-approve]", 1500); let i = 0; while (!fs.existsSync(PROOF) && i++ < 40) await wait(200); ok("Permitir roda o comando", fs.existsSync(PROOF)); await until(/terminei|Pronto/, 12000); await shot("agente");
   await type("ASK agora"); ok("pergunta chega", await until(/Postgres/, 20000)); await wait(900); await shot("pergunta"); await tap("[data-ask-pick] >> nth=1", 1200); if (await page.locator("[data-ask-answer]").count()) await tap("[data-ask-answer]", 1000); ok("resposta fecha a folha", await page.locator("#approvals").count() === 0); await wait(2500);
+  for (let i = 0; i < 4 && !/plan mode on/.test(await term()); i++) await tap('[data-key="Shift Tab"]', 900); ok("Shift Tab muda o modo", /plan mode on/.test(await term()), (await term()).slice(-300));
   await type("PLANEJE agora"); const plan = await until(/Criar o arquivo/, 20000); ok("plano chega", plan); await wait(900); await shot("plano"); if (await page.locator("[data-reject]").count()) await tap("[data-reject]", 1500);
 });
 
@@ -177,14 +178,14 @@ await step("ajustes", async () => {
 
 await step("deitado", async () => { const size = page.viewportSize(); await goProject(); await tap(".session-row", 1500); await page.setViewportSize({ width: size.height, height: size.width }); await wait(700); await shot("deitado-terminal"); await page.setViewportSize({ width: size.width, height: 360 }); await wait(500); await shot("teclado-aberto"); ok("campo visível com o teclado", (await page.locator("#terminal-input").boundingBox())?.y < 340); await page.setViewportSize(size); await wait(400); });
 
-if (host === "server") await step("servidor", async () => {
+await step("servidor", async () => {
+  if (host === "desktop") { if (process.env.OLD) return; await goProject(); const before = await page.locator(".session-row").count(); await tap('.session-row:has-text("Shell")', 1200); await tap('[data-action="menu"]'); await shot("fechar-terminal"); await tap(".danger-soft[data-close-session]", 2000); await goProject(); ok("fecha terminal do computador", await page.locator(".session-row").count() === before - 1, await text()); return; }
   await goProject(); await tap(".back-link"); fs.mkdirSync(`${HOME}/api`, { recursive: true }); await tap('[data-open-sheet="create-workspace"]'); await page.fill("#create-ws-name", "api"); await page.fill("#create-ws-path", `${HOME}/api`); await shot("novo-projeto"); await tap("#create-ws-form .primary", 1500); ok("cria projeto", await until(/\bapi\b/));
   await goProject(); await tap(".session-row", 1200); await tap('[data-action="menu"]'); await tap(".danger-soft[data-close-session]", 1500); ok("fecha terminal", !(await page.locator("#terminal-input").count())); await shot("terminal-fechado");
 });
 
 if (host === "desktop") await step("convidado", async () => {
-  const made = await api("create_terminal", { group: "Loja", focus: true }); await wait(1500); console.log(JSON.stringify(await api("list_app_commands", {})).match(/\{[^{}]*[Cc]ompartilhar[^{}]*\}/)?.[0]);
-  await api("run_app_command", { id: "ShareTabByLink" }); await wait(1500); const link = sh("timeout 3 xclip -o -selection clipboard || true").trim(); if (!ok("link copiado", /ro=1/.test(link), [link.slice(0, 60), made])) return;
+  const made = await api("create_terminal", { group: "Loja", focus: true }); await wait(1500); sh(`w=$(xdotool search --onlyvisible --name '' | tail -1); xdotool windowfocus $w; xdotool mousemove 640 400; sleep .3; xdotool key ctrl+k; sleep .8; xdotool type --delay 40 'Compartilhar esta'; sleep .8; xdotool key Return; sleep 1.5; import -window root ${OUT}/98-computador.png || true`); const link = sh("timeout 3 xclip -o -selection clipboard || true").trim(); if (!ok("link copiado", /ro=1/.test(link), [link.slice(0, 60), made])) return;
   const other = await browser.newContext({ ...look, locale: "pt-BR" }); const g = await other.newPage(); watch(g, "convidado"); g.setDefaultTimeout(5000); await g.goto(link); await wait(900); await g.locator("#pair-url").tap(); await wait(2500); await g.screenshot({ path: `${OUT}/${String(++n).padStart(2, "0")}-convidado.png` }); ok("convidado só vê a aba", await g.locator("#terminal-output").count() === 1 && await g.locator("#terminal-input").count() === 0, await g.innerText("body")); if (await g.locator(".term-head [data-screen]").count()) { await g.locator(".term-head [data-screen]").tap(); await wait(500); await g.screenshot({ path: `${OUT}/${String(++n).padStart(2, "0")}-convidado-inicio.png` }); } globalThis.guest = g;
 });
 
