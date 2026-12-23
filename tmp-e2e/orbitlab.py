@@ -65,7 +65,7 @@ def project(path):
     W('Cargo.toml', '[package]\nname = "loja"\nversion = "0.1.0"\nedition = "2021"\n')
     W('data.json', '{"nome": "Loja", "itens": [1, 2, {"a": true}]}\n'); W('dados.csv', 'nome,valor\nAna,10\nBia,20\n')
     W('icon.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><circle cx="40" cy="40" r="30" fill="tomato"/></svg>\n')
-    W('.gitignore', '.env\nnode_modules/\n'); W('.env', 'CHAVE=local\n')
+    W('.gitignore', '.env\n.env.local\nnode_modules/\n'); W('.env', 'CHAVE=local\n')
     g = lambda c: sh('git -c user.name=Ana -c user.email=ana@example.com ' + c, cwd=p)
     g('init -q -b main'); sh('git config user.name Ana; git config user.email ana@example.com', cwd=p)
     g('add .'); g('commit -qm "Primeiro commit"'); g('checkout -qb feature/login'); W('src/login.rs', 'pub fn login() -> bool { true }\n'); g('add .'); g('commit -qm "Login"')

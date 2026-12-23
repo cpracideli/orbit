@@ -10,11 +10,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
-        with: {ref: duet/aprovacoes-reais, path: pr}
+        with: {ref: duet/tudo-junto, path: pr}
       - uses: actions/download-artifact@v7
-        with: {name: orbit-relay-linux-x86_64, path: exe, run-id: 51223977807, github-token: "${{ github.token }}"}
+        with: {name: orbit-relay-linux-x86_64, path: exe, run-id: 51236820918, github-token: "${{ github.token }}"}
       - uses: actions/download-artifact@v7
-        with: {name: orbit-server-linux-x86_64, path: exe, run-id: 51223977807, github-token: "${{ github.token }}"}
+        with: {name: orbit-server-linux-x86_64, path: exe, run-id: 51236820918, github-token: "${{ github.token }}"}
       - run: |
           chmod +x exe/*; sudo apt-get install -yq --no-install-recommends imagemagick fonts-dejavu-core >/dev/null
           npm i -g --silent @anthropic-ai/claude-code; cd tmp-e2e; npm init -y >/dev/null; npm i --silent playwright-core
