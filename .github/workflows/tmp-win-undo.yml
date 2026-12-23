@@ -1,0 +1,14 @@
+name: tmp windows undo
+on:
+  push:
+    branches: ["tmp/win-undo*"]
+permissions: {contents: read, actions: read}
+jobs:
+  core:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --package orbit-core request_undo -- --nocapture
+      - if: always()
+        run: git --version
