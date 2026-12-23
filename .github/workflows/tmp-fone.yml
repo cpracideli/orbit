@@ -16,7 +16,7 @@ jobs:
         with: {ref: "${{ env.REF }}", path: pr}
       - run: |
           cd pr/crates/orbit-relay/web/tests/e2e; npm ci --silent; npx playwright install --with-deps chromium >/dev/null 2>&1
-          node --test --test-name-pattern="${{ matrix.parte }}" remote.e2e.test.mjs
+          mkdir -p /tmp/shots; ORBIT_SHOTS_DIR=/tmp/shots node --test --test-name-pattern="${{ matrix.parte }}" remote.e2e.test.mjs
   fone:
     runs-on: ubuntu-24.04
     timeout-minutes: 14
