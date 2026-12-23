@@ -1,0 +1,33 @@
+name: tmp visual
+on:
+  push:
+    branches: ["tmp/blocos-lab"]
+    paths: ["tmp-visual/**", ".github/workflows/tmp-visual.yml"]
+permissions: {contents: read, actions: read}
+concurrency: {group: tmp-visual, cancel-in-progress: true}
+jobs:
+  plano:
+    runs-on: ubuntu-latest
+    outputs: {scripts: "${{ steps.x.outputs.s }}", temas: "${{ steps.x.outputs.t }}"}
+    steps:
+      - uses: actions/checkout@v5
+      - id: x
+        run: echo "s=$(cat tmp-visual/SCRIPTS)" >> $GITHUB_OUTPUT; echo "t=$(cat tmp-visual/TEMAS)" >> $GITHUB_OUTPUT
+  tela:
+    needs: plano
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy: {fail-fast: false, matrix: {script: "${{ fromJSON(needs.plano.outputs.scripts) }}", tema: "${{ fromJSON(needs.plano.outputs.temas) }}"}}
+    steps:
+      - uses: actions/checkout@v5
+      - run: read RUN NAME < tmp-visual/RUN; echo "run=$RUN" >> $GITHUB_ENV; echo "name=$NAME" >> $GITHUB_ENV
+      - uses: actions/download-artifact@v7
+        with: {name: "${{ env.name }}", path: exe, run-id: "${{ env.run }}", github-token: "${{ github.token }}"}
+      - run: |
+          sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 update -q >/dev/null; sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 install -yq --no-install-recommends xvfb xdotool xclip imagemagick fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 >/dev/null
+          npm i -g --silent @anthropic-ai/claude-code; claude --version
+          chmod +x exe/*; for f in exe/orbit?*; do [ -f "$f" ] && mv "$f" exe/orbit; done; ls -la exe; cd tmp-visual
+          export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg TEMA=${{ matrix.tema }}
+          timeout -k 3 420 xvfb-run -a -s "-screen 0 1600x1000x24" python3 ${{ matrix.script }} 2>&1 | tee /tmp/run.txt || true
+          cd /tmp/out; tail -20 orbit.log; mkdir -p small; mogrify -path small -quality 80 -format jpg *.png
+          for f in small/*.jpg; do echo "@@BEGIN $(basename $f)"; base64 -w 3000 $f; echo "@@END"; done
