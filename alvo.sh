@@ -1,1 +1,1 @@
-REF=duet/enviar-do-celular
+REF=duet/avisos-do-celular
