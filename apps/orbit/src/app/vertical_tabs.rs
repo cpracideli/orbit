@@ -28,7 +28,7 @@ impl OrbitApp {
         .on_press(Message::NewTab);
 
         let header = row![
-            text("ABAS")
+            text(tr("ABAS"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
@@ -47,7 +47,11 @@ impl OrbitApp {
         if let Some(manager) = self.active_tabs() {
             let active_idx = manager.active_index();
             for (idx, tab) in manager.tabs().iter().enumerate() {
-                list = list.push(self.view_vertical_tab(tab, active_idx == Some(idx)));
+                let is_active = active_idx == Some(idx);
+                list = list.push(tab_reveal::mark_tab(
+                    self.view_vertical_tab(tab, is_active),
+                    is_active,
+                ));
             }
         }
 
@@ -55,6 +59,7 @@ impl OrbitApp {
             column![
                 header,
                 scrollable(list)
+                    .id(tab_reveal::strip_id())
                     .height(Length::Fill)
                     .style(theme::subtle_scrollbar),
             ]
@@ -71,24 +76,8 @@ impl OrbitApp {
         tab: &'a TerminalTab,
         is_active: bool,
     ) -> Element<'a, Message> {
-        let tokens = self.active_tokens;
         let hovered = self.hovered_tab == Some(tab.id);
-        let kind_icon = if tab.file_id().is_some() {
-            Icon::File
-        } else if self.tab_agent_status(tab).is_some() {
-            Icon::Agent
-        } else {
-            Icon::Terminal
-        };
-        let icon_color = if is_active {
-            tokens.text_secondary
-        } else {
-            tokens.text_muted
-        };
-        let label = row![icons::icon(kind_icon, 13.0, icon_color)]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .push(self.tab_label(tab, is_active, hovered, TITLE_MAX_CHARS, true));
+        let label = self.tab_label(tab, is_active, hovered, TITLE_MAX_CHARS, true);
 
         let body = container(label)
             .width(Length::Fill)

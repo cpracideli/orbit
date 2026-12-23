@@ -166,7 +166,7 @@ fn main() -> iced::Result {
             ]);
             app.sync_embedded_browser();
             app.track_tab_mru();
-            task
+            iced::Task::batch([task, app.reveal_active_tab()])
         })
     };
     iced::daemon(OrbitApp::title, update, timed_view)
