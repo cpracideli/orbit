@@ -36,4 +36,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Saída dos comandos", "Command output"),
     ("Cartões para testes e JSON", "Cards for tests and JSON"),
     ("Mostra o resultado de cargo test, pytest, Jest e Vitest, e respostas em JSON, num cartão embaixo do comando. A saída original continua a um clique.", "Shows the result of cargo test, pytest, Jest and Vitest, and JSON answers, in a card below the command. The original output stays one click away."),
+    (
+        "Resultado dos testes e JSON num cartão embaixo do comando.",
+        "Test results and JSON in a card below the command.",
+    ),
 ];
