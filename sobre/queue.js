@@ -80,10 +80,13 @@ export class PhoneQueue {
     return this.put(id, text);
   }
 
-  /** `giveBack` gets the request back when the computer refuses it; by default it is the field. */
-  put(workspace, text, giveBack = null) {
+  /**
+   * `target` is the chosen tab unless one is given; `giveBack` gets the request back when the
+   * computer refuses it, by default the field does.
+   */
+  put(workspace, text, { target = this.targetOf(workspace), giveBack = null } = {}) {
     const id = String(workspace);
-    const entry = { request_id: this.newId(), workspace_id: id, text, target: this.targetOf(id), giveBack };
+    const entry = { request_id: this.newId(), workspace_id: id, text, target, giveBack };
     this.sending.set(entry.request_id, entry);
     this.send(this.message(entry));
     return entry;
