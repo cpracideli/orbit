@@ -26,5 +26,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{name} parou com um erro", "{name} stopped with an error"),
     ("{name} perguntou: {question}", "{name} asked: {question}"),
     ("{name} terminou", "{name} finished"),
+    ("Nada mais espera você.", "Nothing else is waiting for you."),
     ("Ver mudanças", "See changes"),
 ];
