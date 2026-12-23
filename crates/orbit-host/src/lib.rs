@@ -8,6 +8,7 @@
 pub mod approvals;
 pub mod notices;
 pub mod remote;
+pub mod remote_input;
 pub mod spec;
 pub mod uploads;
 

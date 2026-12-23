@@ -909,10 +909,15 @@ impl GitPanel {
                 }
             }
             Msg::DiffLoaded(generation, sel, result) => {
-                if generation != self.diff_generation || self.selected.as_ref() != Some(&sel) {
+                if generation != self.diff_generation {
                     return Task::none();
                 }
+                // Mesmo sem a selecao, a leitura acabou: senao a atualizacao automatica, que
+                // espera por ela, parava ate a pessoa escolher outro arquivo.
                 self.diff_loading = false;
+                if self.selected.as_ref() != Some(&sel) {
+                    return Task::none();
+                }
                 // Evita redesenhar quando nada mudou numa atualizacao automatica.
                 if self.diff.as_ref() != Some(&result) {
                     self.diff = Some(result);
@@ -2684,6 +2689,29 @@ mod tests {
                 side: DiffSide::Staged,
             })
         );
+    }
+
+    #[test]
+    fn a_diff_that_lost_its_selection_does_not_stop_the_refresh() {
+        let mut panel = GitPanel {
+            open: true,
+            root: Some(PathBuf::from("/repo")),
+            status: Some(Ok(sample())),
+            ..GitPanel::default()
+        };
+        let sel = Selection {
+            path: "a.rs".into(),
+            orig_path: None,
+            side: DiffSide::Unstaged,
+        };
+        let _ = panel.update(Msg::Select(sel.clone()));
+        assert!(panel.diff_loading);
+        // A lista ficou vazia antes de o diff chegar.
+        panel.selected = None;
+        let generation = panel.diff_generation;
+        let _ = panel.update(Msg::DiffLoaded(generation, sel, Ok(FileDiff::default())));
+        assert!(!panel.diff_loading);
+        assert!(panel.diff.is_none());
     }
 
     #[test]

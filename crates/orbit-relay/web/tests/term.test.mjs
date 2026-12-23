@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { TerminalScreen, charWidth } from "../term.js";
+import { TerminalScreen, charWidth, outputDecoder } from "../term.js";
 
 const screen = (text, size = { cols: 40, rows: 6 }) => {
   const term = new TerminalScreen(size);
@@ -117,4 +117,12 @@ test("clearing the scrollback keeps the screen in step", () => {
   term.clearHistory();
   term.feed("\x1b[1A\r\x1b[2Kx");
   assert.equal(term.text(), "x\n3");
+});
+
+test("bytes that are not UTF-8 do not stop the output, and split characters still join", () => {
+  const decoder = outputDecoder();
+  const decode = (...bytes) => decoder.decode(new Uint8Array(bytes), { stream: true });
+  assert.equal(decode(0x61, 0xff, 0x62), "a\ufffdb");
+  assert.equal(decode(0xc3), "");
+  assert.equal(decode(0xa9, 0x21), "é!");
 });

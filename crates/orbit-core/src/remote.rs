@@ -719,6 +719,83 @@ pub struct RemoteDirEntry {
 pub const MAX_REMOTE_DIR_ENTRIES: usize = 300;
 /// Maximum number of bytes read for a single [`RemoteMessage::FileContent`].
 pub const MAX_REMOTE_FILE_BYTES: usize = 256 * 1024;
+/// Largest serialized message sent through the relay. Encrypted and in base64 it grows by a
+/// third and still has to fit the relay's 256 KiB frame: the relay closes the connection of
+/// whoever goes over it, which takes every paired device down at once.
+pub const MAX_REMOTE_MESSAGE_BYTES: usize = 180 * 1024;
+/// Part of [`MAX_REMOTE_MESSAGE_BYTES`] a file, note or diff may take; the rest is for the
+/// other fields.
+const MAX_REMOTE_TEXT_JSON: usize = 170 * 1024;
+/// Longest diff line sent whole (a minified file is a single line).
+const MAX_REMOTE_DIFF_LINE_JSON: usize = 8 * 1024;
+
+/// Bytes `c` takes inside a JSON string.
+fn json_char_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// Cuts `text` so that it takes at most `max` bytes inside JSON. `true` when it was cut.
+fn truncate_json_text(text: &mut String, max: usize) -> bool {
+    let mut used = 0;
+    for (at, c) in text.char_indices() {
+        used += json_char_len(c);
+        if used > max {
+            text.truncate(at);
+            return true;
+        }
+    }
+    false
+}
+
+/// Shrinks a file, note or diff that would not fit one relay frame, marking it `truncated`.
+/// Anything else that is too large becomes an [`RemoteMessage::Error`].
+pub fn fit_remote_message(mut message: RemoteMessage) -> RemoteMessage {
+    let fits = |message: &RemoteMessage| {
+        serde_json::to_vec(message).is_ok_and(|json| json.len() <= MAX_REMOTE_MESSAGE_BYTES)
+    };
+    if fits(&message) {
+        return message;
+    }
+    match &mut message {
+        RemoteMessage::FileContent {
+            content, truncated, ..
+        }
+        | RemoteMessage::NoteContent {
+            content, truncated, ..
+        } => {
+            *truncated |= truncate_json_text(content, MAX_REMOTE_TEXT_JSON);
+        }
+        RemoteMessage::GitDiffResult {
+            lines, truncated, ..
+        } => {
+            let mut used = 0;
+            let mut keep = 0;
+            for line in lines.iter_mut() {
+                *truncated |= truncate_json_text(&mut line.text, MAX_REMOTE_DIFF_LINE_JSON);
+                // Kind, line numbers and punctuation take less than 80 bytes.
+                used += 80 + line.text.chars().map(json_char_len).sum::<usize>();
+                if used > MAX_REMOTE_TEXT_JSON {
+                    break;
+                }
+                keep += 1;
+            }
+            *truncated |= keep < lines.len();
+            lines.truncate(keep);
+        }
+        _ => {}
+    }
+    if fits(&message) {
+        return message;
+    }
+    RemoteMessage::Error {
+        code: error_codes::INTERNAL_ERROR.to_string(),
+        message: "Resposta grande demais para o acesso remoto.".to_string(),
+    }
+}
 
 /// Normalizes a relative workspace path to forward slashes, rejecting absolute
 /// paths, `..` traversal, Windows drive prefixes, and NUL bytes.
@@ -775,7 +852,9 @@ pub fn resolve_workspace_path(root: &Path, rel: &str) -> Result<(String, PathBuf
     if !canon_target.starts_with(&canon_root) {
         return Err("Path escapes workspace root.".to_string());
     }
-    Ok((clean, canon_target))
+    // Without the `\\?\` prefix `canonicalize` adds on Windows: the path also goes to the
+    // editor, which would open the same file twice.
+    Ok((clean, dunce::simplified(&canon_target).to_path_buf()))
 }
 
 fn git_status_map(root: &Path) -> HashMap<String, String> {
@@ -1769,6 +1848,16 @@ pub fn read_vault_note(
     }
 }
 
+/// Whoever edits a note remotely got all of it. Otherwise saving would erase the part that was
+/// cut (too large for one message) or replaced (not UTF-8).
+fn note_was_sent_whole(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        std::str::from_utf8(&bytes).is_ok_and(|text| {
+            text.chars().map(json_char_len).sum::<usize>() <= MAX_REMOTE_TEXT_JSON
+        })
+    })
+}
+
 /// Saves an existing note or creates a new Markdown note inside `vaults[vault_index]`.
 pub fn save_vault_note(
     vaults: &[PathBuf],
@@ -1791,9 +1880,17 @@ pub fn save_vault_note(
         }];
     }
     let saved_rel = if create {
+        if crate::notes::note_file_name(rel_path).is_ok_and(|name| vault_root.join(name).exists()) {
+            return vec![RemoteMessage::Error {
+                code: error_codes::INVALID_PAYLOAD.to_string(),
+                message: "Já existe uma nota com esse nome.".to_string(),
+            }];
+        }
         match crate::notes::create_note_in_vault(vault_root, rel_path, None) {
             Ok(full_path) => {
-                let Ok(canon_root) = std::fs::canonicalize(vault_root) else {
+                // `create_note_in_vault` also uses `dunce`: `std::fs::canonicalize` would add
+                // `\\?\` on Windows and no note would ever be inside the vault.
+                let Ok(canon_root) = dunce::canonicalize(vault_root) else {
                     return vec![RemoteMessage::Error {
                         code: error_codes::INTERNAL_ERROR.to_string(),
                         message: "Vault indisponível.".to_string(),
@@ -1841,6 +1938,14 @@ pub fn save_vault_note(
                 }];
             }
         };
+        if !note_was_sent_whole(&target) {
+            return vec![RemoteMessage::Error {
+                code: error_codes::INVALID_PAYLOAD.to_string(),
+                message:
+                    "Esta nota é grande demais para editar daqui. Abra no Orbit do computador."
+                        .to_string(),
+            }];
+        }
         if let Err(e) = crate::storage::atomic_write(&target, content.as_bytes()) {
             return vec![RemoteMessage::Error {
                 code: error_codes::INTERNAL_ERROR.to_string(),
@@ -1989,7 +2094,7 @@ pub fn validate_allowed_path(path: &str, allowed_roots: &[PathBuf]) -> Result<Pa
     if !inside {
         return Err("Workspace path is outside allowed_roots.".to_string());
     }
-    Ok(canon_target)
+    Ok(dunce::simplified(&canon_target).to_path_buf())
 }
 
 /// Chunk ready to be transmitted over the wire as [`RemoteMessage::TerminalOutput`].
@@ -2915,6 +3020,106 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn large_files_and_diffs_are_cut_to_fit_one_relay_frame() {
+        let json_len = |message: &RemoteMessage| serde_json::to_vec(message).unwrap().len();
+        let small = RemoteMessage::Ping { nonce: 1 };
+        assert_eq!(fit_remote_message(small.clone()), small);
+
+        // Quotes and line breaks take two bytes inside JSON.
+        let file = fit_remote_message(RemoteMessage::FileContent {
+            workspace_id: "ws".into(),
+            path: "a.json".into(),
+            content: "\"é\"\n".repeat(50_000),
+            size: 250_000,
+            truncated: false,
+            binary: false,
+        });
+        assert!(json_len(&file) <= MAX_REMOTE_MESSAGE_BYTES);
+        let RemoteMessage::FileContent {
+            content, truncated, ..
+        } = file
+        else {
+            panic!("expected FileContent");
+        };
+        assert!(truncated && content.len() > 100_000);
+
+        let line = |text: String| RemoteDiffLine {
+            kind: "added".into(),
+            old_no: None,
+            new_no: Some(1),
+            text,
+        };
+        let mut lines = vec![line("x".repeat(1_000_000))];
+        lines.extend((0..700).map(|_| line("y".repeat(500))));
+        let diff = fit_remote_message(RemoteMessage::GitDiffResult {
+            workspace_id: "ws".into(),
+            path: "a.min.js".into(),
+            side: "unstaged".into(),
+            commit_oid: None,
+            lines,
+            additions: 701,
+            deletions: 0,
+            truncated: false,
+            binary: false,
+        });
+        assert!(json_len(&diff) <= MAX_REMOTE_MESSAGE_BYTES);
+        let RemoteMessage::GitDiffResult {
+            lines, truncated, ..
+        } = diff
+        else {
+            panic!("expected GitDiffResult");
+        };
+        assert!(truncated && lines.len() > 200);
+
+        let huge = RemoteMessage::Input {
+            session_id: "s".into(),
+            data: "x".repeat(300_000),
+        };
+        assert!(matches!(
+            fit_remote_message(huge),
+            RemoteMessage::Error { .. }
+        ));
+    }
+
+    #[test]
+    fn saving_a_note_never_erases_what_the_editor_did_not_see() {
+        let vault = std::env::temp_dir().join(format!("orbit-notes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&vault).unwrap();
+        let vaults = vec![vault.clone()];
+        let save = |path: &str, content: &str, create: bool| {
+            save_vault_note(&vaults, "ws".into(), 0, path, content, create)
+        };
+        let refused = |out: &[RemoteMessage]| matches!(out, [RemoteMessage::Error { .. }]);
+
+        // Creating with a taken name keeps the note that is there.
+        std::fs::write(vault.join("Plano.md"), "importante").unwrap();
+        assert!(refused(&save("Plano", "novo", true)));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Plano.md")).unwrap(),
+            "importante"
+        );
+        assert!(!refused(&save("Plano.md", "editado", false)));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Plano.md")).unwrap(),
+            "editado"
+        );
+
+        // The phone got only the start of these two.
+        let long = "linha\n".repeat(60_000);
+        std::fs::write(vault.join("Longa.md"), &long).unwrap();
+        assert!(refused(&save("Longa.md", "linha\n", false)));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Longa.md")).unwrap(),
+            long
+        );
+        std::fs::write(vault.join("Latin.md"), b"caf\xe9").unwrap();
+        assert!(refused(&save("Latin.md", "caf\u{fffd}", false)));
+        assert_eq!(std::fs::read(vault.join("Latin.md")).unwrap(), b"caf\xe9");
+
+        let _ = std::fs::remove_dir_all(&vault);
     }
 
     #[test]
