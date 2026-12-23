@@ -28,6 +28,7 @@ use orbit_core::orchestrator_history::{
     history_dir, prune_runs_in, save_run_in, AdvisorCallRecord, AdvisorRunRecord,
     OrchestratorRunRecord, SubtaskRecord,
 };
+use orbit_core::worktree_setup::{self, WorktreeSetup};
 use orbit_core::{
     can_rerun, consolidate_results, display_output_line, format_duration, headless_command,
     headless_result_text, initial_runs, is_finished, mark_skips, model_for, parse_plan,
@@ -64,6 +65,9 @@ pub const FAKE_ADVISOR_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_ADVISOR";
 
 /// Generous per-process timeout.
 pub const PROCESS_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// Limite do comando de preparo de uma worktree.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Lines of output kept for the summary per subtask.
 const SUMMARY_TAIL_LINES: usize = 12;
@@ -126,6 +130,8 @@ pub struct RunnerConfig {
     pub vault_context: Option<String>,
     /// Vaults mapped to the project; exported as `ORBIT_PROJECT_VAULTS`.
     pub linked_vaults: Vec<PathBuf>,
+    /// O que copiar e rodar em cada worktree nova.
+    pub worktree_setup: WorktreeSetup,
 }
 
 /// ADVISOR-mode selection carried by a run.
@@ -248,6 +254,7 @@ impl RunnerConfig {
                 advisor: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
+                worktree_setup: WorktreeSetup::default(),
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -260,6 +267,7 @@ impl RunnerConfig {
                 advisor: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
+                worktree_setup: WorktreeSetup::default(),
             }),
         }
     }
@@ -537,8 +545,10 @@ fn prepare_cwd(
     cfg: &RunnerConfig,
     run_id: &str,
     t: &PlanSubtask,
-    notice: &dyn Fn(String),
+    cancel: &AtomicBool,
+    on_line: &Arc<dyn Fn(bool, String) + Send + Sync>,
 ) -> PathBuf {
+    let notice = |text: String| on_line(true, text);
     if !t.changes_code {
         return cfg.cwd.clone();
     }
@@ -576,6 +586,7 @@ fn prepare_cwd(
                 "worktree {branch} em {path}",
                 &[("branch", &plan.branch), ("path", &plan.path.display())],
             ));
+            set_up_worktree(&cfg.worktree_setup, &root, &plan.path, cancel, on_line);
             plan.path
         }
         Ok(o) => {
@@ -592,6 +603,36 @@ fn prepare_cwd(
             ));
             cfg.cwd.clone()
         }
+    }
+}
+
+/// Completa uma worktree nova com os arquivos locais e o comando que a pessoa escolheu para o
+/// repositório. Espera o comando, porque a subtarefa pode precisar das dependências; se ele
+/// falhar, a subtarefa roda do mesmo jeito.
+fn set_up_worktree(
+    setup: &WorktreeSetup,
+    root: &Path,
+    worktree: &Path,
+    cancel: &AtomicBool,
+    on_line: &Arc<dyn Fn(bool, String) + Send + Sync>,
+) {
+    let files = worktree_setup::copy_files(root, worktree, setup.copy_text());
+    if !files.is_empty() {
+        let files = files.join(", ");
+        on_line(true, trf("copiado: {files}", &[("files", &files)]));
+    }
+    let Some(command) = setup.command() else {
+        return;
+    };
+    on_line(true, trf("preparo: {command}", &[("command", &command)]));
+    let mut shell = crate::bang_command::shell_command(command);
+    shell.env("GIT_TERMINAL_PROMPT", "0");
+    let code = run_process(shell, worktree, SETUP_TIMEOUT, cancel, on_line.clone());
+    if code != Some(0) && !cancel.load(Ordering::SeqCst) {
+        on_line(
+            true,
+            tr("aviso: o preparo falhou; a subtarefa segue sem ele").to_string(),
+        );
     }
 }
 
@@ -771,15 +812,19 @@ fn spawn_subtask(
                 );
             }
         });
-        let notice_cb = on_line.clone();
-        let cwd = prepare_cwd(&cfg, &run_id, &t, &move |s| notice_cb(true, s));
-        let code = run_process(
-            cfg.subtask_command(&t),
-            &cwd,
-            PROCESS_TIMEOUT,
-            &cancel,
-            on_line,
-        );
+        let cwd = prepare_cwd(&cfg, &run_id, &t, &cancel, &on_line);
+        // Interrompida durante o preparo: o agente nem começa.
+        let code = if cancel.load(Ordering::SeqCst) {
+            None
+        } else {
+            run_process(
+                cfg.subtask_command(&t),
+                &cwd,
+                PROCESS_TIMEOUT,
+                &cancel,
+                on_line,
+            )
+        };
         push(
             &queue,
             OrchEvent::Exited {
@@ -2846,6 +2891,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            worktree_setup: WorktreeSetup::default(),
         }
     }
 
@@ -3071,6 +3117,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            worktree_setup: WorktreeSetup::default(),
         };
         let providers = orbit_core::orchestrator_providers(&[
             orbit_core::DetectedAgent::new(AgentKind::Claude, Some("/usr/bin/claude".into())),
@@ -3153,6 +3200,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            worktree_setup: WorktreeSetup::default(),
         }
         .with_advisor(settings, &providers);
         let t = PlanSubtask {
@@ -3401,8 +3449,14 @@ mod tests {
             "-m",
             "i",
         ]);
+        std::fs::write(repo.join(".git/info/exclude"), ".env\n").unwrap();
+        std::fs::write(repo.join(".env"), "A=1").unwrap();
         let cfg = RunnerConfig {
             cwd: repo.clone(),
+            worktree_setup: WorktreeSetup {
+                copy: None,
+                command: "echo pronto > preparo.txt && echo rodou".into(),
+            },
             ..fake_cfg("pwd", Path::new("/nao-usado"))
         };
         let t = PlanSubtask {
@@ -3414,20 +3468,34 @@ mod tests {
             depends_on: Vec::new(),
             changes_code: true,
         };
-        let notes = Mutex::new(Vec::new());
-        let cwd = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let sink = notes.clone();
+        let on_line: Arc<dyn Fn(bool, String) + Send + Sync> =
+            Arc::new(move |_, s| sink.lock().unwrap().push(s));
+        let cancel = AtomicBool::new(false);
+        let prepare = |t: &PlanSubtask| prepare_cwd(&cfg, "run1", t, &cancel, &on_line);
+        let cwd = prepare(&t);
         assert_eq!(cwd, base.join(".orbit-worktrees/run1/s1"));
         assert!(cwd.join(".git").exists());
+        // O que o git ignora veio junto e o comando rodou na worktree.
+        assert_eq!(std::fs::read_to_string(cwd.join(".env")).unwrap(), "A=1");
+        assert!(cwd.join("preparo.txt").exists() && !repo.join("preparo.txt").exists());
+        let count = |text: &str| {
+            let notes = notes.lock().unwrap();
+            notes.iter().filter(|n| n.contains(text)).count()
+        };
+        assert_eq!((count("rodou"), count("copiado: .env")), (2, 1));
         // Not changing code: stays in cwd.
         let t2 = PlanSubtask {
             changes_code: false,
             ..t.clone()
         };
-        assert_eq!(prepare_cwd(&cfg, "run1", &t2, &|_| {}), repo);
+        assert_eq!(prepare(&t2), repo);
         // Rerun of the same subtask: reuses its worktree instead of falling back
         // to the user's own checkout.
-        let again = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
+        let again = prepare(&t);
         assert_eq!(again, cwd);
+        assert_eq!(count("copiado"), 1);
         assert!(notes
             .lock()
             .unwrap()
@@ -3436,7 +3504,7 @@ mod tests {
         // Branch exists but its worktree is gone: falls back with a notice.
         let _ = std::fs::remove_dir_all(&cwd);
         git(&["worktree", "prune"]);
-        let fallback = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
+        let fallback = prepare(&t);
         assert_eq!(fallback, repo);
         assert!(notes.lock().unwrap().iter().any(|n| n.contains("aviso")));
         let _ = std::fs::remove_dir_all(&base);

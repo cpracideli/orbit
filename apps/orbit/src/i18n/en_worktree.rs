@@ -13,6 +13,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("nenhum comando", "no command"),
     ("Usar {command}", "Use {command}"),
     ("Roda num terminal próprio na worktree, ao lado do agente. Fica só no seu computador.", "Runs in its own terminal in the worktree, next to the agent. Stays on your computer only."),
+    ("copiado: {files}", "copied: {files}"),
+    ("aviso: o preparo falhou; a subtarefa segue sem ele", "warning: the setup failed; the subtask goes on without it"),
     ("preparo: {command}", "setup: {command}"),
     ("Nada é copiado nem roda na worktree nova.", "Nothing is copied or run in the new worktree."),
     ("Roda {command} na worktree nova.", "Runs {command} in the new worktree."),

@@ -49,7 +49,7 @@ use orbit_core::agent_costs::{self, Billing, StatusSnapshot, UsageHistory};
 use orbit_core::agent_resume::{self, LaunchMode};
 use orbit_core::agent_trace::{ClaudeTraceReader, StepKind, TraceStep, TraceTurn};
 use orbit_core::agent_usage::{self, ClaudeUsageReader, SessionUsage};
-use orbit_core::agent_worktree::{self, IsolatedStart};
+use orbit_core::agent_worktree::{self, IsolatedStart, Worker};
 use orbit_core::codex_usage::{self, CodexUsageReader};
 use orbit_core::command_history;
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspServerRegistry, LspSeverity};
@@ -516,6 +516,13 @@ fn reset_update_after_error(
     *download = None;
 }
 
+/// Agente escolhido no iniciador: um embutido ou o id de um cadastrado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickedAgent {
+    Cli(AgentKind),
+    Custom(String),
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     SelectWorkspace(WorkspaceId),
@@ -739,7 +746,7 @@ pub enum Message {
     AgentPickerToggleIsolation,
     /// Worktree criada e com os arquivos copiados; falta o comando de preparo, se houver.
     IsolatedAgentReady(
-        AgentKind,
+        PickedAgent,
         Result<(IsolatedStart, Vec<String>), String>,
         Option<String>,
     ),
@@ -3578,26 +3585,26 @@ impl OrbitApp {
                 if let Some(agent) = self.detected_agents.get(self.agent_picker_selected) {
                     if agent.is_available() {
                         let kind = agent.kind;
-                        return self.launch_from_picker(kind);
+                        return self.launch_from_picker(PickedAgent::Cli(kind));
                     }
                 } else if let Some((agent, Some(_))) = self
                     .custom_agent_paths
                     .get(self.agent_picker_selected - self.detected_agents.len())
                 {
                     let id = agent.id.clone();
-                    self.launch_custom_agent(&id);
+                    return self.launch_from_picker(PickedAgent::Custom(id));
                 }
             }
             Message::AgentPickerToggleIsolation => {
                 self.agent_picker_isolate = !self.agent_picker_isolate;
             }
-            Message::IsolatedAgentReady(kind, result, command) => match result {
+            Message::IsolatedAgentReady(agent, result, command) => match result {
                 Ok((start, files)) => {
                     // Antes do agente, para a aba dele ficar na frente.
                     if let Some(command) = &command {
                         self.open_worktree_setup(start.isolation.worktree.clone(), command);
                     }
-                    if self.launch_agent_at(kind, Some(start.start_dir)).is_some() {
+                    if self.launch_picked(&agent, Some(start.start_dir)).is_some() {
                         let iso = start.isolation;
                         self.block_notice = Some(trf(
                             "Agente isolado na branch {branch} em {worktree}",
@@ -3623,7 +3630,9 @@ impl OrbitApp {
                     ));
                 }
             },
-            Message::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
+            Message::LaunchCustomAgent(id) => {
+                return self.launch_from_picker(PickedAgent::Custom(id));
+            }
             Message::FirstRunClose => self.close_first_run(),
             Message::AgentsSettings(msg) => {
                 if agents_settings::update(
@@ -3637,7 +3646,7 @@ impl OrbitApp {
                 }
             }
             Message::LaunchAgent(kind) => {
-                return self.launch_from_picker(kind);
+                return self.launch_from_picker(PickedAgent::Cli(kind));
             }
             Message::AgentUsageTick => return self.poll_agent_usage(),
             Message::AgentUsageLoaded(results) => {
@@ -15434,8 +15443,9 @@ impl OrbitApp {
                 .font(FONT_REGULAR)
                 .color(tokens.text_muted),
             ]
-            .spacing(2),
-            horizontal_space(),
+            .spacing(2)
+            // Um caminho comprido quebra a linha aqui, em vez de espremer os botões.
+            .width(Length::Fill),
             button(
                 row![
                     icons::icon(Icon::Search, 12.0, tokens.text_secondary),
@@ -16082,7 +16092,9 @@ impl OrbitApp {
             Command::OpenWorktrees => task = self.open_worktrees(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
             Command::ConnectSsh(name) => self.connect_ssh(&name),
-            Command::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
+            Command::LaunchCustomAgent(id) => {
+                self.launch_custom_agent(&id, None);
+            }
             Command::RescanAgents => self.rescan_agents(),
             Command::CompactAgentContext => self.compact_agent_context(),
             Command::ShowAgentRun => return self.open_agent_run(),
@@ -20397,27 +20409,25 @@ impl OrbitApp {
     }
 
     /// Abre numa aba nova um agente cadastrado em Configurações > Agentes.
-    fn launch_custom_agent(&mut self, id: &str) {
+    fn launch_custom_agent(&mut self, id: &str, cwd: Option<PathBuf>) -> Option<SessionId> {
         self.agent_picker_open = false;
         if self.palette.is_open() {
             self.palette.close();
         }
-        let Some(agent) = self
+        let agent = self
             .config
             .custom_agents
             .iter()
             .find(|a| a.id == id)
-            .cloned()
-        else {
-            return;
-        };
-        let Some((session_id, cwd)) = self.active_workspace_mut().map(|ws| {
-            (
-                ws.add_custom_agent_session(&agent.id, &agent.name),
-                ws.cwd.clone(),
-            )
-        }) else {
-            return;
+            .cloned()?;
+        let (session_id, cwd) = {
+            let ws = self.active_workspace_mut()?;
+            let cwd = cwd.unwrap_or_else(|| ws.cwd.clone());
+            let id = ws.add_custom_agent_session(&agent.id, &agent.name);
+            if let Some(session) = ws.session_mut(id) {
+                session.cwd = cwd.clone();
+            }
+            (id, cwd)
         };
         self.session_display_modes
             .insert(session_id, DisplayMode::Raw);
@@ -20429,6 +20439,15 @@ impl OrbitApp {
             .open_tab(session_id, agent.name.clone());
         self.sync_terminal_focus();
         self.persist_state();
+        Some(session_id)
+    }
+
+    /// Abre o agente escolhido no iniciador, na pasta `cwd` ou na do projeto.
+    fn launch_picked(&mut self, agent: &PickedAgent, cwd: Option<PathBuf>) -> Option<SessionId> {
+        match agent {
+            PickedAgent::Cli(kind) => self.launch_agent_at(*kind, cwd),
+            PickedAgent::Custom(id) => self.launch_custom_agent(id, cwd),
+        }
     }
 
     /// Roda o comando do agente cadastrado `id` no terminal da sessao; sem ele, explica no
@@ -20538,11 +20557,21 @@ impl OrbitApp {
 
     /// Abre o agente escolhido no iniciador; com "isolar em worktree" ligado, cria antes a
     /// branch e a worktree dele numa thread separada.
-    fn launch_from_picker(&mut self, kind: AgentKind) -> Task<Message> {
+    fn launch_from_picker(&mut self, agent: PickedAgent) -> Task<Message> {
         if !self.agent_picker_isolate {
-            self.launch_agent(kind);
+            self.launch_picked(&agent, None);
             return Task::none();
         }
+        let worker = match &agent {
+            PickedAgent::Cli(kind) => Worker::Cli(*kind),
+            PickedAgent::Custom(id) => {
+                let found = self.config.custom_agents.iter().find(|a| a.id == *id);
+                let Some(found) = found else {
+                    return Task::none();
+                };
+                Worker::Custom(found.name.clone())
+            }
+        };
         let Some(cwd) = self.active_workspace().map(|w| w.cwd.clone()) else {
             return Task::none();
         };
@@ -20553,7 +20582,7 @@ impl OrbitApp {
         let command = setup.command().map(str::to_string);
         Task::perform(
             git_panel::run_blocking(move || {
-                let start = agent_worktree::prepare(&cwd, kind, &agent_worktree::random_suffix())
+                let start = agent_worktree::prepare(&cwd, worker, &agent_worktree::random_suffix())
                     .map_err(|e| e.to_string())?;
                 let files = orbit_core::worktree_setup::copy_files(
                     &start.isolation.repo_root,
@@ -20564,7 +20593,7 @@ impl OrbitApp {
             }),
             move |result| {
                 Message::IsolatedAgentReady(
-                    kind,
+                    agent.clone(),
                     result.unwrap_or_else(|| Err(tr("o git não respondeu").to_string())),
                     command.clone(),
                 )
@@ -22234,6 +22263,7 @@ impl OrbitApp {
                 let context = build_ai_vault_context(&vaults, &workspace_name, Some(&task), 6000);
                 cfg = cfg.with_vault_context(context, vaults);
             }
+            cfg.worktree_setup = self.worktree_setup_for(&cfg.cwd);
             match planner_task {
                 Some(p) => self
                     .orchestrator
