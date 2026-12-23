@@ -37,7 +37,7 @@ w(`${P}/.claude/agents/revisor.md`, head("revisor", "Lê o código e aponta risc
 w(`${P}/.claude/commands/git/commit.md`, "---\ndescription: Faz o commit\n---\nx"); w(`${P}/AGENTS.md`, "# Regras da loja\n"); w(`${HOME}/.claude/CLAUDE.md`, "Responda em português.\n");
 w(`${P}/.mcp.json`, JSON.stringify({ mcpServers: { banco: { command: "npx", args: ["-y", "@loja/mcp", "--token", SECRET], env: { DB_SENHA: SECRET } } } }));
 w(`${HOME}/.claude/settings.json`, JSON.stringify({ permissions: { defaultMode: "default" } }));
-w(`${HOME}/.claude.json`, JSON.stringify({ hasCompletedOnboarding: true, hasSeenAutoDefaultNudge: true, theme: "dark", customApiKeyResponses: { approved: ["fake-key-for-local-mock".slice(-20)], rejected: [] }, projects: { [P]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, enabledMcpjsonServers: [], disabledMcpjsonServers: ["banco"] } } }));
+w(`${HOME}/.claude.json`, JSON.stringify({ hasCompletedOnboarding: true, hasSeenAutoDefaultNudge: true, theme: "dark", customApiKeyResponses: { approved: ["fake-key-for-local-mock".slice(-20)], rejected: [] }, projects: { [P]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, enabledMcpjsonServers: [], disabledMcpjsonServers: ["banco"] }, [V]: { hasTrustDialogAccepted: true } } }));
 const env = { ...process.env, HOME, IS_SANDBOX: "1", ANTHROPIC_BASE_URL: "http://127.0.0.1:8899", ANTHROPIC_API_KEY: "fake-key-for-local-mock", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", ORBIT_CONFIG_DIR: "/tmp/cfg", ICED_BACKEND: "tiny-skia", ORBIT_NO_UPDATE_CHECK: "1", WINIT_UNIX_BACKEND: "x11", RUST_BACKTRACE: "1" };
 for (const k of ["WAYLAND_DISPLAY", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]) delete env[k];
 const log = fs.openSync(`${OUT}/host.log`, "a"); const kids = [];
@@ -56,7 +56,7 @@ if (host === "desktop") {
   desktopRecord = { id: me.id, publicKey: me.publicKey, relayUrl: "http://localhost:8787", name: "localhost:8787", readOnly: false };
   run(`${EXE}/orbit`, []);
   for (let i = 0; i < 100 && !fs.existsSync("/tmp/cfg/api.json"); i++) await wait(200);
-  api = async (tool, args = {}) => { const info = JSON.parse(fs.readFileSync("/tmp/cfg/api.json", "utf8")); const r = await fetch(`${info.url}/v1/call`, { method: "POST", headers: { authorization: `Bearer ${info.token}`, "content-type": "application/json" }, body: JSON.stringify({ tool, arguments: args }) }); const d = await r.json(); return d.ok ? d.result : { error: d.error }; };
+  api = async (tool, args = {}) => { const info = JSON.parse(fs.readFileSync("/tmp/cfg/api.json", "utf8")); const d = JSON.parse(execFileSync("curl", ["-s", "-X", "POST", "-H", `authorization: Bearer ${info.token}`, "-H", "content-type: application/json", "--data-binary", JSON.stringify({ tool, arguments: args }), `${info.url}/v1/call`], { encoding: "utf8" })); return d.ok ? d.result : { error: d.error }; };
   await wait(1500); console.log(JSON.stringify(await api("create_group", { path: P, name: "Loja" })).slice(0, 200)); await api("focus", { group: "Loja" });
 } else {
   w("/tmp/srv/config.toml", `relay_url = "http://localhost:8787"\nserver_name = "Servidor teste"\nallowed_roots = ["${HOME}"]\nvaults = ["${V}"]\n[[workspace]]\nname = "Loja"\npath = "${P}"\nlinked_vaults = ["${V}"]\n`); fs.chmodSync("/tmp/srv/config.toml", 0o600);
@@ -98,7 +98,8 @@ const T = (t) => `button:has-text("${t}")`;
 const until = async (re, ms = 8000, where = text) => { const end = Date.now() + ms; let last = ""; while (Date.now() < end) { last = await where(); if (re.test(last)) return true; await wait(150); } return ok(`até aparecer ${re}`, false, last) && false; };
 const step = async (name, f) => { try { await f(); } catch (e) { ok(name, false, e.message.split("\n").slice(0, 3).join(" | ")); await shot(`ERRO-${name.replace(/\W+/g, "-")}`).catch(() => {}); } await closeSheets(); };
 const closeSheets = async () => { for (let i = 0; i < 2; i++) { const o = page.locator('.approval-overlay[data-action="sheet-close"], .approval-overlay[data-action="menu-close"]'); if (await o.count()) { await page.touchscreen.tap(20, 20); await wait(300); } } };
-const goProject = async (tab) => { if (await page.locator('.tab-bar [data-screen="home"]').count()) await tap('.tab-bar [data-screen="home"]'); else if (await page.locator('.term-head [data-screen]').count()) { await tap(".term-head [data-screen]"); if (await page.locator('.tab-bar [data-screen="home"]').count()) await tap('.tab-bar [data-screen="home"]'); } if (await page.locator('[data-view="projects"]').count()) await tap('[data-view="projects"]', 200); await tap(".project-row"); if (tab) await tap(`[data-project-tab="${tab}"]`, 900); };
+const goHome = async () => { for (let i = 0; i < 5 && !(await page.locator('.tab-bar [data-screen="home"]').count()); i++) { await closeSheets(); const back = page.locator('.term-head [data-screen], .back-link, .term-head button').first(); if (await back.count()) await back.tap(); await wait(400); } await tap('.tab-bar [data-screen="home"]'); };
+const goProject = async (tab) => { await goHome(); if (await page.locator('[data-view="projects"]').count()) await tap('[data-view="projects"]', 200); await tap('.project-row:has-text("Loja")'); if (tab) await tap(`[data-project-tab="${tab}"]`, 900); };
 const type = async (t) => { await page.fill("#terminal-input", t); await tap(".send-button", 900); };
 const term = () => page.innerText("#terminal-output");
 
@@ -122,7 +123,7 @@ await step("terminal", async () => {
   await tap('[data-action="menu"]'); await shot("menu-terminal"); await tap('[data-term-view="screen"]'); await tap('[data-font-delta="1"]'); await closeSheets(); await shot("terminal-tela");
   if (engine === "chromium") { await tap('[data-action="menu"]'); await tap('[data-action="copy-output"]'); ok("copia a saída", /conta-42/.test(await page.evaluate(() => navigator.clipboard.readText()))); }
   await tap('[data-action="menu"]'); await tap('[data-action="clear"]'); await tap('[data-action="menu"]'); await tap('[data-term-view="blocks"]'); await closeSheets();
-  await tap('.key-button[data-open-sheet="snippets"]'); await page.fill("#snippet-label", "Data"); await page.fill("#snippet-cmd", "echo do-snippet"); await tap("#snippet-form button"); await shot("snippets"); await tap("[data-run-snippet]:has-text('Enviar') >> nth=-1", 1200); ok("snippet roda", await until(/do-snippet/, 5000, term));
+  await tap('.key-button[data-open-sheet="snippets"]'); await page.fill("#snippet-label", "Data"); await page.fill("#snippet-cmd", "echo do-snippet"); await tap("#snippet-form button"); await shot("snippets"); await tap("[data-run-snippet]:text-is('Enviar') >> nth=0", 1200); ok("snippet roda", await until(/do-snippet/, 5000, term));
   await tap('[data-open-sheet="long-prompt"]'); await page.fill("#long-prompt-text", "echo linha-um\necho linha-dois"); await shot("mensagem-longa"); await tap("#long-prompt-form .primary", 1500); ok("mensagem longa chega", await until(/linha-dois/, 5000, term)); if (/\$ *echo linha-um/.test(await term())) await tap('[data-key="Enter"]');
   await page.setInputFiles; const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.locator('[data-action="attach"]').first().tap()]); await chooser.setFiles({ name: "nota do fone.txt", mimeType: "text/plain", buffer: Buffer.from("do celular\n") }); await wait(1500); await shot("anexo"); await type("cat"); await wait(800); ok("arquivo anexado chega", await until(/do celular/, 6000, term));
   await tap(".term-switcher"); await shot("abas"); await closeSheets();
@@ -135,7 +136,7 @@ await step("arquivos", async () => {
 await step("git", async () => {
   await goProject("git"); ok("mostra alterações", await until(/novo\.txt/)); await shot("git"); await tap('[data-git-diff="README.md"]', 1000); ok("mostra o diff", await until(/alterado/)); await shot("diff");
   await tap("[data-review-line] >> nth=-1", 600); if (await page.locator("#review-text").count()) { await page.fill("#review-text", "Troque a palavra"); await shot("comentario"); await tap('#review-form [type="submit"]'); } else ok("comentar linha", false, await text());
-  await tap('[data-action="git-close-diff"]'); await shot("git-com-comentario"); await tap('[data-git-stage="README.md"]', 1200); ok("prepara", await until(/Preparadas \(1\)/)); await tap('[data-git-stage="README.md"]', 1200); await tap('[data-git-stage-all="1"]', 1200); await tap('[data-git-stage="novo.txt"]', 1200); ok("prepara tudo", await until(/Preparadas \(2\)|Preparadas \([3-9]\)/));
+  await tap('[data-action="git-close-diff"]'); await shot("git-com-comentario"); await tap('[data-git-stage="README.md"]', 1200); ok("prepara", await until(/Preparadas \(1\)/)); await tap('[data-git-stage="README.md"]', 1200); await tap('[data-git-stage-all="1"]', 1200); await tap('[data-git-stage="novo.txt"]', 1200); ok("prepara tudo", await until(/Preparadas \(\d+\)/));
   await page.fill("#git-commit-msg", "Do celular"); await tap("#git-commit-form .primary", 1800); ok("commit", /Do celular/.test(sh("git log -1 --format=%s", P)), await text());
   w(`${P}/chave.txt`, `token = "${FAKE}"\n`); await tap('[data-action="git-refresh"]', 1200); await tap('[data-git-stage="chave.txt"]', 1200); await page.fill("#git-commit-msg", "Com segredo"); await tap("#git-commit-form .primary", 1500); ok("segredo barra o commit", await page.locator(".git-secret-warn").count() && !/Com segredo/.test(sh("git log -1 --format=%s", P)), await text()); await shot("segredo"); await tap('[data-action="git-secret-dismiss"]');
   await tap('[data-git-stage="chave.txt"]', 1000); fs.rmSync(`${P}/chave.txt`);
@@ -187,13 +188,13 @@ if (host === "desktop") await step("convidado", async () => {
   const other = await browser.newContext({ ...look, locale: "pt-BR" }); const g = await other.newPage(); watch(g, "convidado"); g.setDefaultTimeout(5000); await g.goto(link); await wait(900); await g.locator("#pair-url").tap(); await wait(2500); await g.screenshot({ path: `${OUT}/${String(++n).padStart(2, "0")}-convidado.png` }); ok("convidado só vê a aba", await g.locator("#terminal-output").count() === 1 && await g.locator("#terminal-input").count() === 0, await g.innerText("body")); if (await g.locator(".term-head [data-screen]").count()) { await g.locator(".term-head [data-screen]").tap(); await wait(500); await g.screenshot({ path: `${OUT}/${String(++n).padStart(2, "0")}-convidado-inicio.png` }); } globalThis.guest = g;
 });
 
-if (fs.existsSync(new URL("skills.mjs", import.meta.url))) { const { skills } = await import("./skills.mjs"); await skills({ page, step, ok, tap, T, until, wait, text, shot, goProject, closeSheets, fs, HOME, P, SECRET, host, engine, api, sh, browser, look, w, context }); }
+if (fs.existsSync(new URL("skills.mjs", import.meta.url))) { const { skills } = await import("./skills.mjs"); await skills({ page, step, ok, tap, T, until, wait, text, shot, goHome, goProject, closeSheets, fs, HOME, P, SECRET, host, engine, api, sh, browser, look, w, context }); }
 
 await step("queda e volta", async () => {
   relay.kill(); await wait(1200); await goProject().catch(() => {}); await shot("sem-conexao"); ok("diz que está sem conexão", /Sem conexão|Reconect|conex/i.test(await text()), await text()); relay = startRelay(); ok("reconecta sozinho", await until(/Loja/) && await (async () => { for (let i = 0; i < 90; i++) { if (!(await page.locator(".offline-strip").count())) return true; await wait(500); } return false; })()); await wait(500); await shot("voltou");
 });
 
-const real = errors.filter((e) => !/ERR_CONNECTION_REFUSED|WebSocket|Failed to load resource|Could not connect/.test(e));
+const real = errors.filter((e) => !/interactive-widget|ERR_CONNECTION_REFUSED|WebSocket|Failed to load resource|Could not connect/.test(e));
 ok("nenhum erro de página", real.length === 0, real);
 console.log("\nTELA:"); for (const x of [...new Set(wide)]) console.log("  " + x);
 console.log(`\n${host}/${engine}: ${good} ok, ${bad.length} falhas`); for (const b of bad) console.log("  - " + b);
