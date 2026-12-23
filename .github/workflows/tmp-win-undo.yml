@@ -6,17 +6,25 @@ permissions: {contents: read, actions: read}
 jobs:
   app:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
-        with: {name: orbit-windows-x86_64, path: exe, run-id: 51250716363, github-token: "${{ github.token }}"}
+        with: {name: orbit-windows-x86_64, path: exe, run-id: 51254072115, github-token: "${{ github.token }}"}
+      - shell: bash
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh release download v0.84.0 -p orbit-windows-x86_64.exe -D old && ls old exe
       - shell: powershell
         continue-on-error: true
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - shell: bash
         env: {PYTHONUTF8: "1"}
-        run: python tmp-undo/race_drive.py exe/orbit.exe out
-      - if: always()
-        uses: actions/upload-artifact@v6
-        with: {name: telas, path: "out/*.png"}
+        run: python tmp-undo/screens.py exe/orbit.exe out old/orbit-windows-x86_64.exe
+  celular:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with: {ref: duet/revisao-final}
+      - run: npm ci && npx playwright install --with-deps chromium && npm test
+        working-directory: crates/orbit-relay/web/tests/e2e
