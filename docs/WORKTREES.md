@@ -4,7 +4,8 @@ Uma worktree nova traz só o que está no git: falta o `.env` e faltam as depend
 completa isso sozinho quando você:
 
 - abre um agente com **Isolar em worktree** ligado no iniciador (`Ctrl+Shift+A`, tecla `W`);
-- cria uma worktree no painel Git (`Ctrl+Shift+G`, aba Branches).
+- cria uma worktree no painel Git (`Ctrl+Shift+G`, aba Branches);
+- manda [a mesma tarefa a vários agentes](SAME-TASK.md).
 
 ## O que acontece
 

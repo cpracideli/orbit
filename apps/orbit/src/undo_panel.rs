@@ -677,17 +677,8 @@ impl UndoPanel {
 
     /// A diferença entre o arquivo de agora e como ele fica.
     fn view_diff(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
-        let note = move |value: &'static str| {
-            container(
-                text(value)
-                    .size(11)
-                    .font(tokens.font_regular())
-                    .color(tokens.text_muted),
-            )
-            .padding([8, 4])
-        };
         let Some(diff) = &self.diff else {
-            return note("").into();
+            return horizontal_space().into();
         };
         let blocked = self
             .plan
@@ -695,63 +686,83 @@ impl UndoPanel {
             .flat_map(|p| &p.files)
             .any(|f| Some(&f.path) == self.focused.as_ref() && !f.can_undo());
         if blocked {
-            return note(tr("Este arquivo não muda.")).into();
+            return diff_note(tr("Este arquivo não muda."), tokens);
         }
-        let lines: Vec<_> = diff
-            .lines
-            .iter()
-            .filter(|l| !matches!(l.kind, DiffLineKind::Meta | DiffLineKind::NoNewline))
-            .collect();
-        if lines.is_empty() {
-            return note(tr(
-                "Sem texto para comparar: o arquivo é binário, vazio ou só muda a permissão.",
-            ))
-            .into();
-        }
-        let mut col = Column::new();
-        for line in lines.iter().take(MAX_DIFF_ROWS) {
-            let (marker, color, tint) = match line.kind {
-                DiffLineKind::Added => ("+", tokens.text_primary, Some(tokens.success)),
-                DiffLineKind::Removed => ("-", tokens.text_primary, Some(tokens.danger)),
-                DiffLineKind::Hunk => ("", tokens.accent, None),
-                _ => (" ", tokens.text_secondary, None),
-            };
-            col = col.push(
-                container(
-                    row![
-                        text(marker)
-                            .font(mono)
-                            .size(12)
-                            .color(color)
-                            .width(Length::Fixed(12.0)),
-                        text(line.text.replace('\t', "    "))
-                            .font(mono)
-                            .size(12)
-                            .color(color)
-                            .wrapping(text::Wrapping::WordOrGlyph),
-                    ]
-                    .spacing(6),
-                )
-                .width(Length::Fill)
-                .padding([1, 8])
-                .style(move |_| container::Style {
-                    background: tint.map(|c| Background::Color(Color { a: 0.12, ..c })),
-                    ..container::Style::default()
-                }),
-            );
-        }
-        if lines.len() > MAX_DIFF_ROWS || diff.truncated {
-            col = col.push(note(tr("Só o começo aparece aqui.")));
-        }
-        scrollable(col)
-            .height(Length::Fill)
-            .width(Length::Fill)
-            .style(theme::subtle_scrollbar)
-            .into()
+        view_file_diff(diff, tokens, mono)
     }
 }
 
-fn count_files(n: usize) -> String {
+fn diff_note<'a, M: 'a>(value: &'a str, tokens: ThemeTokens) -> Element<'a, M> {
+    container(
+        text(value)
+            .size(11)
+            .font(tokens.font_regular())
+            .color(tokens.text_muted),
+    )
+    .padding([8, 4])
+    .into()
+}
+
+/// As linhas que mudaram num arquivo, com rolagem.
+pub(crate) fn view_file_diff<'a, M: 'a>(
+    diff: &'a FileDiff,
+    tokens: ThemeTokens,
+    mono: Font,
+) -> Element<'a, M> {
+    let lines: Vec<_> = diff
+        .lines
+        .iter()
+        .filter(|l| !matches!(l.kind, DiffLineKind::Meta | DiffLineKind::NoNewline))
+        .collect();
+    if lines.is_empty() {
+        return diff_note(
+            tr("Sem texto para comparar: o arquivo é binário, vazio ou só muda a permissão."),
+            tokens,
+        );
+    }
+    let mut col = Column::new();
+    for line in lines.iter().take(MAX_DIFF_ROWS) {
+        let (marker, color, tint) = match line.kind {
+            DiffLineKind::Added => ("+", tokens.text_primary, Some(tokens.success)),
+            DiffLineKind::Removed => ("-", tokens.text_primary, Some(tokens.danger)),
+            DiffLineKind::Hunk => ("", tokens.accent, None),
+            _ => (" ", tokens.text_secondary, None),
+        };
+        col = col.push(
+            container(
+                row![
+                    text(marker)
+                        .font(mono)
+                        .size(12)
+                        .color(color)
+                        .width(Length::Fixed(12.0)),
+                    text(line.text.replace('\t', "    "))
+                        .font(mono)
+                        .size(12)
+                        .color(color)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(6),
+            )
+            .width(Length::Fill)
+            .padding([1, 8])
+            .style(move |_| container::Style {
+                background: tint.map(|c| Background::Color(Color { a: 0.12, ..c })),
+                ..container::Style::default()
+            }),
+        );
+    }
+    if lines.len() > MAX_DIFF_ROWS || diff.truncated {
+        col = col.push(diff_note(tr("Só o começo aparece aqui."), tokens));
+    }
+    scrollable(col)
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .style(theme::subtle_scrollbar)
+        .into()
+}
+
+pub(crate) fn count_files(n: usize) -> String {
     match n {
         1 => tr("1 arquivo").to_string(),
         n => trf("{n} arquivos", &[("n", &n)]),

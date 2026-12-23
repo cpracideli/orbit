@@ -211,6 +211,8 @@ pub struct Plan {
     pub committed: bool,
     /// A pasta está em outra branch: (a do pedido, a de agora).
     pub other_branch: Option<(String, String)>,
+    /// Não é um desfazer: traz para a pasta o que foi feito em outra worktree.
+    pub carry: bool,
 }
 
 /// Resultado de um desfazer.
@@ -280,6 +282,20 @@ struct Records {
 pub struct UndoRepo {
     root: PathBuf,
     dir: PathBuf,
+    /// Índice próprio, para fotografar outra worktree do mesmo repositório.
+    index: Option<PathBuf>,
+}
+
+/// Um arquivo diferente entre duas fotos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    /// Sem contagem de linhas.
+    pub binary: bool,
+    /// Passa do limite: o conteúdo não foi guardado.
+    pub too_large: bool,
 }
 
 /// Um repositório é usado por uma operação de cada vez: elas dividem o índice das fotos.
@@ -410,6 +426,7 @@ impl UndoRepo {
         let repo = Self {
             dir: base.join(key),
             root,
+            index: None,
         };
         let lock = lock_for(&repo.dir);
         let _held = hold(&lock);
@@ -461,6 +478,9 @@ impl UndoRepo {
     fn shadow(&self, args: &[&str]) -> Command {
         let mut cmd = git::git_command(&self.root);
         clean_env(&mut cmd);
+        if let Some(index) = &self.index {
+            cmd.env("GIT_INDEX_FILE", index);
+        }
         cmd.env("GIT_DIR", self.git_dir())
             .env("GIT_WORK_TREE", &self.root)
             .args([
@@ -856,22 +876,22 @@ impl UndoRepo {
     pub fn plan(&self, id: Uuid) -> Result<Plan> {
         let lock = lock_for(&self.dir);
         let _held = hold(&lock);
-        self.plan_now(id).map(|(plan, _)| plan)
+        self.plan_now(id)
     }
 
-    fn plan_now(&self, id: Uuid) -> Result<(Plan, Snapshot)> {
+    fn plan_now(&self, id: Uuid) -> Result<Plan> {
         let all = self.load();
-        let record = all
-            .records
-            .iter()
-            .find(|r| r.id == id)
-            .cloned()
-            .ok_or(UndoError::NotFound)?;
+        let record = all.records.iter().find(|r| r.id == id).cloned();
+        self.plan_record(record.ok_or(UndoError::NotFound)?, &all.records)
+    }
+
+    /// Compara as fotos de `record` com os arquivos de agora.
+    fn plan_record(&self, record: Record, all: &[Record]) -> Result<Plan> {
         let now = self.snapshot()?;
         let after = record.after.clone().unwrap_or_else(|| now.clone());
         let changes = self.changes(&record.before.tree, &after.tree)?;
         let later = self.changes(&after.tree, &now.tree)?;
-        let others = self.changed_by_others(&all.records, &record, &now)?;
+        let others = self.changed_by_others(all, &record, &now)?;
         let switched = record.before.branch != after.branch;
         let missing = self.missing(
             &changes
@@ -965,9 +985,10 @@ impl UndoRepo {
             already,
             committed: !switched && record.before.head != after.head,
             other_branch,
+            carry: false,
             record,
         };
-        Ok((plan, now))
+        Ok(plan)
     }
 
     /// Arquivos que mudaram enquanto outra aba (ou um desfazer) também mexia na pasta.
@@ -1079,13 +1100,212 @@ impl UndoRepo {
                 after: Some(after),
                 saved_by_user: BTreeSet::new(),
                 interrupted: false,
-                undo_of: Some(plan.record.id),
+                undo_of: (!plan.carry).then_some(plan.record.id),
             };
             report.record = Some(record.id);
             all.records.push(record);
             self.save(&mut all)?;
         }
         Ok(report)
+    }
+
+    /// As mesmas fotos para outra worktree do repositório. Cada worktree tem o índice dela, e
+    /// os conteúdos ficam juntos.
+    pub fn beside(&self, worktree: &Path) -> Self {
+        let digest = Sha256::digest(worktree.to_string_lossy().as_bytes());
+        let key: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        Self {
+            root: worktree.to_path_buf(),
+            dir: self.dir.clone(),
+            index: Some(self.git_dir().join(format!("index-{key}"))),
+        }
+    }
+
+    /// Fotografa os arquivos de agora e guarda a foto até [`UndoRepo::keep_only`] soltá-la.
+    pub fn capture(&self) -> Result<Snapshot> {
+        let lock = lock_for(&self.dir);
+        let _held = hold(&lock);
+        let snapshot = match self.snapshot() {
+            // A limpeza não conhece os índices das outras worktrees: um que aponta para algo
+            // que ela levou é refeito do zero.
+            Err(UndoError::Git(_)) if self.index.as_ref().is_some_and(|i| i.exists()) => {
+                self.forget_index();
+                self.snapshot()?
+            }
+            other => other?,
+        };
+        let name = format!("refs/kept/{}", snapshot.tree);
+        self.run(&["update-ref", &name, &snapshot.tree], None)?;
+        Ok(snapshot)
+    }
+
+    /// A worktree saiu: o índice dela não serve mais.
+    pub fn forget_index(&self) {
+        if let Some(index) = &self.index {
+            let _ = std::fs::remove_file(index);
+        }
+    }
+
+    /// Solta as fotos de [`UndoRepo::capture`] que não estão em `trees`.
+    pub fn keep_only(&self, trees: &BTreeSet<String>) -> Result<()> {
+        let lock = lock_for(&self.dir);
+        let _held = hold(&lock);
+        self.drop_refs("refs/kept", &|tree| trees.contains(tree))
+    }
+
+    /// O que mudou de uma foto para a outra, em ordem de caminho.
+    pub fn compare(&self, from: &Snapshot, to: &Snapshot) -> Result<Vec<FileChange>> {
+        let raw = self.run(
+            &[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--numstat",
+                "--no-renames",
+                &from.tree,
+                &to.tree,
+            ],
+            None,
+        )?;
+        let large: BTreeSet<String> = large_changes(from, to).into_iter().collect();
+        let mut files: Vec<FileChange> = nul_paths(&raw)
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let (added, removed) = (parts.next()?.to_string(), parts.next()?.to_string());
+                let path = parts.next()?.to_string();
+                Some(FileChange {
+                    too_large: large.contains(&path),
+                    binary: added == "-",
+                    added: added.parse().unwrap_or(0),
+                    removed: removed.parse().unwrap_or(0),
+                    path,
+                })
+            })
+            .collect();
+        for path in large {
+            if !files.iter().any(|f| f.path == path) {
+                files.push(FileChange {
+                    path,
+                    added: 0,
+                    removed: 0,
+                    binary: true,
+                    too_large: true,
+                });
+            }
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    }
+
+    /// A diferença de um arquivo entre duas fotos.
+    pub fn file_diff(&self, from: &Snapshot, to: &Snapshot, path: &str) -> Result<FileDiff> {
+        let file = PlanFile {
+            path: path.to_string(),
+            action: Action::Restore,
+            shared: None,
+            now: self.blob_in(&from.tree, path)?,
+            target: self.blob_in(&to.tree, path)?,
+        };
+        self.preview(&file)
+    }
+
+    /// Mostra o que acontece ao trazer para esta pasta o que mudou de `from` para `to` em outra
+    /// worktree. [`UndoRepo::undo`] aplica, com as mesmas garantias de um desfazer, e o
+    /// resultado entra na lista de pedidos para poder ser desfeito.
+    pub fn plan_carry(
+        &self,
+        session: Uuid,
+        agent: &str,
+        title: &str,
+        from: &Snapshot,
+        to: &Snapshot,
+    ) -> Result<Plan> {
+        let lock = lock_for(&self.dir);
+        let _held = hold(&lock);
+        // Trazer é um desfazer ao contrário: sai o de partida, entra o resultado.
+        let record = Record {
+            id: Uuid::new_v4(),
+            session,
+            agent: agent.to_string(),
+            title: Some(clean_title(title)),
+            before: to.clone(),
+            after: Some(from.clone()),
+            saved_by_user: BTreeSet::new(),
+            interrupted: false,
+            undo_of: None,
+        };
+        let mut plan = self.plan_record(record, &[])?;
+        for file in &mut plan.files {
+            file.shared = None;
+            if file.action == Action::Blocked(Blocked::ChangedLater) {
+                self.carry_other_endings(file, from, to)?;
+            }
+        }
+        Ok(Plan {
+            committed: false,
+            other_branch: None,
+            carry: true,
+            ..plan
+        })
+    }
+
+    /// Uma worktree nova pode nascer com outras quebras de linha (`core.autocrlf`): o arquivo
+    /// parece mudado em todas as linhas. Refaz a conta com as da pasta principal.
+    fn carry_other_endings(
+        &self,
+        file: &mut PlanFile,
+        from: &Snapshot,
+        to: &Snapshot,
+    ) -> Result<()> {
+        let (Some(now), Some(start), Some(end)) = (
+            file.now.clone(),
+            self.blob_in(&from.tree, &file.path)?,
+            self.blob_in(&to.tree, &file.path)?,
+        ) else {
+            return Ok(());
+        };
+        let read = |b: &Blob| Ok::<_, UndoError>(self.blob(&b.oid)?.filter(|t| is_text(t)));
+        let (Some(now_text), Some(start_text), Some(end_text)) =
+            (read(&now)?, read(&start)?, read(&end)?)
+        else {
+            return Ok(());
+        };
+        let crlf = |text: &[u8]| text.windows(2).any(|w| w == b"\r\n");
+        if crlf(&now_text) == crlf(&start_text) {
+            return Ok(());
+        }
+        let like_now = |text: &[u8]| {
+            let mut lf = Vec::with_capacity(text.len());
+            for (i, byte) in text.iter().enumerate() {
+                if !(*byte == b'\r' && text.get(i + 1) == Some(&b'\n')) {
+                    if *byte == b'\n' && crlf(&now_text) {
+                        lf.push(b'\r');
+                    }
+                    lf.push(*byte);
+                }
+            }
+            lf
+        };
+        let store = |text: Vec<u8>, mode: &str| {
+            let oid = self.run(
+                &["hash-object", "-w", "--no-filters", "--stdin"],
+                Some(&text),
+            )?;
+            Ok::<_, UndoError>(Blob {
+                mode: mode.to_string(),
+                oid: self::text(oid),
+            })
+        };
+        let start = store(like_now(&start_text), &start.mode)?;
+        let end = store(like_now(&end_text), &end.mode)?;
+        if now.oid == start.oid {
+            file.action = Action::Restore;
+            file.target = Some(end);
+        } else if let Some(merged) = self.merge(&now, &start, &end)? {
+            file.action = Action::Merge;
+            file.target = Some(merged);
+        }
+        Ok(())
     }
 
     fn blob_in(&self, tree: &str, path: &str) -> Result<Option<Blob>> {
@@ -1176,6 +1396,20 @@ impl UndoRepo {
         }
     }
 
+    /// Apaga as referências de `namespace` cuja árvore não está em uso.
+    fn drop_refs(&self, namespace: &str, used: &dyn Fn(&str) -> bool) -> Result<()> {
+        let refs = text(self.run(&["for-each-ref", "--format=%(refname)", namespace], None)?);
+        let gone: String = refs
+            .lines()
+            .filter(|r| r.rsplit('/').next().is_some_and(|tree| !used(tree)))
+            .map(|r| format!("delete {r}\n"))
+            .collect();
+        if !gone.is_empty() {
+            self.run(&["update-ref", "--stdin"], Some(gone.as_bytes()))?;
+        }
+        Ok(())
+    }
+
     fn drop_unused(&self, records: &[Record]) -> Result<()> {
         let used: BTreeSet<&str> = records
             .iter()
@@ -1183,19 +1417,7 @@ impl UndoRepo {
             .flatten()
             .map(|s| s.tree.as_str())
             .collect();
-        let refs = text(self.run(&["for-each-ref", "--format=%(refname)", "refs/undo"], None)?);
-        let gone: String = refs
-            .lines()
-            .filter(|r| {
-                r.rsplit('/')
-                    .next()
-                    .is_some_and(|tree| !used.contains(tree))
-            })
-            .map(|r| format!("delete {r}\n"))
-            .collect();
-        if !gone.is_empty() {
-            self.run(&["update-ref", "--stdin"], Some(gone.as_bytes()))?;
-        }
+        self.drop_refs("refs/undo", &|tree| used.contains(tree))?;
         self.run(&["repack", "-a", "-d", "-l", "-q"], None)?;
         self.run(&["prune", "--expire=1.hour.ago"], None)?;
         Ok(())
@@ -1350,6 +1572,21 @@ fn write_disk(path: &Path, mode: &str, bytes: &[u8], exists: bool) -> io::Result
         let _ = std::fs::remove_file(&temp);
     }
     result
+}
+
+/// Nome da ação ao trazer o resultado de outra worktree ([`UndoRepo::plan_carry`]).
+pub fn carry_label(action: &Action) -> String {
+    match action {
+        Action::Restore => tr("muda").to_string(),
+        Action::Remove => tr("sai").to_string(),
+        Action::Recreate => tr("arquivo novo").to_string(),
+        Action::Merge => tr("junta com o que você mudou").to_string(),
+        Action::Blocked(Blocked::ChangedLater) => {
+            tr("você mudou as mesmas linhas: fica como está").to_string()
+        }
+        Action::Blocked(Blocked::Gone) => tr("não está mais guardado: fica como está").to_string(),
+        Action::Blocked(Blocked::TooLarge) => action_label(action),
+    }
 }
 
 /// Nome da ação para a lista de arquivos.

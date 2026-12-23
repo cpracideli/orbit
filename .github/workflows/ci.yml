@@ -110,8 +110,8 @@ jobs:
 
       # Desfazer um pedido troca e apaga arquivos da pessoa: arquivo preso por outro programa,
       # CRLF e caminho longo so existem aqui.
-      - name: Test undoing a request on Windows
-        run: cargo test --package orbit-core request_undo
+      - name: Test undoing a request and removing worktrees on Windows
+        run: cargo test --package orbit-core -- request_undo agent_race
 
       - name: Build release binary
         run: cargo build --release --package orbit --features browser

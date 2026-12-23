@@ -180,4 +180,14 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("mudou depois, nas mesmas linhas: fica como está", "changed later on the same lines: left as is"),
     ("passa de {mb} MB: fica como está", "over {mb} MB: left as is"),
     ("o conteúdo de antes não está mais guardado: fica como está", "the earlier content is no longer saved: left as is"),
+    // Vários agentes na mesma tarefa
+    ("muda", "changes"),
+    ("sai", "removed"),
+    ("arquivo novo", "new file"),
+    ("junta com o que você mudou", "merged with your changes"),
+    ("você mudou as mesmas linhas: fica como está", "you changed the same lines: left as is"),
+    ("não está mais guardado: fica como está", "no longer saved: left as is"),
+    ("Escolha de 2 a 5 agentes e escreva a tarefa", "Choose 2 to 5 agents and write the task"),
+    ("a worktree ficou em {path}", "the worktree was left at {path}"),
+    ("{path} está em uso por outro programa", "{path} is in use by another program"),
 ];
