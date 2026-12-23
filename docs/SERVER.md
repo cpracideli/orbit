@@ -79,10 +79,19 @@ Os agentes rodam como o usuário `orbit`, sem tela (login via link/conta ou API)
 
 ```bash
 sudo -iu orbit
+export CLAUDE_CONFIG_DIR=$HOME/.claude   # a mesma pasta do serviço (passo 5)
 claude login   # abre URL para autenticar no navegador do seu PC
 codex login
 agy auth login
 exit
+```
+
+O serviço só grava em `~/.claude`, não em `~/.claude.json`. Sem o `CLAUDE_CONFIG_DIR`, o Claude Code
+pergunta se confia na pasta toda vez que abre, e a fila de pedidos espera essa resposta. Se você já
+tinha feito o login sem ele, copie o arquivo uma vez:
+
+```bash
+sudo -u orbit cp /home/orbit/.claude.json /home/orbit/.claude/.claude.json
 ```
 
 ### 5. Instalar e iniciar o serviço `systemd`
