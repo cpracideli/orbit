@@ -681,7 +681,11 @@ mod tests {
         let ask = permission("mcp__github__create_issue", json!({"title": "Oi"}));
         assert_eq!(ask.summary, "github: create_issue");
         assert!(ask.detail.contains("\"title\": \"Oi\""));
+        assert_eq!(wants(&ask), "quer usar github: create_issue");
+    }
 
+    #[test]
+    fn plain_tools_say_what_they_touch_instead_of_showing_json() {
         let ask = permission("Read", json!({"file_path": "/casa/README.md"}));
         assert_eq!(ask.summary, "/casa/README.md");
         assert!(ask.summary_is_all());
@@ -695,7 +699,6 @@ mod tests {
         let ask = permission("Read", json!({"file_path": "/a\nlimit: 1"}));
         assert_eq!(ask.summary, "Read");
         assert!(ask.detail.contains("\\n"));
-        assert_eq!(wants(&ask), "quer usar github: create_issue");
     }
 
     #[test]
