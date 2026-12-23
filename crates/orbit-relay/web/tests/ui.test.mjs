@@ -77,6 +77,15 @@ test("relativeTime is compact and pt-BR", () => {
   assert.equal(relativeTime(null, now), "");
 });
 
+test("the time until a quota reset points ahead", () => {
+  const now = Date.parse("2026-12-22T12:00:00Z");
+  assert.equal(timeUntil(now + 25 * 60_000, now), "em 25 min");
+  assert.equal(timeUntil(now + 3 * 3_600_000, now), "em 3 h");
+  assert.equal(timeUntil(now + 5 * 86_400_000, now), "em 5 dias");
+  assert.equal(timeUntil(now - 60_000, now), "agora");
+  assert.equal(timeUntil(Number.NaN, now), "");
+});
+
 test("flattenSessions puts attention first and keeps order otherwise", () => {
   const workspaces = [{ name: "a", path: "/w/a", sessions: [
     { id: "1", title: "one", kind: "shell", status: "idle" },
@@ -428,13 +437,4 @@ test("xterm theme follows the accent and the light/dark mode", () => {
       assert.match(theme[key], /^#[0-9A-F]{6}$/i);
     }
   }
-});
-
-test("the time until a quota reset points ahead", () => {
-  const now = Date.parse("2026-12-22T12:00:00Z");
-  assert.equal(timeUntil(now + 25 * 60_000, now), "em 25 min");
-  assert.equal(timeUntil(now + 3 * 3_600_000, now), "em 3 h");
-  assert.equal(timeUntil(now + 5 * 86_400_000, now), "em 5 dias");
-  assert.equal(timeUntil(now - 60_000, now), "agora");
-  assert.equal(timeUntil(Number.NaN, now), "");
 });
