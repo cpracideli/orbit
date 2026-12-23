@@ -41,6 +41,7 @@ import {
   cleanDesktopName,
   computeTerminalSize,
   connectionLabel,
+  offlineNotice,
   desktopOnlyAreas,
   extractPairingUrl,
   fitsRelayFrame,
@@ -101,6 +102,7 @@ const state = {
   outputBuffer: new Map(),
   lastAck: 0,
   lastHeard: 0,
+  offlineAt: Date.now(),
   receiveWindow: 32,
   term: new TerminalScreen(),
   decoder: outputDecoder(),
@@ -797,6 +799,7 @@ function dropSocket(socket) {
   state.pushRegistered = false;
   state.socket = null;
   state.session = null;
+  state.offlineAt = Date.now();
   return true;
 }
 
@@ -813,6 +816,8 @@ function disconnect() {
   const socket = state.socket;
   state.socket = null;
   state.session = null;
+  state.offlineAt = Date.now();
+  state.lastHeard = 0;
   state.reconnecting = false;
   state.pushRegistered = false;
   socket?.close();
@@ -2260,6 +2265,7 @@ function renderUsage() {
         <button class="circle-btn" data-action="usage-refresh" aria-label="${t("Atualizar uso")}">${icon("refresh", "icon-sm")}</button>
       </div>
     </header>
+    ${renderOffline()}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${content}
   </main>
@@ -2527,6 +2533,7 @@ function renderProject() {
       <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
       <span></span>
     </header>
+    ${renderOffline()}
     ${!readOnly() && workspace ? `<div class="activity-bar" role="group" aria-label="${t("Área do projeto")}">${tabBtn("sessions", t("Sessões"))}${tabBtn("files", t("Arquivos"))}${tabBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? tabBtn("graph", t("Grafo")) : ""}${tabBtn("notes", t("Notas"))}</div>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${content}
@@ -2542,6 +2549,24 @@ function renderHostPill() {
     <span>${escapeHtml(label)}</span>
     ${icon("chev-down", "icon-xs")}
   </button>`;
+}
+
+// Sem conexão, a tela continua com os últimos dados: diz isso e de quando eles são.
+function renderOffline() {
+  const notice = offlineNotice({
+    connected: connected(),
+    revoked: state.revoked,
+    name: state.desktop?.name,
+    lastHeard: state.lastHeard,
+    offlineAt: state.offlineAt,
+  });
+  if (!notice) return "";
+  // Já à vista: cada nova tentativa redesenha a tela, sem repetir a entrada.
+  const entry = notice.delay ? `style="animation-delay:${notice.delay}ms"` : 'style="animation:none"';
+  return `<div class="offline-strip" role="status" ${entry}>
+    <span class="copy"><strong>${escapeHtml(notice.title)}</strong>${notice.detail ? `<small>${escapeHtml(notice.detail)}</small>` : ""}</span>
+    ${notice.retry ? `<button class="button compact subtle" data-action="reconnect-now" ${state.busy ? "disabled" : ""}>${state.busy ? t("Tentando…") : t("Tentar agora")}</button>` : ""}
+  </div>`;
 }
 
 function renderHome() {
@@ -2570,6 +2595,7 @@ function renderHome() {
         <button class="circle-btn" data-action="refresh" aria-label="${t("Atualizar lista")}">${icon("refresh", "icon-sm")}</button>
       </div>
     </header>
+    ${renderOffline()}
     ${isServer ? `<p class="push-hint" style="margin:-12px 2px 14px">${t("Conectado ao Orbit Server")}</p>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${attention}
@@ -2833,7 +2859,7 @@ function renderTerminal() {
   const keyLabel = { "↑": t("Seta para cima"), "↓": t("Seta para baixo"), "Ctrl C": t("Interromper (Ctrl C)"), Enter: "Enter", Sim: t("Responder sim (y)"), "Não": t("Responder não (n)") };
   const subtitle = owner && owner.sessions.length > 1
     ? t("{0} · {1} abas", owner.name, owner.sessions.length)
-    : (connected() ? status.label : "Offline");
+    : status.label;
   const titleBlock = `<button class="term-switcher" data-open-sheet="tabs" aria-label="${t("Trocar aba do projeto")}">
     ${renderLeadDot(status.tone === "muted" ? "" : status.tone, running)}
     <span class="term-title"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small>${escapeHtml(subtitle)}</small></span>
@@ -2845,6 +2871,7 @@ function renderTerminal() {
       ${titleBlock}
       <button class="icon-button" data-action="menu" aria-label="${t("Mais opções")}" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
     </header>
+    ${renderOffline()}
     <div class="terminal-output" id="terminal-output" role="log" aria-label="${t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
     <button class="jump-bottom" id="jump-bottom" data-action="jump-bottom" aria-label="${t("Ir para o final")}" ${state.scrolledAway ? "" : "hidden"}>${icon("arrow-down", "icon-sm")}</button>
     ${state.error ? `<p class="notice" style="margin:0 16px 8px">${escapeHtml(state.error)}</p>` : ""}
@@ -2880,6 +2907,7 @@ function renderNewAgent() {
       <h1>${t("Agentes")}</h1>
       ${renderHostPill()}
     </header>
+    ${renderOffline()}
     <form class="agent-form" id="agent-form">
       ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
       <label>${t("Projeto")}<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
@@ -2991,6 +3019,7 @@ function renderWideShell() {
         <button class="ds-ws-act" data-open-sheet="palette" title="${t("Paleta (Alt+K)")}" aria-label="${t("Paleta rápida")}">${icon("zap", "icon-xs")}</button>
         <button class="ds-ws-act" data-action="refresh" title="${t("Atualizar")}" aria-label="${t("Atualizar")}">${icon("refresh", "icon-xs")}</button>
       </header>
+    ${renderOffline()}
       ${state.error ? `<p class="notice" style="margin:10px 14px 0" role="alert">${escapeHtml(state.error)}</p>` : ""}
       <div class="ds-body">${mainBody}</div>
     </section>
@@ -4141,6 +4170,7 @@ function bindEvents() {
     render();
   };
   $('[data-action="approvals-later"]')?.addEventListener("click", laterOrOpen(true));
+  $('[data-action="reconnect-now"]')?.addEventListener("click", reconnectSoon);
   $('[data-action="approvals-open"]')?.addEventListener("click", laterOrOpen(false));
   // Ver a aba de um pedido recolhe a folha, que cobriria o terminal.
   app.querySelectorAll("#approvals [data-session]").forEach((button) => {

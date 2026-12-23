@@ -1230,6 +1230,40 @@ test("phone shows the tests of each worktree and asks for a fix once", { timeout
   }
 });
 
+test("without a connection the screens say so and go live again when it is back", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').waitFor();
+    const strip = page.locator(".offline-strip");
+    assert.equal(await strip.count(), 0);
+
+    await context.setOffline(true);
+    relay.peer.close();
+    await strip.getByText(/^Sem conexão com /).waitFor();
+    await strip.getByText(/^A tela mostra o que havia às /).waitFor();
+    assert.equal(await strip.locator("button").count(), 1);
+    // The last data stays, and the terminal says it too.
+    await page.locator('[data-project="workspace-1"]').click();
+    await strip.waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "sem-conexao.png") });
+    await page.locator('[data-session="session-1"]').click();
+    await page.locator(".term .offline-strip").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "sem-conexao-terminal.png") });
+
+    await context.setOffline(false);
+    await strip.waitFor({ state: "detached" });
+    assert.ok(relay.received.filter((message) => message.type === "hello").length >= 2);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
 test("a computer without the queue shows no queue", { timeout: 60000 }, async () => {
   const relay = new MockRelay();
   relay.capabilities = ["uploads"];

@@ -191,6 +191,11 @@
     textarea.field { resize: vertical; }
 
     .notice { margin: 0 0 16px; padding: 11px 14px; border-radius: 12px; background: var(--err-soft); color: var(--err); font-size: 13.5px; font-weight: 500; }
+    .offline-strip { flex: none; margin: 0 0 16px; padding: 10px 10px 10px 14px; border-radius: 12px; background: var(--warn-soft); display: flex; align-items: center; gap: 12px; animation: fadeIn 160ms both; }
+    .offline-strip .copy { min-width: 0; flex: 1; }
+    .offline-strip strong { display: block; color: var(--warn-fg); font-size: 13.5px; font-weight: 600; }
+    .offline-strip small { display: block; margin-top: 2px; color: var(--fg-2); font-size: 12.5px; }
+    .term .offline-strip { margin: 8px 12px; }
     .label { margin: 0; color: var(--fg-3); font-size: 13px; font-weight: 600; }
 
     /* Toast */

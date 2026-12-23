@@ -1,6 +1,6 @@
 importScripts("./notices.js");
 
-const CACHE = "orbit-remote-shell-v31";
+const CACHE = "orbit-remote-shell-v32";
 const SHELL = [
   "./",
   "./index.html",

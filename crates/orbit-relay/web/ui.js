@@ -311,6 +311,22 @@ export function connectionLabel({ connected = false, reconnecting = false, revok
   return t("Sem conexão");
 }
 
+// A drop shorter than this (the phone waking up) shows nothing.
+const OFFLINE_GRACE_MS = 1500;
+
+// The strip that says the screen is no longer live: what is lost and from when the data is.
+// `null` while connected. `delay` is how long the strip still waits before it shows.
+export function offlineNotice({ connected = false, revoked = false, name = "", lastHeard = 0, offlineAt = 0, now = Date.now() } = {}) {
+  if (connected || !name) return null;
+  const at = lastHeard ? new Date(lastHeard).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  return {
+    title: revoked ? t("Este celular não tem mais acesso a {0}", name) : t("Sem conexão com {0}", name),
+    detail: at ? t("A tela mostra o que havia às {0}.", at) : "",
+    retry: !revoked,
+    delay: Math.max(0, OFFLINE_GRACE_MS - (now - offlineAt)),
+  };
+}
+
 // Line shown under a saved computer: the safety number and whether the user
 // already compared it with the desktop. A stored number that no longer matches
 // (new keys after pairing again) counts as not checked.

@@ -52,6 +52,7 @@ import {
   sessionViewMode,
   statusInfo,
   statusOf,
+  offlineNotice,
   subtaskStateInfo,
   terminalViewMode,
   themeMode,
@@ -118,6 +119,20 @@ test("an agent that finished is told apart from one that needs you", () => {
   assert.equal(project.attention, 1);
   assert.equal(project.finished, 1);
   assert.equal(projectSummary({ rows: [{}], attention: 0, running: 0, finished: 1 }), "1 terminal · 1 terminou");
+});
+
+test("the offline strip says what was lost and from when the screen is", () => {
+  const now = new Date(2026, 11, 23, 14, 32, 10).getTime();
+  assert.equal(offlineNotice({ connected: true, name: "PC" }), null);
+  assert.equal(offlineNotice({ connected: false }), null);
+  const dropped = offlineNotice({ name: "PC", lastHeard: now - 5000, offlineAt: now - 500, now });
+  assert.equal(dropped.title, "Sem conexão com PC");
+  assert.match(dropped.detail, /^A tela mostra o que havia às .*32/);
+  assert.equal(dropped.retry, true);
+  assert.equal(dropped.delay, 1000);
+  assert.equal(offlineNotice({ name: "PC", offlineAt: now - 60_000, now }).delay, 0);
+  assert.equal(offlineNotice({ name: "PC" , now }).detail, "");
+  assert.equal(offlineNotice({ name: "PC", revoked: true, now }).retry, false);
 });
 
 test("groupByProject puts the ones that need you first and empty projects last", () => {
