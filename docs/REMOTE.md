@@ -359,6 +359,33 @@ chave continua no fragmento (`#`), que nunca vai ao relay.
 - Só existe uma oferta de pareamento por vez: pedir um link cancela um QR
   aberto, e o contrário também.
 
+### Fotos e arquivos pelo celular
+
+O clipe ao lado do campo de mensagem, na aba de um terminal ou agente, abre a câmera, a galeria
+ou os arquivos do celular. Cada arquivo sobe na hora e fica acima do campo até você enviar a
+mensagem: o texto e os arquivos vão juntos para a aba.
+
+- **Num agente**, a foto entra na mensagem como imagem (testado com o Claude Code) e os outros
+  arquivos entram como caminho, que o agente lê. **Num shell**, os caminhos entram entre aspas no
+  comando; um arquivo sem texto só digita o caminho, sem Enter.
+- Enviar antes de o arquivo terminar segura a mensagem, que sai sozinha quando o último chega. Se
+  a conexão cair no meio, o envio continua de onde parou.
+- Até 6 arquivos por mensagem, de até 20 MB cada. Fotos grandes são reduzidas no celular (2400 px
+  no lado maior, JPEG) antes de subir.
+- O arquivo passa pelo mesmo canal cifrado das outras mensagens: o relay não vê conteúdo nem nome.
+- No computador ele só pode cair na pasta `uploads`, dentro da pasta de configuração do Orbit
+  (no `orbit-server`, dentro de `/var/lib/orbit-server`), com permissão só para o seu usuário. O
+  computador escolhe o nome (`data-hora-nome`); do nome enviado ficam só letras, números, `.`, `-`
+  e `_`. Os arquivos somem depois de 7 dias, ou antes se a pasta passar de 500 MB.
+- Convidados de um link de compartilhamento não enviam arquivos.
+- O botão aparece com o relay e o Orbit atualizados. O relay antigo já repassa os arquivos; ele só
+  não tem a tela nova.
+
+No protocolo, o host anuncia a capability `uploads`. O celular manda `upload_chunk` (96 KiB por
+parte, duas de cada vez) e o host responde `upload_progress` com quanto já tem; uma parte fora de
+ordem é ignorada, e uma parte vazia só pergunta de onde retomar. `input_with_files` cola o texto e
+os caminhos na sessão, sem Enter.
+
 ### Tela larga (desktop no navegador)
 
 A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop (v1) o terminal segue o tamanho da aba do computador. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.

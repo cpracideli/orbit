@@ -65,6 +65,8 @@ pub mod capabilities {
     pub const GIT: &str = "git";
     /// Host supports remote Obsidian notes (`ListNotes` / `ReadNote` / `SaveNote`).
     pub const NOTES: &str = "notes";
+    /// Host saves files sent by the client ([`super::RemoteMessage::UploadChunk`]).
+    pub const UPLOADS: &str = "uploads";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -78,9 +80,23 @@ pub mod error_codes {
     pub const WORKSPACE_NOT_FOUND: &str = "workspace_not_found";
     pub const APPROVAL_NOT_FOUND: &str = "approval_not_found";
     pub const INVALID_PAYLOAD: &str = "invalid_payload";
+    /// O arquivo de um `InputWithFiles` nao chegou inteiro ou ja foi esquecido.
+    pub const UPLOAD_NOT_FOUND: &str = "upload_not_found";
     pub const INTERNAL_ERROR: &str = "internal_error";
     /// O aparelho entrou por um link de compartilhamento: só lê uma aba.
     pub const READ_ONLY: &str = "read_only";
+}
+
+/// Reasons carried by [`RemoteMessage::UploadFailed`].
+pub mod upload_errors {
+    /// Empty, or over the host's limit.
+    pub const SIZE: &str = "size";
+    /// Too many files on the way at once.
+    pub const BUSY: &str = "busy";
+    /// The host could not write the file.
+    pub const DISK: &str = "disk";
+    /// The pieces do not add up.
+    pub const INVALID: &str = "invalid";
 }
 
 /// Kind of terminal session exposed over Orbit Remote.
@@ -340,6 +356,38 @@ pub enum RemoteMessage {
     AccessLogResult {
         #[serde(default)]
         entries: Vec<String>,
+    },
+    /// One piece of a file going from the phone to the host. The host picks the folder and the
+    /// final name; `name` is only a hint. A piece whose `offset` is not what the host has so
+    /// far is ignored and answered with the current [`RemoteMessage::UploadProgress`], so an
+    /// empty `data` asks where to resume after a dropped connection.
+    UploadChunk {
+        upload_id: String,
+        name: String,
+        /// Size of the whole file, in bytes.
+        size: u64,
+        offset: u64,
+        /// Standard base64.
+        #[serde(default)]
+        data: String,
+    },
+    /// How much of a file the host has; `done` once it is saved.
+    UploadProgress {
+        upload_id: String,
+        received: u64,
+        #[serde(default, skip_serializing_if = "is_false")]
+        done: bool,
+    },
+    /// The host gave up on a file. `code` is one of [`upload_errors`].
+    UploadFailed { upload_id: String, code: String },
+    /// Drop a file that was not used in a message yet.
+    UploadCancel { upload_id: String },
+    /// Type `text` and the paths of saved files into a session, as one paste and without Enter.
+    InputWithFiles {
+        session_id: String,
+        #[serde(default)]
+        text: String,
+        uploads: Vec<String>,
     },
     /// Request recent Orchestrator runs (newest first). `limit` defaults to
     /// 20 on the desktop and is capped at 50.

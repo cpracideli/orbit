@@ -19095,8 +19095,16 @@ impl OrbitApp {
         if !self.terminals.contains_key(&session_id) {
             return;
         }
+        let text = drop_paths::format_dropped_paths(paths, self.drop_shell_of(session_id));
+        if !text.is_empty() {
+            self.paste_into_terminal(session_id, &text);
+        }
+    }
+
+    /// Regras de aspas para escrever um caminho nesta sessão.
+    fn drop_shell_of(&self, session_id: SessionId) -> drop_paths::DropShell {
         let is_windows = cfg!(windows);
-        let shell = match self.session_ref(session_id) {
+        match self.session_ref(session_id) {
             Some(session) if session.kind == SessionKind::Agent => {
                 drop_paths::drop_shell_for_agent(is_windows)
             }
@@ -19110,10 +19118,6 @@ impl OrbitApp {
                     });
                 drop_paths::drop_shell_for_program(&program, is_windows)
             }
-        };
-        let text = drop_paths::format_dropped_paths(paths, shell);
-        if !text.is_empty() {
-            self.paste_into_terminal(session_id, &text);
         }
     }
 
@@ -25953,6 +25957,10 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             .unwrap_or_else(|| "Orbit Desktop".to_string())
     }
 
+    fn capabilities(&self) -> Vec<String> {
+        vec![orbit_core::remote::capabilities::UPLOADS.to_string()]
+    }
+
     fn workspaces(&self) -> Vec<orbit_core::remote::RemoteWorkspaceSummary> {
         orbit_host::remote::workspace_summaries(&self.app.workspaces, |id| {
             self.app
@@ -26003,6 +26011,40 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
 
     fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String> {
         self.app.start_remote_shell(workspace)
+    }
+
+    fn uploads_dir(&self) -> Option<PathBuf> {
+        Some(
+            self.app
+                .storage
+                .config_dir()
+                .join(orbit_host::uploads::UPLOADS_DIR),
+        )
+    }
+
+    fn paste_files(&mut self, id: SessionId, text: &str, files: &[PathBuf]) {
+        let shell = self.app.drop_shell_of(id);
+        let paths: Vec<String> = files
+            .iter()
+            .filter_map(|file| drop_paths::quote_path(file, shell))
+            .collect();
+        let mode = self
+            .app
+            .terminals
+            .get(&id)
+            .map(|term| term.emulator().mode())
+            .unwrap_or_default();
+        let own_lines = mode.contains(orbit_term::TermMode::BRACKETED_PASTE)
+            && self
+                .app
+                .session_ref(id)
+                .is_some_and(|session| session.kind == SessionKind::Agent);
+        let typed = orbit_host::uploads::typed_text(text, &paths, own_lines);
+        let mut bytes = encode_paste(&typed, mode);
+        if own_lines {
+            orbit_host::uploads::keep_line_feeds(&mut bytes);
+        }
+        self.write(id, &bytes);
     }
 
     fn available_agents(&self) -> Vec<AgentKind> {

@@ -7,6 +7,7 @@
 
 pub mod remote;
 pub mod spec;
+pub mod uploads;
 
 use std::collections::HashMap;
 
