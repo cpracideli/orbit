@@ -3,6 +3,7 @@ pub mod blocks;
 pub mod emulator;
 pub mod input;
 pub mod palette;
+pub mod reflow;
 pub mod search;
 
 pub use alacritty_terminal::grid::Scroll;

@@ -72,7 +72,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Ctrl Enter envia · Esc fecha", "Ctrl Enter sends · Esc closes"),
     ("Depende de", "Depends on"),
     ("Descreva a tarefa para o orquestrador", "Describe the task for the orchestrator"),
-    ("Descreva uma tarefa: o planejador divide em etapas e executa cada uma com o modelo adequado ao tier, em paralelo quando possivel.", "Describe a task: the planner splits it into steps and runs each one with the model that fits its tier, in parallel when possible."),
+    ("Descreva uma tarefa: o planejador divide em etapas e executa cada uma com o modelo adequado ao tier, em paralelo quando possível.", "Describe a task: the planner splits it into steps and runs each one with the model that fits its tier, in parallel when possible."),
     ("Diretório de trabalho: {path}", "Working directory: {path}"),
     ("Disponível", "Available"),
     ("Dividindo a tarefa em etapas...", "Splitting the task into steps..."),

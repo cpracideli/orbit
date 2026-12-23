@@ -1349,8 +1349,17 @@ fn draw_terminal(
                 let x = TERMINAL_LEFT_PADDING + col as f32 * cell_w;
                 let y = TERMINAL_PADDING + row_layout.row_y(row);
                 let font = appearance.font_for_style(bold, italic);
+                if draw_media_symbol(
+                    frame,
+                    &glyph,
+                    Point::new(x, y),
+                    appearance,
+                    rgb_to_color(fg),
+                ) {
+                    // Já desenhado, no tamanho da célula.
+                }
                 // Sem fonte ainda: a célula fica vazia até a busca em segundo plano responder.
-                if let Some((font, shaping)) = glyph_font::for_glyph(&glyph, font) {
+                else if let Some((font, shaping)) = glyph_font::for_glyph(&glyph, font) {
                     frame.fill_text(CanvasText {
                         content: glyph,
                         position: Point::new(x, y),
@@ -1788,6 +1797,8 @@ fn bar_target_block(
 
 /// Lines of output that stay visible before a finished block collapses the rest.
 const COLLAPSE_OUTPUT_AFTER_LINES: i64 = 8;
+/// Menos que isto não se recolhe: o "Mostrar mais" ocupa uma linha, e o clique não se paga.
+const COLLAPSE_MIN_HIDDEN_LINES: i64 = 3;
 /// Comfortable block gap; kept for tests (the live value comes from `DensityMetrics`).
 #[cfg(test)]
 const BLOCK_GAP_PX: f32 = crate::density::DensityMetrics::COMFORTABLE.block_pad_bottom
@@ -1983,7 +1994,7 @@ impl CollapsedOutput {
         }
         let start = block.output_start_line?;
         let end = block.output_end_line?;
-        if end.saturating_sub(start) <= COLLAPSE_OUTPUT_AFTER_LINES {
+        if end.saturating_sub(start) < COLLAPSE_OUTPUT_AFTER_LINES + COLLAPSE_MIN_HIDDEN_LINES {
             return None;
         }
         let disclosure_line = start + COLLAPSE_OUTPUT_AFTER_LINES;
@@ -2304,6 +2315,60 @@ impl BlockRowLayout {
     }
 }
 
+/// ⏸ ⏵ ⏺ e parecidos, que o Claude Code usa o tempo todo ("⏵⏵ accept edits on"). O terminal
+/// reserva uma célula para eles, e a fonte que os tem costuma ser a de emoji: colorida, de duas
+/// células, por cima do texto seguinte. Aqui saem como forma, na cor do texto. `false` para o
+/// resto e para quem pede o emoji (com o seletor U+FE0F).
+fn draw_media_symbol(
+    frame: &mut Frame,
+    glyph: &str,
+    at: Point,
+    appearance: TerminalAppearance,
+    color: Color,
+) -> bool {
+    let mut chars = glyph.chars();
+    let (Some(symbol), None) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    if !('\u{23F4}'..='\u{23FA}').contains(&symbol) {
+        return false;
+    }
+    let side = (appearance.cell_width * 0.92).min(appearance.cell_height * 0.6);
+    let center = Point::new(
+        at.x + appearance.cell_width / 2.0,
+        at.y + appearance.cell_height / 2.0,
+    );
+    let half = side / 2.0;
+    let corner = |dx: f32, dy: f32| Point::new(center.x + dx * half, center.y + dy * half);
+    let triangle = |points: [(f32, f32); 3]| {
+        Path::new(|b| {
+            b.move_to(corner(points[0].0, points[0].1));
+            b.line_to(corner(points[1].0, points[1].1));
+            b.line_to(corner(points[2].0, points[2].1));
+            b.close();
+        })
+    };
+    match symbol {
+        '\u{23F4}' => frame.fill(&triangle([(0.8, -1.0), (0.8, 1.0), (-0.9, 0.0)]), color),
+        '\u{23F5}' => frame.fill(&triangle([(-0.8, -1.0), (-0.8, 1.0), (0.9, 0.0)]), color),
+        '\u{23F6}' => frame.fill(&triangle([(-1.0, 0.8), (1.0, 0.8), (0.0, -0.9)]), color),
+        '\u{23F7}' => frame.fill(&triangle([(-1.0, -0.8), (1.0, -0.8), (0.0, 0.9)]), color),
+        '\u{23F8}' => {
+            let bar = Size::new(side * 0.3, side * 1.1);
+            for x in [center.x - side * 0.4, center.x + side * 0.1] {
+                frame.fill_rectangle(Point::new(x, center.y - bar.height / 2.0), bar, color);
+            }
+        }
+        '\u{23F9}' => frame.fill_rectangle(
+            corner(-0.85, -0.85),
+            Size::new(side * 0.85, side * 0.85),
+            color,
+        ),
+        _ => frame.fill(&Path::circle(center, half * 0.85), color),
+    }
+    true
+}
+
 fn draw_block_underlay(
     frame: &mut Frame,
     session: &TerminalSession,
@@ -2493,6 +2558,22 @@ fn draw_block_overlay(
         };
         let right = size.width - TERMINAL_PADDING;
         let text_w = content.chars().count() as f32 * meta_size * 0.6;
+        let running = matches!(block.status, BlockStatus::Running | BlockStatus::Pending);
+        // Um comando comprido chega até aqui: o tempo ganha um fundo em vez de sair por cima dele.
+        let marks = if block.bookmarked { 18.0 } else { 0.0 } + if running { 20.0 } else { 0.0 };
+        let meta_left = right - text_w - marks - 8.0;
+        let first_col = ((meta_left - TERMINAL_LEFT_PADDING) / appearance.cell_width).floor();
+        let header_line = block_visual_span(block, session.emulator().cursor_abs_line()).0;
+        if session
+            .emulator()
+            .line_has_content_from(header_line, first_col.max(0.0) as usize)
+        {
+            frame.fill_rectangle(
+                Point::new(meta_left, visible.y_top),
+                Size::new(size.width - meta_left, appearance.cell_height),
+                rgb_to_color(appearance.palette().default_bg),
+            );
+        }
         if block.bookmarked {
             let running = matches!(block.status, BlockStatus::Running | BlockStatus::Pending);
             let offset = if running { 30.0 } else { 12.0 };
