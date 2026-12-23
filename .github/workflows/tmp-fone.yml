@@ -23,8 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [desktop, server]
-        parte: ["1", "2"]
+        host: [server]
+        parte: ["2"]
         engine: [chromium, webkit]
         sand: ["", "1"]
         exclude: [{parte: "1", sand: "1"}, {engine: webkit, sand: "1"}, {host: desktop, sand: "1"}]
