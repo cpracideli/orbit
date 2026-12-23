@@ -17,8 +17,11 @@ mod first_run;
 mod floating;
 mod launch_configs;
 mod prompt_chips;
+mod send_comments;
+mod spend;
 mod suggestions;
 mod vertical_tabs;
+mod worktree_settings;
 
 use chrono::{DateTime, Utc};
 use iced::event::{self, Event};
@@ -442,9 +445,21 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
+            label: "Avisar gasto de",
+            description: "Aviso antes de um agente passar de um valor em dólares.",
+            keywords: "gasto custo custos aviso alerta limite valor dolar dolares usd orcamento budget",
+        },
+        E {
+            section: G,
             label: "Variáveis de ambiente",
             description: "Perfis de variáveis para terminais e agentes, como o Microsoft Foundry.",
             keywords: "ambiente variaveis env environment perfil profile foundry azure anthropic chave api key segredo",
+        },
+        E {
+            section: G,
+            label: "Worktrees novas",
+            description: "Arquivos copiados e comando que roda numa worktree nova deste projeto.",
+            keywords: "worktree isolar agente branch copiar env dependencias preparo setup npm install",
         },
         E {
             section: G,
@@ -710,7 +725,12 @@ pub enum Message {
     AgentPickerMoveSelection(isize),
     AgentPickerLaunchSelected,
     AgentPickerToggleIsolation,
-    IsolatedAgentReady(AgentKind, Result<IsolatedStart, String>),
+    /// Worktree criada e com os arquivos copiados; falta o comando de preparo, se houver.
+    IsolatedAgentReady(
+        AgentKind,
+        Result<(IsolatedStart, Vec<String>), String>,
+        Option<String>,
+    ),
     LaunchAgent(AgentKind),
     AgentStatusTick,
     AgentUsageTick,
@@ -719,6 +739,8 @@ pub enum Message {
     Costs(costs_panel::Msg),
     CostsOpen,
     CostsSettings(costs_panel::SettingsMsg),
+    /// Cartão do aviso de gasto.
+    Spend(spend::Msg),
     /// Botão do microfone pressionado (ou clicado) na aba de agente ativa.
     VoicePress,
     /// Botão do microfone solto, ou o mouse saiu dele.
@@ -876,6 +898,7 @@ pub enum Message {
     SettingsNotesTemplate(crate::notes_panel::TemplateChoice),
     SshSettings(ssh_settings::SshSettingsMsg),
     EnvSettings(env_settings::EnvSettingsMsg),
+    WorktreeSettings(worktree_settings::WorktreeMsg),
     SettingsAddVault,
     SettingsPickVaultFolder,
     AgentsSettings(agents_settings::Msg),
@@ -1170,6 +1193,8 @@ pub struct OrbitApp {
     usage_readers: HashMap<SessionId, UsageReader>,
     /// Histórico de custos do Claude e últimos limites da assinatura (`usage-history.json`).
     usage_history: UsageHistory,
+    /// Aviso de gasto por agente: etapas já avisadas e cartões na tela.
+    spend: spend::SpendState,
     /// Forma de cobrança de cada aba do Claude, pelas variáveis de ambiente ao abrir.
     session_billing: HashMap<SessionId, Billing>,
     costs: CostsPanel,
@@ -1252,6 +1277,7 @@ pub struct OrbitApp {
     agent_picker_selected: usize,
     /// Abrir o agente do iniciador numa worktree própria.
     agent_picker_isolate: bool,
+    worktree_project: worktree_settings::WorktreeProject,
     pulse_phase: bool,
     settings_open: bool,
     orchestrator_menu_open: bool,
@@ -1449,6 +1475,7 @@ impl OrbitApp {
         let mut remote = RemoteState::load(storage.config_dir());
         let servers = crate::servers::ServersState::load(storage.config_dir());
         let usage_history = UsageHistory::load(&agent_costs::history_path(storage.config_dir()));
+        let spend = spend::SpendState::restored(config.usage.spend_alert(), &usage_history);
         // JSON de linhas de status de abas que sumiram há mais de um mês.
         agent_costs::prune_status_files(
             storage.config_dir(),
@@ -1736,6 +1763,7 @@ impl OrbitApp {
             remote_input: Default::default(),
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
+            spend,
             usage_history,
             session_billing: HashMap::new(),
             costs: CostsPanel::default(),
@@ -1793,6 +1821,7 @@ impl OrbitApp {
             agent_inbox_open: false,
             agent_picker_selected: initial_agent_sel,
             agent_picker_isolate: false,
+            worktree_project: Default::default(),
             pulse_phase: false,
             settings_open: false,
             orchestrator_menu_open: false,
@@ -3495,8 +3524,12 @@ impl OrbitApp {
             Message::AgentPickerToggleIsolation => {
                 self.agent_picker_isolate = !self.agent_picker_isolate;
             }
-            Message::IsolatedAgentReady(kind, result) => match result {
-                Ok(start) => {
+            Message::IsolatedAgentReady(kind, result, command) => match result {
+                Ok((start, files)) => {
+                    // Antes do agente, para a aba dele ficar na frente.
+                    if let Some(command) = &command {
+                        self.open_worktree_setup(start.isolation.worktree.clone(), command);
+                    }
                     if self.launch_agent_at(kind, Some(start.start_dir)).is_some() {
                         let iso = start.isolation;
                         self.block_notice = Some(trf(
@@ -3506,6 +3539,14 @@ impl OrbitApp {
                                 ("worktree", &iso.worktree.display()),
                             ],
                         ));
+                        if let Some(done) =
+                            worktree_settings::setup_notice(&files, command.as_deref())
+                        {
+                            if let Some(notice) = &mut self.block_notice {
+                                notice.push_str(". ");
+                                notice.push_str(&done);
+                            }
+                        }
                     }
                 }
                 Err(err) => {
@@ -3563,15 +3604,17 @@ impl OrbitApp {
                 if history_changed {
                     self.save_usage_history();
                 }
+                self.check_spend_alerts();
             }
             Message::Costs(msg) => return self.handle_costs(msg),
             Message::CostsOpen => return self.open_costs(),
+            Message::Spend(msg) => self.handle_spend(msg),
             Message::CostsSettings(msg) => {
                 if matches!(msg, costs_panel::SettingsMsg::Open) {
                     self.close_settings();
                     return self.open_costs();
                 }
-                if costs_panel::update_settings(&mut self.config.usage, msg) {
+                if costs_panel::update_settings(&mut self.costs, &mut self.config.usage, msg) {
                     self.persist_config();
                 }
             }
@@ -4328,6 +4371,7 @@ impl OrbitApp {
             }
             Message::SshSettings(msg) => return self.handle_ssh_settings(msg),
             Message::EnvSettings(msg) => return self.handle_env_settings(msg),
+            Message::WorktreeSettings(msg) => return self.handle_worktree_settings(msg),
             Message::SettingsVaultInputChanged(val) => {
                 self.settings_vault_input = val;
                 self.settings_vault_error = None;
@@ -4825,10 +4869,21 @@ impl OrbitApp {
                 self.open_new_tab_in_dir(SessionKind::Shell, path);
                 return Task::none();
             }
+            Message::GitView(git_view::Msg::Comment(msg)) => {
+                let root = self.git_view.root().map(Path::to_path_buf);
+                return self.diff_comment(root, msg);
+            }
+            Message::Git(git_panel::Msg::Comment(msg)) => {
+                let root = self.git.root().map(Path::to_path_buf);
+                return self.diff_comment(root, msg);
+            }
             Message::GitView(git_view::Msg::Tick) if self.git_view.needs_repo() => {
                 return self.sync_git_view();
             }
             Message::GitView(msg) => {
+                if matches!(msg, git_view::Msg::Tick) {
+                    self.refresh_comment_targets(self.git_view.root().map(Path::to_path_buf));
+                }
                 return self.git_view.update(msg).map(Message::GitView);
             }
             Message::Git(git_panel::Msg::OpenTerminal(path)) => {
@@ -4858,11 +4913,21 @@ impl OrbitApp {
                 return task.map(Message::Azure);
             }
             Message::Git(msg) => {
+                if matches!(msg, git_panel::Msg::Tick) {
+                    self.refresh_comment_targets(self.git.root().map(Path::to_path_buf));
+                }
                 if matches!(msg, git_panel::Msg::ToggleCollapseGenerated) {
                     self.config.git_collapse_generated = !self.config.git_collapse_generated;
                     self.persist_config();
                 }
-                let task = self.git.update(msg).map(Message::Git);
+                let setup = match (&msg, self.git.root()) {
+                    (
+                        git_panel::Msg::OpDone(Ok(git_panel::OpOutcome::WorktreeAdded(path))),
+                        Some(root),
+                    ) => self.finish_new_worktree(root.to_path_buf(), path.clone()),
+                    _ => Task::none(),
+                };
+                let task = Task::batch([self.git.update(msg).map(Message::Git), setup]);
                 if !self.git.is_open() {
                     self.sync_terminal_focus();
                 }
@@ -5968,6 +6033,7 @@ impl OrbitApp {
             let panel = self
                 .git
                 .view(
+                    &self.git_view.comments,
                     self.active_tokens,
                     self.appearance.font_for_style(false, false),
                 )
@@ -9499,6 +9565,9 @@ impl OrbitApp {
         if let Some(notifications) = self.view_agent_notifications() {
             overlay =
                 overlay.push(mouse_area(notifications).interaction(iced::mouse::Interaction::Idle));
+        }
+        if let Some(alerts) = self.view_spend_alerts() {
+            overlay = overlay.push(mouse_area(alerts).interaction(iced::mouse::Interaction::Idle));
         }
         overlay = overlay.push(vertical_space());
         if self.active_file_id().is_none() {
@@ -14627,7 +14696,9 @@ impl OrbitApp {
                     self.appearance.font_for_style(false, false),
                 )
                 .map(Message::AgentsSettings),
-                costs_panel::view_settings(&self.config.usage, tokens).map(Message::CostsSettings),
+                costs_panel::view_settings(&self.costs, &self.config.usage, tokens)
+                    .map(Message::CostsSettings),
+                self.view_worktree_settings(),
                 self.view_env_settings(),
             ]
             .spacing(16)
@@ -15232,9 +15303,14 @@ impl OrbitApp {
                 horizontal_rule(1).style(theme::subtle_rule),
                 list,
                 self.view_agent_isolation_toggle(),
-                horizontal_rule(1).style(theme::subtle_rule),
-                footer,
             ]
+            .push_maybe(
+                self.agent_picker_isolate
+                    .then(|| self.view_worktree_summary())
+                    .flatten(),
+            )
+            .push(horizontal_rule(1).style(theme::subtle_rule))
+            .push(footer)
             .spacing(10),
         )
         .padding(16)
@@ -16206,6 +16282,8 @@ impl OrbitApp {
         self.settings_vault_error = None;
         self.settings_query.clear();
         self.settings_open = true;
+        self.costs.reset_amount_input();
+        self.refresh_worktree_project();
         self.sync_terminal_focus();
         text_input::focus(text_input::Id::new(settings_ui::SEARCH_INPUT_ID))
     }
@@ -19936,6 +20014,7 @@ impl OrbitApp {
         }
         self.settings_open = false;
         self.rescan_agents();
+        self.refresh_worktree_project();
         self.agent_picker_open = true;
         self.sync_terminal_focus();
     }
@@ -20110,15 +20189,24 @@ impl OrbitApp {
         self.agent_picker_open = false;
         self.block_notice = Some(tr("Criando a worktree do agente").to_string());
         self.sync_terminal_focus();
+        let setup = self.worktree_setup_for(&cwd);
+        let command = setup.command().map(str::to_string);
         Task::perform(
             git_panel::run_blocking(move || {
-                agent_worktree::prepare(&cwd, kind, &agent_worktree::random_suffix())
-                    .map_err(|e| e.to_string())
+                let start = agent_worktree::prepare(&cwd, kind, &agent_worktree::random_suffix())
+                    .map_err(|e| e.to_string())?;
+                let files = orbit_core::worktree_setup::copy_files(
+                    &start.isolation.repo_root,
+                    &start.isolation.worktree,
+                    setup.copy_text(),
+                );
+                Ok((start, files))
             }),
             move |result| {
                 Message::IsolatedAgentReady(
                     kind,
                     result.unwrap_or_else(|| Err(tr("o git não respondeu").to_string())),
+                    command.clone(),
                 )
             },
         )
@@ -20484,6 +20572,19 @@ impl OrbitApp {
     fn flush_pending_agent_input(&mut self) {
         if self.pending_agent_input.is_empty() {
             return;
+        }
+        // Com uma pergunta na tela (confiar na pasta, por exemplo), o Enter do texto responderia
+        // a ela: espera a pessoa responder e o agente desenhar a tela de novo.
+        let asking = self
+            .pending_agent_input
+            .keys()
+            .copied()
+            .filter(|sid| self.agent_asks_choice(*sid))
+            .collect::<Vec<_>>();
+        for sid in asking {
+            if let Some((_, queued_at)) = self.pending_agent_input.get_mut(&sid) {
+                *queued_at = Instant::now();
+            }
         }
         let ready = self
             .pending_agent_input
