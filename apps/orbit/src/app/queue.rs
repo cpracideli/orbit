@@ -56,7 +56,7 @@ impl OrbitApp {
         self.sync_terminal_focus();
     }
 
-    fn save_queue(&mut self) {
+    pub(super) fn save_queue(&mut self) {
         if let Err(err) = self.queue.list.save(self.storage.config_dir()) {
             self.block_notice = Some(trf(
                 "Não foi possível guardar a fila: {err}",
@@ -295,7 +295,7 @@ impl OrbitApp {
     }
 
     /// O que impede o agente de receber um pedido agora.
-    fn agent_hold(&self, session: SessionId) -> Option<Hold> {
+    pub(super) fn agent_hold(&self, session: SessionId) -> Option<Hold> {
         let tracker = self.agent_trackers.get(&session)?;
         if self.approvals.pending.first_of(session).is_some()
             || self.session_credential_prompt(session).is_some()
