@@ -1,12 +1,14 @@
 // Pure helpers for the mobile UI (no DOM access, covered by tests/ui.test.mjs).
 
+import { t } from "./i18n.js";
+
 const STATUS = {
-  idle: { label: "Ocioso", tone: "muted", attention: false },
-  running: { label: "Rodando", tone: "accent", attention: false },
-  awaiting_input: { label: "Precisa de você", tone: "warn", attention: true },
-  awaiting_approval: { label: "Pede permissão", tone: "warn", attention: true },
-  done: { label: "Concluído", tone: "ok", attention: false },
-  error: { label: "Erro", tone: "err", attention: false },
+  idle: { label: t("Ocioso"), tone: "muted", attention: false },
+  running: { label: t("Rodando"), tone: "accent", attention: false },
+  awaiting_input: { label: t("Precisa de você"), tone: "warn", attention: true },
+  awaiting_approval: { label: t("Pede permissão"), tone: "warn", attention: true },
+  done: { label: t("Concluído"), tone: "ok", attention: false },
+  error: { label: t("Erro"), tone: "err", attention: false },
 };
 
 export function statusInfo(status) {
@@ -21,24 +23,24 @@ export function folderName(path = "") {
 export function relativeTime(then, now = Date.now()) {
   if (!Number.isFinite(then)) return "";
   const seconds = Math.max(0, Math.round((now - then) / 1000));
-  if (seconds < 45) return "agora";
+  if (seconds < 45) return t("agora");
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `${hours} h`;
   const days = Math.round(hours / 24);
-  return days === 1 ? "ontem" : `${days} d`;
+  return days === 1 ? t("ontem") : `${days} d`;
 }
 
 // How long until a moment ahead, such as a quota reset ("em 3 h").
 export function timeUntil(then, now = Date.now()) {
   if (!Number.isFinite(then)) return "";
   const minutes = Math.ceil((then - now) / 60_000);
-  if (minutes <= 0) return "agora";
-  if (minutes < 60) return `em ${minutes} min`;
+  if (minutes <= 0) return t("agora");
+  if (minutes < 60) return t("em {0} min", minutes);
   const hours = Math.round(minutes / 60);
-  if (hours < 48) return `em ${hours} h`;
-  return `em ${Math.round(hours / 24)} dias`;
+  if (hours < 48) return t("em {0} h", hours);
+  return t("em {0} dias", Math.round(hours / 24));
 }
 
 // Flattens workspaces into one row per session, attention first (stable).
@@ -78,7 +80,7 @@ export function groupByProject(workspaces = [], statuses = new Map(), activity =
     const times = rows.map((row) => row.at).filter(Number.isFinite);
     return {
       id: String(workspace.id ?? index),
-      name: workspace.name || folderName(workspace.path) || "Projeto",
+      name: workspace.name || folderName(workspace.path) || t("Projeto"),
       path: workspace.path ?? "",
       rows,
       attention,
@@ -97,12 +99,12 @@ export function groupByProject(workspaces = [], statuses = new Map(), activity =
 // One-line summary under a project's name: "3 terminais · 1 precisa de você".
 export function projectSummary(project = {}) {
   const total = project.rows?.length ?? 0;
-  if (!total) return "Nenhum terminal aberto";
-  const parts = [`${total} ${total === 1 ? "terminal" : "terminais"}`];
+  if (!total) return t("Nenhum terminal aberto");
+  const parts = [total === 1 ? t("1 terminal") : t("{0} terminais", total)];
   if (project.attention) {
-    parts.push(`${project.attention} ${project.attention === 1 ? "precisa" : "precisam"} de você`);
+    parts.push(project.attention === 1 ? t("1 precisa de você") : t("{0} precisam de você", project.attention));
   } else if (project.running) {
-    parts.push(`${project.running} rodando`);
+    parts.push(t("{0} rodando", project.running));
   }
   return parts.join(" · ");
 }
@@ -168,20 +170,20 @@ export function parseBlocks(text = "", limit = 300) {
 // Orchestrator graph ------------------------------------------------------
 
 const RUN_STATUS = {
-  ok: { label: "Concluída", tone: "ok" },
-  failed: { label: "Falhou", tone: "err" },
-  stopped: { label: "Parada", tone: "muted" },
+  ok: { label: t("Concluída"), tone: "ok" },
+  failed: { label: t("Falhou"), tone: "err" },
+  stopped: { label: t("Parada"), tone: "muted" },
 };
 
 const SUBTASK_STATE = {
-  pending: { label: "Pendente", tone: "muted" },
-  running: { label: "Rodando", tone: "accent" },
-  done: { label: "Concluída", tone: "ok" },
-  failed: { label: "Falhou", tone: "err" },
-  skipped: { label: "Pulada", tone: "muted" },
+  pending: { label: t("Pendente"), tone: "muted" },
+  running: { label: t("Rodando"), tone: "accent" },
+  done: { label: t("Concluída"), tone: "ok" },
+  failed: { label: t("Falhou"), tone: "err" },
+  skipped: { label: t("Pulada"), tone: "muted" },
 };
 
-const TIER_LABEL = { light: "Leve", standard: "Padrão", heavy: "Pesado" };
+const TIER_LABEL = { light: t("Leve"), standard: t("Padrão"), heavy: t("Pesado") };
 
 export function subtaskStateInfo(state) {
   return SUBTASK_STATE[state] ?? SUBTASK_STATE.pending;
@@ -196,7 +198,7 @@ export function tierLabel(tier) {
 export function runStatusInfo(run = {}) {
   const subtasks = run.subtasks ?? [];
   if (!run.stopped && !run.finished_at && subtasks.some((task) => task.state === "running" || task.state === "pending")) {
-    return { label: "Rodando", tone: "accent", running: true };
+    return { label: t("Rodando"), tone: "accent", running: true };
   }
   return { ...(RUN_STATUS[run.status] ?? RUN_STATUS.failed), running: false };
 }
@@ -286,10 +288,10 @@ export function pickAutoDesktop(desktops = [], lastId = null) {
 
 /** Status line under the computer name: connected, reconnecting or offline. */
 export function connectionLabel({ connected = false, reconnecting = false, revoked = false } = {}) {
-  if (connected) return "Conectado";
-  if (revoked) return "Acesso revogado no desktop";
-  if (reconnecting) return "Reconectando…";
-  return "Sem conexão";
+  if (connected) return t("Conectado");
+  if (revoked) return t("Acesso revogado no desktop");
+  if (reconnecting) return t("Reconectando…");
+  return t("Sem conexão");
 }
 
 // Line shown under a saved computer: the safety number and whether the user
@@ -298,7 +300,7 @@ export function connectionLabel({ connected = false, reconnecting = false, revok
 export function safetyLine(number, verifiedNumber) {
   if (!number) return { text: "", verified: false };
   const verified = Boolean(verifiedNumber) && verifiedNumber === number;
-  return { text: verified ? `${number} · conferido` : number, verified };
+  return { text: verified ? t("{0} · conferido", number) : number, verified };
 }
 
 export const MAX_DESKTOP_NAME = 40;
@@ -332,9 +334,9 @@ export function terminalViewMode(value) {
 export const DEFAULT_SNIPPETS = [
   { label: "Git status", command: "git status -sb" },
   { label: "Git diff", command: "git diff --stat" },
-  { label: "Status do agente", command: "/status" },
-  { label: "Compactar contexto", command: "/compact" },
-  { label: "Limpar terminal", command: "clear" },
+  { label: t("Status do agente"), command: "/status" },
+  { label: t("Compactar contexto"), command: "/compact" },
+  { label: t("Limpar terminal"), command: "clear" },
 ];
 
 export const MAX_SNIPPETS = 24;
@@ -375,7 +377,7 @@ export function sessionProject(workspaces = [], sessionId = null) {
     if (sessions.some((item) => item.id === sessionId)) {
       return {
         id: String(workspace.id ?? ""),
-        name: workspace.name || folderName(workspace.path) || "Projeto",
+        name: workspace.name || folderName(workspace.path) || t("Projeto"),
         path: workspace.path ?? "",
         sessions,
       };

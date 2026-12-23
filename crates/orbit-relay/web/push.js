@@ -1,6 +1,8 @@
 // Web Push helpers for the Orbit Remote PWA. Pure functions (no DOM access
 // beyond the objects passed in) so they can be unit-tested under Node.
 
+import { t } from "./i18n.js";
+
 /** True when this browser can subscribe to Web Push. */
 export function pushSupported(win) {
   return Boolean(
@@ -44,7 +46,7 @@ export function registerFrame(subscription) {
   const json = typeof subscription.toJSON === "function" ? subscription.toJSON() : subscription;
   const keys = json.keys ?? {};
   if (!json.endpoint || !keys.p256dh || !keys.auth) {
-    throw new Error("Inscrição push incompleta.");
+    throw new Error(t("Inscrição push incompleta."));
   }
   return {
     type: "register_push",

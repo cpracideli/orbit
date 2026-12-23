@@ -1,12 +1,14 @@
 importScripts("./notices.js");
 
-const CACHE = "orbit-remote-shell-v20";
+const CACHE = "orbit-remote-shell-v21";
 const SHELL = [
   "./",
   "./index.html",
   "./app.js",
   "./approvals.js",
   "./crypto.js",
+  "./en.js",
+  "./i18n.js",
   "./notices.js",
   "./push.js",
   "./ui.js",
@@ -106,8 +108,10 @@ self.addEventListener("push", (event) => {
   } catch {
     // Unknown payload: the generic notice is still true.
   }
-  const { title, options } = self.orbitNotices.noticeOf(data);
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil((async () => {
+    const { title, options } = self.orbitNotices.noticeOf(data, await self.orbitNotices.language());
+    await self.registration.showNotification(title, options);
+  })());
 });
 
 self.addEventListener("notificationclick", (event) => {

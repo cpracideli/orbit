@@ -10,6 +10,17 @@
       finished: (tab) => `${tab} terminou`,
       waiting: (tab) => `${tab} está esperando você`,
       ended: (tab) => `${tab} foi encerrado`,
+      title: "Orbit Remoto",
+    },
+    en: {
+      generic: "A session on your desktop needs you",
+      permission: (tab) => `${tab} asks for your permission`,
+      question: (tab) => `${tab} has a question`,
+      plan: (tab) => `${tab} has a plan for you to approve`,
+      finished: (tab) => `${tab} is done`,
+      waiting: (tab) => `${tab} is waiting for you`,
+      ended: (tab) => `${tab} was closed`,
+      title: "Orbit Remote",
     },
   };
 
@@ -22,7 +33,7 @@
     const headline = Object.hasOwn(texts, data?.kind) && typeof texts[data.kind] === "function" && texts[data.kind];
     if (!headline || !ID.test(data.session ?? "") || !ID.test(data.host ?? "")) {
       return {
-        title: "Orbit Remoto",
+        title: texts.title,
         options: { ...base, body: texts.generic, tag: "orbit-remote", data: { url: "/index.html" } },
       };
     }
@@ -38,5 +49,26 @@
     };
   }
 
-  self.orbitNotices = { noticeOf };
+  /** Idioma que o app guardou; sem app aberto ainda, o do navegador. */
+  function language() {
+    const fallback = /^pt\b/i.test(self.navigator?.language ?? "") ? "pt" : "en";
+    return new Promise((resolve) => {
+      const request = self.indexedDB.open("orbit-remote", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+      request.onerror = () => resolve(fallback);
+      request.onsuccess = () => {
+        const database = request.result;
+        try {
+          const read = database.transaction("records").objectStore("records").get("language");
+          read.onsuccess = () => resolve(read.result?.value ?? fallback);
+          read.onerror = () => resolve(fallback);
+          read.transaction.oncomplete = () => database.close();
+        } catch {
+          resolve(fallback);
+        }
+      };
+    });
+  }
+
+  self.orbitNotices = { language, noticeOf };
 })();

@@ -135,6 +135,11 @@ fragmento do QR, e o navegador o remove da barra de endereço ao abrir `/pair`.
 O storage IndexedDB contém a identidade X25519 do dispositivo e os dados
 públicos/URLs dos desktops pareados.
 
+### Idioma
+
+O app fala português ou inglês: segue o idioma do navegador, e **Ajustes > Idioma**
+fixa um dos dois. Os avisos saem no mesmo idioma. Detalhes em `docs/I18N.md`.
+
 ### Reconexão e computadores salvos
 
 - Ao abrir, o app reconecta sozinho ao último computador usado (ou ao único

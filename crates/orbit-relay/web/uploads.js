@@ -1,6 +1,7 @@
 // Photos and files sent from the phone to a session: split in pieces, sent through the
 // encrypted channel and resumed where the host stopped when the connection drops.
 import { encodeBase64 } from "./crypto.js";
+import { t } from "./i18n.js";
 
 /** Raw bytes per piece. In base64, encrypted and in base64 again it fits a 256 KiB relay frame. */
 export const CHUNK_BYTES = 96 * 1024;
@@ -17,10 +18,10 @@ const PHOTO_BYTES = 1.5 * 1024 * 1024;
 const PHOTO_SIDE = 2400;
 
 const FAILURES = {
-  size: "Passa de 20 MB",
-  busy: "Muitos arquivos ao mesmo tempo",
-  disk: "O computador não conseguiu salvar",
-  invalid: "O envio falhou",
+  size: t("Passa de 20 MB"),
+  busy: t("Muitos arquivos ao mesmo tempo"),
+  disk: t("O computador não conseguiu salvar"),
+  invalid: t("O envio falhou"),
 };
 
 export function uploadError(code) {
@@ -70,12 +71,12 @@ export class Uploads {
       item.size = blob.size;
       item.name = finalName ?? name;
       item.thumb = thumb ?? "";
-      if (!blob.size) item.error = "Arquivo vazio";
+      if (!blob.size) item.error = t("Arquivo vazio");
       else if (blob.size > MAX_FILE_BYTES) item.error = uploadError("size");
       // Trying again would end the same way.
       if (item.error) item.blob = null;
     } catch {
-      item.error = "Não consegui ler o arquivo";
+      item.error = t("Não consegui ler o arquivo");
     }
     if (!this.items.includes(item)) return;
     this.changed();
@@ -98,7 +99,7 @@ export class Uploads {
         item.sent = end;
       }
     } catch {
-      this.fail(item, "Não consegui ler o arquivo");
+      this.fail(item, t("Não consegui ler o arquivo"));
     } finally {
       item.pumping = false;
     }
@@ -245,14 +246,14 @@ export async function preparePhoto(file) {
 
 export function renderUploads(items, { escapeHtml, icon }) {
   return items.map((item) => {
-    const state = item.error ? escapeHtml(item.error) : item.done ? "Pronto" : item.blob ? `${uploadPercent(item)}%` : "Preparando";
+    const state = item.error ? escapeHtml(item.error) : item.done ? t("Pronto") : item.blob ? `${uploadPercent(item)}%` : t("Preparando");
     const preview = item.thumb
       ? `<img src="${escapeHtml(item.thumb)}" alt="">`
       : `<span class="attach-file">${icon("file", "icon-sm")}</span>`;
     const label = `${preview}<span class="attach-copy"><strong>${escapeHtml(item.name)}</strong><small>${state}</small></span>`;
     return `<div class="attach${item.error ? " failed" : item.done ? " done" : ""}" data-upload="${escapeHtml(item.id)}">
-      ${item.error && item.blob ? `<button type="button" class="attach-body" data-upload-retry="${escapeHtml(item.id)}" aria-label="Tentar de novo: ${escapeHtml(item.name)}">${label}</button>` : `<span class="attach-body">${label}</span>`}
-      <button type="button" class="attach-remove" data-upload-remove="${escapeHtml(item.id)}" aria-label="Tirar ${escapeHtml(item.name)}">${icon("x", "icon-xs")}</button>
+      ${item.error && item.blob ? `<button type="button" class="attach-body" data-upload-retry="${escapeHtml(item.id)}" aria-label="${t("Tentar de novo: {0}", escapeHtml(item.name))}">${label}</button>` : `<span class="attach-body">${label}</span>`}
+      <button type="button" class="attach-remove" data-upload-remove="${escapeHtml(item.id)}" aria-label="${t("Tirar {0}", escapeHtml(item.name))}">${icon("x", "icon-xs")}</button>
       ${item.done || item.error ? "" : `<span class="attach-bar" style="width:${uploadPercent(item)}%"></span>`}
     </div>`;
   }).join("");
