@@ -554,6 +554,8 @@ fn a_file_held_during_the_snapshot_does_not_look_deleted() {
 #[test]
 fn the_result_of_another_worktree_is_carried_and_can_be_undone() {
     let lab = Lab::new("trazer");
+    // O git do Windows costuma vir com isto ligado, e o teste escreve com LF.
+    git_in(&lab.root, &["config", "core.autocrlf", "false"]);
     let other = lab.dir.join("outra árvore");
     let path = other.to_string_lossy().into_owned();
     git_in(&lab.root, &["worktree", "add", "-q", "-b", "agente", &path]);
