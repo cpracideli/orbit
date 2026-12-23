@@ -165,6 +165,7 @@ pub enum SettingsSection {
     #[default]
     Appearance,
     Terminal,
+    Notifications,
     Notes,
     Orchestrator,
     Shortcuts,
@@ -179,6 +180,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => Icon::Image,
             Self::Terminal => Icon::Terminal,
+            Self::Notifications => Icon::Bell,
             Self::Agents => Icon::Agent,
             Self::Notes => Icon::FileText,
             Self::Orchestrator => Icon::GitFork,
@@ -188,10 +190,11 @@ impl SettingsSection {
         }
     }
 
-    const ALL: [SettingsSection; 8] = [
+    const ALL: [SettingsSection; 9] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
         SettingsSection::Agents,
+        SettingsSection::Notifications,
         SettingsSection::Notes,
         SettingsSection::Orchestrator,
         SettingsSection::Shortcuts,
@@ -203,6 +206,7 @@ impl SettingsSection {
         match self {
             SettingsSection::Appearance => tr("Aparência"),
             SettingsSection::Terminal => "Terminal",
+            SettingsSection::Notifications => tr("Notificações"),
             SettingsSection::Notes => tr("Notas"),
             SettingsSection::Orchestrator => tr("Orquestrador"),
             SettingsSection::Shortcuts => tr("Atalhos"),
@@ -217,6 +221,9 @@ impl SettingsSection {
             SettingsSection::Appearance => tr("Tudo aqui é aplicado na hora."),
             SettingsSection::Terminal => {
                 tr("Shell padrão, cursor, conexões SSH e arquivos de configuração.")
+            }
+            SettingsSection::Notifications => {
+                tr("O que avisa quando você está em outra aba ou em outro programa.")
             }
             SettingsSection::Notes => tr("Vaults Obsidian usados em notas e daily notes."),
             SettingsSection::Orchestrator => tr("Modelos do modo Advisor e limite de chamadas."),
@@ -240,8 +247,8 @@ const SETTINGS_BODY_SCROLL: &str = "orbit-settings-body";
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
-        About as B, Agents as G, Appearance as A, Notes as N, Orchestrator as O, Remote as R,
-        Shortcuts as S, Terminal as T,
+        About as B, Agents as G, Appearance as A, Notes as N, Notifications as F,
+        Orchestrator as O, Remote as R, Shortcuts as S, Terminal as T,
     };
     &[
         E {
@@ -415,39 +422,9 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
-            label: "Notificar comandos longos (10 s+)",
-            description: "Aviso do sistema quando um comando de 10 s ou mais termina.",
-            keywords: "notificacao notificacoes alerta aviso",
-        },
-        E {
-            section: T,
             label: "Protocolo de teclado Kitty",
             description: "Distingue Shift+Enter, Ctrl+I e Tab nos programas que pedem.",
             keywords: "teclado kitty csi u atalho shift enter neovim helix",
-        },
-        E {
-            section: T,
-            label: "Notificar agentes (aguardando/encerrado)",
-            description: "Aviso quando um agente passa a aguardar você ou é encerrado.",
-            keywords: "notificacao notificacoes alerta aviso aguardando",
-        },
-        E {
-            section: T,
-            label: "Notificar testes de PR",
-            description: "Aviso quando os testes dos seus PRs terminam.",
-            keywords: "notificacao notificacoes aviso github pull request pr ci checks testes",
-        },
-        E {
-            section: T,
-            label: "Sino do terminal",
-            description: "O que fazer quando um programa toca o sino.",
-            keywords: "sino bell bel som notificacao notificacoes",
-        },
-        E {
-            section: T,
-            label: "Testar notificação",
-            description: "Dispara uma notificação de exemplo.",
-            keywords: "notificacao notificacoes",
         },
         E {
             section: T,
@@ -604,6 +581,42 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Modo Advisor",
             description: "Executor barato, conselheiro forte e limite de chamadas do orquestrador.",
             keywords: "orquestrador orchestrator advisor conselheiro executor modelo barato limite chamadas",
+        },
+        E {
+            section: F,
+            label: "Notificar agentes (aguardando/encerrado)",
+            description: "Aviso quando um agente passa a aguardar você ou é encerrado.",
+            keywords: "notificacao notificacoes alerta aviso aguardando",
+        },
+        E {
+            section: F,
+            label: "Notificar testes de PR",
+            description: "Aviso quando os testes dos seus PRs terminam.",
+            keywords: "notificacao notificacoes aviso github pull request pr ci checks testes",
+        },
+        E {
+            section: F,
+            label: "Notificar comandos longos (10 s+)",
+            description: "Aviso do sistema quando um comando de 10 s ou mais termina.",
+            keywords: "notificacao notificacoes alerta aviso",
+        },
+        E {
+            section: F,
+            label: "Testar notificação",
+            description: "Dispara uma notificação de exemplo.",
+            keywords: "notificacao notificacoes",
+        },
+        E {
+            section: F,
+            label: "Sino do terminal",
+            description: "O que fazer quando um programa toca o sino.",
+            keywords: "sino bell bel som notificacao notificacoes",
+        },
+        E {
+            section: F,
+            label: "Notificações no celular",
+            description: "Ligadas em Remoto e, no celular, nas configurações do app.",
+            keywords: "push iphone android telefone phone aviso avisos",
         },
     ]
 };
@@ -14842,17 +14855,9 @@ impl OrbitApp {
         ]);
 
         let notify_block = settings_ui::card(column![
-            settings_ui::section_title(tr("Notificações"), tokens),
+            settings_ui::section_title(tr("Avisos do sistema"), tokens),
             settings_ui::hairline(),
             settings_ui::rows(vec![
-                settings_ui::settings_row(
-                    tr("Notificar comandos longos (10 s+)"),
-                    tr("Aviso do sistema quando um comando de 10 segundos ou mais termina."),
-                    notify_cmd_toggle.into(),
-                    narrow,
-                    density,
-                    tokens,
-                ),
                 settings_ui::settings_row(
                     tr("Notificar agentes (aguardando/encerrado)"),
                     tr("Aviso quando um agente passa a aguardar você ou é encerrado."),
@@ -14870,9 +14875,9 @@ impl OrbitApp {
                     tokens,
                 ),
                 settings_ui::settings_row(
-                    tr("Sino do terminal"),
-                    tr("O que fazer quando um programa toca o sino (BEL). Marcar põe um sino na aba que tocou fora de vista; notificar também avisa pelo sistema."),
-                    bell_control.into(),
+                    tr("Notificar comandos longos (10 s+)"),
+                    tr("Aviso do sistema quando um comando de 10 segundos ou mais termina."),
+                    notify_cmd_toggle.into(),
                     narrow,
                     density,
                     tokens,
@@ -14886,6 +14891,39 @@ impl OrbitApp {
                     tokens,
                 ),
             ]),
+        ]);
+        let bell_block = settings_ui::card(column![
+            settings_ui::section_title("Terminal", tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![
+                settings_ui::settings_row(
+                    tr("Sino do terminal"),
+                    tr("O que fazer quando um programa toca o sino (BEL). Marcar põe um sino na aba que tocou fora de vista; notificar também avisa pelo sistema."),
+                    bell_control.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+            ]),
+        ]);
+        let phone_link = button(ui_text(tr("Abrir Remoto"), tokens).size(theme::type_scale::META))
+            .padding([5, 12])
+            .style(theme::secondary_button)
+            .on_press(Message::SettingsOpenEntry(
+                SettingsSection::Remote,
+                "Notificações push",
+            ));
+        let phone_block = settings_ui::card(column![
+            settings_ui::section_title(tr("Celular"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Notificações no celular"),
+                tr("Ligadas em Remoto e, no celular, nas configurações do app."),
+                phone_link.into(),
+                narrow,
+                density,
+                tokens,
+            ),]),
         ]);
 
         let shell_section = container(
@@ -15188,7 +15226,6 @@ impl OrbitApp {
                 prompt_ai_block,
                 inherit_block,
                 restore_block,
-                notify_block,
                 window_block,
                 awake_block,
                 self.view_ssh_settings(),
@@ -15196,6 +15233,9 @@ impl OrbitApp {
             ]
             .spacing(16)
             .into(),
+            SettingsSection::Notifications => column![notify_block, bell_block, phone_block]
+                .spacing(16)
+                .into(),
             SettingsSection::Notes => column![
                 settings_ui::anchor(tr("Vaults de notas (Obsidian)"), vaults_section),
                 template_section
