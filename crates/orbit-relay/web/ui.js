@@ -30,6 +30,17 @@ export function relativeTime(then, now = Date.now()) {
   return days === 1 ? "ontem" : `${days} d`;
 }
 
+// How long until a moment ahead, such as a quota reset ("em 3 h").
+export function timeUntil(then, now = Date.now()) {
+  if (!Number.isFinite(then)) return "";
+  const minutes = Math.ceil((then - now) / 60_000);
+  if (minutes <= 0) return "agora";
+  if (minutes < 60) return `em ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `em ${hours} h`;
+  return `em ${Math.round(hours / 24)} dias`;
+}
+
 // Flattens workspaces into one row per session, attention first (stable).
 export function flattenSessions(workspaces = [], statuses = new Map(), activity = new Map()) {
   const rows = [];
