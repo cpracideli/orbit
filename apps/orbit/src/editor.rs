@@ -126,6 +126,18 @@ impl DiskStamp {
     }
 }
 
+/// Nome de um arquivo na aba. Toda skill se chama `SKILL.md`: o que a distingue é a pasta.
+fn file_label(path: &Path) -> String {
+    let name = |path: &Path| path.file_name()?.to_str().map(str::to_string);
+    let Some(file) = name(path).filter(|n| !n.is_empty()) else {
+        return tr("arquivo").to_string();
+    };
+    match path.parent().and_then(name) {
+        Some(folder) if file == "SKILL.md" => format!("{folder}/{file}"),
+        _ => file,
+    }
+}
+
 impl EditorDocument {
     /// Read a UTF-8 text file from disk into an [`EditorDocument`].
     pub fn from_file(path: PathBuf) -> Result<Self, String> {
@@ -280,12 +292,7 @@ impl EditorDocument {
         if let Some(title) = &self.virtual_title {
             return title.clone();
         }
-        self.path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or(tr("arquivo"))
-            .to_string()
+        file_label(&self.path)
     }
 
     pub fn display_path(&self, workspace_root: Option<&Path>) -> String {
@@ -1572,6 +1579,17 @@ pub async fn pick_open_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_skill_tab_shows_which_skill_it_is() {
+        for (path, label) in [
+            ("/casa/.claude/skills/deploy/SKILL.md", "deploy/SKILL.md"),
+            ("/casa/loja/README.md", "README.md"),
+            ("SKILL.md", "SKILL.md"),
+        ] {
+            assert_eq!(super::file_label(std::path::Path::new(path)), label);
+        }
+    }
+
     #[test]
     fn virtual_syntax_inference() {
         use super::infer_virtual_syntax;
