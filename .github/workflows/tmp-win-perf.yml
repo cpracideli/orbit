@@ -19,13 +19,13 @@ jobs:
       matrix:
         include:
           - {n: orbit, k: A, v: "1"}
-          - {n: sem-aa, k: ORBIT_NO_AA, v: "1"}
+          - {n: tinyskia, k: ICED_BACKEND, v: tiny-skia}
           - {n: mailbox, k: ICED_PRESENT_MODE, v: mailbox}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v7
-        with: {name: exe, path: exe, run-id: 51205961670, github-token: "${{ github.token }}"}
       - shell: bash
+        env: {GH_TOKEN: "${{ github.token }}"}
         run: |
+          mkdir exe; gh release download v0.84.0 -p orbit-windows-x86_64.exe -O exe/orbit.exe
           export ${{ matrix.k }}=${{ matrix.v }} PYTHONIOENCODING=utf8
           timeout 200 python tmp-perf/drive2.py exe/orbit.exe out
