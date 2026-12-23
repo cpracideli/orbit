@@ -41,6 +41,7 @@ class MockPeer {
     this.socket = socket;
     this.onText = onText;
     this.buffer = Buffer.alloc(0);
+    this.parts = [];
     socket.on("data", (chunk) => this.consume(chunk));
     socket.on("close", () => {});
     socket.on("error", () => {});
@@ -103,7 +104,11 @@ class MockPeer {
         this.socket.write(Buffer.concat([Buffer.from([0x8a, payload.length]), payload]));
         continue;
       }
-      if (opcode === 0x1) this.onText(payload.toString("utf8"));
+      // Chromium splits large messages: opcode 0 continues the previous frame.
+      if (opcode === 0x1 || opcode === 0x0) {
+        this.parts.push(payload);
+        if (first & 0x80) this.onText(Buffer.concat(this.parts.splice(0)).toString("utf8"));
+      }
     }
   }
 }
@@ -114,6 +119,10 @@ class MockRelay {
     this.pushFrames = [];
     this.orchestratorRuns = null;
     this.capabilities = null;
+    this.sessions = null;
+    this.files = new Map();
+    this.holdUploads = false;
+    this.heldUploads = [];
     this.peer = null;
     this.session = null;
     this.deviceEphPublic = null;
@@ -256,6 +265,10 @@ class MockRelay {
         });
         this.sendRemote({ type: "session_opened", session_id: "session-3" });
       }
+      if (remote.type === "upload_chunk") {
+        if (this.holdUploads) this.heldUploads.push(remote);
+        else this.saveChunk(remote);
+      }
       if (remote.type === "list_workspaces") {
         this.sendRemote({
           type: "workspaces",
@@ -263,7 +276,7 @@ class MockRelay {
             id: "workspace-1",
             name: "orbit",
             path: "/workspace/orbit",
-            sessions: [{
+            sessions: this.sessions ?? [{
               id: "session-1",
               title: "Terminal · bash",
               kind: "shell",
@@ -291,6 +304,21 @@ class MockRelay {
         this.sendRemote({ type: "orchestrator_runs", runs: this.orchestratorRuns });
       }
     }
+  }
+
+  /** Same rule as the desktop: only the next piece counts, and the answer says how much it has. */
+  saveChunk({ upload_id: id, name, size, offset, data }) {
+    const file = this.files.get(id) ?? { name, bytes: Buffer.alloc(0) };
+    if (offset === file.bytes.length) {
+      file.bytes = Buffer.concat([file.bytes, Buffer.from(data, "base64")]);
+      this.files.set(id, file);
+    }
+    this.sendRemote({ type: "upload_progress", upload_id: id, received: file.bytes.length, done: file.bytes.length === size });
+  }
+
+  releaseUploads() {
+    this.holdUploads = false;
+    this.heldUploads.splice(0).forEach((chunk) => this.saveChunk(chunk));
   }
 
   sendRemote(message) {
@@ -611,6 +639,106 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
     assert.equal(shown[0].options.data.url, "/index.html");
     const caches = await page.evaluate(() => caches.keys());
     assert.ok(caches.some((name) => name.startsWith("orbit-remote-shell-")));
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone sends a photo to an agent and the message waits for it", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["uploads"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "idle" }];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: "Conectar", exact: true }).click();
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+    await page.locator("#terminal-output").waitFor();
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "> \r\n" });
+
+    // A photo larger than agents use is redrawn smaller, as JPEG.
+    const photo = Buffer.from(await page.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      Object.assign(canvas, { width: 3000, height: 1500 });
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#c33";
+      context.fillRect(0, 0, 3000, 1500);
+      context.fillStyle = "#fff";
+      context.font = "200px sans-serif";
+      context.fillText("TypeError", 300, 800);
+      const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }));
+    relay.holdUploads = true;
+    const chooser = page.waitForEvent("filechooser");
+    await page.locator('[data-action="attach"]').click();
+    const log = Buffer.from("erro 1\n".repeat(20000));
+    await (await chooser).setFiles([
+      { name: "Erro na tela.png", mimeType: "image/png", buffer: photo },
+      { name: "servidor.log", mimeType: "text/plain", buffer: log },
+    ]);
+    await page.locator(".attach").nth(1).waitFor();
+    await page.locator("#terminal-input").fill("corrija este erro");
+    await page.locator(".attach img").waitFor();
+    await relay.waitForMessage("upload_chunk", (message) => message.name === "servidor.log");
+    // A status update redraws the screen: files and text stay.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_input" });
+    await page.locator("#terminal-input").press("Enter");
+    await page.getByText("A mensagem sai quando o envio terminar").waitFor();
+    assert.equal(relay.received.filter((message) => message.type === "input_with_files").length, 0);
+    assert.equal(await page.locator("#terminal-input").inputValue(), "corrija este erro");
+    // The strip never covers the end of the terminal nor brings the "go to the end" button.
+    assert.equal(await page.locator("#jump-bottom").isVisible(), false);
+    if (shots) await page.screenshot({ path: join(shots, "enviar-1-a-caminho.png") });
+
+    relay.releaseUploads();
+    const sent = await relay.waitForMessage("input_with_files");
+    assert.equal(sent.text, "corrija este erro");
+    assert.equal(sent.uploads.length, 2);
+    const [image, text] = sent.uploads.map((id) => relay.files.get(id));
+    assert.equal(image.name, "Erro na tela.jpg");
+    assert.deepEqual([...image.bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    assert.ok(text.bytes.equals(log));
+    await relay.waitForMessage("input", (message) => message.data === "\r");
+    assert.equal(await page.locator(".attach").count(), 0);
+    assert.equal(await page.locator("#terminal-input").inputValue(), "");
+
+    // The next one is dropped before going.
+    const again = page.waitForEvent("filechooser");
+    await page.locator('[data-action="attach"]').click();
+    await (await again).setFiles([{ name: "outro.txt", mimeType: "text/plain", buffer: Buffer.from("x") }]);
+    await page.locator(".attach.done").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "enviar-2-pronto.png") });
+    await page.locator("[data-upload-remove]").click();
+    await relay.waitForMessage("upload_cancel");
+    assert.equal(await page.locator(".attach").count(), 0);
+    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
     await relay.close();

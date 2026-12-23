@@ -5,6 +5,7 @@
 //! validacoes de payload e despacho de [`RemoteMessage`] atras do trait [`HostBackend`].
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 
 use base64::Engine as _;
 use chrono::DateTime;
@@ -18,6 +19,8 @@ use orbit_core::remote::{
 use orbit_core::{AgentKind, SessionId, Workspace, WorkspaceId};
 
 use crate::approvals;
+
+use crate::uploads::{Chunk, Uploads};
 
 /// Tamanho maximo de entrada de teclado enviada por um aparelho remoto (64 KiB).
 pub const MAX_REMOTE_INPUT_BYTES: usize = 64 * 1024;
@@ -172,6 +175,8 @@ pub struct RemoteProtocolState {
     output_sizes: HashMap<(String, String), (u16, u16)>,
     reported_agent_status: HashMap<String, RemoteAgentStatus>,
     connected: BTreeSet<String>,
+    /// Arquivos vindos dos aparelhos. `clear_all` nao mexe aqui: o envio retoma na conexao nova.
+    uploads: Uploads,
 }
 
 impl RemoteProtocolState {
@@ -360,6 +365,12 @@ pub trait HostBackend {
     fn snapshot(&self, id: SessionId) -> (String, (u16, u16));
     /// Escreve entrada de teclado vinda do cliente remoto no PTY da sessao.
     fn write(&mut self, id: SessionId, bytes: &[u8]);
+    /// Pasta onde caem os arquivos enviados pelos aparelhos (`uploads`). `None` recusa.
+    fn uploads_dir(&self) -> Option<PathBuf> {
+        None
+    }
+    /// Cola na sessao o texto e os caminhos dos arquivos recebidos, sem Enter.
+    fn paste_files(&mut self, _id: SessionId, _text: &str, _files: &[PathBuf]) {}
     /// Inicia um agente no workspace com o prompt inicial (pode ser vazio).
     fn start_agent(
         &mut self,
@@ -641,6 +652,66 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     },
                 )]),
             }
+        }
+        RemoteMessage::UploadChunk {
+            upload_id,
+            name,
+            size,
+            offset,
+            data,
+        } => {
+            let chunk = Chunk {
+                upload_id: &upload_id,
+                name: &name,
+                size,
+                offset,
+                data: &data,
+            };
+            let reply = proto
+                .uploads
+                .receive(backend.uploads_dir().as_deref(), device_id, chunk);
+            DispatchOutcome::Handled(vec![(device_id.to_string(), reply)])
+        }
+        RemoteMessage::UploadCancel { upload_id } => {
+            proto.uploads.cancel(device_id, &upload_id);
+            DispatchOutcome::Handled(Vec::new())
+        }
+        RemoteMessage::InputWithFiles {
+            session_id,
+            text,
+            uploads,
+        } => {
+            let id = session_id
+                .parse::<SessionId>()
+                .ok()
+                .filter(|id| backend.session_running(*id));
+            let error = match (id, text.len() > MAX_REMOTE_INPUT_BYTES) {
+                (None, _) => (
+                    error_codes::SESSION_NOT_FOUND,
+                    "The requested session is not running.",
+                ),
+                (_, true) => (
+                    error_codes::INVALID_PAYLOAD,
+                    "Terminal input exceeds 64 KiB.",
+                ),
+                (Some(id), false) => match proto.uploads.take(device_id, &uploads) {
+                    Some(files) => {
+                        backend.paste_files(id, &text, &files);
+                        return DispatchOutcome::Handled(Vec::new());
+                    }
+                    None => (
+                        error_codes::UPLOAD_NOT_FOUND,
+                        "O arquivo não está mais no computador. Envie de novo.",
+                    ),
+                },
+            };
+            DispatchOutcome::Handled(vec![(
+                device_id.to_string(),
+                RemoteMessage::Error {
+                    code: error.0.to_string(),
+                    message: error.1.to_string(),
+                },
+            )])
         }
         RemoteMessage::StartTerminal { workspace_id } => {
             let Some(workspace_id) = workspace_id.parse::<WorkspaceId>().ok() else {
@@ -1205,6 +1276,119 @@ mod tests {
             out.as_slice(),
             [(_, RemoteMessage::TerminalOutput { seq: 1, .. })]
         ));
+    }
+
+    #[test]
+    fn dispatch_saves_files_in_the_host_folder_and_types_them_in_a_session() {
+        struct FilesBackend {
+            inner: FakeBackend,
+            dir: PathBuf,
+            pasted: Vec<(SessionId, String, Vec<PathBuf>)>,
+        }
+        impl HostBackend for FilesBackend {
+            fn device_name(&self) -> String {
+                self.inner.device_name()
+            }
+            fn workspaces(&self) -> Vec<RemoteWorkspaceSummary> {
+                self.inner.workspaces()
+            }
+            fn session_running(&self, id: SessionId) -> bool {
+                self.inner.session_running(id)
+            }
+            fn snapshot(&self, id: SessionId) -> (String, (u16, u16)) {
+                self.inner.snapshot(id)
+            }
+            fn write(&mut self, id: SessionId, bytes: &[u8]) {
+                self.inner.write(id, bytes);
+            }
+            fn start_agent(
+                &mut self,
+                workspace: WorkspaceId,
+                kind: AgentKind,
+                prompt: &str,
+            ) -> Result<SessionId, String> {
+                self.inner.start_agent(workspace, kind, prompt)
+            }
+            fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String> {
+                self.inner.start_terminal(workspace)
+            }
+            fn available_agents(&self) -> Vec<AgentKind> {
+                self.inner.available_agents()
+            }
+            fn uploads_dir(&self) -> Option<PathBuf> {
+                Some(self.dir.clone())
+            }
+            fn paste_files(&mut self, id: SessionId, text: &str, files: &[PathBuf]) {
+                self.pasted.push((id, text.to_string(), files.to_vec()));
+            }
+        }
+
+        let mut proto = RemoteProtocolState::new();
+        let mut backend = FilesBackend {
+            inner: FakeBackend::new(),
+            dir: std::env::temp_dir().join(format!("orbit-files-{}", SessionId::new_v4())),
+            pasted: Vec::new(),
+        };
+        let session = backend.inner.sess_id;
+        let chunk = RemoteMessage::UploadChunk {
+            upload_id: "u1".into(),
+            name: "../../erro.txt".into(),
+            size: 3,
+            offset: 0,
+            data: "b2kK".into(),
+        };
+        let with_files = |session_id: SessionId| RemoteMessage::InputWithFiles {
+            session_id: session_id.to_string(),
+            text: "veja".into(),
+            uploads: vec!["u1".into()],
+        };
+        let code_of = |out: Vec<(String, RemoteMessage)>| match out.as_slice() {
+            [(_, RemoteMessage::Error { code, .. })] => code.clone(),
+            other => panic!("expected an error, got {other:?}"),
+        };
+
+        // Um convidado nao manda arquivos nem digita com eles.
+        let shared = session.to_string();
+        for message in [chunk.clone(), with_files(session)] {
+            let out = dispatch(&mut backend, &mut proto, "guest", Some(&shared), message);
+            assert_eq!(code_of(out), error_codes::READ_ONLY);
+        }
+        assert!(!backend.dir.exists());
+
+        let out = dispatch(&mut backend, &mut proto, "d", None, with_files(session));
+        assert_eq!(code_of(out), error_codes::UPLOAD_NOT_FOUND);
+
+        let out = dispatch(&mut backend, &mut proto, "d", None, chunk.clone());
+        assert!(matches!(
+            out.as_slice(),
+            [(
+                _,
+                RemoteMessage::UploadProgress {
+                    received: 3,
+                    done: true,
+                    ..
+                }
+            )]
+        ));
+        // A conexao cair nao perde o que ja chegou.
+        proto.clear_all();
+        let out = dispatch(
+            &mut backend,
+            &mut proto,
+            "d",
+            None,
+            with_files(SessionId::new_v4()),
+        );
+        assert_eq!(code_of(out), error_codes::SESSION_NOT_FOUND);
+        let out = dispatch(&mut backend, &mut proto, "d", None, with_files(session));
+        assert!(out.is_empty());
+        let [(id, text, files)] = backend.pasted.as_slice() else {
+            panic!("expected one paste");
+        };
+        assert_eq!((*id, text.as_str()), (session, "veja"));
+        assert_eq!(files[0].parent(), Some(backend.dir.as_path()));
+        assert_eq!(std::fs::read(&files[0]).unwrap(), b"oi\n");
+        let _ = std::fs::remove_dir_all(&backend.dir);
     }
 
     #[test]

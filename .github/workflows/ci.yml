@@ -71,6 +71,9 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
+      - name: Test file uploads from the phone app
+        run: node --test crates/orbit-relay/web/tests/uploads.test.mjs
+
       - name: Check browser crypto parity
         run: node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/ui.test.mjs crates/orbit-relay/web/tests/term.test.mjs crates/orbit-relay/web/tests/approvals.test.mjs
 

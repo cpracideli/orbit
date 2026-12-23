@@ -9,6 +9,7 @@ pub mod approvals;
 pub mod remote;
 pub mod remote_input;
 pub mod spec;
+pub mod uploads;
 
 use std::collections::HashMap;
 

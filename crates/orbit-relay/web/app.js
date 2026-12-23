@@ -76,6 +76,8 @@ import {
   timeUntil,
 } from "./ui.js";
 
+import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $("#app");
 const dbName = "orbit-remote";
@@ -357,6 +359,7 @@ const icons = {
   expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+  clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/>',
   branch: '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
@@ -789,6 +792,7 @@ function disconnect() {
 async function switchDesktop(desktop) {
   if (state.desktop?.id === desktop.id && connected()) return;
   disconnect();
+  uploads.clear();
   state.workspaces = [];
   selectProject(null);
   clearStarting();
@@ -991,6 +995,10 @@ function handleRemoteMessage(message) {
       if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
         state.desktop.name = message.device_name;
       }
+      if (canUpload()) {
+        uploads.resume();
+        submitWhenReady();
+      }
       render();
       break;
     case "workspaces": {
@@ -1027,6 +1035,12 @@ function handleRemoteMessage(message) {
     case "session_started":
     case "session_opened":
       if (state.starting) openStartedSession(message.session_id);
+      break;
+    case "upload_progress":
+      uploads.onProgress(message);
+      break;
+    case "upload_failed":
+      uploads.onFailed(message);
       break;
     case "access_log_result":
       state.accessLog = Array.isArray(message.entries) ? message.entries : [];
@@ -1437,6 +1451,120 @@ function sendTerminalText(text) {
   // Enter is "\r" there, not "\n".
   sendInput(sessionId, text);
   setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), 60);
+}
+
+const UPLOAD_TICK_MS = 3000;
+/** An agent needs a moment to open a pasted image before the Enter that submits it. */
+const FILES_ENTER_MS = 500;
+
+const uploads = new Uploads({
+  send: (message) => {
+    if (!connected()) return false;
+    sendApp(message);
+    return true;
+  },
+  changed: () => {
+    renderAttachments();
+    if (uploads.active && !uploadTimer) {
+      uploadTimer = setInterval(() => uploads.tick(), UPLOAD_TICK_MS);
+    } else if (!uploads.active && uploadTimer) {
+      clearInterval(uploadTimer);
+      uploadTimer = null;
+    }
+    submitWhenReady();
+  },
+});
+let uploadTimer = null;
+/** `{ sessionId, text }` of the message that goes out as soon as its files arrive. */
+let submitPending = null;
+let filePicker = null;
+
+function canUpload() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "uploads");
+}
+
+// Outside `app`, because a new render replaces everything in it while the camera is open.
+function pickFiles() {
+  if (!filePicker) {
+    filePicker = document.createElement("input");
+    Object.assign(filePicker, { type: "file", multiple: true, hidden: true, id: "attach-input" });
+    filePicker.addEventListener("change", () => {
+      const files = Array.from(filePicker.files ?? []);
+      filePicker.value = "";
+      attachFiles(files);
+    });
+    document.body.append(filePicker);
+  }
+  filePicker.click();
+}
+
+function attachFiles(files) {
+  const sessionId = state.activeSession;
+  if (!sessionId) return;
+  const room = Math.max(0, MAX_FILES - uploads.of(sessionId).length);
+  if (files.length > room) showToast(`Até ${MAX_FILES} arquivos por mensagem`);
+  for (const file of files.slice(0, room)) {
+    uploads.add(sessionId, file.name || "foto.jpg", () => preparePhoto(file));
+  }
+}
+
+function renderAttachments() {
+  const strip = $("#attach-strip");
+  if (!strip) return;
+  const items = uploads.of(state.activeSession);
+  strip.innerHTML = renderUploads(items, { escapeHtml, icon });
+  const shown = !strip.hidden;
+  strip.hidden = !items.length;
+  if (shown === strip.hidden) {
+    // The terminal got shorter or taller: keep its end in view.
+    $(".term")?.classList.toggle("with-files", !strip.hidden);
+    const output = $("#terminal-output");
+    if (output && !state.scrolledAway) output.scrollTop = output.scrollHeight;
+  }
+  $(".send-button")?.classList.toggle("waiting", submitPending?.sessionId === state.activeSession);
+}
+
+/** Sends `text` with the files of the message box. False when there are none, or they are not all
+ *  there yet: then the message goes by itself when the last one arrives. `held` keeps the text
+ *  meanwhile, for a screen that closes; otherwise it stays in the message box. */
+function submitWithFiles(text, { held = false } = {}) {
+  const sessionId = state.activeSession;
+  if (!uploads.of(sessionId).length) return false;
+  if (uploads.failed(sessionId)) {
+    showToast("Tire o arquivo que falhou ou toque nele para tentar de novo");
+    return false;
+  }
+  if (uploads.sending(sessionId) || !connected()) {
+    submitPending = { sessionId, text: held ? text : null };
+    renderAttachments();
+    showToast("A mensagem sai quando o envio terminar");
+    return false;
+  }
+  submitPending = null;
+  const session = state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === sessionId);
+  const long = text.length > 15000;
+  if (long) sendApp({ type: "input", session_id: sessionId, data: text });
+  sendApp({ type: "input_with_files", session_id: sessionId, text: long ? "" : text, uploads: uploads.take(sessionId) });
+  // In a shell, a file alone is only typed: there is no command to run yet.
+  if (session?.kind === "agent" || text.trim()) {
+    setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), FILES_ENTER_MS);
+  }
+  return true;
+}
+
+function submitWhenReady() {
+  if (!submitPending) return;
+  const { sessionId, text } = submitPending;
+  if (sessionId !== state.activeSession || uploads.failed(sessionId) || !uploads.of(sessionId).length) {
+    // Not sent after all: a held text goes back to its screen.
+    if (text !== null) state.longPromptDraft = text;
+    submitPending = null;
+    renderAttachments();
+    return;
+  }
+  const input = $("#terminal-input");
+  if (!input || uploads.sending(sessionId) || !connected()) return;
+  if (submitWithFiles(text ?? input.value) && text === null) input.value = "";
 }
 
 function resetTerminal() {
@@ -2481,8 +2609,9 @@ function renderTerminal() {
         <button class="key-button tinted" data-open-sheet="snippets" aria-label="Comandos rápidos">Snippets</button>
         ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="Enviar ${keyLabel[key] ?? key}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`).join("")}
       </div>
+      <div class="attach-strip" id="attach-strip" hidden></div>
       <form class="composer" id="terminal-form">
-        <span class="prompt-mark" aria-hidden="true">$</span>
+        ${canUpload() ? `<button type="button" class="composer-tool" data-action="attach" aria-label="Anexar foto ou arquivo">${icon("clip", "icon-sm")}</button>` : `<span class="prompt-mark" aria-hidden="true">$</span>`}
         <input id="terminal-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="Comando ou mensagem…" aria-label="Comando do terminal">
         <button type="button" class="composer-tool" data-open-sheet="long-prompt" aria-label="Mensagem longa">${icon("expand", "icon-xs")}</button>
         <button class="send-button" aria-label="Enviar">${icon("send", "icon-sm")}</button>
@@ -2920,6 +3049,7 @@ function render() {
   app.innerHTML = content + sheetOverlay + approvalOverlay;
   if (asksScroll && !state.approvalsLater) $("#approvals .approval-sheet")?.scrollTo(0, asksScroll);
   bindEvents();
+  renderAttachments();
 
   const restoreInput = (selector, draft) => {
     const el = $(selector);
@@ -3306,6 +3436,13 @@ function bindEvents() {
     state.longPromptDraft = "";
     clearField("#long-prompt-text");
     state.sheet = null;
+    if (uploads.of(state.activeSession).length) {
+      const sent = submitWithFiles(text, { held: true });
+      if (!sent && !submitPending) state.longPromptDraft = text;
+      render();
+      if (sent) showToast("Mensagem enviada");
+      return;
+    }
     sendTerminalText(text);
     render();
     showToast("Mensagem enviada");
@@ -3731,9 +3868,22 @@ function bindEvents() {
   $("#terminal-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const input = $("#terminal-input");
-    if (!input.value) return;
+    if (submitWithFiles(input.value)) {
+      input.value = "";
+      return;
+    }
+    if (!input.value || uploads.of(state.activeSession).length) return;
     sendTerminalText(input.value);
     input.value = "";
+  });
+  app.querySelectorAll('[data-action="attach"]').forEach((button) => {
+    button.addEventListener("click", pickFiles);
+  });
+  $("#attach-strip")?.addEventListener("click", (event) => {
+    const retry = event.target.closest("[data-upload-retry]");
+    const remove = event.target.closest("[data-upload-remove]");
+    if (retry) uploads.retry(retry.dataset.uploadRetry);
+    if (remove) uploads.remove(remove.dataset.uploadRemove);
   });
   app.querySelectorAll("[data-key]").forEach((button) => {
     button.addEventListener("click", () => {

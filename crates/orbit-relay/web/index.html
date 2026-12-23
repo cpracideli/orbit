@@ -543,6 +543,7 @@
     .lock-screen p { margin: 0; font-size: 14px; color: var(--fg-2); }
     .lock-form { width: 100%; display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
 
+    .jump-bottom[hidden] { display: none; }
     .jump-bottom { position: absolute; right: 16px; bottom: calc(var(--safe-bottom) + 114px); z-index: 6; width: 40px; height: 40px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line-2); color: var(--fg); box-shadow: var(--shadow-toast); display: grid; place-items: center; }
 
     .term-dock { flex: none; padding: 8px 12px calc(var(--safe-bottom) + 10px); border-top: 1px solid var(--line); background: var(--chrome); backdrop-filter: blur(18px); }
@@ -560,6 +561,25 @@
     .composer-tool { width: 34px; height: 34px; flex: none; border-radius: 9px; color: var(--fg-3); display: grid; place-items: center; }
     .composer-tool:active { background: var(--raised); color: var(--fg); }
     .send-button { width: 38px; height: 38px; flex: none; border-radius: 10px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; }
+
+    .send-button.waiting { opacity: .55; animation: pulse 1.4s ease-in-out infinite; }
+
+    /* Photos and files waiting to go with the message */
+    .with-files .jump-bottom { bottom: calc(var(--safe-bottom) + 176px); }
+    .attach-strip { display: flex; gap: 8px; margin-bottom: 8px; overflow-x: auto; scrollbar-width: none; }
+    .attach-strip[hidden] { display: none; }
+    .attach { position: relative; flex: none; display: flex; align-items: center; max-width: 230px; overflow: hidden; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+    .attach-body { min-width: 0; display: flex; align-items: center; gap: 9px; padding: 5px 0 5px 5px; color: var(--fg); text-align: left; }
+    .attach img, .attach-file { width: 40px; height: 40px; flex: none; border-radius: 8px; object-fit: cover; background: var(--hover); }
+    .attach-file { display: grid; place-items: center; color: var(--fg-3); }
+    .attach-copy { min-width: 0; display: flex; flex-direction: column; }
+    .attach-copy strong { overflow: hidden; font-size: 12.5px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+    .attach-copy small { color: var(--fg-3); font-size: 11.5px; }
+    .attach.done small { color: var(--ok); }
+    .attach.failed { border-color: var(--err); }
+    .attach.failed small { color: var(--err); }
+    .attach-remove { width: 38px; align-self: stretch; flex: none; display: grid; place-items: center; color: var(--fg-3); }
+    .attach-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); transition: width 160ms linear; }
 
     /* Orchestrator */
     .run-row .session-copy strong { font-family: var(--font-ui); font-size: 14.5px; }

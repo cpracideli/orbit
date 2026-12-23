@@ -26,6 +26,7 @@ use orbit_host::remote::{
 };
 use orbit_host::remote_input::{Plan, RemoteInputPacer};
 use orbit_host::spec::{builtin_agent_spec, shell_spec, BuiltinAgentLaunch};
+use orbit_host::uploads::{keep_line_feeds, typed_text, UPLOADS_DIR};
 use orbit_host::SessionHost;
 use orbit_pty::PtyEvent;
 use orbit_remote_client::{
@@ -660,6 +661,7 @@ impl HostBackend for ServerBackend<'_> {
             capabilities::FILES.to_string(),
             capabilities::GIT.to_string(),
             capabilities::NOTES.to_string(),
+            capabilities::UPLOADS.to_string(),
         ]
     }
 
@@ -689,6 +691,36 @@ impl HostBackend for ServerBackend<'_> {
 
     fn write(&mut self, id: SessionId, bytes: &[u8]) {
         self.core.write_input(id, &String::from_utf8_lossy(bytes));
+    }
+
+    fn uploads_dir(&self) -> Option<PathBuf> {
+        Some(self.core.state_dir.join(UPLOADS_DIR))
+    }
+
+    fn paste_files(&mut self, id: SessionId, text: &str, files: &[PathBuf]) {
+        // O nome so tem letras, numeros, `.`, `-` e `_`; a pasta vem da configuracao.
+        let paths: Vec<String> = files
+            .iter()
+            .map(|file| format!("'{}'", file.display().to_string().replace('\'', "'\\''")))
+            .collect();
+        let mode = self
+            .core
+            .emulators
+            .get(&id)
+            .map(TerminalEmulator::mode)
+            .unwrap_or_default();
+        let own_lines = mode.contains(orbit_term::TermMode::BRACKETED_PASTE)
+            && self.core.trackers.contains_key(&id);
+        let typed = typed_text(text, &paths, own_lines);
+        let mut bytes = orbit_term::encode_paste(&typed, mode);
+        if own_lines {
+            keep_line_feeds(&mut bytes);
+        }
+        self.write(id, &bytes);
+        self.core.access_log.record(
+            "input_files",
+            &format!("session={id} files={}", files.len()),
+        );
     }
 
     fn start_agent(
