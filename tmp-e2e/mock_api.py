@@ -39,10 +39,19 @@ class H(BaseHTTPRequestHandler):
         texts=c if isinstance(c,str) else ' '.join(b.get('text','') for b in c or [] if b.get('type')=='text')
         has_result=isinstance(c,list) and any(b.get('type')=='tool_result' for b in c)
         blocks=[]
-        if body.get('tools') and not has_result and 'RUN' in texts:
+        import re
+        dump=json.dumps(c)
+        miss=re.search(r'no file at (\S+?\.md)',dump)
+        if has_result and miss:
+            blocks=[('tool','Write',{'file_path':miss[1],'content':'# Plano\n1. Criar o arquivo\n2. Testar\n'})]
+        elif has_result and 'plans/' in dump and 'created' in dump:
+            blocks=[('tool','ExitPlanMode',{})]
+        elif body.get('tools') and not has_result and 'RUN' in texts:
             blocks=[('text','Vou rodar.'),('tool','Bash',{'command':'touch /tmp/lab-proof && echo feito','description':'Cria um arquivo'})]
         elif body.get('tools') and not has_result and 'EDIT' in texts:
             blocks=[('tool','Write',{'file_path':os.environ.get('LAB','/tmp')+'/novo.txt','content':'ola\nmundo\n'})]
+        elif body.get('tools') and not has_result and 'PLANEJE' in texts:
+            blocks=[('tool','ExitPlanMode',{'plan':'# Plano\n1. Criar o arquivo\n2. Testar'})]
         elif body.get('tools') and not has_result and 'ASK' in texts:
             blocks=[('tool','AskUserQuestion',{'questions':[{'question':'Qual banco usar?','header':'Banco','multiSelect':False,'options':[{'label':'SQLite','description':'simples'},{'label':'Postgres','description':'robusto'}]}]})]
         elif 'planejador de um orquestrador' in texts:
