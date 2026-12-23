@@ -105,6 +105,21 @@ def run(cmd, secs):
         if b != a:
             n = time.perf_counter(); v.append(n - last); last = n; a = b
     return v[1:]
+
+if "teclas" in sys.argv:
+    mark("teclas"); T0 = time.time()
+    for i in range(26):
+        a = grab(); t = time.perf_counter(); key(0x41 + i)
+        ch = []; 
+        while time.perf_counter() - t < 1.3:
+            b = grab()
+            if b != a:
+                d = [k for k in range(0, len(a), 4) if a[k:k+4] != b[k:k+4]] if len(ch) < 3 else []
+                xs = [(k//4) % W for k in d]; ys = [(k//4)//W for k in d]
+                ch.append("%d ms px=%d x=%s..%s y=%s..%s" % ((time.perf_counter()-t)*1000, len(d), min(xs, default=0), max(xs, default=0), min(ys, default=0), max(ys, default=0))); a = b
+        print("TECLA", chr(65+i), ch, flush=True)
+        if i in (3, 25): shot("t%d.jpg" % i)
+    print(open(log).read()); p.kill(); sys.exit()
 mark("digitacao"); stats("tecla -> tela", latency(30))
 cnt = 'foreach($i in 1..170){write-host -n "`r$i  ";start-sleep -m 15}'
 mark("contador"); stats("contador: intervalo entre mudancas", run(cnt, 3.2)); time.sleep(1.5)

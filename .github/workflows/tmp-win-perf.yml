@@ -4,13 +4,6 @@ on:
     branches: ["tmp/win-terminal-perf*"]
 permissions: {contents: read, actions: read}
 jobs:
-  conhost:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - shell: bash
-        run: PYTHONIOENCODING=utf8 timeout 200 python tmp-perf/drive2.py conhost out
   drive:
     runs-on: windows-latest
     timeout-minutes: 10
@@ -20,12 +13,12 @@ jobs:
         include:
           - {n: orbit, k: A, v: "1"}
           - {n: tinyskia, k: ICED_BACKEND, v: tiny-skia}
-          - {n: mailbox, k: ICED_PRESENT_MODE, v: mailbox}
+          - {n: conhost, k: A, v: "1"}
     steps:
       - uses: actions/checkout@v5
       - shell: bash
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
-          mkdir exe; gh release download v0.84.0 -p orbit-windows-x86_64.exe -O exe/orbit.exe
+          if [ ${{ matrix.n }} = conhost ]; then T=conhost; else T=exe/orbit.exe; mkdir exe; gh release download v0.84.0 -p orbit-windows-x86_64.exe -O exe/orbit.exe; fi
           export ${{ matrix.k }}=${{ matrix.v }} PYTHONIOENCODING=utf8
-          timeout 200 python tmp-perf/drive2.py exe/orbit.exe out
+          timeout 200 python tmp-perf/drive2.py $T out teclas
