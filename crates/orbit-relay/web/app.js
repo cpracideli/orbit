@@ -82,6 +82,7 @@ import {
 
 import { language, languageMode, saveLanguageMode, savedLanguageMode, t } from "./i18n.js";
 import { PhoneQueue, queueReason, renderQueue } from "./queue.js";
+import { PhoneWorktrees, fixRequest, renderWorktrees } from "./worktrees.js";
 import { DiffReview, renderCommentSheet, renderDiffLines, renderReviewBar, renderSendSheet } from "./review.js";
 import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
 
@@ -130,6 +131,7 @@ const state = {
     refused: (_, reason) => setError(reason),
   }),
   review: new DiffReview(),
+  worktrees: new PhoneWorktrees(),
   activity: new Map(),
   pasteOpen: false,
   pasteValue: "",
@@ -458,6 +460,7 @@ function showingTab(tab) {
 /** Moves to another project and forgets everything loaded from the previous one. */
 function selectProject(id) {
   if (String(state.projectId) === String(id)) return;
+  state.worktrees.clear();
   // A field still on the screen would bring its text back on the next render.
   clearField("#git-commit-msg");
   clearField("#note-search");
@@ -668,6 +671,7 @@ async function connectPairing(pairing) {
     await saveDesktop();
     state.queue.clear();
     state.review.clear();
+    state.worktrees.clear();
     activateSocket(ws);
     state.hostCapabilities = [];
     state.hostVersion = 1;
@@ -819,6 +823,7 @@ async function switchDesktop(desktop) {
   uploads.clear();
   state.queue.clear();
   state.review.clear();
+  state.worktrees.clear();
   state.workspaces = [];
   selectProject(null);
   clearStarting();
@@ -842,6 +847,7 @@ async function forgetDesktop(id) {
     disconnect();
     state.queue.clear();
     state.review.clear();
+    state.worktrees.clear();
     state.desktop = null;
     state.workspaces = [];
     selectProject(null);
@@ -1066,6 +1072,11 @@ function hasQueue() {
   return !readOnly() && hasCapability(state.hostCapabilities, "queue");
 }
 
+/** The request for a fix goes through the queue, so one needs the other. */
+function hasWorktrees() {
+  return hasQueue() && hasCapability(state.hostCapabilities, "worktrees");
+}
+
 function reviewMessage() {
   return state.review.message(state.projectId, state.gitStatus?.root);
 }
@@ -1117,6 +1128,12 @@ function handleRemoteMessage(message) {
     case "queue_state":
       state.queue.onState(message);
       render();
+      break;
+    case "worktrees_result":
+      if (String(message.workspace_id) === String(state.projectId)) {
+        state.worktrees.onResult(message);
+        if (showingTab("git")) render();
+      }
       break;
     case "queue_added":
       state.queue.onAdded(message);
@@ -2356,7 +2373,11 @@ function renderGitArea() {
   </div>`;
   const subBtn = (id, label) => `<button class="seg-option${state.gitSubtab === id ? " active" : ""}" data-git-subtab="${id}" aria-pressed="${state.gitSubtab === id}">${label}</button>`;
   const totalChanges = st.staged.length + st.unstaged.length + st.untracked.length + st.conflicted.length;
-  const subtabs = `<div class="seg full" style="margin-bottom:14px" role="group" aria-label="${t("Visão Git")}">${subBtn("changes", totalChanges ? t("Alterações ({0})", totalChanges) : t("Alterações"))}${subBtn("history", t("Histórico"))}</div>`;
+  const subtabs = `<div class="seg full" style="margin-bottom:14px" role="group" aria-label="${t("Visão Git")}">${subBtn("changes", totalChanges ? t("Alterações ({0})", totalChanges) : t("Alterações"))}${subBtn("history", t("Histórico"))}${hasWorktrees() ? subBtn("worktrees", "Worktrees") : ""}</div>`;
+
+  if (state.gitSubtab === "worktrees" && hasWorktrees()) {
+    return `${bar}${subtabs}${renderWorktrees(state.worktrees, { escapeHtml })}`;
+  }
 
   if (state.gitSubtab === "history") {
     const commits = state.gitLog;
@@ -2661,6 +2682,25 @@ function syncOrchestratorPolling() {
     clearInterval(orchestratorPoll.timer);
     orchestratorPoll.timer = null;
   }
+}
+
+const WORKTREES_POLL_MS = 30000;
+const worktreesPoll = { timer: null, workspace: null };
+
+/** While they are on the screen the worktrees are read again now and then, as on the computer. */
+function syncWorktreesPolling() {
+  const wanted = showingTab("git") && state.gitSubtab === "worktrees" && !state.gitDiff && !state.gitCommitDetail
+    && hasWorktrees() && connected() && document.visibilityState !== "hidden" ? String(state.projectId) : null;
+  if (wanted === worktreesPoll.workspace) return;
+  clearInterval(worktreesPoll.timer);
+  worktreesPoll.workspace = wanted;
+  if (!wanted) return;
+  setTimeout(requestWorktrees, 0);
+  worktreesPoll.timer = setInterval(requestWorktrees, WORKTREES_POLL_MS);
+}
+
+function requestWorktrees() {
+  if (connected() && worktreesPoll.workspace) sendApp({ type: "list_worktrees", workspace_id: worktreesPoll.workspace });
 }
 
 function connectionStatus() {
@@ -3151,6 +3191,16 @@ function renderSheet() {
       reason: queueReason({ ...mine, waiting: [true] }, state.queue.pause),
     }, { escapeHtml })}</div></div>`;
   }
+  const fixing = state.sheet === "work-fix" && state.worktrees.find(state.worktrees.fixing);
+  if (fixing) {
+    const mine = state.queue.of(fixing.agent.workspace_id);
+    const agents = mine.agents.filter((agent) => agent.session_id === fixing.agent.session_id);
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Enviar ao agente")}">${renderSendSheet({
+      message: fixRequest(fixing.pr),
+      to: fixing.agent.title,
+      reason: agents.length ? queueReason({ agents, waiting: [true] }, state.queue.pause) : "",
+    }, { escapeHtml })}</div></div>`;
+  }
   if (state.sheet === "long-prompt") {
     return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Mensagem longa")}">
       <div class="sheet-grabber"></div>
@@ -3311,6 +3361,7 @@ function render() {
   const scroller = $("#graph-scroll");
   if (scroller) scroller.scrollLeft = graphScroll;
   syncOrchestratorPolling();
+  syncWorktreesPolling();
 }
 
 const scanner = { stream: null, timer: null, canvas: null, busy: false };
@@ -3701,6 +3752,7 @@ function bindEvents() {
   });
   bindQueue();
   bindReview();
+  bindWorktrees();
   app.querySelectorAll("[data-project-tab]").forEach((button) => {
     button.addEventListener("click", () => {
       const tab = button.dataset.projectTab;
@@ -3812,6 +3864,7 @@ function bindEvents() {
     button.addEventListener("click", () => {
       requestGitStatus();
       requestGitLog();
+      requestWorktrees();
     });
   });
   app.querySelectorAll('[data-action="git-refs"]').forEach((button) => {
@@ -4282,9 +4335,28 @@ function bindReview() {
       return;
     }
     const comments = review.take(workspace);
-    state.queue.put(workspace, text, () => review.giveBack(workspace, comments));
+    state.queue.put(workspace, text, { giveBack: () => review.giveBack(workspace, comments) });
     state.sheet = null;
     showToast(connected() ? t("Comentários na fila do agente") : t("Os comentários vão quando a conexão voltar"));
+    render();
+  });
+}
+
+function bindWorktrees() {
+  app.querySelectorAll("[data-work-fix]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.worktrees.fixing = button.dataset.workFix;
+      state.sheet = "work-fix";
+      render();
+    });
+  });
+  $("[data-work-send]")?.addEventListener("click", () => {
+    const fix = state.worktrees.takeFix();
+    state.sheet = null;
+    if (fix) {
+      state.queue.put(fix.agent.workspace_id, fix.text, { target: fix.agent.session_id, giveBack: fix.giveBack });
+      showToast(connected() ? t("Pedido na fila do agente") : t("O pedido vai quando a conexão voltar"));
+    }
     render();
   });
 }
@@ -4406,6 +4478,7 @@ function checkSwUpdate() {
 
 document.addEventListener("visibilitychange", () => {
   syncOrchestratorPolling();
+  syncWorktreesPolling();
   if (document.visibilityState === "visible") {
     probeConnection();
     checkSwUpdate();

@@ -123,7 +123,6 @@ export class DiffReview {
       return `\n\n${index + 1}. ${placeOf(comment)}${code ? `\n> ${code}` : ""}\n${comment.text}`;
     });
     return [head, root ? `\n${t("Os caminhos partem de {0}.", root)}` : "", ...items].join("")
-      // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " ");
   }
 
@@ -175,19 +174,22 @@ export function renderCommentSheet({ draft }, { escapeHtml }) {
     </form>`;
 }
 
-/** The whole message, who gets it and the button that sends it. `reason` says why it may wait. */
-export function renderSendSheet({ message, agents, target, reason }, { escapeHtml }) {
+/**
+ * The whole message, who gets it and the button that sends it. `reason` says why it may wait.
+ * With `to`, the name of an agent, there is no one else to pick.
+ */
+export function renderSendSheet({ message, to = "", agents = [], target, reason }, { escapeHtml }) {
   const options = [`<option value="">${t("Primeiro agente livre")}</option>`,
     ...agents.map((agent) => `<option value="${escapeHtml(agent.session_id)}"${agent.session_id === target ? " selected" : ""}>${escapeHtml(agent.title)}</option>`)];
   return `<div class="sheet-grabber"></div>
     <div class="sheet-head"><h3>${t("Enviar ao agente")}</h3></div>
     <div class="sheet-stack">
       <pre class="review-message" tabindex="0">${escapeHtml(message)}</pre>
-      <select class="field" id="review-target" aria-label="${t("Para")}">${options.join("")}</select>
+      ${to ? `<p class="review-to">${escapeHtml(t("Para {0}", to))}</p>` : `<select class="field" id="review-target" aria-label="${t("Para")}">${options.join("")}</select>`}
       <p class="push-hint">${escapeHtml(reason || t("Entra na fila do projeto e sai quando o agente estiver livre."))}</p>
       <div class="decision-actions">
         <button type="button" class="button subtle" data-action="sheet-close">${t("Voltar")}</button>
-        <button type="button" class="button primary" data-review-send>${t("Enviar")}</button>
+        <button type="button" class="button primary" ${to ? "data-work-send" : "data-review-send"}>${t("Enviar")}</button>
       </div>
     </div>`;
 }

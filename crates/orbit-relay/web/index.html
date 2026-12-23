@@ -295,6 +295,19 @@
     button.diff-ln { align-self: stretch; border: 0; background: none; font: inherit; }
     .code-scroll:has(.can-comment) { container-type: inline-size; }
     .diff-note { position: sticky; left: 12px; display: block; width: calc(100cqw - 24px); margin: 4px 12px 8px; padding: 10px 12px; border: 1px solid var(--line-2); border-left: 2px solid var(--accent); border-radius: 8px; background: var(--raised); color: var(--fg); font: 400 14px/1.45 var(--font-ui); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .review-to { margin: 0 2px; font-size: 14px; font-weight: 550; }
+    .work-item { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 13px 15px; }
+    .work-item + .work-item { border-top: 1px solid var(--line); }
+    .work-item strong { font-size: 13.5px; font-weight: 550; overflow-wrap: anywhere; }
+    .work-item small { color: var(--fg-3); font-size: 12.5px; overflow-wrap: anywhere; }
+    .work-item .button { margin-top: 5px; }
+    .work-pr { color: var(--fg); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+    a.work-pr { color: var(--accent); text-decoration: none; }
+    .work-tests { color: var(--fg-3); font-size: 13px; font-weight: 550; }
+    .work-tests.failed { color: var(--err); }
+    .work-tests.running { color: var(--warn); }
+    .work-tests.passed { color: var(--ok); }
+    .work-note { margin: 3px 0 0; color: var(--fg-2); font-size: 13px; }
     .review-bar { position: sticky; bottom: calc(var(--nav-h) + var(--safe-bottom) + 10px); z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 10px 10px 10px 15px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); font-size: 14px; }
     .ds-panel-scroll .review-bar { bottom: 12px; }
     .review-line { display: flex; flex-direction: column; gap: 4px; }
