@@ -323,7 +323,7 @@ pub enum PtyEvent {
 pub struct LocalPtySession {
     shell_name: String,
     pid: Option<u32>,
-    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     rx: Mutex<Receiver<PtyEvent>>,
@@ -408,6 +408,25 @@ impl LocalPtySession {
         let closed_for_thread = Arc::clone(&closed);
         let reader_finished = Arc::new(AtomicBool::new(false));
         let finished_for_thread = Arc::clone(&reader_finished);
+        let master = Arc::new(Mutex::new(Some(pair.master)));
+
+        // No Windows a saida do ConPTY so termina quando o pseudoconsole fecha, e nao quando o
+        // shell sai: sem isto, `exit` deixava uma aba morta, sem aviso. Outra thread espera o
+        // processo e fecha o pseudoconsole; o leitor recebe o fim logo depois.
+        #[cfg(windows)]
+        let reaper = {
+            let master = Arc::clone(&master);
+            thread::Builder::new()
+                .name("orbit-pty-reaper".to_string())
+                .spawn(move || {
+                    let _ = child.wait();
+                    // Tempo para o ConPTY escrever a ultima saida do processo.
+                    thread::sleep(std::time::Duration::from_millis(100));
+                    let taken = master.lock().ok().and_then(|mut m| m.take());
+                    drop(taken);
+                })
+                .map_err(|err| PtyError::Stream(err.to_string()))?
+        };
 
         thread::Builder::new()
             .name("orbit-pty-reader".to_string())
@@ -432,6 +451,11 @@ impl LocalPtySession {
                         }
                         Ok(n) => {
                             if closed_for_thread.load(Ordering::SeqCst) {
+                                // Fechar o pseudoconsole do Windows espera alguem ler a saida
+                                // que resta: segue lendo, sem usar, ate ele terminar.
+                                if cfg!(windows) {
+                                    continue;
+                                }
                                 break;
                             }
                             let chunk = &buf[..n];
@@ -462,7 +486,10 @@ impl LocalPtySession {
                 }
 
                 // Always reap the child process so it never lingers as a zombie.
+                #[cfg(not(windows))]
                 let _ = child.wait();
+                #[cfg(windows)]
+                let _ = reaper.join();
                 finished_for_thread.store(true, Ordering::SeqCst);
             })
             .map_err(|err| PtyError::Stream(err.to_string()))?;
@@ -470,7 +497,7 @@ impl LocalPtySession {
         Ok(Self {
             shell_name: config.program,
             pid,
-            master: Mutex::new(Some(pair.master)),
+            master,
             writer: Arc::new(Mutex::new(Some(writer))),
             killer: Mutex::new(Some(killer)),
             rx: Mutex::new(rx),
@@ -957,7 +984,6 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let mut saw_exited = false;
         let mut output = Vec::new();
-        let mut answered = false;
         while std::time::Instant::now() < deadline && !saw_exited {
             for ev in session.drain_events() {
                 match ev {
@@ -965,12 +991,6 @@ mod tests {
                     PtyEvent::Exited => saw_exited = true,
                     _ => {}
                 }
-            }
-            // O ConPTY pergunta onde esta o cursor antes de iniciar o shell, e espera a
-            // resposta que o terminal do Orbit da.
-            if !answered && output.windows(4).any(|w| w == b"\x1b[6n") {
-                answered = true;
-                session.write_bytes(b"\x1b[1;1R").expect("answer cursor");
             }
             thread::sleep(std::time::Duration::from_millis(25));
         }
