@@ -51,6 +51,8 @@ pub enum AppShortcut {
     QuickSelect,
     /// Ctrl+Shift+M: voz do agente da aba ativa (segurar repete, como segurar Espaço no Claude).
     AgentVoice,
+    /// Ctrl+Shift+J: aba do próximo agente que precisa de você ou que terminou.
+    NextWaitingAgent,
 }
 
 impl AppShortcut {
@@ -178,6 +180,9 @@ fn match_default_shortcut(
         }
         if is_char_key(key, modified_key, 'm') {
             return Some(AppShortcut::AgentVoice);
+        }
+        if is_char_key(key, modified_key, 'j') {
+            return Some(AppShortcut::NextWaitingAgent);
         }
         if is_space_key(key, modified_key) {
             return Some(AppShortcut::QuickSelect);
@@ -603,6 +608,12 @@ pub const REMAPPABLE: &[Remappable] = &[
         "agent_voice",
         "Voz do agente",
         Chord::ctrl_shift('m'),
+    ),
+    entry(
+        AppShortcut::NextWaitingAgent,
+        "next_waiting_agent",
+        "Próximo agente que espera você",
+        Chord::ctrl_shift('j'),
     ),
 ];
 

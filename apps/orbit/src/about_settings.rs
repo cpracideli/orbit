@@ -115,7 +115,7 @@ pub fn view<'a>(
             settings_ui::hairline(),
             settings_ui::settings_row(
                 tr("Marcas"),
-                tr("As marcas do Claude, da Anthropic, e do Antigravity, do Google, são dos seus donos. O Orbit não é feito nem endossado por eles."),
+                tr("Os logos da OpenAI (no Codex), do Gemini CLI, do Claude e do Antigravity são marcas dos seus donos. O Orbit não é feito nem endossado por eles."),
                 link_button(tr("Origem e regras"), BRANDS_URL, tokens),
                 narrow,
                 density,

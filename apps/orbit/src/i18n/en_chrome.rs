@@ -25,6 +25,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Baixando atualização {pct}%", "Downloading update {pct}%"),
     ("Reiniciar para atualizar", "Restart to update"),
     ("1 aguardando", "1 waiting"),
+    ("1 terminou", "1 finished"),
+    ("{count} terminaram", "{count} finished"),
     ("{count} aguardando", "{count} waiting"),
     ("Mantendo ativo", "Keeping awake"),
     ("Transmitindo", "Broadcasting"),
@@ -186,4 +188,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Arquivos e editor", "Files and editor"),
     ("Notas e links", "Notes and links"),
     ("Configurações e temas", "Settings and themes"),
+    ("Abrir Orquestrador", "Open Orchestrator"),
 ];

@@ -287,10 +287,7 @@ impl OrbitApp {
         }
 
         let mut col = column![
-            text(tr("Conexões SSH"))
-                .size(12)
-                .font(tokens.font_medium())
-                .color(tokens.text_muted),
+            settings_ui::section_title(tr("Conexões SSH"), tokens),
             list,
             first_line,
             second_line,

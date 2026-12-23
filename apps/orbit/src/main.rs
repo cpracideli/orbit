@@ -4,13 +4,16 @@ mod about_settings;
 mod advisor_settings;
 mod agent_flow;
 mod agent_inbox;
+mod agent_look;
 mod agent_options;
+mod agent_topic;
 mod agent_voice;
 mod agents_settings;
 mod app;
 mod azure_panel;
 mod background;
 mod bang_command;
+mod behind;
 mod block_ai;
 mod block_filter;
 mod block_markdown;
@@ -20,6 +23,7 @@ mod code_highlight;
 mod command_correction;
 mod composer;
 mod composer_vim;
+mod context_area;
 mod conversation_search;
 mod costs_panel;
 #[cfg(windows)]
@@ -28,6 +32,7 @@ mod deep_link;
 mod density;
 mod diagnostics;
 mod diff_comments;
+mod disk_merge;
 mod docker_panel;
 mod drop_paths;
 mod editor;
@@ -63,6 +68,7 @@ mod race_panel;
 mod remote;
 mod remote_settings;
 mod remote_tabs;
+mod reveal;
 mod servers;
 mod servers_settings;
 mod settings_ui;
@@ -72,6 +78,7 @@ mod snippet_runner;
 mod tab_switcher;
 mod tabs;
 mod terminal;
+mod text_undo;
 mod theme;
 mod theme_compare;
 mod theme_editor;
@@ -166,7 +173,7 @@ fn main() -> iced::Result {
             ]);
             app.sync_embedded_browser();
             app.track_tab_mru();
-            iced::Task::batch([task, app.reveal_active_tab()])
+            iced::Task::batch([task, app.reveal_active_tab(), app.keep_editor_place()])
         })
     };
     iced::daemon(OrbitApp::title, update, timed_view)

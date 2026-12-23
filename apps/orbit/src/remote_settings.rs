@@ -83,10 +83,7 @@ pub fn status_indicator<'a>(
 pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
     let color = status_color(&state.status, tokens);
     let header = row![
-        text(tr("Acesso remoto"))
-            .size(12)
-            .font(tokens.font_medium())
-            .color(tokens.text_muted),
+        crate::settings_ui::section_title(tr("Acesso remoto"), tokens),
         container(
             row![
                 dot(color, 6.0),
@@ -206,11 +203,20 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
     if state.is_enabled() {
         col = col
             .push(horizontal_rule(1).style(theme::subtle_rule))
-            .push(view_push_toggle(state, tokens))
+            .push(crate::settings_ui::anchor(
+                tr("Notificações push"),
+                view_push_toggle(state, tokens),
+            ))
             .push(horizontal_rule(1).style(theme::subtle_rule))
-            .push(view_pairing(state, tokens))
+            .push(crate::settings_ui::anchor(
+                tr("Parear dispositivo"),
+                view_pairing(state, tokens),
+            ))
             .push(horizontal_rule(1).style(theme::subtle_rule))
-            .push(view_devices(state, tokens));
+            .push(crate::settings_ui::anchor(
+                tr("Dispositivos pareados"),
+                view_devices(state, tokens),
+            ));
     }
 
     container(col)

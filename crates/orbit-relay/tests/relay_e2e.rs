@@ -191,6 +191,7 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
                 title: "claude".to_string(),
                 kind: RemoteSessionKind::Agent,
                 status: RemoteAgentStatus::Running,
+                finished: false,
             }],
         }],
     };

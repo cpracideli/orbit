@@ -23,7 +23,7 @@ The amount applies to each tab, counting every conversation that tab has had. Or
 2. when it **goes over**;
 3. each time the amount is spent once more (twice, three times...).
 
-Each warning is a card with the cost so far, a button to open the tab and, while the agent is working, a button to interrupt it (the same as pressing Esc in the tab). If the tab isn't in front of you, a system notification goes out too, when *Settings > Terminal > Notifications* allows agent notifications. The cost in the status bar turns yellow from 80% on.
+Each warning is a card with the cost so far, a button to open the tab and, while the agent is working, a button to interrupt it (the same as pressing Esc in the tab). If the tab isn't in front of you, a system notification goes out too, when *Settings > Notifications* allows agent notifications. The cost in the status bar turns yellow from 80% on.
 
 Good to know:
 

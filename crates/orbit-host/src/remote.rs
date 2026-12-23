@@ -91,7 +91,7 @@ pub fn orchestrator_runs_message(records: &[OrchestratorRunRecord], limit: usize
 }
 
 /// Retrato dos workspaces e sessoes para `ListWorkspaces`.
-pub fn workspace_summaries<S: Into<RemoteAgentStatus>>(
+pub fn workspace_summaries<S: Into<AgentReport>>(
     workspaces: &[Workspace],
     status_of: impl Fn(SessionId) -> Option<S>,
 ) -> Vec<RemoteWorkspaceSummary> {
@@ -104,13 +104,16 @@ pub fn workspace_summaries<S: Into<RemoteAgentStatus>>(
             sessions: ws
                 .sessions
                 .iter()
-                .map(|s| RemoteSessionSummary {
-                    id: s.id.to_string(),
-                    title: s.title.clone(),
-                    kind: RemoteSessionKind::from(s.kind),
-                    status: status_of(s.id)
-                        .map(S::into)
-                        .unwrap_or(RemoteAgentStatus::Idle),
+                .map(|s| {
+                    let report =
+                        status_of(s.id).map_or_else(|| RemoteAgentStatus::Idle.into(), S::into);
+                    RemoteSessionSummary {
+                        id: s.id.to_string(),
+                        title: report.title.unwrap_or_else(|| s.title.clone()),
+                        kind: RemoteSessionKind::from(s.kind),
+                        status: report.status,
+                        finished: report.finished,
+                    }
                 })
                 .collect(),
         })
@@ -118,7 +121,7 @@ pub fn workspace_summaries<S: Into<RemoteAgentStatus>>(
 }
 
 /// Lista que um convidado ve: so a aba compartilhada, sem o caminho da pasta.
-pub fn guest_workspace_summaries<S: Into<RemoteAgentStatus>>(
+pub fn guest_workspace_summaries<S: Into<AgentReport>>(
     workspaces: &[Workspace],
     session_id: &str,
     status_of: impl Fn(SessionId) -> Option<S>,
@@ -176,7 +179,7 @@ pub fn terminal_output(session_id: &str, seq: u64, data: String, is_base64: bool
 pub struct RemoteProtocolState {
     output_windows: HashMap<(String, String), CreditWindow>,
     output_sizes: HashMap<(String, String), (u16, u16)>,
-    reported_agent_status: HashMap<String, RemoteAgentStatus>,
+    reported_agent_status: HashMap<String, AgentReport>,
     connected: BTreeSet<String>,
     /// Aparelhos cujo app mostra os pedidos dos agentes por inteiro (`capabilities::APPROVALS`).
     shows_approvals: BTreeSet<String>,
@@ -378,18 +381,19 @@ impl RemoteProtocolState {
         self.reported_agent_status.remove(session_id);
     }
 
-    /// Gera mensagens `AgentStatus` apenas quando o status muda, filtrando aparelhos por `may_see`.
+    /// Gera mensagens `AgentStatus` apenas quando o status ou o nome muda, filtrando aparelhos por `may_see`.
     pub fn status_notifications(
         &mut self,
         session_id: &str,
-        status: RemoteAgentStatus,
+        report: impl Into<AgentReport>,
         may_see: impl Fn(&str, &str) -> bool,
     ) -> Vec<(String, RemoteMessage)> {
-        if self.reported_agent_status.get(session_id) == Some(&status) {
+        let report = report.into();
+        if self.reported_agent_status.get(session_id) == Some(&report) {
             return Vec::new();
         }
         self.reported_agent_status
-            .insert(session_id.to_string(), status);
+            .insert(session_id.to_string(), report.clone());
         self.connected
             .iter()
             .filter(|device_id| may_see(device_id, session_id))
@@ -398,12 +402,50 @@ impl RemoteProtocolState {
                     device_id.clone(),
                     RemoteMessage::AgentStatus {
                         session_id: session_id.to_string(),
-                        status,
+                        status: report.status,
                         detail: None,
+                        title: report.title.clone(),
+                        finished: report.finished,
                     },
                 )
             })
             .collect()
+    }
+}
+
+/// O que os aparelhos sabem de um agente; mudou, eles recebem um `AgentStatus`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentReport {
+    pub status: RemoteAgentStatus,
+    /// Nome da aba, quando ele acompanha a conversa.
+    pub title: Option<String>,
+    /// Terminou o pedido, em vez de parar à espera de uma resposta.
+    pub finished: bool,
+}
+
+impl From<&orbit_core::AgentStateMachine> for AgentReport {
+    fn from(agent: &orbit_core::AgentStateMachine) -> Self {
+        Self {
+            status: agent.into(),
+            title: None,
+            finished: agent.is_finished(),
+        }
+    }
+}
+
+impl From<orbit_core::AgentStatus> for AgentReport {
+    fn from(status: orbit_core::AgentStatus) -> Self {
+        RemoteAgentStatus::from(status).into()
+    }
+}
+
+impl From<RemoteAgentStatus> for AgentReport {
+    fn from(status: RemoteAgentStatus) -> Self {
+        Self {
+            status,
+            title: None,
+            finished: false,
+        }
     }
 }
 
@@ -722,6 +764,8 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                                 session_id: session_id.to_string(),
                                 status: RemoteAgentStatus::Running,
                                 detail: Some("Sessão do agente iniciada".to_string()),
+                                title: None,
+                                finished: false,
                             },
                         ),
                         (
@@ -1197,6 +1241,7 @@ mod tests {
                     title: "Shell 1".to_string(),
                     kind: RemoteSessionKind::Shell,
                     status: RemoteAgentStatus::Idle,
+                    finished: false,
                 }],
             }]
         }

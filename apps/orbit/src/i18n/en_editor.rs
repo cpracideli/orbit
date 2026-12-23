@@ -95,7 +95,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Não foi possível abrir {path}: {err}",
         "Could not open {path}: {err}",
     ),
-    ("Substituição desfeita", "Replacement undone"),
     ("{count} substituições", "{count} replacements"),
     ("{path} é um diretório", "{path} is a directory"),
     ("Ajustado", "Fitted"),
@@ -268,5 +267,55 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "{name} mudou fora do Orbit depois de aberto. Salve de novo para substituir a versão do disco.",
         "{name} changed outside Orbit after it was opened. Save again to replace the version on disk.",
+    ),
+    ("Apagado do disco", "Deleted from disk"),
+    ("Salvar cria o arquivo de novo", "Saving creates the file again"),
+    (
+        "{name} mudou fora do Orbit, e você tem alterações não salvas aqui.",
+        "{name} changed outside Orbit, and you have unsaved changes here.",
+    ),
+    (
+        "{name} mudou fora do Orbit e tem alterações suas não salvas. Abra a aba para escolher.",
+        "{name} changed outside Orbit and has unsaved changes of yours. Open the tab to choose.",
+    ),
+    (
+        "{name} (no disco)",
+        "{name} (on disk)",
+    ),
+    (
+        "Nada foi perdido. Escolha com qual versão continuar.",
+        "Nothing was lost. Choose which version to keep going with.",
+    ),
+    (
+        "Salve de novo para substituir a versão do disco.",
+        "Save again to replace the version on disk.",
+    ),
+    (
+        "As duas versões mudaram as mesmas linhas. Escolha uma delas.",
+        "Both versions changed the same lines. Choose one of them.",
+    ),
+    (
+        "Não foi possível juntar as duas agora. Escolha uma delas.",
+        "The two could not be merged right now. Choose one of them.",
+    ),
+    (
+        "As duas versões foram juntadas. Confira e salve.",
+        "The two versions were merged. Check it and save.",
+    ),
+    (
+        "Ver a do disco",
+        "View the disk one",
+    ),
+    (
+        "Usar a do disco",
+        "Use the disk one",
+    ),
+    (
+        "Manter a minha",
+        "Keep mine",
+    ),
+    (
+        "Juntar as duas",
+        "Merge both",
     ),
 ];

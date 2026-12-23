@@ -631,6 +631,11 @@ impl AgentStateMachine {
         }
     }
 
+    /// Terminou o pedido e espera o proximo.
+    pub fn is_finished(&self) -> bool {
+        self.wait_reason() == WaitReason::Finished
+    }
+
     /// Parado e sem nada pendente ha um instante: da para mandar um pedido novo sem se misturar
     /// ao que a pessoa digita nem ao que o agente desenha.
     ///
@@ -794,6 +799,11 @@ impl AgentStateMachine {
         } else {
             self.quiet_until = Some(now + Duration::milliseconds(ECHO_QUIET_MS));
         }
+    }
+
+    /// The mouse button is down over the agent: what it redraws while selecting is not work.
+    pub fn on_mouse_held(&mut self, now: DateTime<Utc>) {
+        self.quiet_until = Some(now + Duration::milliseconds(ECHO_QUIET_MS));
     }
 
     /// Guarda se ficou texto sem enviar. Mouse, foco e setas (sequencias de escape) nao contam.
@@ -1417,6 +1427,22 @@ mod tests {
         sm.on_pty_write(b"a", t1);
         sm.on_output(b"a", t1 + Duration::milliseconds(20));
         assert_eq!(sm.status(), AgentStatus::WaitingInput);
+    }
+
+    #[test]
+    fn redraw_with_the_mouse_held_does_not_mark_running() {
+        let t0 = Utc::now();
+        let mut sm = AgentStateMachine::new(AgentKind::Claude, t0);
+        sm.on_output(b"ready", t0);
+        sm.on_user_input();
+        sm.on_pty_write(b"\x1b[<0;5;10M", t0);
+        // Parado na borda, o agente continua rolando sem outro evento de mouse.
+        for step in 1..40 {
+            let now = t0 + Duration::milliseconds(100 * step);
+            sm.on_mouse_held(now);
+            sm.on_output(b"scrolled", now);
+        }
+        assert_eq!(sm.status(), AgentStatus::Idle);
     }
 
     #[test]

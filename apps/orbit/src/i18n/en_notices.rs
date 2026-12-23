@@ -1,7 +1,6 @@
 //! Inglês: avisos, links do projeto, navegador, notas e diálogos de arquivo.
 
 pub const ENTRIES: &[(&str, &str)] = &[
-    ("+{extra} outro(s) agente(s) aguardando entrada", "+{extra} other agent(s) waiting for input"),
     ("A aba atual tem um painel só", "The current tab has a single pane"),
     ("A prévia rápida funciona só com links http e https", "Quick preview only works with http and https links"),
     ("Abra pelo menos dois agentes neste workspace para vê-los lado a lado", "Open at least two agents in this workspace to see them side by side"),

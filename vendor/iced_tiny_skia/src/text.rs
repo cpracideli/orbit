@@ -66,6 +66,7 @@ impl Pipeline {
             pixels,
             clip_mask,
             transformation,
+            None,
         );
     }
 
@@ -77,6 +78,7 @@ impl Pipeline {
         pixels: &mut tiny_skia::PixmapMut<'_>,
         clip_mask: Option<&tiny_skia::Mask>,
         transformation: Transformation,
+        visible: Rectangle,
     ) {
         use crate::core::text::Editor as _;
 
@@ -97,6 +99,7 @@ impl Pipeline {
             pixels,
             clip_mask,
             transformation,
+            Some(visible),
         );
     }
 
@@ -149,6 +152,7 @@ impl Pipeline {
             pixels,
             clip_mask,
             transformation,
+            None,
         );
     }
 
@@ -182,6 +186,7 @@ impl Pipeline {
             pixels,
             clip_mask,
             transformation,
+            None,
         );
     }
 
@@ -202,6 +207,7 @@ fn draw(
     pixels: &mut tiny_skia::PixmapMut<'_>,
     clip_mask: Option<&tiny_skia::Mask>,
     transformation: Transformation,
+    visible: Option<Rectangle>,
 ) {
     let bounds = bounds * transformation;
 
@@ -219,7 +225,18 @@ fn draw(
 
     let mut swash = cosmic_text::SwashCache::new();
 
-    for run in buffer.layout_runs() {
+    // Orbit patch: a code editor inside a scrollable holds the whole file. Only
+    // the lines that show (and one more on each side) are drawn; all of them
+    // were, so a long file kept a whole core busy even when idle.
+    let shown = visible.map_or(f32::NEG_INFINITY..=f32::INFINITY, |visible| {
+        visible_rows(visible, y, transformation.scale_factor())
+    });
+
+    for run in buffer
+        .layout_runs()
+        .skip_while(|run| run.line_top + run.line_height * 2.0 < *shown.start())
+        .take_while(|run| run.line_top - run.line_height <= *shown.end())
+    {
         for glyph in run.glyphs {
             let physical_glyph =
                 glyph.physical((x, y), transformation.scale_factor());
@@ -259,6 +276,17 @@ fn draw(
             }
         }
     }
+}
+
+/// The part of a text drawn at `y` that shows in `visible`, in text units.
+fn visible_rows(
+    visible: Rectangle,
+    y: f32,
+    scale_factor: f32,
+) -> std::ops::RangeInclusive<f32> {
+    let top = (visible.y - y) / scale_factor;
+
+    top..=top + visible.height / scale_factor
 }
 
 fn from_color(color: cosmic_text::Color) -> Color {
@@ -381,5 +409,24 @@ impl GlyphCache {
         } else {
             self.trim_count += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_rows_on_screen_are_drawn() {
+        let screen = Rectangle {
+            x: 0.0,
+            y: 100.0,
+            width: 800.0,
+            height: 600.0,
+        };
+
+        // Scrolled by 9900 px on a 200% display.
+        assert_eq!(visible_rows(screen, -9800.0, 2.0), 4950.0..=5250.0);
+        assert_eq!(visible_rows(screen, 100.0, 1.0), 0.0..=600.0);
     }
 }

@@ -52,6 +52,8 @@ import {
   sessionProject,
   sessionViewMode,
   statusInfo,
+  statusOf,
+  offlineNotice,
   subtaskStateInfo,
   terminalViewMode,
   themeMode,
@@ -101,6 +103,37 @@ test("flattenSessions puts attention first and keeps order otherwise", () => {
   assert.deepEqual(rows.map((row) => row.id), ["3", "1", "2"]);
   assert.equal(rows[0].folder, "b");
   assert.equal(rows[2].at, 5);
+});
+
+test("an agent that finished is told apart from one that needs you", () => {
+  assert.equal(statusOf({ status: "awaiting_input", finished: true }), "finished");
+  assert.equal(statusOf({ status: "awaiting_input" }), "awaiting_input");
+  assert.equal(statusOf(undefined), undefined);
+  assert.equal(statusInfo("finished").attention, false);
+  const workspaces = [{ id: "w", name: "loja", path: "/w/loja", sessions: [
+    { id: "1", title: "one", kind: "agent", status: "running" },
+    { id: "2", title: "two", kind: "agent", status: "awaiting_input", finished: true },
+    { id: "3", title: "three", kind: "agent", status: "awaiting_input" },
+  ] }];
+  assert.deepEqual(flattenSessions(workspaces).map((row) => row.id), ["3", "2", "1"]);
+  const [project] = groupByProject(workspaces);
+  assert.equal(project.attention, 1);
+  assert.equal(project.finished, 1);
+  assert.equal(projectSummary({ rows: [{}], attention: 0, running: 0, finished: 1 }), "1 terminal · 1 terminou");
+});
+
+test("the offline strip says what was lost and from when the screen is", () => {
+  const now = new Date(2026, 11, 23, 14, 32, 10).getTime();
+  assert.equal(offlineNotice({ connected: true, name: "PC" }), null);
+  assert.equal(offlineNotice({ connected: false }), null);
+  const dropped = offlineNotice({ name: "PC", lastHeard: now - 5000, offlineAt: now - 500, now });
+  assert.equal(dropped.title, "Sem conexão com PC");
+  assert.match(dropped.detail, /^A tela mostra o que havia às .*32/);
+  assert.equal(dropped.retry, true);
+  assert.equal(dropped.delay, 1000);
+  assert.equal(offlineNotice({ name: "PC", offlineAt: now - 60_000, now }).delay, 0);
+  assert.equal(offlineNotice({ name: "PC" , now }).detail, "");
+  assert.equal(offlineNotice({ name: "PC", revoked: true, now }).retry, false);
 });
 
 test("groupByProject puts the ones that need you first and empty projects last", () => {
@@ -336,6 +369,7 @@ test("sessionProject locates owning workspace and extended key sequences exist",
   assert.equal(sessionProject(workspaces, "missing"), null);
   assert.equal(KEY_SEQUENCES.Enter, "\r");
   assert.equal(KEY_SEQUENCES.Sim, "y\r");
+  assert.equal(KEY_SEQUENCES.PgUp, "\x1b[5~");
   assert.equal(KEY_SEQUENCES["Não"], "n\r");
 });
 
@@ -464,7 +498,10 @@ test("a message over the relay frame is caught before it is sent", () => {
   assert.ok(!fitsRelayFrame({ type: "save_note", content: "é".repeat(100_000) }));
 });
 
-test("claude and antigravity carry their marks, by id or by name", () => {
+test("each agent has its mark, by id or by the name the computer sends", () => {
+  assert.equal(agentMark("codex"), agentMark("Codex CLI"));
+  assert.match(agentMark("Codex"), /official/);
+  assert.match(agentMark("Gemini CLI"), /^<img/);
   assert.equal(agentMark("claude"), agentMark("Claude Code"));
   assert.match(agentMark("Claude"), /#D97757/);
   assert.equal(agentMark("agy"), agentMark("Antigravity (agy)"));

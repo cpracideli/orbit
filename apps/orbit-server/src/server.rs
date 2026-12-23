@@ -24,7 +24,7 @@ use orbit_core::{AgentKind, SessionId, SessionKind, WorkspaceId};
 use orbit_host::approvals::{self, Approvals, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
 use orbit_host::remote::{
-    dispatch_or_passthrough, DispatchOutcome, HostBackend, RemoteProtocolState,
+    dispatch_or_passthrough, AgentReport, DispatchOutcome, HostBackend, RemoteProtocolState,
 };
 use orbit_host::remote_input::{Plan, RemoteInputPacer};
 use orbit_host::spec::{builtin_agent_spec, shell_spec, BuiltinAgentLaunch};
@@ -490,6 +490,7 @@ impl RuntimeCore {
                                     RemoteAgentStatus::Done
                                 }
                             }),
+                        finished: self.trackers.get(&s.id).is_some_and(|t| t.is_finished()),
                     })
                     .collect(),
             })
@@ -646,11 +647,12 @@ impl RuntimeCore {
         for sid in sids {
             if let Some(tracker) = self.trackers.get_mut(&sid) {
                 let _ = tracker.tick(now);
-                let status = RemoteAgentStatus::from(&*tracker);
+                let report = AgentReport::from(&*tracker);
+                let status = report.status;
                 let sid_str = sid.to_string();
                 outbound.extend(
                     self.proto
-                        .status_notifications(&sid_str, status, |_, _| true),
+                        .status_notifications(&sid_str, report, |_, _| true),
                 );
                 let prev = self.pushed_status.insert(sid_str, status);
                 if let Some(prev) = prev {

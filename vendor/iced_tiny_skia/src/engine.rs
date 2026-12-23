@@ -349,9 +349,13 @@ impl Engine {
             } => {
                 let transformation = transformation * *local_transformation;
 
-                let physical_bounds =
-                    Rectangle::new(*position, paragraph.min_bounds)
-                        * transformation;
+                // Orbit patch: a text input anchors its text at the middle. Its
+                // upper half was skipped when a damaged region ended there.
+                let physical_bounds = crate::graphics::text::aligned(
+                    Rectangle::new(*position, paragraph.min_bounds),
+                    paragraph.horizontal_alignment,
+                    paragraph.vertical_alignment,
+                ) * transformation;
 
                 if !clip_bounds.intersects(&physical_bounds) {
                     return;
@@ -395,6 +399,7 @@ impl Engine {
                     pixels,
                     clip_mask,
                     transformation,
+                    clip_bounds,
                 );
             }
             Text::Cached {
@@ -961,5 +966,58 @@ mod tests {
         }
 
         assert!(once.data() == parts.data());
+    }
+
+    /// A text input anchors its text at the middle: the upper half has to be
+    /// drawn when only the region above the anchor is damaged.
+    #[test]
+    fn text_anchored_at_the_middle_is_drawn_above_it() {
+        use crate::core::alignment;
+        use crate::core::text::{
+            LineHeight, Paragraph as _, Shaping, Wrapping,
+        };
+        use crate::core::{Font, Pixels};
+        use crate::graphics::text::Paragraph;
+
+        let paragraph = Paragraph::with_text(crate::core::Text {
+            content: "MMMM",
+            bounds: Size::new(100.0, 40.0),
+            size: Pixels(32.0),
+            line_height: LineHeight::default(),
+            font: Font::DEFAULT,
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Center,
+            shaping: Shaping::Basic,
+            wrapping: Wrapping::None,
+        });
+        let text = Text::Paragraph {
+            paragraph: paragraph.downgrade(),
+            position: Point::new(10.0, 60.0),
+            color: Color::BLACK,
+            clip_bounds: Rectangle::with_size(Size::new(120.0, 120.0)),
+            transformation: Transformation::IDENTITY,
+        };
+
+        let mut bounds = text.visible_bounds().expect("Visible text");
+        assert!(bounds.y < 60.0 && bounds.y + bounds.height > 60.0);
+        bounds.height = 60.0 - bounds.y;
+
+        let mut pixels = tiny_skia::Pixmap::new(SIZE, SIZE).unwrap();
+        let mut mask = tiny_skia::Mask::new(SIZE, SIZE).unwrap();
+        adjust_clip_mask(&mut mask, bounds);
+        Engine::new().draw_text(
+            &text,
+            Transformation::IDENTITY,
+            &mut pixels.as_mut(),
+            &mut mask,
+            bounds,
+        );
+
+        let painted = |rows: std::ops::Range<u32>| {
+            rows.flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+                .any(|(x, y)| pixels.pixel(x, y).unwrap().alpha() > 0)
+        };
+        assert!(painted(0..60));
+        assert!(!painted(60..SIZE));
     }
 }

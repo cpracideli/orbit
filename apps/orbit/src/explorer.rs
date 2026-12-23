@@ -347,7 +347,7 @@ pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, String> {
     if target == path {
         return Ok(target);
     }
-    if target.exists() {
+    if target.exists() && !same_entry(path, &target) {
         return Err(trf(
             "Já existe um item chamado '{name}'.",
             &[("name", &new_name)],
@@ -360,6 +360,17 @@ pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, String> {
         )
     })?;
     Ok(target)
+}
+
+/// `leia.md` e `LEIA.md` são o mesmo item no Windows e no macOS: dá para trocar só as
+/// maiúsculas do nome.
+fn same_entry(path: &Path, target: &Path) -> bool {
+    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+    lower(path) == lower(target)
+        && matches!(
+            (dunce::canonicalize(path), dunce::canonicalize(target)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 /// Move `path` to the OS recycle bin / trash.
@@ -383,6 +394,15 @@ impl ExplorerInlineAction {
             Self::Rename { .. } => tr("novo-nome"),
         }
     }
+}
+
+/// Onde fica o campo de nome em relação à linha de um item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlinePlace {
+    /// No lugar dela (renomear).
+    Instead,
+    /// Logo abaixo (item novo dentro da pasta).
+    Below,
 }
 
 /// Flattened tree row ready for rendering in the explorer panel.
@@ -460,6 +480,30 @@ impl FileExplorer {
 
     pub fn has_inline_action(&self) -> bool {
         self.inline_action.is_some()
+    }
+
+    pub fn inline_place(&self, row: &Path) -> Option<InlinePlace> {
+        match self.inline_action.as_ref()? {
+            ExplorerInlineAction::Rename { target } => {
+                (target == row).then_some(InlinePlace::Instead)
+            }
+            ExplorerInlineAction::NewFile { parent }
+            | ExplorerInlineAction::NewFolder { parent } => {
+                (parent == row).then_some(InlinePlace::Below)
+            }
+        }
+    }
+
+    /// Letras do nome antes da extensão; numa pasta, o nome todo.
+    pub fn inline_stem_len(&self) -> usize {
+        let folder = matches!(
+            &self.inline_action,
+            Some(ExplorerInlineAction::Rename { target }) if target.is_dir()
+        );
+        match self.inline_input.rfind('.') {
+            Some(dot) if dot > 0 && !folder => self.inline_input[..dot].chars().count(),
+            _ => self.inline_input.chars().count(),
+        }
     }
 
     pub fn inline_input(&self) -> &str {
@@ -619,8 +663,15 @@ impl FileExplorer {
         self.root.clone()
     }
 
+    fn expand(&mut self, dir: &Path) {
+        if dir != self.root && !self.expanded.contains(dir) {
+            self.toggle_dir(dir);
+        }
+    }
+
     pub fn start_new_file(&mut self, parent: Option<PathBuf>) {
         let dir = parent.unwrap_or_else(|| self.target_dir());
+        self.expand(&dir);
         self.inline_action = Some(ExplorerInlineAction::NewFile { parent: dir });
         self.inline_input.clear();
         self.error = None;
@@ -628,6 +679,7 @@ impl FileExplorer {
 
     pub fn start_new_folder(&mut self, parent: Option<PathBuf>) {
         let dir = parent.unwrap_or_else(|| self.target_dir());
+        self.expand(&dir);
         self.inline_action = Some(ExplorerInlineAction::NewFolder { parent: dir });
         self.inline_input.clear();
         self.error = None;
@@ -694,11 +746,19 @@ impl FileExplorer {
                 self.inline_action = None;
                 self.inline_input.clear();
                 self.error = None;
-                if self.expanded.remove(&target) {
-                    self.expanded.insert(renamed.clone());
-                }
-                if let Some(cached) = self.children.remove(&target) {
-                    self.children.insert(renamed.clone(), cached);
+                // A lista guardada de cada pasta traz os caminhos antigos: as abertas são lidas
+                // de novo no lugar novo.
+                self.children.retain(|dir, _| !dir.starts_with(&target));
+                let open: Vec<PathBuf> = self
+                    .expanded
+                    .iter()
+                    .filter_map(|dir| dir.strip_prefix(&target).ok())
+                    .map(|rest| renamed.components().chain(rest.components()).collect())
+                    .collect();
+                self.expanded.retain(|dir| !dir.starts_with(&target));
+                for dir in open {
+                    self.reload_dir(&dir);
+                    self.expanded.insert(dir);
                 }
                 self.reload_dir(&parent);
                 self.selected = Some(renamed.clone());
@@ -714,9 +774,13 @@ impl FileExplorer {
     /// Send `target` to trash and refresh the parent directory.
     pub fn delete_to_trash(&mut self, target: &Path) -> Result<(), String> {
         trash_entry(target)?;
-        self.expanded.remove(target);
-        self.children.remove(target);
-        if self.selected.as_deref() == Some(target) {
+        self.expanded.retain(|dir| !dir.starts_with(target));
+        self.children.retain(|dir, _| !dir.starts_with(target));
+        if self
+            .selected
+            .as_deref()
+            .is_some_and(|sel| sel.starts_with(target))
+        {
             self.selected = None;
         }
         let parent = target
@@ -894,6 +958,47 @@ mod tests {
             Some(&GitFileStatus::Untracked)
         );
         assert!(!statuses.contains_key(&root.join("removed.txt")));
+    }
+
+    #[test]
+    fn a_renamed_folder_stays_open_with_its_new_paths() {
+        let root = make_temp_dir("pasta");
+        fs::create_dir_all(root.join("src/util")).unwrap();
+        fs::write(root.join("src/util/a.rs"), "").unwrap();
+        let mut explorer = FileExplorer::new(root.clone(), true);
+        let root = explorer.root().to_path_buf();
+        explorer.toggle_dir(&root.join("src"));
+        explorer.toggle_dir(&root.join("src").join("util"));
+        explorer.start_rename(root.join("src"));
+        assert_eq!(
+            explorer.inline_place(&root.join("src")),
+            Some(InlinePlace::Instead)
+        );
+        explorer.set_inline_input("fonte".into());
+        explorer.commit_inline_action().unwrap();
+        let shown: Vec<PathBuf> = explorer
+            .visible_rows()
+            .into_iter()
+            .map(|row| row.entry.path)
+            .collect();
+        let folder = root.join("fonte");
+        assert_eq!(
+            shown,
+            [
+                folder.clone(),
+                folder.join("util"),
+                folder.join("util").join("a.rs")
+            ]
+        );
+
+        // Um arquivo novo abre a pasta e fica logo abaixo dela.
+        explorer.toggle_dir(&folder);
+        explorer.start_new_file(Some(folder.clone()));
+        assert_eq!(explorer.inline_place(&folder), Some(InlinePlace::Below));
+        assert!(explorer.visible_rows().len() > 1);
+        explorer.start_rename(folder.join("util").join("a.rs"));
+        assert_eq!(explorer.inline_stem_len(), 1);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub struct ComposerState {
     /// Sessao cujo compositor esta aberto (o overlay so aparece se for a sessao ativa).
     open: Option<SessionId>,
     pub content: text_editor::Content,
+    history: crate::text_undo::History,
     drafts: HashMap<SessionId, String>,
     /// Arquivos do workspace (caminhos relativos com `/`), coletados ao abrir.
     files: Vec<String>,
@@ -58,6 +59,7 @@ impl ComposerState {
         Self {
             open: None,
             content: text_editor::Content::new(),
+            history: Default::default(),
             drafts: HashMap::new(),
             files: Vec::new(),
             suggestions: Vec::new(),
@@ -217,6 +219,7 @@ impl ComposerState {
             .or_else(|| self.read_draft(session))
             .unwrap_or_default();
         self.content = text_editor::Content::with_text(&draft);
+        self.history.clear();
         self.content
             .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         self.open = Some(session);
@@ -232,17 +235,31 @@ impl ComposerState {
         self.stash();
         self.open = None;
         self.content = text_editor::Content::new();
+        self.history.clear();
         self.suggestions.clear();
     }
 
     pub fn perform(&mut self, action: text_editor::Action) {
         let edit = action.is_edit();
-        self.content.perform(action);
+        self.history.perform(&mut self.content, action);
         if edit {
             self.stash();
             self.dismissed = false;
         }
         self.refresh_suggestions();
+    }
+
+    /// Desfaz (ou refaz) a última edição do prompt.
+    pub fn undo(&mut self, redo: bool) {
+        let done = if redo {
+            self.history.redo(&mut self.content)
+        } else {
+            self.history.undo(&mut self.content)
+        };
+        if done {
+            self.stash();
+            self.refresh_suggestions();
+        }
     }
 
     #[cfg(test)]
@@ -262,6 +279,7 @@ impl ComposerState {
         if self.open == Some(session) {
             self.open = None;
             self.content = text_editor::Content::new();
+            self.history.clear();
         }
     }
 
@@ -282,6 +300,7 @@ impl ComposerState {
         self.drafts.remove(&session);
         self.write_draft(session, "");
         self.content = text_editor::Content::new();
+        self.history.clear();
     }
 
     /// Envio numa sessao de agente: `!cmd` vira execucao local (o compositor fica aberto para
