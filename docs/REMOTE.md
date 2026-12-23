@@ -453,6 +453,9 @@ mensagem: o texto e os arquivos vão juntos para a aba.
   computador escolhe o nome (`data-hora-nome`); do nome enviado ficam só letras, números, `.`, `-`
   e `_`. Os arquivos somem depois de 7 dias, ou antes se a pasta passar de 500 MB.
 - Convidados de um link de compartilhamento não enviam arquivos.
+- **Na tela larga** o clipe fica no alto da janela, e também dá para soltar arquivos no terminal ou
+  colar uma imagem copiada. Lá não há campo de mensagem: quando o envio termina, os arquivos entram
+  no ponto em que você está digitando, sem Enter.
 - O botão aparece com o relay e o Orbit atualizados. O relay antigo já repassa os arquivos; ele só
   não tem a tela nova.
 

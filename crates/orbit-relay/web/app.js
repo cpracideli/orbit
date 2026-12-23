@@ -1432,6 +1432,7 @@ function isLightUi() {
 function mountXtermIntoHost() {
   const host = $("#xterm-host");
   if (!host || !state.activeSession) return;
+  bindTerminalFiles(host);
   if (xtermCtrl.term && xtermCtrl.sessionId === state.activeSession && xtermCtrl.el) {
     host.appendChild(xtermCtrl.el);
     xtermCtrl.term.options.theme = orbitXtermTheme(state.accent, isLightUi());
@@ -1552,6 +1553,7 @@ const uploads = new Uploads({
       uploadTimer = null;
     }
     submitWhenReady();
+    insertWhenReady();
   },
 });
 let uploadTimer = null;
@@ -1583,9 +1585,51 @@ function attachFiles(files) {
   if (!sessionId) return;
   const room = Math.max(0, MAX_FILES - uploads.of(sessionId).length);
   if (files.length > room) showToast(t("Até {0} arquivos por mensagem", MAX_FILES));
+  if (state.wideMode) insertInto = sessionId;
   for (const file of files.slice(0, room)) {
     uploads.add(sessionId, file.name || "foto.jpg", () => preparePhoto(file));
   }
+}
+
+/** Session of the wide screen whose files go to its prompt when they are all in the computer. */
+let insertInto = null;
+
+// On the wide screen the person types straight into the terminal, so there is no message to wait
+// for: the files are pasted in the prompt, without Enter.
+function insertWhenReady() {
+  const sessionId = insertInto;
+  if (!sessionId) return;
+  if (!uploads.of(sessionId).length) {
+    insertInto = null;
+    return;
+  }
+  if (uploads.sending(sessionId) || uploads.failed(sessionId) || !connected()) return;
+  insertInto = null;
+  sendApp({ type: "input_with_files", session_id: sessionId, text: "", uploads: uploads.take(sessionId) });
+  sendApp({ type: "input", session_id: sessionId, data: " " });
+  if (sessionId === state.activeSession) xtermCtrl.term?.focus();
+}
+
+/** Files dropped on the terminal, or an image pasted in it. */
+function bindTerminalFiles(host) {
+  if (!canUpload()) return;
+  const carriesFiles = (data) => Array.from(data?.types ?? []).includes("Files");
+  const take = (event, data) => {
+    if (!carriesFiles(data)) return;
+    // Capture phase: xterm.js would paste the text that comes with the file.
+    event.preventDefault();
+    event.stopPropagation();
+    host.classList.remove("dropping");
+    attachFiles(Array.from(data.files));
+  };
+  host.addEventListener("paste", (event) => take(event, event.clipboardData), true);
+  host.addEventListener("drop", (event) => take(event, event.dataTransfer), true);
+  host.addEventListener("dragover", (event) => {
+    if (!carriesFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    host.classList.add("dropping");
+  });
+  host.addEventListener("dragleave", () => host.classList.remove("dropping"));
 }
 
 function renderAttachments() {
@@ -1598,6 +1642,7 @@ function renderAttachments() {
   if (shown === strip.hidden) {
     // The terminal got shorter or taller: keep its end in view.
     $(".term")?.classList.toggle("with-files", !strip.hidden);
+    scheduleXtermFit();
     const output = $("#terminal-output");
     if (output && !state.scrolledAway) output.scrollTop = output.scrollHeight;
   }
@@ -2792,7 +2837,7 @@ function renderWideShell() {
   } else if (state.widePanel === "notes" && activeWs) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectNotes()}</div>`;
   } else if (state.activeSession) {
-    mainBody = `<div class="ds-xterm-wrap" id="xterm-host" aria-label="${t("Terminal interativo")}"></div>`;
+    mainBody = `<div class="ds-xterm-wrap" id="xterm-host" aria-label="${t("Terminal interativo")}"></div><div class="attach-strip" id="attach-strip" hidden></div>`;
   } else {
     mainBody = `<div class="ds-empty">
       <p>${activeWs ? t("Selecione um terminal ou abra um novo em {0}.", escapeHtml(activeWs.name)) : t("Conecte um servidor ou desktop Orbit.")}</p>
@@ -2829,6 +2874,7 @@ function renderWideShell() {
           ${activeWs ? `<button class="ds-ws-act" data-start-terminal="${escapeHtml(String(activeWs.id))}" title="${t("Novo terminal (Alt+T)")}" aria-label="${t("Novo terminal")}">${icon("plus", "icon-xs")}</button>` : ""}
         </div>
         ${activeWs ? `<div class="seg" role="group" aria-label="${t("Painel")}">${panelBtn("terminal", "Terminal")}${panelBtn("files", t("Arquivos"))}${panelBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? panelBtn("graph", t("Grafo")) : ""}${panelBtn("notes", t("Notas"))}</div>` : ""}
+        ${canUpload() && state.activeSession && state.widePanel === "terminal" ? `<button class="ds-ws-act" data-action="attach" title="${t("Anexar foto ou arquivo")}" aria-label="${t("Anexar foto ou arquivo")}">${icon("clip", "icon-xs")}</button>` : ""}
         <button class="ds-ws-act" data-open-sheet="palette" title="${t("Paleta (Alt+K)")}" aria-label="${t("Paleta rápida")}">${icon("zap", "icon-xs")}</button>
         <button class="ds-ws-act" data-action="refresh" title="${t("Atualizar")}" aria-label="${t("Atualizar")}">${icon("refresh", "icon-xs")}</button>
       </header>
