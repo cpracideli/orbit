@@ -48,10 +48,20 @@ impl Engine {
 
         let physical_bounds = quad.bounds * transformation;
 
-        if !clip_bounds.intersects(&physical_bounds) {
+        // Orbit patch: the shadow is cut to the region being redrawn, and
+        // drawn even when the region only touches the shadow. It used to
+        // ignore the region, so each small change over a panel painted its
+        // whole shadow once more, until the panel was black.
+        let shadow_area = shadow_bounds(quad)
+            .and_then(|bounds| (bounds * transformation).intersection(&clip_bounds))
+            .and_then(whole_pixels);
+        let is_visible = clip_bounds.intersects(&physical_bounds);
+
+        if !is_visible && shadow_area.is_none() {
             return;
         }
 
+        let region_mask = &*clip_mask;
         let clip_mask = (!physical_bounds.is_within(&clip_bounds))
             .then_some(clip_mask as &_);
 
@@ -76,23 +86,16 @@ impl Engine {
 
         let shadow = quad.shadow;
 
-        if shadow.color.a > 0.0 {
-            let shadow_bounds = Rectangle {
-                x: quad.bounds.x + shadow.offset.x - shadow.blur_radius,
-                y: quad.bounds.y + shadow.offset.y - shadow.blur_radius,
-                width: quad.bounds.width + shadow.blur_radius * 2.0,
-                height: quad.bounds.height + shadow.blur_radius * 2.0,
-            } * transformation;
-
+        if let Some(shadow_area) = shadow_area {
             let radii = fill_border_radius
                 .into_iter()
                 .map(|radius| radius * transformation.scale_factor())
                 .collect::<Vec<_>>();
             let (x, y, width, height) = (
-                shadow_bounds.x as u32,
-                shadow_bounds.y as u32,
-                shadow_bounds.width as u32,
-                shadow_bounds.height as u32,
+                shadow_area.x,
+                shadow_area.y,
+                shadow_area.width,
+                shadow_area.height,
             );
             let half_width = physical_bounds.width / 2.0;
             let half_height = physical_bounds.height / 2.0;
@@ -149,9 +152,13 @@ impl Engine {
                     pixmap.as_ref(),
                     &tiny_skia::PixmapPaint::default(),
                     tiny_skia::Transform::default(),
-                    None,
+                    Some(region_mask),
                 );
             }
+        }
+
+        if !is_visible {
+            return;
         }
 
         pixels.fill_path(
@@ -826,6 +833,31 @@ fn rounded_box_sdf(
     (x.powf(2.0) + y.powf(2.0)).sqrt() - radius
 }
 
+/// Every pixel that a rectangle touches; its position is never negative here.
+fn whole_pixels(area: Rectangle) -> Option<Rectangle<u32>> {
+    let (x, y) = (area.x.floor(), area.y.floor());
+
+    Rectangle {
+        x,
+        y,
+        width: (area.x + area.width).ceil() - x,
+        height: (area.y + area.height).ceil() - y,
+    }
+    .snap()
+}
+
+/// Area covered by the shadow of a quad, if it has one.
+pub fn shadow_bounds(quad: &Quad) -> Option<Rectangle> {
+    let shadow = quad.shadow;
+
+    (shadow.color.a > 0.0).then(|| Rectangle {
+        x: quad.bounds.x + shadow.offset.x - shadow.blur_radius,
+        y: quad.bounds.y + shadow.offset.y - shadow.blur_radius,
+        width: quad.bounds.width + shadow.blur_radius * 2.0,
+        height: quad.bounds.height + shadow.blur_radius * 2.0,
+    })
+}
+
 pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
     clip_mask.clear();
 
@@ -850,4 +882,83 @@ pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
         false,
         tiny_skia::Transform::default(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{Border, Point, Shadow};
+
+    const SIZE: u32 = 120;
+
+    fn panel() -> Quad {
+        Quad {
+            bounds: Rectangle::new(
+                Point::new(30.0, 30.0),
+                Size::new(60.0, 60.0),
+            ),
+            border: Border::default(),
+            shadow: Shadow {
+                color: Color::BLACK,
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 16.0,
+            },
+        }
+    }
+
+    /// Redraws `region` over what is already in `pixels`, as the renderer does.
+    fn redraw(pixels: &mut tiny_skia::Pixmap, region: Rectangle) {
+        let mut mask = tiny_skia::Mask::new(SIZE, SIZE).unwrap();
+        adjust_clip_mask(&mut mask, region);
+
+        pixels.fill_rect(
+            tiny_skia::Rect::from_xywh(
+                region.x,
+                region.y,
+                region.width,
+                region.height,
+            )
+            .unwrap(),
+            &tiny_skia::Paint {
+                shader: tiny_skia::Shader::SolidColor(
+                    tiny_skia::Color::WHITE,
+                ),
+                anti_alias: false,
+                blend_mode: tiny_skia::BlendMode::Source,
+                ..Default::default()
+            },
+            tiny_skia::Transform::identity(),
+            None,
+        );
+
+        Engine::new().draw_quad(
+            &panel(),
+            &Background::Color(Color::from_rgb(0.5, 0.5, 0.5)),
+            Transformation::IDENTITY,
+            &mut pixels.as_mut(),
+            &mut mask,
+            region,
+        );
+    }
+
+    #[test]
+    fn redrawing_a_part_leaves_the_same_picture() {
+        let whole = Rectangle::with_size(Size::new(SIZE as f32, SIZE as f32));
+        let mut once = tiny_skia::Pixmap::new(SIZE, SIZE).unwrap();
+        redraw(&mut once, whole);
+
+        let mut parts = once.clone();
+        for region in [
+            // Inside the panel, over its edge, and only over the shadow.
+            Rectangle::new(Point::new(40.0, 40.0), Size::new(10.0, 10.0)),
+            Rectangle::new(Point::new(20.0, 50.0), Size::new(30.0, 10.0)),
+            Rectangle::new(Point::new(40.0, 95.0), Size::new(20.0, 10.0)),
+        ] {
+            for _ in 0..5 {
+                redraw(&mut parts, region);
+            }
+        }
+
+        assert!(once.data() == parts.data());
+    }
 }

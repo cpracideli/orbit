@@ -50,6 +50,10 @@ license in `iced_tiny_skia/LICENSE`.
 - `src/layer.rs`, `src/engine.rs` and `src/primitive.rs`: when a canvas changes,
   only the shapes and texts that are different are drawn again. Each key typed in
   the terminal used to redraw the whole window.
+- `src/engine.rs` (`draw_quad`) and `src/layer.rs` (`damage`): a shadow is cut to
+  the region being redrawn and counts as part of its quad. Each small change over
+  a panel with a shadow used to paint the whole shadow again, until the panel was
+  black.
 
 ## Removing them
 
