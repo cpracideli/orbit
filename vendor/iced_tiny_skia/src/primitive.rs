@@ -25,9 +25,13 @@ pub enum Primitive {
 impl Primitive {
     /// Returns the visible bounds of the [`Primitive`].
     pub fn visible_bounds(&self) -> Rectangle {
-        let bounds = match self {
-            Primitive::Fill { path, .. } => path.bounds(),
-            Primitive::Stroke { path, .. } => path.bounds(),
+        // Orbit patch: a stroke is wider than its path, and anti-aliasing
+        // touches one more pixel.
+        let (bounds, margin) = match self {
+            Primitive::Fill { path, .. } => (path.bounds(), 1.0),
+            Primitive::Stroke { path, stroke, .. } => {
+                (path.bounds(), 1.0 + stroke.width)
+            }
         };
 
         Rectangle {
@@ -36,5 +40,6 @@ impl Primitive {
             width: bounds.width(),
             height: bounds.height(),
         }
+        .expand(margin)
     }
 }

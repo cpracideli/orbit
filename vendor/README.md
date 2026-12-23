@@ -40,9 +40,12 @@ Copied from crates.io (checksum
 `c625d368284fcc43b0b36b176f76eff1abebe7959dd58bd8ce6897d641962a50`), MIT
 license in `iced_tiny_skia/LICENSE`.
 
-The only change is in `src/lib.rs` (`draw_geometry`): the clip bounds of a
-canvas are moved to window coordinates. Without it, shapes that needed clipping
-were cut against the window's corner and most icons disappeared.
+- `src/lib.rs` (`draw_geometry`): the clip bounds of a canvas are moved to window
+  coordinates. Without it, shapes that needed clipping were cut against the
+  window's corner and most icons disappeared.
+- `src/layer.rs`, `src/engine.rs` and `src/primitive.rs`: when a canvas changes,
+  only the shapes and texts that are different are drawn again. Each key typed in
+  the terminal used to redraw the whole window.
 
 ## Removing them
 

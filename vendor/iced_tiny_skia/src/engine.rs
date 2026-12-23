@@ -3,6 +3,7 @@ use crate::core::{
     Background, Color, Gradient, Rectangle, Size, Transformation, Vector,
 };
 use crate::graphics::{Image, Text};
+use crate::layer::canvas_text_bounds;
 use crate::text;
 use crate::Primitive;
 
@@ -402,9 +403,13 @@ impl Engine {
                 horizontal_alignment,
                 vertical_alignment,
                 shaping,
-                clip_bounds: text_bounds, // TODO
+                clip_bounds: text_clip_bounds, // TODO
             } => {
-                let physical_bounds = *text_bounds * transformation;
+                // Orbit patch: text drawn in a canvas has no clip size, so all
+                // of it was drawn again for any damage above or to the left.
+                let physical_bounds = canvas_text_bounds(text)
+                    .unwrap_or(*text_clip_bounds)
+                    * transformation;
 
                 if !clip_bounds.intersects(&physical_bounds) {
                     return;

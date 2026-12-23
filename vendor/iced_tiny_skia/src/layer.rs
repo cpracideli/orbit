@@ -1,6 +1,6 @@
 use crate::core::renderer::Quad;
 use crate::core::{
-    self, Background, Color, Point, Rectangle, Svg, Transformation,
+    self, alignment, Background, Color, Point, Rectangle, Svg, Transformation,
 };
 use crate::graphics::damage;
 use crate::graphics::layer;
@@ -200,7 +200,7 @@ impl Layer {
             |item| {
                 item.as_slice()
                     .iter()
-                    .filter_map(Text::visible_bounds)
+                    .filter_map(text_bounds)
                     .map(|bounds| bounds * item.transformation())
                     .collect()
             },
@@ -209,7 +209,7 @@ impl Layer {
                     text_a.as_slice(),
                     text_b.as_slice(),
                     |text| {
-                        text.visible_bounds()
+                        text_bounds(text)
                             .into_iter()
                             .map(|bounds| bounds * text_a.transformation())
                             .collect()
@@ -219,10 +219,11 @@ impl Layer {
             },
         );
 
-        let primitives = damage::list(
-            &previous.primitives,
-            &current.primitives,
-            |item| match item {
+        // Orbit patch: a canvas that changed only damages the shapes that are
+        // different, instead of its whole area. Each key typed in the terminal
+        // used to redraw all of it.
+        let primitive_bounds = |item: &Item<Primitive>| -> Vec<Rectangle> {
+            match item {
                 Item::Live(primitive) => vec![primitive.visible_bounds()],
                 Item::Group(primitives, group_bounds, transformation) => {
                     primitives
@@ -236,17 +237,40 @@ impl Layer {
                 Item::Cached(_, bounds, _) => {
                     vec![*bounds]
                 }
-            },
-            |primitive_a, primitive_b| match (primitive_a, primitive_b) {
+            }
+        };
+
+        let primitives = damage::diff(
+            &previous.primitives,
+            &current.primitives,
+            primitive_bounds,
+            |item_a, item_b| match (item_a, item_b) {
                 (
                     Item::Cached(cache_a, bounds_a, transformation_a),
                     Item::Cached(cache_b, bounds_b, transformation_b),
-                ) => {
-                    Rc::ptr_eq(cache_a, cache_b)
-                        && bounds_a == bounds_b
-                        && transformation_a == transformation_b
+                ) if bounds_a == bounds_b
+                    && transformation_a == transformation_b =>
+                {
+                    if Rc::ptr_eq(cache_a, cache_b) {
+                        return vec![];
+                    }
+
+                    damage::list(
+                        cache_a,
+                        cache_b,
+                        |primitive| {
+                            (primitive.visible_bounds() * *transformation_a)
+                                .intersection(bounds_a)
+                                .into_iter()
+                                .collect()
+                        },
+                        Primitive::eq,
+                    )
                 }
-                _ => false,
+                _ => primitive_bounds(item_a)
+                    .into_iter()
+                    .chain(primitive_bounds(item_b))
+                    .collect(),
             },
         );
 
@@ -262,6 +286,54 @@ impl Layer {
         damage.extend(images);
         damage
     }
+}
+
+/// The bounds of some text, for damage.
+fn text_bounds(text: &Text) -> Option<Rectangle> {
+    canvas_text_bounds(text).or_else(|| text.visible_bounds())
+}
+
+/// Orbit patch: the bounds of text drawn in a canvas; `None` for any other.
+///
+/// Canvas text has no size, so any change in it used to damage the whole
+/// window. This is a generous estimate instead: two em per character, one em of
+/// margin at the sides and half at the top and bottom.
+pub(crate) fn canvas_text_bounds(text: &Text) -> Option<Rectangle> {
+    let Text::Cached {
+        content,
+        bounds,
+        size,
+        line_height,
+        horizontal_alignment: alignment::Horizontal::Left,
+        vertical_alignment: alignment::Vertical::Top,
+        clip_bounds,
+        ..
+    } = text
+    else {
+        return None;
+    };
+
+    if bounds.width.is_finite()
+        || bounds.height.is_finite()
+        || clip_bounds.width.is_finite()
+    {
+        return None;
+    }
+
+    let size = f32::from(*size);
+    let lines = content.split('\n').count() as f32;
+    let longest = content
+        .split('\n')
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or_default() as f32;
+
+    Some(Rectangle {
+        x: bounds.x - size,
+        y: bounds.y - size / 2.0,
+        width: (longest * 2.0 + 2.0) * size,
+        height: lines * f32::from(*line_height) + size,
+    })
 }
 
 impl Default for Layer {
@@ -329,6 +401,53 @@ impl<T> Item<T> {
             Item::Live(item) => std::slice::from_ref(item),
             Item::Group(group, _, _) => group.as_slice(),
             Item::Cached(cache, _, _) => cache,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::text::Shaping;
+    use crate::core::{Font, Pixels, Size};
+
+    fn canvas_text(content: &str, y: f32) -> Text {
+        Text::Cached {
+            content: content.to_owned(),
+            bounds: Rectangle::new(Point::new(10.0, y), Size::INFINITY),
+            color: Color::WHITE,
+            size: Pixels(14.0),
+            line_height: Pixels(19.0),
+            font: Font::MONOSPACE,
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Top,
+            shaping: Shaping::Basic,
+            clip_bounds: Rectangle::with_size(Size::INFINITY),
+        }
+    }
+
+    fn layer(texts: Vec<Text>) -> Layer {
+        let canvas =
+            Rectangle::new(Point::new(50.0, 40.0), Size::new(900.0, 600.0));
+        let transformation = Transformation::translate(50.0, 40.0);
+        let mut layer = Layer::default();
+        layer.draw_text_cache(Rc::from(texts), canvas, transformation);
+        layer.draw_primitive_cache(Rc::from(vec![]), canvas, transformation);
+        layer
+    }
+
+    #[test]
+    fn typing_in_a_canvas_damages_only_its_line() {
+        let above = canvas_text("dir", 100.0);
+        let before = layer(vec![above.clone(), canvas_text("ech", 300.0)]);
+        let after = layer(vec![above, canvas_text("echo", 300.0)]);
+
+        let damage = Layer::damage(&before, &after);
+
+        assert!(!damage.is_empty());
+        for region in damage {
+            assert!(region.y > 320.0 && region.y + region.height < 380.0);
+            assert!(region.x > 0.0 && region.width < 300.0);
         }
     }
 }
