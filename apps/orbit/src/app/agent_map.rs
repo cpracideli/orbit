@@ -669,7 +669,7 @@ impl OrbitApp {
                     let wants = orbit_core::agent_hooks::wants(&ask.ask);
                     body = body
                         .push(line(wants))
-                        .push(self.ask_body(ask, WIDE_LINE_CHARS));
+                        .push(self.ask_body(ask, approvals::WIDE_LINE_CHARS));
                 }
                 // Senha, ou um agente que não manda o pedido ao Orbit: só na aba dele.
                 None => {
