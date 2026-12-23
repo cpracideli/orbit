@@ -976,6 +976,7 @@ test("phone sees the queue, adds to it once and pauses it", { timeout: 60000 }, 
     page.on("pageerror", (error) => errors.push(error.message));
     await pairPhone(page, baseUrl);
     await page.locator('[data-project="workspace-1"]').click();
+    await page.waitForTimeout(500); console.log("DEBUG", errors, relay.received.map((m) => m.type).join(), (await page.evaluate(() => document.body.innerText)).slice(0, 900));
     await page.getByText("Fila de pedidos (1)").waitFor();
     await page.getByText("Claude está fazendo · 3 min").waitFor();
 
