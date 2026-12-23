@@ -3569,6 +3569,11 @@ function render() {
   }
   const scroller = $("#graph-scroll");
   if (scroller) scroller.scrollLeft = graphScroll;
+  // Tabs that do not fit the screen: the open one stays in sight.
+  for (const bar of app.querySelectorAll(".activity-bar")) {
+    const tab = bar.querySelector(".active");
+    if (tab) bar.scrollLeft = tab.offsetLeft - bar.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2;
+  }
   syncOrchestratorPolling();
   syncWorktreesPolling();
 }
