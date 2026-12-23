@@ -2,7 +2,10 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::OnceLock;
 
 use iced::widget::canvas::{self, path, Canvas, Frame, Geometry, LineCap, LineJoin, Path, Stroke};
+use iced::widget::image::Handle;
 use iced::{Color, Element, Length, Point, Radians, Rectangle, Renderer, Size, Theme, Vector};
+
+use crate::theme::tokens_from_theme;
 
 /// Vector icon catalog rendered natively via Iced canvas (zero emojis, zero external deps).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +84,75 @@ pub enum Icon {
     Cloud,
 }
 
-/// Mark used for a known agent CLI in tabs and pane headers (generic shapes, not logos).
+/// Marca oficial de um agente. As regras de cada uma estão em `assets/brands/README.md`: elas não
+/// são tingidas, e o estado do agente vai num ponto ao lado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Brand {
+    /// Blossom da OpenAI: preto no tema claro, branco no escuro.
+    OpenAi,
+    /// Ícone do Gemini CLI, com as cores dele.
+    GeminiCli,
+}
+
+impl Brand {
+    /// Agentes sem marca aqui usam o desenho genérico: a Anthropic e o Google pedem autorização
+    /// para os ícones do Claude Code e do Antigravity.
+    fn of(icon: Icon) -> Option<Self> {
+        match icon {
+            Icon::AgentCodex => Some(Self::OpenAi),
+            Icon::AgentGemini => Some(Self::GeminiCli),
+            _ => None,
+        }
+    }
+
+    fn draw(self, frame: &mut Frame, area: Rectangle, light: bool) {
+        match self {
+            Self::OpenAi => {
+                static BLOSSOM: OnceLock<Vec<LogoCommand>> = OnceLock::new();
+                let commands = BLOSSOM.get_or_init(|| parse_logo_path(svg_path(OPENAI_BLOSSOM)));
+                // O arquivo traz uma margem de respiro. Aqui o espaço da linha em volta do ícone já
+                // faz esse papel, e o desenho fica do tamanho dos outros.
+                let side = area.width * 1.2;
+                let origin = area.position() - Vector::new(1.0, 1.0) * (area.width * 0.1);
+                let path = logo_path(commands, origin, side / 24.0);
+                frame.fill(&path, if light { Color::BLACK } else { Color::WHITE });
+            }
+            Self::GeminiCli => {
+                static SMALL: OnceLock<Option<Handle>> = OnceLock::new();
+                static LARGE: OnceLock<Option<Handle>> = OnceLock::new();
+                // Perto do tamanho final, para a borda fina não sumir ao reduzir.
+                let image = if area.width <= 20.0 {
+                    SMALL.get_or_init(|| png_handle(GEMINI_CLI_32))
+                } else {
+                    LARGE.get_or_init(|| png_handle(GEMINI_CLI_64))
+                };
+                if let Some(image) = image {
+                    frame.draw_image(area, image);
+                }
+            }
+        }
+    }
+}
+
+const OPENAI_BLOSSOM: &str = include_str!("../../../assets/brands/openai-blossom.svg");
+const GEMINI_CLI_32: &[u8] = include_bytes!("../../../assets/brands/gemini-cli-32.png");
+const GEMINI_CLI_64: &[u8] = include_bytes!("../../../assets/brands/gemini-cli-64.png");
+
+/// O `d` do único `<path>` de um SVG.
+fn svg_path(svg: &str) -> &str {
+    svg.split_once(" d=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map_or("", |(d, _)| d)
+}
+
+fn png_handle(png: &[u8]) -> Option<Handle> {
+    let image = image::load_from_memory(png).ok()?.to_rgba8();
+    let (width, height) = image.dimensions();
+    Some(Handle::from_rgba(width, height, image.into_raw()))
+}
+
+/// Mark used for a known agent CLI in tabs and pane headers: the official one when its owner lets
+/// us use it ([`Brand`]), a generic shape otherwise.
 pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
     match kind {
         orbit_core::AgentKind::Claude => Icon::AgentClaude,
@@ -219,7 +290,8 @@ fn logo_commands() -> &'static [LogoCommand] {
     COMMANDS.get_or_init(|| parse_logo_path(ORBIT_LOGO_PATH))
 }
 
-/// Parses the subset of SVG path syntax emitted by potrace (`M`, `m`, `L`, `l`, `C`, `c`, `Z`).
+/// Parses the subset of SVG path syntax the logos use (`M`, `L`, `H`, `V`, `C` and `Z`, absolute
+/// or relative).
 fn parse_logo_path(data: &str) -> Vec<LogoCommand> {
     let mut commands = Vec::new();
     let mut tokens = PathTokens::new(data);
@@ -233,6 +305,10 @@ fn parse_logo_path(data: &str) -> Vec<LogoCommand> {
             PathToken::Command('l') => ('L', true),
             PathToken::Command('C') => ('C', false),
             PathToken::Command('c') => ('C', true),
+            PathToken::Command('H') => ('H', false),
+            PathToken::Command('h') => ('H', true),
+            PathToken::Command('V') => ('V', false),
+            PathToken::Command('v') => ('V', true),
             PathToken::Command('Z') | PathToken::Command('z') => {
                 commands.push(LogoCommand::Close);
                 cursor = start;
@@ -240,6 +316,18 @@ fn parse_logo_path(data: &str) -> Vec<LogoCommand> {
             }
             PathToken::Number(_) | PathToken::Command(_) => continue,
         };
+        if matches!(command, 'H' | 'V') {
+            while let Some([value, ..]) = tokens.next_values(1) {
+                let axis = if command == 'H' {
+                    &mut cursor.0
+                } else {
+                    &mut cursor.1
+                };
+                *axis = if relative { *axis + value } else { value };
+                commands.push(LogoCommand::Line(cursor.0, cursor.1));
+            }
+            continue;
+        }
         let mut first = true;
         while let Some(values) = tokens.next_values(if command == 'C' { 6 } else { 2 }) {
             let offset = if relative { cursor } else { (0.0, 0.0) };
@@ -335,6 +423,22 @@ impl<'a> PathTokens<'a> {
     }
 }
 
+fn logo_path(commands: &[LogoCommand], origin: Point, scale: f32) -> Path {
+    let map = |x: f32, y: f32| Point::new(origin.x + x * scale, origin.y + y * scale);
+    Path::new(|builder| {
+        for command in commands {
+            match *command {
+                LogoCommand::Move(x, y) => builder.move_to(map(x, y)),
+                LogoCommand::Line(x, y) => builder.line_to(map(x, y)),
+                LogoCommand::Cubic(x1, y1, x2, y2, x, y) => {
+                    builder.bezier_curve_to(map(x1, y1), map(x2, y2), map(x, y));
+                }
+                LogoCommand::Close => builder.close(),
+            }
+        }
+    })
+}
+
 struct OrbitLogoCanvas {
     color: Color,
 }
@@ -355,20 +459,7 @@ impl<Message> canvas::Program<Message> for OrbitLogoCanvas {
         let scale = side / 100.0;
         let ox = (bounds.width - side) * 0.5;
         let oy = (bounds.height - side) * 0.5;
-        let map = |x: f32, y: f32| Point::new(ox + x * scale, oy + y * scale);
-
-        let path = Path::new(|builder| {
-            for command in logo_commands() {
-                match *command {
-                    LogoCommand::Move(x, y) => builder.move_to(map(x, y)),
-                    LogoCommand::Line(x, y) => builder.line_to(map(x, y)),
-                    LogoCommand::Cubic(x1, y1, x2, y2, x, y) => {
-                        builder.bezier_curve_to(map(x1, y1), map(x2, y2), map(x, y));
-                    }
-                    LogoCommand::Close => builder.close(),
-                }
-            }
-        });
+        let path = logo_path(logo_commands(), Point::new(ox, oy), scale);
         frame.fill(&path, self.color);
         vec![frame.into_geometry()]
     }
@@ -386,7 +477,7 @@ impl<Message> canvas::Program<Message> for IconCanvas {
         &self,
         _state: &Self::State,
         renderer: &Renderer,
-        _theme: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<Geometry> {
@@ -394,6 +485,11 @@ impl<Message> canvas::Program<Message> for IconCanvas {
         let side = bounds.width.min(bounds.height);
         let ox = (bounds.width - side) * 0.5;
         let oy = (bounds.height - side) * 0.5;
+        if let Some(brand) = Brand::of(self.kind) {
+            let area = Rectangle::new(Point::new(ox, oy), Size::new(side, side));
+            brand.draw(&mut frame, area, tokens_from_theme(theme).is_light);
+            return vec![frame.into_geometry()];
+        }
         let scale = side / 16.0;
         let stroke_w = (1.5 * scale).clamp(1.15, 2.2);
 
@@ -1287,36 +1383,8 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&star, stroke);
             }
-            Icon::AgentCodex => {
-                // Lucide `code-xml`
-                let code = Path::new(|b| {
-                    b.move_to(p(11.6, 11.0));
-                    b.line_to(p(14.6, 8.0));
-                    b.line_to(p(11.6, 5.0));
-                    b.move_to(p(4.4, 5.0));
-                    b.line_to(p(1.4, 8.0));
-                    b.line_to(p(4.4, 11.0));
-                    b.move_to(p(9.6, 2.8));
-                    b.line_to(p(6.4, 13.2));
-                });
-                frame.stroke(&code, stroke);
-            }
-            Icon::AgentGemini => {
-                // Lucide `sparkles`: large four-point star + small cross
-                let star = Path::new(|b| {
-                    b.move_to(p(6.8, 2.6));
-                    b.quadratic_curve_to(p(6.8, 9.2), p(13.0, 9.2));
-                    b.quadratic_curve_to(p(6.8, 9.2), p(6.8, 15.0));
-                    b.quadratic_curve_to(p(6.8, 9.2), p(0.6, 9.2));
-                    b.quadratic_curve_to(p(6.8, 9.2), p(6.8, 2.6));
-                    b.close();
-                    b.move_to(p(13.2, 1.4));
-                    b.line_to(p(13.2, 4.6));
-                    b.move_to(p(11.6, 3.0));
-                    b.line_to(p(14.8, 3.0));
-                });
-                frame.stroke(&star, stroke);
-            }
+            // Têm marca oficial, desenhada acima.
+            Icon::AgentCodex | Icon::AgentGemini => {}
             Icon::AgentAgy => {
                 // Arrow rising off a ground line (anti-gravity)
                 let rise = Path::new(|b| {
@@ -1481,6 +1549,41 @@ mod tests {
                 LogoCommand::Close => {}
             }
         }
+    }
+
+    #[test]
+    fn official_marks_are_whole_and_only_where_the_owner_allows() {
+        let blossom = parse_logo_path(svg_path(OPENAI_BLOSSOM));
+        assert!(blossom.len() > 50, "{}", blossom.len());
+        assert!(blossom.iter().all(|command| match *command {
+            LogoCommand::Move(x, y) | LogoCommand::Line(x, y) => inside(x, y),
+            LogoCommand::Cubic(a, b, c, d, x, y) => inside(a, b) && inside(c, d) && inside(x, y),
+            LogoCommand::Close => true,
+        }));
+        assert!(png_handle(GEMINI_CLI_32).is_some() && png_handle(GEMINI_CLI_64).is_some());
+        let branded = |kind| Brand::of(agent_icon(kind)).is_some();
+        assert!(branded(orbit_core::AgentKind::Codex) && branded(orbit_core::AgentKind::Gemini));
+        assert!(!branded(orbit_core::AgentKind::Claude) && !branded(orbit_core::AgentKind::Agy));
+    }
+
+    /// Dentro do quadro de 24 por 24, com a margem do arquivo oficial.
+    fn inside(x: f32, y: f32) -> bool {
+        (2.0..=22.0).contains(&x) && (2.0..=22.0).contains(&y)
+    }
+
+    #[test]
+    fn path_parser_follows_horizontal_and_vertical_lines() {
+        assert_eq!(
+            parse_logo_path("M1 2H5V6h-1v2Z"),
+            [
+                LogoCommand::Move(1.0, 2.0),
+                LogoCommand::Line(5.0, 2.0),
+                LogoCommand::Line(5.0, 6.0),
+                LogoCommand::Line(4.0, 6.0),
+                LogoCommand::Line(4.0, 8.0),
+                LogoCommand::Close,
+            ]
+        );
     }
 
     #[test]

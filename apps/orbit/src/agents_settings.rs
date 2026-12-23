@@ -225,6 +225,7 @@ pub fn view_section<'a>(
     for agent in detected {
         builtins = builtins.push(
             row![
+                icons::icon(icons::agent_icon(agent.kind), 15.0, tokens.text_secondary),
                 text(&agent.name)
                     .size(13)
                     .font(tokens.font_regular())

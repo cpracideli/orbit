@@ -12,6 +12,8 @@ pub const REPO_URL: &str = "https://github.com/cpracideli/orbit";
 pub const RELEASES_URL: &str = "https://github.com/cpracideli/orbit/releases";
 pub const ISSUES_URL: &str = "https://github.com/cpracideli/orbit/issues";
 pub const LICENSE_URL: &str = "https://github.com/cpracideli/orbit/blob/main/LICENSE";
+pub const BRANDS_URL: &str =
+    "https://github.com/cpracideli/orbit/blob/main/assets/brands/README.md";
 pub const PRIVACY_URL: &str = "https://github.com/cpracideli/orbit/blob/main/PRIVACY.md";
 
 #[derive(Debug, Clone)]
@@ -110,6 +112,15 @@ pub fn view<'a>(
                 density,
                 tokens,
             ),
+            settings_ui::hairline(),
+            settings_ui::settings_row(
+                tr("Marcas"),
+                tr("O logo da OpenAI (no Codex) e o ícone do Gemini CLI, do Google, são marcas dos seus donos. O Orbit não é feito nem endossado por eles."),
+                link_button(tr("Origem e regras"), BRANDS_URL, tokens),
+                narrow,
+                density,
+                tokens,
+            ),
         ]
         .spacing(0),
     );
@@ -170,7 +181,14 @@ mod tests {
 
     #[test]
     fn urls_are_https_and_point_to_the_repo() {
-        for url in [REPO_URL, RELEASES_URL, ISSUES_URL, LICENSE_URL, PRIVACY_URL] {
+        for url in [
+            REPO_URL,
+            RELEASES_URL,
+            ISSUES_URL,
+            LICENSE_URL,
+            BRANDS_URL,
+            PRIVACY_URL,
+        ] {
             assert!(
                 url.starts_with("https://github.com/cpracideli/orbit"),
                 "{url}"

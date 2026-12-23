@@ -404,7 +404,8 @@ impl OrbitApp {
             .map_or(Icon::Agent, icons::agent_icon);
         let what = line_text(&pending.ask);
         let line = row![
-            icons::icon(icon, 14.0, tokens.warning),
+            status_dot(tokens.warning, 6.0),
+            icons::icon(icon, 14.0, tokens.text_secondary),
             text(truncate_single_line(&title, 22))
                 .size(theme::type_scale::META)
                 .font(tokens.font_medium())

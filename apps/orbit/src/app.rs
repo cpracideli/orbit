@@ -9811,6 +9811,7 @@ impl OrbitApp {
                 entries.push(agent_inbox::InboxEntry {
                     session_id: session.id,
                     title: self.session_display_title(session.id, &session.title),
+                    agent: self.session_active_agent(session.id),
                     workspace: (ws.id != self.active_workspace).then(|| ws.name.clone()),
                     look,
                     waiting_since,
@@ -15742,6 +15743,15 @@ impl OrbitApp {
 
             let title_line = row![
                 status_dot(dot_color, 7.0),
+                icons::icon(
+                    icons::agent_icon(agent.kind),
+                    15.0,
+                    if available {
+                        tokens.text_secondary
+                    } else {
+                        tokens.text_muted
+                    }
+                ),
                 text(&agent.name)
                     .size(13)
                     .font(if available {
@@ -15972,7 +15982,8 @@ impl OrbitApp {
 
             // A mesma linha dos pedidos recolhidos, já com o que há para fazer.
             let card_row = row![
-                icons::icon(agent_icon, 14.0, dot_color),
+                status_dot(dot_color, 6.0),
+                icons::icon(agent_icon, 14.0, tokens.text_secondary),
                 text(truncate_single_line(&title, 22))
                     .size(theme::type_scale::META)
                     .font(tokens.font_medium())
@@ -27338,6 +27349,7 @@ mod tests {
             "Atualizações",
             "Plataforma",
             "Licença",
+            "Marcas",
             "Código-fonte",
             "Notas de versão",
             "Reportar problema",
