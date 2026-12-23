@@ -492,3 +492,62 @@ async fn pairing_without_or_with_wrong_secret_is_rejected_by_desktop() {
         .iter()
         .all(|d| d.name == "Ok"));
 }
+
+/// Over the rate limit the relay slows the sender down. A dropped envelope would leave a hole
+/// in the terminal output, and the phone would never show anything after it.
+#[tokio::test]
+async fn output_over_the_rate_limit_arrives_whole_and_in_order() {
+    let config = RelayConfig {
+        rate_per_sec: 40, // burst of 80
+        ..RelayConfig::default()
+    };
+    let relay = spawn_test_relay(config).await;
+    let (desktop, mut desktop_rx) =
+        DesktopHandle::connect(&relay.base_url, DesktopIdentity::generate(), Vec::new())
+            .await
+            .expect("desktop connect");
+    let offer = desktop.request_pairing().await.expect("offer");
+    let phone = DeviceIdentity::generate();
+    let (device, _, mut device_rx) =
+        DeviceHandle::pair_with_url(&offer.pairing_url, phone.clone(), "Phone")
+            .await
+            .expect("pair");
+    let _ = next_desktop_event(&mut desktop_rx).await; // DevicePaired
+    let _ = next_desktop_event(&mut desktop_rx).await; // DeviceConnected
+
+    const TOTAL: u64 = 120;
+    for seq in 1..=TOTAL {
+        let chunk = RemoteMessage::TerminalOutput {
+            session_id: "sess".to_string(),
+            seq,
+            data: format!("line {seq}\r\n"),
+            is_base64: false,
+        };
+        desktop.send(phone.id(), chunk).await.expect("send output");
+        device
+            .send(RemoteMessage::Ack {
+                session_id: "sess".to_string(),
+                seq,
+            })
+            .await
+            .expect("send ack");
+    }
+
+    for expected in 1..=TOTAL {
+        match next_device_event(&mut device_rx).await {
+            DeviceEvent::MessageReceived(RemoteMessage::TerminalOutput { seq, .. }) => {
+                assert_eq!(seq, expected);
+            }
+            other => panic!("expected chunk {expected}, got {other:?}"),
+        }
+    }
+    for expected in 1..=TOTAL {
+        match next_desktop_event(&mut desktop_rx).await {
+            DesktopEvent::MessageReceived {
+                message: RemoteMessage::Ack { seq, .. },
+                ..
+            } => assert_eq!(seq, expected),
+            other => panic!("expected ack {expected}, got {other:?}"),
+        }
+    }
+}
