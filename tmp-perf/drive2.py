@@ -13,8 +13,17 @@ u.SetCaretBlinkTime(0xFFFFFFFF)
 log = os.path.join(out, "perf.log"); open(log, "w").close()
 cfg = os.path.join(out, "cfg"); os.makedirs(cfg)
 open(os.path.join(cfg, "config.toml"), "w").write("cursor_blink = false\n")
+import uuid
+ws = str(uuid.uuid4())
+json.dump(dict(version=1, active_workspace_id=ws, workspaces=[dict(id=ws, name="Local", root_path="C:\\", active_tab_index=0, tabs=[
+    dict(kind="terminal", title="Shell 1", active_session_index=0, layout=None, sessions=[dict(id=str(uuid.uuid4()), title="Shell 1", kind="Shell", cwd="C:\\", blocks=[])])])]),
+    open(os.path.join(cfg, "state.json"), "w"))
 env = dict(os.environ, ORBIT_CONFIG_DIR=cfg, ORBIT_PERF=log)
 orbit = target != "conhost"
+old = set()
+def title0(h, _): old.add(h); return True
+CB0 = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+u.EnumWindows(CB0(title0), 0)
 if orbit: p = subprocess.Popen([os.path.abspath(target)], env=env)
 else: p = subprocess.Popen(["conhost.exe", "powershell.exe", "-NoLogo"])
 found = []; seen = []
@@ -24,6 +33,7 @@ def title(h):
 def cls(h):
     b = ctypes.create_unicode_buffer(200); u.GetClassNameW(ctypes.c_void_p(h), b, 200); return b.value
 def each(h, _):
+    if h in old: return True
     pid = ctypes.c_ulong(); u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pid))
     if not u.IsWindowVisible(ctypes.c_void_p(h)): return True
     if orbit and pid.value == p.pid and title(h).startswith("Orbit"): found.append(h)

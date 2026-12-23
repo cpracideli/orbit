@@ -2,18 +2,8 @@ name: tmp-win-perf
 on:
   push:
     branches: ["tmp/win-terminal-perf*"]
+permissions: {contents: read, actions: read}
 jobs:
-  build-windows:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with: {key: release, save-if: false}
-      - run: cargo build --release --package orbit --features browser
-      - uses: actions/upload-artifact@v6
-        with: {name: exe, path: target/release/orbit.exe}
   conhost:
     runs-on: windows-latest
     timeout-minutes: 10
@@ -22,7 +12,6 @@ jobs:
       - shell: bash
         run: PYTHONIOENCODING=utf8 timeout 200 python tmp-perf/drive2.py conhost out
   drive:
-    needs: build-windows
     runs-on: windows-latest
     timeout-minutes: 10
     strategy:
@@ -35,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
-        with: {name: exe, path: exe}
+        with: {name: exe, path: exe, run-id: 51205961670, github-token: "${{ github.token }}"}
       - shell: bash
         run: |
           export ${{ matrix.k }}=${{ matrix.v }} PYTHONIOENCODING=utf8
