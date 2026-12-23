@@ -60,7 +60,13 @@ if (host === "desktop") {
   await wait(1500); console.log(JSON.stringify(await api("create_group", { path: P, name: "Loja" })).slice(0, 200)); await api("focus", { group: "Loja" });
 } else {
   w("/tmp/srv/config.toml", `relay_url = "http://localhost:8787"\nserver_name = "Servidor teste"\nallowed_roots = ["${HOME}"]\nvaults = ["${V}"]\n[[workspace]]\nname = "Loja"\npath = "${P}"\nlinked_vaults = ["${V}"]\n`); fs.chmodSync("/tmp/srv/config.toml", 0o600);
-  run(`${EXE}/orbit-server-linux-x86_64`, ["run", "--config", "/tmp/srv/config.toml", "--state-dir", "/tmp/srv/state", "--socket", "/tmp/srv/s.sock"]); await wait(2500);
+  const args = ["run", "--config", "/tmp/srv/config.toml", "--state-dir", "/tmp/srv/state", "--socket", "/tmp/srv/s.sock"];
+  if (process.env.SAND) {
+    // As the service file does: everything read only but these folders.
+    fs.mkdirSync("/tmp/srv/state", { recursive: true });
+    const set = Object.entries({ HOME, PATH: env.PATH }).map(([k, v]) => `--setenv=${k}=${v}`);
+    run("sudo", ["systemd-run", "--unit=orbit-lab", `--uid=${process.getuid()}`, `--gid=${process.getgid()}`, "-p", "ProtectSystem=strict", "-p", "ProtectHome=read-only", "-p", `ReadWritePaths=${P} ${HOME}/.claude -${HOME}/.codex -${HOME}/.gemini -${HOME}/.agents /tmp/srv`, "-p", `StandardError=append:${OUT}/server.log`, ...set, `${EXE}/orbit-server-linux-x86_64`, ...args]);
+  } else run(`${EXE}/orbit-server-linux-x86_64`, args); await wait(2500);
   pairUrl = execFileSync(`${EXE}/orbit-server-linux-x86_64`, ["pair", "--socket", "/tmp/srv/s.sock"], { encoding: "utf8" }).match(/https?:\/\/\S+/)?.[0];
 }
 
@@ -96,7 +102,8 @@ async function shot(name) {
 const tap = async (sel, ms = 500) => { await page.locator(sel).first().tap(); await wait(ms); };
 const T = (t) => `button:has-text("${t}")`;
 const until = async (re, ms = 8000, where = text) => { const end = Date.now() + ms; let last = ""; while (Date.now() < end) { last = await where(); if (re.test(last)) return true; await wait(150); } return ok(`até aparecer ${re}`, false, last) && false; };
-const step = async (name, f) => { try { await f(); } catch (e) { ok(name, false, e.message.split("\n").slice(0, 3).join(" | ")); await shot(`ERRO-${name.replace(/\W+/g, "-")}`).catch(() => {}); } await closeSheets(); };
+const SAND = Boolean(process.env.SAND);
+const step = async (name, f) => { if (SAND && !/^(conectar|skills)/.test(name)) return; try { await f(); } catch (e) { ok(name, false, e.message.split("\n").slice(0, 3).join(" | ")); await shot(`ERRO-${name.replace(/\W+/g, "-")}`).catch(() => {}); } await closeSheets(); };
 const closeSheets = async () => { for (let i = 0; i < 2; i++) { const o = page.locator('.approval-overlay[data-action="sheet-close"], .approval-overlay[data-action="menu-close"]'); if (await o.count()) { await page.touchscreen.tap(20, 20); await wait(300); } } };
 const goHome = async () => { for (let i = 0; i < 5 && !(await page.locator('.tab-bar [data-screen="home"]').count()); i++) { await closeSheets(); const back = page.locator('.term-head [data-screen], .back-link, .term-head button').first(); if (await back.count()) await back.tap(); await wait(400); } await tap('.tab-bar [data-screen="home"]'); };
 const goProject = async (tab) => { await goHome(); if (await page.locator('[data-view="projects"]').count()) await tap('[data-view="projects"]', 200); await tap('.project-row:has-text("Loja")'); if (tab) await tap(`[data-project-tab="${tab}"]`, 900); };
@@ -189,7 +196,7 @@ if (host === "desktop") await step("convidado", async () => {
   const other = await browser.newContext({ ...look, locale: "pt-BR" }); const g = await other.newPage(); watch(g, "convidado"); g.setDefaultTimeout(5000); await g.goto(link); await wait(900); await g.locator("#pair-url").tap(); await wait(2500); await g.screenshot({ path: `${OUT}/${String(++n).padStart(2, "0")}-convidado.png` }); ok("convidado só vê a aba", await g.locator("#terminal-output").count() === 1 && await g.locator("#terminal-input").count() === 0, await g.innerText("body")); if (await g.locator(".term-head [data-screen]").count()) { await g.locator(".term-head [data-screen]").tap(); await wait(500); await g.screenshot({ path: `${OUT}/${String(++n).padStart(2, "0")}-convidado-inicio.png` }); } globalThis.guest = g;
 });
 
-if (fs.existsSync(new URL("skills.mjs", import.meta.url))) { const { skills } = await import("./skills.mjs"); await skills({ page, step, ok, tap, T, until, wait, text, shot, goHome, goProject, closeSheets, fs, HOME, P, SECRET, host, engine, api, sh, browser, look, w, context }); }
+if (fs.existsSync(new URL("skills.mjs", import.meta.url))) { const { skills } = await import("./skills.mjs"); await skills({ page, step, ok, tap, T, until, wait, text, shot, goHome, goProject, closeSheets, fs, HOME, P, SECRET, SAND, host, engine, api, sh, browser, look, w, context }); }
 
 await step("queda e volta", async () => {
   relay.kill(); await wait(1200); await goProject().catch(() => {}); await shot("sem-conexao"); ok("diz que está sem conexão", /Sem conexão|Reconect|conex/i.test(await text()), await text()); relay = startRelay(); ok("reconecta sozinho", await until(/Loja/) && await (async () => { for (let i = 0; i < 90; i++) { if (!(await page.locator(".offline-strip").count())) return true; await wait(500); } return false; })()); await wait(500); await shot("voltou");
@@ -199,4 +206,5 @@ const real = errors.filter((e) => !/interactive-widget|ERR_CONNECTION_REFUSED|We
 ok("nenhum erro de página", real.length === 0, real);
 console.log("\nTELA:"); for (const x of [...new Set(wide)]) console.log("  " + x);
 console.log(`\n${host}/${engine}: ${good} ok, ${bad.length} falhas`); for (const b of bad) console.log("  - " + b);
+if (SAND) console.log("lixeiras:", sh("find /tmp/casa -path '*rash*' | head -30; sudo journalctl -u orbit-lab --no-pager | tail -5"));
 await browser.close(); kids.forEach((k) => k.kill()); process.exit(0);

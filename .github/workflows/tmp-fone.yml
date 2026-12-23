@@ -5,6 +5,18 @@ on:
 permissions: {contents: read, actions: read}
 concurrency: {group: tmp-fone, cancel-in-progress: true}
 jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy: {fail-fast: false, matrix: {parte: ["skill|library|language|queue", "terminal|wide|phone", "PWA|worker|paired|request|connection"]}}
+    steps:
+      - uses: actions/checkout@v5
+      - run: . fone/alvo.sh; echo "REF=$REF" >> $GITHUB_ENV
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.REF }}", path: pr}
+      - run: |
+          cd pr/crates/orbit-relay/web/tests/e2e; npm ci --silent; npx playwright install --with-deps chromium >/dev/null 2>&1
+          node --test --test-name-pattern="${{ matrix.parte }}" remote.e2e.test.mjs
   fone:
     runs-on: ubuntu-24.04
     timeout-minutes: 14
@@ -13,6 +25,8 @@ jobs:
       matrix:
         host: [server]
         engine: [chromium, webkit]
+        sand: ["", "1"]
+        exclude: [{engine: webkit, sand: "1"}, {host: desktop, sand: "1"}]
     steps:
       - uses: actions/checkout@v5
       - run: . fone/alvo.sh; echo "REF=$REF" >> $GITHUB_ENV; echo "RUN=$RUN" >> $GITHUB_ENV; echo "OLD=$OLD" >> $GITHUB_ENV
@@ -30,7 +44,7 @@ jobs:
           sudo apt-get update -q >/dev/null; sudo apt-get install -yq --no-install-recommends xvfb xdotool xclip imagemagick fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 >/dev/null
           npm i -g --silent @anthropic-ai/claude-code; claude --version
           cp fone/* pr/crates/orbit-relay/web/tests/e2e/; cd pr/crates/orbit-relay/web/tests/e2e; npm ci --silent; npx playwright install --with-deps ${{ matrix.engine }} >/dev/null 2>&1
-          export LAB_OUT=/tmp/out EXE=$GITHUB_WORKSPACE/exe
+          export SAND=${{ matrix.sand }} LAB_OUT=/tmp/out EXE=$GITHUB_WORKSPACE/exe
           timeout -k 5 420 xvfb-run -a -s "-screen 0 1280x800x24" node fone.mjs ${{ matrix.host }} ${{ matrix.engine }} 2>&1 | tee /tmp/run.txt || true
       - if: always()
         run: |
