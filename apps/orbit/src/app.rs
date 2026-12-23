@@ -1707,6 +1707,7 @@ impl OrbitApp {
         let mut remote = RemoteState::load(storage.config_dir());
         let servers = crate::servers::ServersState::load(storage.config_dir());
         let usage_history = UsageHistory::load(&agent_costs::history_path(storage.config_dir()));
+        let away = away::AwayState::restored(&usage_history);
         let race_sessions = orbit_core::agent_race::Races::new(storage.config_dir()).sessions();
         let spend = spend::SpendState::restored(config.usage.spend_alert(), &usage_history);
         // JSON de linhas de status de abas que sumiram há mais de um mês.
@@ -2018,7 +2019,7 @@ impl OrbitApp {
             agent_run: None,
             agent_flow: None,
             agent_map: agent_map::AgentMapState::default(),
-            away: away::AwayState::restored(&usage_history),
+            away,
             voice_hold: None,
             voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
