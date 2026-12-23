@@ -17969,6 +17969,15 @@ impl OrbitApp {
         device_id: String,
         message: RemoteMessage,
     ) -> Task<Message> {
+        if let Some(workspace_id) = orbit_core::remote_library::workspace_of(&message) {
+            let Some(cwd) = self.remote_workspace_cwd(workspace_id) else {
+                return self.send_workspace_not_found(device_id);
+            };
+            let unsaved = self.unsaved_files();
+            return self.run_remote_background(device_id, move || {
+                agent_library::for_phone(message, &cwd, &unsaved)
+            });
+        }
         match message {
             RemoteMessage::ListDir { workspace_id, path } => {
                 let Some(ws) = workspace_id
@@ -27345,6 +27354,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::PUSH.to_string(),
             orbit_core::remote::capabilities::QUEUE.to_string(),
             orbit_core::remote::capabilities::WORKTREES.to_string(),
+            orbit_core::remote::capabilities::LIBRARY.to_string(),
         ]
     }
 

@@ -31,3 +31,14 @@ Claude Code is also shown as a reader of `AGENTS.md` when the project has no `CL
 - **Other people's projects**: listing only reads files. Nothing runs, and a project link to another computer (`\\server\folder`) is never followed, since on Windows that alone would send your credentials there.
 
 Plugin skills and organization-managed files are not listed.
+
+## On the phone
+
+The project screen of the phone app has a **Skills** tab with the same items, from the computer or from an Orbit Server. You can read, edit, create and delete there. Each file opens as text, and the other files of a skill open from its page.
+
+- The computer checks every change again: it never writes over a file that changed after the phone opened it, and it does not follow links that leave the project or your user folder.
+- A file open on the computer with unsaved changes can't be changed or deleted from the phone.
+- Files over about 160 KB open cut and can't be edited there.
+- A shared terminal link does not give access to this tab.
+
+The tab needs an updated computer or server and an updated relay. The messages are in `docs/REMOTE.md`.

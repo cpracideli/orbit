@@ -1638,6 +1638,31 @@ mod tests {
             RemoteMessage::GitStatus {
                 workspace_id: backend.ws_id.to_string(),
             },
+            RemoteMessage::ListLibrary {
+                workspace_id: backend.ws_id.to_string(),
+            },
+            RemoteMessage::ReadLibraryItem {
+                workspace_id: backend.ws_id.to_string(),
+                id: "a".into(),
+                file: None,
+            },
+            RemoteMessage::SaveLibraryItem {
+                workspace_id: backend.ws_id.to_string(),
+                id: "a".into(),
+                file: None,
+                content: "x".into(),
+                revision: "r".into(),
+            },
+            RemoteMessage::CreateLibraryItem {
+                workspace_id: backend.ws_id.to_string(),
+                place: "p".into(),
+                name: "x".into(),
+                description: "x".into(),
+            },
+            RemoteMessage::DeleteLibraryItem {
+                workspace_id: backend.ws_id.to_string(),
+                id: "a".into(),
+            },
             RemoteMessage::Subscribe {
                 session_id: SessionId::new_v4().to_string(),
                 window: 16,

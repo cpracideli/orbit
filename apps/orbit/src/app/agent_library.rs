@@ -78,6 +78,12 @@ impl OrbitApp {
             .map(|doc| doc.file_name())
     }
 
+    /// Arquivos abertos no editor com alterações não salvas.
+    pub(super) fn unsaved_files(&self) -> Vec<PathBuf> {
+        let open = self.editors.values().filter(|doc| doc.is_dirty());
+        open.map(|doc| doc.path.clone()).collect()
+    }
+
     /// Cartão em Configurações > Agentes.
     pub(super) fn view_library_settings(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
@@ -110,4 +116,26 @@ impl OrbitApp {
         .style(theme::settings_section_card)
         .into()
     }
+}
+
+/// O que o celular pediu da tela "Skills e agentes" do projeto em `cwd`. Lê e grava arquivos.
+pub(super) fn for_phone(
+    message: RemoteMessage,
+    cwd: &Path,
+    unsaved: &[PathBuf],
+) -> Vec<RemoteMessage> {
+    use orbit_core::remote_library::{answer, no_home, Access};
+
+    let Some(homes) = Homes::from_env() else {
+        return vec![no_home()];
+    };
+    answer(
+        message,
+        &Access {
+            cwd,
+            homes: &homes,
+            unsaved,
+            trash: &crate::explorer::trash_entry,
+        },
+    )
 }

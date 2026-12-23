@@ -14,13 +14,14 @@ use chrono::Utc;
 use orbit_api::hooks::{Answered, HookEvent, HookServer};
 use orbit_core::agent::{detect_agents, is_meaningful_agent_output, DetectedAgent};
 use orbit_core::agent_hooks::{self, Decision};
+use orbit_core::agent_library::Homes;
 use orbit_core::agent_options::{AgentRunOptions, ClaudeDefaults};
 use orbit_core::agent_resume::LaunchMode;
 use orbit_core::remote::{
     capabilities, error_codes, validate_allowed_path, RemoteAgentStatus, RemoteMessage,
     RemotePushTarget, RemoteSessionKind, RemoteSessionSummary, RemoteWorkspaceSummary,
 };
-use orbit_core::{AgentKind, SessionId, SessionKind, WorkspaceId};
+use orbit_core::{remote_library, AgentKind, SessionId, SessionKind, WorkspaceId};
 use orbit_host::approvals::{self, Approvals, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
 use orbit_host::remote::{
@@ -702,6 +703,7 @@ impl HostBackend for ServerBackend<'_> {
             capabilities::NOTES.to_string(),
             capabilities::UPLOADS.to_string(),
             capabilities::QUEUE.to_string(),
+            capabilities::LIBRARY.to_string(),
         ]
     }
 
@@ -1586,6 +1588,14 @@ fn dispatch_extension_async(
     device_id: String,
     message: RemoteMessage,
 ) {
+    if let Some(workspace_id) = remote_library::workspace_of(&message) {
+        let cwd = core.workspace_cwd(workspace_id);
+        let access_log = core.access_log.clone();
+        run_bg_many(cwd, handle, device_id, move |cwd| {
+            library_replies(message, &cwd, &access_log)
+        });
+        return;
+    }
     match message {
         RemoteMessage::ListDir { workspace_id, path } => {
             let cwd = core.workspace_cwd(&workspace_id);
@@ -1881,6 +1891,29 @@ where
             let _ = handle.send(&device_id, msg).await;
         }
     });
+}
+
+/// O que um aparelho pediu da tela "Skills e agentes" do projeto em `cwd`.
+fn library_replies(
+    message: RemoteMessage,
+    cwd: &Path,
+    access_log: &AccessLog,
+) -> Vec<RemoteMessage> {
+    let Some(homes) = Homes::from_env() else {
+        return vec![remote_library::no_home()];
+    };
+    let access = remote_library::Access {
+        cwd,
+        homes: &homes,
+        unsaved: &[],
+        trash: &|path| trash::delete(path).map_err(|err| err.to_string()),
+    };
+    let change = remote_library::change_of(&message, &access);
+    let replies = remote_library::answer(message, &access);
+    if let Some(change) = change.filter(|_| remote_library::worked(&replies)) {
+        access_log.record("library", &change);
+    }
+    replies
 }
 
 /// Espera SIGTERM ou SIGINT (Ctrl+C) para encerramento limpo.

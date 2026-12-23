@@ -186,10 +186,10 @@
     .text-button.danger { color: var(--err); }
     .text-button.wide { width: 100%; justify-content: flex-start; }
 
-    .name-button { align-self: flex-start; max-width: 100%; overflow: hidden; padding: 0; color: var(--fg); font-weight: 600; font-size: 15px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+    .name-button { align-self: flex-start; max-width: 100%; min-height: 36px; overflow: hidden; padding: 0; color: var(--fg); font-weight: 600; font-size: 15px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
     .rename-form { padding: 10px 16px 14px; border-top: 1px solid var(--line); }
     .rename-form .field { min-height: 44px; }
-    .safety-line { align-self: flex-start; min-height: 26px; padding: 0; color: var(--fg-3); font-size: 11.5px; text-align: left; }
+    .safety-line { align-self: flex-start; min-height: 36px; padding: 0; color: var(--fg-3); font-size: 11.5px; text-align: left; }
     .safety-line.ok { color: var(--ok); }
     .safety-check { padding: 10px 16px 14px; border-top: 1px solid var(--line); color: var(--fg-2); font-size: 13px; }
     .safety-check p { margin: 0 0 6px; }
@@ -453,6 +453,7 @@
     /* Accent color swatches (DESIGN-MINIMAL.md §2.3) */
     .swatches { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
     .swatch { width: 24px; height: 24px; border-radius: 50%; position: relative; flex: none; }
+    .swatch::before { content: ""; position: absolute; inset: -10px -5px; }
     .swatch.active::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 1.5px solid var(--fg); }
 
     /* Git view & Branch Graph (DESIGN-MINIMAL.md §4.6) */
@@ -516,7 +517,51 @@
     /* Project ActivityItem bar (5 compact tabs matching desktop) */
     .activity-bar { display: flex; gap: 4px; padding: 3px; border-radius: 11px; background: var(--surface); border: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; scrollbar-width: none; }
     .activity-bar::-webkit-scrollbar { display: none; }
-    .activity-bar .seg-option { flex: 1 0 auto; min-height: 34px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }
+    .activity-bar .seg-option { flex: 1 0 auto; min-height: 34px; padding: 0 8px; font-size: 12.5px; white-space: nowrap; }
+
+    /* Skills and agents */
+    .lib-kinds { margin-bottom: 8px; }
+    .lib-kinds .seg-option { padding: 0 11px; }
+    .lib-kinds small { color: var(--fg-3); font-weight: 500; }
+    .lib-help { margin: 0 4px 12px; line-height: 1.45; }
+    .lib-tools { margin-bottom: 14px; }
+    .lib-tools .field { flex: 1; min-width: 0; }
+    .lib-tools .icon-button { width: 40px; height: 40px; flex: none; }
+    #library-groups .label { margin: 0 4px 8px; }
+    .lib-group { margin-bottom: 18px; }
+    .lib-row { width: 100%; padding: 12px 14px; display: flex; align-items: center; gap: 10px; text-align: left; }
+    .lib-row + .lib-row { border-top: 1px solid var(--line); }
+    .lib-row:active { background: var(--sel); }
+    .lib-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .lib-main strong { font-size: 14.5px; font-weight: 600; overflow-wrap: anywhere; }
+    .lib-main small { color: var(--fg-3); font-size: 12px; }
+    .lib-desc { color: var(--fg-2); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+    .lib-warn, .lib-main .lib-warn { color: var(--warn-fg); font-size: 12.5px; line-height: 1.4; }
+    .lib-back { color: var(--accent); min-height: 44px; }
+    .lib-title { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+    .lib-action { margin-left: auto; padding: 0 8px; }
+    .lib-about { margin: 0 4px 12px; color: var(--fg-2); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+    .lib-text { margin: 0 0 16px; font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+    .lib-text ~ .label { margin: 0 4px 8px; }
+    .lib-facts { margin: 16px 4px 8px; display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 13px; }
+    .lib-facts dt { color: var(--fg-3); }
+    .lib-facts dd { margin: 0; color: var(--fg-2); overflow-wrap: anywhere; }
+    .lib-ask { margin: 0; font-size: 14px; font-weight: 600; }
+    .lib-field { display: flex; flex-direction: column; gap: 8px; }
+    #library-form .label { margin: 0 4px 8px; }
+    #library-form .lib-field .label { margin: 0 4px; }
+    .lib-short { min-height: 84px; line-height: 1.45; }
+    .lib-places { display: flex; flex-direction: column; gap: 6px; }
+    .lib-places .seg-option { width: 100%; min-height: 48px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 11px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; }
+    .lib-places .seg-option.active { border-color: var(--accent); }
+    .lib-places small { color: var(--fg-3); font-size: 11.5px; overflow-wrap: anywhere; }
+    .lib-line { margin: 0; color: var(--fg-2); font-size: 14px; line-height: 1.45; }
+    .lib-path { margin: 0; overflow-wrap: anywhere; }
+
+    /* Safari on the iPhone zooms the page when a field under 16px gets the focus. */
+    @supports (-webkit-touch-callout: none) {
+      .git-commit-row .field { font-size: 16px; }
+    }
 
     /* Notes viewer & editor */
     .note-card { padding: 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
