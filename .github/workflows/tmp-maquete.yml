@@ -1,0 +1,16 @@
+name: tmp maquete
+on:
+  push:
+    branches: ["tmp/visual-lab"]
+    paths: ["tmp-visual/maquete/**", ".github/workflows/tmp-maquete.yml"]
+permissions: {contents: read}
+jobs:
+  m:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          cd tmp-visual/maquete; mkdir o
+          for f in *.html; do google-chrome --headless --no-sandbox --hide-scrollbars --allow-file-access-from-files --force-device-scale-factor=1 --window-size=1600,1000 --screenshot=o/${f%.html}.png file://$PWD/$f >/dev/null 2>&1; convert o/${f%.html}.png -quality 88 o/${f%.html}.jpg; done
+          for f in o/*.jpg; do echo "@@BEGIN $(basename $f)"; base64 -w 3000 $f; echo "@@END"; done

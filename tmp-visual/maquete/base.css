@@ -1,0 +1,13 @@
+@font-face{font-family:Inter;src:url(../../assets/fonts/Inter-Regular.ttf);font-weight:400}@font-face{font-family:Inter;src:url(../../assets/fonts/Inter-Medium.ttf);font-weight:500}@font-face{font-family:Inter;src:url(../../assets/fonts/Inter-SemiBold.ttf);font-weight:600}
+@font-face{font-family:JB;src:url(../../assets/fonts/JetBrainsMono-Regular.ttf)}@font-face{font-family:JB;src:url(../../assets/fonts/JetBrainsMono-Bold.ttf);font-weight:700}
+*{box-sizing:border-box;margin:0}body{width:1600px;height:1000px;background:#0a0b0d;color:#edeef0;font:13px/1.45 Inter;overflow:hidden;position:relative}
+.mono{font-family:JB;font-size:12.5px;line-height:1.5}.mu{color:#808389}.se{color:#aeb0b5}.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}.nw{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top{height:40px;padding:0 16px;gap:14px}.tab{padding:6px 14px;border-radius:8px;color:#aeb0b5}.tab.on{background:#17181b;border:1px solid #2a2c31;color:#edeef0;box-shadow:inset 0 -2px #7c8cff}
+.main{position:absolute;left:52px;top:40px;right:8px;bottom:28px;background:#111214;border-radius:12px;overflow:hidden}
+.rail{position:absolute;left:0;top:44px;width:52px;display:flex;flex-direction:column;align-items:center;gap:6px}.rail i{width:36px;height:36px;border-radius:9px;display:grid;place-items:center}.rail i.on{background:#1d1e22}.rail svg{stroke:#8b8e95;fill:none;stroke-width:1.6}.rail .on svg{stroke:#edeef0}
+.foot{position:absolute;left:12px;right:16px;bottom:5px;font-size:12px;color:#aeb0b5;gap:20px}
+.dot{width:7px;height:7px;border-radius:9px;flex:none}.w{background:#e5b454}.r{background:#7c8cff}.g{background:#4cc38a}.e{background:#eb5f67}
+.btn{padding:5px 12px;border-radius:7px;border:1px solid #2a2c31;background:#17181b;font-weight:500;font-size:12px;white-space:nowrap}.btn.p{background:#7c8cff;border-color:#7c8cff;color:#0c0d12}
+.card{background:#17181b;border:1px solid #26282d;border-radius:12px;padding:14px 16px}.h{font-size:12px;font-weight:500;color:#808389;margin:0 0 10px}
+.chip{font-size:11px;font-weight:500;padding:2px 8px;border-radius:20px}
+h1{font-size:20px;font-weight:600;letter-spacing:-.2px}
