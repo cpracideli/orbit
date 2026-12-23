@@ -77,6 +77,7 @@ const state = {
   activeSession: null,
   outputBuffer: new Map(),
   lastAck: 0,
+  lastHeard: 0,
   receiveWindow: 32,
   term: new TerminalScreen(),
   decoder: new TextDecoder("utf-8", { fatal: true }),
@@ -641,6 +642,40 @@ function scheduleReconnect() {
   render();
 }
 
+const PROBE_TIMEOUT_MS = 6000;
+
+/**
+ * App back in front or network back: the socket may have died while the phone slept and still
+ * read as open. Ask for a sign of life and reconnect when none comes.
+ */
+function probeConnection() {
+  const socket = state.socket;
+  if (!connected()) {
+    // Already closing: do not wait for its "close" event.
+    if (socket) dropSocket(socket);
+    reconnectSoon();
+    return;
+  }
+  const asked = Date.now();
+  sendApp({ type: "ping", nonce: asked });
+  setTimeout(() => {
+    if (state.socket !== socket || state.lastHeard >= asked) return;
+    dropSocket(socket);
+    socket.close();
+    // Skip the first backoff step: the person is looking at the screen.
+    if (!state.revoked) reconnectSoon();
+  }, PROBE_TIMEOUT_MS);
+}
+
+/** The connection is gone; `true` when `socket` was the current one. */
+function dropSocket(socket) {
+  if (state.socket !== socket) return false;
+  state.pushRegistered = false;
+  state.socket = null;
+  state.session = null;
+  return true;
+}
+
 /** Reconnect now (app back in front, network back). */
 function reconnectSoon() {
   if (!state.desktop || state.socket || state.revoked || state.busy) return;
@@ -812,6 +847,7 @@ function activateSocket(socket) {
   if (state.socket && state.socket !== socket) state.socket.close();
   state.socket = socket;
   socket.addEventListener("message", (event) => {
+    state.lastHeard = Date.now();
     try {
       const frame = JSON.parse(event.data);
       if (frame.type === "envelope") {
@@ -836,10 +872,7 @@ function activateSocket(socket) {
   });
   syncPush();
   socket.addEventListener("close", () => {
-    if (state.socket === socket) {
-      state.pushRegistered = false;
-      state.socket = null;
-      state.session = null;
+    if (dropSocket(socket)) {
       // Unexpected drop (sleep, network change, relay restart): retry with backoff.
       if (state.desktop && !state.revoked) {
         scheduleReconnect();
@@ -3786,12 +3819,12 @@ function checkSwUpdate() {
 document.addEventListener("visibilitychange", () => {
   syncOrchestratorPolling();
   if (document.visibilityState === "visible") {
-    reconnectSoon();
+    probeConnection();
     checkSwUpdate();
   }
 });
 window.addEventListener("online", () => {
-  reconnectSoon();
+  probeConnection();
   checkSwUpdate();
 });
 window.addEventListener("resize", () => {
