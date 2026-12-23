@@ -31,6 +31,45 @@ pub(super) struct ApprovalState {
     /// Avisos ainda não vistos pela janela.
     events: Arc<Mutex<Vec<HookEvent>>>,
     pub(super) pending: Approvals,
+    cards: OpenCard,
+}
+
+/// Qual cartão de pedido está aberto; os outros ficam numa linha.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OpenCard {
+    /// O que a pessoa abriu, ou o que já estava aberto quando chegou outro pedido.
+    open: Option<AskId>,
+    /// O que ela recolheu: sozinho na tela, ele não volta a abrir.
+    folded: Option<AskId>,
+}
+
+impl OpenCard {
+    /// O cartão aberto entre os que estão na tela. Um pedido sozinho aparece aberto.
+    fn among(&self, shown: &[AskId]) -> Option<AskId> {
+        self.open.filter(|id| shown.contains(id)).or(match shown {
+            [only] if self.folded != Some(*only) => Some(*only),
+            _ => None,
+        })
+    }
+
+    fn toggle(&mut self, id: AskId, shown: &[AskId]) {
+        *self = if self.among(shown) == Some(id) {
+            Self {
+                open: None,
+                folded: Some(id),
+            }
+        } else {
+            Self {
+                open: Some(id),
+                folded: None,
+            }
+        };
+    }
+
+    /// Vai chegar outro pedido: o que a pessoa está lendo continua aberto.
+    fn hold(&mut self, shown: &[AskId]) {
+        self.open = self.among(shown);
+    }
 }
 
 /// O pedido por extenso, como o cartão o mostra.
@@ -54,6 +93,15 @@ fn needs_scroll(text: &str) -> bool {
 fn card_subject(ask: &agent_hooks::Ask) -> Option<&str> {
     let repeated = ask.detail.is_empty() || ask.detail.starts_with(&ask.summary);
     (ask.kind == AskKind::Tool && !repeated).then_some(ask.summary.as_str())
+}
+
+/// O pedido em poucas palavras, para a linha do cartão recolhido.
+fn line_text(ask: &agent_hooks::Ask) -> String {
+    let first = ask.summary.lines().find(|line| !line.trim().is_empty());
+    match first {
+        Some(line) if ask.kind != AskKind::Plan => truncate_single_line(line, 60),
+        _ => agent_hooks::wants(ask),
+    }
 }
 
 /// Opções que o cartão mostra como botões: só quando uma escolha responde ao pedido inteiro.
@@ -228,6 +276,8 @@ impl OrbitApp {
                 };
                 let message =
                     approvals::request_message(&pending, &self.session_tab_title(session));
+                let shown = self.shown_asks();
+                self.approvals.cards.hold(&shown);
                 self.approvals.pending.add(pending);
                 Some(message)
             }
@@ -316,6 +366,71 @@ impl OrbitApp {
             .collect()
     }
 
+    /// Pedidos com cartão no canto agora, na ordem da tela.
+    fn shown_asks(&self) -> Vec<AskId> {
+        self.notice_sessions()
+            .into_iter()
+            .take(NOTICE_CARD_LIMIT)
+            .filter_map(|(session, _)| self.approvals.pending.first_of(session))
+            .map(|ask| ask.id)
+            .collect()
+    }
+
+    pub(super) fn open_ask_card(&self) -> Option<AskId> {
+        self.approvals.cards.among(&self.shown_asks())
+    }
+
+    /// Abre um cartão e recolhe o que estava aberto, ou recolhe o próprio.
+    pub(super) fn toggle_ask_card(&mut self, id: AskId) {
+        // O segundo clique de um duplo clique já caiu no que mudou de lugar.
+        if !self.approvals.pending.settled(Instant::now()) {
+            return;
+        }
+        let shown = self.shown_asks();
+        self.approvals.cards.toggle(id, &shown);
+        self.approvals.pending.moved();
+    }
+
+    /// Pedido recolhido: uma linha que diz de quem é e o quê, sem botão de resposta, porque
+    /// ninguém permite o que não viu inteiro.
+    pub(super) fn view_ask_line<'a>(
+        &'a self,
+        pending: &'a PendingAsk,
+        title: String,
+    ) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let icon = self
+            .session_active_agent(pending.session)
+            .map_or(Icon::Agent, icons::agent_icon);
+        let what = line_text(&pending.ask);
+        let line = row![
+            icons::icon(icon, 14.0, tokens.warning),
+            text(truncate_single_line(&title, 22))
+                .size(theme::type_scale::META)
+                .font(tokens.font_medium())
+                .color(tokens.text_primary)
+                .wrapping(Wrapping::None),
+            container(
+                text(what)
+                    .size(theme::type_scale::META)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true),
+            icons::icon(Icon::ChevronDown, 12.0, tokens.text_muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        button(line)
+            .padding([9, 12])
+            .width(Length::Fill)
+            .style(theme::notice_card_line)
+            .on_press(Message::ToggleAskCard(pending.id))
+            .into()
+    }
+
     /// Cartão de um pedido: o que o agente quer fazer e os botões para responder.
     pub(super) fn view_ask_card<'a>(
         &'a self,
@@ -357,6 +472,10 @@ impl OrbitApp {
             ]
             .spacing(2)
             .width(Length::Fill),
+            button(icons::icon(Icon::ChevronUp, 12.0, tokens.text_muted))
+                .padding([5, 5])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::ToggleAskCard(pending.id)),
             button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
                 .padding([5, 5])
                 .style(theme::icon_ghost_button)
@@ -497,6 +616,36 @@ mod tests {
         assert!(!answered_on_screen(since, Some(at(5)), at(60), true));
         assert!(!answered_on_screen(since, Some(at(5)), at(5), false));
         assert!(answered_on_screen(since, Some(at(5)), at(6), false));
+    }
+
+    #[test]
+    fn one_card_is_open_at_a_time_and_a_lone_request_opens_by_itself() {
+        let [a, b, c] = [1, 2, 3].map(AskId::from_u128);
+        let mut cards = OpenCard::default();
+        assert_eq!(cards.among(&[a]), Some(a));
+        // Chega outro: o que estava sendo lido continua aberto, e o novo fica numa linha.
+        cards.hold(&[a]);
+        assert_eq!(cards.among(&[a, b, c]), Some(a));
+        cards.toggle(b, &[a, b, c]);
+        assert_eq!(cards.among(&[a, b, c]), Some(b));
+        // Respondido o aberto, os outros esperam a escolha; o último abre sozinho.
+        assert_eq!(cards.among(&[a, c]), None);
+        assert_eq!(cards.among(&[c]), Some(c));
+        // Recolhido pela pessoa, não volta a abrir.
+        cards.toggle(c, &[c]);
+        assert_eq!(cards.among(&[c]), None);
+        cards.toggle(c, &[c]);
+        assert_eq!(cards.among(&[c]), Some(c));
+    }
+
+    #[test]
+    fn a_folded_card_says_what_is_asked_in_one_line() {
+        let bash = ask("Bash", json!({"command": "\nnpm test\nnpm run build"}));
+        assert_eq!(line_text(&bash), "npm test");
+        let edit = ask("Write", json!({"file_path": "/tmp/a.txt", "content": "oi"}));
+        assert_eq!(line_text(&edit), "/tmp/a.txt");
+        let plan = ask("ExitPlanMode", json!({"plan": "# Plano\n1. Criar"}));
+        assert_eq!(line_text(&plan), agent_hooks::wants(&plan));
     }
 
     #[test]

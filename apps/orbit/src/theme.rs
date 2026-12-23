@@ -1900,6 +1900,26 @@ pub fn notice_card(theme: &Theme) -> container::Style {
     }
 }
 
+/// Aviso recolhido numa linha: o mesmo cartão, inteiro clicável.
+pub fn notice_card_line(theme: &Theme, status: button::Status) -> button::Style {
+    let t = tokens_from_theme(theme);
+    let card = notice_card(theme);
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: card.background,
+        text_color: t.text_primary,
+        border: Border {
+            color: if hovered {
+                t.border_strong
+            } else {
+                card.border.color
+            },
+            ..card.border
+        },
+        shadow: card.shadow,
+    }
+}
+
 /// Quadrado com o icone do agente no cartao de aviso, tingido de aviso.
 pub fn notice_card_badge(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);

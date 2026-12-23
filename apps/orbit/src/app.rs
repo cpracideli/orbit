@@ -830,6 +830,8 @@ pub enum Message {
         orbit_host::approvals::AskId,
         orbit_core::agent_hooks::Decision,
     ),
+    /// Abre ou recolhe o cartão de um pedido.
+    ToggleAskCard(orbit_host::approvals::AskId),
     ToggleOrchestratorMenu,
     OrchestratorProviderSelected(String),
     OrchestratorSetMode(OrchestratorMode),
@@ -3876,6 +3878,7 @@ impl OrbitApp {
             | Message::DecideAsk(id, decision) => {
                 self.click_decision(id, &decision);
             }
+            Message::ToggleAskCard(id) => self.toggle_ask_card(id),
             Message::FocusAgentNotification(session_id) => {
                 self.focus_session_anywhere(session_id);
             }
@@ -15847,49 +15850,57 @@ impl OrbitApp {
         mouse_area(card).on_press(Message::Noop).into()
     }
 
-    fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
-        // A lista de agentes abre no mesmo canto e já mostra os mesmos pedidos.
-        if self.agent_inbox_open {
-            return None;
-        }
-        let tokens = self.active_tokens;
-        let mut pending: Vec<(SessionId, String, Option<String>)> = Vec::new();
+    /// Abas com aviso no canto: quem só anda com uma resposta vem antes de quem terminou. O texto
+    /// é o nome do projeto, quando não é o que está na tela.
+    fn notice_sessions(&self) -> Vec<(SessionId, Option<String>)> {
         // O painel em foco ja esta diante do usuario: avisar que ele "aguarda entrada" a cada
         // pausa na digitacao so faria o aviso aparecer e sumir enquanto se digita.
         let in_view = self
             .window_focused
             .then(|| self.active_session_id())
             .flatten();
+        let mut pending = Vec::new();
         for ws in &self.workspaces {
             for session in &ws.sessions {
-                if Some(session.id) == in_view {
-                    continue;
-                }
-                if let Some(tracker) = self.agent_trackers.get(&session.id) {
-                    if tracker.has_pending_notification() {
-                        let ws_label = (ws.id != self.active_workspace).then(|| ws.name.clone());
-                        let title = self.session_display_title(session.id, &session.title);
-                        pending.push((session.id, title, ws_label));
-                    }
+                let waits = self
+                    .agent_trackers
+                    .get(&session.id)
+                    .is_some_and(|tracker| tracker.has_pending_notification());
+                if waits && Some(session.id) != in_view {
+                    let ws_label = (ws.id != self.active_workspace).then(|| ws.name.clone());
+                    pending.push((session.id, ws_label));
                 }
             }
         }
+        pending.sort_by_key(|(sid, _)| self.approvals.pending.first_of(*sid).is_none());
+        pending
+    }
 
+    fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
+        // A lista de agentes abre no mesmo canto e já mostra os mesmos pedidos.
+        if self.agent_inbox_open {
+            return None;
+        }
+        let tokens = self.active_tokens;
+        let pending = self.notice_sessions();
         if pending.is_empty() {
             return None;
         }
-        // Quem so anda com uma resposta vem antes de quem terminou.
-        pending.sort_by_key(|(sid, ..)| self.approvals.pending.first_of(*sid).is_none());
+        let open = self.open_ask_card();
 
         // Cartoes flutuantes no canto, como avisos de sistema: fundo elevado, sombra e
         // um ponto de estado, em vez de uma faixa amarela ocupando a largura toda.
         let mut stack_col = column![].spacing(8).width(Length::Fixed(NOTICE_CARD_WIDTH));
-        let visible_limit = 3;
-        let extra = pending.len().saturating_sub(visible_limit);
+        let extra = pending.len().saturating_sub(NOTICE_CARD_LIMIT);
 
-        for (session_id, title, ws_label) in pending.into_iter().take(visible_limit) {
+        for (session_id, ws_label) in pending.into_iter().take(NOTICE_CARD_LIMIT) {
+            let title = self.session_tab_title(session_id);
             if let Some(ask) = self.approvals.pending.first_of(session_id) {
-                stack_col = stack_col.push(self.view_ask_card(ask, title, ws_label));
+                stack_col = stack_col.push(if open == Some(ask.id) {
+                    self.view_ask_card(ask, title, ws_label)
+                } else {
+                    self.view_ask_line(ask, title)
+                });
                 continue;
             }
             let look = self.agent_look(session_id);
@@ -15919,41 +15930,29 @@ impl OrbitApp {
                 .session_active_agent(session_id)
                 .map_or(Icon::Agent, icons::agent_icon);
 
-            let badge = container(icons::icon(agent_icon, 16.0, color))
-                .center_x(Length::Fixed(32.0))
-                .center_y(Length::Fixed(32.0))
-                .style(theme::notice_card_badge_in(color));
+            // A mesma linha dos pedidos recolhidos, já com o que há para fazer.
             let card_row = row![
-                stack![
-                    badge,
-                    column![
-                        Space::new(Length::Shrink, Length::Fixed(1.0)),
-                        row![
-                            Space::new(Length::Fixed(24.0), Length::Shrink),
-                            status_dot(dot_color, 8.0)
-                        ],
-                    ],
-                ],
-                column![
-                    text(truncate_single_line(&title, 32))
-                        .size(theme::type_scale::BODY)
-                        .font(tokens.font_medium())
-                        .color(tokens.text_primary)
-                        .wrapping(Wrapping::None),
+                icons::icon(agent_icon, 14.0, dot_color),
+                text(truncate_single_line(&title, 22))
+                    .size(theme::type_scale::META)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_primary)
+                    .wrapping(Wrapping::None),
+                container(
                     text(detail)
                         .size(theme::type_scale::META)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted)
                         .wrapping(Wrapping::None),
-                ]
-                .spacing(2)
-                .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .clip(true),
                 button(
                     text(tr("Abrir"))
                         .size(theme::type_scale::META)
                         .font(tokens.font_medium())
                 )
-                .padding([5, 12])
+                .padding([3, 10])
                 .style(theme::secondary_button)
                 .on_press(Message::FocusAgentNotification(session_id)),
                 button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
@@ -15961,12 +15960,12 @@ impl OrbitApp {
                     .style(theme::icon_ghost_button)
                     .on_press(Message::DismissAgentNotification(session_id)),
             ]
-            .spacing(10)
+            .spacing(8)
             .align_y(Alignment::Center);
 
             stack_col = stack_col.push(
                 container(card_row)
-                    .padding([10, 12])
+                    .padding([5, 12])
                     .width(Length::Fill)
                     .style(theme::notice_card),
             );
@@ -26301,6 +26300,8 @@ const AGENT_RUN_INTERVAL: StdDuration = StdDuration::from_secs(1);
 const AGENT_FLOW_INTERVAL: StdDuration = StdDuration::from_millis(750);
 /// Largura dos cartoes de aviso de agente no canto do painel.
 const NOTICE_CARD_WIDTH: f32 = 380.0;
+/// Avisos no canto de uma vez; os outros ficam na lista de agentes.
+const NOTICE_CARD_LIMIT: usize = 3;
 /// Largura do painel do fluxo ao vivo (sem a linha divisória).
 const AGENT_FLOW_WIDTH: f32 = 420.0;
 /// Passos mostrados no grafo da execucao (os pedidos mais recentes que cabem).
