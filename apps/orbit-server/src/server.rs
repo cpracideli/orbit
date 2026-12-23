@@ -41,6 +41,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+mod conversations;
 mod queue;
 
 pub(crate) use queue::StoredQueue;
@@ -70,6 +71,8 @@ struct ServerSession {
     title: String,
     kind: SessionKind,
     agent_kind: Option<AgentKind>,
+    /// Conversa da CLI retomada nesta sessao, quando nao e a de id igual ao dela.
+    conversation: Option<String>,
     skip_permissions: bool,
     cwd: PathBuf,
     cols: u16,
@@ -120,6 +123,7 @@ struct RuntimeCore {
     gone_targets: Arc<Mutex<Vec<(String, String)>>>,
     notice_limiter: NoticeLimiter,
     queue: queue::ServerQueue,
+    conversations: conversations::PhoneConversations,
 }
 
 impl RuntimeCore {
@@ -158,6 +162,7 @@ impl RuntimeCore {
             gone_targets: Arc::default(),
             notice_limiter: NoticeLimiter::default(),
             queue: queue::ServerQueue::default(),
+            conversations: conversations::PhoneConversations::default(),
         };
         core.restore_workspaces_and_sessions();
         core.restore_queue();
@@ -200,6 +205,7 @@ impl RuntimeCore {
                         ps.title.clone(),
                         kind,
                         LaunchMode::Restore,
+                        ps.conversation.clone(),
                         ps.skip_permissions,
                         cwd,
                         size,
@@ -294,6 +300,7 @@ impl RuntimeCore {
                 title,
                 kind: SessionKind::Shell,
                 agent_kind: None,
+                conversation: None,
                 skip_permissions: false,
                 cwd,
                 cols: size.0,
@@ -312,6 +319,7 @@ impl RuntimeCore {
         title: String,
         kind: AgentKind,
         mode: LaunchMode,
+        conversation: Option<String>,
         skip_permissions: bool,
         cwd: PathBuf,
         size: (u16, u16),
@@ -343,8 +351,8 @@ impl RuntimeCore {
             session_id,
             kind,
             mode,
-            // O servidor não acompanha a conversa das outras CLIs.
-            conversation: None,
+            // Só a que alguém retomou: o servidor não acompanha a conversa das outras CLIs.
+            conversation: conversation.as_deref(),
             binary_path,
             cwd: cwd.clone(),
             options: Some(&opts),
@@ -382,6 +390,7 @@ impl RuntimeCore {
                 title,
                 kind: SessionKind::Agent,
                 agent_kind: Some(kind),
+                conversation,
                 skip_permissions,
                 cwd,
                 cols: size.0,
@@ -437,6 +446,7 @@ impl RuntimeCore {
                                 title: s.title.clone(),
                                 kind: s.kind,
                                 agent_kind: s.agent_kind,
+                                conversation: s.conversation.clone(),
                                 skip_permissions: s.skip_permissions,
                                 cwd: s.cwd.clone(),
                                 cols,
@@ -674,6 +684,7 @@ impl RuntimeCore {
             }
         }
         outbound.extend(self.drain_hooks());
+        outbound.extend(self.drain_resumes());
         outbound.extend(self.tick_queue(Instant::now()));
         (outbound, pushes)
     }
@@ -704,6 +715,7 @@ impl HostBackend for ServerBackend<'_> {
             capabilities::UPLOADS.to_string(),
             capabilities::QUEUE.to_string(),
             capabilities::LIBRARY.to_string(),
+            capabilities::CONVERSATIONS.to_string(),
         ]
     }
 
@@ -818,6 +830,7 @@ impl HostBackend for ServerBackend<'_> {
             title,
             kind,
             LaunchMode::New,
+            None,
             skip_permissions,
             cwd,
             (GridSize::DEFAULT.cols, GridSize::DEFAULT.rows),
@@ -1597,6 +1610,16 @@ fn dispatch_extension_async(
         return;
     }
     match message {
+        RemoteMessage::ListConversations {
+            workspace_id,
+            query,
+            everywhere,
+        } => core.list_conversations(handle, device_id, workspace_id, query, everywhere),
+        RemoteMessage::ResumeConversation {
+            workspace_id,
+            id,
+            skip_permissions,
+        } => core.find_conversation(device_id, workspace_id, id, skip_permissions),
         RemoteMessage::ListDir { workspace_id, path } => {
             let cwd = core.workspace_cwd(&workspace_id);
             tokio::spawn(async move {
@@ -2096,6 +2119,7 @@ mod tests {
             title: "Sessao".to_string(),
             kind,
             agent_kind,
+            conversation: None,
             skip_permissions: false,
             cwd: project.clone(),
             cols: 80,

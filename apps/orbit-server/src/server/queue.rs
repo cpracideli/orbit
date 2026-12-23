@@ -553,6 +553,7 @@ mod tests {
             "claude".into(),
             AgentKind::Claude,
             LaunchMode::Restore,
+            None,
             false,
             project.clone(),
             (80, 24),

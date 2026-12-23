@@ -1179,6 +1179,8 @@ pub enum Message {
     /// Busca de conversas antigas dos agentes.
     Conversations(conversation_search::Msg),
     ConversationsOpen,
+    /// A conversa que um celular pediu para retomar, achada (ou não) nos arquivos.
+    ConversationForPhone(conversations::PhoneResume),
     UndoPanel(crate::undo_panel::Msg),
     UndoPanelOpen,
     RacePanel(crate::race_panel::Msg),
@@ -1335,6 +1337,8 @@ pub struct OrbitApp {
     request_undo: request_undo::RequestUndo,
     /// Última versão guardada da conversa do Antigravity de cada aba: id, título e tokens.
     seen_conversations: HashMap<SessionId, (String, String, u64)>,
+    /// Buscas de conversas que os celulares pediram.
+    phone_searches: orbit_core::remote_conversations::Searches,
     /// Saved command history per workspace, for the gray prompt suggestion.
     saved_history: suggestions::SavedHistory,
     /// Filtro de linhas da saída de um bloco (ver `block_filter`).
@@ -1948,6 +1952,7 @@ impl OrbitApp {
             race_sessions,
             request_undo: request_undo::RequestUndo::default(),
             seen_conversations: HashMap::new(),
+            phone_searches: Default::default(),
             saved_history: HashMap::new(),
             block_filter: block_filter::BlockFilter::default(),
             global: global_search::GlobalSearch::default(),
@@ -5112,6 +5117,7 @@ impl OrbitApp {
             },
             Message::Conversations(msg) => return self.handle_conversations(msg),
             Message::ConversationsOpen => return self.open_conversations(),
+            Message::ConversationForPhone(found) => return self.resume_for_phone(found),
             Message::UndoPanel(msg) => return self.handle_undo_panel(msg),
             Message::UndoPanelOpen => return self.open_undo_panel(),
             Message::RacePanel(msg) => return self.handle_race_panel(msg),
@@ -18246,6 +18252,14 @@ impl OrbitApp {
                     vec![worktrees::for_phone(&cwd, workspace_id, &agents)]
                 })
             }
+            RemoteMessage::ListConversations {
+                workspace_id,
+                query,
+                everywhere,
+            } => self.conversations_for_phone(device_id, workspace_id, query, everywhere),
+            RemoteMessage::ResumeConversation {
+                workspace_id, id, ..
+            } => self.find_for_phone(device_id, workspace_id, id),
             RemoteMessage::GitRefs { workspace_id } => {
                 let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
                     return self.send_workspace_not_found(device_id);
@@ -27456,6 +27470,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::QUEUE.to_string(),
             orbit_core::remote::capabilities::WORKTREES.to_string(),
             orbit_core::remote::capabilities::LIBRARY.to_string(),
+            orbit_core::remote::capabilities::CONVERSATIONS.to_string(),
             orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
         ]
     }

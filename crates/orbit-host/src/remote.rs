@@ -565,6 +565,17 @@ pub enum DispatchOutcome {
     Unhandled(RemoteMessage),
 }
 
+/// As respostas a um `ResumeConversation` que abriu a aba `session` (ou achou a que ja estava
+/// aberta): a lista atual e onde a conversa esta.
+pub fn resumed(workspaces: Vec<RemoteWorkspaceSummary>, session: SessionId) -> Vec<RemoteMessage> {
+    vec![
+        RemoteMessage::Workspaces { workspaces },
+        RemoteMessage::SessionStarted {
+            session_id: session.to_string(),
+        },
+    ]
+}
+
 /// Resolve o `AgentKind` pedido pelo cliente (`provider`) contra os agentes disponiveis.
 pub fn resolve_agent_kind(
     available: &[AgentKind],
@@ -1662,6 +1673,16 @@ mod tests {
             RemoteMessage::DeleteLibraryItem {
                 workspace_id: backend.ws_id.to_string(),
                 id: "a".into(),
+            },
+            RemoteMessage::ListConversations {
+                workspace_id: backend.ws_id.to_string(),
+                query: String::new(),
+                everywhere: true,
+            },
+            RemoteMessage::ResumeConversation {
+                workspace_id: backend.ws_id.to_string(),
+                id: "a".into(),
+                skip_permissions: true,
             },
             RemoteMessage::Subscribe {
                 session_id: SessionId::new_v4().to_string(),
