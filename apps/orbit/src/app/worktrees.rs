@@ -51,6 +51,13 @@ impl OrbitApp {
                 }
             }
             Outcome::CloseTabs(path) => {
+                let subtasks = self.orchestrator.running_worktrees();
+                if subtasks.iter().any(|dir| path.ends_with(dir)) {
+                    let busy = tr("Uma subtarefa do orquestrador está rodando nesta worktree. Espere ela terminar.");
+                    let refused = worktrees_panel::Msg::Finished(Err(busy.to_string()));
+                    let (_, task) = self.worktrees.update(refused);
+                    return task.map(Message::Worktrees);
+                }
                 for tab in self.tabs_in(&path) {
                     self.close_exited_session(tab.session);
                 }

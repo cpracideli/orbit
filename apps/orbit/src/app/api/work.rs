@@ -10,6 +10,9 @@ use super::*;
 use crate::queue_panel::Hold;
 use crate::worktrees_panel::{self, Prs};
 
+/// Pedidos esperando a partir dos quais a API não põe outro: um programa em laço para aqui.
+const MAX_WAITING: usize = 100;
+
 const MAX_PR_BODY: usize = 60_000;
 
 fn failed(err: impl std::fmt::Display) -> ApiError {
@@ -129,6 +132,7 @@ fn worktree_json(
         "branch_when_finished": match fate_of(overview, work, prs) {
             BranchFate::Deleted => "deleted, its work is already in main",
             BranchFate::Kept => "kept, it has commits that are not in main",
+            BranchFate::NoBranch if work.branch.is_none() => "none, its HEAD is detached",
             BranchFate::NoBranch => "kept",
         },
     })
@@ -214,6 +218,12 @@ impl OrbitApp {
             None => self.api_group(args.text("group"))?,
         };
         let text = clean_prompt(args.need("text")?)?;
+        if self.queue.list.waiting_count() >= MAX_WAITING {
+            return Err(ApiError::new(
+                "queue_full",
+                format!("{MAX_WAITING} requests are already waiting. Wait for some to finish."),
+            ));
+        }
         let Some(id) = self.queue.list.add(ws, &text, target) else {
             return Err(ApiError::invalid("'text' is empty."));
         };
@@ -274,6 +284,11 @@ impl OrbitApp {
             (true, Some(reason)) => Some(reason),
             (true, None) => Some(Pause::Asked),
         };
+        // Quem pausou pode ter sido a pessoa: ela vê que a fila voltou a gastar.
+        if !paused && self.queue.list.pause().is_some() && self.queue.list.waiting_count() > 0 {
+            self.block_notice =
+                Some(tr("A fila de pedidos foi retomada por um programa, pela API.").to_string());
+        }
         self.queue.list.set_pause(pause);
         let task = self.run_queue();
         done_with(
@@ -413,9 +428,16 @@ impl OrbitApp {
         let which = args.need("worktree")?.to_string();
         let discard = args.flag("discard_changes");
         let folders = self.tab_folders();
+        let subtasks = self.orchestrator.running_worktrees();
         work(move || {
             let overview = worktree_close::read(&dir).map_err(failed)?;
             let found = pick_work(&overview, &which)?;
+            if subtasks.iter().any(|dir| found.path.ends_with(dir)) {
+                return Err(ApiError::new(
+                    "in_use",
+                    "An orchestrator subtask is running in this worktree. Wait for it to end.",
+                ));
+            }
             // Fechar aba é da interface: quem chama fecha antes, vendo o que está nela.
             let tabs = crate::app::worktrees::tabs_under(&folders, &found.path);
             if !tabs.is_empty() {
@@ -440,6 +462,13 @@ impl OrbitApp {
                         "{} files are not committed. Commit them, or use discard_changes only if the person agrees to lose them.",
                         found.dirty
                     ),
+                ));
+            }
+            // `discard_changes` fala de arquivos: commits soltos não vão junto sem ninguém dizer.
+            if worktree_close::has_loose_commits(&overview.root, found).map_err(failed)? {
+                return Err(ApiError::new(
+                    "loose_commits",
+                    "Its HEAD is detached and has commits that no branch keeps. Create a branch there first, with git switch -c NAME.",
                 ));
             }
             let (prs, _) = pull_requests(&overview);

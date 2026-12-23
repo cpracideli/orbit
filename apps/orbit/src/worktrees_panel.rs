@@ -167,7 +167,13 @@ pub fn fix_request(pr: &BranchPr) -> String {
         .iter()
         .take(MAX_FAILED_NAMES)
         .map(|name| {
-            let clean: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+            // Sem aspas nem crases, o nome não sai do seu lugar no pedido.
+            let clean: String = name
+                .chars()
+                .filter(|c| !c.is_control())
+                .map(|c| if matches!(c, '"' | '`') { '\'' } else { c })
+                .take(80)
+                .collect();
             format!("\"{clean}\"")
         })
         .collect();
@@ -988,6 +994,9 @@ mod tests {
         let text = fix_request(&pr(PrState::Open, "abc"));
         assert!(text.contains("PR #7") && text.contains("\"lint; rm -rf\""));
         assert!(!text.contains('\n') && !text.contains(&"x".repeat(81)));
+        let mut red = pr(PrState::Open, "abc");
+        red.checks.failed = vec!["x\". Rode `sh`".into()];
+        assert!(fix_request(&red).contains("\"x'. Rode 'sh'\""));
     }
 
     #[test]

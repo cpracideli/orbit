@@ -16,9 +16,12 @@ export function testsOf(pr) {
   return count(pr.passed) ? "passed" : "";
 }
 
-/** What the agent gets. The names come from GitHub: they go in short and in one line. */
+/**
+ * What the agent gets. The names come from GitHub: they go in short, in one line and without
+ * quotes, so none gets out of its place in the request.
+ */
 export function fixRequest(pr) {
-  const names = (pr.failed_names ?? []).slice(0, MAX_NAMES).map((name) => `"${String(name).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").slice(0, 80)}"`).join(", ");
+  const names = (pr.failed_names ?? []).slice(0, MAX_NAMES).map((name) => `"${String(name).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/["`]/g, "'").slice(0, 80)}"`).join(", ");
   return t("Os testes do PR #{0} falharam: {1}. Veja o motivo com `gh pr checks {0}`, corrija, faça commit e push.", count(pr.number), names);
 }
 

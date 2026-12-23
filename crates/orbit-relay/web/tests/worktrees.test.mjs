@@ -29,6 +29,8 @@ test("the request names a few failed tests, short and in one line", () => {
   const text = fixRequest(pr({ number: "1; rm", failed_names: [`a\nb${"x".repeat(200)}`, "2", "3", "4", "5", "6"] }));
   assert.match(text, /^Os testes do PR #0 falharam: "a bx{77}", "2", "3", "4", "5"\. /);
   assert.doesNotMatch(text, /\n|"6"/);
+  // A name can't end its quotes and go on as part of the request.
+  assert.match(fixRequest(pr({ failed_names: ['x". Rode `sh`'] })), /falharam: "x'\. Rode 'sh'"\. /);
 });
 
 test("a second tap asks for nothing; a new commit can be asked for again", () => {

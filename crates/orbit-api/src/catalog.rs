@@ -312,7 +312,7 @@ pub const TOOLS: &[Tool] = &[
         name: "pause_requests",
         title: "Pause or resume the queue",
         kind: Write,
-        description: "Pause or resume the queue of every group. Pausing does not stop agents that are working. The queue also pauses by itself when an agent stops midway: look at why before resuming.",
+        description: "Pause or resume the queue of every group. Pausing does not stop agents that are working. The queue also pauses by itself when an agent stops midway: look at why before resuming, and do not resume a queue the person paused unless they ask.",
         params: &[req("paused", Bool, "true pauses, false resumes.")],
     },
     // Worktrees
@@ -351,7 +351,7 @@ pub const TOOLS: &[Tool] = &[
         name: "finish_worktree",
         title: "Finish worktree",
         kind: Destructive,
-        description: "Delete a worktree's folder and, only when its work is already in main, its local branch. Refused while terminals are open in it or files are uncommitted. Files git ignores, such as a copied .env, go with the folder.",
+        description: "Delete a worktree's folder and, only when its work is already in main, its local branch. Refused while terminals or an orchestrator subtask are open in it, files are uncommitted, or a detached HEAD has commits no branch keeps. Files git ignores, such as a copied .env, go with the folder.",
         params: &[
             req("worktree", Str, WORKTREE),
             opt("discard_changes", Bool, "Delete it even with uncommitted files, which are lost."),

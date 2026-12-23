@@ -176,6 +176,16 @@ impl OpenWork {
     }
 }
 
+/// Com o HEAD solto, os commits desta worktree que nenhuma branch, tag ou remoto guarda. Eles
+/// somem com a pasta.
+pub fn has_loose_commits(root: &Path, work: &OpenWork) -> Result<bool, GitError> {
+    if work.branch.is_some() || work.head.is_empty() {
+        return Ok(false);
+    }
+    let args = ["for-each-ref", "--count=1", "--contains", &work.head];
+    Ok(text(root, &args)?.is_empty())
+}
+
 /// Confere, antes de fechar as abas, se a worktree continua como a pessoa viu ao confirmar.
 pub fn check(root: &Path, seen: &OpenWork) -> Result<(), GitError> {
     let mut now = OpenWork {
@@ -341,6 +351,22 @@ mod tests {
                 .iter()
                 .any(|b| b.name == "orbit/claude-1")
         }
+    }
+
+    #[test]
+    fn commits_of_a_loose_head_are_noticed_until_something_keeps_them() {
+        let repo = repo();
+        let loose = || has_loose_commits(&repo.root, &repo.work()).unwrap();
+        git(&repo.wt, &["switch", "-q", "--detach"]);
+        assert!(!loose());
+        repo.commit("dois");
+        assert!(loose());
+        git(&repo.wt, &["branch", "guarda"]);
+        assert!(!loose());
+        // Numa branch, quem cuida é o destino dela.
+        git(&repo.wt, &["switch", "-q", "-c", "outra"]);
+        repo.commit("tres");
+        assert!(!loose());
     }
 
     #[test]

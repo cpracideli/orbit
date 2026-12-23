@@ -3594,6 +3594,7 @@ function bindEvents() {
       if (target === "tabs" && !sessionProject(state.workspaces, state.activeSession)) return;
       state.menuOpen = false;
       state.sheet = target;
+      state.sheetOpenedAt = Date.now();
       render();
       if (target === "long-prompt") $("#long-prompt-text")?.focus();
     });
@@ -4328,6 +4329,7 @@ function bindReview() {
   });
   $("#review-target")?.addEventListener("change", (event) => state.queue.targets.set(String(workspace), event.target.value));
   $("[data-review-send]")?.addEventListener("click", () => {
+    if (!sheetSettled()) return;
     const text = reviewMessage();
     if (!text) return;
     if (!fitsQueue(text)) {
@@ -4342,15 +4344,22 @@ function bindReview() {
   });
 }
 
+/** The second tap of a double one can land on Send, which was not there for the first. */
+function sheetSettled() {
+  return approvalsSettled(state.sheetOpenedAt ?? 0, Date.now());
+}
+
 function bindWorktrees() {
   app.querySelectorAll("[data-work-fix]").forEach((button) => {
     button.addEventListener("click", () => {
       state.worktrees.fixing = button.dataset.workFix;
       state.sheet = "work-fix";
+      state.sheetOpenedAt = Date.now();
       render();
     });
   });
   $("[data-work-send]")?.addEventListener("click", () => {
+    if (!sheetSettled()) return;
     const fix = state.worktrees.takeFix();
     state.sheet = null;
     if (fix) {

@@ -69,7 +69,8 @@ These follow the same rules as the [queue](QUEUE.md) and [worktrees](WORKTREES.m
 
 - `queue_request` leaves the timing to Orbit: the request goes out when an agent is free, never into a question that is waiting for you or over text you are typing. The answer has a number, and `list_requests` shows it go from `waiting` to `running` to `done`.
 - `create_worktree` copies the files you chose for the project, but does not run your setup command. It returns the command, so the caller runs it in a terminal you can see.
-- `finish_worktree` refuses while a terminal is open in the worktree or a file is not committed, and keeps the branch when it has commits that are not in the main one.
+- At most 100 requests wait in the queue: past that, `queue_request` is refused. Resuming a paused queue with `pause_requests` shows a notice on the screen.
+- `finish_worktree` refuses while a terminal or an orchestrator subtask is in the worktree, a file is not committed, or a detached HEAD has commits that no branch keeps. It keeps the branch when it has commits that are not in the main one.
 
 For example, one agent per branch from a script:
 

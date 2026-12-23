@@ -565,6 +565,9 @@ fn prepare_cwd(
             "reaproveitando a worktree {branch} em {path}",
             &[("branch", &plan.branch), ("path", &plan.path.display())],
         ));
+        if setup_marker(&plan.path).is_some_and(|marker| marker.exists()) {
+            set_up_worktree(&cfg.worktree_setup, &root, &plan.path, cancel, on_line);
+        }
         return plan.path;
     }
     if let Some(parent) = plan.path.parent() {
@@ -606,6 +609,20 @@ fn prepare_cwd(
     }
 }
 
+/// Existe enquanto o preparo de uma worktree não termina. Fica na pasta do git dela, fora dos
+/// arquivos do projeto.
+fn setup_marker(worktree: &Path) -> Option<PathBuf> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--absolute-git-dir"])
+        .current_dir(worktree)
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Some(PathBuf::from(dir).join("orbit-preparo"))
+}
+
 /// Completa uma worktree nova com os arquivos locais e o comando que a pessoa escolheu para o
 /// repositório. Espera o comando, porque a subtarefa pode precisar das dependências; se ele
 /// falhar, a subtarefa roda do mesmo jeito.
@@ -625,10 +642,24 @@ fn set_up_worktree(
         return;
     };
     on_line(true, trf("preparo: {command}", &[("command", &command)]));
+    // Interrompido no meio, o preparo roda de novo quando a subtarefa for reexecutada.
+    let marker = setup_marker(worktree);
+    if let Some(marker) = &marker {
+        let _ = std::fs::write(marker, "");
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return;
+    }
     let mut shell = crate::bang_command::shell_command(command);
     shell.env("GIT_TERMINAL_PROMPT", "0");
     let code = run_process(shell, worktree, SETUP_TIMEOUT, cancel, on_line.clone());
-    if code != Some(0) && !cancel.load(Ordering::SeqCst) {
+    if cancel.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(marker) = &marker {
+        let _ = std::fs::remove_file(marker);
+    }
+    if code != Some(0) {
         on_line(
             true,
             tr("aviso: o preparo falhou; a subtarefa segue sem ele").to_string(),
@@ -1762,6 +1793,15 @@ impl OrchestratorState {
                 .runs
                 .iter()
                 .any(|r| r.id == id && r.state == SubtaskState::Running)
+    }
+
+    /// Fim do caminho da worktree de cada subtarefa que está rodando.
+    pub fn running_worktrees(&self) -> Vec<PathBuf> {
+        self.runs
+            .iter()
+            .filter(|run| run.state == SubtaskState::Running)
+            .map(|run| worktree_plan(&self.run_id, &run.id, true, Path::new("r"), true).path)
+            .collect()
     }
 
     /// Whether the inspector can offer "Reexecutar etapa" for `id`: a live
@@ -3506,6 +3546,20 @@ mod tests {
         git(&["worktree", "prune"]);
         let fallback = prepare(&t);
         assert_eq!(fallback, repo);
+        // Interrompida durante o preparo: a mesma worktree é preparada de novo, uma vez.
+        let t3 = PlanSubtask {
+            id: "3".into(),
+            ..t.clone()
+        };
+        cancel.store(true, Ordering::SeqCst);
+        let cwd = prepare(&t3);
+        assert!(!cwd.join("preparo.txt").exists());
+        cancel.store(false, Ordering::SeqCst);
+        assert_eq!(prepare(&t3), cwd);
+        assert!(cwd.join("preparo.txt").exists());
+        std::fs::remove_file(cwd.join("preparo.txt")).unwrap();
+        assert_eq!(prepare(&t3), cwd);
+        assert!(!cwd.join("preparo.txt").exists());
         assert!(notes.lock().unwrap().iter().any(|n| n.contains("aviso")));
         let _ = std::fs::remove_dir_all(&base);
     }

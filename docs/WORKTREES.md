@@ -48,6 +48,8 @@ command = "npm ci"
   um repositório baixado não consegue rodar nada por aqui.
 - No orquestrador o comando roda em `sh` (no Windows, em `cmd`), e não no shell que você escolheu
   para os terminais.
+- Se você interromper uma subtarefa do orquestrador durante o preparo, ele roda de novo quando ela
+  for reexecutada. **Concluir** espera uma subtarefa que ainda usa a worktree.
 
 # Do commit ao fim da worktree
 

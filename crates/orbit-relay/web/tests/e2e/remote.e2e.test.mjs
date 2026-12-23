@@ -1091,6 +1091,12 @@ test("phone comments on the diff and sends it to the agent once", { timeout: 600
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(shots, "diff-3-enviar.png") });
     }
+    // The second tap of a double one on the bar does not send what was not read yet.
+    await page.locator('[data-action="sheet-close"]', { hasText: "Voltar" }).click();
+    await page.getByRole("button", { name: "Ver e enviar" }).click();
+    await page.locator("[data-review-send]").evaluate((button) => button.click());
+    await page.waitForTimeout(700);
+    assert.equal(relay.received.some((message) => message.type === "queue_add"), false);
     await page.locator("[data-review-send]").evaluate((button) => { button.click(); button.click(); });
     await relay.waitForMessage("queue_add");
     await page.waitForTimeout(100);
@@ -1156,6 +1162,7 @@ test("phone shows the tests of each worktree and asks for a fix once", { timeout
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(shots, "worktrees-2-pedir.png") });
     }
+    await page.waitForTimeout(700);
     await page.locator("[data-work-send]").evaluate((button) => { button.click(); button.click(); });
     await relay.waitForMessage("queue_add");
     await page.getByText("Correção pedida ao agente.").waitFor();
