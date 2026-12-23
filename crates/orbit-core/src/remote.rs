@@ -2773,6 +2773,44 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_note_never_erases_what_the_editor_did_not_see() {
+        let vault = std::env::temp_dir().join(format!("orbit-notes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&vault).unwrap();
+        let vaults = vec![vault.clone()];
+        let save = |path: &str, content: &str, create: bool| {
+            save_vault_note(&vaults, "ws".into(), 0, path, content, create)
+        };
+        let refused = |out: &[RemoteMessage]| matches!(out, [RemoteMessage::Error { .. }]);
+
+        // Creating with a taken name keeps the note that is there.
+        std::fs::write(vault.join("Plano.md"), "importante").unwrap();
+        assert!(refused(&save("Plano", "novo", true)));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Plano.md")).unwrap(),
+            "importante"
+        );
+        assert!(!refused(&save("Plano.md", "editado", false)));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Plano.md")).unwrap(),
+            "editado"
+        );
+
+        // The phone got only the start of these two.
+        let long = "linha\n".repeat(60_000);
+        std::fs::write(vault.join("Longa.md"), &long).unwrap();
+        assert!(refused(&save("Longa.md", "linha\n", false)));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Longa.md")).unwrap(),
+            long
+        );
+        std::fs::write(vault.join("Latin.md"), b"caf\xe9").unwrap();
+        assert!(refused(&save("Latin.md", "caf\u{fffd}", false)));
+        assert_eq!(std::fs::read(vault.join("Latin.md")).unwrap(), b"caf\xe9");
+
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
     fn remote_notes_orchestrator_queue_and_agent_usage() {
         let base = std::env::temp_dir().join(format!("orbit-remote-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

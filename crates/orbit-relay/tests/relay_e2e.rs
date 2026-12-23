@@ -380,6 +380,50 @@ async fn max_devices_limit_rejects_extra_connection() {
     }
 }
 
+/// The largest file the desktop reads (256 KiB) does not fit the relay's frame once encrypted.
+/// It must arrive cut, not close the desktop's connection.
+#[tokio::test]
+async fn a_large_file_does_not_take_the_desktop_offline() {
+    let relay = spawn_test_relay(RelayConfig::default()).await;
+    let (desktop, mut desktop_rx) =
+        DesktopHandle::connect(&relay.base_url, DesktopIdentity::generate(), Vec::new())
+            .await
+            .expect("desktop connect");
+    let offer = desktop.request_pairing().await.expect("offer");
+    let phone = DeviceIdentity::generate();
+    let (_device, _, mut device_rx) =
+        DeviceHandle::pair_with_url(&offer.pairing_url, phone.clone(), "Phone")
+            .await
+            .expect("pair");
+    let _ = next_desktop_event(&mut desktop_rx).await; // DevicePaired
+    let _ = next_desktop_event(&mut desktop_rx).await; // DeviceConnected
+
+    let file = RemoteMessage::FileContent {
+        workspace_id: "ws".to_string(),
+        path: "big.txt".to_string(),
+        content: "0123456789abcde\n".repeat(16 * 1024),
+        size: 256 * 1024,
+        truncated: false,
+        binary: false,
+    };
+    desktop.send(phone.id(), file).await.expect("send file");
+    match next_device_event(&mut device_rx).await {
+        DeviceEvent::MessageReceived(RemoteMessage::FileContent {
+            content, truncated, ..
+        }) => assert!(truncated && content.len() > 100_000),
+        other => panic!("expected the file, got {other:?}"),
+    }
+    let pong = RemoteMessage::Pong { nonce: 1 };
+    desktop
+        .send(phone.id(), pong.clone())
+        .await
+        .expect("still connected");
+    assert_eq!(
+        next_device_event(&mut device_rx).await,
+        DeviceEvent::MessageReceived(pong)
+    );
+}
+
 #[tokio::test]
 async fn pairing_without_or_with_wrong_secret_is_rejected_by_desktop() {
     use orbit_remote_client::{encode_key_b64, parse_pairing_url};
