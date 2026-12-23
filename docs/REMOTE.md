@@ -299,21 +299,53 @@ responde com `approval_decision`, dentro do canal cifrado.
 
 ## Notificações push (Web Push / VAPID)
 
-O PWA instalado pode receber um aviso no celular quando um agente remoto passa
-a aguardar input/aprovação ou termina, mesmo com o app fechado.
+O PWA instalado recebe um aviso no celular quando um agente remoto passa a
+precisar de você ou termina, mesmo com o app fechado. O aviso diz o motivo:
 
-**Privacidade.** O push é enviado sem corpo (`Content-Length: 0`, `TTL: 0`,
-`Urgency: normal`): o serviço de push (FCM, Mozilla, Apple) e o relay não veem
-conteúdo do terminal, nome de sessão nem status. O service worker mostra sempre
-o mesmo texto genérico ("Uma sessão do seu desktop precisa de você") com a tag
-`orbit-remote`, que substitui a notificação anterior. A única informação
-transmitida é o instante do aviso.
+| Quando | Título | Texto |
+| --- | --- | --- |
+| Pede permissão | "Claude pede sua permissão" | projeto e o que ele quer fazer |
+| Fez uma pergunta | "Claude fez uma pergunta" | projeto e a pergunta |
+| Montou um plano | "Claude tem um plano para você aprovar" | projeto e o começo do plano |
+| Terminou | "Claude terminou" | projeto e o começo da resposta |
+| Parou, sem dizer por quê | "Codex está esperando você" | projeto |
+| O processo saiu | "Claude foi encerrado" | projeto |
 
-**Fluxo.** O desktop detecta a transição de status e envia `notify_push` ao relay
-(só para dispositivos pareados, com a preferência ligada); o relay assina um JWT
-VAPID (ES256, `aud` = origem do endpoint, validade de 12h) e faz um `POST` vazio
-em cada inscrição do aparelho. 404/410 removem a inscrição. Há no máximo 1 push
-por aparelho a cada 5 s no relay.
+Os quatro primeiros dependem do que o Claude Code conta ao Orbit (veja
+"Pedidos do Claude Code"); nos outros agentes o Orbit só sabe que a tela parou. Tocar no aviso abre a
+aba. Um aviso novo da mesma aba troca o anterior, e abrir a aba apaga o aviso dela.
+
+**Quem envia.** O próprio computador (ou o `orbit-server`), direto ao serviço de
+push do navegador. O celular cria a chave VAPID dele, faz a inscrição e entrega
+endereço e chaves ao computador pelo canal cifrado (`set_push`, capability `push`).
+O computador guarda isso em disco, então reiniciar o relay não perde nada, e o
+aviso sai mesmo com o relay fora do ar.
+
+**Privacidade.** O texto vai cifrado para o navegador do celular (RFC 8291,
+`aes128gcm`): o serviço de push (Google, Mozilla, Apple) vê o endereço do aparelho,
+o instante, o tamanho, se é urgente e um código que identifica a aba (`Topic`). O relay
+não vê nada. O texto aparece na tela bloqueada conforme a configuração de
+notificações do celular.
+
+**Regras.** Só aparelhos pareados e com a preferência ligada; convidados não
+recebem. O mesmo aviso não se repete em menos de 5 s na mesma aba, menos quando o
+agente está parado por sua causa. Um aviso não entregue em 4 horas é descartado. 404/410 apagam a
+inscrição.
+
+### Versões antigas
+
+| Computador | Relay | Como o aviso chega |
+| --- | --- | --- |
+| com `push` | app web novo | direto, com o motivo |
+| sem `push` | qualquer | pelo relay, texto genérico |
+| com `push` | app web antigo | pelo relay, texto genérico |
+
+O navegador só aceita uma inscrição por vez. Quem usa o mesmo celular com um computador
+novo e um antigo recebe avisos do último a que se conectou, até atualizar o antigo.
+
+No caminho antigo o desktop envia `notify_push` ao relay, que faz um `POST` sem corpo
+em cada inscrição, com a chave VAPID dele. O service worker mostra "Uma sessão do
+seu desktop precisa de você". As chaves abaixo só servem para esse caminho.
 
 ### Gerar as chaves VAPID
 
@@ -339,12 +371,12 @@ privada.
 - **HTTPS obrigatório.** Service workers e Web Push só funcionam em origem
   segura (HTTPS); `http://localhost` é aceito para testes. No iPhone o PWA
   precisa estar instalado na Tela de Início (iOS 16.4+).
-- Inscrições ficam **só em memória** no relay (ele é stateless por design; nada
-  em disco). Ao reiniciar o relay, o app se reinscreve sozinho na próxima vez
-  que abrir e conectar; até lá não há push para aquele aparelho.
+- No caminho antigo as inscrições ficam **só em memória** no relay (nada em disco).
+  Ao reiniciar o relay, o app se reinscreve na próxima vez que abrir e conectar;
+  até lá não há push para aquele aparelho.
 - Revogar um dispositivo remove a inscrição dele. Fechar o app **não** remove.
-- O relay recusa endpoints que não sejam `https://` e hosts internos
-  (localhost, IPs privados/loopback), e não segue redirecionamentos.
+- O computador e o relay recusam endpoints que não sejam `https://` e hosts internos
+  (localhost, IPs privados/loopback), e não seguem redirecionamentos.
 - Preferência no desktop: **Configurações > Remoto > Notificações push**
   (`push_notifications` em `remote.json`, padrão ligado). No celular, o botão
   **Ativar notificações** pede a permissão do navegador.
@@ -433,8 +465,8 @@ A trava local (Ajustes) é só uma proteção de conveniência deste navegador: 
 ### Arquivos
 
 `remote.json` no diretório de configuração do Orbit (o mesmo de `config.toml`):
-identidade do desktop (chave privada), dispositivos pareados e a preferência
-`push_notifications`.
+identidade do desktop (chave privada), dispositivos pareados, para onde mandar os
+avisos de cada celular e a preferência `push_notifications`.
 
 ## Limites e o que não é persistido
 
@@ -464,5 +496,4 @@ identidade do desktop (chave privada), dispositivos pareados e a preferência
 
 ## Pendências
 
-- Persistência opcional das inscrições push (hoje só em memória).
 - TLS nativo opcional no relay e métricas.

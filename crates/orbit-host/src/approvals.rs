@@ -1,12 +1,15 @@
 //! Pedidos dos agentes à espera de resposta. O app desktop e o `orbit-server` guardam a mesma
 //! lista e mandam as mesmas mensagens aos aparelhos.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use orbit_core::agent_hooks::{self, Ask, AskKind, Decision};
 use orbit_core::remote::{RemoteAsk, RemoteMessage};
 use orbit_core::{SessionId, WaitReason};
+
+use crate::notices::NoticeKind;
 
 /// Id de um pedido, sorteado pelo ouvinte dos hooks.
 pub type AskId = SessionId;
@@ -23,6 +26,8 @@ pub struct PendingAsk {
 #[derive(Debug, Default)]
 pub struct Approvals {
     list: Vec<PendingAsk>,
+    /// Ultima resposta de cada agente, para o aviso de que ele terminou.
+    last_words: HashMap<SessionId, String>,
 }
 
 impl Approvals {
@@ -43,6 +48,23 @@ impl Approvals {
     /// O pedido mais antigo da sessão (um agente com subagentes pode ter vários).
     pub fn first_of(&self, session: SessionId) -> Option<&PendingAsk> {
         self.list.iter().find(|p| p.session == session)
+    }
+
+    /// O agente terminou de responder.
+    pub fn finished(&mut self, session: SessionId, message: Option<String>) {
+        match message {
+            Some(message) => self.last_words.insert(session, message),
+            None => self.last_words.remove(&session),
+        };
+    }
+
+    /// Trecho que explica um aviso: o que o agente pede ou a resposta dele.
+    pub fn detail_of(&self, session: SessionId, kind: NoticeKind) -> Option<&str> {
+        match kind {
+            NoticeKind::Finished => self.last_words.get(&session).map(String::as_str),
+            kind if kind.is_urgent() => self.first_of(session).map(|p| p.ask.summary.as_str()),
+            _ => None,
+        }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &PendingAsk> {
@@ -122,6 +144,19 @@ mod tests {
         assert!(approvals.remove(first.id).is_none());
         assert_eq!(approvals.first_of(session).map(|p| p.id), Some(second.id));
         assert_eq!(approvals.iter().count(), 2);
+
+        // O aviso leva o pedido mais antigo, ou a resposta de quem terminou.
+        assert_eq!(
+            approvals.detail_of(session, NoticeKind::Permission),
+            Some("/a")
+        );
+        assert_eq!(approvals.detail_of(session, NoticeKind::Finished), None);
+        approvals.finished(session, Some("Pronto.".into()));
+        assert_eq!(
+            approvals.detail_of(session, NoticeKind::Finished),
+            Some("Pronto.")
+        );
+        assert_eq!(approvals.detail_of(session, NoticeKind::Waiting), None);
     }
 
     #[test]

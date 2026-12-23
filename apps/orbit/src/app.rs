@@ -3576,19 +3576,17 @@ impl OrbitApp {
                 self.tick_agent_statuses();
                 self.flush_pending_agent_input();
                 let mut remote_tasks = vec![self.drain_agent_hooks()];
-                let statuses: Vec<(String, RemoteAgentStatus)> = self
+                let statuses: Vec<(SessionId, RemoteAgentStatus)> = self
                     .agent_trackers
                     .iter()
-                    .map(|(session_id, tracker)| {
-                        (session_id.to_string(), RemoteAgentStatus::from(tracker))
-                    })
+                    .map(|(session_id, tracker)| (*session_id, RemoteAgentStatus::from(tracker)))
                     .collect();
-                for (session_id, status) in statuses {
-                    remote_tasks.push(
-                        self.remote
-                            .push_wakeup(&session_id, status)
-                            .map(Message::Remote),
-                    );
+                for (session, status) in statuses {
+                    let session_id = session.to_string();
+                    if self.remote.needs_user(&session_id, status) {
+                        let notice = self.phone_notice(session, status);
+                        remote_tasks.push(self.remote.push_notice(notice).map(Message::Remote));
+                    }
                     for (device_id, message) in
                         self.remote.status_notifications(&session_id, status)
                     {
@@ -26014,7 +26012,10 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
     }
 
     fn capabilities(&self) -> Vec<String> {
-        vec![orbit_core::remote::capabilities::UPLOADS.to_string()]
+        vec![
+            orbit_core::remote::capabilities::UPLOADS.to_string(),
+            orbit_core::remote::capabilities::PUSH.to_string(),
+        ]
     }
 
     fn workspaces(&self) -> Vec<orbit_core::remote::RemoteWorkspaceSummary> {
@@ -26075,6 +26076,14 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
 
     fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String> {
         self.app.start_remote_shell(workspace)
+    }
+
+    fn set_push(
+        &mut self,
+        device_id: &str,
+        target: Option<orbit_core::remote::RemotePushTarget>,
+    ) -> bool {
+        self.app.remote.set_push_target(device_id, target)
     }
 
     fn uploads_dir(&self) -> Option<PathBuf> {

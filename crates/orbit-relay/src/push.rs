@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+pub use orbit_remote_client::webpush::{endpoint_origin, is_internal_host};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use rand::rngs::OsRng;
@@ -118,50 +119,6 @@ impl Vapid {
             self.jwt(endpoint, now_unix)?,
             self.public_key_b64
         ))
-    }
-}
-
-/// `scheme://host[:port]` of a push endpoint (the JWT `aud` claim).
-pub fn endpoint_origin(endpoint: &str) -> Option<String> {
-    let (scheme, rest) = endpoint.split_once("://")?;
-    let host = rest.split(['/', '?', '#']).next()?;
-    if host.is_empty() || !matches!(scheme, "https" | "http") {
-        return None;
-    }
-    Some(format!("{scheme}://{host}"))
-}
-
-/// True for hosts that must never be contacted on behalf of a device
-/// (loopback, private and link-local literals, `localhost`).
-pub fn is_internal_host(endpoint: &str) -> bool {
-    let Some(origin) = endpoint_origin(endpoint) else {
-        return true;
-    };
-    let host = origin.split_once("://").map_or("", |(_, h)| h);
-    let host = if let Some(v6) = host.strip_prefix('[') {
-        v6.split(']').next().unwrap_or("")
-    } else {
-        host.rsplit_once(':').map_or(host, |(h, _)| h)
-    };
-    let host = host.to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
-        return true;
-    }
-    match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => {
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-        }
-        Ok(std::net::IpAddr::V6(ip)) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || (ip.segments()[0] & 0xffc0) == 0xfe80
-        }
-        Err(_) => false,
     }
 }
 

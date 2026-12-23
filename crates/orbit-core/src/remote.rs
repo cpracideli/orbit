@@ -68,6 +68,9 @@ pub mod capabilities {
     pub const NOTES: &str = "notes";
     /// Host saves files sent by the client ([`super::RemoteMessage::UploadChunk`]).
     pub const UPLOADS: &str = "uploads";
+    /// Host sends notifications to the phone's push service by itself
+    /// ([`super::RemoteMessage::SetPush`]).
+    pub const PUSH: &str = "push";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -257,6 +260,25 @@ impl From<&OrchestratorRunRecord> for RemoteOrchestratorRun {
     }
 }
 
+/// Inscricao de push do celular, com a chave VAPID que o proprio celular criou. Quem tem isto
+/// consegue mandar avisos a ele: so viaja cifrado e fica no arquivo privado do host.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePushTarget {
+    pub endpoint: String,
+    /// Chave publica P-256 do navegador, base64url.
+    pub p256dh: String,
+    /// Segredo do navegador, base64url.
+    pub auth: String,
+    /// Escalar privado P-256 da chave VAPID, base64url.
+    pub vapid_key: String,
+}
+
+impl std::fmt::Debug for RemotePushTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RemotePushTarget(..)")
+    }
+}
+
 /// O que o agente quer, por extenso, num [`RemoteMessage::ApprovalRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteAsk {
@@ -392,6 +414,13 @@ pub enum RemoteMessage {
         #[serde(default)]
         entries: Vec<String>,
     },
+    /// Where the host sends this phone's notifications; `None` turns them off.
+    SetPush {
+        #[serde(default)]
+        target: Option<RemotePushTarget>,
+    },
+    /// Reply to [`RemoteMessage::SetPush`]: whether notifications are on for this phone.
+    PushSet { active: bool },
     /// One piece of a file going from the phone to the host. The host picks the folder and the
     /// final name; `name` is only a hint. A piece whose `offset` is not what the host has so
     /// far is ignored and answered with the current [`RemoteMessage::UploadProgress`], so an

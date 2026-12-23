@@ -4,7 +4,7 @@
 //! - protocolo v2 via `orbit_host::remote::dispatch_or_passthrough` + extensoes Fase 4 (arquivos, Git, notas);
 //! - persistencia de `sessions.json` e `scrollback/` a cada 30s, ao mudar e em SIGTERM.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,10 +17,11 @@ use orbit_core::agent_options::{AgentRunOptions, ClaudeDefaults};
 use orbit_core::agent_resume::LaunchMode;
 use orbit_core::remote::{
     capabilities, error_codes, validate_allowed_path, RemoteAgentStatus, RemoteMessage,
-    RemoteSessionKind, RemoteSessionSummary, RemoteWorkspaceSummary,
+    RemotePushTarget, RemoteSessionKind, RemoteSessionSummary, RemoteWorkspaceSummary,
 };
 use orbit_core::{AgentKind, SessionId, SessionKind, WorkspaceId};
 use orbit_host::approvals::{self, Approvals, PendingAsk};
+use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
 use orbit_host::remote::{
     dispatch_or_passthrough, DispatchOutcome, HostBackend, RemoteProtocolState,
 };
@@ -28,6 +29,7 @@ use orbit_host::spec::{builtin_agent_spec, shell_spec, BuiltinAgentLaunch};
 use orbit_host::uploads::{keep_line_feeds, typed_text, UPLOADS_DIR};
 use orbit_host::SessionHost;
 use orbit_pty::PtyEvent;
+use orbit_remote_client::webpush::{self, PushSent};
 use orbit_remote_client::{DesktopEvent, DesktopHandle, DesktopIdentity, PairedDevice, PushReason};
 use orbit_term::{GridSize, TermEvent, TerminalEmulator};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -38,8 +40,9 @@ use crate::config::ServerConfig;
 use crate::control::{ControlRequest, ControlResponse};
 use crate::security::AccessLog;
 use crate::state::{
-    load_devices, load_or_create_identity, load_scrollback, load_sessions, save_devices,
-    save_scrollbacks, save_sessions, PersistedServerState, PersistedSession, PersistedWorkspace,
+    load_devices, load_or_create_identity, load_push_targets, load_scrollback, load_sessions,
+    save_devices, save_push_targets, save_scrollbacks, save_sessions, PersistedServerState,
+    PersistedSession, PersistedWorkspace,
 };
 
 const DEFAULT_SCROLLBACK: usize = 10_000;
@@ -89,12 +92,18 @@ struct RuntimeCore {
     hooks: Option<HookServer>,
     hook_events: Arc<Mutex<Vec<HookEvent>>>,
     approvals: Approvals,
+    /// Para onde mandar os avisos de cada celular (id do aparelho).
+    push_targets: BTreeMap<String, RemotePushTarget>,
+    /// Inscricoes que o servico de push recusou, com o endereco recusado.
+    gone_targets: Arc<Mutex<Vec<(String, String)>>>,
+    notice_limiter: NoticeLimiter,
 }
 
 impl RuntimeCore {
     fn boot(config: ServerConfig, state_dir: PathBuf) -> Result<Self, String> {
         let identity = load_or_create_identity(&state_dir)?;
         let devices = load_devices(&state_dir)?;
+        let push_targets = load_push_targets(&state_dir)?;
         let access_log = AccessLog::new(&state_dir);
         let detected_agents = detect_agents();
 
@@ -117,6 +126,9 @@ impl RuntimeCore {
             hooks: None,
             hook_events: Arc::default(),
             approvals: Approvals::default(),
+            push_targets,
+            gone_targets: Arc::default(),
+            notice_limiter: NoticeLimiter::default(),
         };
         core.restore_workspaces_and_sessions();
         Ok(core)
@@ -406,10 +418,102 @@ impl RuntimeCore {
         self.dirty = false;
     }
 
-    fn drain_ptys(&mut self) -> (Vec<(String, RemoteMessage)>, Vec<PushReason>) {
+    /// O agente comecou outro turno ou fez outro pedido: a proxima parada e novidade, mesmo que
+    /// venha antes da proxima olhada nos estados.
+    fn expect_notice(&mut self, session: SessionId) {
+        self.pushed_status
+            .insert(session.to_string(), RemoteAgentStatus::Running);
+    }
+
+    /// O que dizer ao celular quando o agente passa a precisar da pessoa.
+    fn notice(&self, session: SessionId, status: RemoteAgentStatus) -> Option<Notice> {
+        let kind = NoticeKind::of(status, self.trackers.get(&session)?.wait_reason())?;
+        let ws = self
+            .workspaces
+            .iter()
+            .find(|ws| ws.sessions.iter().any(|s| s.id == session))?;
+        let tab = ws.sessions.iter().find(|s| s.id == session)?;
+        Some(Notice::new(
+            kind,
+            self.identity.id(),
+            session,
+            &tab.title,
+            &ws.name,
+            self.approvals.detail_of(session, kind),
+        ))
+    }
+
+    /// Manda o aviso cifrado direto a quem entregou a inscricao de push. Devolve os aparelhos que
+    /// ainda dependem do relay para serem acordados.
+    fn send_notice(&self, notice: &Notice) -> Vec<String> {
+        let mut relayed = Vec::new();
+        for device in &self.devices {
+            let Some(target) = self.push_targets.get(&device.device_id) else {
+                relayed.push(device.device_id.clone());
+                continue;
+            };
+            let request = match webpush::prepare(
+                target,
+                &notice.payload(),
+                &notice.session,
+                notice.kind.is_urgent(),
+                Utc::now().timestamp(),
+            ) {
+                Ok(request) => request,
+                Err(err) => {
+                    warn!(%err, "aviso nao enviado ao celular");
+                    continue;
+                }
+            };
+            let gone = self.gone_targets.clone();
+            let (device, endpoint) = (device.device_id.clone(), target.endpoint.clone());
+            tokio::spawn(async move {
+                match webpush::send(request).await {
+                    PushSent::Delivered => {}
+                    PushSent::Gone => {
+                        if let Ok(mut gone) = gone.lock() {
+                            gone.push((device, endpoint));
+                        }
+                    }
+                    PushSent::Failed(err) => warn!(%err, "aviso nao enviado ao celular"),
+                }
+            });
+        }
+        relayed
+    }
+
+    fn store_push_targets(&self) {
+        if let Err(err) = save_push_targets(&self.state_dir, &self.push_targets) {
+            warn!(%err, "falha ao salvar push.json");
+        }
+    }
+
+    /// Esquece as inscricoes que o servico de push disse que nao existem mais.
+    fn drop_gone_targets(&mut self) {
+        let gone = match self.gone_targets.lock() {
+            Ok(mut gone) => std::mem::take(&mut *gone),
+            Err(_) => return,
+        };
+        let before = self.push_targets.len();
+        for (device, endpoint) in gone {
+            // O celular pode ter mandado uma inscricao nova enquanto isso.
+            if self
+                .push_targets
+                .get(&device)
+                .is_some_and(|t| t.endpoint == endpoint)
+            {
+                self.push_targets.remove(&device);
+            }
+        }
+        if self.push_targets.len() != before {
+            self.store_push_targets();
+        }
+    }
+
+    fn drain_ptys(&mut self) -> (Vec<(String, RemoteMessage)>, Vec<Notice>) {
         let now = Utc::now();
         let mut outbound = Vec::new();
-        let mut pushes = Vec::new();
+        let mut notices = Vec::new();
         for (sid, events) in self.host.drain() {
             let sid_str = sid.to_string();
             for event in events {
@@ -456,24 +560,13 @@ impl RuntimeCore {
                         .status_notifications(&sid_str, status, |_, _| true),
                 );
                 let prev = self.pushed_status.insert(sid_str, status);
-                if let Some(prev) = prev {
-                    if prev != status {
-                        match status {
-                            RemoteAgentStatus::AwaitingInput
-                            | RemoteAgentStatus::AwaitingApproval => {
-                                pushes.push(PushReason::AwaitingInput);
-                            }
-                            RemoteAgentStatus::Done | RemoteAgentStatus::Error => {
-                                pushes.push(PushReason::Done);
-                            }
-                            _ => {}
-                        }
-                    }
+                if prev.is_some_and(|prev| prev != status) {
+                    notices.extend(self.notice(sid, status));
                 }
             }
         }
         outbound.extend(self.drain_hooks());
-        (outbound, pushes)
+        (outbound, notices)
     }
 }
 
@@ -489,6 +582,7 @@ impl HostBackend for ServerBackend<'_> {
     fn capabilities(&self) -> Vec<String> {
         vec![
             capabilities::SERVER.to_string(),
+            capabilities::PUSH.to_string(),
             capabilities::RESIZE.to_string(),
             capabilities::OPEN_SHELL.to_string(),
             capabilities::CLOSE_SESSION.to_string(),
@@ -560,6 +654,26 @@ impl HostBackend for ServerBackend<'_> {
             tracker.on_user_input();
         }
         let _ = self.core.host.write(id, bytes);
+    }
+
+    fn set_push(&mut self, device_id: &str, target: Option<RemotePushTarget>) -> bool {
+        if !self.core.devices.iter().any(|d| d.device_id == device_id) {
+            return false;
+        }
+        match target {
+            Some(target) => {
+                if let Err(err) = webpush::validate(&target) {
+                    warn!(%err, "inscricao de push recusada");
+                    return false;
+                }
+                self.core.push_targets.insert(device_id.to_string(), target);
+            }
+            None => {
+                self.core.push_targets.remove(device_id);
+            }
+        }
+        self.core.store_push_targets();
+        true
     }
 
     fn uploads_dir(&self) -> Option<PathBuf> {
@@ -829,10 +943,12 @@ impl RuntimeCore {
         match event {
             HookEvent::Prompt { session } => {
                 self.trackers.get_mut(&session)?.on_prompt(now);
+                self.expect_notice(session);
                 None
             }
-            HookEvent::Finished { session, .. } => {
+            HookEvent::Finished { session, message } => {
                 self.trackers.get_mut(&session)?.on_finished(now);
+                self.approvals.finished(session, message);
                 None
             }
             HookEvent::Asked { id, session, ask } => {
@@ -843,6 +959,7 @@ impl RuntimeCore {
                     return None;
                 };
                 tracker.on_ask(approvals::wait_reason(&ask), now);
+                self.expect_notice(session);
                 let pending = PendingAsk {
                     id,
                     session,
@@ -1018,16 +1135,24 @@ pub async fn run_server(
                 break;
             }
             _ = drain_tick.tick() => {
-                let (outbound, pushes) = core.drain_ptys();
+                let (outbound, notices) = core.drain_ptys();
+                core.drop_gone_targets();
                 if let Some(handle) = relay_handle.as_ref() {
                     for (dev, msg) in outbound {
                         let _ = handle.send(&dev, msg).await;
                     }
-                    if !pushes.is_empty() && !core.devices.is_empty() {
-                        let ids: Vec<String> = core.devices.iter().map(|d| d.device_id.clone()).collect();
-                        for reason in pushes {
-                            let _ = handle.notify_push(ids.clone(), reason).await;
-                        }
+                }
+                for notice in notices {
+                    if !core.notice_limiter.allow(&notice, Instant::now()) {
+                        continue;
+                    }
+                    let relayed = core.send_notice(&notice);
+                    if let (false, Some(handle)) = (relayed.is_empty(), relay_handle.as_ref()) {
+                        let reason = match notice.kind {
+                            NoticeKind::Ended => PushReason::Done,
+                            _ => PushReason::AwaitingInput,
+                        };
+                        let _ = handle.notify_push(relayed, reason).await;
                     }
                 }
                 if core.dirty {
@@ -1119,6 +1244,9 @@ async fn handle_control_request(
             }
             core.proto.device_disconnected(&device_id);
             let _ = save_devices(&core.state_dir, &core.devices);
+            if core.push_targets.remove(&device_id).is_some() {
+                core.store_push_targets();
+            }
             if let Some(handle) = relay_handle {
                 let _ = handle.revoke_device(&device_id).await;
             }

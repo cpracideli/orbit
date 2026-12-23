@@ -13,7 +13,10 @@ import {
 } from "./crypto.js";
 import {
   base64UrlToBytes,
+  createPushKey,
+  openTargetOf,
   pushSupported,
+  pushTarget,
   registerFrame,
   relayHttpBase,
   sameKey,
@@ -103,6 +106,10 @@ const state = {
   pushEnabled: false,
   pushRegistered: false,
   pushHint: "",
+  /** Sessão de um aviso tocado, à espera da lista de abas do computador. */
+  pendingOpen: null,
+  /** O computador desta conexão já se apresentou (os antigos não respondem ao hello). */
+  hostGreeted: false,
   activity: new Map(),
   pasteOpen: false,
   pasteValue: "",
@@ -761,33 +768,85 @@ function pushPermission() {
   return typeof Notification === "undefined" ? "denied" : Notification.permission;
 }
 
-// Registers (or refreshes) this phone's push subscription with the relay. The
-// relay keeps subscriptions in memory only, so this runs on every connection.
+/** This phone's push key pair, created the first time and kept in the browser. */
+async function pushKey() {
+  const saved = (await dbGet("push-key"))?.value;
+  if (saved) return saved;
+  const value = await createPushKey();
+  await dbPut({ key: "push-key", value });
+  return value;
+}
+
+/** Subscription of this browser for `key`, replacing one made for another key. */
+async function pushSubscription(key) {
+  const registration = await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+  if (subscription && !sameKey(subscription.options?.applicationServerKey, key)) {
+    await subscription.unsubscribe();
+    subscription = null;
+  }
+  return subscription ?? registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+}
+
+// Tells the computer where to send this phone's notices, on every connection. The computer keeps
+// it, so a relay restart loses nothing. An older computer still goes through the relay, which
+// keeps subscriptions in memory only.
 async function syncPush() {
   if (!state.pushEnabled || !pushSupported(window) || pushPermission() !== "granted") return;
   const socket = state.socket;
-  if (!socket || socket.readyState !== WebSocket.OPEN || !state.desktop) return;
+  if (!socket || socket.readyState !== WebSocket.OPEN || !state.desktop || readOnly()) return;
   try {
-    const base = relayHttpBase(state.desktop.relayUrl);
-    const response = await fetch(`${base}/push/public-key`, { cache: "no-store" });
-    if (!response.ok) throw new Error("public key unavailable");
-    const key = base64UrlToBytes((await response.json()).public_key);
-    const registration = await navigator.serviceWorker.ready;
-    let subscription = await registration.pushManager.getSubscription();
-    if (subscription && !sameKey(subscription.options?.applicationServerKey, key)) {
-      await subscription.unsubscribe();
-      subscription = null;
+    if (hasCapability(state.hostCapabilities, "push")) {
+      const { secret, publicKey: key } = await pushKey();
+      const message = pushTarget(await pushSubscription(key), secret);
+      if (state.socket === socket) sendApp(message);
+    } else {
+      const base = relayHttpBase(state.desktop.relayUrl);
+      const response = await fetch(`${base}/push/public-key`, { cache: "no-store" });
+      if (!response.ok) throw new Error("public key unavailable");
+      const key = base64UrlToBytes((await response.json()).public_key);
+      socketMessage(socket, registerFrame(await pushSubscription(key)));
     }
-    subscription ??= await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: key,
-    });
-    socketMessage(socket, registerFrame(subscription));
     state.pushHint = "";
   } catch (error) {
     console.warn("Web Push subscription failed", error);
     state.pushHint = "Não foi possível ativar as notificações agora.";
     render();
+  }
+}
+
+/** Opens the session of a tapped notification as soon as its computer lists it. */
+async function openFromNotice(target) {
+  state.pendingOpen = target;
+  if (state.locked) return;
+  if (state.desktop?.id !== target.host) {
+    const desktop = state.desktops.find((item) => item.id === target.host);
+    if (desktop) await switchDesktop(desktop);
+    else state.pendingOpen = null;
+    return;
+  }
+  if (connected()) openPending();
+}
+
+/** True when a tapped notification took over the screen. */
+function openPending() {
+  const target = state.pendingOpen;
+  if (!target || state.locked || state.desktop?.id !== target.host || !state.workspaces.length) return false;
+  state.pendingOpen = null;
+  if (!sessionProject(state.workspaces, target.session)) return false;
+  state.sheet = null;
+  if (state.screen !== "terminal" || state.activeSession !== target.session) subscribe(target.session);
+  return true;
+}
+
+/** The person is looking at the session: its notice has done its job. */
+async function dismissNotices(sessionId) {
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    const shown = await registration?.getNotifications({ tag: `orbit-${sessionId}` });
+    shown?.forEach((notification) => notification.close());
+  } catch {
+    // Not every browser lists its notifications.
   }
 }
 
@@ -815,7 +874,10 @@ async function disablePush() {
   state.pushHint = "";
   await dbPut({ key: "push", value: { enabled: false } });
   try {
-    if (state.socket?.readyState === WebSocket.OPEN) socketMessage(state.socket, { type: "unregister_push" });
+    if (state.socket?.readyState === WebSocket.OPEN) {
+      if (hasCapability(state.hostCapabilities, "push")) sendApp({ type: "set_push", target: null });
+      socketMessage(state.socket, { type: "unregister_push" });
+    }
     const registration = await navigator.serviceWorker.ready;
     await (await registration.pushManager.getSubscription())?.unsubscribe();
   } catch (error) {
@@ -850,7 +912,7 @@ function activateSocket(socket) {
       render();
     }
   });
-  syncPush();
+  state.hostGreeted = false;
   socket.addEventListener("close", () => {
     if (state.socket === socket) {
       state.pushRegistered = false;
@@ -864,6 +926,13 @@ function activateSocket(socket) {
       }
     }
   });
+}
+
+/** Once per connection, when it is known what the computer can do. */
+function greetHost() {
+  if (state.hostGreeted) return;
+  state.hostGreeted = true;
+  syncPush();
 }
 
 function handleRemoteMessage(message) {
@@ -880,10 +949,20 @@ function handleRemoteMessage(message) {
         uploads.resume();
         submitWhenReady();
       }
+      greetHost();
       render();
+      break;
+    case "push_set":
+      state.pushRegistered = message.active;
+      if (state.pushEnabled && !message.active) {
+        state.pushHint = "O computador não aceitou os avisos deste navegador.";
+        render();
+      }
       break;
     case "workspaces": {
       state.workspaces = message.workspaces ?? [];
+      greetHost();
+      if (openPending()) break;
       if (!state.projectId && state.workspaces.length) {
         state.projectId = String(state.workspaces[0].id);
       }
@@ -1472,6 +1551,7 @@ function subscribe(sessionId) {
   resetTerminal();
   state.outputBuffer.clear();
   state.activity.set(sessionId, Date.now());
+  dismissNotices(sessionId);
   setScreen("terminal");
   sendApp({ type: "subscribe", session_id: sessionId, window: 32 });
 }
@@ -3920,11 +4000,13 @@ function bindLockEvents() {
 async function resumeAfterUnlock() {
   render();
   if (!state.socket && state.identity) {
-    const auto = pickAutoDesktop(state.desktops, (await dbGet("last-desktop"))?.value);
+    const auto = pickAutoDesktop(state.desktops, state.pendingOpen?.host ?? (await dbGet("last-desktop"))?.value);
     if (auto) {
       state.desktop = auto;
       await reconnectDesktop(auto);
     }
+  } else if (state.pendingOpen) {
+    await openFromNotice(state.pendingOpen);
   }
 }
 
@@ -3964,6 +4046,8 @@ async function start() {
     }
     await refreshDesktops();
     state.pushEnabled = Boolean((await dbGet("push"))?.value?.enabled) && pushPermission() === "granted";
+    state.pendingOpen = openTargetOf(location.hash);
+    if (state.pendingOpen) history.replaceState(null, "", location.pathname + location.search);
     let initialPairUrl = "";
     if (location.pathname.endsWith("/pair") && location.hash.includes("code=")) {
       initialPairUrl = location.href;
@@ -3981,7 +4065,7 @@ async function start() {
     render();
     if (state.locked) return;
     // Open straight on the computer used last (not when a pairing link was opened).
-    const auto = initialPairUrl ? null : pickAutoDesktop(state.desktops, (await dbGet("last-desktop"))?.value);
+    const auto = initialPairUrl ? null : pickAutoDesktop(state.desktops, state.pendingOpen?.host ?? (await dbGet("last-desktop"))?.value);
     if (auto && state.identity) {
       state.desktop = auto;
       await reconnectDesktop(auto);
@@ -4058,6 +4142,9 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
     if (!hadController || reloadingForSw) return;
     reloadingForSw = true;
     window.location.reload();
+  });
+  navigator.serviceWorker.addEventListener("message", ({ data }) => {
+    if (data?.type === "open-session") openFromNotice({ host: data.host, session: data.session });
   });
   navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" })
     .then((registration) => {

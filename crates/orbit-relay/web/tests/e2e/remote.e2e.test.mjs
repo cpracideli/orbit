@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createECDH, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
@@ -639,6 +639,119 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
     assert.equal(shown[0].options.data.url, "/index.html");
     const caches = await page.evaluate(() => caches.keys());
     assert.ok(caches.some((name) => name.startsWith("orbit-remote-shell-")));
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+/** Saves the phone's identity and pairs it with the mock computer. */
+async function pairPhone(page, baseUrl) {
+  await page.goto(baseUrl);
+  await page.evaluate(async (savedIdentity) => {
+    const database = await new Promise((resolveDb, rejectDb) => {
+      const request = indexedDB.open("orbit-remote", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+      request.onsuccess = () => resolveDb(request.result);
+      request.onerror = () => rejectDb(request.error);
+    });
+    await new Promise((resolveTx, rejectTx) => {
+      const tx = database.transaction("records", "readwrite");
+      tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+      tx.oncomplete = resolveTx;
+      tx.onerror = () => rejectTx(tx.error);
+    });
+    database.close();
+  }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+  await page.goto(`${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`);
+  await page.getByRole("button", { name: "Conectar", exact: true }).click();
+  await page.locator('[data-project="workspace-1"]').waitFor();
+}
+
+test("phone gives the computer its own push subscription and a tapped notice opens the session", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["push"];
+  relay.sessions = [
+    { id: "session-1", title: "Terminal", kind: "shell", status: "idle" },
+    { id: "session-2", title: "Claude", kind: "agent", status: "awaiting_approval" },
+  ];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    await context.grantPermissions(["notifications"], { origin: baseUrl });
+    await context.addInitScript(() => {
+      let current = null;
+      PushManager.prototype.getSubscription = async () => current;
+      PushManager.prototype.subscribe = async (options) => {
+        const key = new Uint8Array(options.applicationServerKey);
+        current = {
+          options: { applicationServerKey: key.buffer },
+          toJSON: () => ({ endpoint: "https://push.example.test/send/abc", keys: { p256dh: btoa(String.fromCharCode(...key)), auth: "a".repeat(22) } }),
+          unsubscribe: async () => { current = null; return true; },
+        };
+        return current;
+      };
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('.tab-item[data-screen="settings"]').click();
+    await page.getByRole("button", { name: "Ativar notificações" }).click();
+    const { target } = await relay.waitForMessage("set_push");
+    assert.equal(target.endpoint, "https://push.example.test/send/abc");
+    // The subscription is for the public half of the key that the computer got.
+    const pair = createECDH("prime256v1");
+    pair.setPrivateKey(Buffer.from(target.vapid_key, "base64url"));
+    assert.equal(Buffer.from(target.p256dh, "base64").toString("hex"), pair.getPublicKey("hex"));
+    assert.equal(relay.pushFrames.length, 0);
+    relay.sendRemote({ type: "push_set", active: true });
+
+    // A notice with its reason, shown by the real service worker.
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    const shown = await worker.evaluate(async (data) => {
+      self.dispatchEvent(new PushEvent("push", { data: JSON.stringify(data) }));
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const [notification] = await self.registration.getNotifications();
+        if (notification) return { title: notification.title, body: notification.body, tag: notification.tag, url: notification.data.url };
+        await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+      }
+      return null;
+    }, { kind: "permission", host: desktopId, session: "session-2", tab: "Claude", project: "orbit", detail: "npm test" });
+    assert.deepEqual(shown, {
+      title: "Claude pede sua permissão",
+      body: "orbit\nnpm test",
+      tag: "orbit-session-2",
+      url: `/index.html#abrir=${desktopId}.session-2`,
+    });
+
+    // Tapped with the app open: it goes to the session, and the notice leaves the shade.
+    await worker.evaluate(async (message) => {
+      const [client] = await self.clients.matchAll({ type: "window" });
+      client.postMessage(message);
+    }, { type: "open-session", host: desktopId, session: "session-2" });
+    await relay.waitForMessage("subscribe", (message) => message.session_id === "session-2");
+    await page.locator("#terminal-output").waitFor();
+    await page.waitForFunction(async () => {
+      const registration = await navigator.serviceWorker.ready;
+      return (await registration.getNotifications()).length === 0;
+    });
+
+    // Tapped with the app closed: the address says what to open.
+    relay.received = [];
+    const cold = await context.newPage();
+    await page.close();
+    await cold.goto(`${baseUrl}${shown.url}`);
+    await relay.waitForMessage("subscribe", (message) => message.session_id === "session-2");
+    await cold.locator("#terminal-output").waitFor();
+    assert.equal(new URL(cold.url()).hash, "");
+    // Every connection gives the subscription again, in case the computer lost it.
+    await relay.waitForMessage("set_push", (message) => message.target.vapid_key === target.vapid_key);
+    if (shots) await cold.screenshot({ path: join(shots, "aviso-aberto.png") });
+    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
     await relay.close();

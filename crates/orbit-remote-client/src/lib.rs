@@ -5,6 +5,7 @@
 //! schema and cryptographic primitives are needed (e.g. inside `orbit-relay`).
 
 pub mod crypto;
+pub mod webpush;
 pub mod wire;
 
 #[cfg(feature = "client")]

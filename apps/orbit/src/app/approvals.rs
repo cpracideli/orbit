@@ -9,6 +9,7 @@ use orbit_api::hooks::{Answered, HookEvent, HookServer};
 use orbit_core::agent_hooks::{self, AskKind, Decision};
 use orbit_core::WaitReason;
 use orbit_host::approvals::{self, Approvals, AskId, PendingAsk};
+use orbit_host::notices::{Notice, NoticeKind};
 
 use iced::widget::column;
 
@@ -149,6 +150,7 @@ impl OrbitApp {
         match event {
             HookEvent::Prompt { session } => {
                 self.agent_trackers.get_mut(&session)?.on_prompt(now);
+                self.remote.expect_notice(session);
                 self.agent_status_changed(session);
                 None
             }
@@ -156,6 +158,7 @@ impl OrbitApp {
                 self.agent_trackers.get_mut(&session)?.on_finished(now);
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, WaitReason::Finished, message.as_deref());
+                self.approvals.pending.finished(session, message);
                 None
             }
             HookEvent::Asked { id, session, ask } => {
@@ -167,6 +170,7 @@ impl OrbitApp {
                 };
                 let reason = approvals::wait_reason(&ask);
                 tracker.on_ask(reason, now);
+                self.remote.expect_notice(session);
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, reason, Some(&ask.summary));
                 let pending = PendingAsk {
@@ -213,6 +217,31 @@ impl OrbitApp {
         {
             crate::notify::deliver(notification);
         }
+    }
+
+    /// O que dizer ao celular quando o agente passa a precisar da pessoa.
+    pub(super) fn phone_notice(
+        &self,
+        session: SessionId,
+        status: RemoteAgentStatus,
+    ) -> Option<Notice> {
+        let reason = self.agent_trackers.get(&session)?.wait_reason();
+        let kind = NoticeKind::of(status, reason)?;
+        let project = self
+            .workspaces
+            .iter()
+            .find(|w| w.sessions.iter().any(|s| s.id == session))
+            .map(|w| w.name.as_str())
+            .unwrap_or_default();
+        let host = self.remote.settings.identity.as_ref()?.id();
+        Some(Notice::new(
+            kind,
+            host,
+            session,
+            &self.session_tab_title(session),
+            project,
+            self.approvals.pending.detail_of(session, kind),
+        ))
     }
 
     /// Entrega a resposta ao agente. O pedido some da tela quando o ouvinte confirma.
