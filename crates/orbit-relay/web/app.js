@@ -1170,6 +1170,7 @@ function handleRemoteMessage(message) {
     }
     case "agent_status":
       state.statuses.set(message.session_id, message.status);
+      if (message.title) renameSession(message.session_id, message.title);
       state.activity.set(message.session_id, Date.now());
       render();
       break;
@@ -1974,6 +1975,14 @@ function startSession(kind, payload) {
 function clearStarting() {
   if (state.starting?.timer) clearTimeout(state.starting.timer);
   state.starting = null;
+}
+
+// O nome de uma aba de agente acompanha a conversa.
+function renameSession(sessionId, title) {
+  for (const workspace of state.workspaces) {
+    const session = (workspace.sessions ?? []).find((item) => item.id === sessionId);
+    if (session) session.title = title;
+  }
 }
 
 function openStartedSession(sessionId) {

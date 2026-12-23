@@ -480,6 +480,9 @@ pub enum RemoteMessage {
         status: RemoteAgentStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// Name of the tab, when it follows the conversation. Older phones ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     /// Subscribe to terminal output for a session with a credit window.
     Subscribe { session_id: String, window: u32 },
@@ -2551,11 +2554,13 @@ mod tests {
                 session_id: "sess-2".to_string(),
                 status: RemoteAgentStatus::AwaitingInput,
                 detail: Some("Confirm git push?".to_string()),
+                title: Some("Fix the login".to_string()),
             },
             RemoteMessage::AgentStatus {
                 session_id: "sess-2".to_string(),
                 status: RemoteAgentStatus::Done,
                 detail: None,
+                title: None,
             },
             RemoteMessage::Subscribe {
                 session_id: "sess-1".to_string(),
