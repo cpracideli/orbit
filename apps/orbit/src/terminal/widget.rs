@@ -2213,12 +2213,12 @@ struct CardSlot {
 }
 
 /// Cards on screen, ready to draw or to look for the button under the mouse.
-fn placed_cards(
-    session: &TerminalSession,
+fn placed_cards<'a>(
+    session: &'a TerminalSession,
     row_layout: &BlockRowLayout,
     appearance: TerminalAppearance,
     size: Size,
-) -> Vec<(BlockId, PlacedCard<'_>)> {
+) -> Vec<(BlockId, PlacedCard<'a>)> {
     let grid = session.size();
     row_layout
         .cards

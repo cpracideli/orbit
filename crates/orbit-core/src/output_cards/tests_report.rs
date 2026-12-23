@@ -97,10 +97,12 @@ impl TestReport {
     }
 }
 
+type Reader = fn(&[&str]) -> Option<TestReport>;
+
 pub fn read(output: &str) -> Option<TestReport> {
     let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
     let has = |start: &str| lines.iter().any(|l| l.trim_start().starts_with(start));
-    let mut readers: Vec<fn(&[&str]) -> Option<TestReport>> = Vec::new();
+    let mut readers: Vec<Reader> = Vec::new();
     if has("test result: ") {
         readers.push(cargo);
     }
