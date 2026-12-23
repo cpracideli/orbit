@@ -17,7 +17,7 @@ env = dict(os.environ, ORBIT_CONFIG_DIR=cfg, ORBIT_PERF=log)
 orbit = target != "conhost"
 if orbit: p = subprocess.Popen([os.path.abspath(target)], env=env)
 else: p = subprocess.Popen(["conhost.exe", "powershell.exe", "-NoLogo"])
-found = []
+found = []; seen = []
 CB = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 def title(h):
     b = ctypes.create_unicode_buffer(200); u.GetWindowTextW(ctypes.c_void_p(h), b, 200); return b.value
@@ -27,12 +27,13 @@ def each(h, _):
     pid = ctypes.c_ulong(); u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pid))
     if not u.IsWindowVisible(ctypes.c_void_p(h)): return True
     if orbit and pid.value == p.pid and title(h).startswith("Orbit"): found.append(h)
-    if not orbit and cls(h) == "ConsoleWindowClass" and "powershell" in title(h).lower(): found.append(h)
+    if not orbit and cls(h) == "ConsoleWindowClass": found.append(h)
+    seen.append((title(h), cls(h)))
     return True
 for _ in range(60):
     time.sleep(1); found.clear(); u.EnumWindows(CB(each), 0)
     if found: break
-print("windows", found, [title(h) for h in found])
+print("todas", seen[-12:]); print("windows", found, [title(h) for h in found])
 hwnd = ctypes.c_void_p(found[0])
 def key(vk, shift=False):
     if shift: u.keybd_event(0x10, 0, 0, 0)

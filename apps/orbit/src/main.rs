@@ -166,7 +166,7 @@ fn main() -> iced::Result {
         .theme(OrbitApp::theme)
         .style(OrbitApp::window_style)
         .subscription(OrbitApp::subscription)
-        .antialiasing(true)
+        .antialiasing(std::env::var_os("ORBIT_NO_AA").is_none())
         .default_font(theme::UI_FONT_REGULAR)
         .font(theme::INTER_REGULAR)
         .font(theme::INTER_MEDIUM)

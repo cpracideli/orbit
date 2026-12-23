@@ -53,3 +53,4 @@ vte = "0.13"
 # copy only changes `damage::group`; drop this when moving to iced 0.14.
 [patch.crates-io]
 iced_graphics = { path = "vendor/iced_graphics" }
+iced_wgpu = { path = "vendor/iced_wgpu" }

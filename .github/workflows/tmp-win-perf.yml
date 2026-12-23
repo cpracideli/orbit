@@ -3,21 +3,40 @@ on:
   push:
     branches: ["tmp/win-terminal-perf*"]
 jobs:
-  drive:
+  build-windows:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: {key: release, save-if: false}
+      - run: cargo build --release --package orbit --features browser
+      - uses: actions/upload-artifact@v6
+        with: {name: exe, path: target/release/orbit.exe}
+  conhost:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - shell: bash
+        run: PYTHONIOENCODING=utf8 timeout 200 python tmp-perf/drive2.py conhost out
+  drive:
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {n: conhost, t: conhost, k: A, v: "1"}
-          - {n: orbit, t: orbit.exe, k: A, v: "1"}
-          - {n: tinyskia, t: orbit.exe, k: ICED_BACKEND, v: tiny-skia}
+          - {n: orbit, k: A, v: "1"}
+          - {n: sem-aa, k: ORBIT_NO_AA, v: "1"}
+          - {n: mailbox, k: ICED_PRESENT_MODE, v: mailbox}
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with: {name: exe, path: exe}
       - shell: bash
-        env: {GH_TOKEN: "${{ github.token }}"}
         run: |
-          [ "${{ matrix.t }}" = conhost ] || gh release download v0.84.0 -p orbit-windows-x86_64.exe -O orbit.exe
           export ${{ matrix.k }}=${{ matrix.v }} PYTHONIOENCODING=utf8
-          timeout 200 python tmp-perf/drive2.py ${{ matrix.t }} out
+          timeout 200 python tmp-perf/drive2.py exe/orbit.exe out

@@ -40,6 +40,7 @@ impl Cache {
         }
 
         if let hash_map::Entry::Vacant(entry) = self.entries.entry(hash) {
+            let t = std::time::Instant::now();
             let metrics = cosmic_text::Metrics::new(
                 key.size,
                 key.line_height.max(f32::MIN_POSITIVE),
@@ -58,6 +59,7 @@ impl Cache {
                 text::to_shaping(key.shaping),
             );
 
+            crate::perf::add(1, t);
             let bounds = text::measure(&buffer);
             let _ = entry.insert(Entry {
                 buffer,

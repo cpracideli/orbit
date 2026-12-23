@@ -157,7 +157,7 @@ pub fn record_frame(rebuild: Option<Duration>) {
     }
     let elapsed = now.duration_since(start);
     if elapsed >= REPORT_EVERY {
-        emit(&report_line(&s, elapsed));
+        emit(&(report_line(&s, elapsed) + &iced::advanced::graphics::perf::take(s.frames)));
         *s = Stats {
             pending_input: s.pending_input,
             pending_output: s.pending_output,

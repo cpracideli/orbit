@@ -12,6 +12,8 @@ mod antialiasing;
 mod settings;
 mod viewport;
 
+#[allow(missing_docs, unused_results)]
+pub mod perf;
 pub mod cache;
 pub mod color;
 pub mod compositor;
