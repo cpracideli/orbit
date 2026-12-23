@@ -3,6 +3,17 @@
 
 import { t } from "./i18n.js";
 
+/** Tempo parado da folha antes de aceitar um toque. */
+const SETTLE_MS = 600;
+
+/**
+ * Um pedido novo, ou o seguinte quando um sai, pode tomar o lugar do botão no meio de um toque
+ * duplo: logo depois de a lista mudar, o toque não conta.
+ */
+export function approvalsSettled(changedAt, now) {
+  return now - changedAt >= SETTLE_MS;
+}
+
 /** Uma resposta por pergunta; as escolhas múltiplas vão juntas, como no terminal. */
 export function answersFrom(questions, picks = []) {
   return questions.map((_, index) => (picks[index] ?? []).join(", "));
@@ -75,6 +86,16 @@ export function renderApproval(approval, picks, helpers) {
       : "";
     const body = ask.detail || ask.subject;
     detail = `${subject}<pre class="ask-detail${ask.kind === "plan" ? " prose" : ""}">${escapeHtml(body)}</pre>`;
+  }
+  if (ask?.cut) {
+    // Ninguém permite o que não viu.
+    return `<article class="approval-item" data-approval="${id}">${head}${detail}
+      <p class="ask-hint">${t("O pedido é maior do que cabe aqui. Veja inteiro na aba.")}</p>
+      <div class="decision-actions">
+        <button class="button subtle" data-reject="${id}">${icon("x", "icon-sm")} ${t("Negar")}</button>
+        <button class="button" data-session="${escapeHtml(approval.session_id)}">${t("Abrir a aba")}</button>
+      </div>
+    </article>`;
   }
   return `<article class="approval-item" data-approval="${id}">${head}${detail}
       <div class="decision-actions">

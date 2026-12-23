@@ -39,6 +39,9 @@ pub struct InboxAsk {
     pub text: String,
     /// Uma pergunta se responde no cartao ou na aba, nao com sim ou nao.
     pub yes_or_no: bool,
+    /// `text` e so parte do pedido (um comando de varias linhas, uma edicao): quem quer permitir
+    /// ve o resto na aba.
+    pub partial: bool,
 }
 
 impl From<&PendingAsk> for InboxAsk {
@@ -48,6 +51,7 @@ impl From<&PendingAsk> for InboxAsk {
             id: pending.id,
             text: format!("{}: {}", agent_hooks::wants(ask), ask.summary),
             yes_or_no: ask.kind != AskKind::Question,
+            partial: !ask.summary_is_all(),
         }
     }
 }
@@ -248,7 +252,7 @@ pub fn view<'a>(
                 .on_press(Msg::Jump(entry.session_id)),
         );
         if let Some(ask) = &entry.ask {
-            list = list.push(view_ask(ask, tokens));
+            list = list.push(view_ask(entry.session_id, ask, tokens));
         }
     }
 
@@ -270,22 +274,28 @@ pub fn view<'a>(
 }
 
 /// O pedido embaixo da linha do agente, com os botoes quando sim ou nao resolve.
-fn view_ask<'a>(ask: &InboxAsk, tokens: ThemeTokens) -> Element<'a, Msg> {
+fn view_ask<'a>(session: SessionId, ask: &InboxAsk, tokens: ThemeTokens) -> Element<'a, Msg> {
     let mut body = column![text(ask.text.clone())
         .size(12)
         .font(tokens.font_regular())
         .color(tokens.text_secondary)]
     .spacing(6);
     if ask.yes_or_no {
-        let choice = |label: &str, decision| {
+        let choice = |label: &str, msg| {
             button(text(label.to_string()).size(11).font(tokens.font_medium()))
                 .padding([4, 10])
-                .on_press(Msg::Decide(ask.id, decision))
+                .on_press(msg)
+        };
+        let decide = |decision| Msg::Decide(ask.id, decision);
+        let yes = if ask.partial {
+            choice(tr("Ver o pedido"), Msg::Jump(session)).style(theme::secondary_button)
+        } else {
+            choice(tr("Permitir"), decide(Decision::Allow)).style(theme::primary_button)
         };
         body = body.push(
             row![
-                choice(tr("Permitir"), Decision::Allow).style(theme::primary_button),
-                choice(tr("Negar"), Decision::Deny(None)).style(theme::secondary_button),
+                yes,
+                choice(tr("Negar"), decide(Decision::Deny(None))).style(theme::secondary_button),
             ]
             .spacing(6),
         );

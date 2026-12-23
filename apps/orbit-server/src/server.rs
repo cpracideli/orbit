@@ -984,8 +984,7 @@ impl RuntimeCore {
             .filter_map(|event| self.apply_hook_event(event))
             .collect();
         self.proto
-            .connected_devices()
-            .iter()
+            .approval_devices()
             .flat_map(|device| messages.iter().map(|m| (device.clone(), m.clone())))
             .collect()
     }

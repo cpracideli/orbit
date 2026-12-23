@@ -24,6 +24,7 @@ import {
 import {
   answersFrom,
   answersInOneTap,
+  approvalsSettled,
   questionsOf,
   renderApproval,
   togglePick,
@@ -105,6 +106,8 @@ const state = {
   approvalPicks: new Map(),
   /** "Depois": os pedidos continuam, recolhidos num aviso pequeno. */
   approvalsLater: false,
+  /** Quando um pedido entrou ou saiu da folha. */
+  approvalsChangedAt: 0,
   statuses: new Map(),
   screen: "pairing",
   error: "",
@@ -656,7 +659,7 @@ async function connectPairing(pairing) {
     state.hostCapabilities = [];
     state.hostVersion = 1;
     setScreen("home");
-    sendApp({ type: "hello", version: 2, device_name: "Orbit Web" });
+    sendApp(HELLO);
     sendApp({ type: "list_workspaces" });
   } catch (error) {
     setError(error.message || t("Falha ao parear com o desktop."));
@@ -710,7 +713,7 @@ async function reconnectDesktop(desktop, { background = false } = {}) {
     state.hostVersion = 1;
     dbPut({ key: "last-desktop", value: desktop.id }).catch(() => {});
     if (state.screen === "pairing" || (state.screen === "settings" && !background)) setScreen("home");
-    sendApp({ type: "hello", version: 2, device_name: "Orbit Web" });
+    sendApp(HELLO);
     sendApp({ type: "list_workspaces" });
     // Back on the terminal after a drop: subscribe again to the same session.
     if (state.screen === "terminal" && state.activeSession) subscribe(state.activeSession);
@@ -1049,6 +1052,9 @@ function greetHost() {
   syncPush();
 }
 
+/** `approvals`: este app mostra o pedido de um agente por inteiro e o tira quando já foi respondido. */
+const HELLO = { type: "hello", version: 2, device_name: "Orbit Web", capabilities: ["approvals"] };
+
 function handleRemoteMessage(message) {
   switch (message.type) {
     case "hello":
@@ -1104,7 +1110,10 @@ function handleRemoteMessage(message) {
       consumeOutput(message);
       break;
     case "approval_request":
-      if (!state.approvals.has(message.id)) state.approvalsLater = false;
+      if (!state.approvals.has(message.id)) {
+        state.approvalsLater = false;
+        state.approvalsChangedAt = Date.now();
+      }
       state.approvals.set(message.id, message);
       render();
       break;
@@ -4153,6 +4162,7 @@ async function resumeAfterUnlock() {
 }
 
 function decideApproval(id, approve, answers) {
+  if (!approvalsSettled(state.approvalsChangedAt, Date.now())) return;
   sendApp({ type: "approval_decision", id, approve, ...(answers ? { answers } : {}) });
   forgetApproval(id);
   render();
@@ -4164,7 +4174,7 @@ function answerApproval(id) {
 }
 
 function forgetApproval(id) {
-  state.approvals.delete(id);
+  if (state.approvals.delete(id)) state.approvalsChangedAt = Date.now();
   state.approvalPicks.delete(id);
 }
 

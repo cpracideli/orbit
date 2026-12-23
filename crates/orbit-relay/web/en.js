@@ -244,6 +244,7 @@ export const EN = {
   "Negar": "Deny",
   "Aprovar": "Approve",
   "Permitir": "Allow",
+  "O pedido é maior do que cabe aqui. Veja inteiro na aba.": "The request is too long to show here. See all of it in the tab.",
   "1 pedido esperando você": "1 request waiting for you",
   "{0} pedidos esperando você": "{0} requests waiting for you",
   "Depois": "Later",

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use orbit_core::agent_hooks::{self, Ask, AskKind, Decision};
@@ -23,9 +24,15 @@ pub struct PendingAsk {
 }
 
 /// Pedidos em aberto, do mais antigo para o mais novo.
+/// Quanto a lista fica parada antes de aceitar um clique: um pedido novo, ou o seguinte quando
+/// um sai, pode tomar o lugar do botão no meio de um clique duplo.
+const SETTLE: Duration = Duration::from_millis(600);
+
 #[derive(Debug, Default)]
 pub struct Approvals {
     list: Vec<PendingAsk>,
+    /// Última vez que um pedido entrou ou saiu.
+    changed: Option<Instant>,
     /// Ultima resposta de cada agente, para o aviso de que ele terminou.
     last_words: HashMap<SessionId, String>,
 }
@@ -34,11 +41,19 @@ impl Approvals {
     pub fn add(&mut self, pending: PendingAsk) {
         self.list.retain(|p| p.id != pending.id);
         self.list.push(pending);
+        self.changed = Some(Instant::now());
     }
 
     pub fn remove(&mut self, id: AskId) -> Option<PendingAsk> {
         let at = self.list.iter().position(|p| p.id == id)?;
+        self.changed = Some(Instant::now());
         Some(self.list.remove(at))
+    }
+
+    /// Os pedidos estão na tela há tempo bastante para a pessoa ter visto em qual clicou.
+    pub fn settled(&self, now: Instant) -> bool {
+        self.changed
+            .is_none_or(|at| now.saturating_duration_since(at) >= SETTLE)
     }
 
     pub fn get(&self, id: AskId) -> Option<&PendingAsk> {
@@ -95,6 +110,7 @@ pub fn request_message(pending: &PendingAsk, tab: &str) -> RemoteMessage {
             wants,
             subject: ask.summary.clone(),
             detail: ask.detail.clone(),
+            cut: ask.cut,
             questions: ask.questions.clone(),
         }),
     }
