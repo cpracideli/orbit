@@ -1,0 +1,68 @@
+
+ RUN  v5.1.2 /tmp/am/js
+
+ ❯ v/soma.test.js (5 tests | 3 failed | 1 skipped) 13ms
+   ❯ soma (3)
+     × vazia 6ms
+   × objeto 2ms
+   × lança erro 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  v/soma.test.js > soma > vazia
+AssertionError: expected NaN to be +0 // Object.is equality
+
+- Expected
++ Received
+
+- 0
++ NaN
+
+ ❯ v/soma.test.js:2:102
+      1| import {test,expect,describe} from "vitest"; const soma=(v)=>v.length?…
+      2| describe('soma',()=>{ test('um',()=>{expect(soma([1])).toBe(1)}); test…
+       |                                                                                                      ^
+      3|  test.skip('pulado',()=>{}); });
+      4| test('objeto',()=>{ expect({a:1,b:2}).toEqual({a:1,b:3}) });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  v/soma.test.js > objeto
+AssertionError: expected { a: 1, b: 2 } to deeply equal { a: 1, b: 3 }
+
+- Expected
++ Received
+
+  {
+    "a": 1,
+-   "b": 3,
++   "b": 2,
+  }
+
+ ❯ v/soma.test.js:4:39
+      2| describe('soma',()=>{ test('um',()=>{expect(soma([1])).toBe(1)}); test…
+      3|  test.skip('pulado',()=>{}); });
+      4| test('objeto',()=>{ expect({a:1,b:2}).toEqual({a:1,b:3}) });
+       |                                       ^
+      5| test('lança erro',()=>{ throw new Error('sem conexão') });
+      6|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  v/soma.test.js > lança erro
+Error: sem conexão
+ ❯ v/soma.test.js:5:31
+      3|  test.skip('pulado',()=>{}); });
+      4| test('objeto',()=>{ expect({a:1,b:2}).toEqual({a:1,b:3}) });
+      5| test('lança erro',()=>{ throw new Error('sem conexão') });
+       |                               ^
+      6|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  3 failed | 2 passed | 1 skipped (6)
+   Start at  23:09:44
+   Duration  195ms (transform 54%, import 23%, tests 15%, worker 8%)
+

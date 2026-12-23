@@ -1,0 +1,81 @@
+FAIL v/ok.test.js
+  ● Test suite failed to run
+
+    Must use import to load ES Module: /tmp/am/js/v/ok.test.js
+
+    The file contains ESM syntax (import/export) that could not be executed as CommonJS. Either:
+      - Configure a transform (e.g. babel-jest) that compiles this file to CommonJS (see https://jestjs.io/docs/code-transformation)
+      - If the file is in "node_modules", allow it to be transformed by adjusting "transformIgnorePatterns" (see https://jestjs.io/docs/configuration#transformignorepatterns-arraystring)
+      - Use Node v24.9+ where Jest supports require(esm) natively (see https://jestjs.io/docs/ecmascript-modules#require-of-esm)
+
+      at createRequireEsmError (node_modules/jest-runtime/build/index.js:452:17)
+
+FAIL v/soma.test.js
+  ● Test suite failed to run
+
+    Must use import to load ES Module: /tmp/am/js/v/soma.test.js
+
+    The file contains ESM syntax (import/export) that could not be executed as CommonJS. Either:
+      - Configure a transform (e.g. babel-jest) that compiles this file to CommonJS (see https://jestjs.io/docs/code-transformation)
+      - If the file is in "node_modules", allow it to be transformed by adjusting "transformIgnorePatterns" (see https://jestjs.io/docs/configuration#transformignorepatterns-arraystring)
+      - Use Node v24.9+ where Jest supports require(esm) natively (see https://jestjs.io/docs/ecmascript-modules#require-of-esm)
+
+      at createRequireEsmError (node_modules/jest-runtime/build/index.js:452:17)
+
+FAIL j/soma.test.js
+  ● soma › vazia
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 0
+    Received: NaN
+
+      1 | const soma=(v)=>v.length?v.reduce((a,b)=>a+b):NaN;
+    > 2 | describe('soma',()=>{ test('um',()=>{expect(soma([1])).toBe(1)}); test('vazia',()=>{expect(soma([])).toBe(0)});
+        |                                                                                                      ^
+      3 |  test.skip('pulado',()=>{}); });
+      4 | test('objeto',()=>{ expect({a:1,b:2}).toEqual({a:1,b:3}) });
+      5 | test('lança erro',()=>{ throw new Error('sem conexão') });
+
+      at Object.toBe (j/soma.test.js:2:102)
+
+  ● objeto
+
+    expect(received).toEqual(expected) // deep equality
+
+    - Expected  - 1
+    + Received  + 1
+
+      Object {
+        "a": 1,
+    -   "b": 3,
+    +   "b": 2,
+      }
+
+      2 | describe('soma',()=>{ test('um',()=>{expect(soma([1])).toBe(1)}); test('vazia',()=>{expect(soma([])).toBe(0)});
+      3 |  test.skip('pulado',()=>{}); });
+    > 4 | test('objeto',()=>{ expect({a:1,b:2}).toEqual({a:1,b:3}) });
+        |                                       ^
+      5 | test('lança erro',()=>{ throw new Error('sem conexão') });
+      6 |
+
+      at Object.toEqual (j/soma.test.js:4:39)
+
+  ● lança erro
+
+    sem conexão
+
+      3 |  test.skip('pulado',()=>{}); });
+      4 | test('objeto',()=>{ expect({a:1,b:2}).toEqual({a:1,b:3}) });
+    > 5 | test('lança erro',()=>{ throw new Error('sem conexão') });
+        |                               ^
+      6 |
+
+      at Object.<anonymous> (j/soma.test.js:5:31)
+
+
+Test Suites: 3 failed, 1 passed, 4 total
+Tests:       3 failed, 1 skipped, 2 passed, 6 total
+Snapshots:   0 total
+Time:        0.54 s
+Ran all test suites matching j.

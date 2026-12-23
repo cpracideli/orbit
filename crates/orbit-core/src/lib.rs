@@ -39,6 +39,7 @@ pub mod orchestrator_manual;
 pub mod orchestrator_plan;
 pub mod orchestrator_run;
 pub mod os_theme;
+pub mod output_cards;
 pub mod pr_watch;
 pub mod project_tasks;
 pub mod quick_select;
