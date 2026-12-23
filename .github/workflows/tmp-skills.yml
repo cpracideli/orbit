@@ -2,6 +2,7 @@ name: tmp skills
 on:
   push:
     branches: ["tmp/skills-lab"]
+    paths-ignore: ["tmp-skills/**", ".github/workflows/tmp-shots.yml"]
 permissions: {contents: read}
 concurrency: {group: tmp-skills, cancel-in-progress: true}
 env:
@@ -10,6 +11,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy: {fail-fast: false, matrix: {part: [clippy, core, app, exe]}}
     env: {CARGO_PROFILE_DEV_DEBUG: line-tables-only}
     steps:
       - uses: actions/checkout@v5
@@ -20,6 +22,16 @@ jobs:
         with: {components: "rustfmt, clippy"}
       - uses: Swatinem/rust-cache@v2
         with: {save-if: "false"}
-      - run: cargo clippy -p orbit-core -p orbit --all-targets --message-format short -- -D warnings
-      - run: cargo test -p orbit-core -- agent_library i18n
-      - run: cargo test -p orbit -- library i18n palette settings
+      - if: matrix.part == 'clippy'
+        run: cargo clippy --workspace --all-targets --message-format short -- -D warnings
+      - if: matrix.part == 'core'
+        run: cargo test -p orbit-core
+      - if: matrix.part == 'app'
+        run: cargo test -p orbit
+      - if: matrix.part == 'exe'
+        run: |
+          cargo build -p orbit --config 'profile.dev.package.iced_tiny_skia.debug-assertions=false'
+          mkdir out; cp target/debug/orbit out/; strip -g out/orbit
+      - if: matrix.part == 'exe'
+        uses: actions/upload-artifact@v6
+        with: {name: orbit-lab, path: out/orbit, retention-days: 3}
