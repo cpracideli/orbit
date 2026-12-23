@@ -30,6 +30,7 @@ mod en_notices;
 mod en_panels;
 mod en_settings;
 mod en_usage;
+mod en_worktree;
 
 /// Catálogos em inglês, um por área da interface: (português, inglês).
 const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
@@ -47,6 +48,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_env::ENTRIES,
     en_usage::ENTRIES,
     en_diff_comments::ENTRIES,
+    en_worktree::ENTRIES,
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
