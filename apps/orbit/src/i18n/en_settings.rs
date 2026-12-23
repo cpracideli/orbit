@@ -54,6 +54,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Confortável", "Comfortable"),
     ("Compacta", "Compact"),
     ("Abas", "Tabs"),
+    ("ABAS", "TABS"),
     ("Barra de abas vertical", "Vertical tab bar"),
     ("Painéis", "Panels"),
     ("Vault do Obsidian na barra de atividades e comandos de notas na paleta.", "Obsidian vault in the activity bar and note commands in the palette."),
