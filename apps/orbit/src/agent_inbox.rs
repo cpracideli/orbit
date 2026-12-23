@@ -20,6 +20,8 @@ use crate::theme::{self, ThemeTokens};
 pub struct InboxEntry {
     pub session_id: SessionId,
     pub title: String,
+    /// Agente da aba; `None` num terminal comum que pede senha ou confirmacao.
+    pub agent: Option<orbit_core::AgentKind>,
     /// Nome do workspace quando nao e o ativo.
     pub workspace: Option<String>,
     pub status: AgentStatus,
@@ -229,6 +231,11 @@ pub fn view<'a>(
         }
         let line = row![
             dot(color),
+            icons::icon(
+                entry.agent.map_or(Icon::Terminal, icons::agent_icon),
+                14.0,
+                tokens.text_secondary,
+            ),
             column![
                 title,
                 text(status_label(entry, now))
@@ -305,7 +312,7 @@ fn view_ask<'a>(session: SessionId, ask: &InboxAsk, tokens: ThemeTokens) -> Elem
             top: 0.0,
             right: 8.0,
             bottom: 8.0,
-            left: 25.0,
+            left: 49.0,
         })
         .width(Length::Fill)
         .into()
@@ -331,6 +338,7 @@ mod tests {
         InboxEntry {
             session_id: Uuid::new_v4(),
             title: format!("{status:?}"),
+            agent: None,
             workspace: None,
             status,
             waiting_since: since.map(|s| t0 + Duration::seconds(s)),

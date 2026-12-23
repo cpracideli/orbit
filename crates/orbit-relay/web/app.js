@@ -34,6 +34,7 @@ import { TerminalScreen, outputDecoder } from "./term.js";
 import {
   GRAPH,
   KEY_SEQUENCES,
+  agentMark,
   ORBIT_ACCENTS,
   addSnippet,
   clampRemoteSize,
@@ -2224,7 +2225,7 @@ function renderUsage() {
         + meter(t("Semana (7d)"), p.seven_day_pct, p.seven_day_reset);
       const obs = p.observed_at ? t("Atualizado {0}", relativeTime(Date.parse(p.observed_at))) : t("Sem leitura de cota ainda");
       return `<div class="quota-card">
-        <div class="quota-head"><strong>${escapeHtml(p.name)}</strong><small>${escapeHtml(obs)}</small></div>
+        <div class="quota-head"><strong class="with-mark">${agentMark(p.name)}${escapeHtml(p.name)}</strong><small>${escapeHtml(obs)}</small></div>
         ${meters || `<p class="empty-note" style="padding:4px 0">${t("Abra uma sessão deste agente no desktop para capturar a cota.")}</p>`}
         <div class="quota-meter-row" style="padding-top:6px;border-top:1px solid var(--line)">
           <span>${p.sessions === 1 ? t("1 sessão (7d) · {0} tokens", escapeHtml(formatCompactCount(p.tokens))) : t("{0} sessões (7d) · {1} tokens", p.sessions, escapeHtml(formatCompactCount(p.tokens)))}</span>
@@ -2236,6 +2237,7 @@ function renderUsage() {
       ? `<section class="section"><p class="label">${t("Sessões recentes")}</p><div class="list-group">${data.recent.map((r) => {
         const when = r.updated_at ? relativeTime(Date.parse(r.updated_at)) : "";
         return `<div class="setting-row">
+          ${agentMark(r.agent)}
           <span class="session-copy"><strong>${escapeHtml(r.project || r.agent)}</strong><small>${escapeHtml(r.agent)}${r.model ? ` · ${escapeHtml(r.model)}` : ""} · ${escapeHtml(formatCompactCount(r.tokens))} tok${when ? ` · ${escapeHtml(when)}` : ""}</small></span>
           <strong class="mono" style="font-size:13px">${escapeHtml(formatUsdCents(r.cost_cents))}</strong>
         </div>`;
@@ -2873,7 +2875,7 @@ function renderNewAgent() {
     <form class="agent-form" id="agent-form">
       ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
       <label>${t("Projeto")}<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
-      <label>${t("Provedor")}<select class="field" id="agent-provider">${providerOptions}</select></label>
+      <label>${t("Provedor")}<span class="field-mark"><span id="agent-provider-mark">${agentMark(state.agentProvider)}</span><select class="field" id="agent-provider">${providerOptions}</select></span></label>
       ${canPerms ? `<label>${t("Permissões no servidor")}<div class="seg full" role="group" aria-label="${t("Modo de permissões")}">${permOpt(false, t("Pedir permissão"))}${permOpt(true, t("Pular permissões"))}</div></label>` : ""}
       <label>${t("O que você quer fazer? (opcional)")}<textarea class="field prompt-field" id="agent-prompt" placeholder="${t("Descreva a tarefa, ou deixe em branco para só abrir o agente…")}"></textarea></label>
       <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus", "icon-sm")} ${starting ? t("Iniciando…") : t("Iniciar agente")}</button>
@@ -4186,6 +4188,7 @@ function bindEvents() {
   });
   $("#agent-provider")?.addEventListener("change", (event) => {
     state.agentProvider = event.target.value;
+    $("#agent-provider-mark").innerHTML = agentMark(state.agentProvider);
   });
   $("#agent-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
