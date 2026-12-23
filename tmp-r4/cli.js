@@ -32,6 +32,7 @@ async function run(text) {
     const r = await hook('PermissionRequest', { tool_name: 'Bash', tool_input: { command } }); log({ decision: r?.hookSpecificOutput?.decision?.behavior, n });
     out('\x1b[2J\x1b[H');
   }
+  if (word === 'titulo') out('\x1b]0;✳ Corrigir o login da loja\x07');
   if (word === 'limite') {
     const m = "You've hit your 5-hour limit"; out(m + '\n'); await hook('StopFailure', { error: 'rate_limit', last_assistant_message: m });
     await new Promise((r) => setTimeout(r, +process.env.STUB_LIMIT_MS || 9000)); log({ resumed_limit: true }); await hook('UserPromptSubmit', { prompt: text });
