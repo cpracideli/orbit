@@ -382,6 +382,28 @@ class MockRelay {
   }
 }
 
+async function pairPhone(page, baseUrl, connect = "Conectar", ready = '[data-project="workspace-1"]') {
+  await page.goto(baseUrl);
+  await page.evaluate(async (savedIdentity) => {
+    const database = await new Promise((resolveDb, rejectDb) => {
+      const request = indexedDB.open("orbit-remote", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+      request.onsuccess = () => resolveDb(request.result);
+      request.onerror = () => rejectDb(request.error);
+    });
+    await new Promise((resolveTx, rejectTx) => {
+      const tx = database.transaction("records", "readwrite");
+      tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+      tx.oncomplete = resolveTx;
+      tx.onerror = () => rejectTx(tx.error);
+    });
+    database.close();
+  }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+  await page.goto(`${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`);
+  await page.getByRole("button", { name: connect, exact: true }).click();
+  await page.locator(ready).waitFor();
+}
+
 const relay = new MockRelay();
 relay.capabilities = ["queue", "worktrees", "uploads", "push", "approvals", "usage"];
 relay.sessions = [
