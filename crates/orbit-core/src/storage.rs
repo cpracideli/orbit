@@ -187,6 +187,9 @@ pub struct AppConfig {
     /// Agentes CLI cadastrados em Configurações > Agentes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_agents: Vec<crate::custom_agents::CustomAgent>,
+    /// Preparo das worktrees novas, pela pasta principal de cada repositório.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub worktree_setup: std::collections::BTreeMap<String, crate::worktree_setup::WorktreeSetup>,
     /// Executor, advisor and call limit of ADVISOR mode. `None` = defaults of the active provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_advisor: Option<AdvisorSettings>,
@@ -550,6 +553,7 @@ impl Default for AppConfig {
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            worktree_setup: Default::default(),
             orchestrator_advisor: None,
             keybindings: Default::default(),
             vertical_tabs: false,
@@ -1905,6 +1909,7 @@ host = "-oProxyCommand=x"
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 7,
                 ..AdvisorSettings::default_for(AgentKind::Codex)
@@ -2007,6 +2012,7 @@ host = "-oProxyCommand=x"
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 0,
                 ..AdvisorSettings::default_for(AgentKind::Claude)

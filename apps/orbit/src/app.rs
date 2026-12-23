@@ -18,6 +18,7 @@ mod launch_configs;
 mod prompt_chips;
 mod suggestions;
 mod vertical_tabs;
+mod worktree_settings;
 
 use chrono::{DateTime, Utc};
 use iced::event::{self, Event};
@@ -446,6 +447,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
+            label: "Worktrees novas",
+            description: "Arquivos copiados e comando que roda numa worktree nova deste projeto.",
+            keywords: "worktree isolar agente branch copiar env dependencias preparo setup npm install",
+        },
+        E {
+            section: G,
             label: "Agentes personalizados",
             description: "Cadastrar um CLI próprio que aparece no iniciador de agentes.",
             keywords: "agente personalizado custom cadastrar adicionar comando cli aider",
@@ -703,7 +710,12 @@ pub enum Message {
     AgentPickerMoveSelection(isize),
     AgentPickerLaunchSelected,
     AgentPickerToggleIsolation,
-    IsolatedAgentReady(AgentKind, Result<IsolatedStart, String>),
+    /// Worktree criada e com os arquivos copiados; falta o comando de preparo, se houver.
+    IsolatedAgentReady(
+        AgentKind,
+        Result<(IsolatedStart, Vec<String>), String>,
+        Option<String>,
+    ),
     LaunchAgent(AgentKind),
     AgentStatusTick,
     AgentUsageTick,
@@ -869,6 +881,7 @@ pub enum Message {
     SettingsNotesTemplate(crate::notes_panel::TemplateChoice),
     SshSettings(ssh_settings::SshSettingsMsg),
     EnvSettings(env_settings::EnvSettingsMsg),
+    WorktreeSettings(worktree_settings::WorktreeMsg),
     SettingsAddVault,
     SettingsPickVaultFolder,
     AgentsSettings(agents_settings::Msg),
@@ -1244,6 +1257,7 @@ pub struct OrbitApp {
     agent_picker_selected: usize,
     /// Abrir o agente do iniciador numa worktree própria.
     agent_picker_isolate: bool,
+    worktree_project: worktree_settings::WorktreeProject,
     pulse_phase: bool,
     settings_open: bool,
     orchestrator_menu_open: bool,
@@ -1784,6 +1798,7 @@ impl OrbitApp {
             agent_inbox_open: false,
             agent_picker_selected: initial_agent_sel,
             agent_picker_isolate: false,
+            worktree_project: Default::default(),
             pulse_phase: false,
             settings_open: false,
             orchestrator_menu_open: false,
@@ -3484,8 +3499,12 @@ impl OrbitApp {
             Message::AgentPickerToggleIsolation => {
                 self.agent_picker_isolate = !self.agent_picker_isolate;
             }
-            Message::IsolatedAgentReady(kind, result) => match result {
-                Ok(start) => {
+            Message::IsolatedAgentReady(kind, result, command) => match result {
+                Ok((start, files)) => {
+                    // Antes do agente, para a aba dele ficar na frente.
+                    if let Some(command) = &command {
+                        self.open_worktree_setup(start.isolation.worktree.clone(), command);
+                    }
                     if self.launch_agent_at(kind, Some(start.start_dir)).is_some() {
                         let iso = start.isolation;
                         self.block_notice = Some(trf(
@@ -3495,6 +3514,14 @@ impl OrbitApp {
                                 ("worktree", &iso.worktree.display()),
                             ],
                         ));
+                        if let Some(done) =
+                            worktree_settings::setup_notice(&files, command.as_deref())
+                        {
+                            if let Some(notice) = &mut self.block_notice {
+                                notice.push_str(". ");
+                                notice.push_str(&done);
+                            }
+                        }
                     }
                 }
                 Err(err) => {
@@ -4320,6 +4347,7 @@ impl OrbitApp {
             }
             Message::SshSettings(msg) => return self.handle_ssh_settings(msg),
             Message::EnvSettings(msg) => return self.handle_env_settings(msg),
+            Message::WorktreeSettings(msg) => return self.handle_worktree_settings(msg),
             Message::SettingsVaultInputChanged(val) => {
                 self.settings_vault_input = val;
                 self.settings_vault_error = None;
@@ -4854,7 +4882,14 @@ impl OrbitApp {
                     self.config.git_collapse_generated = !self.config.git_collapse_generated;
                     self.persist_config();
                 }
-                let task = self.git.update(msg).map(Message::Git);
+                let setup = match (&msg, self.git.root()) {
+                    (
+                        git_panel::Msg::OpDone(Ok(git_panel::OpOutcome::WorktreeAdded(path))),
+                        Some(root),
+                    ) => self.finish_new_worktree(root.to_path_buf(), path.clone()),
+                    _ => Task::none(),
+                };
+                let task = Task::batch([self.git.update(msg).map(Message::Git), setup]);
                 if !self.git.is_open() {
                     self.sync_terminal_focus();
                 }
@@ -14612,6 +14647,7 @@ impl OrbitApp {
                 )
                 .map(Message::AgentsSettings),
                 costs_panel::view_settings(&self.config.usage, tokens).map(Message::CostsSettings),
+                self.view_worktree_settings(),
                 self.view_env_settings(),
             ]
             .spacing(16)
@@ -15216,9 +15252,14 @@ impl OrbitApp {
                 horizontal_rule(1).style(theme::subtle_rule),
                 list,
                 self.view_agent_isolation_toggle(),
-                horizontal_rule(1).style(theme::subtle_rule),
-                footer,
             ]
+            .push_maybe(
+                self.agent_picker_isolate
+                    .then(|| self.view_worktree_summary())
+                    .flatten(),
+            )
+            .push(horizontal_rule(1).style(theme::subtle_rule))
+            .push(footer)
             .spacing(10),
         )
         .padding(16)
@@ -16097,6 +16138,7 @@ impl OrbitApp {
         self.settings_vault_error = None;
         self.settings_query.clear();
         self.settings_open = true;
+        self.refresh_worktree_project();
         self.sync_terminal_focus();
         text_input::focus(text_input::Id::new(settings_ui::SEARCH_INPUT_ID))
     }
@@ -19801,6 +19843,7 @@ impl OrbitApp {
         }
         self.settings_open = false;
         self.rescan_agents();
+        self.refresh_worktree_project();
         self.agent_picker_open = true;
         self.sync_terminal_focus();
     }
@@ -19975,15 +20018,24 @@ impl OrbitApp {
         self.agent_picker_open = false;
         self.block_notice = Some(tr("Criando a worktree do agente").to_string());
         self.sync_terminal_focus();
+        let setup = self.worktree_setup_for(&cwd);
+        let command = setup.command().map(str::to_string);
         Task::perform(
             git_panel::run_blocking(move || {
-                agent_worktree::prepare(&cwd, kind, &agent_worktree::random_suffix())
-                    .map_err(|e| e.to_string())
+                let start = agent_worktree::prepare(&cwd, kind, &agent_worktree::random_suffix())
+                    .map_err(|e| e.to_string())?;
+                let files = orbit_core::worktree_setup::copy_files(
+                    &start.isolation.repo_root,
+                    &start.isolation.worktree,
+                    setup.copy_text(),
+                );
+                Ok((start, files))
             }),
             move |result| {
                 Message::IsolatedAgentReady(
                     kind,
                     result.unwrap_or_else(|| Err(tr("o git não respondeu").to_string())),
+                    command.clone(),
                 )
             },
         )

@@ -1111,6 +1111,11 @@ impl GitPanel {
         )
     }
 
+    /// Raiz do repositorio aberto.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
     pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
         let header = self.view_header(tokens, mono);
 
