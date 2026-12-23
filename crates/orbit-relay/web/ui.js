@@ -629,6 +629,12 @@ export function hasCapability(capabilities = [], name = "") {
   return Array.isArray(capabilities) && capabilities.includes(name);
 }
 
+/** Áreas que só o app do computador tem: o Orquestrador e a tela de uso não existem no
+ *  orbit-server, e as telas delas ficariam vazias para sempre. */
+export function desktopOnlyAreas(capabilities = []) {
+  return !hasCapability(capabilities, "server");
+}
+
 export function clampRemoteSize(cols = 80, rows = 24) {
   const c = Math.round(Number(cols) || 80);
   const r = Math.round(Number(rows) || 24);

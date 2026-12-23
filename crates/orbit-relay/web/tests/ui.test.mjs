@@ -19,6 +19,7 @@ import {
   clampTermFontSize,
   cleanDesktopName,
   connectionLabel,
+  desktopOnlyAreas,
   extractPairingUrl,
   fitsRelayFrame,
   flattenSessions,
@@ -415,6 +416,11 @@ test("wide layout starts at 900px and capabilities gate v2 controls", () => {
   assert.equal(hasCapability(["server"], "close_session"), false);
   assert.equal(hasCapability(undefined, "server"), false);
   assert.equal(hasCapability("server", "server"), false);
+});
+
+test("the server hides the areas only the desktop app has", () => {
+  assert.equal(desktopOnlyAreas([]), true, "computador com o app do Orbit");
+  assert.equal(desktopOnlyAreas(["server", "files", "git", "notes"]), false);
 });
 
 test("remote terminal sizes stay inside the protocol limits", () => {

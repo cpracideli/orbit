@@ -15449,10 +15449,7 @@ impl OrbitApp {
                     self.open_settings()
                 }
             }
-            AppShortcut::ToggleSidebar => {
-                self.sidebar_visible = !self.sidebar_visible;
-                Task::none()
-            }
+            AppShortcut::ToggleSidebar => self.execute_command(Command::ToggleSidebar),
             AppShortcut::ToggleInspector => {
                 self.inspector_visible = !self.inspector_visible;
                 Task::none()
@@ -15852,18 +15849,21 @@ impl OrbitApp {
                 task = self.refresh_git_blame();
             }
             Command::ToggleSidebar => {
-                self.sidebar_visible = !self.sidebar_visible;
+                if self.sidebar_shown() {
+                    self.sidebar_visible = false;
+                } else {
+                    self.show_sidebar(self.active_activity);
+                }
             }
             Command::ToggleInspector => {
                 self.inspector_visible = !self.inspector_visible;
             }
             Command::ToggleFocusMode => self.toggle_focus_mode(),
             Command::ToggleExplorer => {
-                if self.active_activity == ActivityItem::Files {
-                    self.sidebar_visible = !self.sidebar_visible;
+                if self.active_activity == ActivityItem::Files && self.sidebar_shown() {
+                    self.sidebar_visible = false;
                 } else {
-                    self.active_activity = ActivityItem::Files;
-                    self.sidebar_visible = true;
+                    self.show_sidebar(ActivityItem::Files);
                 }
                 if !self.explorer.is_open() {
                     self.explorer.toggle();
@@ -15871,7 +15871,7 @@ impl OrbitApp {
                 self.persist_state();
             }
             Command::ToggleNotes => {
-                self.active_activity = ActivityItem::Notes;
+                self.show_sidebar(ActivityItem::Notes);
                 self.open_tool_tab(ToolTabKind::Notes);
                 self.notes.set_open(true);
                 self.notes.rescan(&self.config.vaults);
@@ -15937,7 +15937,7 @@ impl OrbitApp {
                 self.open_daily_note_in_panel();
             }
             Command::CreateNote => {
-                self.active_activity = ActivityItem::Notes;
+                self.show_sidebar(ActivityItem::Notes);
                 self.open_tool_tab(ToolTabKind::Notes);
                 self.notes.set_open(true);
                 self.notes.begin_create_note();
@@ -18410,6 +18410,7 @@ impl OrbitApp {
     }
 
     fn open_new_workspace_form(&mut self) -> Task<Message> {
+        self.show_sidebar(ActivityItem::Sessions);
         self.settings_open = false;
         self.agent_picker_open = false;
         if self.palette.is_open() {
@@ -18437,8 +18438,6 @@ impl OrbitApp {
     fn browse_new_workspace_folder(&mut self, create: bool) -> Task<Message> {
         let mut tasks = Vec::new();
         if !self.new_workspace_form_open {
-            self.active_activity = ActivityItem::Sessions;
-            self.sidebar_visible = true;
             tasks.push(self.open_new_workspace_form());
         }
         let typed = expand_tilde_path(self.new_workspace_path_input.trim());
@@ -18985,6 +18984,21 @@ impl OrbitApp {
         for term in self.terminals.values_mut() {
             term.invalidate_cache();
         }
+    }
+
+    /// A lateral aparece agora? O modo foco a esconde qualquer que seja o estado dela.
+    fn sidebar_shown(&self) -> bool {
+        self.sidebar_visible && !self.focus_mode.is_on()
+    }
+
+    /// Mostra `item` na lateral. Quem pede uma tela que vive la precisa ve-la: abre a lateral
+    /// recolhida e sai do modo foco.
+    fn show_sidebar(&mut self, item: ActivityItem) {
+        if self.focus_mode.is_on() {
+            self.toggle_focus_mode();
+        }
+        self.active_activity = item;
+        self.sidebar_visible = true;
     }
 
     /// Liga/desliga a transmissao de entrada para os paineis da aba ativa.
@@ -21231,8 +21245,7 @@ impl OrbitApp {
                     self.explorer.toggle();
                 }
                 if self.explorer.reveal(&target.path) {
-                    self.active_activity = ActivityItem::Files;
-                    self.sidebar_visible = true;
+                    self.show_sidebar(ActivityItem::Files);
                 } else {
                     self.block_notice =
                         Some(tr("O arquivo está fora da pasta do explorador").to_string());
@@ -22401,7 +22414,7 @@ impl OrbitApp {
     /// Map (or unmap) configured vault `idx` as AI reference of the active project.
     /// Opens the notes panel with the rename form for the tag filter in use (or empty).
     fn begin_tag_rename(&mut self) -> Task<Message> {
-        self.active_activity = ActivityItem::Notes;
+        self.show_sidebar(ActivityItem::Notes);
         self.open_tool_tab(ToolTabKind::Notes);
         self.notes.set_open(true);
         self.notes.begin_tag_rename(None);
