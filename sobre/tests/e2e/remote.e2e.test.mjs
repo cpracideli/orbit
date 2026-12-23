@@ -122,6 +122,7 @@ class MockRelay {
     this.sessions = null;
     this.files = new Map();
     this.queue = null;
+    this.git = null;
     this.holdUploads = false;
     this.heldUploads = [];
     this.peer = null;
@@ -271,6 +272,12 @@ class MockRelay {
         else this.saveChunk(remote);
       }
       if (this.queue) this.serveQueue(remote);
+      if (this.git && remote.type === "git_status") {
+        this.sendRemote({ type: "git_status_result", workspace_id: remote.workspace_id, is_repo: true, branch: "main", ...this.git.status });
+      }
+      if (this.git && remote.type === "git_diff") {
+        this.sendRemote({ type: "git_diff_result", workspace_id: remote.workspace_id, path: remote.path, side: remote.side, additions: 1, deletions: 1, lines: this.git.lines });
+      }
       if (remote.type === "list_workspaces") {
         this.sendRemote({
           type: "workspaces",
@@ -1015,6 +1022,86 @@ test("phone sees the queue, adds to it once and pauses it", { timeout: 60000 }, 
     await page.locator('[data-wide-panel="queue"]').click();
     await page.getByText("Fila de pedidos (1)").waitFor();
     if (shots) await page.screenshot({ path: join(shots, "fila-larga.png") });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone comments on the diff and sends it to the agent once", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "running" }];
+  relay.queue = { seen: new Set(), agents: [{ session_id: "session-1", workspace_id: "workspace-1", title: "Claude" }], tasks: [] };
+  relay.git = {
+    status: { root: "/workspace/orbit", unstaged: [{ path: "src/login.rs", status: "M" }] },
+    lines: [
+      { kind: "hunk", text: "@@ -10,4 +10,4 @@ fn login" },
+      { kind: "context", old_no: 10, new_no: 10, text: "fn login(user: &str) -> Result<Session> {" },
+      { kind: "removed", old_no: 11, text: "    let token = read_token()?;" },
+      { kind: "added", new_no: 11, text: "    let token = read_token().unwrap_or_else(|_| panic!(\"sem token para {user}: entre de novo pelo navegador\"));" },
+      { kind: "context", old_no: 12, new_no: 12, text: "    Session::open(user, token)" },
+      { kind: "context", old_no: 13, new_no: 13, text: "}" },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-project-tab="git"]').click();
+    await page.locator('[data-git-diff="src/login.rs"]').click();
+    await page.getByText("Toque numa linha para comentar.").waitFor();
+    assert.equal(await page.locator("[data-review-line]").count(), 5);
+
+    // Away from the start of the line, and it stays there after the comment.
+    await page.locator("#diff-scroll").evaluate((el) => { el.scrollLeft = 120; });
+    await page.getByRole("button", { name: "Comentar a linha 11" }).last().evaluate((el) => el.closest(".diff-line").querySelector(".diff-txt").click());
+    await page.locator("#review-text").fill("Não derrube o app: devolva o erro.");
+    // Something else changes on the computer meanwhile: the text stays.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_input" });
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator("#review-text").inputValue(), "Não derrube o app: devolva o erro.");
+    if (shots) await page.screenshot({ path: join(shots, "diff-1-comentar.png") });
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await page.locator(".diff-note").waitFor();
+    assert.equal(await page.locator("#diff-scroll").evaluate((el) => el.scrollLeft), 120);
+
+    // A tap outside the sheet keeps the comment.
+    await page.getByRole("button", { name: "Comentar a linha 12" }).evaluate((el) => el.click());
+    await page.locator("#review-text").fill("abra só depois de validar");
+    await page.locator(".approval-overlay").click({ position: { x: 20, y: 20 } });
+    await page.getByText("2 comentários").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "diff-2-comentarios.png") });
+
+    await page.getByRole("button", { name: "Ver e enviar" }).click();
+    await page.getByRole("dialog").getByText("src/login.rs:11").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "diff-3-enviar.png") });
+    await page.locator("[data-review-send]").evaluate((button) => { button.click(); button.click(); });
+    await relay.waitForMessage("queue_add");
+    await page.waitForTimeout(100);
+    const added = relay.received.filter((message) => message.type === "queue_add");
+    assert.equal(added.length, 1);
+    assert.match(added[0].text, /Os caminhos partem de \/workspace\/orbit\.\n\n1\. src\/login\.rs:11\n> let token[^\n]*\nNão derrube o app: devolva o erro\.\n\n2\. src\/login\.rs:12\n> Session::open\(user, token\)\nabra só depois de validar$/);
+    assert.equal(await page.locator(".diff-note, .review-bar").count(), 0);
+
+    // Wide screen: the same comments, without losing the place.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('[data-wide-panel="git"]').click();
+    await page.locator('[data-git-diff="src/login.rs"], [data-review-line]').first().waitFor();
+    if (await page.locator('[data-git-diff="src/login.rs"]').count()) await page.locator('[data-git-diff="src/login.rs"]').click();
+    await page.getByRole("button", { name: "Comentar a linha 13" }).click();
+    await page.locator("#review-text").fill("ok");
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await page.getByText("1 comentário").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "diff-4-larga.png") });
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

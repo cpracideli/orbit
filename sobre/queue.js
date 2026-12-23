@@ -76,9 +76,15 @@ export class PhoneQueue {
     const id = String(workspace);
     const text = (this.drafts.get(id) ?? "").trim();
     if (!text) return null;
-    const entry = { request_id: this.newId(), workspace_id: id, text, target: this.targetOf(id) };
-    this.sending.set(entry.request_id, entry);
     this.drafts.delete(id);
+    return this.put(id, text);
+  }
+
+  /** `giveBack` gets the request back when the computer refuses it; by default it is the field. */
+  put(workspace, text, giveBack = null) {
+    const id = String(workspace);
+    const entry = { request_id: this.newId(), workspace_id: id, text, target: this.targetOf(id), giveBack };
+    this.sending.set(entry.request_id, entry);
     this.send(this.message(entry));
     return entry;
   }
@@ -94,9 +100,13 @@ export class PhoneQueue {
     if (!entry) return;
     this.sending.delete(id);
     if (!error) return;
-    // The text goes back to the field, before whatever was typed meanwhile.
-    const typed = this.drafts.get(entry.workspace_id);
-    this.drafts.set(entry.workspace_id, typed ? `${entry.text}\n${typed}` : entry.text);
+    if (entry.giveBack) {
+      entry.giveBack();
+    } else {
+      // The text goes back to the field, before whatever was typed meanwhile.
+      const typed = this.drafts.get(entry.workspace_id);
+      this.drafts.set(entry.workspace_id, typed ? `${entry.text}\n${typed}` : entry.text);
+    }
     this.refused(entry, ERRORS[error] ?? t("O computador não aceitou o pedido."));
   }
 
