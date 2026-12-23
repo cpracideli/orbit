@@ -60,7 +60,16 @@ impl Hold {
         match self {
             Self::Asking => "asking",
             Self::Draft => "draft",
-            _ => "working",
+            Self::UsageLimit(_) => "limit",
+            Self::Working => "working",
+        }
+    }
+
+    /// Quando o motivo passa sozinho, se dá para saber.
+    pub fn until(self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::UsageLimit(reset) => reset,
+            _ => None,
         }
     }
 }
@@ -594,6 +603,18 @@ mod tests {
             title: format!("claude {n}"),
             hold,
         }
+    }
+
+    #[test]
+    fn the_phone_learns_that_the_limit_holds_the_queue() {
+        let reset = Utc::now();
+        assert_eq!(Hold::UsageLimit(Some(reset)).code(), "limit");
+        assert_eq!(Hold::UsageLimit(Some(reset)).until(), Some(reset));
+        assert_eq!(Hold::UsageLimit(None).until(), None);
+        assert_eq!(
+            (Hold::Working.code(), Hold::Working.until()),
+            ("working", None)
+        );
     }
 
     #[test]

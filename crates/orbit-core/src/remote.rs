@@ -330,10 +330,14 @@ pub struct RemoteQueueAgent {
     pub session_id: String,
     pub workspace_id: String,
     pub title: String,
-    /// Why it can't take a request right now: `"working"`, `"asking"` (waits for the person) or
-    /// `"draft"` (text typed and not sent). Clients read an unknown value as `"working"`.
+    /// Why it can't take a request right now: `"working"`, `"asking"` (waits for the person),
+    /// `"draft"` (text typed and not sent) or `"limit"` (the account reached its usage limit).
+    /// Clients read an unknown value as `"working"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<String>,
+    /// With `"limit"`, when the limit resets, in seconds since the Unix epoch, if it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_until: Option<i64>,
 }
 
 /// A worktree of a project in [`RemoteMessage::WorktreesResult`].

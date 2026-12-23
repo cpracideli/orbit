@@ -427,6 +427,7 @@ impl OrbitApp {
                 workspace_id: w.id.to_string(),
                 title: agent.title,
                 hold: agent.hold.map(|hold| hold.code().to_string()),
+                hold_until: agent.hold.and_then(Hold::until).map(secs),
             })
         });
         RemoteMessage::QueueState {

@@ -124,6 +124,14 @@ export class PhoneQueue {
   }
 }
 
+/** A time of day; with the date when it is not within a day, as a weekly limit can be. */
+function clock(seconds) {
+  const at = new Date(seconds * 1000);
+  const time = { hour: "2-digit", minute: "2-digit" };
+  const far = at - Date.now() > 86_400_000;
+  return at.toLocaleString([], far ? { day: "2-digit", month: "2-digit", ...time } : time);
+}
+
 /** Why nothing goes out, or "" when there is nothing to explain. */
 export function queueReason({ waiting, agents }, pause) {
   if (pause === "asked") return t("Fila pausada.");
@@ -132,6 +140,12 @@ export function queueReason({ waiting, agents }, pause) {
   if (pause) return t("A fila pausou porque um agente parou no meio de um pedido. Veja a aba dele antes de retomar.");
   if (!agents.length) return t("Abra um agente neste projeto para a fila começar.");
   if (agents.some((agent) => !agent.hold)) return "";
+  if (agents.every((agent) => agent.hold === "limit")) {
+    const resets = agents.map((agent) => agent.hold_until).filter(Number.isFinite);
+    return resets.length
+      ? t("Limite de uso atingido. A fila continua sozinha a partir de {0}.", clock(Math.min(...resets)))
+      : t("Limite de uso atingido. A fila continua sozinha quando ele voltar.");
+  }
   const asking = agents.find((agent) => agent.hold === "asking");
   if (asking) return t("{0} espera uma resposta sua.", asking.title);
   const draft = agents.find((agent) => agent.hold === "draft");
@@ -154,10 +168,17 @@ export function renderQueue(queue, workspace, { escapeHtml, icon, titleOf, since
     }
     return row(task, meta, `<button class="icon-button" data-queue-remove="${task.id}" aria-label="${t("Tirar da fila")}">${icon("x", "icon-sm")}</button>`);
   };
+  const doing = (task) => {
+    const agent = agents.find((agent) => agent.session_id === task.session_id);
+    if (agent?.hold !== "limit") return t("{0} está fazendo · {1}", name(task.session_id), since(task.started_at));
+    return Number.isFinite(agent.hold_until)
+      ? t("{0} está no limite de uso até {1}", agent.title, clock(agent.hold_until))
+      : t("{0} está no limite de uso", agent.title);
+  };
   const jump = (task) => (titleOf(task.session_id)
     ? `<button class="icon-button" data-session="${escapeHtml(task.session_id)}" aria-label="${t("Abrir a aba")}">${icon("terminal", "icon-sm")}</button>` : "");
   const rows = [
-    ...running.map((task) => row(task, t("{0} está fazendo · {1}", name(task.session_id), since(task.started_at)), jump(task))),
+    ...running.map((task) => row(task, doing(task), jump(task))),
     ...waiting.map(waitingRow),
     ...sending.map((entry) => row(entry, t("Enviando ao computador…"))),
   ];

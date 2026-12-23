@@ -87,6 +87,30 @@ test("the reason follows the pause and what holds the agents", () => {
   assert.equal(reason([agent("s1", "Claude", "limite novo")]), "");
 });
 
+test("a queue at the usage limit says when it goes on", () => {
+  const { queue } = setup();
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  const limited = (session, title, until) => ({ ...agent(session, title, "limit"), hold_until: until });
+  const time = new Date(soon * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const reason = (agents) => queueReason({ waiting: [task(1, "waiting")], agents }, null);
+  assert.equal(
+    reason([limited("s1", "Claude", soon + 600), limited("s2", "Claude 2", soon)]),
+    `Limite de uso atingido. A fila continua sozinha a partir de ${time}.`,
+  );
+  assert.match(reason([limited("s1", "Claude")]), /quando ele voltar/);
+  // Weekly: the time alone would read as today.
+  const later = new Date((soon + 3 * 86_400) * 1000).toLocaleDateString([], { day: "2-digit", month: "2-digit" });
+  assert.ok(reason([limited("s1", "Claude", soon + 3 * 86_400)]).includes(later));
+  assert.equal(reason([limited("s1", "Claude", soon), agent("s2", "Codex", "working")]), "");
+  assert.equal(reason([limited("s1", "Claude", soon), agent("s2", "Codex", "asking")]), "Codex espera uma resposta sua.");
+
+  const running = [task(1, "running", { session_id: "s1", started_at: 3 })];
+  queue.onState({ tasks: running, agents: [limited("s1", "Claude", soon)], pause: null });
+  assert.ok(renderQueue(queue, "w1", helpers).includes(`Claude está no limite de uso até ${time}`));
+  queue.onState({ tasks: running, agents: [limited("s1", "Claude")], pause: null });
+  assert.match(renderQueue(queue, "w1", helpers), /Claude está no limite de uso</);
+});
+
 test("the screen shows the whole text of its project, escaped, and asks before removing", () => {
   const { queue } = setup();
   const long = `<b>${"linha\n".repeat(400)}fim`;
