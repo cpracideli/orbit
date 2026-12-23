@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   DEFAULT_SNIPPETS,
   KEY_SEQUENCES,
+  agentMark,
   ORBIT_ACCENTS,
   RECONNECT_MAX_MS,
   TERM_FONT_DEFAULT,
@@ -368,6 +369,7 @@ test("sessionProject locates owning workspace and extended key sequences exist",
   assert.equal(sessionProject(workspaces, "missing"), null);
   assert.equal(KEY_SEQUENCES.Enter, "\r");
   assert.equal(KEY_SEQUENCES.Sim, "y\r");
+  assert.equal(KEY_SEQUENCES.PgUp, "\x1b[5~");
   assert.equal(KEY_SEQUENCES["Não"], "n\r");
 });
 
@@ -494,4 +496,13 @@ test("a message over the relay frame is caught before it is sent", () => {
   assert.ok(fitsRelayFrame({ type: "save_note", content: "x".repeat(100_000) }));
   assert.ok(!fitsRelayFrame({ type: "save_note", content: "x".repeat(200_000) }));
   assert.ok(!fitsRelayFrame({ type: "save_note", content: "é".repeat(100_000) }));
+});
+
+test("each agent has its mark, by id or by the name the computer sends", () => {
+  assert.equal(agentMark("codex"), agentMark("Codex CLI"));
+  assert.match(agentMark("Codex"), /official/);
+  assert.match(agentMark("Gemini CLI"), /^<img/);
+  for (const name of ["claude", "Claude Code", "agy", "Antigravity (agy)"]) assert.match(agentMark(name), /^<svg class="agent-mark"/);
+  assert.equal(agentMark(""), "");
+  assert.equal(agentMark("Meu agente"), "");
 });

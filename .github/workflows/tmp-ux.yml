@@ -11,4 +11,4 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           cd crates/orbit-relay/web/tests/e2e && npm ci && npx playwright install --with-deps chromium
-          node --test-timeout=170000 ux.e2e.test.mjs
+          node ux.mjs

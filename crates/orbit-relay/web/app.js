@@ -34,6 +34,7 @@ import { TerminalScreen, outputDecoder } from "./term.js";
 import {
   GRAPH,
   KEY_SEQUENCES,
+  agentMark,
   ORBIT_ACCENTS,
   addSnippet,
   clampRemoteSize,
@@ -1585,6 +1586,49 @@ function updateJumpButton(output) {
   if (btn) btn.hidden = !away;
 }
 
+// Enquanto a pessoa seleciona o texto do terminal, a tela não é refeita: refazer apagaria a
+// seleção. O que chegou nesse meio-tempo aparece quando ela copia ou desiste.
+const picking = { text: "", render: false, output: false, timer: null };
+
+function pickingOutput() {
+  const output = $("#terminal-output");
+  const selection = window.getSelection();
+  if (!output || state.screen !== "terminal" || output.dataset.session !== String(state.activeSession)) return false;
+  if (!selection?.rangeCount || selection.isCollapsed) return false;
+  return output.contains(selection.anchorNode) || output.contains(selection.focusNode);
+}
+
+function followPicking() {
+  const bar = $("#pick-bar");
+  if (pickingOutput()) {
+    clearTimeout(picking.timer);
+    picking.timer = null;
+    picking.text = String(window.getSelection());
+    if (bar) bar.hidden = false;
+    return;
+  }
+  if (picking.timer || !(picking.render || picking.output || (bar && !bar.hidden))) return;
+  // No iPhone o toque em Copiar desfaz a seleção antes do clique: o botão espera por ele.
+  picking.timer = setTimeout(stopPicking, 350);
+}
+
+function stopPicking() {
+  clearTimeout(picking.timer);
+  const { render: all, output } = picking;
+  Object.assign(picking, { text: "", render: false, output: false, timer: null });
+  if (pickingOutput()) window.getSelection().removeAllRanges();
+  const bar = $("#pick-bar");
+  if (bar) bar.hidden = true;
+  if (all) render();
+  else if (output) queueTerminalRender();
+}
+
+document.addEventListener("selectionchange", followPicking);
+// Um toque em outra parte da tela vale mais que a seleção.
+document.addEventListener("click", (event) => {
+  if (pickingOutput() && !event.target.closest?.("#terminal-output, #pick-bar")) stopPicking();
+}, true);
+
 function queueTerminalRender() {
   if (state.renderQueued) return;
   state.renderQueued = true;
@@ -1592,6 +1636,11 @@ function queueTerminalRender() {
     state.renderQueued = false;
     const output = $("#terminal-output");
     if (!output) return;
+    for (const key of document.querySelectorAll("[data-page-key]")) key.hidden = !state.term.altActive;
+    if (pickingOutput() || picking.timer) {
+      picking.output = true;
+      return;
+    }
     const stick = !state.scrolledAway && (output.scrollHeight - output.scrollTop - output.clientHeight < 80);
     output.innerHTML = renderTerminalBody();
     if (stick) {
@@ -2239,7 +2288,7 @@ function renderUsage() {
         + meter(t("Semana (7d)"), p.seven_day_pct, p.seven_day_reset);
       const obs = p.observed_at ? t("Atualizado {0}", relativeTime(Date.parse(p.observed_at))) : t("Sem leitura de cota ainda");
       return `<div class="quota-card">
-        <div class="quota-head"><strong>${escapeHtml(p.name)}</strong><small>${escapeHtml(obs)}</small></div>
+        <div class="quota-head"><strong class="with-mark">${agentMark(p.name)}${escapeHtml(p.name)}</strong><small>${escapeHtml(obs)}</small></div>
         ${meters || `<p class="empty-note" style="padding:4px 0">${t("Abra uma sessão deste agente no desktop para capturar a cota.")}</p>`}
         <div class="quota-meter-row" style="padding-top:6px;border-top:1px solid var(--line)">
           <span>${p.sessions === 1 ? t("1 sessão (7d) · {0} tokens", escapeHtml(formatCompactCount(p.tokens))) : t("{0} sessões (7d) · {1} tokens", p.sessions, escapeHtml(formatCompactCount(p.tokens)))}</span>
@@ -2251,6 +2300,7 @@ function renderUsage() {
       ? `<section class="section"><p class="label">${t("Sessões recentes")}</p><div class="list-group">${data.recent.map((r) => {
         const when = r.updated_at ? relativeTime(Date.parse(r.updated_at)) : "";
         return `<div class="setting-row">
+          ${agentMark(r.agent)}
           <span class="session-copy"><strong>${escapeHtml(r.project || r.agent)}</strong><small>${escapeHtml(r.agent)}${r.model ? ` · ${escapeHtml(r.model)}` : ""} · ${escapeHtml(formatCompactCount(r.tokens))} tok${when ? ` · ${escapeHtml(when)}` : ""}</small></span>
           <strong class="mono" style="font-size:13px">${escapeHtml(formatUsdCents(r.cost_cents))}</strong>
         </div>`;
@@ -2872,13 +2922,19 @@ function renderTerminal() {
       <button class="icon-button" data-action="menu" aria-label="${t("Mais opções")}" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
     </header>
     ${renderOffline()}
-    <div class="terminal-output" id="terminal-output" role="log" aria-label="${t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
+    <div class="terminal-output" id="terminal-output" data-session="${escapeHtml(state.activeSession)}" role="log" aria-label="${t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
+    <div class="pick-bar" id="pick-bar" hidden>
+      <span>${t("Tela parada enquanto você seleciona")}</span>
+      <button class="button compact subtle" data-action="pick-stop">${t("Cancelar")}</button>
+      <button class="button compact primary" data-action="pick-copy">${t("Copiar")}</button>
+    </div>
     <button class="jump-bottom" id="jump-bottom" data-action="jump-bottom" aria-label="${t("Ir para o final")}" ${state.scrolledAway ? "" : "hidden"}>${icon("arrow-down", "icon-sm")}</button>
     ${state.error ? `<p class="notice" style="margin:0 16px 8px">${escapeHtml(state.error)}</p>` : ""}
     ${readOnly() ? `<div class="term-dock"><p class="empty-note" style="margin:0;padding:4px">${t("Só leitura: esta aba foi compartilhada com você.")}</p></div>` : `<div class="term-dock">
       <div class="key-strip">
         <button class="key-button tinted" data-open-sheet="snippets" aria-label="${t("Comandos rápidos")}">Snippets</button>
         ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="${t("Enviar {0}", keyLabel[key] ?? key)}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`).join("")}
+        ${[["PgUp", t("Página acima")], ["PgDn", t("Página abaixo")]].map(([key, label]) => `<button class="key-button" data-page-key data-key="${key}" aria-label="${label}" ${state.term.altActive ? "" : "hidden"}>${key}</button>`).join("")}
       </div>
       <div class="attach-strip" id="attach-strip" hidden></div>
       <form class="composer" id="terminal-form">
@@ -2911,7 +2967,7 @@ function renderNewAgent() {
     <form class="agent-form" id="agent-form">
       ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
       <label>${t("Projeto")}<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
-      <label>${t("Provedor")}<select class="field" id="agent-provider">${providerOptions}</select></label>
+      <label>${t("Provedor")}<span class="field-mark"><span id="agent-provider-mark">${agentMark(state.agentProvider)}</span><select class="field" id="agent-provider">${providerOptions}</select></span></label>
       ${canPerms ? `<label>${t("Permissões no servidor")}<div class="seg full" role="group" aria-label="${t("Modo de permissões")}">${permOpt(false, t("Pedir permissão"))}${permOpt(true, t("Pular permissões"))}</div></label>` : ""}
       <label>${t("O que você quer fazer? (opcional)")}<textarea class="field prompt-field" id="agent-prompt" placeholder="${t("Descreva a tarefa, ou deixe em branco para só abrir o agente…")}"></textarea></label>
       <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus", "icon-sm")} ${starting ? t("Iniciando…") : t("Iniciar agente")}</button>
@@ -3275,6 +3331,10 @@ function render() {
   if (state.locked && state.lockConfig) {
     app.innerHTML = renderLockScreen();
     bindLockEvents();
+    return;
+  }
+  if (pickingOutput() || picking.timer) {
+    picking.render = true;
     return;
   }
   const useWide = wideShell();
@@ -3721,6 +3781,17 @@ function bindEvents() {
       output.scrollTop = output.scrollHeight;
       updateJumpButton(output);
     });
+  });
+  $('[data-action="pick-stop"]')?.addEventListener("click", stopPicking);
+  $('[data-action="pick-copy"]')?.addEventListener("click", async () => {
+    const { text } = picking;
+    stopPicking();
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(t("Texto copiado"));
+    } catch {
+      setError(t("Não foi possível copiar para a área de transferência."));
+    }
   });
   $("#terminal-output")?.addEventListener("scroll", (event) => {
     updateJumpButton(event.currentTarget);
@@ -4226,6 +4297,7 @@ function bindEvents() {
   });
   $("#agent-provider")?.addEventListener("change", (event) => {
     state.agentProvider = event.target.value;
+    $("#agent-provider-mark").innerHTML = agentMark(state.agentProvider);
   });
   $("#agent-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
