@@ -18,7 +18,7 @@ import {
   relayHttpBase,
   sameKey,
 } from "./push.js";
-import { TerminalScreen } from "./term.js";
+import { TerminalScreen, outputDecoder } from "./term.js";
 import {
   GRAPH,
   KEY_SEQUENCES,
@@ -79,7 +79,7 @@ const state = {
   lastAck: 0,
   receiveWindow: 32,
   term: new TerminalScreen(),
-  decoder: new TextDecoder("utf-8", { fatal: true }),
+  decoder: outputDecoder(),
   renderQueued: false,
   approvals: new Map(),
   statuses: new Map(),
@@ -1095,7 +1095,7 @@ function consumeOutput(message) {
   let consumed = false;
   while (state.outputBuffer.has(state.lastAck + 1)) {
     const next = state.lastAck + 1;
-    if (!appendTerminal(state.outputBuffer.get(next))) return;
+    appendTerminal(state.outputBuffer.get(next));
     state.outputBuffer.delete(next);
     state.lastAck = next;
     consumed = true;
@@ -1107,20 +1107,10 @@ function consumeOutput(message) {
 // moves and spacing come out as the desktop shows them. Chunks are decoded in order
 // with a streaming decoder, because a character can be split between two chunks.
 function appendTerminal(data) {
-  let text = data;
-  if (typeof data !== "string") {
-    try {
-      text = state.decoder.decode(data, { stream: true });
-    } catch {
-      state.error = "A saída do terminal não está em UTF-8 válido.";
-      render();
-      return false;
-    }
-  }
+  const text = typeof data === "string" ? data : state.decoder.decode(data, { stream: true });
   state.term.feed(text);
   writeXterm(state.activeSession, text);
   queueTerminalRender();
-  return true;
 }
 
 const xtermCtrl = {
@@ -1300,7 +1290,7 @@ function sendTerminalText(text) {
 
 function resetTerminal() {
   state.term = new TerminalScreen();
-  state.decoder = new TextDecoder("utf-8", { fatal: true });
+  state.decoder = outputDecoder();
 }
 
 function subscribe(sessionId) {
