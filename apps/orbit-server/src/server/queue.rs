@@ -554,7 +554,7 @@ mod tests {
             AgentKind::Claude,
             LaunchMode::Restore,
             None,
-            false,
+            StartOptions::default(),
             project.clone(),
             (80, 24),
             Some(&ansi),
