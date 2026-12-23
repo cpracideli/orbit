@@ -1,4 +1,7 @@
+import pathlib
+REAL = pathlib.Path.home()
 from base import *
+env.update({'RUSTUP_HOME': str(REAL / '.rustup'), 'CARGO_HOME': str(REAL / '.cargo'), 'PS1': '$ '})
 W1 = lambda f, t: (loja / f).write_text(t)
 ok_tests = '\n'.join(f'    #[test]\n    fn caso_{i:02d}() {{ assert_eq!({i} + 1, {i + 1}); }}' for i in range(34))
 (loja / 'src/main.rs').unlink()
@@ -7,7 +10,7 @@ W1('src/totais.rs', 'pub fn media(v: &[f64]) -> f64 { v.iter().sum::<f64>() / v.
 W1('src/cupom.rs', 'pub fn desconto(total: f64, cupom: f64) -> f64 { let _ = total; cupom }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn desconto_nao_passa_do_total() {\n        assert_eq!(desconto(90.0, 110.0), 90.0, "o desconto passou do total");\n    }\n}\n')
 W1('pedidos.json', json.dumps([{'id': 81, 'cliente': 'Ana Souza', 'total': 129.9, 'pago': True, 'criado_em': '2026-12-23 13:58'}, {'id': 82, 'cliente': 'Bia Lima', 'total': 58.0, 'pago': False, 'criado_em': '2026-12-23 14:11'}, {'id': 83, 'cliente': 'Caio Reis', 'total': 310.45, 'pago': True, 'criado_em': '2026-12-23 14:40'}]))
 W1('muitos.json', json.dumps([{'id': i, 'nome': f'Cliente {i}', 'itens': [1, 2], 'nota': None} for i in range(300)], indent=1))
-sh('cargo test --no-run', cwd=loja, check=False)
+print(sh('cargo test --no-run 2>&1 | tail -3', cwd=loja, check=False))
 config(); o = App(env=env).start(); sh(f'xdotool windowsize {o.win} {W} {H}', check=False); time.sleep(2); o.esc(1)
 if TEMA == 'light': print(o.run('SelectTheme("orbit-light")'))
 o.call('create_group', path=str(loja), name='Loja')
