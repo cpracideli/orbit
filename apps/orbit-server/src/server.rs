@@ -365,6 +365,10 @@ impl RuntimeCore {
         let mut emu = TerminalEmulator::new(size.0, size.1, DEFAULT_SCROLLBACK);
         if let Some(ansi) = initial_scrollback {
             emu.feed(ansi.as_bytes());
+            // Sobe o que e de antes para o historico: uma pergunta que ficou na tela pareceria
+            // aberta, e a fila esperaria uma resposta que ninguem tem como dar.
+            emu.feed("\r\n".repeat(usize::from(size.1)).as_bytes());
+            emu.feed(b"\x1b[0m\x1b[H");
         }
         self.emulators.insert(session_id, emu);
         self.trackers.insert(

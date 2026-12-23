@@ -523,6 +523,51 @@ mod tests {
     }
 
     #[test]
+    fn a_question_from_before_the_restart_does_not_hold_the_queue() {
+        let base = temp_dir("queue-old-question");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (script, _) = fake_agent(&base);
+        let mut core = boot(&base, &project);
+        core.detected_agents = vec![DetectedAgent::new(AgentKind::Claude, Some(script))];
+        let ws = core.workspaces[0].id;
+        let sid = ServerBackend { core: &mut core }
+            .start_agent(ws, AgentKind::Claude, "")
+            .expect("abre o agente");
+        let hold = |core: &RuntimeCore| core.with_agent(sid, |agent| agent.hold(Utc::now()));
+        drain_until(&mut core, "agente livre", |core| hold(core) == Some(None));
+        let question = "Posso rodar?\r\n❯ 1. Yes\r\n  2. No\r\n".as_bytes();
+        core.emulators.get_mut(&sid).unwrap().feed(question);
+        assert_eq!(hold(&core), Some(Some(Hold::Asking)));
+
+        core.persist_all();
+        let state_dir = core.state_dir.clone();
+        let ansi = load_scrollback(&state_dir, sid).expect("tela guardada");
+        assert!(ansi.contains("1. Yes"));
+        ServerBackend { core: &mut core }
+            .close_session(sid)
+            .unwrap();
+        core.spawn_agent_session(
+            ws,
+            sid,
+            "claude".into(),
+            AgentKind::Claude,
+            LaunchMode::Restore,
+            false,
+            project.clone(),
+            (80, 24),
+            Some(&ansi),
+        )
+        .expect("volta");
+        drain_until(&mut core, "livre de novo", |core| hold(core) == Some(None));
+        // A pergunta antiga continua no historico, para quem quiser ler.
+        let old = core.emulators[&sid].screen_snapshot(100);
+        assert!(old.contains("1. Yes"));
+        core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn a_typed_draft_and_a_usage_limit_hold_the_queue() {
         let base = temp_dir("queue-hold");
         let project = base.join("project");
