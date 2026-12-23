@@ -7,7 +7,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Terminou", "Finished"),
     ("Permitir", "Allow"),
     ("Negar", "Deny"),
-    ("Aprovar", "Approve"),
     ("Responder na aba", "Answer in the tab"),
     ("{what} em {workspace}", "{what} in {workspace}"),
     ("Agente pede permissão", "Agent asks for permission"),
