@@ -483,6 +483,13 @@ se anularem.
 Os comentários no diff (`docs/REVIEW.md`) vão por essa fila, sem mensagem própria.
 `git_status_result` ganhou `root`, a pasta de onde partem os caminhos.
 
+### Worktrees pelo celular
+
+Como usar está em `docs/WORKTREES.md`. O host anuncia a capability `worktrees`. O celular manda
+`list_worktrees` e o host responde `worktrees_result`: as worktrees, o PR e os testes de cada uma e o
+agente aberto nela, que pode estar noutro projeto. `no_prs` diz por que não há PRs (`cli` ou
+`remote`). O pedido de correção vai por `queue_add`.
+
 ### Tela larga (desktop no navegador)
 
 A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop (v1) o terminal segue o tamanho da aba do computador. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.

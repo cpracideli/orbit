@@ -275,6 +275,9 @@ class MockRelay {
       if (this.git && remote.type === "git_status") {
         this.sendRemote({ type: "git_status_result", workspace_id: remote.workspace_id, is_repo: true, branch: "main", staged: [], unstaged: [], untracked: [], conflicted: [], ...this.git.status });
       }
+      if (this.git && remote.type === "list_worktrees") {
+        this.sendRemote({ type: "worktrees_result", workspace_id: remote.workspace_id, base: "main", worktrees: this.git.worktrees });
+      }
       if (this.git && remote.type === "git_diff") {
         this.sendRemote({ type: "git_diff_result", workspace_id: remote.workspace_id, path: remote.path, side: remote.side, additions: 1, deletions: 1, lines: this.git.lines });
       }
@@ -1106,6 +1109,71 @@ test("phone comments on the diff and sends it to the agent once", { timeout: 600
     await page.getByRole("button", { name: "Guardar" }).click();
     await page.getByText("1 comentário").waitFor();
     if (shots) await page.screenshot({ path: join(shots, "diff-4-larga.png") });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone shows the tests of each worktree and asks for a fix once", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue", "worktrees"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "running" }];
+  relay.queue = { seen: new Set(), agents: [{ session_id: "session-1", workspace_id: "workspace-2", title: "Claude", hold: "working" }], tasks: [] };
+  const pr = (number, title, more) => ({ number, title, url: `https://github.com/loja/site/pull/${number}`, state: "open", head: "abc", passed: 6, running: 0, failed: 0, ...more });
+  relay.git = {
+    status: { root: "/workspace/orbit" },
+    worktrees: [
+      { path: "/w/busca", branch: "feat/busca", ahead: 4, dirty: 0, pr: pr(41, "Busca por nome do produto") },
+      { path: "/w/frete", branch: "feat/frete", ahead: 1, dirty: 3, pr: pr(43, "Calcula o frete pelo CEP", { passed: 2, running: 4, draft: true }) },
+      { path: "/w/cupom", branch: "feat/cupom", ahead: 2, dirty: 1, pr: pr(42, "Cupom de desconto no carrinho", { passed: 4, failed: 2, failed_names: ["lint", "Testes no Windows"] }), agent: { session_id: "session-1", workspace_id: "workspace-2", title: "Claude" } },
+      { path: "/w/ideia", branch: "ideia", ahead: 0, dirty: 2 },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-project-tab="git"]').click();
+    assert.equal(relay.received.some((message) => message.type === "list_worktrees"), false);
+    await page.locator('[data-git-subtab="worktrees"]').click();
+    await page.getByText("2 testes falharam").waitFor();
+    assert.deepEqual(await page.locator(".work-item strong").allTextContents(), ["feat/cupom", "feat/frete", "feat/busca", "ideia"]);
+    if (shots) await page.screenshot({ path: join(shots, "worktrees-1.png"), fullPage: true });
+
+    await page.getByRole("button", { name: "Pedir correção" }).click();
+    await page.getByRole("dialog").getByText("gh pr checks 42").waitFor();
+    await page.getByText("Para Claude").waitFor();
+    if (shots) {
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, "worktrees-2-pedir.png") });
+    }
+    await page.locator("[data-work-send]").evaluate((button) => { button.click(); button.click(); });
+    await relay.waitForMessage("queue_add");
+    await page.getByText("Correção pedida ao agente.").waitFor();
+    const added = relay.received.filter((message) => message.type === "queue_add");
+    assert.equal(added.length, 1);
+    assert.deepEqual([added[0].workspace_id, added[0].target], ["workspace-2", "session-1"]);
+    assert.match(added[0].text, /^Os testes do PR #42 falharam: "lint", "Testes no Windows"\./);
+
+    // Reading them again after a refresh: the tests are running now.
+    relay.git.worktrees[2].pr = pr(42, "Cupom de desconto no carrinho", { head: "def", passed: 0, running: 6 });
+    await page.locator('[data-action="git-refresh"]').click();
+    await page.getByText("Testes rodando (0 de 6)").waitFor();
+    assert.equal(await page.getByText("Correção pedida ao agente.").count(), 0);
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('[data-wide-panel="git"]').click();
+    await page.locator(".ds-panel-scroll .work-item").first().waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "worktrees-3-larga.png") });
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

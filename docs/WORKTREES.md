@@ -72,6 +72,18 @@ O merge continua no GitHub: clique no nome do PR para abrir.
 - Se a worktree mudar enquanto a tela está aberta, o Orbit para e mostra de novo.
 - Arquivos ignorados pelo git, como o `.env` copiado, saem junto com a pasta.
 
+## Pelo celular
+
+No projeto, abra **Git** e **Worktrees**. Cada linha traz a branch, o PR, o resultado dos testes, os
+commits novos e o agente aberto nela; as que têm testes falhando vêm primeiro. A pasta principal
+aparece quando a branch dela tem um PR aberto. A tela se atualiza a cada 30 segundos.
+
+**Pedir correção** mostra o pedido inteiro antes de mandar e o põe na fila do agente daquela
+worktree. Cada commit aceita um pedido, então tocar duas vezes não repete. Sem agente na worktree, a
+tela diz que falta abrir um.
+
+Criar o PR e concluir a worktree continuam no computador. O `orbit-server` ainda não tem esta tela.
+
 ## GitHub CLI
 
 O PR e os testes vêm do [GitHub CLI](https://cli.github.com) (`gh`), com a conta que você já

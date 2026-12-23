@@ -17675,6 +17675,15 @@ impl OrbitApp {
                     orbit_core::remote::git_workspace_sync(&cwd, workspace_id, &op)
                 })
             }
+            RemoteMessage::ListWorktrees { workspace_id } => {
+                let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
+                    return self.send_workspace_not_found(device_id);
+                };
+                let agents = self.agents_by_folder();
+                self.run_remote_background(device_id, move || {
+                    vec![worktrees::for_phone(&cwd, workspace_id, &agents)]
+                })
+            }
             RemoteMessage::GitRefs { workspace_id } => {
                 let Some(cwd) = self.remote_workspace_cwd(&workspace_id) else {
                     return self.send_workspace_not_found(device_id);
@@ -26660,6 +26669,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::UPLOADS.to_string(),
             orbit_core::remote::capabilities::PUSH.to_string(),
             orbit_core::remote::capabilities::QUEUE.to_string(),
+            orbit_core::remote::capabilities::WORKTREES.to_string(),
         ]
     }
 

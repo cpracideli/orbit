@@ -77,6 +77,9 @@ pub mod capabilities {
     pub const PUSH: &str = "push";
     /// Host has a queue of requests for its agents ([`super::RemoteMessage::WatchQueue`]).
     pub const QUEUE: &str = "queue";
+    /// Host lists the worktrees of a project with their pull requests
+    /// ([`super::RemoteMessage::ListWorktrees`]).
+    pub const WORKTREES: &str = "worktrees";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -331,6 +334,92 @@ pub struct RemoteQueueAgent {
     /// `"draft"` (text typed and not sent). Clients read an unknown value as `"working"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<String>,
+}
+
+/// A worktree of a project in [`RemoteMessage::WorktreesResult`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteWorktree {
+    pub path: String,
+    /// `None` with a detached HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The project's own folder, listed when its branch has a pull request.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub main: bool,
+    /// Commits that are not in the main branch.
+    #[serde(default)]
+    pub ahead: usize,
+    /// Files changed and not committed.
+    #[serde(default)]
+    pub dirty: usize,
+    /// The folder is gone or git could not read it: the numbers above mean nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unreadable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<RemotePr>,
+    /// Agent open in this worktree. It may be in another project of the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<RemoteWorktreeAgent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteWorktreeAgent {
+    pub session_id: String,
+    pub workspace_id: String,
+    pub title: String,
+}
+
+/// Pull request of a branch and the tests of its last commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePr {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    /// `"open"`, `"merged"` or `"closed"`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
+    pub head: String,
+    #[serde(default)]
+    pub passed: usize,
+    #[serde(default)]
+    pub running: usize,
+    #[serde(default)]
+    pub failed: usize,
+    /// Names of the first [`MAX_REMOTE_FAILED_NAMES`] that failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_names: Vec<String>,
+}
+
+impl From<&crate::github_cli::BranchPr> for RemotePr {
+    fn from(pr: &crate::github_cli::BranchPr) -> Self {
+        use crate::github_cli::PrState;
+        let short = |text: &str, max: usize| -> String {
+            text.chars().filter(|c| !c.is_control()).take(max).collect()
+        };
+        let failed = &pr.checks.failed;
+        Self {
+            number: pr.number,
+            title: short(&pr.title, 200),
+            url: pr.url.clone(),
+            state: match pr.state {
+                PrState::Open => "open",
+                PrState::Merged => "merged",
+                PrState::Closed => "closed",
+            }
+            .to_string(),
+            draft: pr.draft,
+            head: pr.head.clone(),
+            passed: pr.checks.passed,
+            running: pr.checks.running,
+            failed: failed.len(),
+            failed_names: failed
+                .iter()
+                .take(MAX_REMOTE_FAILED_NAMES)
+                .map(|name| short(name, 80))
+                .collect(),
+        }
+    }
 }
 
 /// O que o agente quer, por extenso, num [`RemoteMessage::ApprovalRequest`].
@@ -680,6 +769,23 @@ pub enum RemoteMessage {
     },
     /// Run a remote sync operation (`"fetch"`, `"pull"`, or `"push"`).
     GitSync { workspace_id: String, op: String },
+    /// Request the worktrees of a project, with the pull request and the tests of each one
+    /// ([`capabilities::WORKTREES`]).
+    ListWorktrees { workspace_id: String },
+    WorktreesResult {
+        workspace_id: String,
+        /// Main branch, without the remote's name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        worktrees: Vec<RemoteWorktree>,
+        /// Why there are no pull requests: `"cli"` (the GitHub CLI is missing or signed out) or
+        /// `"remote"` (the repository is not on GitHub).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no_prs: Option<String>,
+        /// What git said when it could not list them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Request branches, tags, and stashes for a workspace.
     GitRefs { workspace_id: String },
     /// Branches, tags, and stashes for a workspace.
@@ -808,6 +914,10 @@ pub struct RemoteDirEntry {
     pub git_status: Option<String>,
 }
 
+/// Worktrees sent to a client.
+pub const MAX_REMOTE_WORKTREES: usize = 60;
+/// Names of failed tests sent for each pull request.
+pub const MAX_REMOTE_FAILED_NAMES: usize = 10;
 /// Requests of the queue sent to a client.
 pub const MAX_REMOTE_QUEUE: usize = 200;
 /// Maximum number of entries returned in a single [`RemoteMessage::DirListing`].

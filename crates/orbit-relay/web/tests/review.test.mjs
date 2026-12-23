@@ -87,7 +87,7 @@ test("comments refused by the computer come back, without touching the queue's f
   const text = review.message("w1");
   const comments = review.take("w1");
   assert.equal(review.message("w1"), "");
-  queue.put("w1", text, () => review.giveBack("w1", comments));
+  queue.put("w1", text, { giveBack: () => review.giveBack("w1", comments) });
   assert.deepEqual(sent, [{ type: "queue_add", request_id: "r1", workspace_id: "w1", text }]);
   queue.onAdded({ request_id: "r1", error: "target" });
   assert.equal(review.message("w1"), text);

@@ -25,7 +25,7 @@ const PARALLEL: usize = 6;
 /// Testes que falharam citados no pedido ao agente.
 const MAX_FAILED_NAMES: usize = 5;
 
-type Prs = HashMap<String, BranchPr>;
+pub(crate) type Prs = HashMap<String, BranchPr>;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -122,7 +122,7 @@ fn perform<T: Send + 'static>(
 }
 
 /// Os PRs das branches. Um erro do `gh` numa delas vale para todas: falta instalar ou entrar.
-fn load_prs(root: &Path, branches: &[String]) -> Result<Prs, NoCli> {
+pub(crate) fn load_prs(root: &Path, branches: &[String]) -> Result<Prs, NoCli> {
     let mut found = Prs::new();
     for chunk in branches.chunks(PARALLEL) {
         let results: Vec<_> = std::thread::scope(|scope| {
