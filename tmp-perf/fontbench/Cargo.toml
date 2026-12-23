@@ -1,0 +1,9 @@
+[package]
+name = "fontbench"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+cosmic-text = "=0.12.1"
+[workspace]
+[profile.release]
+debug = false

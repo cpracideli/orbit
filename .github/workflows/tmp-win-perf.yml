@@ -1,0 +1,10 @@
+name: tmp-win-perf
+on:
+  push:
+    branches: ["tmp/win-terminal-perf*"]
+jobs:
+  fontes:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo run --release --manifest-path tmp-perf/fontbench/Cargo.toml
