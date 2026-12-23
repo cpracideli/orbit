@@ -2559,40 +2559,38 @@ fn draw_block_overlay(
         let right = size.width - TERMINAL_PADDING;
         let text_w = content.chars().count() as f32 * meta_size * 0.6;
         let running = matches!(block.status, BlockStatus::Running | BlockStatus::Pending);
-        // Um comando comprido chega até aqui: o tempo ganha um fundo em vez de sair por cima dele.
+        // Um comando comprido chega até aqui: o tempo sobe para o respiro entre os blocos, ou sai
+        // de cena quando não há respiro acima.
         let marks = if block.bookmarked { 18.0 } else { 0.0 } + if running { 20.0 } else { 0.0 };
         let meta_left = right - text_w - marks - 8.0;
         let first_col = ((meta_left - TERMINAL_LEFT_PADDING) / appearance.cell_width).floor();
         let header_line = block_visual_span(block, session.emulator().cursor_abs_line()).0;
-        if session
+        let crowded = session
             .emulator()
-            .line_has_content_from(header_line, first_col.max(0.0) as usize)
-        {
-            frame.fill_rectangle(
-                Point::new(meta_left, visible.y_top),
-                Size::new(size.width - meta_left, appearance.cell_height),
-                rgb_to_color(appearance.palette().default_bg),
-            );
+            .line_has_content_from(header_line, first_col.max(0.0) as usize);
+        let y_top = if crowded {
+            visible.y_top - (appearance.density.block_gap_px() + appearance.cell_height) / 2.0
+        } else {
+            visible.y_top
+        };
+        if y_top + (appearance.cell_height - meta_size) / 2.0 < 0.0 {
+            continue;
         }
         if block.bookmarked {
-            let running = matches!(block.status, BlockStatus::Running | BlockStatus::Pending);
             let offset = if running { 30.0 } else { 12.0 };
             draw_star(
                 frame,
                 Point::new(
                     right - text_w - offset,
-                    visible.y_top + appearance.cell_height / 2.0,
+                    y_top + appearance.cell_height / 2.0,
                 ),
                 meta_size,
                 tokens.accent,
                 true,
             );
         }
-        if matches!(block.status, BlockStatus::Running | BlockStatus::Pending) {
-            let center = Point::new(
-                right - text_w - 10.0,
-                visible.y_top + appearance.cell_height / 2.0,
-            );
+        if running {
+            let center = Point::new(right - text_w - 10.0, y_top + appearance.cell_height / 2.0);
             draw_spinner(
                 frame,
                 center,
@@ -2603,7 +2601,7 @@ fn draw_block_overlay(
         }
         frame.fill_text(CanvasText {
             content,
-            position: Point::new(right, visible.y_top),
+            position: Point::new(right, y_top),
             color,
             size: Pixels(meta_size),
             line_height: LineHeight::Absolute(Pixels(appearance.cell_height)),

@@ -94,11 +94,18 @@ fn shorten(
         if run.rtl {
             return false;
         }
-        run.glyphs
+        let fitting = run
+            .glyphs
             .iter()
-            .take_while(|glyph| glyph.x + glyph.w + ellipsis_width <= room)
-            .last()
-            .map_or(0, |glyph| glyph.end)
+            .take_while(|glyph| glyph.x + glyph.w + ellipsis_width <= room);
+        match text.shaping {
+            // One glyph per letter, and the glyph only knows its place inside the word.
+            Shaping::Basic => fitting
+                .zip(text.content.char_indices())
+                .last()
+                .map_or(0, |(_, (start, letter))| start + letter.len_utf8()),
+            Shaping::Advanced => fitting.last().map_or(0, |glyph| glyph.end),
+        }
     };
     let mut short = text.content.get(..kept).unwrap_or_default().trim_end().to_string();
     if ellipsis_width <= room {
@@ -555,6 +562,24 @@ mod tests {
             Wrapping::default(),
         ));
         assert!(free.min_bounds().height > whole.height);
+    }
+
+    #[test]
+    fn a_shortened_text_keeps_every_letter_that_fits() {
+        let content = "Página nova: confere os totais por cliente";
+        let whole = one_line(content, f32::INFINITY).min_bounds().width;
+        if whole == 0.0 {
+            return;
+        }
+        for share in [0.3, 0.5, 0.8, 0.95] {
+            let room = whole * share;
+            let tight = one_line(content, room);
+            // A letter and a space are the most that can be left over.
+            assert!(tight.min_bounds().width > room - 20.0);
+            // Laid out again in the room it asked for, it does not shrink further.
+            let again = one_line(content, tight.min_bounds().width);
+            assert_eq!(shown(&again), shown(&tight));
+        }
     }
 
     #[test]
