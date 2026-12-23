@@ -1872,6 +1872,23 @@ pub fn notice_card(theme: &Theme) -> container::Style {
     }
 }
 
+/// Cartão de um agente na Órbita: a borda diz se ele espera você ou está sob o mouse.
+pub fn agent_map_card(border: Color) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = tokens_from_theme(theme);
+        container::Style {
+            background: Some(Background::Color(t.raised)),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: t.radius_lg().into(),
+            },
+            text_color: Some(t.text_primary),
+            ..Default::default()
+        }
+    }
+}
+
 /// Aviso recolhido numa linha: o mesmo cartão, inteiro clicável.
 pub fn notice_card_line(theme: &Theme, status: button::Status) -> button::Style {
     let t = tokens_from_theme(theme);

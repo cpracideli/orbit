@@ -23,6 +23,8 @@ const CARD_TEXT_HEIGHT: f32 = 150.0;
 /// avisar que há mais.
 const CARD_LINES: usize = 8;
 const CARD_LINE_CHARS: usize = 38;
+/// O mesmo num cartão da Órbita, bem mais largo.
+pub(super) const WIDE_LINE_CHARS: usize = 54;
 
 #[derive(Default)]
 pub(super) struct ApprovalState {
@@ -82,9 +84,9 @@ fn card_text(ask: &agent_hooks::Ask) -> &str {
 }
 
 /// O texto passa da altura do cartão, e o fim dele só aparece rolando.
-fn needs_scroll(text: &str) -> bool {
+fn needs_scroll(text: &str, line_chars: usize) -> bool {
     text.lines()
-        .map(|line| line.chars().count().div_ceil(CARD_LINE_CHARS).max(1))
+        .map(|line| line.chars().count().div_ceil(line_chars).max(1))
         .sum::<usize>()
         > CARD_LINES
 }
@@ -441,11 +443,6 @@ impl OrbitApp {
     ) -> Element<'a, Message> {
         let tokens = self.active_tokens;
         let ask = &pending.ask;
-        let label = |value: String| {
-            text(value)
-                .size(theme::type_scale::META)
-                .font(tokens.font_medium())
-        };
         let wants = agent_hooks::wants(ask);
         let subtitle = match workspace {
             Some(name) => format!("{wants} · {name}"),
@@ -484,7 +481,27 @@ impl OrbitApp {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
+        container(column![header, self.ask_body(pending, CARD_LINE_CHARS)].spacing(10))
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(theme::notice_card)
+            .into()
+    }
 
+    /// O pedido por extenso e os botões para responder, sem o cabeçalho: o cartão do canto e o da
+    /// Órbita mostram o mesmo. `line_chars`: letras por linha na largura do cartão.
+    pub(super) fn ask_body<'a>(
+        &'a self,
+        pending: &'a PendingAsk,
+        line_chars: usize,
+    ) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let ask = &pending.ask;
+        let label = |value: String| {
+            text(value)
+                .size(theme::type_scale::META)
+                .font(tokens.font_medium())
+        };
         let shown = card_text(ask);
         let excerpt = text(shown)
             .size(theme::type_scale::META)
@@ -515,7 +532,7 @@ impl OrbitApp {
                 .on_press(Message::FocusAgentNotification(pending.session))
         };
         let decide = |decision| Message::DecideAsk(pending.id, decision);
-        let mut body = column![header].spacing(10);
+        let mut body = column![].spacing(10);
         if let Some(subject) = card_subject(ask) {
             body = body.push(
                 text(subject)
@@ -531,7 +548,7 @@ impl OrbitApp {
                 "O pedido é maior do que cabe aqui. Veja inteiro na aba.",
             ))
         } else {
-            needs_scroll(shown).then(|| tr("Role para ver o pedido inteiro."))
+            needs_scroll(shown, line_chars).then(|| tr("Role para ver o pedido inteiro."))
         };
         body = body.push_maybe(hint.map(|hint| label(hint.to_string()).color(tokens.warning)));
         if ask.cut && ask.kind != AskKind::Question {
@@ -571,23 +588,25 @@ impl OrbitApp {
                 .align_y(Alignment::Center),
             );
         } else if let Some(options) = card_options(ask) {
-            for option in options {
-                body = body.push(
-                    button(label(option.label.clone()))
-                        .padding([6, 12])
-                        .width(Length::Fill)
-                        .style(theme::secondary_button)
-                        .on_press(decide(Decision::Answer(vec![option.label.clone()]))),
-                );
+            // Num cartão largo, duas por linha.
+            let columns = if line_chars > CARD_LINE_CHARS { 2 } else { 1 };
+            for options in options.chunks(columns) {
+                let mut line = row![].spacing(8);
+                for option in options {
+                    line = line.push(
+                        button(label(option.label.clone()))
+                            .padding([6, 12])
+                            .width(Length::Fill)
+                            .style(theme::secondary_button)
+                            .on_press(decide(Decision::Answer(vec![option.label.clone()]))),
+                    );
+                }
+                body = body.push(line);
             }
         } else {
             body = body.push(row![horizontal_space(), open(tr("Responder na aba"))]);
         }
-        container(body)
-            .padding([10, 12])
-            .width(Length::Fill)
-            .style(theme::notice_card)
-            .into()
+        body.into()
     }
 }
 
@@ -653,13 +672,13 @@ mod tests {
     fn the_card_has_the_whole_request_and_says_when_it_scrolls() {
         let short = ask("Bash", json!({"command": "npm test"}));
         assert_eq!(card_text(&short), "npm test");
-        assert!(!needs_scroll(card_text(&short)));
+        assert!(!needs_scroll(card_text(&short), CARD_LINE_CHARS));
         // A última linha é a que importa, e ela está lá.
         let lines = (1..=20).map(|n| n.to_string()).collect::<Vec<_>>();
         let long = ask("Bash", json!({"command": lines.join("\n")}));
         assert!(card_text(&long).ends_with("\n20") && !long.cut);
-        assert!(needs_scroll(card_text(&long)));
-        assert!(needs_scroll(&"x".repeat(1_000)));
+        assert!(needs_scroll(card_text(&long), CARD_LINE_CHARS));
+        assert!(needs_scroll(&"x".repeat(1_000), CARD_LINE_CHARS));
     }
 
     #[test]

@@ -53,6 +53,8 @@ pub enum AppShortcut {
     AgentVoice,
     /// Ctrl+Shift+J: aba do próximo agente que precisa de você ou que terminou.
     NextWaitingAgent,
+    /// Ctrl+Shift+Y: Órbita, os agentes de todos os projetos.
+    OpenAgentMap,
 }
 
 impl AppShortcut {
@@ -183,6 +185,9 @@ fn match_default_shortcut(
         }
         if is_char_key(key, modified_key, 'j') {
             return Some(AppShortcut::NextWaitingAgent);
+        }
+        if is_char_key(key, modified_key, 'y') {
+            return Some(AppShortcut::OpenAgentMap);
         }
         if is_space_key(key, modified_key) {
             return Some(AppShortcut::QuickSelect);
@@ -614,6 +619,12 @@ pub const REMAPPABLE: &[Remappable] = &[
         "next_waiting_agent",
         "Próximo agente que espera você",
         Chord::ctrl_shift('j'),
+    ),
+    entry(
+        AppShortcut::OpenAgentMap,
+        "agent_map",
+        "Órbita",
+        Chord::ctrl_shift('y'),
     ),
 ];
 

@@ -78,6 +78,8 @@ pub enum Icon {
     /// Historico: relogio com seta.
     History,
     GitPullRequest,
+    /// Planeta com um satélite: a Órbita.
+    Orbit,
     /// Submodulo: caixa.
     Package,
     /// Projeto de um Orbit Server (remoto).
@@ -343,6 +345,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Star,
     Icon::History,
     Icon::GitPullRequest,
+    Icon::Orbit,
     Icon::Package,
     Icon::Cloud,
 ];
@@ -1084,6 +1087,20 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&box_path, stroke);
                 frame.stroke(&arrow, stroke);
             }
+            Icon::Orbit => {
+                let ring = Path::new(|b| {
+                    b.ellipse(path::arc::Elliptical {
+                        center: p(8.0, 8.0),
+                        radii: Vector::new(7.2 * scale, 3.6 * scale),
+                        rotation: Radians(-0.45),
+                        start_angle: Radians(0.0),
+                        end_angle: Radians(std::f32::consts::TAU),
+                    });
+                });
+                frame.stroke(&ring, stroke);
+                frame.stroke(&Path::circle(p(8.0, 8.0), 1.9 * scale), stroke);
+                frame.fill(&Path::circle(p(13.4, 3.9), 1.6 * scale), self.color);
+            }
             Icon::Globe => {
                 let circle = Path::circle(p(8.0, 8.0), 5.6 * scale);
                 let meridian = Path::new(|b| {
@@ -1681,7 +1698,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 67);
+        assert_eq!(ALL_ICONS.len(), 68);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

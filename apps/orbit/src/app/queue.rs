@@ -306,7 +306,7 @@ impl OrbitApp {
     }
 
     /// Confere na tela um texto que a contagem de teclas ainda dá como digitado.
-    fn check_draft(&mut self, session: SessionId) {
+    pub(super) fn check_draft(&mut self, session: SessionId) {
         let doubt = self
             .agent_trackers
             .get(&session)

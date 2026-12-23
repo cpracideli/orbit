@@ -8,6 +8,7 @@ use std::time::Duration as StdDuration;
 use std::time::Instant;
 
 mod agent_library;
+mod agent_map;
 mod agent_race;
 mod api;
 mod approvals;
@@ -857,6 +858,7 @@ pub enum Message {
     OpenAgentPicker,
     ToggleAgentInbox,
     AgentInbox(agent_inbox::Msg),
+    AgentMap(agent_map::Msg),
     /// Fila de pedidos para os agentes.
     Queue(crate::queue_panel::Msg),
     QueueOpen,
@@ -1245,6 +1247,7 @@ pub enum Message {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivityItem {
+    AgentMap,
     Sessions,
     Files,
     Git,
@@ -1422,6 +1425,7 @@ pub struct OrbitApp {
     agent_run: Option<AgentRunPanel>,
     /// Fluxo ao vivo da aba do Claude ativa, no painel ao lado do terminal.
     agent_flow: Option<AgentFlowPanel>,
+    agent_map: agent_map::AgentMapState,
     /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
     /// Espaço.
     voice_hold: Option<(SessionId, Arc<AtomicBool>)>,
@@ -2011,6 +2015,7 @@ impl OrbitApp {
             costs: CostsPanel::default(),
             agent_run: None,
             agent_flow: None,
+            agent_map: agent_map::AgentMapState::default(),
             voice_hold: None,
             voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
@@ -2457,6 +2462,11 @@ impl OrbitApp {
         }
         if self.agent_flow_shown() {
             subs.push(iced::time::every(AGENT_FLOW_INTERVAL).map(|_| Message::AgentFlowTick));
+        }
+        if self.agent_map_shown() {
+            subs.push(
+                iced::time::every(agent_map::TICK).map(|_| Message::AgentMap(agent_map::Msg::Tick)),
+            );
         }
         if self.processes.is_open() && process_panel::SUPPORTED {
             // Apenas drena o canal da thread de coleta (a coleta em si ocorre a cada 2 s).
@@ -3974,6 +3984,8 @@ impl OrbitApp {
                 self.sync_terminal_focus();
             }
             Message::AgentInbox(agent_inbox::Msg::Queue) => return self.open_queue(),
+            Message::AgentInbox(agent_inbox::Msg::Map) => return self.open_agent_map(),
+            Message::AgentMap(msg) => return self.handle_agent_map(msg),
             Message::AgentInbox(agent_inbox::Msg::Noop) => {}
             Message::AgentInbox(agent_inbox::Msg::Decide(id, decision))
             | Message::DecideAsk(id, decision) => {
@@ -5502,6 +5514,7 @@ impl OrbitApp {
         // na tela é que ele recolhe a lateral.
         let on_screen = match item {
             ActivityItem::Sessions | ActivityItem::Files => true,
+            ActivityItem::AgentMap => self.agent_map_shown(),
             ActivityItem::Browser => self.tool_tab_active(ToolTabKind::Browser),
             ActivityItem::Notes => self.tool_tab_active(ToolTabKind::Notes),
             ActivityItem::Orchestrator => self.tool_tab_active(ToolTabKind::Orchestrator),
@@ -5511,6 +5524,13 @@ impl OrbitApp {
         self.active_activity = item;
 
         match item {
+            ActivityItem::AgentMap => {
+                let task = self.open_agent_map();
+                if same {
+                    self.sidebar_visible = !self.sidebar_visible;
+                }
+                return task;
+            }
             ActivityItem::Browser => {
                 let tab_id = self.open_tool_tab(ToolTabKind::Browser);
                 if let Some(tabs) = self.active_tabs_mut() {
@@ -5589,7 +5609,7 @@ impl OrbitApp {
                 }
             }
             Some(ToolTabKind::Browser) => {}
-            Some(ToolTabKind::Orchestrator) | Some(ToolTabKind::Git) | None => {}
+            Some(ToolTabKind::Orchestrator | ToolTabKind::Git | ToolTabKind::AgentMap) | None => {}
         }
     }
 
@@ -5614,7 +5634,7 @@ impl OrbitApp {
                 .style(theme::sidebar_container)
                 .into(),
             ActivityItem::Orchestrator => self.view_orchestrator_sidebar(),
-            ActivityItem::Browser => self.view_sidebar(),
+            ActivityItem::Browser | ActivityItem::AgentMap => self.view_sidebar(),
         }
     }
 
@@ -6937,11 +6957,14 @@ impl OrbitApp {
         self.active_tab().and_then(TerminalTab::tool_kind) == Some(kind)
     }
 
-    /// Item aceso na coluna de ícones. O navegador não tem lateral própria: fora da aba dele, o
-    /// que aparece é a lista de sessões.
+    /// Item aceso na coluna de ícones. O navegador e a Órbita não têm lateral própria: fora da aba
+    /// deles, o que aparece é a lista de sessões.
     fn shown_activity(&self) -> ActivityItem {
         match self.active_activity {
             ActivityItem::Browser if !self.tool_tab_active(ToolTabKind::Browser) => {
+                ActivityItem::Sessions
+            }
+            ActivityItem::AgentMap if !self.tool_tab_active(ToolTabKind::AgentMap) => {
                 ActivityItem::Sessions
             }
             item => item,
@@ -6956,74 +6979,77 @@ impl OrbitApp {
     fn view_activity_bar(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
 
-        let activity_slot =
-            |icon_kind: Icon, label: &'static str, active: bool, msg: Message, connected: bool| {
-                let icon_color = if active {
-                    tokens.text_primary
-                } else {
-                    tokens.text_muted
-                };
-
-                let btn = button(
-                    container(icons::icon(icon_kind, 18.0, icon_color))
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-                .width(Length::Fixed(36.0))
-                .height(Length::Fixed(36.0))
-                .padding(0)
-                .style(theme::activity_bar_button(active))
-                .on_press(msg);
-
-                let btn_el: Element<'_, Message> = if connected {
-                    let ring = container(Space::new(Length::Fixed(6.0), Length::Fixed(6.0)))
-                        .style(theme::status_dot(tokens.success, 6.0))
-                        .padding(0);
-                    let ring = container(ring)
-                        .padding(2)
-                        .style(theme::status_dot(tokens.bg_chrome, 10.0));
-                    stack![
-                        btn,
-                        container(ring)
-                            .width(Length::Fixed(36.0))
-                            .height(Length::Fixed(36.0))
-                            .align_x(alignment::Horizontal::Right)
-                            .align_y(alignment::Vertical::Bottom)
-                            .padding([2, 2]),
-                    ]
-                    .into()
-                } else {
-                    btn.into()
-                };
-
-                // Barra de acento na borda esquerda marca a secao aberta, alem do fundo.
-                let marker = container(Space::new(Length::Fixed(3.0), Length::Fixed(18.0)))
-                    .style(theme::rail_marker(active));
-                let slot_row = stack![
-                    container(btn_el)
-                        .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
-                        .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH)),
-                    container(marker)
-                        .height(Length::Fixed(36.0))
-                        .center_y(Length::Fixed(36.0)),
-                ];
-
-                tooltip(
-                    slot_row,
-                    container(
-                        text(label)
-                            .size(11)
-                            .font(tokens.font_medium())
-                            .color(tokens.text_primary),
-                    )
-                    .padding([4, 8])
-                    .style(theme::tooltip_box),
-                    tooltip::Position::Right,
-                )
-                .gap(6)
+        let activity_slot = |icon_kind: Icon,
+                             label: &'static str,
+                             active: bool,
+                             msg: Message,
+                             badge: Option<Color>| {
+            let icon_color = if active {
+                tokens.text_primary
+            } else {
+                tokens.text_muted
             };
+
+            let btn = button(
+                container(icons::icon(icon_kind, 18.0, icon_color))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(36.0))
+            .padding(0)
+            .style(theme::activity_bar_button(active))
+            .on_press(msg);
+
+            let btn_el: Element<'_, Message> = if let Some(badge) = badge {
+                let ring = container(Space::new(Length::Fixed(6.0), Length::Fixed(6.0)))
+                    .style(theme::status_dot(badge, 6.0))
+                    .padding(0);
+                let ring = container(ring)
+                    .padding(2)
+                    .style(theme::status_dot(tokens.bg_chrome, 10.0));
+                stack![
+                    btn,
+                    container(ring)
+                        .width(Length::Fixed(36.0))
+                        .height(Length::Fixed(36.0))
+                        .align_x(alignment::Horizontal::Right)
+                        .align_y(alignment::Vertical::Bottom)
+                        .padding([2, 2]),
+                ]
+                .into()
+            } else {
+                btn.into()
+            };
+
+            // Barra de acento na borda esquerda marca a secao aberta, alem do fundo.
+            let marker = container(Space::new(Length::Fixed(3.0), Length::Fixed(18.0)))
+                .style(theme::rail_marker(active));
+            let slot_row = stack![
+                container(btn_el)
+                    .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
+                    .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH)),
+                container(marker)
+                    .height(Length::Fixed(36.0))
+                    .center_y(Length::Fixed(36.0)),
+            ];
+
+            tooltip(
+                slot_row,
+                container(
+                    text(label)
+                        .size(11)
+                        .font(tokens.font_medium())
+                        .color(tokens.text_primary),
+                )
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+                tooltip::Position::Right,
+            )
+            .gap(6)
+        };
 
         let settings_active = self.settings_open;
         let shown = self.shown_activity();
@@ -7031,25 +7057,32 @@ impl OrbitApp {
 
         let mut top_group = Column::new()
             .push(activity_slot(
+                Icon::Orbit,
+                tr("Órbita: os agentes de todos os projetos"),
+                is_active(ActivityItem::AgentMap),
+                Message::ActivitySelect(ActivityItem::AgentMap),
+                self.agent_map_badge(),
+            ))
+            .push(activity_slot(
                 Icon::Terminal,
                 tr("Sessões e Workspaces"),
                 is_active(ActivityItem::Sessions),
                 Message::ActivitySelect(ActivityItem::Sessions),
-                false,
+                None,
             ))
             .push(activity_slot(
                 Icon::FolderTree,
                 tr("Arquivos do projeto"),
                 is_active(ActivityItem::Files),
                 Message::ActivitySelect(ActivityItem::Files),
-                false,
+                None,
             ))
             .push(activity_slot(
                 Icon::GitBranch,
                 "Git",
                 is_active(ActivityItem::Git),
                 Message::ActivitySelect(ActivityItem::Git),
-                false,
+                None,
             ));
         if self.config.panels.notes {
             top_group = top_group.push(activity_slot(
@@ -7057,7 +7090,7 @@ impl OrbitApp {
                 tr("Notas (Vault)"),
                 is_active(ActivityItem::Notes),
                 Message::ActivitySelect(ActivityItem::Notes),
-                false,
+                None,
             ));
         }
         let top_group = top_group
@@ -7066,14 +7099,14 @@ impl OrbitApp {
                 tr("Orquestrador e Agentes"),
                 is_active(ActivityItem::Orchestrator),
                 Message::ActivitySelect(ActivityItem::Orchestrator),
-                false,
+                None,
             ))
             .push(activity_slot(
                 Icon::Globe,
                 tr("Navegador integrado"),
                 is_active(ActivityItem::Browser),
                 Message::ActivitySelect(ActivityItem::Browser),
-                false,
+                None,
             ))
             .spacing(6)
             .align_x(Alignment::Center);
@@ -7091,14 +7124,14 @@ impl OrbitApp {
                 tr("Acesso remoto"),
                 remote_active,
                 Message::Remote(RemoteMsg::OpenSettings),
-                remote_connected,
+                remote_connected.then_some(tokens.success),
             ),
             activity_slot(
                 Icon::Settings,
                 tr("Configurações e Temas"),
                 settings_active && !remote_active,
                 settings_msg,
-                false,
+                None,
             ),
         ]
         .spacing(6)
@@ -10253,6 +10286,7 @@ impl OrbitApp {
                     ToolTabKind::Notes => self.view_notes_stage(),
                     ToolTabKind::Browser => self.view_browser_panel(),
                     ToolTabKind::Orchestrator => self.view_orchestrator_tab(),
+                    ToolTabKind::AgentMap => self.view_agent_map(),
                     ToolTabKind::Git => self
                         .git_view
                         .view(self.active_tokens, self.git_mono_font())
@@ -16186,8 +16220,8 @@ impl OrbitApp {
     }
 
     fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
-        // A lista de agentes abre no mesmo canto e já mostra os mesmos pedidos.
-        if self.agent_inbox_open {
+        // A lista de agentes abre no mesmo canto e já mostra os mesmos pedidos; a Órbita também.
+        if self.agent_inbox_open || self.agent_map_shown() {
             return None;
         }
         let tokens = self.active_tokens;
@@ -16485,6 +16519,7 @@ impl OrbitApp {
             AppShortcut::ToggleGit => self.execute_command(Command::ToggleGit),
             AppShortcut::ToggleAgentFlow => self.toggle_agent_flow(),
             AppShortcut::NextWaitingAgent => self.execute_command(Command::NextWaitingAgent),
+            AppShortcut::OpenAgentMap => self.execute_command(Command::OpenAgentMap),
             AppShortcut::QuickSelect => {
                 self.toggle_quick_select();
                 Task::none()
@@ -16585,6 +16620,10 @@ impl OrbitApp {
             Command::ReopenClosed => task = self.reopen_closed(),
             Command::OpenAgentPicker => self.open_agent_picker(),
             Command::ToggleAgentInbox => self.toggle_agent_inbox(),
+            Command::OpenAgentMap => {
+                self.active_activity = ActivityItem::AgentMap;
+                task = self.open_agent_map();
+            }
             Command::NextWaitingAgent => self.go_to_next_waiting_agent(),
             Command::OpenQueue => task = self.open_queue(),
             Command::OpenWorktrees => task = self.open_worktrees(),
@@ -20409,6 +20448,7 @@ impl OrbitApp {
                 (Some(ToolTabKind::Browser), _) => Icon::Globe,
                 (Some(ToolTabKind::Orchestrator), _) => Icon::Agent,
                 (Some(ToolTabKind::Git), _) => Icon::GitBranch,
+                (Some(ToolTabKind::AgentMap), _) => Icon::Orbit,
                 (None, Some(agent)) => icons::agent_icon(agent),
                 (None, None) if tab.file_id().is_some() => Icon::FileText,
                 (None, None) => Icon::Terminal,
@@ -27208,6 +27248,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::RaceAgents | Command::CompareAgents => Icon::GitFork,
         Command::UndoRequest => Icon::History,
         Command::OpenQueue => Icon::Rows,
+        Command::OpenAgentMap => Icon::Orbit,
         Command::OpenWorktrees => Icon::GitFork,
         Command::OpenLibrary => Icon::Package,
         Command::RescanAgents => Icon::Refresh,
