@@ -17,6 +17,10 @@ is no GPU: remote desktop, virtual machines, some laptops) could panic with
 "user-provided comparison function does not correctly implement a total
 order" and close Orbit, for example when switching or opening tabs.
 
+In the same function, regions that pile up on each other, or more than eight of
+them, become a single one, so a scrolling terminal does not draw the same pixels
+many times.
+
 `src/frame_stats.rs` is new and `src/text/cache.rs` records into it: how long
 text shaping takes, for the `ORBIT_PERF` report.
 
