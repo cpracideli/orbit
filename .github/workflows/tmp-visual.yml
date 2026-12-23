@@ -4,7 +4,7 @@ on:
     branches: ["tmp/volta-lab"]
     paths: ["tmp-visual/**", ".github/workflows/tmp-visual.yml"]
 permissions: {contents: read, actions: read}
-concurrency: {group: tmp-visual, cancel-in-progress: true}
+concurrency: {group: tmp-visual-volta, cancel-in-progress: true}
 jobs:
   plano:
     runs-on: ubuntu-latest

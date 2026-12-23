@@ -4,7 +4,7 @@ on:
     branches: ["tmp/volta-lab"]
     paths: ["apps/**", "crates/**", "vendor/**", ".github/workflows/tmp-build.yml"]
 permissions: {contents: read}
-concurrency: {group: tmp-build, cancel-in-progress: true}
+concurrency: {group: tmp-build-volta, cancel-in-progress: true}
 env: {CARGO_TERM_COLOR: never, CARGO_PROFILE_DEV_DEBUG: "0"}
 jobs:
   b:
