@@ -1146,8 +1146,25 @@ pub fn finish_in_progress(root: &Path, op: InProgress, abort: bool) -> Result<()
     }
 }
 
-/// Resolve um conflito ficando com um dos lados inteiro e preparando o arquivo.
+/// Resolve um conflito ficando com um dos lados inteiro e preparando o arquivo. Quando o lado
+/// escolhido apagou o arquivo, a escolha e apagar.
 pub fn resolve_with_side(root: &Path, path: &str, ours: bool) -> Result<(), GitError> {
+    let stage = if ours { "2" } else { "3" };
+    let output = run_checked(root, &["ls-files", "--unmerged", "-z", "--", path])?;
+    // Cada registro: `<modo> <hash> <estagio>\t<caminho>`.
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let mut stages = listing
+        .split('\0')
+        .filter_map(|r| r.split_once('\t')?.0.rsplit(' ').next())
+        .peekable();
+    if stages.peek().is_none() {
+        return Err(GitError::Failed(
+            tr("O arquivo mudou; atualize e tente de novo").into(),
+        ));
+    }
+    if !stages.any(|s| s == stage) {
+        return run_checked(root, &["rm", "--quiet", "--force", "--", path]).map(|_| ());
+    }
     let side = if ours { "--ours" } else { "--theirs" };
     run_checked(root, &["checkout", side, "--", path])?;
     run_checked(root, &["add", "--", path]).map(|_| ())
