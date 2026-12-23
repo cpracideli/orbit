@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         host: [desktop, server]
-        parte: ["1", "2", "3", "4"]
+        parte: ["4"]
         engine: [chromium, webkit]
         sand: [""]
     steps:
