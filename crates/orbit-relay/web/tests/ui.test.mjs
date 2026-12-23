@@ -370,6 +370,7 @@ test("sessionProject locates owning workspace and extended key sequences exist",
   assert.equal(KEY_SEQUENCES.Enter, "\r");
   assert.equal(KEY_SEQUENCES.Sim, "y\r");
   assert.equal(KEY_SEQUENCES.PgUp, "\x1b[5~");
+  assert.equal(KEY_SEQUENCES["Shift Tab"], "\x1b[Z");
   assert.equal(KEY_SEQUENCES["Não"], "n\r");
 });
 
