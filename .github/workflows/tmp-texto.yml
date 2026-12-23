@@ -1,0 +1,16 @@
+name: tmp texto
+on:
+  push:
+    branches: ["tmp/visual-lab"]
+    paths: ["tmp-texto/**"]
+permissions: {contents: read}
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          rustup toolchain install stable --profile minimal >/dev/null; fc-list | wc -l
+          cp tmp-texto/paragraph.rs vendor/iced_graphics/src/text/paragraph.rs
+          cargo test -p iced_graphics --lib -- --nocapture 2>&1 | tail -60
