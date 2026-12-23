@@ -25,6 +25,7 @@ mod request_undo;
 mod send_comments;
 mod spend;
 mod suggestions;
+mod tab_reveal;
 mod vertical_tabs;
 mod worktree_settings;
 mod worktrees;
@@ -1219,6 +1220,8 @@ pub struct OrbitApp {
     modifiers: keyboard::Modifiers,
     /// Abas usadas por ultimo (por workspace) e o alternador Ctrl+Tab.
     tab_mru: MruOrder,
+    /// Aba que a fileira de abas mostrou por último (`app/tab_reveal.rs`).
+    revealed_tab: Option<tab_reveal::Revealed>,
     tab_switcher: TabSwitcher,
     host: SessionHost,
     api: api::ApiState,
@@ -1805,6 +1808,7 @@ impl OrbitApp {
             lsp_trust_declined: HashSet::new(),
             modifiers: keyboard::Modifiers::empty(),
             tab_mru: MruOrder::default(),
+            revealed_tab: None,
             tab_switcher: TabSwitcher::default(),
             host: SessionHost::new(),
             api: api::ApiState::default(),
@@ -9972,27 +9976,38 @@ impl OrbitApp {
         if let Some(manager) = self.active_tabs() {
             let active_idx = manager.active_index();
             for (idx, tab) in manager.tabs().iter().enumerate() {
-                tabs_row = tabs_row.push(self.view_topbar_tab(tab, active_idx == Some(idx)));
+                let is_active = active_idx == Some(idx);
+                tabs_row = tabs_row.push(tab_reveal::mark_tab(
+                    self.view_topbar_tab(tab, is_active),
+                    is_active,
+                ));
             }
         }
-        tabs_row = tabs_row.push(
-            button(
-                container(icons::icon(Icon::Plus, 14.0, tokens.text_muted))
-                    .center_x(Length::Fixed(28.0))
-                    .center_y(Length::Fixed(28.0)),
-            )
-            .width(Length::Fixed(28.0))
-            .height(Length::Fixed(28.0))
-            .padding(0)
-            .style(theme::chrome_ghost_button)
-            .on_press(Message::NewTab),
-        );
+        let new_tab = button(
+            container(icons::icon(Icon::Plus, 14.0, tokens.text_muted))
+                .center_x(Length::Fixed(28.0))
+                .center_y(Length::Fixed(28.0)),
+        )
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .padding(0)
+        .style(theme::chrome_ghost_button)
+        .on_press(Message::NewTab);
 
-        let tabs_scroll = scrollable(tabs_row)
-            .direction(scrollable::Direction::Horizontal(
-                scrollable::Scrollbar::new().width(0).scroller_width(0),
-            ))
-            .width(Length::Shrink);
+        // Com muitas abas é a fileira que rola: o "+", a busca e os controles da janela ficam.
+        let ws_label = truncate_single_line(ws_name, 24);
+        let tabs_scroll = container(
+            scrollable(tabs_row)
+                .id(tab_reveal::strip_id())
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::new().width(0).scroller_width(0),
+                ))
+                .width(Length::Shrink),
+        )
+        .max_width(tab_reveal::strip_max_width(
+            self.window_size.width,
+            ws_label.chars().count(),
+        ));
 
         let search_pill = button(
             container(
@@ -10025,7 +10040,11 @@ impl OrbitApp {
         // No modo foco as abas (e o seletor de workspace e a busca) somem;
         // ficam o logo, a area de arrastar da barra e os controles da janela.
         let focus = self.focus_mode.is_on();
-        let mut left = row![logo].align_y(Alignment::Center).height(bar_h);
+        let mut left = row![logo]
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .height(bar_h)
+            .clip(true);
         if !focus {
             left = left.push(workspace_switcher);
             // Com a barra vertical as abas ficam na coluna a esquerda.
@@ -10034,11 +10053,13 @@ impl OrbitApp {
                     .push(Space::new(Length::Fixed(6.0), Length::Shrink))
                     .push(separator)
                     .push(Space::new(Length::Fixed(6.0), Length::Shrink))
-                    .push(tabs_scroll);
+                    .push(tabs_scroll)
+                    .push(Space::new(Length::Fixed(2.0), Length::Shrink))
+                    .push(new_tab);
             }
         }
 
-        let mut bar = row![left, horizontal_space()]
+        let mut bar = row![left]
             .align_y(Alignment::Center)
             .width(Length::Fill)
             .height(bar_h);
