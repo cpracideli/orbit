@@ -1,8 +1,7 @@
 //! Fila de pedidos ([`orbit_core::agent_queue`]) ligada aos agentes abertos: manda o próximo
 //! quando um agente fica livre e acompanha até ele terminar.
 
-use orbit_core::agent_queue::{AgentQueue, Pause, TaskId, TaskState};
-use orbit_core::remote::{queue_errors, RemoteQueueAgent, RemoteQueueTask, MAX_REMOTE_QUEUE};
+use orbit_core::agent_queue::{AgentQueue, Pause, TaskState};
 
 use crate::queue_panel::{self, AgentRow, Hold, QueueForm, Scene};
 
@@ -126,7 +125,7 @@ impl OrbitApp {
         Task::none()
     }
 
-    pub(super) fn remove_queued(&mut self, id: TaskId) {
+    pub(super) fn remove_queued(&mut self, id: orbit_core::agent_queue::TaskId) {
         self.queue.list.remove(id);
         if self.queue.form.editing == Some(id) {
             self.queue.form.clear();
@@ -317,33 +316,10 @@ impl OrbitApp {
         self.agent_asks_choice(session).then_some(Hold::Asking)
     }
 
-    /// Agentes abertos de um projeto e o que falta para cada um receber um pedido.
-    fn queue_agents(&self, workspace: &Workspace) -> Vec<AgentRow> {
-        let mut agents: Vec<AgentRow> = workspace
-            .sessions
-            .iter()
-            .filter(|s| {
-                self.agent_trackers
-                    .get(&s.id)
-                    .is_some_and(|t| !t.status().is_exited())
-            })
-            .map(|s| AgentRow {
-                session: s.id,
-                title: self.session_tab_title(s.id),
-                hold: self
-                    .queue
-                    .list
-                    .running_on(s.id)
-                    .map(|_| Hold::Working)
-                    .or_else(|| self.agent_hold(s.id)),
-            })
-            .collect();
-        queue_panel::number_repeated(&mut agents);
-        agents
-    }
-
     /// A fila como o celular a mostra.
     pub(super) fn remote_queue_state(&self) -> RemoteMessage {
+        use orbit_core::remote::{RemoteQueueAgent, RemoteQueueTask, MAX_REMOTE_QUEUE};
+
         let secs = |at: DateTime<Utc>| at.timestamp();
         let tasks = self.queue.list.tasks().iter().take(MAX_REMOTE_QUEUE);
         let tasks = tasks.map(|t| {
@@ -374,7 +350,7 @@ impl OrbitApp {
             Pause::Interrupted => "interrupted",
         });
         let agents = self.workspaces.iter().flat_map(|w| {
-            let agents = self.queue_agents(w).into_iter();
+            let agents = self.queue_agents(Some(w)).into_iter();
             agents.map(|agent| RemoteQueueAgent {
                 session_id: agent.session.to_string(),
                 workspace_id: w.id.to_string(),
@@ -396,10 +372,12 @@ impl OrbitApp {
         text: &str,
         target: Option<SessionId>,
     ) -> Result<Task<Message>, &'static str> {
+        use orbit_core::remote::queue_errors;
+
         let Some(project) = self.workspaces.iter().find(|w| w.id == workspace) else {
             return Err(queue_errors::WORKSPACE);
         };
-        let agents = self.queue_agents(project);
+        let agents = self.queue_agents(Some(project));
         if target.is_some_and(|sid| !agents.iter().any(|a| a.session == sid)) {
             return Err(queue_errors::TARGET);
         }
@@ -425,9 +403,34 @@ impl OrbitApp {
         )
     }
 
+    /// Agentes abertos de um projeto e o que falta para cada um receber um pedido.
+    fn queue_agents(&self, ws: Option<&Workspace>) -> Vec<AgentRow> {
+        let mut agents: Vec<AgentRow> = ws
+            .into_iter()
+            .flat_map(|w| &w.sessions)
+            .filter(|s| {
+                self.agent_trackers
+                    .get(&s.id)
+                    .is_some_and(|t| !t.status().is_exited())
+            })
+            .map(|s| AgentRow {
+                session: s.id,
+                title: self.session_tab_title(s.id),
+                hold: self
+                    .queue
+                    .list
+                    .running_on(s.id)
+                    .map(|_| Hold::Working)
+                    .or_else(|| self.agent_hold(s.id)),
+            })
+            .collect();
+        queue_panel::number_repeated(&mut agents);
+        agents
+    }
+
     pub(super) fn view_queue(&self) -> Element<'_, Message> {
         let ws = self.active_workspace();
-        let agents = ws.map(|w| self.queue_agents(w)).unwrap_or_default();
+        let agents = self.queue_agents(ws);
         queue_panel::view(Scene {
             form: &self.queue.form,
             queue: &self.queue.list,
