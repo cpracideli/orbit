@@ -433,6 +433,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: T,
+            label: "Cartões para testes e JSON",
+            description: "Resultado dos testes e JSON num cartão embaixo do comando.",
+            keywords: "cartao saida teste cargo pytest jest vitest json tabela card output",
+        },
+        E {
+            section: T,
             label: "Protocolo de teclado Kitty",
             description: "Distingue Shift+Enter, Ctrl+I e Tab nos programas que pedem.",
             keywords: "teclado kitty csi u atalho shift enter neovim helix",
