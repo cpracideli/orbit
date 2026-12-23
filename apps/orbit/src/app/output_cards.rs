@@ -100,7 +100,7 @@ impl OrbitApp {
             .iter()
             .flat_map(|(sid, term)| {
                 term.failing_cards()
-                    .map(|(block, cwd)| (*sid, block, cwd.map(PathBuf::from)))
+                    .map(move |(block, cwd)| (*sid, block, cwd.map(PathBuf::from)))
             })
             .filter_map(|(sid, block, cwd)| {
                 let cwd = cwd.or_else(|| self.session_ref(sid).map(|s| s.cwd.clone()))?;
@@ -130,16 +130,17 @@ impl OrbitApp {
             .into_iter()
             .zip(titles)
             .map(|((sid, cwd), name)| {
+                let free = self.agent_hold(sid).is_none();
                 let target = CardTarget {
                     session: Some(sid),
                     name,
                 };
-                (
-                    target,
-                    self.agent_hold(sid).is_none(),
-                    self.output_cards.root_of(&cwd),
-                )
+                (target, free, cwd)
             })
+            .collect();
+        let agents: Vec<(CardTarget, bool, PathBuf)> = agents
+            .into_iter()
+            .map(|(target, free, cwd)| (target, free, self.output_cards.root_of(&cwd)))
             .collect();
         let new_agent = self.first_available_agent().map(|kind| CardTarget {
             session: None,
