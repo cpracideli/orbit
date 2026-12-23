@@ -21,6 +21,8 @@ const MAX_FAILURES: usize = 8;
 const PAD: f32 = 14.0;
 /// Space between the command and its card.
 const MARGIN_TOP: f32 = 6.0;
+/// Space between the card and the next prompt.
+const MARGIN_BOTTOM: f32 = 8.0;
 const HEADER: f32 = 36.0;
 const FOOTER: f32 = 44.0;
 const BUTTON_H: f32 = 26.0;
@@ -32,7 +34,7 @@ const MIN_COLUMNS: u16 = 44;
 /// Grid rows that a card always leaves for the command and the next prompt.
 const FREE_ROWS: f32 = 3.0;
 /// Average width of a character of the interface font, relative to its size.
-const UI_CHAR: f32 = 0.5;
+const UI_CHAR: f32 = 0.55;
 /// Characters between two columns.
 const COLUMN_GAP: usize = 3;
 const MAX_NAME_CHARS: usize = 28;
@@ -151,7 +153,8 @@ fn plan(card: &BlockCard, cols: u16, rows: u16, appearance: &TerminalAppearance)
         } else {
             0.0
         };
-    let space = (f32::from(rows) - FREE_ROWS) * appearance.cell_height - MARGIN_TOP - fixed;
+    let space =
+        (f32::from(rows) - FREE_ROWS) * appearance.cell_height - MARGIN_TOP - MARGIN_BOTTOM - fixed;
     if space < 0.0 {
         return None;
     }
@@ -184,7 +187,7 @@ pub fn slot_height(
     rows: u16,
     appearance: &TerminalAppearance,
 ) -> Option<f32> {
-    plan(card, cols, rows, appearance).map(|plan| plan.height + MARGIN_TOP)
+    plan(card, cols, rows, appearance).map(|plan| plan.height + MARGIN_TOP + MARGIN_BOTTOM)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,6 +275,13 @@ impl<'a> PlacedCard<'a> {
     /// Characters of the terminal font between the two margins, `mark` pixels aside.
     fn columns(&self, mark: f32) -> usize {
         ((self.rect.width - PAD * 2.0 - mark) / self.char_width()).max(0.0) as usize
+    }
+
+    fn header(&self) -> Rectangle {
+        Rectangle {
+            height: HEADER,
+            ..self.rect
+        }
     }
 
     fn list_top(&self) -> f32 {
@@ -456,8 +466,16 @@ impl<'a> PlacedCard<'a> {
             TITLE_SIZE,
             tokens.text_primary,
         );
-        if !rest.is_empty() && rest_start > title_end + 12.0 {
-            self.header_text(frame, rest, rest_start, LABEL_SIZE, tokens.text_muted);
+        if !rest.is_empty() && rest_start > title_end + 12.0 && self.fits(self.header()) {
+            fill_text(
+                frame,
+                rest,
+                Point::new(right, self.header().center_y()),
+                tokens.text_muted,
+                LABEL_SIZE,
+                tokens.font_regular(),
+                alignment::Horizontal::Right,
+            );
         }
         let bar = Rectangle {
             x: title_end + 14.0,
@@ -687,10 +705,7 @@ impl<'a> PlacedCard<'a> {
     }
 
     fn header_text(&self, frame: &mut Frame, content: String, x: f32, size: f32, color: Color) {
-        let header = Rectangle {
-            height: HEADER,
-            ..self.rect
-        };
+        let header = self.header();
         if self.fits(header) {
             let font = if size == TITLE_SIZE {
                 self.appearance.tokens.font_medium()
@@ -753,14 +768,22 @@ impl<'a> PlacedCard<'a> {
             }
             (_, false) => tokens.text_muted,
         };
+        // The width of a label is an estimate: text without a frame lines up by its right end.
+        let (x, align) = match button.look {
+            Look::Quiet => (
+                rect.x + rect.width - BUTTON_PAD,
+                alignment::Horizontal::Right,
+            ),
+            _ => (rect.center_x(), alignment::Horizontal::Center),
+        };
         fill_text(
             frame,
             button.label.clone(),
-            rect.center(),
+            Point::new(x, rect.center_y()),
             color,
             LABEL_SIZE,
             tokens.font_medium(),
-            alignment::Horizontal::Center,
+            align,
         );
     }
 }
