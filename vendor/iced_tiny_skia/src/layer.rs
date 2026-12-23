@@ -1,6 +1,6 @@
 use crate::core::renderer::Quad;
 use crate::core::{
-    self, alignment, Background, Color, Point, Rectangle, Svg, Transformation,
+    self, Background, Color, Point, Rectangle, Svg, Transformation,
 };
 use crate::graphics::damage;
 use crate::graphics::layer;
@@ -207,6 +207,25 @@ impl Layer {
                     .collect()
             },
             |text_a, text_b| {
+                // Orbit patch: the same text in another place, as in a canvas
+                // that scrolled.
+                if text_a.transformation() != text_b.transformation()
+                    || text_a.clip_bounds() != text_b.clip_bounds()
+                {
+                    return [text_a, text_b]
+                        .into_iter()
+                        .flat_map(|item| {
+                            item.as_slice()
+                                .iter()
+                                .filter_map(text_bounds)
+                                .map(|bounds| bounds * item.transformation())
+                                .filter_map(|bounds| {
+                                    bounds.intersection(&item.clip_bounds())
+                                })
+                        })
+                        .collect();
+                }
+
                 damage::list(
                     text_a.as_slice(),
                     text_b.as_slice(),
@@ -311,8 +330,8 @@ pub(crate) fn canvas_text_bounds(text: &Text) -> Option<Rectangle> {
         bounds,
         size,
         line_height,
-        horizontal_alignment: alignment::Horizontal::Left,
-        vertical_alignment: alignment::Vertical::Top,
+        horizontal_alignment,
+        vertical_alignment,
         clip_bounds,
         ..
     } = text
@@ -335,11 +354,22 @@ pub(crate) fn canvas_text_bounds(text: &Text) -> Option<Rectangle> {
         .max()
         .unwrap_or_default() as f32;
 
+    let text = graphics::text::aligned(
+        Rectangle {
+            x: bounds.x,
+            y: bounds.y,
+            width: longest * 2.0 * size,
+            height: lines * f32::from(*line_height),
+        },
+        *horizontal_alignment,
+        *vertical_alignment,
+    );
+
     Some(Rectangle {
-        x: bounds.x - size,
-        y: bounds.y - size / 2.0,
-        width: (longest * 2.0 + 2.0) * size,
-        height: lines * f32::from(*line_height) + size,
+        x: text.x - size,
+        y: text.y - size / 2.0,
+        width: text.width + size * 2.0,
+        height: text.height + size,
     })
 }
 
@@ -415,6 +445,7 @@ impl<T> Item<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::alignment;
     use crate::core::text::Shaping;
     use crate::core::{Font, Pixels, Size};
 
@@ -455,6 +486,44 @@ mod tests {
         for region in damage {
             assert!(region.y > 320.0 && region.y + region.height < 380.0);
             assert!(region.x > 0.0 && region.width < 300.0);
+        }
+    }
+
+    /// Line numbers sit in a canvas next to the editor and only move when it
+    /// scrolls: the text is the same, in another place.
+    #[test]
+    fn a_canvas_that_scrolled_damages_its_text() {
+        let layer = |scroll: f32| {
+            let mut layer = Layer::default();
+            layer.text.push(Item::Group(
+                vec![Text::Cached {
+                    content: String::from("120"),
+                    bounds: Rectangle::new(
+                        Point::new(40.0, 2_400.0),
+                        Size::INFINITY,
+                    ),
+                    color: Color::WHITE,
+                    size: Pixels(12.0),
+                    line_height: Pixels(20.0),
+                    font: Font::MONOSPACE,
+                    horizontal_alignment: alignment::Horizontal::Right,
+                    vertical_alignment: alignment::Vertical::Center,
+                    shaping: Shaping::Basic,
+                    clip_bounds: Rectangle::with_size(Size::INFINITY),
+                }],
+                Rectangle::new(Point::ORIGIN, Size::new(50.0, 600.0)),
+                Transformation::translate(0.0, -scroll),
+            ));
+            layer
+        };
+
+        assert!(Layer::damage(&layer(2_000.0), &layer(2_000.0)).is_empty());
+        let damage = Layer::damage(&layer(2_000.0), &layer(2_100.0));
+        for y in [400.0, 300.0] {
+            assert!(
+                damage.iter().any(|region| region.contains(Point::new(38.0, y))),
+                "{y}: {damage:?}"
+            );
         }
     }
 }
