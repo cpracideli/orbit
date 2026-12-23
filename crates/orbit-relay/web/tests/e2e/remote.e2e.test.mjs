@@ -1032,6 +1032,47 @@ test("phone sees the queue, adds to it once and pauses it", { timeout: 60000 }, 
   }
 });
 
+test("a request that stopped halfway on a server waits for the person", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue", "server"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "awaiting_input" }];
+  relay.queue = {
+    seen: new Set(),
+    pause: "interrupted",
+    agents: [{ session_id: "session-1", workspace_id: "workspace-1", title: "Claude" }],
+    tasks: [
+      { id: 1, workspace_id: "workspace-1", text: "Troque a biblioteca de datas", state: "stopped", session_id: "session-1", started_at: 1 },
+      { id: 2, workspace_id: "workspace-1", text: "Escreva os testes da tela de login", state: "waiting" },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.getByText("Fila de pedidos (1)").waitFor();
+    await page.getByText("Parou no meio em Claude e não sai de novo sozinho.").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "fila-parado.png"), fullPage: true });
+    await page.getByRole("button", { name: "Copiar para o campo" }).click();
+    assert.equal(await page.getByRole("textbox", { name: "Pedido" }).inputValue(), "Troque a biblioteca de datas");
+    assert.equal(relay.received.some((message) => message.type === "queue_add"), false);
+    await page.getByRole("button", { name: "Tirar da fila" }).first().click();
+    await page.locator('[data-queue-drop="1"]').click();
+    await page.getByText("Parou no meio em Claude").waitFor({ state: "detached" });
+    assert.deepEqual(relay.queue.tasks.map((task) => task.id), [2]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
 test("phone comments on the diff and sends it to the agent once", { timeout: 60000 }, async () => {
   const relay = new MockRelay();
   relay.capabilities = ["queue"];
