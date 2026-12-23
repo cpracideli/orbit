@@ -2218,20 +2218,26 @@ impl GitView {
         let header = container(
             row![
                 Space::with_width(Length::Fixed(graph_w)),
-                caption(tr("Descrição"), tokens).width(Length::Fill),
+                caption(tr("Descrição"), tokens)
+                    .wrapping(Wrapping::None)
+                    .width(Length::Fill),
                 graph_filter,
                 container(
-                    text_input(
-                        tr("Filtrar por mensagem, autor ou hash"),
-                        &self.commit_filter
+                    container(
+                        text_input(
+                            tr("Filtrar por mensagem, autor ou hash"),
+                            &self.commit_filter
+                        )
+                        .on_input(Msg::CommitFilter)
+                        .padding([3, 8])
+                        .size(12)
+                        .font(tokens.font_regular())
+                        .style(theme::command_input_style)
                     )
-                    .on_input(Msg::CommitFilter)
-                    .padding([3, 8])
-                    .size(12)
-                    .font(tokens.font_regular())
-                    .style(theme::command_input_style)
+                    .max_width(240.0)
                 )
-                .width(Length::Fixed(240.0)),
+                .width(Length::Fill)
+                .align_x(Alignment::End),
                 Space::with_width(Length::Fixed(12.0)),
                 caption(tr("Autor"), tokens).width(Length::Fixed(170.0)),
                 caption("Commit", tokens).width(Length::Fixed(72.0)),
@@ -2526,8 +2532,11 @@ impl GitView {
                 trf("Alterações ({n})", &[("n", &files)])
             ),
             tab(DetailTab::Tree, tr("Árvore de arquivos").to_string()),
-            horizontal_space(),
-            actions,
+            // Numa janela estreita os botões passam para a linha de baixo.
+            container(actions.wrap())
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding([4, 0]),
         ]
         .spacing(2)
         .align_y(Alignment::Center)

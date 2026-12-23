@@ -58,16 +58,6 @@ pub struct SearchMatch {
     pub len_chars: usize,
 }
 
-/// Maximo de passos de "desfazer substituicao" guardados por arquivo.
-const MAX_REPLACE_UNDO: usize = 20;
-
-/// Buffer e cursor antes de uma substituicao, para `Ctrl+Z` desfazer de uma vez.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReplaceSnapshot {
-    text: String,
-    cursor: (usize, usize),
-}
-
 /// State of an open text file tab in Orbit's built-in editor.
 pub struct EditorDocument {
     pub id: FileId,
@@ -89,8 +79,7 @@ pub struct EditorDocument {
     pub replace_open: bool,
     pub replace_text: String,
     pub replace_input_id: text_input::Id,
-    /// Estados antes de cada substituicao; qualquer outra edicao esvazia a pilha.
-    replace_undo: Vec<ReplaceSnapshot>,
+    history: crate::text_undo::History,
     pub highlight_line: Option<usize>,
     pub status_notice: Option<String>,
     /// Last known vertical scroll offset of the editor viewport (px).
@@ -100,18 +89,18 @@ pub struct EditorDocument {
     /// `Some` quando o buffer é virtual (sem arquivo em disco): título exibido na aba.
     virtual_title: Option<String>,
     dirty: bool,
-    /// Desfazer da última colagem de URL que virou link Markdown.
-    link_paste_undo: Option<crate::markdown_paste::LinkPasteUndo>,
     /// Tamanho e data do arquivo no disco quando foi lido ou salvo pela última vez.
     disk_stamp: Option<DiskStamp>,
     /// O arquivo mudou fora do Orbit e a pessoa já foi avisada: o próximo salvar
     /// substitui a versão do disco.
     overwrite_armed: bool,
+    /// O arquivo foi apagado do disco com a aba aberta.
+    missing: bool,
 }
 
 /// Buffer do editor com todas as linhas de `text`. O `with_text` do iced ignora a ultima
 /// linha quando ela e vazia, e o arquivo perderia uma linha em branco a cada vez que abre.
-fn content_with_text(text: &str) -> text_editor::Content {
+pub(crate) fn content_with_text(text: &str) -> text_editor::Content {
     if text.ends_with('\n') {
         text_editor::Content::with_text(&format!("{text}\n"))
     } else {
@@ -229,16 +218,16 @@ impl EditorDocument {
             replace_open: false,
             replace_text: String::new(),
             replace_input_id: text_input::Id::unique(),
-            replace_undo: Vec::new(),
+            history: Default::default(),
             highlight_line: None,
             status_notice: None,
             viewport_y: 0.0,
             viewport_h: 0.0,
             virtual_title: None,
             dirty: false,
-            link_paste_undo: None,
             disk_stamp: None,
             overwrite_armed: false,
+            missing: false,
         };
         doc.saved_text = doc.serialize_text();
         doc
@@ -379,10 +368,8 @@ impl EditorDocument {
     /// Apply a `text_editor::Action`, keeping dirty state and search matches synchronized.
     pub fn perform(&mut self, action: text_editor::Action) {
         let is_edit = action.is_edit();
-        self.content.perform(action);
+        self.history.perform(&mut self.content, action);
         if is_edit {
-            self.replace_undo.clear();
-            self.link_paste_undo = None;
             self.after_edit();
         }
     }
@@ -390,21 +377,51 @@ impl EditorDocument {
     /// Cola `clipboard`; em Markdown, sobre uma seleção, uma URL vira `[texto](url)`.
     pub fn paste_text(&mut self, clipboard: &str) {
         let markdown = crate::markdown_paste::is_markdown_path(&self.path);
-        self.replace_undo.clear();
-        self.link_paste_undo = crate::markdown_paste::paste(&mut self.content, clipboard, markdown);
+        crate::markdown_paste::paste(&mut self.history, &mut self.content, clipboard, markdown);
         self.after_edit();
     }
 
-    /// Desfaz a colagem de link logo anterior. `false` quando não há o que desfazer.
-    pub fn undo_link_paste(&mut self) -> bool {
-        let Some(undo) = self.link_paste_undo.take() else {
-            return false;
-        };
-        if !crate::markdown_paste::undo(&mut self.content, &undo) {
-            return false;
+    /// Desfaz a última edição (escrita, colagem ou substituição). `false` sem nada a desfazer.
+    pub fn undo(&mut self) -> bool {
+        let done = self.history.undo(&mut self.content);
+        if done {
+            self.after_edit();
         }
-        self.after_edit();
-        true
+        done
+    }
+
+    /// Refaz a última edição desfeita.
+    pub fn redo(&mut self) -> bool {
+        let done = self.history.redo(&mut self.content);
+        if done {
+            self.after_edit();
+        }
+        done
+    }
+
+    /// `PageUp` e `PageDown`: anda uma tela. O editor fica dentro de uma rolagem e tem a
+    /// altura do arquivo, então a página do iced ia direto para uma das pontas.
+    pub fn move_page(&mut self, down: bool, select: bool, line_height_px: f32) {
+        let height = if self.viewport_h > 0.0 {
+            self.viewport_h
+        } else {
+            400.0
+        };
+        let motion = if down {
+            text_editor::Motion::Down
+        } else {
+            text_editor::Motion::Up
+        };
+        for _ in 0..((height / line_height_px) as usize)
+            .saturating_sub(1)
+            .max(1)
+        {
+            self.content.perform(if select {
+                text_editor::Action::Select(motion)
+            } else {
+                text_editor::Action::Move(motion)
+            });
+        }
     }
 
     fn after_edit(&mut self) {
@@ -442,6 +459,7 @@ impl EditorDocument {
         self.dirty = false;
         self.disk_stamp = DiskStamp::read(&self.path);
         self.overwrite_armed = false;
+        self.missing = false;
         // The status bar already shows a "Salvo" state badge; keep notices for other messages.
         self.status_notice = None;
         Ok(())
@@ -469,15 +487,21 @@ impl EditorDocument {
         }
     }
 
+    /// O arquivo da aba não está mais no disco; salvar cria de novo.
+    pub fn is_missing(&self) -> bool {
+        self.missing
+    }
+
     /// Recarrega o arquivo quando ele mudou fora do Orbit e a aba não tem alterações
     /// próprias. Devolve `true` quando o texto do buffer mudou.
     pub fn reload_if_changed_on_disk(&mut self, line_height_px: f32) -> bool {
-        if self.is_virtual() || self.dirty {
-            return false;
-        }
-        let Some(known) = self.disk_stamp else {
+        let Some(known) = self.disk_stamp.filter(|_| !self.is_virtual()) else {
             return false;
         };
+        self.missing = matches!(self.path.try_exists(), Ok(false));
+        if self.dirty {
+            return false;
+        }
         let Some(now) = DiskStamp::read(&self.path) else {
             return false;
         };
@@ -501,8 +525,7 @@ impl EditorDocument {
         self.line_ending = fresh.line_ending;
         self.trailing_newline = fresh.trailing_newline;
         self.saved_text = fresh.saved_text;
-        self.replace_undo.clear();
-        self.link_paste_undo = None;
+        self.history.clear();
         self.set_buffer(&text, cursor, line_height_px);
         self.highlight_line = None;
         self.viewport_y = viewport_y;
@@ -591,7 +614,9 @@ impl EditorDocument {
             }
         }
 
-        scroll_offset_for_line(target_line, line_height_px)
+        let offset = scroll_offset_for_line(target_line, line_height_px);
+        self.viewport_y = offset.y;
+        offset
     }
 
     /// Focus the current match (if any) without advancing the index.
@@ -673,18 +698,6 @@ impl EditorDocument {
             .join("\n")
     }
 
-    fn push_replace_undo(&mut self) {
-        self.link_paste_undo = None;
-        let snapshot = ReplaceSnapshot {
-            text: self.buffer_text(),
-            cursor: self.cursor_position(),
-        };
-        self.replace_undo.push(snapshot);
-        if self.replace_undo.len() > MAX_REPLACE_UNDO {
-            self.replace_undo.remove(0);
-        }
-    }
-
     /// Troca o buffer inteiro, poe o cursor em `cursor` e atualiza alterado e ocorrencias.
     fn set_buffer(
         &mut self,
@@ -706,10 +719,10 @@ impl EditorDocument {
     pub fn replace_current(&mut self, line_height_px: f32) -> Option<scrollable::AbsoluteOffset> {
         let idx = self.find_current?;
         let m = *self.find_matches.get(idx)?;
-        self.push_replace_undo();
         let text = self.buffer_text();
         let lines: Vec<&str> = text.split('\n').collect();
         let replaced = replace_matches(&lines, &[m], &self.replace_text).join("\n");
+        self.history.record_whole(&text, &replaced);
         let after_col = m.col_char + self.replace_text.chars().count();
         let offset = self.set_buffer(&replaced, (m.line, after_col), line_height_px);
         self.status_notice = None;
@@ -728,22 +741,14 @@ impl EditorDocument {
         if count == 0 {
             return 0;
         }
-        self.push_replace_undo();
         let cursor = self.cursor_position();
         let text = self.buffer_text();
         let lines: Vec<&str> = text.split('\n').collect();
         let replaced = replace_matches(&lines, &self.find_matches, &self.replace_text).join("\n");
+        self.history.record_whole(&text, &replaced);
         self.set_buffer(&replaced, cursor, line_height_px);
         self.status_notice = Some(replacement_count_label(count));
         count
-    }
-
-    /// Volta o buffer para antes da ultima substituicao, se nada foi editado depois dela.
-    pub fn undo_replace(&mut self, line_height_px: f32) -> Option<scrollable::AbsoluteOffset> {
-        let snapshot = self.replace_undo.pop()?;
-        let offset = self.set_buffer(&snapshot.text, snapshot.cursor, line_height_px);
-        self.status_notice = Some(tr("Substituição desfeita").to_string());
-        Some(offset)
     }
 
     /// Unique sorted 0-based line indices that contain at least one search match.
@@ -1134,7 +1139,21 @@ pub struct LineNumberGutter {
     pub line_height: f32,
     pub padding_top: f32,
     pub padding_bottom: f32,
+    /// Só estas linhas são desenhadas; o resto está fora da tela.
+    pub visible: std::ops::Range<usize>,
     pub tokens: ThemeTokens,
+}
+
+/// Linhas à mostra num editor rolado até `viewport_y`, com folga de uma tela para cada lado: a
+/// rolagem do iced chega aqui um quadro depois.
+pub fn visible_lines(
+    viewport_y: f32,
+    height: f32,
+    line_height: f32,
+    padding_top: f32,
+) -> std::ops::Range<usize> {
+    let line_at = |y: f32| ((y - padding_top) / line_height.max(1.0)).max(0.0) as usize;
+    line_at(viewport_y - height)..line_at(viewport_y + height * 2.0) + 1
 }
 
 impl LineNumberGutter {
@@ -1168,7 +1187,7 @@ impl<Message> canvas::Program<Message> for LineNumberGutter {
         let t = self.tokens;
 
         let lines = self.line_count.max(1);
-        for line_idx in 0..lines {
+        for line_idx in self.visible.start..self.visible.end.min(lines) {
             let y = self.padding_top + (line_idx as f32) * self.line_height;
             if y > bounds.height {
                 break;
@@ -1774,6 +1793,12 @@ mod tests {
     }
 
     #[test]
+    fn only_lines_near_the_screen_get_a_number() {
+        assert_eq!(visible_lines(0.0, 800.0, 20.0, 10.0), 0..80);
+        assert_eq!(visible_lines(10_010.0, 800.0, 20.0, 10.0), 460..581);
+    }
+
+    #[test]
     fn clean_tab_reloads_when_file_changes_on_disk_and_dirty_tab_waits() {
         let dir = temp_dir("disk-reload");
         let file = dir.join("main.py");
@@ -1796,6 +1821,13 @@ mod tests {
         assert!(!doc.reload_if_changed_on_disk(18.0));
         assert!(doc.is_dirty());
         assert!(doc.serialize_text().starts_with('#'));
+
+        // Apagado com a aba aberta: avisa, e salvar cria de novo.
+        fs::remove_file(&file).unwrap();
+        assert!(!doc.reload_if_changed_on_disk(18.0));
+        assert!(doc.is_missing());
+        doc.save().expect("save file");
+        assert!(!doc.is_missing() && file.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1900,11 +1932,11 @@ mod tests {
         assert!(doc.serialize_text().starts_with("total 0 = total\n"));
         assert!(doc.find_matches.is_empty());
 
-        assert!(doc.undo_replace(18.0).is_some());
+        assert!(doc.undo());
         assert_eq!(doc.serialize_text(), text);
         assert!(!doc.is_dirty());
         assert_eq!(doc.find_matches.len(), 40);
-        assert!(doc.undo_replace(18.0).is_none());
+        assert!(!doc.undo());
     }
 
     #[test]
@@ -1924,60 +1956,53 @@ mod tests {
         doc.replace_current(18.0);
         assert_eq!(doc.serialize_text(), "Foo bar\nbar\n");
         // Cada substituicao avulsa e um passo; dois desfazer voltam ao original.
-        doc.undo_replace(18.0);
-        doc.undo_replace(18.0);
+        doc.undo();
+        doc.undo();
         assert_eq!(doc.serialize_text(), "Foo foo\nfoo\n");
     }
 
     #[test]
-    fn typing_after_a_replace_drops_its_undo() {
+    fn undo_goes_back_through_typing_replace_and_paste() {
         use super::EditorDocument;
-        use iced::widget::text_editor::{Action, Edit};
-        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.txt"), "a a\n");
+        use iced::widget::text_editor::{Action, Edit, Motion};
+        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.md"), "docs aqui\n");
+        for _ in 0..4 {
+            doc.perform(Action::Select(Motion::Right));
+        }
+        doc.paste_text("https://x.io");
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
         doc.open_find();
-        doc.set_find_query("a".to_string());
-        doc.set_replace_text("b".to_string());
-        assert_eq!(doc.replace_all(18.0), 2);
-        doc.perform(Action::Edit(Edit::Insert('x')));
-        assert!(doc.undo_replace(18.0).is_none());
-        assert!(doc.serialize_text().contains('x'));
+        doc.set_find_query("aqui".to_string());
+        doc.set_replace_text("ali".to_string());
+        assert_eq!(doc.replace_all(18.0), 1);
+        doc.perform(Action::Move(Motion::DocumentEnd));
+        doc.perform(Action::Edit(Edit::Insert('!')));
+        assert!(doc.serialize_text().contains('!'));
+
+        assert!(doc.undo());
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) ali\n");
+        assert!(doc.undo());
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
+        assert!(doc.is_dirty());
+        assert!(doc.undo());
+        assert_eq!(doc.serialize_text(), "docs aqui\n");
+        assert!(!doc.is_dirty() && !doc.undo());
+        assert!(doc.redo() && doc.is_dirty());
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
     }
 
     #[test]
-    fn link_paste_and_replace_drop_each_others_undo() {
+    fn a_page_is_one_screen_and_not_the_whole_file() {
         use super::EditorDocument;
-        use iced::widget::text_editor::{Action, Motion};
-        let select_first_word = |doc: &mut EditorDocument| {
-            doc.content.perform(Action::Move(Motion::DocumentStart));
-            for _ in 0..4 {
-                doc.content.perform(Action::Select(Motion::Right));
-            }
-        };
-
-        // Substituir depois de colar um link: o Ctrl+Z volta a substituicao, nao a colagem.
-        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.md"), "docs aqui\n");
-        select_first_word(&mut doc);
-        doc.paste_text("https://x.io");
-        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
-        doc.open_find();
-        doc.set_find_query("aqui".to_string());
-        doc.set_replace_text("ali".to_string());
-        assert_eq!(doc.replace_all(18.0), 1);
-        assert!(!doc.undo_link_paste());
-        assert!(doc.undo_replace(18.0).is_some());
-        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
-
-        // Colar um link depois de substituir: o Ctrl+Z volta a colagem, nao a substituicao.
-        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.md"), "docs aqui\n");
-        doc.open_find();
-        doc.set_find_query("aqui".to_string());
-        doc.set_replace_text("ali".to_string());
-        assert_eq!(doc.replace_all(18.0), 1);
-        select_first_word(&mut doc);
-        doc.paste_text("https://x.io");
-        assert!(doc.undo_replace(18.0).is_none());
-        assert!(doc.undo_link_paste());
-        assert_eq!(doc.serialize_text(), "docs ali\n");
+        let text: String = (0..200).map(|i| format!("{i}\n")).collect();
+        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.txt"), &text);
+        doc.viewport_h = 400.0;
+        doc.move_page(true, false, 20.0);
+        doc.move_page(true, true, 20.0);
+        assert_eq!(doc.cursor_position().0, 38);
+        assert_eq!(doc.content.selection().map(|s| s.lines().count()), Some(19));
+        doc.move_page(false, true, 20.0);
+        assert_eq!(doc.cursor_position().0, 19);
     }
 
     #[test]

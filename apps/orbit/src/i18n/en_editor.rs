@@ -95,7 +95,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Não foi possível abrir {path}: {err}",
         "Could not open {path}: {err}",
     ),
-    ("Substituição desfeita", "Replacement undone"),
     ("{count} substituições", "{count} replacements"),
     ("{path} é um diretório", "{path} is a directory"),
     ("Ajustado", "Fitted"),
@@ -269,4 +268,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "{name} mudou fora do Orbit depois de aberto. Salve de novo para substituir a versão do disco.",
         "{name} changed outside Orbit after it was opened. Save again to replace the version on disk.",
     ),
+    ("Apagado do disco", "Deleted from disk"),
+    ("Salvar cria o arquivo de novo", "Saving creates the file again"),
 ];

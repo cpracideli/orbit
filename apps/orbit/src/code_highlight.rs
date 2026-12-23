@@ -29,6 +29,9 @@ static THEMES: LazyLock<Mutex<HashMap<Palette, &'static hl::Theme>>> =
 
 const LINES_PER_SNAPSHOT: usize = 50;
 
+/// Limite do cache de cores por pilha de escopos (um arquivo comum usa algumas centenas).
+const MAX_CACHED_COLORS: usize = 8192;
+
 /// Cores do destaque. Strings, numeros e comentarios vem do tema do Orbit; o resto segue o
 /// tom (claro ou escuro).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -312,6 +315,9 @@ pub struct Highlighter {
     /// Cores para os nomes que a gramatica deixa sem escopo (so em linguagens de codigo).
     names: Option<NameColors>,
     caches: Vec<(parsing::ParseState, ScopeStack)>,
+    /// Cor ja achada para cada pilha de escopos. Achar a cor testa todas as regras do tema, e
+    /// as pilhas se repetem no arquivo inteiro.
+    colors: HashMap<Vec<parsing::Scope>, Option<Color>>,
     current_line: usize,
 }
 
@@ -336,6 +342,7 @@ impl highlighter::Highlighter for Highlighter {
             highlighter: hl::Highlighter::new(theme_for(settings.palette)),
             names: NameColors::for_syntax(syntax, settings.palette),
             caches: vec![(parsing::ParseState::new(syntax), ScopeStack::new())],
+            colors: HashMap::new(),
             current_line: 0,
         }
     }
@@ -345,6 +352,7 @@ impl highlighter::Highlighter for Highlighter {
         self.highlighter = hl::Highlighter::new(theme_for(settings.palette));
         self.names = NameColors::for_syntax(self.syntax, settings.palette);
         self.caches = vec![(parsing::ParseState::new(self.syntax), ScopeStack::new())];
+        self.colors.clear();
         self.current_line = 0;
     }
 
@@ -381,6 +389,7 @@ impl highlighter::Highlighter for Highlighter {
         let set: &'static SyntaxSet = &SYNTAXES;
         let ops = parser.parse_line(line, set).unwrap_or_default();
         let highlighter = &self.highlighter;
+        let colors = &mut self.colors;
         let spans = ScopeRanges {
             ops,
             line_length: line.len(),
@@ -392,8 +401,17 @@ impl highlighter::Highlighter for Highlighter {
             if range.is_empty() {
                 return None;
             }
-            let style = highlighter.style_mod_for_stack(&stack.scopes);
-            let color = style.foreground.map(to_iced);
+            let color = match colors.get(&stack.scopes) {
+                Some(color) => *color,
+                None => {
+                    let style = highlighter.style_mod_for_stack(&stack.scopes);
+                    let color = style.foreground.map(to_iced);
+                    if colors.len() < MAX_CACHED_COLORS {
+                        colors.insert(stack.scopes.clone(), color);
+                    }
+                    color
+                }
+            };
             Some((range, Highlight(color)))
         });
         match self.names {

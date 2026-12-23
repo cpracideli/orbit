@@ -13,6 +13,7 @@ mod app;
 mod azure_panel;
 mod background;
 mod bang_command;
+mod behind;
 mod block_ai;
 mod block_filter;
 mod block_markdown;
@@ -75,6 +76,7 @@ mod snippet_runner;
 mod tab_switcher;
 mod tabs;
 mod terminal;
+mod text_undo;
 mod theme;
 mod theme_compare;
 mod theme_editor;
@@ -169,7 +171,7 @@ fn main() -> iced::Result {
             ]);
             app.sync_embedded_browser();
             app.track_tab_mru();
-            iced::Task::batch([task, app.reveal_active_tab()])
+            iced::Task::batch([task, app.reveal_active_tab(), app.keep_editor_place()])
         })
     };
     iced::daemon(OrbitApp::title, update, timed_view)

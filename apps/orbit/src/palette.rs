@@ -96,6 +96,7 @@ pub enum Command {
     ToggleProcesses,
     ToggleGit,
     OpenGitArea,
+    OpenOrchestrator,
     RenameTab,
     HistorySearch,
     AgentConversations,
@@ -813,6 +814,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Git",
         shortcut: Some("Ctrl+Shift+G"),
         keywords: "git status diff alteracoes mudancas changes branch ramo repositorio scm revisar revisao review aprovar descartar agente",
+    },
+    StaticCommand {
+        command: Command::OpenOrchestrator,
+        title: "Abrir Orquestrador",
+        category: "Agents",
+        shortcut: None,
+        keywords: "orquestrador orchestrator tarefa task planejar plan dividir etapas execucoes runs paralelo advisor",
     },
     StaticCommand {
         command: Command::OpenGitArea,

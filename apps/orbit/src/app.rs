@@ -14,6 +14,7 @@ mod bell;
 mod closed_tabs;
 mod conversations;
 mod detached;
+mod editor_place;
 mod env_settings;
 mod first_run;
 mod floating;
@@ -85,6 +86,7 @@ use crate::background::{
     build_theme_from_image_async, decode_background_image_async, BackgroundImageMessage,
     BackgroundImageState,
 };
+use crate::behind::behind;
 use crate::block_ai::{self, BlockAi};
 use crate::block_filter;
 use crate::browser::{BrowserRoute, BrowserState, NativeBrowser, WEBVIEW2_MISSING_NOTICE};
@@ -810,6 +812,11 @@ pub enum Message {
     GlyphFontFound,
     /// Confere se o arquivo da aba ativa mudou fora do Orbit (agente, Git, outro editor).
     EditorDiskTick,
+    /// Clique no vazio abaixo do texto do editor.
+    EditorPressBelow(FileId),
+    /// Branch da pasta do workspace, lida do disco de tempos em tempos.
+    WorkspaceBranch(WorkspaceId, Option<String>),
+    WorkspaceBranchTick,
     /// Sincroniza texto com o LSP (debounce) e atualiza diagnosticos.
     LspTick,
     LspToggleList,
@@ -981,7 +988,13 @@ pub enum Message {
     EditorReplaceOne,
     EditorReplaceAll,
     /// `Ctrl+Z`: desfaz a ultima colagem de link ou substituicao, se nada foi editado depois.
-    EditorUndoReplace,
+    /// `Ctrl+Z` (`false`) ou `Ctrl+Shift+Z`/`Ctrl+Y` (`true`) no arquivo aberto.
+    EditorUndo(bool),
+    /// `PageUp`/`PageDown` no arquivo aberto.
+    EditorPage {
+        down: bool,
+        select: bool,
+    },
     DirtyCloseSaveAndProceed,
     DirtyCloseDiscardAndProceed,
     DirtyCloseCancel,
@@ -1079,11 +1092,12 @@ pub enum Message {
     /// `Ctrl+V` no editor de notas: lê o clipboard e cola (URL sobre seleção vira link).
     NotesPaste,
     NotesPasteText(Option<String>),
-    NotesUndoLinkPaste,
+    NotesUndo(bool),
     /// `Ctrl+V` num arquivo Markdown do editor nativo.
     EditorPaste(FileId),
     EditorPasteText(FileId, Option<String>),
     ComposerAction(text_editor::Action),
+    ComposerUndo(bool),
     ComposerSend,
     ComposerClose,
     /// Comando `!` do compositor do agente terminou: (sessao, execucao, resultado).
@@ -1358,6 +1372,7 @@ pub struct OrbitApp {
     tab_mru: MruOrder,
     /// Aba que a fileira de abas mostrou por último (`app/tab_reveal.rs`).
     revealed_tab: Option<tab_reveal::Revealed>,
+    editor_place: editor_place::EditorPlace,
     tab_switcher: TabSwitcher,
     host: SessionHost,
     api: api::ApiState,
@@ -1951,6 +1966,7 @@ impl OrbitApp {
             modifiers: keyboard::Modifiers::empty(),
             tab_mru: MruOrder::default(),
             revealed_tab: None,
+            editor_place: Default::default(),
             tab_switcher: TabSwitcher::default(),
             host: SessionHost::new(),
             api: api::ApiState::default(),
@@ -2356,6 +2372,8 @@ impl OrbitApp {
             theme_watch_sub,
             config_watch_sub,
             glyph_font_sub,
+            // `git checkout` no terminal, num agente ou em outro programa.
+            iced::time::every(StdDuration::from_secs(2)).map(|_| Message::WorkspaceBranchTick),
         ];
         if self.active_file_id().is_some() {
             subs.push(
@@ -3457,6 +3475,23 @@ impl OrbitApp {
                     self.sync_active_theme_live();
                 }
             }
+            Message::EditorPressBelow(id) => {
+                if let Some(doc) = self.editors.get_mut(&id) {
+                    doc.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                }
+                return focus_code_editor();
+            }
+            Message::WorkspaceBranchTick => {
+                if let Some((id, cwd)) = self.active_workspace().map(|w| (w.id, w.cwd.clone())) {
+                    return Task::perform(
+                        crate::git_panel::run_blocking(move || detect_git_branch_in_dir(&cwd)),
+                        move |branch| Message::WorkspaceBranch(id, branch.flatten()),
+                    );
+                }
+            }
+            Message::WorkspaceBranch(id, branch) => {
+                self.workspace_git_branches.insert(id, branch);
+            }
             Message::EditorDiskTick => {
                 let lh = self.editor_line_height();
                 if let Some(id) = self.active_file_id() {
@@ -4312,15 +4347,26 @@ impl OrbitApp {
                         }))
                 });
             }
-            Message::EditorUndoReplace => {
-                // A ultima colagem de link e a ultima substituicao nunca convivem (cada uma
-                // limpa a outra), entao um so `Ctrl+Z` serve as duas.
+            Message::EditorUndo(redo) => {
+                return self.editor_replace_step(|doc, lh| {
+                    let done = if redo { doc.redo() } else { doc.undo() };
+                    done.then(|| {
+                        doc.cursor_scroll_adjustment(lh, EDITOR_PADDING_TOP)
+                            .unwrap_or(scrollable::AbsoluteOffset {
+                                x: 0.0,
+                                y: doc.viewport_y,
+                            })
+                    })
+                });
+            }
+            Message::EditorPage { down, select } => {
+                let lh = self.editor_line_height();
                 if let Some(doc) = self.active_editor_mut() {
-                    if doc.undo_link_paste() {
-                        return Task::none();
+                    doc.move_page(down, select, lh);
+                    if let Some(offset) = doc.cursor_scroll_adjustment(lh, EDITOR_PADDING_TOP) {
+                        return scrollable::scroll_to(doc.scroll_id.clone(), offset);
                     }
                 }
-                return self.editor_replace_step(|doc, lh| doc.undo_replace(lh));
             }
             Message::DirtyCloseSaveAndProceed => {
                 return self.resolve_dirty_close(true);
@@ -4751,9 +4797,7 @@ impl OrbitApp {
             Message::NotesPaste => return iced::clipboard::read().map(Message::NotesPasteText),
             Message::NotesPasteText(Some(text)) => self.notes.paste_text(&text),
             Message::NotesPasteText(None) => {}
-            Message::NotesUndoLinkPaste => {
-                self.notes.undo_link_paste();
-            }
+            Message::NotesUndo(redo) => self.notes.undo(redo),
             Message::EditorPaste(file_id) => {
                 return iced::clipboard::read()
                     .map(move |text| Message::EditorPasteText(file_id, text));
@@ -5081,6 +5125,7 @@ impl OrbitApp {
             Message::ComposerAction(action) => {
                 self.composer.perform(action);
             }
+            Message::ComposerUndo(redo) => self.composer.undo(redo),
             Message::ComposerVim(command) => {
                 self.composer.vim.apply(command);
                 if command == composer_vim::VimCommand::Paste {
@@ -5933,21 +5978,22 @@ impl OrbitApp {
                     .into();
             }
         }
-        if let Some(floating) = self.view_floating_panel() {
-            base = stack![base, floating]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into();
-        }
-        if !self.window_maximized {
-            base = stack![
-                base,
-                window_chrome::resize_overlay(Message::WindowResizeStart)
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-        }
+        // As mesmas camadas sempre, vazias ou não: uma a mais ou a menos recria tudo o que está
+        // embaixo e perde a rolagem do editor, das listas e das abas.
+        let empty = || Element::from(Space::new(Length::Shrink, Length::Shrink));
+        let resize = if self.window_maximized {
+            empty()
+        } else {
+            window_chrome::resize_overlay(Message::WindowResizeStart)
+        };
+        let base: Element<'_, Message> = stack![
+            base,
+            self.view_floating_panel().unwrap_or_else(empty),
+            resize
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
 
         if let Some(list) = self.view_tab_switcher() {
             // Sobreposicao central sem escurecer o fundo nem mexer no layout.
@@ -5956,7 +6002,7 @@ impl OrbitApp {
                 .height(Length::Fill)
                 .center_x(Length::Fill)
                 .center_y(Length::Fill);
-            return stack![base, overlay]
+            return stack![behind(base), overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into();
@@ -5981,7 +6027,7 @@ impl OrbitApp {
                     bottom: 24.0,
                     left: 24.0,
                 });
-            return stack![base, backdrop, overlay]
+            return stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into();
@@ -6005,7 +6051,7 @@ impl OrbitApp {
                     bottom: 24.0,
                     left: 24.0,
                 });
-            return stack![base, backdrop, overlay]
+            return stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into();
@@ -6029,7 +6075,7 @@ impl OrbitApp {
                     bottom: 24.0,
                     left: 24.0,
                 });
-            return stack![base, backdrop, overlay]
+            return stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into();
@@ -6055,7 +6101,7 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6085,7 +6131,7 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6109,7 +6155,7 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6139,7 +6185,7 @@ impl OrbitApp {
                     bottom: 48.0,
                     left: 24.0,
                 });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6163,7 +6209,7 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6186,7 +6232,7 @@ impl OrbitApp {
                         bottom: 40.0,
                         left: 24.0,
                     });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6218,7 +6264,7 @@ impl OrbitApp {
                         bottom: 40.0,
                         left: 24.0,
                     });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6243,7 +6289,7 @@ impl OrbitApp {
                         left: 24.0,
                     });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6273,7 +6319,7 @@ impl OrbitApp {
                         bottom: 40.0,
                         left: 24.0,
                     });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6304,7 +6350,7 @@ impl OrbitApp {
                 bottom: 40.0,
                 left: 24.0,
             });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6336,7 +6382,7 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6366,7 +6412,7 @@ impl OrbitApp {
                         bottom: 40.0,
                         left: 24.0,
                     });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6394,7 +6440,7 @@ impl OrbitApp {
                 bottom: 24.0,
                 left: 24.0,
             });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6424,7 +6470,7 @@ impl OrbitApp {
                         bottom: 24.0,
                         left: 24.0,
                     });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6452,7 +6498,7 @@ impl OrbitApp {
                 bottom: 24.0,
                 left: 24.0,
             });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6481,7 +6527,7 @@ impl OrbitApp {
                 bottom: 24.0,
                 left: 24.0,
             });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6510,7 +6556,7 @@ impl OrbitApp {
                 bottom: 24.0,
                 left: 24.0,
             });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6540,7 +6586,7 @@ impl OrbitApp {
                         bottom: 24.0,
                         left: 24.0,
                     });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6570,7 +6616,7 @@ impl OrbitApp {
                         bottom: 24.0,
                         left: 24.0,
                     });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6600,7 +6646,7 @@ impl OrbitApp {
                         bottom: 24.0,
                         left: 24.0,
                     });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6624,7 +6670,7 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6648,7 +6694,7 @@ impl OrbitApp {
                     bottom: 24.0,
                     left: 24.0,
                 });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6672,7 +6718,7 @@ impl OrbitApp {
                     bottom: 24.0,
                     left: 24.0,
                 });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6704,7 +6750,7 @@ impl OrbitApp {
                         bottom: STATUS_BAR_HEIGHT + 6.0,
                         left: 12.0,
                     });
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6728,7 +6774,7 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6752,7 +6798,7 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -6776,12 +6822,12 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
-            stack![base, backdrop, overlay]
+            stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
         } else {
-            base
+            stack![base].width(Length::Fill).height(Length::Fill).into()
         }
     }
 
@@ -7052,20 +7098,6 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let active_session = self.active_session_id();
         let can_remove_ws = self.workspaces.len() > 1;
-        let header = row![
-            text("WORKSPACES")
-                .size(10)
-                .font(tokens.font_semibold())
-                .color(tokens.text_muted),
-            horizontal_space(),
-            button(icons::icon(Icon::Sidebar, 14.0, tokens.text_muted))
-                .padding([4, 6])
-                .style(theme::icon_ghost_button)
-                .on_press(Message::Shortcut(AppShortcut::ToggleSidebar)),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
         let mut ws_list = column![].spacing(4);
         for ws in &self.workspaces {
             let active = ws.id == self.active_workspace;
@@ -7141,9 +7173,13 @@ impl OrbitApp {
                 13.0,
                 tokens.text_muted,
             ))
-            .padding([3, 4])
+            .padding([4, 6])
             .style(theme::icon_ghost_button)
             .on_press(Message::ToggleNewWorkspaceForm),
+            button(icons::icon(Icon::Sidebar, 14.0, tokens.text_muted))
+                .padding([4, 6])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::Shortcut(AppShortcut::ToggleSidebar)),
         ]
         .align_y(Alignment::Center);
 
@@ -7562,8 +7598,6 @@ impl OrbitApp {
         }
 
         let content = column![
-            header,
-            horizontal_rule(1).style(theme::subtle_rule),
             workspace_section,
             horizontal_rule(1).style(theme::subtle_rule),
             sessions_header,
@@ -10110,28 +10144,26 @@ impl OrbitApp {
             overlay = overlay.push(mouse_area(cards).interaction(iced::mouse::Interaction::Idle));
         }
         overlay = overlay.push(vertical_space());
-        if self.active_file_id().is_none() {
-            if let Some(notice) = self.block_notice.as_deref() {
-                let tokens = self.active_tokens;
-                overlay = overlay.push(
-                    row![
-                        horizontal_space(),
-                        mouse_area(
-                            container(
-                                ui_text(notice, tokens)
-                                    .size(12)
-                                    .color(tokens.text_muted)
-                                    .wrapping(Wrapping::None),
-                            )
-                            .padding([6, 14])
-                            .style(theme::editor_find_bar),
+        if let Some(notice) = self.block_notice.as_deref() {
+            let tokens = self.active_tokens;
+            overlay = overlay.push(
+                row![
+                    horizontal_space(),
+                    mouse_area(
+                        container(
+                            ui_text(notice, tokens)
+                                .size(12)
+                                .color(tokens.text_muted)
+                                .wrapping(Wrapping::None),
                         )
-                        .interaction(iced::mouse::Interaction::Pointer)
-                        .on_press(Message::NoticeDismiss),
-                    ]
-                    .width(Length::Fill),
-                );
-            }
+                        .padding([6, 14])
+                        .style(theme::editor_find_bar),
+                    )
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .on_press(Message::NoticeDismiss),
+                ]
+                .width(Length::Fill),
+            );
         }
 
         pane_col = pane_col.push(
@@ -11488,6 +11520,39 @@ impl OrbitApp {
         )
     }
 
+    /// Pergunta, na faixa abaixo do cabeçalho, se a análise de código pode rodar na pasta.
+    fn view_editor_trust_strip(&self, doc: &EditorDocument) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        self.lsp_trust_pending
+            .as_ref()
+            .filter(|root| doc.path.starts_with(root))?;
+        LspLanguage::from_path(&doc.path)?;
+        let action = |label: &'static str, msg: Message| {
+            button(ui_text(label, tokens).size(12).wrapping(Wrapping::None))
+                .padding([4, 10])
+                .style(theme::secondary_button)
+                .on_press(msg)
+        };
+        Some(editor_strip(
+            row![
+                column![
+                    ui_text(tr("Ligar a análise de código nesta pasta?"), tokens).size(12),
+                    ui_text(
+                        tr("O servidor de linguagem roda código do projeto (build.rs, macros). Confie só em pastas que você conhece."),
+                        tokens,
+                    )
+                    .size(11)
+                    .color(tokens.text_muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                action(tr("Confiar"), Message::LspTrustFolder),
+                action(tr("Agora não"), Message::LspTrustDismiss),
+            ],
+            tokens,
+        ))
+    }
+
     fn view_pane_header(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let ws = self.active_workspace();
@@ -11537,30 +11602,6 @@ impl OrbitApp {
                 .spacing(bar_spacing)
                 .align_y(Alignment::Center);
 
-            if let Some(ref notice) = doc.status_notice {
-                bar_row = bar_row.push(
-                    container(
-                        text(notice.as_str())
-                            .size(10)
-                            .font(tokens.font_medium())
-                            .wrapping(Wrapping::None),
-                    )
-                    .padding([3, 8])
-                    .style(theme::status_badge(tokens.success)),
-                );
-            } else if let Some(ref notice) = self.block_notice {
-                bar_row = bar_row.push(
-                    container(
-                        text(notice.as_str())
-                            .size(10)
-                            .font(tokens.font_medium())
-                            .wrapping(Wrapping::None),
-                    )
-                    .padding([3, 8])
-                    .style(theme::status_badge(tokens.warning)),
-                );
-            }
-
             let meta_text = |label: String| {
                 text(label)
                     .size(12)
@@ -11568,11 +11609,11 @@ impl OrbitApp {
                     .color(tokens.text_muted)
                     .wrapping(Wrapping::None)
             };
-            if main_pane >= 560.0 {
+            if main_pane >= 760.0 {
                 if let Some(blame) = self.git_blame.line(&doc.path, line0) {
                     let label = truncate_single_line(
                         &git_blame::blame_label(blame, git_blame::now_unix()),
-                        if main_pane >= 900.0 { 64 } else { 36 },
+                        if main_pane >= 1200.0 { 64 } else { 36 },
                     );
                     let label = meta_text(label);
                     bar_row = bar_row.push(if blame.is_uncommitted() {
@@ -11623,7 +11664,22 @@ impl OrbitApp {
                     .map(|e| e.map(Message::Remote)),
             );
 
-            if dirty {
+            if doc.is_missing() {
+                bar_row = bar_row.push(tooltip(
+                    container(
+                        text(tr("Apagado do disco"))
+                            .size(11)
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([3, 8])
+                    .style(theme::status_badge(tokens.danger)),
+                    container(ui_text(tr("Salvar cria o arquivo de novo"), tokens).size(11))
+                        .padding([4, 8])
+                        .style(theme::tooltip_box),
+                    tooltip::Position::Bottom,
+                ));
+            } else if dirty {
                 bar_row = bar_row.push(
                     container(
                         text(tr("• Modificado"))
@@ -11675,48 +11731,6 @@ impl OrbitApp {
                 );
             }
 
-            if self
-                .lsp_trust_pending
-                .as_ref()
-                .is_some_and(|root| doc.path.starts_with(root))
-            {
-                bar_row = bar_row
-                    .push(
-                        tooltip(
-                            ui_text(tr("Ligar a análise de código nesta pasta?"), tokens)
-                                .size(11)
-                                .wrapping(Wrapping::None),
-                            container(
-                                ui_text(
-                                    tr("O servidor de linguagem roda código do projeto (build.rs, macros). Confie só em pastas que você conhece."),
-                                    tokens,
-                                )
-                                .size(11),
-                            )
-                            .padding([4, 8])
-                            .max_width(320.0)
-                            .style(theme::tooltip_box),
-                            tooltip::Position::Bottom,
-                        ),
-                    )
-                    .push(
-                        button(ui_text(tr("Confiar"), tokens).size(11).wrapping(Wrapping::None))
-                            .padding(find_pad)
-                            .style(theme::secondary_button)
-                            .on_press(Message::LspTrustFolder),
-                    )
-                    .push(
-                        button(
-                            ui_text(tr("Agora não"), tokens)
-                                .size(11)
-                                .wrapping(Wrapping::None),
-                        )
-                        .padding(find_pad)
-                        .style(theme::secondary_button)
-                        .on_press(Message::LspTrustDismiss),
-                    );
-            }
-
             bar_row = bar_row
                 .push(
                     button(
@@ -11762,11 +11776,18 @@ impl OrbitApp {
                     .on_press(Message::EditorSaveActive),
                 );
 
-            return container(bar_row)
+            let mut header = column![container(bar_row)
                 .padding(bar_padding)
                 .width(Length::Fill)
-                .style(theme::topbar_container)
-                .into();
+                .style(theme::topbar_container)];
+            if let Some(notice) = doc.status_notice.as_deref() {
+                header = header.push(editor_strip(
+                    row![ui_text(notice, tokens).size(12).width(Length::Fill)],
+                    tokens,
+                ));
+            }
+            header = header.push_maybe(self.view_editor_trust_strip(doc));
+            return header.into();
         }
 
         let active_session_id = self.active_session_id();
@@ -12794,6 +12815,13 @@ impl OrbitApp {
             line_height: line_height_px,
             padding_top,
             padding_bottom,
+            // A altura da janela sobra: o editor nunca é mais alto que ela.
+            visible: crate::editor::visible_lines(
+                doc.viewport_y,
+                self.window_size.height,
+                line_height_px,
+                padding_top,
+            ),
             tokens,
         }
         .into_element();
@@ -12870,16 +12898,36 @@ impl OrbitApp {
             stack![band, editor_widget, overlay].into()
         };
 
-        let editor_scroll = scrollable(
-            row![gutter, editor_layers]
-                .width(Length::Fill)
-                .align_y(Alignment::Start),
-        )
-        .id(doc.scroll_id.clone())
-        .on_scroll(move |viewport| Message::EditorScrolled(file_id, viewport))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(theme::subtle_scrollbar);
+        let text_height = editor_content_height(
+            doc.line_count(),
+            line_height_px,
+            padding_top,
+            padding_bottom,
+        );
+        let editor_scroll = stack![
+            scrollable(
+                row![gutter, editor_layers]
+                    .width(Length::Fill)
+                    .align_y(Alignment::Start),
+            )
+            .id(doc.scroll_id.clone())
+            .on_scroll(move |viewport| Message::EditorScrolled(file_id, viewport))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::subtle_scrollbar),
+            // O vazio abaixo do texto fica fora do editor do iced: clicar nele tirava o foco e o
+            // que se digitava depois se perdia.
+            column![
+                Space::with_height(Length::Fixed(text_height)),
+                mouse_area(
+                    container(horizontal_space())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                )
+                .interaction(iced::mouse::Interaction::Text)
+                .on_press(Message::EditorPressBelow(file_id)),
+            ],
+        ];
 
         let mut col = column![].width(Length::Fill).height(Length::Fill);
 
@@ -16599,6 +16647,12 @@ impl OrbitApp {
                 }
             }
             Command::RenameTab => return self.start_tab_rename(),
+            Command::OpenOrchestrator => {
+                if self.active_activity == ActivityItem::Orchestrator {
+                    return Task::none();
+                }
+                return self.handle_activity_select(ActivityItem::Orchestrator);
+            }
             Command::OpenGitArea => {
                 if self.active_activity == ActivityItem::Git && self.git_tab_active() {
                     return Task::none();
@@ -22035,6 +22089,11 @@ impl OrbitApp {
                     self.explorer.refresh_git_status();
                 }
             }
+            // O aviso de arquivo mudado no disco já fica na faixa abaixo do cabeçalho.
+            Err(err)
+                if self
+                    .active_editor()
+                    .is_some_and(|d| d.status_notice.as_deref() == Some(err.as_str())) => {}
             Err(err) => self.block_notice = Some(err),
         }
         Task::none()
@@ -23196,9 +23255,7 @@ impl OrbitApp {
         let body = column![
             header,
             horizontal_rule(1).style(theme::subtle_rule),
-            scrollable(links_list)
-                .height(Length::Fixed(165.0))
-                .style(theme::subtle_scrollbar),
+            container(scrollable(links_list).style(theme::subtle_scrollbar)).max_height(165.0),
             container(form_section)
                 .padding(12)
                 .width(Length::Fill)
@@ -25510,44 +25567,106 @@ fn listen_project_links_events(
     }
 }
 
+/// Faixa abaixo do cabeçalho do editor. Avisos e perguntas ficam nela: dentro do cabeçalho
+/// eles espremiam o nome do arquivo e escondiam o botão de salvar.
+fn editor_strip<'a>(
+    content: iced::widget::Row<'a, Message>,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    container(content.spacing(8).align_y(Alignment::Center))
+        .padding([6, 14])
+        .width(Length::Fill)
+        .style(theme::status_badge(tokens.warning))
+        .into()
+}
+
 /// Focus the visible code editor.
 ///
 /// Iced 0.13's `text_editor` has no widget `Id`, so this operation focuses the first
-/// focusable widget without an id (only the editor qualifies: every `text_input` in Orbit
-/// carries an explicit id) and unfocuses everything else.
+/// focusable widget without an id that is not a `text_input`, and unfocuses everything else.
 /// Campo de edicao inline do titulo da aba.
 const TAB_RENAME_INPUT_ID: &str = "orbit-tab-rename";
 
 fn focus_code_editor() -> Task<Message> {
-    struct FocusAnonymous {
-        done: bool,
+    iced::advanced::widget::operate(FindEditor::default())
+}
+
+/// Procura o primeiro campo sem id que não é um `text_input`: os filtros da lateral do Git
+/// também não têm id e vêm antes do editor na tela.
+#[derive(Default)]
+struct FindEditor {
+    seen: usize,
+    candidate: Option<usize>,
+}
+
+impl<T> iced::advanced::widget::Operation<T> for FindEditor {
+    fn container(
+        &mut self,
+        _id: Option<&iced::advanced::widget::Id>,
+        _bounds: iced::Rectangle,
+        operate_on_children: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<T>),
+    ) {
+        operate_on_children(self);
     }
 
-    impl<T> iced::advanced::widget::Operation<T> for FocusAnonymous {
-        fn container(
-            &mut self,
-            _id: Option<&iced::advanced::widget::Id>,
-            _bounds: iced::Rectangle,
-            operate_on_children: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<T>),
-        ) {
-            operate_on_children(self);
+    fn focusable(
+        &mut self,
+        _state: &mut dyn iced::advanced::widget::operation::Focusable,
+        id: Option<&iced::advanced::widget::Id>,
+    ) {
+        if id.is_none() && self.candidate.is_none() {
+            self.candidate = Some(self.seen);
         }
+        self.seen += 1;
+    }
 
-        fn focusable(
-            &mut self,
-            state: &mut dyn iced::advanced::widget::operation::Focusable,
-            id: Option<&iced::advanced::widget::Id>,
-        ) {
-            if id.is_none() && !self.done {
-                state.focus();
-                self.done = true;
-            } else {
-                state.unfocus();
-            }
+    /// Um `text_input` se apresenta como focável e, logo em seguida, por aqui.
+    fn text_input(
+        &mut self,
+        _state: &mut dyn iced::advanced::widget::operation::TextInput,
+        _id: Option<&iced::advanced::widget::Id>,
+    ) {
+        if self.candidate.is_some_and(|at| at + 1 == self.seen) {
+            self.candidate = None;
         }
     }
 
-    iced::advanced::widget::operate(FocusAnonymous { done: false })
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<T> {
+        iced::advanced::widget::operation::Outcome::Chain(Box::new(FocusAt {
+            seen: 0,
+            target: self.candidate,
+        }))
+    }
+}
+
+/// Foca o campo de número `target` e tira o foco dos outros.
+struct FocusAt {
+    seen: usize,
+    target: Option<usize>,
+}
+
+impl<T> iced::advanced::widget::Operation<T> for FocusAt {
+    fn container(
+        &mut self,
+        _id: Option<&iced::advanced::widget::Id>,
+        _bounds: iced::Rectangle,
+        operate_on_children: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<T>),
+    ) {
+        operate_on_children(self);
+    }
+
+    fn focusable(
+        &mut self,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+        _id: Option<&iced::advanced::widget::Id>,
+    ) {
+        if self.target == Some(self.seen) {
+            state.focus();
+        } else {
+            state.unfocus();
+        }
+        self.seen += 1;
+    }
 }
 
 /// Index workspace files on a background thread so the UI stays responsive.
@@ -25563,12 +25682,19 @@ async fn index_workspace_files(root: PathBuf) -> (PathBuf, Vec<WorkspaceFileEntr
 
 /// Key bindings for the code editor: app shortcuts (Ctrl+S, Ctrl+F, Ctrl+W, Ctrl+P, ...)
 /// are left to the global listener, and Tab inserts four spaces.
-/// `Ctrl+Z` (`Cmd+Z` no macOS) sem Shift nem Alt.
-fn is_undo_press(key: &Key, modifiers: keyboard::Modifiers) -> bool {
-    (modifiers.control() || modifiers.command())
-        && !modifiers.shift()
-        && !modifiers.alt()
-        && matches!(key.as_ref(), Key::Character(c) if c.eq_ignore_ascii_case("z"))
+/// `Some(false)` para desfazer (`Ctrl+Z`), `Some(true)` para refazer (`Ctrl+Shift+Z` ou
+/// `Ctrl+Y`); no macOS, com `Cmd`.
+fn undo_press(key: &Key, modifiers: keyboard::Modifiers) -> Option<bool> {
+    if !(modifiers.control() || modifiers.command()) || modifiers.alt() {
+        return None;
+    }
+    let Key::Character(c) = key.as_ref() else {
+        return None;
+    };
+    if c.eq_ignore_ascii_case("z") {
+        return Some(modifiers.shift());
+    }
+    (c.eq_ignore_ascii_case("y") && !modifiers.shift()).then_some(true)
 }
 
 /// Com a busca aberta, o `Ctrl+Z` fica com o listener da barra (que tambem cobre os campos
@@ -25592,8 +25718,14 @@ fn editor_key_binding(
     {
         return None;
     }
-    if is_undo_press(&press.key, press.modifiers) {
-        return (!find_open).then_some(text_editor::Binding::Custom(Message::EditorUndoReplace));
+    if let Some(redo) = undo_press(&press.key, press.modifiers) {
+        return (!find_open).then_some(text_editor::Binding::Custom(Message::EditorUndo(redo)));
+    }
+    if let Key::Named(page @ (Named::PageUp | Named::PageDown)) = press.key.as_ref() {
+        return Some(text_editor::Binding::Custom(Message::EditorPage {
+            down: page == Named::PageDown,
+            select: press.modifiers.shift(),
+        }));
     }
     if let Key::Named(Named::Tab) = press.key.as_ref() {
         if press.modifiers.is_empty() {
@@ -25616,8 +25748,8 @@ fn notes_editor_key_binding(press: text_editor::KeyPress) -> Option<text_editor:
     if crate::markdown_paste::is_link_paste_press(&press) {
         return Some(text_editor::Binding::Custom(Message::NotesPaste));
     }
-    if crate::markdown_paste::is_undo_press(&press) {
-        return Some(text_editor::Binding::Custom(Message::NotesUndoLinkPaste));
+    if let Some(redo) = undo_press(&press.key, press.modifiers) {
+        return Some(text_editor::Binding::Custom(Message::NotesUndo(redo)));
     }
     text_editor::Binding::from_key_press(press)
 }
@@ -25650,6 +25782,10 @@ fn composer_key_binding(
         }
         Key::Named(Named::Insert) if press.modifiers.shift() => {
             return custom(Message::ComposerPaste);
+        }
+        _ if undo_press(&press.key, press.modifiers).is_some() => {
+            let redo = undo_press(&press.key, press.modifiers).unwrap_or_default();
+            return custom(Message::ComposerUndo(redo));
         }
         Key::Named(Named::ArrowDown) if list_open => {
             return custom(Message::ComposerSuggestionNext)
@@ -25941,10 +26077,9 @@ fn listen_editor_find_events(
             match key {
                 Key::Named(Named::Escape) => Some(Message::EditorCloseFind),
                 // Com a busca aberta, o editor deixa o `Ctrl+Z` para ca (ver `editor_key_binding`).
-                _ if is_undo_press(&key, modifiers) => Some(Message::EditorUndoReplace),
                 Key::Named(Named::F3) if modifiers.shift() => Some(Message::EditorFindPrev),
                 Key::Named(Named::F3) => Some(Message::EditorFindNext),
-                _ => None,
+                _ => undo_press(&key, modifiers).map(Message::EditorUndo),
             }
         }
         _ => None,
@@ -26850,6 +26985,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::ToggleBrowser => Icon::Globe,
         Command::ToggleGit | Command::ToggleGitBlame => Icon::GitBranch,
         Command::OpenGitArea => Icon::GitCommit,
+        Command::OpenOrchestrator => Icon::GitFork,
         Command::ToggleExplorer => Icon::FolderTree,
         _ => return None,
     })
@@ -27633,15 +27769,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn undo_press_is_plain_ctrl_z() {
+    fn undo_and_redo_keys() {
         let z = Key::Character("z".into());
+        let y = Key::Character("y".into());
         let ctrl = keyboard::Modifiers::CTRL;
-        assert!(is_undo_press(&z, ctrl));
-        assert!(is_undo_press(&Key::Character("Z".into()), ctrl));
-        assert!(!is_undo_press(&z, ctrl | keyboard::Modifiers::SHIFT));
-        assert!(!is_undo_press(&z, ctrl | keyboard::Modifiers::ALT));
-        assert!(!is_undo_press(&z, keyboard::Modifiers::default()));
-        assert!(!is_undo_press(&Key::Character("y".into()), ctrl));
+        let shift = keyboard::Modifiers::SHIFT;
+        assert_eq!(undo_press(&z, ctrl), Some(false));
+        assert_eq!(undo_press(&Key::Character("Z".into()), ctrl), Some(false));
+        assert_eq!(undo_press(&z, ctrl | shift), Some(true));
+        assert_eq!(undo_press(&y, ctrl), Some(true));
+        assert_eq!(undo_press(&y, ctrl | shift), None);
+        assert_eq!(undo_press(&z, ctrl | keyboard::Modifiers::ALT), None);
+        assert_eq!(undo_press(&z, keyboard::Modifiers::default()), None);
     }
 
     #[test]
