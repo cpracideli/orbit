@@ -5,6 +5,7 @@ completa isso sozinho quando você:
 
 - abre um agente com **Isolar em worktree** ligado no iniciador (`Ctrl+Shift+A`, tecla `W`). Vale
   também para os agentes que você cadastrou, e a branch leva o nome dele;
+- escolhe **Worktree própria** ao abrir um agente pelo celular ligado ao computador;
 - cria uma worktree no painel Git (`Ctrl+Shift+G`, aba Branches);
 - manda [a mesma tarefa a vários agentes](SAME-TASK.md);
 - roda uma tarefa no orquestrador, em cada subtarefa que mexe no código.

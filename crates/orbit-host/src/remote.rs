@@ -12,8 +12,8 @@ use chrono::DateTime;
 use orbit_core::agent_hooks::Decision;
 use orbit_core::orchestrator_history::OrchestratorRunRecord;
 use orbit_core::remote::{
-    capabilities, error_codes, queue_errors, validate_remote_size, CreditWindow, RemoteAgentStatus,
-    RemoteMessage, RemoteOrchestratorRun, RemotePushTarget, RemoteSessionKind,
+    capabilities, error_codes, queue_errors, validate_remote_size, CreditWindow, RemoteAgentChoice,
+    RemoteAgentStatus, RemoteMessage, RemoteOrchestratorRun, RemotePushTarget, RemoteSessionKind,
     RemoteSessionSummary, RemoteWorkspaceSummary, SequencedChunk, PROTOCOL_VERSION,
 };
 use orbit_core::{AgentKind, SessionId, Workspace, WorkspaceId};
@@ -449,6 +449,14 @@ impl From<RemoteAgentStatus> for AgentReport {
     }
 }
 
+/// O que o aparelho escolheu ao abrir um agente, ja conferido pelo despachante.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartOptions {
+    pub skip_permissions: bool,
+    /// Um dos [`HostBackend::agent_models`]; `None` deixa o padrao.
+    pub model: Option<String>,
+}
+
 /// Contrato que o app desktop e o `orbit-server` implementam para o despachante remoto.
 pub trait HostBackend {
     /// Nome anunciado no `Hello` de resposta (ex.: `"Orbit Desktop"` ou `server_name`).
@@ -484,15 +492,39 @@ pub trait HostBackend {
         kind: AgentKind,
         prompt: &str,
     ) -> Result<SessionId, String>;
-    /// Inicia um agente com escolha explicita de pular permissoes (quando o host suporta).
+    /// Inicia um agente com o que o aparelho escolheu (quando o host suporta).
     fn start_agent_with_options(
         &mut self,
         workspace: WorkspaceId,
         kind: AgentKind,
         prompt: &str,
-        _skip_permissions: bool,
+        _options: &StartOptions,
     ) -> Result<SessionId, String> {
         self.start_agent(workspace, kind, prompt)
+    }
+    /// Cria uma worktree e inicia o agente nela. O git demora, entao o host responde depois ao
+    /// aparelho, com [`agent_started`] ou um erro. `false` num host sem worktrees.
+    fn start_isolated_agent(
+        &mut self,
+        _device_id: &str,
+        _workspace: WorkspaceId,
+        _kind: AgentKind,
+        _prompt: &str,
+        _options: &StartOptions,
+    ) -> bool {
+        false
+    }
+    /// Modelos que um aparelho pode escolher para `kind`. Fora deles o pedido e recusado.
+    fn agent_models(&self, _kind: AgentKind) -> Vec<String> {
+        Vec::new()
+    }
+    /// O projeto esta no git, entao um agente pode ter uma worktree. `None` num host sem elas.
+    fn can_isolate(&self, _workspace: WorkspaceId) -> Option<bool> {
+        None
+    }
+    /// Modelo que `kind` usa quando ninguem escolhe, se o host sabe.
+    fn default_model(&self, _kind: AgentKind) -> Option<String> {
+        None
     }
     /// Inicia um novo shell no workspace.
     fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String>;
@@ -563,6 +595,53 @@ pub enum DispatchOutcome {
     /// Mensagem de extensao nao tratada pelo nucleo (somente para donos; convidados ja sao
     /// barrados antes com `READ_ONLY`).
     Unhandled(RemoteMessage),
+}
+
+/// As respostas a um `ResumeConversation` que abriu a aba `session` (ou achou a que ja estava
+/// aberta): a lista atual e onde a conversa esta.
+pub fn resumed(workspaces: Vec<RemoteWorkspaceSummary>, session: SessionId) -> Vec<RemoteMessage> {
+    vec![
+        RemoteMessage::Workspaces { workspaces },
+        RemoteMessage::SessionStarted {
+            session_id: session.to_string(),
+        },
+    ]
+}
+
+/// As respostas a um `StartAgent` que abriu a aba `session`.
+pub fn agent_started(
+    workspaces: Vec<RemoteWorkspaceSummary>,
+    session: SessionId,
+) -> Vec<RemoteMessage> {
+    let status = RemoteMessage::AgentStatus {
+        session_id: session.to_string(),
+        status: RemoteAgentStatus::Running,
+        detail: Some("Sessão do agente iniciada".to_string()),
+        title: None,
+        finished: false,
+    };
+    std::iter::once(status)
+        .chain(resumed(workspaces, session))
+        .collect()
+}
+
+/// A resposta a `ListAgentOptions`: os agentes instalados e o que cada um aceita.
+fn agent_options<B: HostBackend>(backend: &B, workspace_id: String) -> RemoteMessage {
+    let agents = backend.available_agents().into_iter();
+    RemoteMessage::AgentOptions {
+        agents: agents
+            .map(|kind| RemoteAgentChoice {
+                agent: kind.id().to_string(),
+                models: backend.agent_models(kind),
+                default_model: backend.default_model(kind),
+            })
+            .collect(),
+        worktree: workspace_id
+            .parse()
+            .ok()
+            .and_then(|workspace| backend.can_isolate(workspace)),
+        workspace_id,
+    }
 }
 
 /// Resolve o `AgentKind` pedido pelo cliente (`provider`) contra os agentes disponiveis.
@@ -722,6 +801,8 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
             prompt,
             provider,
             skip_permissions,
+            model,
+            isolate,
         } => {
             if prompt.len() > MAX_REMOTE_PROMPT_BYTES {
                 return DispatchOutcome::Handled(vec![(
@@ -754,32 +835,42 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     )]);
                 }
             };
-            match backend.start_agent_with_options(workspace_id, kind, &prompt, skip_permissions) {
-                Ok(session_id) => {
-                    let workspaces = backend.workspaces();
-                    DispatchOutcome::Handled(vec![
-                        (
-                            device_id.to_string(),
-                            RemoteMessage::AgentStatus {
-                                session_id: session_id.to_string(),
-                                status: RemoteAgentStatus::Running,
-                                detail: Some("Sessão do agente iniciada".to_string()),
-                                title: None,
-                                finished: false,
-                            },
-                        ),
-                        (
-                            device_id.to_string(),
-                            RemoteMessage::Workspaces { workspaces },
-                        ),
-                        (
-                            device_id.to_string(),
-                            RemoteMessage::SessionStarted {
-                                session_id: session_id.to_string(),
-                            },
-                        ),
-                    ])
+            // O nome vai para a linha de comando do agente: so passa o que o host oferece.
+            if model
+                .as_ref()
+                .is_some_and(|m| !backend.agent_models(kind).contains(m))
+            {
+                return DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::MODEL_UNAVAILABLE.to_string(),
+                        message: "The requested model is not offered for this agent.".to_string(),
+                    },
+                )]);
+            }
+            let options = StartOptions {
+                skip_permissions,
+                model,
+            };
+            if isolate {
+                if backend.start_isolated_agent(device_id, workspace_id, kind, &prompt, &options) {
+                    return DispatchOutcome::Handled(Vec::new());
                 }
+                return DispatchOutcome::Handled(vec![(
+                    device_id.to_string(),
+                    RemoteMessage::Error {
+                        code: error_codes::INVALID_PAYLOAD.to_string(),
+                        message: "This host does not open agents in a worktree.".to_string(),
+                    },
+                )]);
+            }
+            match backend.start_agent_with_options(workspace_id, kind, &prompt, &options) {
+                Ok(session_id) => DispatchOutcome::Handled(
+                    agent_started(backend.workspaces(), session_id)
+                        .into_iter()
+                        .map(|message| (device_id.to_string(), message))
+                        .collect(),
+                ),
                 Err(message) => DispatchOutcome::Handled(vec![(
                     device_id.to_string(),
                     RemoteMessage::Error {
@@ -788,6 +879,10 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     },
                 )]),
             }
+        }
+        RemoteMessage::ListAgentOptions { workspace_id } => {
+            let reply = agent_options(backend, workspace_id);
+            DispatchOutcome::Handled(vec![(device_id.to_string(), reply)])
         }
         RemoteMessage::SetPush { target } => {
             let wanted = target.is_some();
@@ -1200,6 +1295,9 @@ mod tests {
         written: Vec<(SessionId, Vec<u8>)>,
         started_agents: Vec<(WorkspaceId, AgentKind, String)>,
         started_shells: Vec<WorkspaceId>,
+        /// Modelo pedido e se foi numa worktree, na ordem.
+        started_with: Vec<(Option<String>, bool)>,
+        worktrees: bool,
         agents: Vec<AgentKind>,
         /// Pedido em aberto e o que responderam a ele.
         ask: Option<&'static str>,
@@ -1217,6 +1315,8 @@ mod tests {
                 written: Vec::new(),
                 started_agents: Vec::new(),
                 started_shells: Vec::new(),
+                started_with: Vec::new(),
+                worktrees: false,
                 agents: vec![AgentKind::Claude, AgentKind::Codex],
                 ask: None,
                 decided: Vec::new(),
@@ -1332,6 +1432,39 @@ mod tests {
             self.started_agents
                 .push((workspace, kind, prompt.to_string()));
             Ok(SessionId::new_v4())
+        }
+
+        fn start_agent_with_options(
+            &mut self,
+            workspace: WorkspaceId,
+            kind: AgentKind,
+            prompt: &str,
+            options: &StartOptions,
+        ) -> Result<SessionId, String> {
+            self.started_with.push((options.model.clone(), false));
+            self.start_agent(workspace, kind, prompt)
+        }
+
+        fn start_isolated_agent(
+            &mut self,
+            _device_id: &str,
+            _workspace: WorkspaceId,
+            _kind: AgentKind,
+            _prompt: &str,
+            options: &StartOptions,
+        ) -> bool {
+            if self.worktrees {
+                self.started_with.push((options.model.clone(), true));
+            }
+            self.worktrees
+        }
+
+        fn can_isolate(&self, _workspace: WorkspaceId) -> Option<bool> {
+            self.worktrees.then_some(true)
+        }
+
+        fn agent_models(&self, kind: AgentKind) -> Vec<String> {
+            orbit_core::agent_options::offered_models(kind, [])
         }
 
         fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String> {
@@ -1613,6 +1746,8 @@ mod tests {
                 prompt: "oi".into(),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
             },
             RemoteMessage::Resize {
                 session_id: shared.clone(),
@@ -1662,6 +1797,27 @@ mod tests {
             RemoteMessage::DeleteLibraryItem {
                 workspace_id: backend.ws_id.to_string(),
                 id: "a".into(),
+            },
+            RemoteMessage::ListConversations {
+                workspace_id: backend.ws_id.to_string(),
+                query: String::new(),
+                everywhere: true,
+            },
+            RemoteMessage::ListAgentOptions {
+                workspace_id: backend.ws_id.to_string(),
+            },
+            RemoteMessage::StartAgent {
+                workspace_id: backend.ws_id.to_string(),
+                prompt: String::new(),
+                provider: None,
+                skip_permissions: false,
+                model: Some("opus".into()),
+                isolate: true,
+            },
+            RemoteMessage::ResumeConversation {
+                workspace_id: backend.ws_id.to_string(),
+                id: "a".into(),
+                skip_permissions: true,
             },
             RemoteMessage::Subscribe {
                 session_id: SessionId::new_v4().to_string(),
@@ -1823,6 +1979,8 @@ mod tests {
                 prompt: "a".repeat(MAX_REMOTE_PROMPT_BYTES + 1),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
             },
         );
         assert!(matches!(
@@ -1841,6 +1999,8 @@ mod tests {
                 prompt: "oi".into(),
                 provider: Some("gemini".into()),
                 skip_permissions: false,
+                model: None,
+                isolate: false,
             },
         );
         assert!(matches!(
@@ -1859,6 +2019,8 @@ mod tests {
                 prompt: "rodar testes".into(),
                 provider: Some("codex".into()),
                 skip_permissions: true,
+                model: None,
+                isolate: false,
             },
         );
         assert_eq!(out.len(), 3);
@@ -1866,6 +2028,64 @@ mod tests {
         assert!(matches!(out[1].1, RemoteMessage::Workspaces { .. }));
         assert!(matches!(out[2].1, RemoteMessage::SessionStarted { .. }));
         assert_eq!(backend.started_agents[0].1, AgentKind::Codex);
+    }
+
+    #[test]
+    fn dispatch_only_starts_models_and_worktrees_the_host_offers() {
+        let mut backend = FakeBackend::new();
+        let mut proto = RemoteProtocolState::new();
+        let mut start = |backend: &mut FakeBackend, provider: &str, model: &str, isolate| {
+            let message = RemoteMessage::StartAgent {
+                workspace_id: backend.ws_id.to_string(),
+                prompt: "oi".into(),
+                provider: Some(provider.into()),
+                skip_permissions: false,
+                model: (!model.is_empty()).then(|| model.to_string()),
+                isolate,
+            };
+            let mut out = dispatch(backend, &mut proto, "dev-1", None, message);
+            match out.pop() {
+                Some((_, RemoteMessage::Error { code, .. })) => Some(code),
+                _ => None,
+            }
+        };
+        for (provider, model) in [
+            ("claude", "gpt-5"),
+            ("claude", "--dangerously-skip-permissions"),
+            ("claude", " opus"),
+            ("codex", "opus"),
+        ] {
+            assert_eq!(
+                start(&mut backend, provider, model, false).as_deref(),
+                Some(error_codes::MODEL_UNAVAILABLE),
+                "{provider} {model}"
+            );
+        }
+        assert!(start(&mut backend, "claude", "opus", true).is_some());
+        assert!(backend.started_with.is_empty());
+
+        backend.worktrees = true;
+        assert!(start(&mut backend, "claude", "x", true).is_some());
+        assert_eq!(start(&mut backend, "claude", "opus", true), None);
+        assert_eq!(start(&mut backend, "codex", "gpt-5", false), None);
+        assert_eq!(start(&mut backend, "claude", "", false), None);
+        assert_eq!(
+            backend.started_with,
+            [
+                (Some("opus".to_string()), true),
+                (Some("gpt-5".to_string()), false),
+                (None, false)
+            ]
+        );
+        let RemoteMessage::AgentOptions {
+            agents, worktree, ..
+        } = agent_options(&backend, backend.ws_id.to_string())
+        else {
+            panic!("expected AgentOptions");
+        };
+        assert_eq!(agents[1].agent, "codex");
+        assert_eq!(agents[1].models, ["gpt-5-mini", "gpt-5"]);
+        assert_eq!(worktree, Some(true));
     }
 
     #[test]

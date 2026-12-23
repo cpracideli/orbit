@@ -97,7 +97,7 @@ export function renderWorktrees(worktrees, { escapeHtml }) {
   const hint = worktrees.noPrs === "cli"
     ? `<p class="push-hint" style="margin:0 2px 10px">${t("Para ver os PRs e os testes, instale e conecte o GitHub CLI (gh) no computador.")}</p>` : "";
   if (!worktrees.list.length) {
-    return `${hint}<div class="list-group"><p class="empty-note">${t("Nenhuma worktree neste projeto. Ligue Isolar em worktree ao abrir um agente no computador.")}</p></div>`;
+    return `${hint}<div class="list-group"><p class="empty-note">${t("Nenhuma worktree neste projeto. Ao abrir um agente, escolha uma worktree própria para ele.")}</p></div>`;
   }
   const row = (work) => {
     const { pr, agent } = work;

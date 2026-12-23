@@ -31,6 +31,12 @@ pub struct PersistedSession {
     pub kind: SessionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_kind: Option<AgentKind>,
+    /// Conversa da CLI retomada pelo celular, quando nao e a de id igual ao da sessao.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// Modelo escolhido no celular ao abrir o agente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub skip_permissions: bool,
     pub cwd: PathBuf,

@@ -77,6 +77,22 @@ pub fn model_names(kind: AgentKind) -> Vec<String> {
     names
 }
 
+/// Models a phone can choose for `kind`: the catalog, Claude's own aliases and the ones in `used`
+/// (other tabs and the default of Configurações > Agentes). The host refuses any other.
+pub fn offered_models<'a>(kind: AgentKind, used: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut names = model_names(kind);
+    let aliases = match kind {
+        AgentKind::Claude => CLAUDE_MODEL_CHOICES,
+        _ => &[],
+    };
+    for model in aliases.iter().copied().chain(used) {
+        if supports_model(kind) && is_model_name(model) && !names.iter().any(|n| n == model) {
+            names.push(model.to_string());
+        }
+    }
+    names
+}
+
 /// Portuguese label for an effort level.
 pub fn effort_label(effort: &str) -> &'static str {
     match effort {
@@ -289,6 +305,20 @@ mod tests {
         assert!(opts(Some(""), Some(""))
             .sanitized(AgentKind::Claude)
             .is_default());
+    }
+
+    #[test]
+    fn phones_get_the_catalog_and_what_the_computer_already_uses() {
+        let used = ["claude-opus-4-1", "opus", "--resume", "a b", ""];
+        assert_eq!(
+            offered_models(AgentKind::Claude, used),
+            ["haiku", "sonnet", "opus", "fable", "claude-opus-4-1"]
+        );
+        assert_eq!(
+            offered_models(AgentKind::Codex, []),
+            model_names(AgentKind::Codex)
+        );
+        assert!(offered_models(AgentKind::Agy, used).is_empty());
     }
 
     #[test]

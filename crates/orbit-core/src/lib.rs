@@ -43,6 +43,7 @@ pub mod pr_watch;
 pub mod project_tasks;
 pub mod quick_select;
 pub mod remote;
+pub mod remote_conversations;
 pub mod remote_library;
 pub mod request_undo;
 pub mod secrets;

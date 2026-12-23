@@ -1896,6 +1896,8 @@ mod tests {
                 prompt: "x".into(),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
             }),
             Deny
         );
