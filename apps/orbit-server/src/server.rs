@@ -1357,3 +1357,185 @@ pub fn resolve_socket_arg(explicit: Option<&Path>) -> PathBuf {
         .map(Path::to_path_buf)
         .unwrap_or_else(crate::config::default_socket_path)
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::config::WorkspaceConfig;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("orbit-srv-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    fn boot(base: &Path, project: &Path) -> RuntimeCore {
+        let config = ServerConfig {
+            relay_url: "http://127.0.0.1:9".to_string(),
+            server_name: "Teste".to_string(),
+            allowed_roots: vec![base.to_path_buf()],
+            max_sessions: None,
+            default_shell: Some("/bin/sh".to_string()),
+            vaults: Vec::new(),
+            workspaces: vec![WorkspaceConfig {
+                name: "demo".to_string(),
+                path: project.to_path_buf(),
+                linked_vaults: Vec::new(),
+            }],
+        };
+        let mut core = RuntimeCore::boot(config, base.join("state")).expect("boot");
+        core.detected_agents.clear();
+        core
+    }
+
+    fn drain_until(core: &mut RuntimeCore, what: &str, mut done: impl FnMut(&RuntimeCore) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(core) {
+            assert!(Instant::now() < deadline, "tempo esgotado: {what}");
+            core.drain_ptys();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Um agente de mentira: terminal em modo cru, como os de verdade, com uma linha no
+    /// registro para cada leitura.
+    fn fake_agent(base: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (script, log) = (base.join("agent.sh"), base.join("agent.log"));
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nsleep 0.5\nstty raw -echo\nprintf 'pronto> '\nwhile :; do\n  \
+                 dd bs=4096 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \\n' >> '{log}'\n  \
+                 echo >> '{log}'\ndone\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, log)
+    }
+
+    fn hex(text: &str) -> String {
+        text.bytes().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn the_enter_reaches_an_agent_on_its_own() {
+        let base = temp_dir("enter");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (script, log) = fake_agent(&base);
+        let mut core = boot(&base, &project);
+        core.detected_agents = vec![DetectedAgent::new(AgentKind::Claude, Some(script))];
+        let ws = core.workspaces[0].id;
+        let reads = || std::fs::read_to_string(&log).unwrap_or_default();
+
+        // O pedido inicial so vai depois que o agente desenhou a tela, e e enviado.
+        let sid = ServerBackend { core: &mut core }
+            .start_agent(ws, AgentKind::Claude, "linha 1\nlinha 2")
+            .expect("abre o agente");
+        drain_until(&mut core, "pedido inicial", |_| {
+            reads().lines().any(|l| l == "0d")
+        });
+        assert_eq!(
+            reads().lines().collect::<Vec<_>>(),
+            [hex("\x1b[200~linha 1\nlinha 2\x1b[201~").as_str(), "0d"]
+        );
+
+        // Texto e Enter que chegam juntos do celular tambem saem separados.
+        let mut backend = ServerBackend { core: &mut core };
+        backend.write(sid, b"oi");
+        backend.write(sid, b"\r");
+        drain_until(&mut core, "segundo envio", |_| reads().lines().count() >= 4);
+        assert_eq!(
+            reads().lines().skip(2).collect::<Vec<_>>(),
+            [hex("oi").as_str(), "0d"]
+        );
+        core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_shell_that_exits_leaves_the_list() {
+        let base = temp_dir("exit");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut core = boot(&base, &project);
+        core.proto.device_connected("celular".to_string());
+        let ws = core.workspaces[0].id;
+        let mut backend = ServerBackend { core: &mut core };
+        let sid = backend.open_shell(ws, None, None).expect("abre o shell");
+        backend.write(sid, b"exit\n");
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let list = loop {
+            assert!(Instant::now() < deadline, "o shell nao saiu da lista");
+            let (outbound, _) = core.drain_ptys();
+            let list = outbound.into_iter().find_map(|(device, m)| match m {
+                RemoteMessage::Workspaces { workspaces } => Some((device, workspaces)),
+                _ => None,
+            });
+            if let Some(list) = list {
+                break list;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(list.0, "celular");
+        assert!(list.1[0].sessions.is_empty());
+        assert_eq!(core.total_sessions(), 0);
+        assert!(!core.host.contains(sid));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn what_did_not_come_back_at_boot_is_kept_for_the_next_one() {
+        let base = temp_dir("restore");
+        let (project, disk) = (base.join("project"), base.join("disk"));
+        std::fs::create_dir_all(&project).unwrap();
+        let state_dir = base.join("state");
+        let session = |kind, agent_kind| PersistedSession {
+            id: SessionId::new_v4(),
+            title: "Sessao".to_string(),
+            kind,
+            agent_kind,
+            skip_permissions: false,
+            cwd: project.clone(),
+            cols: 80,
+            rows: 24,
+        };
+        let away = PersistedWorkspace {
+            id: WorkspaceId::new_v4(),
+            name: "disco".to_string(),
+            path: disk.clone(),
+            linked_vaults: Vec::new(),
+            sessions: vec![session(SessionKind::Shell, None)],
+        };
+        let saved = PersistedServerState {
+            version: 1,
+            workspaces: vec![away.clone()],
+        };
+        std::fs::create_dir_all(&state_dir).unwrap();
+        save_sessions(&state_dir, &saved).unwrap();
+        save_scrollbacks(
+            &state_dir,
+            &[(away.sessions[0].id, "tela".to_string())],
+            &[away.sessions[0].id],
+        );
+
+        // Boot com o disco desmontado: a gravacao periodica nao pode apagar o que havia.
+        let mut core = boot(&base, &project);
+        core.persist_all();
+        let kept = load_sessions(&state_dir);
+        assert!(kept.workspaces.contains(&away));
+        assert!(load_scrollback(&state_dir, away.sessions[0].id).is_some());
+
+        // De volta: a sessao reabre.
+        std::fs::create_dir_all(&disk).unwrap();
+        let core = boot(&base, &project);
+        let back = core.workspaces.iter().find(|w| w.id == away.id).unwrap();
+        assert_eq!(back.sessions.len(), 1);
+        core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
