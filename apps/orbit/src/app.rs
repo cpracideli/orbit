@@ -18367,13 +18367,22 @@ impl OrbitApp {
         kind: AgentKind,
         prompt: &str,
     ) -> Result<SessionId, String> {
-        let prompt = prompt.trim();
-        let input = if prompt.is_empty() {
-            String::new()
-        } else {
-            format!("{prompt}\n")
-        };
-        self.start_agent_with_input(workspace_id, kind, None, input.as_bytes())
+        // Sem caracteres de controle: um ESC terminaria a colagem no meio.
+        let prompt: String = prompt
+            .trim()
+            .chars()
+            .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+            .collect();
+        let session_id = self.start_agent_tab(workspace_id, kind, None)?;
+        if !prompt.is_empty() {
+            // Escrito já, o texto chegaria antes de o agente desenhar a tela e ficaria no campo
+            // dele sem ser enviado (ver `flush_pending_agent_input`).
+            self.pending_agent_input.insert(
+                session_id,
+                (bracketed_paste_submit(&prompt), Instant::now()),
+            );
+        }
+        Ok(session_id)
     }
 
     /// Abre uma aba de shell na pasta de `workspace_id`, a pedido de um aparelho pareado.
@@ -18414,13 +18423,12 @@ impl OrbitApp {
         Ok(session_id)
     }
 
-    /// Starts `kind` in a new tab of `workspace_id` and writes `input` to its PTY.
-    fn start_agent_with_input(
+    /// Starts `kind` in a new tab of `workspace_id`.
+    fn start_agent_tab(
         &mut self,
         workspace_id: WorkspaceId,
         kind: AgentKind,
         cwd: Option<PathBuf>,
-        input: &[u8],
     ) -> Result<SessionId, String> {
         let binary_path = self
             .detected_agents
@@ -18466,7 +18474,6 @@ impl OrbitApp {
             .entry(workspace_id)
             .or_default()
             .open_tab(session_id, kind.tab_title());
-        self.write_to_pty(session_id, input);
         self.persist_state();
         Ok(session_id)
     }
@@ -19142,7 +19149,7 @@ impl OrbitApp {
         };
         // Writing right away would be echoed by the PTY before the agent switches to raw mode;
         // the prompt is pasted once the agent has drawn its UI (see flush_pending_agent_input).
-        match self.start_agent_with_input(workspace_id, kind, None, &[]) {
+        match self.start_agent_tab(workspace_id, kind, None) {
             Ok(agent_session) => {
                 self.pending_agent_input.insert(
                     agent_session,

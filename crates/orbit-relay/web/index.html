@@ -559,7 +559,7 @@
     .lib-path { margin: 0; overflow-wrap: anywhere; }
 
     /* Safari on the iPhone zooms the page when a field under 16px gets the focus. */
-    @supports (-webkit-touch-callout: none) {
+    @media (pointer: coarse) {
       .git-commit-row .field { font-size: 16px; }
     }
 
