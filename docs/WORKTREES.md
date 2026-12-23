@@ -63,6 +63,19 @@ aberta nela, o PR e o resultado dos testes. Com a tela aberta, ela se atualiza a
 
 O merge continua no GitHub: clique no nome do PR para abrir.
 
+## Aviso quando os testes terminam
+
+Com a tela fechada, o Orbit avisa quando os testes de um PR seu terminam. Vale para as branches
+que estão nas pastas e worktrees dos projetos abertos.
+
+- **Passaram:** um aviso no canto.
+- **Falharam:** um cartão com os nomes dos testes, **Ver no GitHub** e, se houver um agente aberto
+  naquela pasta, **Pedir correção**.
+
+Com o Orbit fora de foco, sai também um aviso do sistema. O Orbit consulta o GitHub a cada 30
+segundos com testes rodando e a cada 3 minutos sem nenhum. Para desligar: **Configurações >
+Notificações > Notificar testes de PR**.
+
 ## O que o Concluir nunca faz sem avisar
 
 - Com arquivos sem commit, o botão vira **Descartar e remover** e diz quantos são.

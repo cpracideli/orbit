@@ -125,6 +125,9 @@ pub struct AppConfig {
     /// Native notification when a terminal agent starts waiting for you or exits.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub notify_agent_events: bool,
+    /// Tell when the checks of a pull request from an open folder or worktree finish.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub notify_pr_checks: bool,
     /// What the terminal bell (`BEL`, `\x07`) does (Settings > Notifications). Off by default.
     #[serde(default, skip_serializing_if = "TerminalBell::is_default")]
     pub terminal_bell: TerminalBell,
@@ -540,6 +543,7 @@ impl Default for AppConfig {
             prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
+            notify_pr_checks: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             url_scheme: false,
@@ -1901,6 +1905,7 @@ host = "-oProxyCommand=x"
             prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
+            notify_pr_checks: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             url_scheme: false,
@@ -2007,6 +2012,7 @@ host = "-oProxyCommand=x"
             prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
+            notify_pr_checks: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             url_scheme: false,

@@ -160,7 +160,7 @@ fn suggest_pr(work: &OpenWork) -> (String, String) {
 
 /// O pedido que vai ao agente quando os testes do PR falham. Os nomes vêm do GitHub: entram
 /// curtos e numa linha só.
-fn fix_request(pr: &BranchPr) -> String {
+pub fn fix_request(pr: &BranchPr) -> String {
     let names: Vec<String> = pr
         .checks
         .failed

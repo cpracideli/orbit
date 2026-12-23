@@ -88,6 +88,36 @@ pub fn branch_pr(dir: &Path, branch: &str) -> Result<Option<BranchPr>, NoCli> {
     Ok(pick_pr(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// PRs abertos da conta conectada neste repositório, com a branch de cada um.
+pub fn my_open_prs(dir: &Path) -> Result<Vec<(String, BranchPr)>, NoCli> {
+    let fields = format!("{PR_FIELDS},headRefName");
+    let output = gh(
+        dir,
+        &[
+            "pr",
+            "list",
+            "--author=@me",
+            "--state=open",
+            "--limit=30",
+            "--json",
+            &fields,
+        ],
+    )
+    .map_err(|_| NoCli)?;
+    if !output.status.success() {
+        return Err(NoCli);
+    }
+    Ok(with_branches(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn with_branches(json: &str) -> Vec<(String, BranchPr)> {
+    let items: Vec<Value> = serde_json::from_str(json).unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|item| Some((item["headRefName"].as_str()?.to_string(), parse_pr(item)?)))
+        .collect()
+}
+
 /// Escolhe o PR da branch na saída de `gh pr list --json`. Um PR de fork pode ter uma branch
 /// com o mesmo nome e fica de fora.
 fn pick_pr(json: &str) -> Option<BranchPr> {
@@ -230,6 +260,12 @@ mod tests {
             Some((8, PrState::Merged))
         );
         assert_eq!(pick_pr("erro"), None);
+        let mut mine = pr(5, "OPEN", true);
+        mine["headRefName"] = "cupom".into();
+        let list = with_branches(&serde_json::to_string(&[mine, pr(6, "OPEN", false)]).unwrap());
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].0.as_str(), list[0].1.number), ("cupom", 5));
+        assert!(with_branches("erro").is_empty());
     }
 
     #[test]

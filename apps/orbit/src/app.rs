@@ -18,6 +18,7 @@ mod env_settings;
 mod first_run;
 mod floating;
 mod launch_configs;
+mod pr_notices;
 mod prompt_chips;
 mod queue;
 mod request_undo;
@@ -752,6 +753,8 @@ pub enum Message {
     CostsSettings(costs_panel::SettingsMsg),
     /// Cartão do aviso de gasto.
     Spend(spend::Msg),
+    PrNotices(pr_notices::Msg),
+    SetNotifyPrChecks(bool),
     /// Botão do microfone pressionado (ou clicado) na aba de agente ativa.
     VoicePress,
     /// Botão do microfone solto, ou o mouse saiu dele.
@@ -1225,6 +1228,7 @@ pub struct OrbitApp {
     usage_history: UsageHistory,
     /// Aviso de gasto por agente: etapas já avisadas e cartões na tela.
     spend: spend::SpendState,
+    pr_notices: pr_notices::PrNotices,
     /// Forma de cobrança de cada aba do Claude, pelas variáveis de ambiente ao abrir.
     session_billing: HashMap<SessionId, Billing>,
     costs: CostsPanel,
@@ -1804,6 +1808,7 @@ impl OrbitApp {
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
             spend,
+            pr_notices: pr_notices::PrNotices::default(),
             usage_history,
             session_billing: HashMap::new(),
             costs: CostsPanel::default(),
@@ -2251,6 +2256,7 @@ impl OrbitApp {
                     .map(|_| Message::Git(git_panel::Msg::Tick)),
             );
         }
+        subs.extend(self.pr_notices_subscription());
         if self.git_tab_active() {
             subs.push(
                 iced::time::every(git_view::REFRESH_INTERVAL)
@@ -3673,6 +3679,8 @@ impl OrbitApp {
             Message::Costs(msg) => return self.handle_costs(msg),
             Message::CostsOpen => return self.open_costs(),
             Message::Spend(msg) => self.handle_spend(msg),
+            Message::PrNotices(msg) => return self.handle_pr_notices(msg),
+            Message::SetNotifyPrChecks(on) => self.set_notify_pr_checks(on),
             Message::CostsSettings(msg) => {
                 if matches!(msg, costs_panel::SettingsMsg::Open) {
                     self.close_settings();
@@ -9873,6 +9881,10 @@ impl OrbitApp {
         if let Some(alerts) = self.view_spend_alerts() {
             overlay = overlay.push(mouse_area(alerts).interaction(iced::mouse::Interaction::Idle));
         }
+        let alone = self.view_agent_notifications().is_none() && self.view_spend_alerts().is_none();
+        if let Some(cards) = self.view_pr_notices(alone) {
+            overlay = overlay.push(mouse_area(cards).interaction(iced::mouse::Interaction::Idle));
+        }
         overlay = overlay.push(vertical_space());
         if self.active_file_id().is_none() {
             if let Some(notice) = self.block_notice.as_deref() {
@@ -14318,6 +14330,9 @@ impl OrbitApp {
         let notify_agent_toggle = toggler(self.config.notify_agent_events)
             .size(18)
             .on_toggle(Message::SetNotifyAgentEvents);
+        let notify_pr_toggle = toggler(self.config.notify_pr_checks)
+            .size(18)
+            .on_toggle(Message::SetNotifyPrChecks);
         let bell_segment = |mode: orbit_core::TerminalBell| {
             button(
                 container(ui_text(tr(mode.label()), tokens).size(12))
@@ -14649,6 +14664,14 @@ impl OrbitApp {
                     tr("Notificar agentes (aguardando/encerrado)"),
                     tr("Aviso quando um agente passa a aguardar você ou é encerrado."),
                     notify_agent_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    tr("Notificar testes de PR"),
+                    tr("Aviso quando os testes dos seus PRs terminam, para as pastas e worktrees dos projetos abertos. Usa o GitHub CLI (gh)."),
+                    notify_pr_toggle.into(),
                     narrow,
                     density,
                     tokens,
