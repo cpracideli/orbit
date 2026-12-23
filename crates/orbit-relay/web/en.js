@@ -262,6 +262,8 @@ export const EN = {
   "Primeiro agente livre": "First free agent",
   "Pôr na fila": "Add to queue",
   "Tirar da fila": "Remove from the queue",
+  "Parou no meio em {0} e não sai de novo sozinho.": "Stopped halfway in {0} and will not go out again by itself.",
+  "Copiar para o campo": "Copy to the field",
   "Pausar": "Pause",
   "Retomar": "Resume",
   "Prontos ({0})": "Done ({0})",

@@ -91,7 +91,7 @@ pergunta se confia na pasta toda vez que abre, e a fila de pedidos espera essa r
 tinha feito o login sem ele, copie o arquivo uma vez:
 
 ```bash
-sudo -u orbit cp /home/orbit/.claude.json /home/orbit/.claude/.claude.json
+sudo -u orbit cp -n /home/orbit/.claude.json /home/orbit/.claude/.claude.json
 ```
 
 ### 5. Instalar e iniciar o serviço `systemd`
@@ -110,6 +110,46 @@ A unidade já aplica `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome
 `PrivateTmp=yes`, `StateDirectory=orbit-server` (`0700`), `RuntimeDirectory=orbit-server`
 (`0700`) e `MemoryHigh=5G` / `MemoryMax=6G` para que agentes pesados não derrubem o Coolify.
 
+## Atualizar um servidor já instalado
+
+Faça com os agentes parados: o reinício fecha os terminais. As abas voltam, e o Claude Code retoma a
+conversa, mas o que um agente fazia na hora para no meio. Publique antes o `orbit-relay` da mesma
+versão, porque é ele que entrega o app do celular.
+
+```bash
+# 1. Guarde a versão de agora, para poder voltar
+sudo cp -p /usr/local/bin/orbit-server /usr/local/bin/orbit-server.anterior
+
+# 2. Troque o binário (orbit-server-linux-x86_64 numa máquina x86)
+sudo install -m 0755 orbit-server-linux-arm64 /usr/local/bin/orbit-server
+
+# 3. Só ao vir de uma versão até a 0.84.0: a pasta de configuração do Claude Code
+sudo -u orbit cp -n /home/orbit/.claude.json /home/orbit/.claude/.claude.json
+sudo mkdir -p /etc/systemd/system/orbit-server.service.d
+printf '[Service]\nEnvironment=CLAUDE_CONFIG_DIR=/home/orbit/.claude\n' \
+  | sudo tee /etc/systemd/system/orbit-server.service.d/claude.conf
+
+# 4. Reinicie e confira
+sudo systemctl daemon-reload
+sudo systemctl restart orbit-server
+sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server status
+```
+
+O passo 3 junta a linha nova ao serviço sem mexer no arquivo que você ajustou no passo 5 da
+instalação. Os aparelhos pareados continuam valendo.
+
+**Para voltar atrás:**
+
+```bash
+sudo install -m 0755 /usr/local/bin/orbit-server.anterior /usr/local/bin/orbit-server
+sudo rm -f /etc/systemd/system/orbit-server.service.d/claude.conf
+sudo systemctl daemon-reload
+sudo systemctl restart orbit-server
+```
+
+Uma versão sem a fila ignora o `agent_queue.json` e a opção `resume_queue_after_restart`. Os pedidos
+ficam guardados e reaparecem quando você atualizar de novo.
+
 ## Comandos de operação local
 
 Rode sempre como o usuário `orbit` (apontando para o socket gerenciado pelo systemd):
@@ -124,7 +164,7 @@ sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-serv
 # Listar aparelhos pareados (online/offline)
 sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server devices
 
-# Revogar um aparelho na hora (derruba conexão e apaga inscrição de push)
+# Revogar um aparelho na hora (derruba conexão, apaga inscrição de push e pausa a fila de pedidos)
 sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server revoke <device_id>
 
 # Ver log de acessos

@@ -32,6 +32,12 @@ pub enum TaskState {
         since: DateTime<Utc>,
         at: DateTime<Utc>,
     },
+    /// Parou no meio com ninguém por perto: fica à vista até a pessoa decidir, e não sai de novo
+    /// sozinho. Só o `orbit-server` guarda; no app a pessoa vê a aba parar.
+    Stopped {
+        session: SessionId,
+        since: DateTime<Utc>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +136,7 @@ impl AgentQueue {
     /// A fila guardada, com os projetos que ainda existem. Volta pausada, a menos que
     /// `keep_going` peça para seguir. Nem assim ela segue se a pessoa tinha pausado ou se um
     /// pedido rodava: ele parou no meio, e mandá-lo de novo poderia repetir o que já foi feito.
+    /// Esse pedido volta como parado, para a pessoa saber dele.
     pub fn restored(saved: SavedQueue, workspaces: &[WorkspaceId], keep_going: bool) -> Self {
         let mut queue = Self {
             next_id: saved.next_id,
@@ -142,8 +149,12 @@ impl AgentQueue {
             if !workspaces.contains(&task.workspace) || task.text.trim().is_empty() {
                 continue;
             }
-            if matches!(state, TaskState::Running { .. }) {
+            if let TaskState::Running { session, since } = state {
                 cut = true;
+                queue.keep_stopped(QueueTask {
+                    state: TaskState::Stopped { session, since },
+                    ..task
+                });
                 continue;
             }
             queue.tasks.push(QueueTask { state, ..task });
@@ -279,6 +290,15 @@ impl AgentQueue {
         }
     }
 
+    /// Desfaz [`Self::start`]: o pedido não chegou a sair.
+    pub fn put_back(&mut self, id: TaskId) {
+        if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
+            if matches!(task.state, TaskState::Running { .. }) {
+                task.state = TaskState::Waiting;
+            }
+        }
+    }
+
     pub fn running_on(&self, session: SessionId) -> Option<&QueueTask> {
         self.tasks
             .iter()
@@ -318,6 +338,27 @@ impl AgentQueue {
             self.pause = Some(Pause::Interrupted);
         }
         Some(task)
+    }
+
+    /// Como [`Self::interrupt`], mas o pedido fica na lista como parado.
+    pub fn stop(&mut self, session: SessionId) {
+        if let Some(mut task) = self.interrupt(session) {
+            if let TaskState::Running { session, since } = task.state {
+                task.state = TaskState::Stopped { session, since };
+            }
+            self.keep_stopped(task);
+        }
+    }
+
+    fn keep_stopped(&mut self, task: QueueTask) {
+        let stopped = |t: &QueueTask| matches!(t.state, TaskState::Stopped { .. });
+        if self.tasks.iter().filter(|t| stopped(t)).count() >= MAX_DONE {
+            if let Some(oldest) = self.tasks.iter().position(stopped) {
+                self.tasks.remove(oldest);
+            }
+        }
+        let after = self.tasks.iter().rposition(stopped).map_or(0, |at| at + 1);
+        self.tasks.insert(after, task);
     }
 
     /// Esquece os pedidos de um projeto que fechou.
@@ -463,9 +504,31 @@ mod tests {
         let c = q.add(ws, "depois", None).unwrap();
         let mut cut = back(&q, true);
         assert_eq!(cut.pause(), Some(Pause::Interrupted));
-        assert!(cut.task(b).is_none());
+        // O que rodava fica à vista, sem sair de novo, mesmo depois de outro reinício.
+        let stopped = |q: &AgentQueue| matches!(q.task(b).unwrap().state, TaskState::Stopped { session, .. } if session == id(5));
+        assert!(stopped(&cut) && stopped(&back(&cut, true)));
         assert_eq!(cut.waiting_count(), 1);
+        cut.set_pause(None);
+        assert_eq!(cut.next_for(ws, id(5)).unwrap().text, "depois");
         assert!(cut.add(ws, "novo", None).unwrap() > c);
+    }
+
+    #[test]
+    fn a_request_that_stops_alone_stays_in_sight() {
+        let ws = id(100);
+        let mut q = AgentQueue::default();
+        let only = q.add(ws, "sozinho", None).unwrap();
+        q.start(only, id(1), t0());
+        q.stop(id(1));
+        assert!(matches!(q.tasks()[0].state, TaskState::Stopped { .. }));
+        // Nada mais esperava: o próximo que a pessoa puser já sai.
+        assert_eq!(q.pause(), None);
+        for _ in 0..(MAX_DONE + 5) {
+            let id_ = q.add(ws, "x", None).unwrap();
+            q.start(id_, id(1), t0());
+            q.stop(id(1));
+        }
+        assert_eq!(q.tasks().len(), MAX_DONE);
     }
 
     #[test]

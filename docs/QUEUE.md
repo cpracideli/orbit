@@ -38,8 +38,14 @@ e escreva os pedidos. O app do computador ainda não mostra a fila de um servido
 - **Depois de um reinício** a fila volta pausada, até você tocar em **Retomar**. Para ela seguir
   sozinha, ponha `resume_queue_after_restart = true` no `config.toml` do servidor.
 - Mesmo com essa opção, ela espera por você em dois casos: se você tinha pausado, ou se um pedido
-  estava no meio. O Orbit não manda esse pedido de novo, porque parte dele pode já estar feita. O
-  texto está na conversa do agente.
+  estava no meio. O Orbit não manda esse pedido de novo, porque parte dele pode já estar feita.
+- **Um pedido que parou no meio** continua na lista, marcado, mesmo depois de um reinício. Veja na
+  aba o que ficou pronto e então apague o pedido, ou toque em **Copiar para o campo** para mudar o
+  texto e mandar de novo.
+- **Perdeu um celular?** `orbit-server revoke` tira o acesso dele e pausa a fila, para você conferir
+  o que ele deixou esperando.
+- Se o servidor não conseguir gravar a fila, como com o disco cheio, nenhum pedido sai até ele
+  conseguir.
 - `orbit-server status` diz quantos pedidos esperam e se a fila está pausada.
 - O registro de acessos anota quando um pedido entra, sai para um agente ou é apagado, nunca o
   texto dele.

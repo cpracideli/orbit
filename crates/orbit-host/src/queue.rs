@@ -185,6 +185,9 @@ pub fn remote_state(list: &AgentQueue, agents: Vec<RemoteQueueAgent>) -> RemoteM
             TaskState::Done { session, since, at } => {
                 ("done", Some(session), Some(secs(since)), Some(secs(at)))
             }
+            TaskState::Stopped { session, since } => {
+                ("stopped", Some(session), Some(secs(since)), None)
+            }
         };
         RemoteQueueTask {
             id: t.id,

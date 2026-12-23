@@ -152,3 +152,30 @@ test("on a server the screen speaks of the server", () => {
   assert.match(html, /continua no servidor/);
   assert.doesNotMatch(html, /computador|Orbit foi reaberto/);
 });
+
+test("a request that stopped halfway stays in sight and only the person sends it again", () => {
+  const { queue, sent } = setup();
+  queue.onState({
+    pause: "interrupted",
+    agents: [agent("s1", "Claude")],
+    tasks: [
+      task(1, "stopped", { session_id: "s1", text: "conserte o login" }),
+      task(2, "stopped", { session_id: "s1", truncated: true }),
+      task(3, "waiting"),
+    ],
+  });
+  let html = renderQueue(queue, "w1", helpers);
+  assert.match(html, /Fila de pedidos \(1\)/);
+  assert.match(html, /Parou no meio em Claude e não sai de novo sozinho/);
+  assert.match(html, /data-queue-reuse="1"/);
+  // Only part of the text is here.
+  assert.ok(!html.includes('data-queue-reuse="2"'));
+  queue.drafts.set("w1", "e o logout");
+  queue.reuse(1);
+  queue.reuse(2);
+  assert.equal(queue.drafts.get("w1"), "conserte o login\ne o logout");
+  assert.equal(sent.length, 0);
+  queue.removing = 1;
+  html = renderQueue(queue, "w1", helpers);
+  assert.match(html, /data-queue-drop="1"/);
+});

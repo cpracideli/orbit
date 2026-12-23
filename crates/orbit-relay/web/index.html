@@ -320,6 +320,7 @@
     .queue-item { display: flex; align-items: flex-start; gap: 8px; padding: 13px 8px 13px 15px; }
     .queue-item + .queue-item, .queue-confirm + .queue-item { border-top: 1px solid var(--line); }
     .queue-item.running { box-shadow: inset 2px 0 0 var(--accent); }
+    .queue-item.stopped { box-shadow: inset 2px 0 0 var(--danger); }
     .queue-item.sending { opacity: .6; }
     .queue-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
     .queue-copy small { color: var(--fg-3); font-size: 12.5px; }

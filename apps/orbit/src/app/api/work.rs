@@ -49,6 +49,7 @@ fn request_json(task: &QueueTask) -> Value {
             out["finished_at"] = json!(at.to_rfc3339());
             ("done", Some(session))
         }
+        TaskState::Stopped { session, .. } => ("stopped", Some(session)),
     };
     out["state"] = json!(state);
     out["terminal"] = json!(session.map(short_id));

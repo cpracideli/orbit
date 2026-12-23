@@ -4409,6 +4409,7 @@ function bindQueue() {
   const online = (act) => (button) => (connected() ? act(button) : showToast(t("Sem conexão")));
   each("[data-queue-pause]", online((button) => queue.setPaused(button.dataset.queuePause === "1")));
   each("[data-queue-remove]", (button) => { queue.removing = Number(button.dataset.queueRemove); });
+  each("[data-queue-reuse]", (button) => queue.reuse(Number(button.dataset.queueReuse)));
   each("[data-queue-keep]", () => { queue.removing = null; });
   each("[data-queue-drop]", online((button) => queue.remove(Number(button.dataset.queueDrop))));
   app.querySelector(".queue-done")?.addEventListener("toggle", (event) => { queue.showDone = event.target.open; });

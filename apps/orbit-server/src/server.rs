@@ -1482,9 +1482,13 @@ async fn handle_control_request(
             }
             core.access_log
                 .record("revoke", &format!("device={device_id}"));
-            ControlResponse::Ok {
-                message: format!("Dispositivo {device_id} revogado."),
+            let mut message = format!("Dispositivo {device_id} revogado.");
+            if core.queue_hold_for_review() {
+                message.push_str(
+                    " A fila de pedidos foi pausada: confira o que espera nela antes de retomar.",
+                );
             }
+            ControlResponse::Ok { message }
         }
         ControlRequest::Status => ControlResponse::Status {
             server_name: core.config.server_name.clone(),

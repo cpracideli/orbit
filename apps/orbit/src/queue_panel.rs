@@ -350,7 +350,7 @@ pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
     let rank = |t: &QueueTask| match t.state {
         TaskState::Running { .. } => 0,
         TaskState::Waiting => 1,
-        TaskState::Done { .. } => 2,
+        TaskState::Done { .. } | TaskState::Stopped { .. } => 2,
     };
     let limit_of = |session: SessionId| {
         agents.iter().find_map(|a| match a.hold {
@@ -482,6 +482,15 @@ fn view_task<'a>(
                     ("name", &title_of(session).unwrap_or_else(closed)),
                     ("time", &elapsed(since, at)),
                 ],
+            ),
+            Some(session),
+        ),
+        TaskState::Stopped { session, .. } => (
+            Icon::Alert,
+            tokens.danger,
+            trf(
+                "{name} parou no meio de um pedido da fila.",
+                &[("name", &title_of(session).unwrap_or_else(closed))],
             ),
             Some(session),
         ),

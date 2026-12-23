@@ -20,6 +20,10 @@ use crate::state::{load_queue, save_queue};
 /// Intervalo entre duas olhadas na fila.
 const QUEUE_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Espera depois de uma gravacao que falhou, como com o disco cheio. Nada sai para um agente
+/// enquanto isso: sem o arquivo, uma queda faria o pedido sair duas vezes.
+const SAVE_RETRY: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Default)]
 pub(super) struct ServerQueue {
     pub list: AgentQueue,
@@ -75,6 +79,8 @@ impl RuntimeCore {
         };
         if let Err(err) = save_queue(&self.state_dir, &stored) {
             warn!(%err, "falha ao salvar a fila de pedidos");
+            self.queue.unsaved = true;
+            self.queue.next_look = Some(Instant::now() + SAVE_RETRY);
         }
     }
 
@@ -85,8 +91,10 @@ impl RuntimeCore {
         }
         self.queue.next_look = Some(now + QUEUE_INTERVAL);
         self.settle_queue();
-        self.send_queued();
         self.store_queue();
+        if !self.queue.unsaved {
+            self.send_queued();
+        }
         if !self.proto.queue_is_watched() {
             return Vec::new();
         }
@@ -110,7 +118,7 @@ impl RuntimeCore {
                 Outcome::Going => continue,
                 Outcome::Done => self.queue.list.finish(session, now),
                 Outcome::Stopped => {
-                    self.queue.list.interrupt(session);
+                    self.queue.list.stop(session);
                     self.access_log.record(
                         "queue_interrupted",
                         &format!("session={session} request={id}"),
@@ -144,6 +152,10 @@ impl RuntimeCore {
             self.queue.list.start(id, session, Utc::now());
             self.queue.unsaved = true;
             self.store_queue();
+            if self.queue.unsaved {
+                self.queue.list.put_back(id);
+                return;
+            }
             self.access_log
                 .record("queue_start", &format!("session={session} request={id}"));
             self.submit(session, &text);
@@ -307,8 +319,10 @@ impl RuntimeCore {
     }
 
     pub(super) fn queue_remove(&mut self, id: TaskId) {
-        let waits = |t: &orbit_core::agent_queue::QueueTask| t.state == TaskState::Waiting;
-        if self.queue.list.task(id).is_some_and(waits) {
+        let idle = |t: &orbit_core::agent_queue::QueueTask| {
+            matches!(t.state, TaskState::Waiting | TaskState::Stopped { .. })
+        };
+        if self.queue.list.task(id).is_some_and(idle) {
             self.queue.list.remove(id);
             self.queue_changed("queue_remove", &format!("request={id}"));
         }
@@ -326,6 +340,16 @@ impl RuntimeCore {
                 "",
             );
         }
+    }
+
+    /// Um aparelho perdeu o acesso: o que ele deixou na fila nao sai sem a pessoa conferir.
+    pub(super) fn queue_hold_for_review(&mut self) -> bool {
+        let runs = self.queue.list.pause().is_none() && self.queue.list.waiting_count() > 0;
+        if runs {
+            self.queue_pause(true);
+            self.store_queue();
+        }
+        runs
     }
 
     /// O texto dos pedidos nunca vai para o registro.
@@ -439,9 +463,61 @@ mod tests {
         let mut core = RuntimeCore::boot(config, state_dir).expect("volta");
         assert_eq!(waiting(&core), ["tres"]);
         assert_eq!(core.queue.list.pause(), Some(Pause::Interrupted));
+        // O que rodava continua na lista ate a pessoa apagar.
+        let stopped = |core: &RuntimeCore| {
+            let tasks = core.queue.list.tasks().iter();
+            tasks
+                .filter(|t| matches!(t.state, TaskState::Stopped { .. }))
+                .map(|t| (t.id, t.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        let [(id, text)] = &stopped(&core)[..] else {
+            panic!("um pedido parado")
+        };
+        assert_eq!(text, "dois");
+        dispatch(&mut core, RemoteMessage::QueueRemove { id: *id });
+        assert!(stopped(&core).is_empty());
         // O celular nao soube que o terceiro entrou e manda outra vez.
         add(&mut core, "r3", "tres");
         assert_eq!(waiting(&core), ["tres"]);
+        core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nothing_goes_out_while_the_queue_cannot_be_saved_and_a_lost_phone_pauses_it() {
+        let base = temp_dir("queue-disk");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (script, _) = fake_agent(&base);
+        let mut core = boot(&base, &project);
+        core.detected_agents = vec![DetectedAgent::new(AgentKind::Claude, Some(script))];
+        let ws = core.workspaces[0].id;
+        let sid = ServerBackend { core: &mut core }
+            .start_agent(ws, AgentKind::Claude, "")
+            .expect("abre o agente");
+        drain_until(&mut core, "agente livre", |core| {
+            core.with_agent(sid, |agent| agent.hold(Utc::now())) == Some(None)
+        });
+        // Uma pasta no lugar do arquivo: gravar falha, como com o disco cheio.
+        let file = core.state_dir.join(crate::state::QUEUE_FILE);
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir(&file).unwrap();
+        add(&mut core, "r1", "um");
+        for _ in 0..3 {
+            core.queue.next_look = None;
+            core.drain_ptys();
+            assert_eq!(waiting(&core), ["um"]);
+        }
+        std::fs::remove_dir(&file).unwrap();
+        core.queue.next_look = None;
+        core.drain_ptys();
+        assert!(waiting(&core).is_empty());
+
+        add(&mut core, "r2", "dois");
+        assert!(core.queue_hold_for_review());
+        assert_eq!(core.queue.list.pause(), Some(Pause::Asked));
+        assert!(!core.queue_hold_for_review());
         core.host.close_all();
         let _ = std::fs::remove_dir_all(&base);
     }

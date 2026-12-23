@@ -312,7 +312,8 @@ pub struct RemoteQueueTask {
     /// Tab the person picked; `None` is the first free agent of the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
-    /// `"waiting"`, `"running"` or `"done"`.
+    /// `"waiting"`, `"running"`, `"done"` or, on an Orbit Server, `"stopped"`: the agent stopped
+    /// halfway and nobody was watching. It does not go out again. Clients skip unknown states.
     pub state: String,
     /// Tab the request went to, when it is running or done.
     #[serde(default, skip_serializing_if = "Option::is_none")]

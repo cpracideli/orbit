@@ -50,6 +50,8 @@ export class PhoneQueue {
       running: tasks.filter((task) => task.state === "running"),
       waiting: tasks.filter((task) => task.state === "waiting"),
       done: tasks.filter((task) => task.state === "done").reverse(),
+      // Only an Orbit Server keeps these: the agent stopped halfway with nobody watching.
+      stopped: tasks.filter((task) => task.state === "stopped"),
       sending: [...this.sending.values()].filter(mine),
       agents: this.agents.filter(mine),
     };
@@ -113,6 +115,15 @@ export class PhoneQueue {
     this.refused(entry, ERRORS[error] ?? t("O computador não aceitou o pedido."));
   }
 
+  /** Copies a request that stopped halfway to the field, for the person to change and send. */
+  reuse(id) {
+    const task = this.tasks.find((item) => item.id === id);
+    if (!task || task.truncated) return;
+    const workspace = String(task.workspace_id);
+    const typed = this.drafts.get(workspace);
+    this.drafts.set(workspace, typed ? `${task.text}\n${typed}` : task.text);
+  }
+
   remove(id) {
     this.removing = null;
     this.send({ type: "queue_remove", id });
@@ -163,17 +174,20 @@ export function queueReason({ waiting, agents }, pause, server = false) {
  */
 export function renderQueue(queue, workspace, { escapeHtml, icon, titleOf, since, server = false }) {
   const mine = queue.of(workspace);
-  const { running, waiting, done, sending, agents } = mine;
+  const { running, waiting, done, stopped, sending, agents } = mine;
   const name = (session) => agents.find((agent) => agent.session_id === session)?.title ?? titleOf(session) ?? t("aba fechada");
   const row = (task, meta, action = "") => `<div class="queue-item ${task.state ?? "sending"}">
       <div class="queue-copy"><p class="queue-text">${escapeHtml(task.text)}</p>${task.truncated ? `<small>${server ? t("O texto continua no servidor.") : t("O texto continua no computador.")}</small>` : ""}<small>${escapeHtml(meta)}</small></div>${action}
     </div>`;
   const waitingRow = (task) => {
-    const meta = task.target ? t("Para {0}", name(task.target)) : t("Para o primeiro agente livre");
+    const halfway = task.state === "stopped";
+    const goes = task.target ? t("Para {0}", name(task.target)) : t("Para o primeiro agente livre");
+    const meta = halfway ? t("Parou no meio em {0} e não sai de novo sozinho.", name(task.session_id)) : goes;
     if (queue.removing === task.id) {
       return `${row(task, meta)}<div class="queue-confirm"><button class="text-button" data-queue-keep>${t("Cancelar")}</button><button class="text-button danger" data-queue-drop="${task.id}">${t("Tirar da fila")}</button></div>`;
     }
-    return row(task, meta, `<button class="icon-button" data-queue-remove="${task.id}" aria-label="${t("Tirar da fila")}">${icon("x", "icon-sm")}</button>`);
+    const again = halfway && !task.truncated ? `<div class="queue-confirm"><button class="text-button accent" data-queue-reuse="${task.id}">${t("Copiar para o campo")}</button></div>` : "";
+    return row(task, meta, `${halfway ? jump(task) : ""}<button class="icon-button" data-queue-remove="${task.id}" aria-label="${t("Tirar da fila")}">${icon("x", "icon-sm")}</button>`) + again;
   };
   const doing = (task) => {
     const agent = agents.find((agent) => agent.session_id === task.session_id);
@@ -185,6 +199,7 @@ export function renderQueue(queue, workspace, { escapeHtml, icon, titleOf, since
   const jump = (task) => (titleOf(task.session_id)
     ? `<button class="icon-button" data-session="${escapeHtml(task.session_id)}" aria-label="${t("Abrir a aba")}">${icon("terminal", "icon-sm")}</button>` : "");
   const rows = [
+    ...stopped.map(waitingRow),
     ...running.map((task) => row(task, doing(task), jump(task))),
     ...waiting.map(waitingRow),
     ...sending.map((entry) => row(entry, server ? t("Enviando ao servidor…") : t("Enviando ao computador…"))),
