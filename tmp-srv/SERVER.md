@@ -132,6 +132,7 @@ printf '[Service]\nEnvironment=CLAUDE_CONFIG_DIR=/home/orbit/.claude\n' \
 # 4. Reinicie e confira
 sudo systemctl daemon-reload
 sudo systemctl restart orbit-server
+sleep 5
 sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server status
 ```
 

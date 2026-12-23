@@ -21,7 +21,7 @@ class Phone:
     def send(s, m): s.p.stdin.write((m if isinstance(m, str) else json.dumps(m)) + '\n'); s.p.stdin.flush()
     def last(s, t): return next((m for m in reversed(s.got) if m.get('type') == t), None)
     def ask(s, m, t, sec=10): k = len(s.got); s.send(m); until(lambda: any(x.get('type') in (t, '_error', '_unsent') for x in s.got[k:]), sec); return next((x for x in s.got[k:] if x.get('type') in (t, '_error', '_unsent')), None)
-    def hello(s): s.caps = (s.ask({'type': 'hello', 'version': 2, 'device_name': 'Celular', 'capabilities': []}, 'hello') or {}).get('capabilities', []); return s.caps
+    def hello(s): s.caps = (s.ask({'type': 'hello', 'version': 2, 'device_name': 'Celular', 'capabilities': ['approvals']}, 'hello') or {}).get('capabilities', []); return s.caps
     def open(s):
         def go(): return (s.ask('open', '_open') or {}).get('type') == '_open' and s.hello()
         return until(go, 40)
@@ -72,6 +72,8 @@ ok('o que rodava fica a vista e a fila espera', states() == {'demora muito': 'st
 ok('sem perguntar da pasta de novo', sum('asksTrust' in e for e in log()) == asks, log()[-3:]); a.send({'type': 'queue_pause', 'paused': False}); ok('retomada: sai o seguinte, nao o parado', until(lambda: 'depois da queda' in prompts()) and prompts().count('demora muito') == 1, prompts())
 until(lambda: hold() == [None]); t = next(t for t in a.queue()['tasks'] if t['state'] == 'stopped'); a.send({'type': 'queue_remove', 'id': t['id']}); ok('parado pode ser apagado', until(lambda: states() == {}), states())
 a.add('demora sozinho'); until(lambda: 'demora sozinho' in prompts()); time.sleep(1); sh('sudo systemctl restart orbit-server'); until(lambda: 'Fila:' in st()); a.open(); ok('sozinho na fila, tambem fica a vista', states() == {'demora sozinho': 'stopped'}, a.queue()); a.send({'type': 'queue_remove', 'id': a.queue()['tasks'][-1]['id'] if a.queue()['tasks'][-1]['state'] == 'stopped' else next(t['id'] for t in a.queue()['tasks'] if t['state'] == 'stopped')})
+# D2. reboot with a permission question on the screen
+until(lambda: hold() == [None]); a.add('pergunte queda'); a.add('depois da pergunta'); until(lambda: 'pergunte queda' in prompts()); time.sleep(3); sh('sudo systemctl restart orbit-server'); until(lambda: 'Fila:' in st()); a.open(); ok('pergunta antiga nao segura a fila', until(lambda: hold() == [None]), a.queue()); a.send({'type': 'queue_pause', 'paused': False}); ok('e ela segue ao retomar', until(lambda: 'depois da pergunta' in prompts()), prompts()); [a.send({'type': 'queue_remove', 'id': t['id']}) for t in a.queue()['tasks'] if t['state'] == 'stopped']
 # E. usage limit
 until(lambda: hold() == [None]); a.add('limite agora'); a.add('depois do limite'); until(lambda: any('limited' in e for e in log())); time.sleep(3); ok('limite segura a fila', hold() == ['limit'] and 'depois do limite' not in prompts(), a.queue()); ok('e ela continua', until(lambda: 'depois do limite' in prompts(), 30) and prompts().count('limite agora') == 1, prompts())
 # F. resume by itself, with text in the field to keep it waiting

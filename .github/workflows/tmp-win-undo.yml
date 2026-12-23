@@ -12,9 +12,9 @@ jobs:
       - uses: actions/checkout@v5
         with: {ref: duet/revisao-servidor, path: orbit-src}
       - uses: actions/download-artifact@v7
-        with: {name: orbit-server-linux-arm64, path: bin, run-id: 51296948629, github-token: "${{ github.token }}"}
+        with: {name: orbit-server-linux-arm64, path: bin, run-id: 51301299753, github-token: "${{ github.token }}"}
       - uses: actions/download-artifact@v7
-        with: {name: orbit-relay-linux-arm64, path: bin, run-id: 51296948629, github-token: "${{ github.token }}"}
+        with: {name: orbit-relay-linux-arm64, path: bin, run-id: 51301299753, github-token: "${{ github.token }}"}
       - env: {GH_TOKEN: "${{ github.token }}"}
         run: gh release download v0.84.0 -p orbit-server-linux-arm64 -D old && chmod +x bin/* old/* && ls -la bin old
       - run: cd phone && cargo build 2>&1 | tail -3
