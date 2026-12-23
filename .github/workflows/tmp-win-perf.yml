@@ -1,0 +1,42 @@
+name: tmp-win-perf
+on:
+  push:
+    branches: ["tmp/win-terminal-perf*"]
+permissions: {contents: read, actions: read}
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: {key: release, save-if: false}
+      - run: cargo build --release --package orbit --features browser
+      - uses: actions/upload-artifact@v6
+        with: {name: exe, path: target/release/orbit.exe}
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --lib --manifest-path vendor/iced_tiny_skia/Cargo.toml
+  depois:
+    needs: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {n: normal, k: A, v: "1", b: ""}
+          - {n: grande, k: A, v: "1", b: big}
+          - {n: uso, k: A, v: "1", b: uso}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with: {name: exe, path: exe}
+      - shell: bash
+        run: |
+          export ${{ matrix.k }}=${{ matrix.v }} PYTHONIOENCODING=utf8
+          timeout 240 python tmp-perf/drive2.py exe/orbit.exe out ${{ matrix.b }}
