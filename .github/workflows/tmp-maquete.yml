@@ -11,6 +11,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: |
-          cd tmp-visual/maquete; mkdir o
+          command -v convert >/dev/null || sudo apt-get install -yq imagemagick >/dev/null; cd tmp-visual/maquete; mkdir o
           for f in *.html; do google-chrome --headless --no-sandbox --hide-scrollbars --allow-file-access-from-files --force-device-scale-factor=1 --window-size=1600,1000 --screenshot=o/${f%.html}.png file://$PWD/$f >/dev/null 2>&1; convert o/${f%.html}.png -quality 88 o/${f%.html}.jpg; done
           for f in o/*.jpg; do echo "@@BEGIN $(basename $f)"; base64 -w 3000 $f; echo "@@END"; done
