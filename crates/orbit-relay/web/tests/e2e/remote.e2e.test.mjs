@@ -1092,7 +1092,7 @@ test("phone comments on the diff and sends it to the agent once", { timeout: 600
       await page.screenshot({ path: join(shots, "diff-3-enviar.png") });
     }
     // The second tap of a double one on the bar does not send what was not read yet.
-    await page.locator('[data-action="sheet-close"]', { hasText: "Voltar" }).click();
+    await page.getByRole("button", { name: "Voltar", exact: true }).last().click();
     await page.getByRole("button", { name: "Ver e enviar" }).click();
     await page.locator("[data-review-send]").evaluate((button) => button.click());
     await page.waitForTimeout(700);
