@@ -159,4 +159,48 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("#{old} renomeada para #{new} em {count} nota(s)", "#{old} renamed to #{new} in {count} note(s)"),
     ("; {count} nota(s) não puderam ser alteradas", "; {count} note(s) could not be changed"),
     ("Nenhum (nota em branco)", "None (blank note)"),
+    (
+        "Novo arquivo aqui",
+        "New file here",
+    ),
+    (
+        "Nova pasta aqui",
+        "New folder here",
+    ),
+    (
+        "Abrir no {editor}",
+        "Open in {editor}",
+    ),
+    (
+        "Abrir a pasta no sistema",
+        "Open folder in file manager",
+    ),
+    (
+        "Mencionar no pedido ao agente",
+        "Mention in the agent prompt",
+    ),
+    (
+        "Mover para a lixeira",
+        "Move to trash",
+    ),
+    (
+        "Mover para a lixeira?",
+        "Move to trash?",
+    ),
+    (
+        "A pasta \"{name}\" e tudo o que está dentro dela vão para a lixeira do sistema.",
+        "The folder \"{name}\" and everything in it will go to the system trash.",
+    ),
+    (
+        "\"{name}\" vai para a lixeira do sistema.",
+        "\"{name}\" will go to the system trash.",
+    ),
+    (
+        "Com alterações não salvas: {list}. O texto continua na aba aberta, e salvar cria o arquivo de novo.",
+        "With unsaved changes: {list}. The text stays in the open tab, and saving creates the file again.",
+    ),
+    (
+        "Não foi possível abrir a pasta: {err}",
+        "Could not open the folder: {err}",
+    ),
 ];

@@ -979,15 +979,20 @@ fn chain(
 /// 1. Terminal OSC 0/2 title (when set and non-empty),
 /// 2. `<shell>: <cwd_folder>` or `<shell>` / `<cwd_folder>`,
 /// 3. Fallback title (e.g. `"Shell 1"`).
+#[cfg(test)]
 pub fn resolve_tab_title(
     osc_title: Option<&str>,
     shell_name: Option<&str>,
     cwd: Option<&Path>,
     fallback: &str,
 ) -> String {
-    let (primary, secondary) = tab_title_parts(osc_title, shell_name, cwd, fallback);
+    join_tab_parts(tab_title_parts(osc_title, shell_name, cwd, fallback))
+}
+
+/// As duas partes do título numa linha só: `bash: orbit`, `api: cargo test`.
+pub fn join_tab_parts((primary, secondary): (String, Option<String>)) -> String {
     match secondary {
-        Some(shell) => truncate_title(&format!("{shell}: {primary}"), 32),
+        Some(beside) => truncate_title(&format!("{beside}: {primary}"), 32),
         None => primary,
     }
 }
@@ -1020,6 +1025,117 @@ pub fn tab_title_parts(
         (None, Some(dir)) => (truncate_title(&dir, 32), None),
         (None, None) => (fallback.to_string(), None),
     }
+}
+
+/// Comandos que não dizem o que a aba faz: a aba continua com o nome anterior.
+const QUIET_COMMANDS: &[&str] = &[
+    "alias",
+    "cat",
+    "cd",
+    "chdir",
+    "clear",
+    "cls",
+    "dir",
+    "echo",
+    "exit",
+    "export",
+    "false",
+    "history",
+    "l",
+    "la",
+    "ll",
+    "logout",
+    "ls",
+    "popd",
+    "pushd",
+    "pwd",
+    "set",
+    "source",
+    "true",
+    "type",
+    "unset",
+    "which",
+    "whoami",
+    "z",
+    "gci",
+    "get-childitem",
+    "set-location",
+    "where",
+    ".",
+];
+
+/// Nome de aba tirado de um comando: a primeira linha, sem as variáveis postas antes dele
+/// (`TOKEN=... npm run dev` vira `npm run dev`). `None` para comandos que só olham ou andam.
+pub fn command_tab_name(command: &str) -> Option<String> {
+    let line = command.lines().find(|line| !line.trim().is_empty())?;
+    let (line, _) = orbit_core::secrets::mask_secrets(line);
+    let mut words = line.split_whitespace().peekable();
+    while words.peek().is_some_and(|word| is_assignment(word)) {
+        // Um valor entre aspas pode ter espaços, e o resto dele iria para o nome.
+        if words.next().is_some_and(|word| word.contains(['"', '\''])) {
+            return None;
+        }
+    }
+    let first = *words.peek()?;
+    let program = short_shell_name(first)?.to_lowercase();
+    if QUIET_COMMANDS.contains(&program.as_str()) || first.starts_with(['$', '#', '(', '{']) {
+        return None;
+    }
+    Some(truncate_title(&words.collect::<Vec<_>>().join(" "), 28))
+}
+
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// O último comando de `blocks` que dá nome à aba. Os rodados em outra pasta não contam: depois
+/// de um `cd`, vale a pasta nova.
+pub fn last_command_name(
+    blocks: &[orbit_core::CommandBlock],
+    cwd: Option<&Path>,
+) -> Option<String> {
+    let here = cwd.and_then(folder_basename);
+    blocks
+        .iter()
+        .rev()
+        .take(50)
+        .take_while(|block| {
+            let there = block
+                .cwd
+                .as_deref()
+                .map(Path::new)
+                .and_then(folder_basename);
+            there.is_none() || here.is_none() || there == here
+        })
+        .find_map(|block| command_tab_name(&block.command))
+}
+
+/// [`tab_title_parts`] com o último comando: ele vira o nome da aba, e a pasta fica apagada ao
+/// lado quando não é a do projeto. Um título posto por um programa continua valendo.
+pub fn shell_tab_parts(
+    osc_title: Option<&str>,
+    shell_name: Option<&str>,
+    cwd: Option<&Path>,
+    command: Option<String>,
+    project: Option<&Path>,
+    fallback: &str,
+) -> (String, Option<String>) {
+    let title = osc_title
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && !is_executable_path(t));
+    let prompt_folder = title.and_then(prompt_title_folder);
+    let named_by_program = title.is_some() && prompt_folder.is_none();
+    let Some(command) = command.filter(|_| !named_by_program) else {
+        return tab_title_parts(osc_title, shell_name, cwd, fallback);
+    };
+    let folder = cwd
+        .and_then(folder_basename)
+        .or(prompt_folder)
+        .filter(|folder| project.and_then(folder_basename).as_ref() != Some(folder));
+    (command, folder.map(|folder| truncate_title(&folder, 20)))
 }
 
 /// Pasta de um título no formato do prompt, `usuario@maquina:caminho`. Devolve `None`
@@ -1548,6 +1664,86 @@ mod tests {
         assert_eq!(
             tab_title_parts(None, shell, Some(&cwd), "Shell 1"),
             ("orbit".to_string(), Some("bash".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_command_names_the_tab_without_values_or_noise() {
+        for (command, name) in [
+            ("npm run dev", Some("npm run dev")),
+            (
+                "  cargo   test -p orbit\nresto",
+                Some("cargo test -p orbit"),
+            ),
+            ("API_KEY=segredo PORT=3000 npm start", Some("npm start")),
+            ("API_KEY='a b' npm start", None),
+            ("API_KEY=segredo", None),
+            ("export API_KEY=segredo", None),
+            ("$env:API_KEY = 'segredo'", None),
+            ("ls -la", None),
+            ("cd ../web", None),
+            ("Get-ChildItem", None),
+            ("", None),
+            (
+                r"C:\tools\node.exe app.js",
+                Some(r"C:\tools\node.exe app.js"),
+            ),
+            (
+                "docker compose -f docker/prod.yml up --build",
+                Some("docker compose -f docker/..."),
+            ),
+        ] {
+            assert_eq!(command_tab_name(command).as_deref(), name, "{command}");
+        }
+    }
+
+    #[test]
+    fn tabs_of_the_same_project_get_different_names() {
+        let project = Path::new("/dev/loja");
+        let block = |command: &str, cwd: &str| {
+            let mut block = orbit_core::CommandBlock::new(command);
+            block.cwd = Some(cwd.to_string());
+            block
+        };
+        let name = |blocks: &[orbit_core::CommandBlock], cwd: &str, osc: Option<&str>| {
+            let cwd = Path::new(cwd);
+            shell_tab_parts(
+                osc,
+                Some("bash"),
+                Some(cwd),
+                last_command_name(blocks, Some(cwd)),
+                Some(project),
+                "Shell 1",
+            )
+        };
+        let mut blocks = vec![block("npm run dev", "/dev/loja"), block("ls", "/dev/loja")];
+        assert_eq!(
+            name(&blocks, "/dev/loja", Some("caio@pc:/dev/loja")),
+            ("npm run dev".to_string(), None)
+        );
+        // Outra pasta: vale o nome dela, até rodar algo lá.
+        blocks.push(block("cd api", "/dev/loja"));
+        assert_eq!(
+            name(&blocks, "/dev/loja/api", None),
+            ("api".to_string(), Some("bash".to_string()))
+        );
+        blocks.push(block("cargo test", "/dev/loja/api"));
+        assert_eq!(
+            name(&blocks, "/dev/loja/api", None),
+            ("cargo test".to_string(), Some("api".to_string()))
+        );
+        assert_eq!(
+            join_tab_parts(name(&blocks, "/dev/loja/api", None)),
+            "api: cargo test"
+        );
+        // Um programa que põe o próprio título continua mandando.
+        assert_eq!(
+            name(&blocks, "/dev/loja/api", Some("vim Cargo.toml")),
+            ("vim Cargo.toml".to_string(), None)
+        );
+        assert_eq!(
+            name(&[], "/dev/loja", None),
+            ("loja".to_string(), Some("bash".to_string()))
         );
     }
 
