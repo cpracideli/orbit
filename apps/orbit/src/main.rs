@@ -20,6 +20,7 @@ mod code_highlight;
 mod command_correction;
 mod composer;
 mod composer_vim;
+mod conversation_search;
 mod costs_panel;
 #[cfg(windows)]
 mod credential_store;

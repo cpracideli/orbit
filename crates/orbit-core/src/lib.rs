@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_conversations;
 pub mod agent_costs;
 pub mod agent_options;
 pub mod agent_resume;
@@ -363,6 +364,10 @@ pub struct Session {
     /// Id do agente cadastrado em Configurações > Agentes que esta aba roda.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_agent: Option<String>,
+    /// Id da conversa da CLI nesta aba, quando não é o próprio id da aba
+    /// ([`agent_conversations`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     pub cwd: PathBuf,
     pub blocks: Vec<CommandBlock>,
     pub active_block_id: Option<BlockId>,
@@ -384,6 +389,7 @@ impl Session {
             agent_kind: None,
             agent_options: Default::default(),
             custom_agent: None,
+            conversation: None,
             cwd: cwd.into(),
             blocks: Vec::new(),
             active_block_id: None,
@@ -404,6 +410,7 @@ impl Session {
             agent_kind: Some(agent_kind),
             agent_options: Default::default(),
             custom_agent: None,
+            conversation: None,
             cwd: cwd.into(),
             blocks: Vec::new(),
             active_block_id: None,

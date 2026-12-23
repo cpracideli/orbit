@@ -279,6 +279,8 @@ impl RuntimeCore {
             session_id,
             kind,
             mode,
+            // O servidor não acompanha a conversa das outras CLIs.
+            conversation: None,
             binary_path,
             cwd: cwd.clone(),
             options: Some(&opts),
