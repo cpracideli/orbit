@@ -98,5 +98,5 @@ else:
 call('focus', group='Loja'); shell = call('create_terminal', group='Loja', focus=True).get('terminal')
 def section(name): print('--', name, flush=True)
 C = json.loads(os.environ.get('COORDS') or '{}') or json.loads((HERE / 'coords.json').read_text()) if (HERE / 'coords.json').exists() else {}
-exec((HERE / 'steps.py').read_text(encoding='utf8'))
+exec((HERE / os.environ.get('STEPS', 'steps.py')).read_text(encoding='utf8'))
 o.kill(); print('stderr', ascii((out / 'stderr.txt').read_text(errors='replace')[-900:])); print('falhas', fails); sys.exit(bool(fails))

@@ -32,6 +32,10 @@ async function run(text) {
     const r = await hook('PermissionRequest', { tool_name: 'Bash', tool_input: { command } }); log({ decision: r?.hookSpecificOutput?.decision?.behavior, n });
     out('\x1b[2J\x1b[H');
   }
+  if (word === 'limite') {
+    out("You've hit your session limit · resets 3:45pm\n> "); await hook('StopFailure', { error: 'rate_limit', last_assistant_message: "You've hit your session limit · resets 3:45pm" }); log({ limited: id });
+    await new Promise((r) => setTimeout(r, 14000)); log({ continued: id });
+  }
   await new Promise((r) => setTimeout(r, 1200)); say('assistant', 'Terminei ' + text.slice(0, 40)); out('pronto\n> '); await hook('Stop', { last_assistant_message: 'Terminei' });
   busy = false; if (queue.length) run(queue.shift());
 }

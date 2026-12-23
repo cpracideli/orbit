@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
-        with: {name: orbit-windows-x86_64, path: exe, run-id: 51254072115, github-token: "${{ github.token }}"}
+        with: {name: orbit-windows-x86_64, path: exe, run-id: 51273940892, github-token: "${{ github.token }}"}
       - shell: bash
         env: {GH_TOKEN: "${{ github.token }}"}
         run: gh release download v0.84.0 -p orbit-windows-x86_64.exe -D old && ls old exe
@@ -18,13 +18,13 @@ jobs:
         continue-on-error: true
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - shell: bash
-        env: {PYTHONUTF8: "1"}
+        env: {PYTHONUTF8: "1", STEPS: steps2.py}
         run: python tmp-undo/screens.py exe/orbit.exe out old/orbit-windows-x86_64.exe
   celular:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
-        with: {ref: duet/revisao-final}
+        with: {ref: duet/revisao-final-2}
       - run: sudo mkdir -p /home/node/orbit-night/shots && sudo chmod -R 777 /home/node && npm ci && npx playwright install --with-deps chromium && npm test
         working-directory: crates/orbit-relay/web/tests/e2e
