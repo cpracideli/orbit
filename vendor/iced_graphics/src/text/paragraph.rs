@@ -517,7 +517,7 @@ mod tests {
         Text {
             content,
             bounds: Size::new(width, f32::INFINITY),
-            size: Pixels(13.0),
+            size: crate::core::Pixels(13.0),
             line_height: core::text::LineHeight::default(),
             font: Font::DEFAULT,
             horizontal_alignment: alignment::Horizontal::Left,
