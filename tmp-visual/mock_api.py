@@ -47,17 +47,18 @@ class H(BaseHTTPRequestHandler):
         elif has_result and 'plans/' in dump and 'created' in dump:
             blocks=[('tool','ExitPlanMode',{})]
         elif body.get('tools') and not has_result and 'RUN' in texts:
-            blocks=[('text','Vou rodar.'),('tool','Bash',{'command':'touch /tmp/lab-proof && echo feito','description':'Cria um arquivo'})]
+            blocks=[('text','Vou rodar.'),('tool','Bash',{'command':'npm run build && touch /tmp/lab-proof','description':'Compila o projeto'})]
         elif body.get('tools') and not has_result and 'EDIT' in texts:
             blocks=[('tool','Write',{'file_path':os.environ.get('LAB','/tmp')+'/novo.txt','content':'ola\nmundo\n'})]
         elif body.get('tools') and not has_result and 'PLANEJE' in texts:
             blocks=[('tool','ExitPlanMode',{'plan':'# Plano\n1. Criar o arquivo\n2. Testar'})]
         elif body.get('tools') and not has_result and 'ASK' in texts:
-            blocks=[('tool','AskUserQuestion',{'questions':[{'question':'Qual banco usar?','header':'Banco','multiSelect':False,'options':[{'label':'SQLite','description':'simples'},{'label':'Postgres','description':'robusto'}]}]})]
+            blocks=[('tool','AskUserQuestion',{'questions':[{'question':'Qual banco usar para os pedidos?','header':'Banco','multiSelect':False,'options':[{'label':'SQLite','description':'simples'},{'label':'Postgres','description':'robusto'}]}]})]
         elif 'planejador de um orquestrador' in texts:
             blocks=[('text',json.dumps({'subtasks':[{'id':'1','title':'Ler o projeto','prompt':'Leia o README','tier':'light','reason':'leitura','depends_on':[],'changes_code':False},{'id':'2','title':'Criar arquivo','prompt':'EDITAR arquivo','tier':'standard','reason':'codigo','depends_on':['1'],'changes_code':True}]}))]
-        elif body.get('tools') and 'DEMORA' in texts:
-            blocks=[('text','Vou ler o projeto antes de mudar.'),('tool','Bash',{'command':'sleep 90','description':'Roda os testes'})] if False else [('wait',''),('text','Pronto.')]
+        elif body.get('tools') and 'DEMORA' in json.dumps(msgs):
+            lab=os.environ.get('LAB','/tmp')
+            blocks=[('wait',''),('text','Pronto.')] if has_result else [('text','Vou ler antes de mudar.'),('tool','Read',{'file_path':lab+'/README.md'}),('tool','Read',{'file_path':lab+'/src/main.rs'}),('tool','Bash',{'command':'ls src','description':'Lista'})]
         elif body.get('tools') and not has_result and 'LEIA' in texts:
             blocks=[('text','Vou ler os arquivos principais primeiro.'),('tool','Read',{'file_path':os.environ.get('LAB','/tmp')+'/README.md'}),('tool','Read',{'file_path':os.environ.get('LAB','/tmp')+'/src/main.rs'})]
         else:
@@ -70,7 +71,7 @@ class H(BaseHTTPRequestHandler):
         stop='end_turn'
         for i,b in enumerate(blocks):
             if b[0]=='wait':
-                time.sleep(150); continue
+                time.sleep(240); continue
             if b[0]=='text':
                 ev('content_block_start',{'index':i,'content_block':{'type':'text','text':''}})
                 ev('content_block_delta',{'index':i,'delta':{'type':'text_delta','text':b[1]}})
