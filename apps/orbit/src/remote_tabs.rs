@@ -18,10 +18,68 @@ use orbit_core::remote::{
 use orbit_core::SessionId;
 use orbit_host::SessionHost;
 
+use crate::palette::Command;
+
 /// Largest `Input` payload sent at once (servers accept up to 64 KiB).
 pub const MAX_INPUT_CHUNK: usize = 32 * 1024;
 /// Out-of-order chunks kept while waiting for a gap to fill.
 const MAX_PENDING_CHUNKS: usize = 256;
+
+/// What a command does while a server tab is in front of the local tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnRemoteTab {
+    /// Does not act on "this tab": runs as always.
+    Run,
+    /// Closes the server tab (the session keeps running there).
+    CloseTab,
+    /// Ctrl+C goes to the server session.
+    Interrupt,
+    /// Goes back to the local tab behind it.
+    BackToLocal,
+    /// Would act on the hidden local tab: refused with a notice.
+    LocalOnly,
+}
+
+pub fn on_remote_tab(command: &Command) -> OnRemoteTab {
+    match command {
+        Command::ClosePane => OnRemoteTab::CloseTab,
+        Command::SendInterrupt => OnRemoteTab::Interrupt,
+        Command::NextTab | Command::PrevTab => OnRemoteTab::BackToLocal,
+        Command::CompactAgentContext
+        | Command::AgentVoice
+        | Command::AgentDictateAgy
+        | Command::SplitVertical
+        | Command::SplitHorizontal
+        | Command::SplitTabIntoTabs
+        | Command::FocusNextPane
+        | Command::MoveTabToWindow
+        | Command::ToggleBlocksMode
+        | Command::ShareTabByLink
+        | Command::EnableShellBlocksHere
+        | Command::SelectPrevBlock
+        | Command::SelectNextBlock
+        | Command::ToggleBlockBookmark
+        | Command::SelectPrevBookmarkedBlock
+        | Command::SelectNextBookmarkedBlock
+        | Command::CopyBlockCmd
+        | Command::CopyBlockOutput
+        | Command::FilterBlockOutput
+        | Command::CopyBlockMarkdown
+        | Command::CopyBlockMarkdownRaw
+        | Command::OpenBlockOutputInEditor
+        | Command::OpenSelectionInEditor
+        | Command::RerunBlock
+        | Command::ExplainBlockError
+        | Command::AiGenerateShell
+        | Command::ClearTerminal
+        | Command::ToggleBroadcastInput
+        | Command::RenameTab
+        | Command::HistorySearch
+        | Command::SaveScrollback
+        | Command::RunSnippet { .. } => OnRemoteTab::LocalOnly,
+        _ => OnRemoteTab::Run,
+    }
+}
 
 /// Where the bytes typed in a session go and who resizes it.
 pub trait SessionTransport {
@@ -526,5 +584,28 @@ mod tests {
         tabs.expect_open("srv");
         assert!(tabs.take_expected_open("srv"));
         assert!(!tabs.take_expected_open("srv"));
+    }
+
+    #[test]
+    fn commands_never_reach_the_local_tab_hidden_behind_a_server_tab() {
+        assert_eq!(on_remote_tab(&Command::ClosePane), OnRemoteTab::CloseTab);
+        assert_eq!(
+            on_remote_tab(&Command::SendInterrupt),
+            OnRemoteTab::Interrupt
+        );
+        assert_eq!(on_remote_tab(&Command::NextTab), OnRemoteTab::BackToLocal);
+        for command in [
+            Command::RunSnippet {
+                name: "deploy".into(),
+            },
+            Command::RerunBlock,
+            Command::ClearTerminal,
+            Command::SplitVertical,
+        ] {
+            assert_eq!(on_remote_tab(&command), OnRemoteTab::LocalOnly);
+        }
+        for command in [Command::NewTab, Command::OpenSettings, Command::ToggleGit] {
+            assert_eq!(on_remote_tab(&command), OnRemoteTab::Run);
+        }
     }
 }
