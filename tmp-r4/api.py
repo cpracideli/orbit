@@ -1,0 +1,7 @@
+section('api'); w = call('create_worktree', group='Loja', branch='orbit/api ção'.replace(' ', '-')); print(w); W = pathlib.Path(w.get('folder', 'x')); ok('cria com .env', (W / '.env').exists() and w['copied_files'] == ['.env'], w)
+a = call('start_agent', group='Loja', cwd=str(W), prompt='oi'); print(a); a = a.get('terminal'); ok('agente abre nela', until(lambda: any(os.path.samefile(e['cwd'], W) for e in log() if 'cwd' in e), 20), log())
+r = call('queue_request', terminal=a, text='pedido da api\ncom duas linhas'); print(r); st = lambda: [x['state'] for x in call('list_requests', group='Loja')['requests']]
+ok('pedido termina', until(lambda: st() == ['done'], 25), call('list_requests', group='Loja')); ok('chegou inteiro', any('pedido da api\ncom duas linhas' in x for x in prompts()), prompts())
+l = call('list_worktrees', group='Loja'); print(l); ok('lista com a aba', l['worktrees'] and [t['terminal'] for t in l['worktrees'][0]['terminals']] == [a], l)
+e = call('finish_worktree', group='Loja', worktree=w['branch']); ok('recusa com aba aberta', (e.get('error') or {}).get('code') == 'terminals_open' and W.exists(), e)
+print(call('close_terminal', terminal=a, force=True)); f = call('finish_worktree', group='Loja', worktree=str(W)); print(f); ok('apaga pasta e branch', not W.exists() and f.get('branch_deleted'), f); ok('sem sobras', not [x for x in os.listdir(out) if x.endswith('.orbit')])
