@@ -217,7 +217,10 @@ impl RuntimeCore {
             kind,
             LaunchMode::Restore,
             stored,
-            resume.skip_permissions,
+            StartOptions {
+                skip_permissions: resume.skip_permissions,
+                model: None,
+            },
             cwd,
             (GridSize::DEFAULT.cols, GridSize::DEFAULT.rows),
             None,

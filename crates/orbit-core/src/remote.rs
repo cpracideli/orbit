@@ -86,6 +86,9 @@ pub mod capabilities {
     /// Host lists the past conversations of its agents and continues one
     /// ([`super::RemoteMessage::ListConversations`]).
     pub const CONVERSATIONS: &str = "conversations";
+    /// Host says which models each agent takes and whether it can open one in its own worktree
+    /// ([`super::RemoteMessage::ListAgentOptions`]).
+    pub const AGENT_OPTIONS: &str = "agent_options";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -106,6 +109,11 @@ pub mod error_codes {
     pub const READ_ONLY: &str = "read_only";
     /// The note changed after the client read it, so it was not saved.
     pub const NOTE_CHANGED: &str = "note_changed";
+    /// The host does not offer the model asked for in [`super::RemoteMessage::StartAgent`].
+    pub const MODEL_UNAVAILABLE: &str = "model_unavailable";
+    /// The worktree of [`super::RemoteMessage::StartAgent`] was not created, so no agent opened.
+    /// The message says what Git answered.
+    pub const WORKTREE_FAILED: &str = "worktree_failed";
 }
 
 /// Why a [`RemoteMessage::QueueAdd`] was refused.
@@ -556,6 +564,19 @@ pub struct RemoteLibraryPlace {
     pub single: bool,
 }
 
+/// An installed agent and what it can start with, in [`RemoteMessage::AgentOptions`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAgentChoice {
+    /// `"claude"`, `"codex"`, `"gemini"` or `"agy"`.
+    pub agent: String,
+    /// Empty when its CLI does not take a model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// Used when the client picks none, if the host knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+}
+
 /// A past conversation of an agent in [`RemoteMessage::Conversations`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteConversation {
@@ -671,6 +692,24 @@ pub enum RemoteMessage {
         provider: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         skip_permissions: bool,
+        /// One of [`RemoteAgentChoice::models`]; `None` leaves it to the host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Work in a new branch and folder. Only when [`RemoteMessage::AgentOptions`] offers it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        isolate: bool,
+    },
+    /// Ask what an agent can start with in a workspace ([`capabilities::AGENT_OPTIONS`]).
+    ListAgentOptions { workspace_id: String },
+    /// Reply to [`RemoteMessage::ListAgentOptions`].
+    AgentOptions {
+        workspace_id: String,
+        /// The installed ones; the first is used when the client names none.
+        agents: Vec<RemoteAgentChoice>,
+        /// Whether the project is in Git, so the agent can have a worktree. `None` on hosts that
+        /// don't make them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<bool>,
     },
     /// Request the desktop to open a new shell tab in a workspace's folder.
     StartTerminal { workspace_id: String },
@@ -2913,18 +2952,50 @@ mod tests {
                 prompt: "Fix failing clippy lint".to_string(),
                 provider: Some("claude".to_string()),
                 skip_permissions: true,
+                model: None,
+                isolate: false,
             },
             RemoteMessage::StartAgent {
                 workspace_id: "ws-1".to_string(),
                 prompt: "Run tests".to_string(),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
             },
             RemoteMessage::StartAgent {
                 workspace_id: "ws-1".to_string(),
                 prompt: String::new(),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
+            },
+            RemoteMessage::StartAgent {
+                workspace_id: "ws-1".to_string(),
+                prompt: String::new(),
+                provider: Some("claude".to_string()),
+                skip_permissions: false,
+                model: Some("opus".to_string()),
+                isolate: true,
+            },
+            RemoteMessage::ListAgentOptions {
+                workspace_id: "ws-1".to_string(),
+            },
+            RemoteMessage::AgentOptions {
+                workspace_id: "ws-1".to_string(),
+                agents: vec![
+                    RemoteAgentChoice {
+                        agent: "claude".to_string(),
+                        models: vec!["opus".to_string()],
+                        default_model: Some("opus".to_string()),
+                    },
+                    RemoteAgentChoice {
+                        agent: "agy".to_string(),
+                        ..RemoteAgentChoice::default()
+                    },
+                ],
+                worktree: Some(false),
             },
             RemoteMessage::StartTerminal {
                 workspace_id: "ws-1".to_string(),
@@ -3041,6 +3112,8 @@ mod tests {
                 prompt: "go".to_string(),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
             }
         );
 

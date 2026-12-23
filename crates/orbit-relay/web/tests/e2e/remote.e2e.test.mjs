@@ -120,6 +120,7 @@ class MockRelay {
     this.orchestratorRuns = null;
     this.capabilities = null;
     this.sessions = null;
+    this.agentOptions = null;
     this.files = new Map();
     this.queue = null;
     this.git = null;
@@ -298,6 +299,9 @@ class MockRelay {
             }],
           }],
         });
+      }
+      if (remote.type === "list_agent_options") {
+        this.sendRemote({ type: "agent_options", workspace_id: remote.workspace_id, ...this.agentOptions });
       }
       if (remote.type === "start_terminal") {
         this.sendRemote({
@@ -1412,6 +1416,50 @@ test("phone finds a past conversation by its text and continues it once", { time
       relay.received.filter(({ type, id }) => type === "resume_conversation" && id === "c1"),
       [{ type: "resume_conversation", workspace_id: "workspace-1", id: "c1" }],
     );
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone opens an agent with a model in its own worktree", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["agent_options"];
+  relay.agentOptions = {
+    agents: [{ agent: "claude", models: ["sonnet", "opus"], default_model: "sonnet" }, { agent: "codex", models: ["gpt-5"] }],
+    worktree: true,
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('.tab-item[data-screen="new-agent"]').click();
+    await page.locator("#agent-model").waitFor();
+    assert.deepEqual(await page.locator("#agent-provider option").allTextContents(), ["Claude", "Codex"]);
+    await page.locator("#agent-prompt").fill("Arrume o frete");
+    await page.locator("#agent-model").selectOption("opus");
+    // The other agent has its own models; coming back finds the choice and the text.
+    await page.locator("#agent-provider").selectOption("codex");
+    assert.deepEqual(await page.locator("#agent-model option").allTextContents(), ["Padrão do agente", "gpt-5"]);
+    await page.locator("#agent-provider").selectOption("claude");
+    assert.equal(await page.locator("#agent-model").inputValue(), "opus");
+    await page.locator('[data-agent-isolate="1"]').click();
+    assert.equal(await page.locator("#agent-prompt").inputValue(), "Arrume o frete");
+    await page.locator('#agent-form [type="submit"]').click();
+    assert.deepEqual(await relay.waitForMessage("start_agent"), {
+      type: "start_agent", workspace_id: "workspace-1", prompt: "Arrume o frete", provider: "claude", model: "opus", isolate: true,
+    });
+    await page.getByText("Criando a worktree…").waitFor();
+    relay.sendRemote({ type: "error", code: "worktree_failed", message: "sem commits" });
+    await page.getByText("o agente não abriu: sem commits").waitFor();
+    assert.equal(await page.locator("#agent-prompt").inputValue(), "Arrume o frete");
+    assert.equal(relay.received.filter(({ type }) => type === "list_agent_options").length, 1);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

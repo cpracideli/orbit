@@ -197,6 +197,11 @@ O celular lista as conversas dos agentes do usuário `orbit`, também as que com
 continua a escolhida numa sessão nova ([CONVERSATIONS.md](CONVERSATIONS.md)). Só aparecem as das pastas
 dos projetos e de `allowed_roots`. Cada retomada fica no log de acessos.
 
+## Modelo do agente
+
+Ao abrir um agente, o celular escolhe entre os modelos que o servidor oferece. A escolha fica no log
+de acessos e vale também depois de o servidor reiniciar. Worktrees só existem no Orbit do computador.
+
 ## Usar o servidor no app desktop
 
 No Orbit desktop, abra **Configurações › Remoto › Servidores**, cole o link gerado por

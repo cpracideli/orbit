@@ -535,6 +535,25 @@ computador e no Orbit Server.
   parou por tempo.
 - **Convidados** (link de uma aba) recebem `read_only` nas duas mensagens.
 
+### Modelo e worktree ao abrir um agente
+
+O host anuncia a capability `agent_options`; sem ela, o formulário do celular fica como era.
+
+| O celular manda | O host responde |
+| --- | --- |
+| `list_agent_options` | `agent_options`: os agentes instalados, os modelos de cada um, o modelo padrão e `worktree` |
+| `start_agent` com `model` e `isolate` | `workspaces` e `session_started`, ou `error` |
+
+- **O host confere tudo de novo.** Um modelo fora da lista dele é recusado (`model_unavailable`) e
+  nada abre. A lista tem o catálogo, os modelos que outras abas já usam e, no Claude, os de
+  Configurações > Agentes.
+- **`isolate` só diz sim ou não.** O nome da branch, a pasta, os arquivos copiados e o comando de
+  preparo são os do computador (`docs/WORKTREES.md`). Se o git falha, o agente não abre
+  (`worktree_failed`).
+- **`worktree`** é `true` num projeto com git, `false` sem, e não vem do Orbit Server, que não cria
+  worktrees e recusa `isolate`.
+- **Convidados** (link de uma aba) recebem `read_only` nas duas mensagens.
+
 ### Tela larga (desktop no navegador)
 
 A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop o terminal segue o tamanho da aba do computador. O computador anuncia `close_session`: a aba fecha e pode ser reaberta com Ctrl+Shift+T. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.

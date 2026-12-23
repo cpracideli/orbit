@@ -30,6 +30,7 @@ import {
   togglePick,
   waitingLabel,
 } from "./approvals.js";
+import { AgentChoices, renderAgentChoices, startFailure } from "./agent-options.js";
 import { TerminalScreen, outputDecoder } from "./term.js";
 import {
   GRAPH,
@@ -233,10 +234,13 @@ const state = {
   returnScreen: "home",
   agentWorkspace: null,
   agentProvider: "",
+  agentChoices: new AgentChoices(),
   starting: null,
 };
 
 const START_TIMEOUT_MS = 15000;
+/** Git copies the whole project to the new folder. */
+const WORKTREE_TIMEOUT_MS = 90000;
 /** After the last letter, before the computer reads the text of the conversations. */
 const SEARCH_PAUSE_MS = 350;
 
@@ -469,6 +473,7 @@ function setScreen(screen) {
   state.sheet = null;
   state.scrolledAway = false;
   state.error = "";
+  if (screen === "new-agent") state.agentChoices.refresh();
   render();
 }
 
@@ -525,6 +530,7 @@ function selectProject(id) {
     noteSaving: false,
     agentWorkspace: null,
   });
+  state.agentChoices.clear();
 }
 
 /** Asks for what `tab` shows and is not loaded yet, then draws it. */
@@ -1130,6 +1136,19 @@ function hasConversations() {
   return !readOnly() && hasCapability(state.hostCapabilities, "conversations");
 }
 
+/** Which models an agent takes and whether it can have a worktree. */
+function hasAgentOptions() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "agent_options");
+}
+
+/** With the agent form on the screen, the computer is asked once what the project offers. */
+function askAgentOptions() {
+  if (state.screen !== "new-agent" || !hasAgentOptions() || !connected() || !state.session) return;
+  const project = state.agentWorkspace ?? state.projectId;
+  const question = state.workspaces.some((workspace) => String(workspace.id) === String(project)) && state.agentChoices.ask(project);
+  if (question) sendApp(question);
+}
+
 const conversationTools = () => ({
   escapeHtml,
   online: connected(),
@@ -1163,6 +1182,7 @@ function greetHost() {
   if (hasQueue()) state.queue.resume();
   if (hasLibrary()) state.library.resume();
   if (hasConversations() && state.sheet === "conversations") state.conversations.reconnected();
+  state.agentChoices.refresh();
   // The answer to a save of the previous connection will not come.
   state.noteSaving = false;
 }
@@ -1188,6 +1208,7 @@ function handleRemoteMessage(message) {
         if (state.widePanel === "library") state.widePanel = "terminal";
       }
       if (!hasConversations() && state.sheet === "conversations") state.sheet = null;
+      if (!hasAgentOptions()) state.agentChoices.clear();
       if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
         state.desktop.name = message.device_name;
       }
@@ -1220,6 +1241,9 @@ function handleRemoteMessage(message) {
       else render();
       break;
     }
+    case "agent_options":
+      if (state.agentChoices.onOptions(message) && state.screen === "new-agent") render();
+      break;
     case "conversation_refused":
       if (state.starting?.kind === "resume") clearStarting();
       state.conversations.onRefused(message);
@@ -1295,7 +1319,8 @@ function handleRemoteMessage(message) {
       }
       state.error = message.code === "note_changed"
         ? t("A nota mudou no computador depois que você a abriu. Nada foi gravado. Copie o seu texto antes de sair e abra a nota de novo.")
-        : `${message.code}: ${message.message}`;
+        : startFailure(message) || `${message.code}: ${message.message}`;
+      if (message.code === "model_unavailable") state.agentChoices.refresh();
       clearStarting();
       if (state.sheet === "conversations") state.conversations.fail(state.error);
       state.dirLoading = false;
@@ -2137,8 +2162,8 @@ function startSession(kind, payload) {
     if (kind === "resume") state.conversations.onRefused({ code: "timeout" });
     sendApp({ type: "list_workspaces" });
     render();
-  }, START_TIMEOUT_MS);
-  state.starting = { kind, workspaceId: payload.workspace_id, timer };
+  }, payload.isolate ? WORKTREE_TIMEOUT_MS : START_TIMEOUT_MS);
+  state.starting = { kind, workspaceId: payload.workspace_id, isolate: Boolean(payload.isolate), timer };
   sendApp(payload);
   render();
 }
@@ -3079,14 +3104,13 @@ function renderTerminal() {
   </div>`;
 }
 
-const AGENT_PROVIDERS = [["", t("Automático")], ["claude", "Claude"], ["codex", "Codex"], ["gemini", "Gemini"], ["agy", "Antigravity"]];
-
 function renderNewAgent() {
   const selected = state.agentWorkspace ?? state.projectId;
   const workspaceOptions = state.workspaces.map((workspace) =>
     `<option value="${escapeHtml(workspace.id)}" ${String(workspace.id) === selected ? "selected" : ""}>${escapeHtml(workspace.name)}</option>`).join("");
-  const providerOptions = AGENT_PROVIDERS.map(([id, label]) =>
-    `<option value="${id}" ${id === state.agentProvider ? "selected" : ""}>${label}</option>`).join("");
+  const provider = state.agentChoices.agent(state.agentProvider);
+  const providerOptions = state.agentChoices.names().map(([id, label]) =>
+    `<option value="${escapeHtml(id)}" ${id === provider ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
   const starting = state.starting?.kind === "agent";
   const canPerms = hasCapability(state.hostCapabilities, "agent_permissions") || hasCapability(state.hostCapabilities, "server");
   const permOpt = (skip, label) => `<button type="button" class="seg-option${state.agentSkipPermissions === skip ? " active" : ""}" data-agent-skip="${skip ? "1" : "0"}" aria-pressed="${state.agentSkipPermissions === skip}">${label}</button>`;
@@ -3099,10 +3123,11 @@ function renderNewAgent() {
     <form class="agent-form" id="agent-form">
       ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
       <label>${t("Projeto")}<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
-      <label>${t("Provedor")}<span class="field-mark"><span id="agent-provider-mark">${agentMark(state.agentProvider)}</span><select class="field" id="agent-provider">${providerOptions}</select></span></label>
+      <label>${t("Provedor")}<span class="field-mark"><span id="agent-provider-mark">${agentMark(provider)}</span><select class="field" id="agent-provider">${providerOptions}</select></span></label>
+      ${renderAgentChoices(state.agentChoices, state.agentProvider, { escapeHtml })}
       ${canPerms ? `<label>${t("Permissões no servidor")}<div class="seg full" role="group" aria-label="${t("Modo de permissões")}">${permOpt(false, t("Pedir permissão"))}${permOpt(true, t("Pular permissões"))}</div></label>` : ""}
       <label>${t("O que você quer fazer? (opcional)")}<textarea class="field prompt-field" id="agent-prompt" placeholder="${t("Descreva a tarefa, ou deixe em branco para só abrir o agente…")}"></textarea></label>
-      <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus", "icon-sm")} ${starting ? t("Iniciando…") : t("Iniciar agente")}</button>
+      <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus", "icon-sm")} ${starting ? (state.starting.isolate ? t("Criando a worktree…") : t("Iniciando…")) : t("Iniciar agente")}</button>
       ${selected ? renderPastButton(selected) : ""}
     </form>
   </main>
@@ -3644,6 +3669,7 @@ function render() {
     const tab = bar.querySelector(".active");
     if (tab) bar.scrollLeft = tab.offsetLeft - bar.offsetLeft - (bar.clientWidth - tab.offsetWidth) / 2;
   }
+  askAgentOptions();
   syncOrchestratorPolling();
   syncWorktreesPolling();
 }
@@ -4477,23 +4503,33 @@ function bindEvents() {
   });
   $("#agent-workspace")?.addEventListener("change", (event) => {
     state.agentWorkspace = event.target.value;
+    render();
   });
   $("#agent-provider")?.addEventListener("change", (event) => {
     state.agentProvider = event.target.value;
-    $("#agent-provider-mark").innerHTML = agentMark(state.agentProvider);
+    render();
+  });
+  $("#agent-model")?.addEventListener("change", (event) => {
+    state.agentChoices.model = event.target.value;
+  });
+  app.querySelectorAll("[data-agent-isolate]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.agentChoices.isolate = Boolean(button.dataset.agentIsolate);
+      render();
+    });
   });
   $("#agent-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const workspaceId = $("#agent-workspace").value;
     const prompt = $("#agent-prompt").value.trim();
     if (!workspaceId) return;
-    const provider = $("#agent-provider").value || null;
+    state.agentProvider = $("#agent-provider").value;
     state.agentWorkspace = workspaceId;
     startSession("agent", {
       type: "start_agent",
       workspace_id: workspaceId,
       prompt,
-      ...(provider ? { provider } : {}),
+      ...state.agentChoices.request(state.agentProvider),
       ...(state.agentSkipPermissions ? { skip_permissions: true } : {}),
     });
   });

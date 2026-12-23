@@ -26,6 +26,7 @@ use orbit_host::approvals::{self, Approvals, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
 use orbit_host::remote::{
     dispatch_or_passthrough, AgentReport, DispatchOutcome, HostBackend, RemoteProtocolState,
+    StartOptions,
 };
 use orbit_host::remote_input::{Plan, RemoteInputPacer};
 use orbit_host::spec::{builtin_agent_spec, shell_spec, BuiltinAgentLaunch};
@@ -73,6 +74,8 @@ struct ServerSession {
     agent_kind: Option<AgentKind>,
     /// Conversa da CLI retomada nesta sessao, quando nao e a de id igual ao dela.
     conversation: Option<String>,
+    /// Modelo escolhido no celular; `None` deixa o da CLI.
+    model: Option<String>,
     skip_permissions: bool,
     cwd: PathBuf,
     cols: u16,
@@ -206,7 +209,10 @@ impl RuntimeCore {
                         kind,
                         LaunchMode::Restore,
                         ps.conversation.clone(),
-                        ps.skip_permissions,
+                        StartOptions {
+                            skip_permissions: ps.skip_permissions,
+                            model: ps.model.clone(),
+                        },
                         cwd,
                         size,
                         restored_ansi.as_deref(),
@@ -301,6 +307,7 @@ impl RuntimeCore {
                 kind: SessionKind::Shell,
                 agent_kind: None,
                 conversation: None,
+                model: None,
                 skip_permissions: false,
                 cwd,
                 cols: size.0,
@@ -320,7 +327,7 @@ impl RuntimeCore {
         kind: AgentKind,
         mode: LaunchMode,
         conversation: Option<String>,
-        skip_permissions: bool,
+        options: StartOptions,
         cwd: PathBuf,
         size: (u16, u16),
         initial_scrollback: Option<&str>,
@@ -336,11 +343,18 @@ impl RuntimeCore {
                     kind.display_name()
                 )
             })?;
+        let StartOptions {
+            skip_permissions,
+            model,
+        } = options;
         let claude_defaults = ClaudeDefaults {
             skip_permissions,
             ..Default::default()
         };
-        let opts = AgentRunOptions::default();
+        let opts = AgentRunOptions {
+            model: model.clone(),
+            effort: None,
+        };
         let current_path = std::env::var("PATH").ok();
         let vaults = self.vaults_for_workspace(workspace_id);
         let (hook_args, hook_env) = match kind {
@@ -391,6 +405,7 @@ impl RuntimeCore {
                 kind: SessionKind::Agent,
                 agent_kind: Some(kind),
                 conversation,
+                model,
                 skip_permissions,
                 cwd,
                 cols: size.0,
@@ -447,6 +462,7 @@ impl RuntimeCore {
                                 kind: s.kind,
                                 agent_kind: s.agent_kind,
                                 conversation: s.conversation.clone(),
+                                model: s.model.clone(),
                                 skip_permissions: s.skip_permissions,
                                 cwd: s.cwd.clone(),
                                 cols,
@@ -716,6 +732,7 @@ impl HostBackend for ServerBackend<'_> {
             capabilities::QUEUE.to_string(),
             capabilities::LIBRARY.to_string(),
             capabilities::CONVERSATIONS.to_string(),
+            capabilities::AGENT_OPTIONS.to_string(),
         ]
     }
 
@@ -803,7 +820,16 @@ impl HostBackend for ServerBackend<'_> {
         kind: AgentKind,
         prompt: &str,
     ) -> Result<SessionId, String> {
-        self.start_agent_with_options(workspace, kind, prompt, false)
+        self.start_agent_with_options(workspace, kind, prompt, &StartOptions::default())
+    }
+
+    /// Os que alguem ja usou em outra sessao entram na lista, como no computador.
+    fn agent_models(&self, kind: AgentKind) -> Vec<String> {
+        let sessions = self.core.workspaces.iter().flat_map(|w| &w.sessions);
+        let used = sessions
+            .filter(|s| s.agent_kind == Some(kind))
+            .filter_map(|s| s.model.as_deref());
+        orbit_core::agent_options::offered_models(kind, used)
     }
 
     fn start_agent_with_options(
@@ -811,7 +837,7 @@ impl HostBackend for ServerBackend<'_> {
         workspace: WorkspaceId,
         kind: AgentKind,
         prompt: &str,
-        skip_permissions: bool,
+        options: &StartOptions,
     ) -> Result<SessionId, String> {
         self.core.check_session_limit()?;
         let cwd = self
@@ -831,7 +857,7 @@ impl HostBackend for ServerBackend<'_> {
             kind,
             LaunchMode::New,
             None,
-            skip_permissions,
+            options.clone(),
             cwd,
             (GridSize::DEFAULT.cols, GridSize::DEFAULT.rows),
             None,
@@ -850,8 +876,10 @@ impl HostBackend for ServerBackend<'_> {
         self.core.access_log.record(
             "start_agent",
             &format!(
-                "ws={workspace} session={session_id} kind={} skip_permissions={skip_permissions}",
-                kind.id()
+                "ws={workspace} session={session_id} kind={} skip_permissions={} model={}",
+                kind.id(),
+                options.skip_permissions,
+                options.model.as_deref().unwrap_or("-")
             ),
         );
         Ok(session_id)
@@ -2120,6 +2148,7 @@ mod tests {
             kind,
             agent_kind,
             conversation: None,
+            model: None,
             skip_permissions: false,
             cwd: project.clone(),
             cols: 80,

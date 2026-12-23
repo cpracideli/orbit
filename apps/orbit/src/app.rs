@@ -22,6 +22,7 @@ mod explorer_menu;
 mod first_run;
 mod floating;
 mod launch_configs;
+mod phone_agent;
 mod pr_notices;
 mod prompt_chips;
 mod queue;
@@ -903,6 +904,8 @@ pub enum Message {
     AgentPickerLaunchSelected,
     AgentPickerToggleIsolation,
     /// Worktree criada e com os arquivos copiados; falta o comando de preparo, se houver.
+    /// A worktree do agente que um celular pediu ficou pronta, ou não.
+    IsolatedForPhone(Box<phone_agent::PhoneAgent>),
     IsolatedAgentReady(
         PickedAgent,
         Result<(IsolatedStart, Vec<String>), String>,
@@ -3846,6 +3849,7 @@ impl OrbitApp {
                     ));
                 }
             },
+            Message::IsolatedForPhone(start) => return self.finish_isolated_for_phone(*start),
             Message::LaunchCustomAgent(id) => {
                 return self.launch_from_picker(PickedAgent::Custom(id));
             }
@@ -18472,6 +18476,8 @@ impl OrbitApp {
         workspace_id: WorkspaceId,
         kind: AgentKind,
         prompt: &str,
+        cwd: Option<PathBuf>,
+        model: Option<String>,
     ) -> Result<SessionId, String> {
         // Sem caracteres de controle: um ESC terminaria a colagem no meio.
         let prompt: String = prompt
@@ -18479,7 +18485,7 @@ impl OrbitApp {
             .chars()
             .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
             .collect();
-        let session_id = self.start_agent_tab(workspace_id, kind, None)?;
+        let session_id = self.start_agent_tab(workspace_id, kind, cwd, model)?;
         if !prompt.is_empty() {
             // Escrito já, o texto chegaria antes de o agente desenhar a tela e ficaria no campo
             // dele sem ser enviado (ver `flush_pending_agent_input`).
@@ -18493,7 +18499,11 @@ impl OrbitApp {
 
     /// Abre uma aba de shell na pasta de `workspace_id`, a pedido de um aparelho pareado.
     /// Não muda o workspace nem a aba em foco no computador.
-    fn start_remote_shell(&mut self, workspace_id: WorkspaceId) -> Result<SessionId, String> {
+    fn start_remote_shell(
+        &mut self,
+        workspace_id: WorkspaceId,
+        cwd: Option<PathBuf>,
+    ) -> Result<SessionId, String> {
         self.session_counter += 1;
         let title = format!("Shell {}", self.session_counter);
         let (session_id, cwd) = {
@@ -18502,8 +18512,12 @@ impl OrbitApp {
                 .iter_mut()
                 .find(|workspace| workspace.id == workspace_id)
                 .ok_or_else(|| "The requested workspace does not exist.".to_string())?;
+            let cwd = cwd.unwrap_or_else(|| workspace.cwd.clone());
             let id = workspace.add_session(title.clone(), SessionKind::Shell);
-            (id, workspace.cwd.clone())
+            if let Some(session) = workspace.session_mut(id) {
+                session.cwd.clone_from(&cwd);
+            }
+            (id, cwd)
         };
         self.session_display_modes
             .insert(session_id, self.default_display_mode);
@@ -18535,6 +18549,7 @@ impl OrbitApp {
         workspace_id: WorkspaceId,
         kind: AgentKind,
         cwd: Option<PathBuf>,
+        model: Option<String>,
     ) -> Result<SessionId, String> {
         let binary_path = self
             .detected_agents
@@ -18552,12 +18567,16 @@ impl OrbitApp {
             let session_id = workspace.add_agent_session(kind);
             if let Some(session) = workspace.session_mut(session_id) {
                 session.cwd.clone_from(&cwd);
+                session.agent_options.model = model;
             }
             (session_id, cwd)
         };
         self.session_display_modes
             .insert(session_id, DisplayMode::Raw);
+        // As notas ligadas que o agente recebe são as do projeto ativo.
+        let on_screen = std::mem::replace(&mut self.active_workspace, workspace_id);
         self.init_agent_runtime(session_id, kind, binary_path, cwd, LaunchMode::New);
+        self.active_workspace = on_screen;
         if !self.host.contains(session_id) {
             self.agent_trackers.remove(&session_id);
             self.notifier.forget(session_id);
@@ -19255,7 +19274,7 @@ impl OrbitApp {
         };
         // Writing right away would be echoed by the PTY before the agent switches to raw mode;
         // the prompt is pasted once the agent has drawn its UI (see flush_pending_agent_input).
-        match self.start_agent_tab(workspace_id, kind, None) {
+        match self.start_agent_tab(workspace_id, kind, None, None) {
             Ok(agent_session) => {
                 self.pending_agent_input.insert(
                     agent_session,
@@ -27471,6 +27490,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::WORKTREES.to_string(),
             orbit_core::remote::capabilities::LIBRARY.to_string(),
             orbit_core::remote::capabilities::CONVERSATIONS.to_string(),
+            orbit_core::remote::capabilities::AGENT_OPTIONS.to_string(),
             orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
         ]
     }
@@ -27562,11 +27582,52 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
         kind: AgentKind,
         prompt: &str,
     ) -> Result<SessionId, String> {
-        self.app.start_remote_agent(workspace, kind, prompt)
+        self.app
+            .start_remote_agent(workspace, kind, prompt, None, None)
+    }
+
+    fn start_agent_with_options(
+        &mut self,
+        workspace: WorkspaceId,
+        kind: AgentKind,
+        prompt: &str,
+        options: &orbit_host::remote::StartOptions,
+    ) -> Result<SessionId, String> {
+        self.app
+            .start_remote_agent(workspace, kind, prompt, None, options.model.clone())
+    }
+
+    fn start_isolated_agent(
+        &mut self,
+        device_id: &str,
+        workspace: WorkspaceId,
+        kind: AgentKind,
+        prompt: &str,
+        options: &orbit_host::remote::StartOptions,
+    ) -> bool {
+        let model = options.model.clone();
+        let task = self
+            .app
+            .isolate_for_phone(device_id, workspace, kind, prompt, model);
+        self.pending_tasks.push(task);
+        true
+    }
+
+    fn agent_models(&self, kind: AgentKind) -> Vec<String> {
+        self.app.models_for_phone(kind)
+    }
+
+    fn default_model(&self, kind: AgentKind) -> Option<String> {
+        self.app.default_model_for_phone(kind)
+    }
+
+    fn can_isolate(&self, workspace: WorkspaceId) -> Option<bool> {
+        let project = self.app.workspaces.iter().find(|w| w.id == workspace)?;
+        Some(orbit_core::worktree_setup::main_repo_root(&project.cwd).is_some())
     }
 
     fn start_terminal(&mut self, workspace: WorkspaceId) -> Result<SessionId, String> {
-        self.app.start_remote_shell(workspace)
+        self.app.start_remote_shell(workspace, None)
     }
 
     /// O aparelho já perguntou; a aba pode ser reaberta com Ctrl+Shift+T.
