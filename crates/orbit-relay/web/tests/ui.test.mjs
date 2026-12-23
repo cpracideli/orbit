@@ -468,7 +468,7 @@ test("claude and antigravity carry their marks, by id or by name", () => {
   assert.equal(agentMark("claude"), agentMark("Claude Code"));
   assert.match(agentMark("Claude"), /#D97757/);
   assert.equal(agentMark("agy"), agentMark("Antigravity (agy)"));
-  assert.match(agentMark("Antigravity"), /data:image\/png;base64,/);
+  assert.match(agentMark("Antigravity"), /#4285F4/);
   assert.equal(agentMark(""), "");
   assert.equal(agentMark("Meu agente"), "");
 });
