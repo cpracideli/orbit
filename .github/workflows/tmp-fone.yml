@@ -24,9 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         host: [desktop, server]
-        parte: ["4"]
+        parte: ["1", "2", "3", "4"]
         engine: [chromium, webkit]
         sand: [""]
+        exclude: [{engine: webkit, parte: "1"}, {engine: webkit, parte: "2"}, {engine: webkit, parte: "3"}]
     steps:
       - uses: actions/checkout@v5
       - run: . fone/alvo.sh; echo "REF=$REF" >> $GITHUB_ENV; echo "RUN=$RUN" >> $GITHUB_ENV; echo "OLD=$OLD" >> $GITHUB_ENV

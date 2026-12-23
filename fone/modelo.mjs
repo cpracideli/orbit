@@ -6,10 +6,10 @@ export const config = (P) => `[claude_defaults]\nmodel = "sonnet"\n[worktree_set
 export async function modelo({ page, step, ok, tap, until, wait, text, term, shot, goHome, goProject, fs, HOME, P, V, host, api, sh, OUT }) {
   const pc = host === "desktop";
   const labels = (sel) => page.locator(`${sel} option`).allTextContents();
-  const form = async () => { await goProject(); await tap("[data-start-agent]", 300); await page.locator("#agent-model").waitFor(); await wait(300); };
+  const form = async () => { await goProject("sessions"); await tap("[data-start-agent]", 300); await page.locator("#agent-model").waitFor(); await wait(300); };
   const send = async (ms = 300) => { await tap('#agent-form [type="submit"]', ms); };
   const procs = () => sh("for p in $(pgrep -f -- '--model|codex-de' || true); do [ -r /proc/$p/cwd ] && echo \"$(readlink /proc/$p/cwd) :: $(tr '\\0' ' ' < /proc/$p/cmdline)\"; done; true").split("\n").filter((l) => / --model /.test(l) && !/pgrep/.test(l));
-  const rows = async () => { await goProject(); return page.locator(".session-row").count(); };
+  const rows = async () => { await goProject("sessions"); return page.locator(".session-row").count(); };
   const trees = () => sh("git worktree list", P).trim().split("\n");
   const before = sh("git status --short; git branch --show-current", P);
 
