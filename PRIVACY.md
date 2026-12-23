@@ -89,7 +89,7 @@ You remain in full control of all optional features:
 
 - **Disable update checks:** set the environment variable `ORBIT_NO_UPDATE_CHECK=1`.
 - **Disable terminal scrollback persistence:** turn off **Restore scrollback** in **Settings > Terminal** (`restore_scrollback = false` in `config.toml`).
-- **Pull request checks:** turn off **Settings > Terminal > Notifications > Notify PR checks** (`notify_pr_checks = false` in `config.toml`).
+- **Pull request checks:** turn off **Notify PR checks** in Settings, under Notifications (`notify_pr_checks = false` in `config.toml`).
 - **Request copies for undo:** turn off, or delete everything saved, in **Settings > Agents > Undo requests** (`request_undo = false` in `config.toml`).
 - **Orbit Remote:** disabled by default; requires explicitly configuring a relay URL and approving a single-use QR pairing code containing an out-of-band pairing secret. You can disconnect or revoke devices at any time.
 - **Web Push notifications:** strictly opt-in via browser permission prompt and revocable at any time in browser/OS notification settings or **Settings > Remote**.

@@ -277,7 +277,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 <summary><b>Notifications: every detail</b></summary>
 
 - Native OS notifications when a long command finishes (with exit status and duration), when an agent starts waiting for input or exits (both configurable in Settings), when a terminal prompt asks for a password or confirmation (`sudo`, `ssh`, passphrase, `(yes/no)`, `[Y/n]`, `gh auth login`, also surfaced in the tab indicator and attention inbox), and when terminal programs emit `OSC 9` or `OSC 777;notify` sequences while the tab is not in view (sanitized, 512-byte payload limit, deduplicated and rate-limited per session).
-- Terminal bell (`BEL`), off by default: Settings > Terminal > Notifications > "Terminal bell" can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
+- Terminal bell (`BEL`), off by default: "Terminal bell" in Settings, under Notifications, can mark the tab that rang out of view with a bell icon until you look at it, or also send one native notification per unseen tab (`terminal_bell = "off" | "mark" | "notify"` in `config.toml`).
 - Update check against GitHub Releases (also available in Settings > About alongside version, platform, license, and project links), with in-app download and install on Windows and on Linux for the AppImage and standalone binary (disable with `ORBIT_NO_UPDATE_CHECK`). Before installing, Orbit checks both the SHA-256 published by GitHub and the GPG signature of `SHA256SUMS.asc` against the embedded public key.
 - `orbit://` addresses for Raycast, Alfred, PowerToys Run, Flow Launcher, and other launchers (off by default; Settings > Terminal > Window > "Open orbit:// addresses" registers Orbit as the handler on Windows and Linux): `orbit://open?path=<folder>` opens or creates the workspace for that folder, `orbit://new-tab?cwd=<folder>&text=<command>` opens a tab there and types the command at the prompt without running it, and `orbit://palette` opens the command palette. A second `orbit` launch hands the address to the running window over a local, token-protected socket; `orbit <folder>` also opens that folder.
 
@@ -465,7 +465,7 @@ Orbit collects no telemetry, analytics, or crash reports. Network requests only 
 - **Update checks** against GitHub Releases (can be disabled with `ORBIT_NO_UPDATE_CHECK=1`).
 - **Orbit Remote & Server** only when explicitly paired by the user with a self-hosted relay or `orbit-server` (end-to-end encrypted).
 - **Link previews** only when explicitly triggered by the user (`Shift+click`).
-- **Pull request checks** through your own `gh`, for projects on GitHub (can be turned off in Settings > Terminal > Notifications).
+- **Pull request checks** through your own `gh`, for projects on GitHub (to turn it off, use "Notify PR checks" in Settings, under Notifications).
 - **Web push** straight to your browser's push service, only if you turn on notifications on a paired phone (encrypted text).
 - **Azure DevOps sprint panel** only when explicitly opened by the user with a configured organization/project and PAT (never written to disk).
 
