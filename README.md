@@ -107,9 +107,15 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 
 <img src="docs/images/readme/agent-flow.png" alt="Run flow of a Claude Code request: the request, a group of nine tools, a subagent with its own steps and the reply, laid out left to right" width="100%">
 
-- **Claude can drive Orbit**: turn on the local API and MCP server, off by default, and Claude Code, Claude Desktop or your own scripts open terminals, run commands, read the output and use Git, notes and the rest of the app. See [docs/API.md](docs/API.md).
+- **Claude can drive Orbit**: turn on the local API and MCP server, off by default, and Claude Code, Claude Desktop or your own scripts open terminals, run commands, read the output and use Git, notes, the request queue, worktrees and the rest of the app. See [docs/API.md](docs/API.md).
 - **Agent launcher** (`Ctrl+Shift+A`) for Claude Code, Codex, Gemini and Antigravity, with an optional git worktree per agent.
-- **Waiting cards**: when an agent needs you, a card in the corner says so and opens the tab in one click.
+- **Answer your agents from anywhere**: when Claude Code asks for permission, asks a question or wants a plan approved, the whole request shows up on a card, in the agent list and on your paired phones. The first answer wins. Other agents get a card that says they are waiting.
+- **Request queue**: write what comes next and each free agent takes the next request. It waits for open questions and for the Claude Code usage limit to reset. See [docs/QUEUE.md](docs/QUEUE.md).
+- **Undo a request**: take the files back to how they were before one request to an agent, including changes made by commands. Later edits stay, and Git history is not touched. See [docs/UNDO.md](docs/UNDO.md).
+- **The same task in several agents**: send one task to 2 to 5 agents, each in its own worktree, compare the results and bring one into your project. See [docs/SAME-TASK.md](docs/SAME-TASK.md).
+- **Past conversations**: search the Claude Code, Codex, Gemini and Antigravity conversations on this computer and resume one in a tab. See [docs/CONVERSATIONS.md](docs/CONVERSATIONS.md).
+- **Ready-to-run worktrees**: a new worktree gets your local files (`.env` and friends) and runs the setup command you choose for the project. One screen shows the pull request and checks of each worktree and cleans it up, and Orbit tells you when the checks finish. See [docs/WORKTREES.md](docs/WORKTREES.md).
+- **Spend warning**: set an amount in dollars and Orbit warns before an agent tab goes over it. See [docs/COSTS.md](docs/COSTS.md).
 - **Live run flow** (`Ctrl+Shift+L`) for Claude tabs: the request, its tools, subagents and reply as a tree you can zoom, filter and open step by step, read live from the local transcript.
 - **Timeline view** of the same run, so the slow step stands out.
 - **Model orchestrator**: AUTO mode splits a task into subtasks that run up to three at a time in isolated worktrees, with an optional advisor that reviews the plan.
@@ -189,6 +195,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 
 - **Git area** (Git item in the side rail, or `Ctrl+K` > "Git area"): a full-screen Git view in its own tab with a colored branch graph, branches in folders, remotes, tags and stashes, commit details with the diff of every file and a browsable file tree at that commit, unified or side-by-side diffs, staging by file, hunk or single lines, fetch, pull (merge or rebase), push (force only with lease), stash, cherry-pick, revert, reset, interactive rebase (keep, reword, squash, fixup, drop and reorder commits by dragging, without an editor), drag a branch onto another to merge or rebase, file history and blame, favorite branches and a graph filtered to one branch or the favorites, submodules, worktrees and the repository's open GitHub pull requests in the sidebar, and conflict handling with Continue and Abort plus a three-column merge editor (mine, result, theirs) where the result can also be typed by hand. The commit button says what is missing while it is off, and the summary has a character counter. Anything that discards work asks first.
 - **Git panel** (`Ctrl+Shift+G`): status, staging, commits, branches, worktrees, diffs against any branch, review of agent changes and a guard that warns before you commit a secret.
+- **Diff comments**: click a line number in any diff, write what should change, and send every comment to an agent in a single message. See [docs/REVIEW.md](docs/REVIEW.md).
 - **Editor** with syntax highlighting (Dark+ / Light+ style colors that follow the Orbit theme, also used in Git diffs, blame and conflicts), find and replace, protection against overwriting changes made outside Orbit (an agent, Git or another editor), Git Blame, LSP diagnostics (the language server only starts in a folder you trust, since it runs the project's own code) and previews for Markdown, JSON, CSV, SVG, images and PDF. It can also hand the file to VS Code or Cursor.
 - **Notes** from your Obsidian vault, with wikilinks, backlinks and shell blocks you can run from the note.
 - **Global search** (`Ctrl+Shift+F`) across files, notes and past command blocks.
@@ -280,6 +287,12 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 
 Pair your phone or another computer with a QR code or link and keep working away from the desk: follow terminals, answer and approve agents, browse project files, review Git diffs and the branch graph, edit Obsidian notes, queue orchestrator tasks, check agent usage/quotas, start a new terminal or agent in any project, and get push notifications. On wide screens (`>= 900px`), the web app expands into a desktop layout with a sidebar, tabs, and an interactive `xterm.js` terminal. Run `orbit-server` on a Linux machine to keep terminals and agents running 24/7 with no open TCP ports, and connect the Orbit desktop app to one or more servers as native remote tabs. Traffic is end-to-end encrypted (X25519, ChaCha20-Poly1305) and you host the relay yourself. You can also share one tab by link, read-only, for up to 8 hours. See [docs/REMOTE.md](docs/REMOTE.md) and [docs/SERVER.md](docs/SERVER.md).
 
+- **Notifications that say why**: your phone tells you which agent stopped and what it needs. The text is end-to-end encrypted, goes straight from your computer, and tapping it opens the tab.
+- **Your agents' queue on your phone**: see what is running and what comes next, add a request, pause and resume. On an Orbit Server the queue keeps going with your computer off.
+- **Review from your phone**: tap a line of a diff to comment on it, see the checks of each pull request and ask the agent for a fix.
+- **Show it instead of describing it**: attach photos and files from your phone or browser to any agent or terminal. Claude Code receives photos as images.
+- **English or Portuguese**: the web app follows your browser's language, and you can pick one in its settings.
+
 <details>
 <summary><b>Orbit Remote & Orbit Server: every detail</b></summary>
 
@@ -319,7 +332,7 @@ Shortcuts can be changed in Settings > Shortcuts, which warns about conflicts.
 - **Window opacity**: on Windows it applies to the whole window, text included; on Linux it needs a window compositor.
 - **Font ligatures**: Iced 0.13 splits text at Unicode line-break opportunities before shaping, so `=>`, `<=`, `>=`, `==`, and `===` join, but `!=`, `->`, and `|>` stay separate.
 - **Agent execution graph**: available for Claude tabs only; with older Claude Code transcripts (no per-subagent files) a subagent shows as one step.
-- **Orbit Remote & Server**: relay state (pairings, push subscriptions) is held in memory only; in desktop tabs connected to an `orbit-server`, local file links, the file explorer, and local block actions are disabled with a short notice. See [docs/REMOTE.md](docs/REMOTE.md) and [docs/SERVER.md](docs/SERVER.md).
+- **Orbit Remote & Server**: relay state is held in memory only; in desktop tabs connected to an `orbit-server`, local file links, the file explorer, and local block actions are disabled with a short notice. See [docs/REMOTE.md](docs/REMOTE.md) and [docs/SERVER.md](docs/SERVER.md).
 
 </details>
 
@@ -352,14 +365,21 @@ orbit/
 │   ├── ARCHITECTURE.md         # Architecture overview and crate boundaries
 │   ├── CODE-SIGNING.md         # Code signing analysis and checklist
 │   ├── CONTRAST-AA.md          # WCAG AA contrast study and applied tokens
+│   ├── CONVERSATIONS.md        # Finding and resuming past agent conversations
+│   ├── COSTS.md                # Agent costs and the spend warning
 │   ├── I18N.md                 # Interface language configuration and coverage
 │   ├── images/                 # Screenshots used in this README and the docs
+│   ├── QUEUE.md                # Request queue for agents, on the desktop and on Orbit Server
 │   ├── release-key.asc         # Public GPG key for verifying releases
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
+│   ├── REVIEW.md               # Commenting on a diff and sending it to an agent
+│   ├── SAME-TASK.md            # The same task in several agents
 │   ├── SERVER.md               # Orbit Server: headless 24/7 setup, systemd, Oracle Cloud guide
-│   └── THEMES.md               # TOML theme format and hot-reload guide
+│   ├── THEMES.md               # TOML theme format and hot-reload guide
+│   ├── UNDO.md                 # Undoing what a request changed
+│   └── WORKTREES.md            # Worktree setup, pull requests, checks and cleanup
 ├── packaging/                  # Windows installer, Linux AppImage, dnf repository, orbit-server.service, and winget manifest scripts
-├── vendor/iced_graphics/       # Patched iced_graphics 0.13 (software renderer fix, via [patch.crates-io])
+├── vendor/                     # Patched iced crates (software renderer fixes, via [patch.crates-io]); see vendor/README.md
 └── .github/workflows/          # CI (format, Clippy, tests, builds, releases) and winget
 ```
 
@@ -445,6 +465,8 @@ Orbit collects no telemetry, analytics, or crash reports. Network requests only 
 - **Update checks** against GitHub Releases (can be disabled with `ORBIT_NO_UPDATE_CHECK=1`).
 - **Orbit Remote & Server** only when explicitly paired by the user with a self-hosted relay or `orbit-server` (end-to-end encrypted).
 - **Link previews** only when explicitly triggered by the user (`Shift+click`).
+- **Pull request checks** through your own `gh`, for projects on GitHub (can be turned off in Settings > Notifications).
+- **Web push** straight to your browser's push service, only if you turn on notifications on a paired phone (encrypted text).
 - **Azure DevOps sprint panel** only when explicitly opened by the user with a configured organization/project and PAT (never written to disk).
 
 See [PRIVACY.md](PRIVACY.md) for the full privacy policy.
