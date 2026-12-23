@@ -183,7 +183,8 @@ impl OrbitApp {
     fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
         let now = Utc::now();
         match event {
-            HookEvent::Prompt { session, .. } => {
+            HookEvent::Prompt { session, text } => {
+                self.note_agent_topic(session, &text);
                 self.agent_trackers.get_mut(&session)?.on_prompt(now);
                 self.queue.stops.resumed(session);
                 self.remote.expect_notice(session);

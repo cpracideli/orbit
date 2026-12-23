@@ -176,7 +176,7 @@ pub fn terminal_output(session_id: &str, seq: u64, data: String, is_base64: bool
 pub struct RemoteProtocolState {
     output_windows: HashMap<(String, String), CreditWindow>,
     output_sizes: HashMap<(String, String), (u16, u16)>,
-    reported_agent_status: HashMap<String, RemoteAgentStatus>,
+    reported_agent_status: HashMap<String, AgentReport>,
     connected: BTreeSet<String>,
     /// Aparelhos cujo app mostra os pedidos dos agentes por inteiro (`capabilities::APPROVALS`).
     shows_approvals: BTreeSet<String>,
@@ -378,18 +378,19 @@ impl RemoteProtocolState {
         self.reported_agent_status.remove(session_id);
     }
 
-    /// Gera mensagens `AgentStatus` apenas quando o status muda, filtrando aparelhos por `may_see`.
+    /// Gera mensagens `AgentStatus` apenas quando o status ou o nome muda, filtrando aparelhos por `may_see`.
     pub fn status_notifications(
         &mut self,
         session_id: &str,
-        status: RemoteAgentStatus,
+        report: impl Into<AgentReport>,
         may_see: impl Fn(&str, &str) -> bool,
     ) -> Vec<(String, RemoteMessage)> {
-        if self.reported_agent_status.get(session_id) == Some(&status) {
+        let report = report.into();
+        if self.reported_agent_status.get(session_id) == Some(&report) {
             return Vec::new();
         }
         self.reported_agent_status
-            .insert(session_id.to_string(), status);
+            .insert(session_id.to_string(), report.clone());
         self.connected
             .iter()
             .filter(|device_id| may_see(device_id, session_id))
@@ -398,12 +399,30 @@ impl RemoteProtocolState {
                     device_id.clone(),
                     RemoteMessage::AgentStatus {
                         session_id: session_id.to_string(),
-                        status,
+                        status: report.status,
                         detail: None,
+                        title: report.title.clone(),
                     },
                 )
             })
             .collect()
+    }
+}
+
+/// O que os aparelhos sabem de um agente; mudou, eles recebem um `AgentStatus`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentReport {
+    pub status: RemoteAgentStatus,
+    /// Nome da aba, quando ele acompanha a conversa.
+    pub title: Option<String>,
+}
+
+impl From<RemoteAgentStatus> for AgentReport {
+    fn from(status: RemoteAgentStatus) -> Self {
+        Self {
+            status,
+            title: None,
+        }
     }
 }
 
@@ -722,6 +741,7 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                                 session_id: session_id.to_string(),
                                 status: RemoteAgentStatus::Running,
                                 detail: Some("Sessão do agente iniciada".to_string()),
+                                title: None,
                             },
                         ),
                         (

@@ -40,7 +40,8 @@ use orbit_host::remote::{
     MAX_ORCHESTRATOR_RUNS,
 };
 pub use orbit_host::remote::{
-    orchestrator_runs_limit, orchestrator_runs_message, workspace_summaries, RemoteProtocolState,
+    orchestrator_runs_limit, orchestrator_runs_message, workspace_summaries, AgentReport,
+    RemoteProtocolState,
 };
 use orbit_remote_client::webpush::{self, PushSent};
 use orbit_remote_client::{
@@ -517,11 +518,11 @@ impl RemoteState {
     pub fn status_notifications(
         &mut self,
         session_id: &str,
-        status: RemoteAgentStatus,
+        report: impl Into<AgentReport>,
     ) -> Vec<(String, RemoteMessage)> {
         let shares = self.settings.shares.clone();
         self.proto
-            .status_notifications(session_id, status, |device_id, sid| {
+            .status_notifications(session_id, report, |device_id, sid| {
                 shares
                     .iter()
                     .find(|g| g.device_id == device_id)
@@ -1939,6 +1940,17 @@ mod tests {
             .is_empty());
         let changed = state.status_notifications("session-a", RemoteAgentStatus::Done);
         assert_eq!(changed.len(), 1);
+        // O nome mudou com o mesmo status: o celular também fica sabendo.
+        let renamed = AgentReport {
+            status: RemoteAgentStatus::Done,
+            title: Some("Corrigir o login".into()),
+        };
+        let named = state.status_notifications("session-a", renamed.clone());
+        assert!(matches!(
+            &named[0].1,
+            RemoteMessage::AgentStatus { title: Some(title), .. } if title == "Corrigir o login"
+        ));
+        assert!(state.status_notifications("session-a", renamed).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

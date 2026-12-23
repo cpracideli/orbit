@@ -229,10 +229,13 @@ impl SettingsSection {
     }
 }
 
-/// Opcoes que a busca das configuracoes encontra, na ordem em que aparecem nas paginas.
-/// Rolagem do corpo das Configurações (o atalho para as variáveis de ambiente desce até elas).
+/// Letras do nome de uma aba que cabem numa linha da barra lateral.
+const SIDEBAR_TITLE_CHARS: usize = 26;
+
+/// Rolagem do corpo das Configurações, para descer até uma opção.
 const SETTINGS_BODY_SCROLL: &str = "orbit-settings-body";
 
+/// Opcoes que a busca das configuracoes encontra, na ordem em que aparecem nas paginas.
 const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
@@ -1367,6 +1370,8 @@ pub struct OrbitApp {
     /// Sessoes ja avisadas de contexto perto do limite (sai quando o uso volta a cair).
     context_warned: HashSet<SessionId>,
     session_titles: HashMap<SessionId, String>,
+    /// Primeiro pedido de cada aba de agente, nome dela enquanto a CLI não dá um título.
+    agent_topics: HashMap<SessionId, String>,
     /// Títulos OSC esperando parar de mudar antes de ir para a aba (veja `title_settle`).
     title_settle: crate::title_settle::TitleSettle<SessionId>,
     session_shells: HashMap<SessionId, String>,
@@ -1941,6 +1946,7 @@ impl OrbitApp {
             usage_polling: false,
             context_warned: HashSet::new(),
             session_titles: HashMap::new(),
+            agent_topics: HashMap::new(),
             title_settle: Default::default(),
             session_shells: HashMap::new(),
             session_display_modes,
@@ -3580,11 +3586,11 @@ impl OrbitApp {
                     }
                     _ => None,
                 };
+                let names = self.agent_names();
                 let (workspaces, trackers) = (&self.workspaces, &self.agent_trackers);
                 let snapshot = || {
-                    crate::remote::workspace_summaries(workspaces, |id| {
-                        trackers.get(&id).map(RemoteAgentStatus::from)
-                    })
+                    let status = |id| trackers.get(&id).map(RemoteAgentStatus::from);
+                    named_summaries(workspaces, &names, status)
                 };
                 let old_url = self.config.remote.relay_url.clone();
                 let mut tasks = vec![self.remote.update(msg, snapshot).map(Message::Remote)];
@@ -3827,14 +3833,19 @@ impl OrbitApp {
                     .iter()
                     .map(|(session_id, tracker)| (*session_id, RemoteAgentStatus::from(tracker)))
                     .collect();
+                let mut names = self.agent_names();
                 for (session, status) in statuses {
                     let session_id = session.to_string();
                     if self.remote.needs_user(&session_id, status) {
                         let notice = self.phone_notice(session, status);
                         remote_tasks.push(self.remote.push_notice(notice).map(Message::Remote));
                     }
+                    let report = crate::remote::AgentReport {
+                        status,
+                        title: names.remove(&session),
+                    };
                     for (device_id, message) in
-                        self.remote.status_notifications(&session_id, status)
+                        self.remote.status_notifications(&session_id, report)
                     {
                         remote_tasks.push(
                             self.remote
@@ -7184,7 +7195,10 @@ impl OrbitApp {
             } else {
                 for session in &ws.sessions {
                     let active = Some(session.id) == active_session;
-                    let title = self.session_display_title(session.id, &session.title);
+                    let title = truncate_single_line(
+                        &self.session_display_title(session.id, &session.title),
+                        SIDEBAR_TITLE_CHARS,
+                    );
 
                     if session.kind == SessionKind::Agent {
                         let status = self.agent_status(session.id);
@@ -9389,10 +9403,7 @@ impl OrbitApp {
         };
         let now = Utc::now();
         let comma = decimal_comma();
-        let session = self
-            .session_ref(panel.sid)
-            .map(|s| s.title.clone())
-            .unwrap_or_default();
+        let session = self.session_tab_title(panel.sid);
         let header = row![
             icons::icon(Icon::GitFork, 15.0, tokens.text_muted),
             text(tr("Fluxo da execução"))
@@ -16589,7 +16600,8 @@ impl OrbitApp {
             .filter_map(|(sid, pty)| {
                 let pid = pty.pid()?;
                 let session = self.session_ref(sid)?;
-                Some((session.created_at, sid, session.title.clone(), pid))
+                let title = self.session_display_title(sid, &session.title);
+                Some((session.created_at, sid, title, pid))
             })
             .collect();
         roots.sort_by_key(|(created, sid, _, _)| (*created, *sid));
@@ -19542,6 +19554,7 @@ impl OrbitApp {
             self.composer.forget(sid);
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
+            self.agent_topics.remove(&sid);
             self.title_settle.forget(&sid);
             self.session_shells.remove(&sid);
             self.session_display_modes.remove(&sid);
@@ -20511,7 +20524,7 @@ impl OrbitApp {
     ) -> (String, Option<String>) {
         if let Some(session) = self.session_ref(session_id) {
             if session.kind == SessionKind::Agent {
-                return (session.title.clone(), None);
+                return (self.agent_display_title(session), None);
             }
         }
         let osc = self.session_titles.get(&session_id).map(String::as_str);
@@ -20520,10 +20533,30 @@ impl OrbitApp {
         crate::tabs::tab_title_parts(osc, shell, cwd, fallback)
     }
 
+    /// Nome de uma aba de agente: o assunto da conversa (`agent_topic.rs`) ou, sem ele, o nome
+    /// do agente.
+    fn agent_display_title(&self, session: &Session) -> String {
+        if self.race_sessions.contains(&session.id) {
+            return session.title.clone();
+        }
+        self.session_titles
+            .get(&session.id)
+            .and_then(|title| crate::agent_topic::from_terminal_title(session.agent_kind, title))
+            .or_else(|| self.agent_topics.get(&session.id).cloned())
+            .unwrap_or_else(|| session.title.clone())
+    }
+
+    /// Guarda o assunto do primeiro pedido da aba.
+    fn note_agent_topic(&mut self, session: SessionId, prompt: &str) {
+        if let Some(topic) = crate::agent_topic::from_prompt(prompt) {
+            self.agent_topics.entry(session).or_insert(topic);
+        }
+    }
+
     fn session_display_title(&self, session_id: SessionId, fallback: &str) -> String {
         if let Some(session) = self.session_ref(session_id) {
             if session.kind == SessionKind::Agent {
-                return session.title.clone();
+                return self.agent_display_title(session);
             }
         }
         let osc = self.session_titles.get(&session_id).map(String::as_str);
@@ -21181,8 +21214,19 @@ impl OrbitApp {
             .values()
             .flat_map(TabManager::tabs)
             .find(|tab| tab.contains_session(sid).is_some())
-            .map(|tab| self.tab_display_title(tab))
+            // Numa aba dividida, o nome é o do painel `sid`, não o do que está em foco.
+            .and_then(|tab| tab.custom_title.clone())
             .unwrap_or_else(|| self.session_display_title(sid, "Terminal"))
+    }
+
+    /// Nomes que o celular mostra no lugar do título guardado: o assunto das abas de agente.
+    fn agent_names(&self) -> HashMap<SessionId, String> {
+        self.workspaces
+            .iter()
+            .flat_map(|w| &w.sessions)
+            .filter(|s| s.kind == SessionKind::Agent)
+            .map(|s| (s.id, self.session_tab_title(s.id)))
+            .collect()
     }
 
     /// Pedido de senha/confirmacao que aguarda o usuario nesta sessao.
@@ -21225,11 +21269,7 @@ impl OrbitApp {
         else {
             return;
         };
-        let title = self
-            .session_titles
-            .get(&sid)
-            .cloned()
-            .unwrap_or_else(|| tr("Agente").to_string());
+        let title = self.session_tab_title(sid);
         if let Some(n) = self.notifier.agent_status(
             self.config.notify_agent_events,
             sid,
@@ -26850,6 +26890,23 @@ struct DesktopHostBackend<'a> {
     pending_tasks: Vec<Task<Message>>,
 }
 
+/// Lista de abas para o celular, com o nome que cada agente tem na tela do computador.
+fn named_summaries(
+    workspaces: &[Workspace],
+    names: &HashMap<SessionId, String>,
+    status_of: impl Fn(SessionId) -> Option<RemoteAgentStatus>,
+) -> Vec<orbit_core::remote::RemoteWorkspaceSummary> {
+    let mut list = crate::remote::workspace_summaries(workspaces, status_of);
+    let named = names.iter().map(|(id, name)| (id.to_string(), name));
+    let named: HashMap<String, &String> = named.collect();
+    for session in list.iter_mut().flat_map(|w| &mut w.sessions) {
+        if let Some(name) = named.get(&session.id) {
+            session.title = name.to_string();
+        }
+    }
+    list
+}
+
 impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
     fn device_name(&self) -> String {
         self.app
@@ -26870,11 +26927,9 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
     }
 
     fn workspaces(&self) -> Vec<orbit_core::remote::RemoteWorkspaceSummary> {
-        orbit_host::remote::workspace_summaries(&self.app.workspaces, |id| {
-            self.app
-                .agent_trackers
-                .get(&id)
-                .map(RemoteAgentStatus::from)
+        let trackers = &self.app.agent_trackers;
+        named_summaries(&self.app.workspaces, &self.app.agent_names(), |id| {
+            trackers.get(&id).map(RemoteAgentStatus::from)
         })
     }
 

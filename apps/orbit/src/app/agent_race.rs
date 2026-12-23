@@ -145,7 +145,10 @@ impl OrbitApp {
             opened += 1;
             self.race_sessions.insert(sid);
             first = first.or(Some(sid));
-            self.session_titles.insert(sid, race.name(runner.id));
+            // O assunto é o mesmo em todos: o que os distingue é o nome na corrida.
+            if let Some(session) = self.session_mut(sid) {
+                session.title = race.name(runner.id);
+            }
             self.pending_agent_input
                 .insert(sid, (bracketed_paste_submit(&race.task), Instant::now()));
             if let Err(err) = races.opened(race.id, runner.id, sid) {

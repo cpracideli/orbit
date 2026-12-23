@@ -925,8 +925,9 @@ test("phone sends a photo to an agent and the message waits for it", { timeout: 
     await page.locator("#terminal-input").fill("corrija este erro");
     await page.locator(".attach img").waitFor();
     await relay.waitForMessage("upload_chunk", (message) => message.name === "servidor.log");
-    // A status update redraws the screen: files and text stay.
-    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_input" });
+    // A status update redraws the screen and renames the tab: files and text stay.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_input", title: "Corrigir o login" });
+    await page.locator(".term-title strong").getByText("Corrigir o login").waitFor();
     await page.locator("#terminal-input").press("Enter");
     await page.getByText("A mensagem sai quando o envio terminar").waitFor();
     assert.equal(relay.received.filter((message) => message.type === "input_with_files").length, 0);
