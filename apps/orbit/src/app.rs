@@ -1154,8 +1154,8 @@ pub struct OrbitApp {
     session_status: HashMap<SessionId, String>,
     /// Input queued for freshly started agents until their TUI is ready to read it.
     pending_agent_input: HashMap<SessionId, (Vec<u8>, Instant)>,
-    /// Keeps the phone's Enter apart from the text before it (see remote_input).
-    remote_input: crate::remote_input::RemoteInputPacer<SessionId>,
+    /// Keeps the phone's Enter apart from the text before it (see orbit_host::remote_input).
+    remote_input: orbit_host::remote_input::RemoteInputPacer<SessionId>,
     /// Consumo de tokens por sessao de agente, lido dos logs locais da CLI.
     agent_usage: HashMap<SessionId, SessionUsage>,
     usage_readers: HashMap<SessionId, UsageReader>,
@@ -19437,7 +19437,7 @@ impl OrbitApp {
     fn run_remote_input_plan(
         &mut self,
         session_id: SessionId,
-        plan: crate::remote_input::Plan,
+        plan: orbit_host::remote_input::Plan,
     ) -> Task<Message> {
         self.write_to_pty(session_id, &plan.write);
         match plan.enter_after {
