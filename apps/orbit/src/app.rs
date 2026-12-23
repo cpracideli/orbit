@@ -104,7 +104,7 @@ use crate::links::{
 use crate::note_cells;
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
-    state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
+    state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunTarget, RunnerConfig,
 };
 use crate::palette::{
     mention_for_path, BrowseSection, Command, CommandPalette, FileAction, FileActionTarget,
@@ -2757,11 +2757,13 @@ impl OrbitApp {
                 }
                 if self.orchestrator.is_active() {
                     // Ocupado: a mensagem entra na fila e roda ao terminar.
-                    self.orchestrator.enqueue(&task);
+                    let target = self.active_run_target();
+                    self.orchestrator.enqueue(&task, target);
                     self.orchestrator.task_input.clear();
                     return Task::none();
                 }
-                self.start_orchestrator_run(task, None);
+                let target = self.active_run_target();
+                self.start_orchestrator_run(task, None, target);
             }
             Message::OrchestratorUnqueue(idx) => {
                 if idx < self.orchestrator.queued.len() {
@@ -2770,8 +2772,8 @@ impl OrbitApp {
             }
             Message::OrchestratorTick => {
                 self.orchestrator.poll(Instant::now());
-                if let Some((task, planner_task)) = self.orchestrator.take_next_followup() {
-                    self.start_orchestrator_run(task, Some(planner_task));
+                if let Some(next) = self.orchestrator.take_next_followup() {
+                    self.start_orchestrator_run(next.task, Some(next.planner_task), next.target);
                 }
             }
             Message::OrchestratorSelect(id) => {
@@ -10216,7 +10218,7 @@ impl OrbitApp {
                 .color(tokens.text_muted)]
             .spacing(4);
             for (idx, msg) in orch.queued.iter().enumerate() {
-                let preview: String = msg.chars().take(90).collect();
+                let preview: String = msg.text.chars().take(90).collect();
                 queue = queue.push(
                     row![
                         ui_text(format!("{}. {preview}", idx + 1), tokens)
@@ -17291,7 +17293,12 @@ impl OrbitApp {
             active: self.orchestrator.is_active(),
             phase,
             task: self.orchestrator.task.clone(),
-            queued: self.orchestrator.queued.clone(),
+            queued: self
+                .orchestrator
+                .queued
+                .iter()
+                .map(|q| q.text.clone())
+                .collect(),
         }
     }
 
@@ -17305,19 +17312,22 @@ impl OrbitApp {
         if self.orchestrator.phase == Phase::Review {
             return Err("Orquestrador aguardando revisão de plano no desktop.".to_string());
         }
-        if self.orchestrator.is_active() {
-            self.orchestrator.enqueue(task);
-            return Ok(());
-        }
-        let ws_info = workspace_id
+        let target = workspace_id
             .parse::<WorkspaceId>()
             .ok()
             .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
-            .map(|w| (w.cwd.clone(), w.name.clone(), w.linked_vaults.clone()));
-        if let Some((cwd, ws_name, linked)) = ws_info {
-            self.start_orchestrator_run_with_target(task.to_string(), None, cwd, ws_name, linked);
-        } else {
-            self.start_orchestrator_run(task.to_string(), None);
+            .map(|w| RunTarget {
+                cwd: w.cwd.clone(),
+                workspace_name: w.name.clone(),
+                vaults: w.linked_vaults.clone(),
+            })
+            .unwrap_or_else(|| self.active_run_target());
+        if self.orchestrator.is_active() {
+            self.orchestrator.enqueue(task, target);
+            return Ok(());
+        }
+        if !self.start_orchestrator_run(task.to_string(), None, target) {
+            return Err("Nenhum agente do Orquestrador instalado neste computador.".to_string());
         }
         Ok(())
     }
@@ -21552,29 +21562,32 @@ impl OrbitApp {
         }
     }
 
-    /// Dispara uma rodada do orquestrador (a mensagem nova ou a proxima da fila).
-    fn start_orchestrator_run(&mut self, task: String, planner_task: Option<String>) {
-        let cwd = self
-            .active_workspace()
-            .map(|w| w.cwd.clone())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let name = self
-            .active_workspace()
-            .map(|w| w.name.clone())
-            .unwrap_or_default();
-        let vaults = self.active_linked_vaults();
-        self.start_orchestrator_run_with_target(task, planner_task, cwd, name, vaults);
+    /// O projeto na tela, onde uma tarefa enviada agora deve rodar.
+    fn active_run_target(&self) -> RunTarget {
+        let workspace = self.active_workspace();
+        RunTarget {
+            cwd: workspace
+                .map(|w| w.cwd.clone())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from(".")),
+            workspace_name: workspace.map(|w| w.name.clone()).unwrap_or_default(),
+            vaults: self.active_linked_vaults(),
+        }
     }
 
-    fn start_orchestrator_run_with_target(
+    /// Dispara uma rodada do orquestrador (a mensagem nova ou a proxima da fila). `false`
+    /// quando nao ha CLI de agente para rodar.
+    fn start_orchestrator_run(
         &mut self,
         task: String,
         planner_task: Option<String>,
-        cwd: PathBuf,
-        workspace_name: String,
-        vaults: Vec<PathBuf>,
-    ) {
+        target: RunTarget,
+    ) -> bool {
+        let RunTarget {
+            cwd,
+            workspace_name,
+            vaults,
+        } = target;
         let providers = orchestrator_providers(&self.detected_agents);
         let active =
             resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
@@ -21605,7 +21618,9 @@ impl OrbitApp {
                     .start_with_context(cfg, task, p, providers),
                 None => self.orchestrator.start(cfg, task, providers),
             }
+            return true;
         }
+        false
     }
 
     /// Ponto unico de abertura de links: link suspeito ou nao-http pede
