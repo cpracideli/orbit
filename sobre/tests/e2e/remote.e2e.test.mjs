@@ -1083,7 +1083,11 @@ test("phone comments on the diff and sends it to the agent once", { timeout: 600
 
     await page.getByRole("button", { name: "Ver e enviar" }).click();
     await page.getByRole("dialog").getByText("src/login.rs:11").waitFor();
-    if (shots) await page.screenshot({ path: join(shots, "diff-3-enviar.png") });
+    if (shots) {
+      // The sheet slides in.
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, "diff-3-enviar.png") });
+    }
     await page.locator("[data-review-send]").evaluate((button) => { button.click(); button.click(); });
     await relay.waitForMessage("queue_add");
     await page.waitForTimeout(100);
