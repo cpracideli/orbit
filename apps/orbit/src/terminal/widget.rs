@@ -26,7 +26,7 @@ use orbit_term::{
 
 use super::glyph_font;
 use super::input::{map_iced_key, KeyAction};
-use super::output_card::{self, CardAction, OutputShown, PlacedCard};
+use super::output_card::{CardAction, OutputShown, PlacedCard};
 use super::perf;
 use super::{TerminalAppearance, TerminalSession, TERMINAL_LEFT_PADDING, TERMINAL_PADDING};
 use crate::i18n::{tr, trf};
@@ -3976,7 +3976,7 @@ mod tests {
 mod bench {
     use std::time::{Duration, Instant};
 
-    use orbit_core::{BlockId, LinkDetector, SessionId, WorkspaceLinkContext};
+    use orbit_core::{LinkDetector, SessionId, WorkspaceLinkContext};
 
     use super::draw_terminal;
     use crate::terminal::perf::{mean, percentile};
