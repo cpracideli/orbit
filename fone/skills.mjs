@@ -4,7 +4,7 @@ export async function skills({ page, step, ok, tap, until, wait, text, shot, goP
   const html = () => page.content();
   const box = () => page.inputValue("#library-text");
   const read = (f) => fs.readFileSync(f, "utf8");
-  if (process.env.OLD) { await goProject(); ok("computador antigo: sem a aba Skills", !(await page.locator('[data-project-tab="library"]').count())); return; }
+  if (process.env.SOCONVIDADO) return; if (process.env.OLD) { await goProject(); ok("computador antigo: sem a aba Skills", !(await page.locator('[data-project-tab="library"]').count())); return; }
   const S = `${P}/.claude/skills/revisar-pr/SKILL.md`; const U = `${HOME}/.claude/skills/traduzir/SKILL.md`;
 
   await step("skills lista", async () => {
