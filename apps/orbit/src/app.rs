@@ -17,6 +17,7 @@ mod first_run;
 mod floating;
 mod launch_configs;
 mod prompt_chips;
+mod send_comments;
 mod spend;
 mod suggestions;
 mod vertical_tabs;
@@ -4842,10 +4843,21 @@ impl OrbitApp {
                 self.open_new_tab_in_dir(SessionKind::Shell, path);
                 return Task::none();
             }
+            Message::GitView(git_view::Msg::Comment(msg)) => {
+                let root = self.git_view.root().map(Path::to_path_buf);
+                return self.diff_comment(root, msg);
+            }
+            Message::Git(git_panel::Msg::Comment(msg)) => {
+                let root = self.git.root().map(Path::to_path_buf);
+                return self.diff_comment(root, msg);
+            }
             Message::GitView(git_view::Msg::Tick) if self.git_view.needs_repo() => {
                 return self.sync_git_view();
             }
             Message::GitView(msg) => {
+                if matches!(msg, git_view::Msg::Tick) {
+                    self.refresh_comment_targets(self.git_view.root().map(Path::to_path_buf));
+                }
                 return self.git_view.update(msg).map(Message::GitView);
             }
             Message::Git(git_panel::Msg::OpenTerminal(path)) => {
@@ -4875,6 +4887,9 @@ impl OrbitApp {
                 return task.map(Message::Azure);
             }
             Message::Git(msg) => {
+                if matches!(msg, git_panel::Msg::Tick) {
+                    self.refresh_comment_targets(self.git.root().map(Path::to_path_buf));
+                }
                 if matches!(msg, git_panel::Msg::ToggleCollapseGenerated) {
                     self.config.git_collapse_generated = !self.config.git_collapse_generated;
                     self.persist_config();
@@ -5985,6 +6000,7 @@ impl OrbitApp {
             let panel = self
                 .git
                 .view(
+                    &self.git_view.comments,
                     self.active_tokens,
                     self.appearance.font_for_style(false, false),
                 )
@@ -20506,6 +20522,19 @@ impl OrbitApp {
     fn flush_pending_agent_input(&mut self) {
         if self.pending_agent_input.is_empty() {
             return;
+        }
+        // Com uma pergunta na tela (confiar na pasta, por exemplo), o Enter do texto responderia
+        // a ela: espera a pessoa responder e o agente desenhar a tela de novo.
+        let asking = self
+            .pending_agent_input
+            .keys()
+            .copied()
+            .filter(|sid| self.agent_asks_choice(*sid))
+            .collect::<Vec<_>>();
+        for sid in asking {
+            if let Some((_, queued_at)) = self.pending_agent_input.get_mut(&sid) {
+                *queued_at = Instant::now();
+            }
         }
         let ready = self
             .pending_agent_input
