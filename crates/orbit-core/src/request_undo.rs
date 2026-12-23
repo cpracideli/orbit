@@ -536,10 +536,9 @@ impl UndoRepo {
                     };
                     large.insert(path.clone(), stamp);
                 }
-                // Um arquivo que não abre faria o Git recusar a foto toda.
-                Ok(meta) if meta.is_file() && std::fs::File::open(&full).is_err() => {
-                    push_path(&mut remove, path);
-                }
+                // Um arquivo que não abre (preso por outro programa, sem permissão) faria o Git
+                // recusar a foto toda. Fica como na foto anterior: sair pareceria apagado.
+                Ok(meta) if meta.is_file() && std::fs::File::open(&full).is_err() => {}
                 Ok(meta) => {
                     bytes += meta.len();
                     push_path(&mut add, path);
@@ -1129,21 +1128,21 @@ impl UndoRepo {
             }
         }
         let link = |f: &Option<(String, Vec<u8>)>| f.as_ref().is_some_and(|f| f.0 == "120000");
-        let disk = read_disk(&full).map_err(|e| e.to_string())?;
+        let disk = read_disk(&full).map_err(|e| why_locked(&e))?;
         // Só o conteúdo decide: o bit de execução não é confiável em todo sistema de arquivos.
         let same = disk.as_ref().map(|f| &f.1) == now.as_ref().map(|f| &f.1);
         if !same || link(&disk) != link(&now) {
             return Err(tr("mudou depois que a lista foi aberta").to_string());
         }
         let Some((mode, bytes)) = target else {
-            std::fs::remove_file(&full).map_err(|e| e.to_string())?;
+            std::fs::remove_file(&full).map_err(|e| why_locked(&e))?;
             self.remove_empty_parents(relative);
             return Ok(());
         };
         if let Some(parent) = full.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        write_disk(&full, &mode, &bytes, now.is_some()).map_err(|e| e.to_string())
+        write_disk(&full, &mode, &bytes, now.is_some()).map_err(|e| why_locked(&e))
     }
 
     /// O Git não guarda pastas: as que ficaram vazias saem junto com o arquivo.
@@ -1265,6 +1264,16 @@ fn clean_title(title: &str) -> String {
         short.push('…');
     }
     short
+}
+
+/// Por que o arquivo não pôde ser lido ou trocado. No Windows, um programa que está com o
+/// arquivo aberto pode impedir as duas coisas.
+fn why_locked(err: &io::Error) -> String {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_USER_MAPPED_FILE.
+    if cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33 | 1224)) {
+        return tr("está aberto em outro programa ou é só para leitura").to_string();
+    }
+    err.to_string()
 }
 
 /// O arquivo como o Git o guardaria: modo e conteúdo.

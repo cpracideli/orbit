@@ -108,6 +108,11 @@ jobs:
       - name: Test the Windows terminal session
         run: cargo test --package orbit-pty
 
+      # Desfazer um pedido troca e apaga arquivos da pessoa: arquivo preso por outro programa,
+      # CRLF e caminho longo so existem aqui.
+      - name: Test undoing a request on Windows
+        run: cargo test --package orbit-core request_undo
+
       - name: Build release binary
         run: cargo build --release --package orbit --features browser
 

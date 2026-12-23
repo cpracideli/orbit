@@ -169,6 +169,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("caminho inválido", "invalid path"),
     ("a pasta dele virou outra coisa", "its folder became something else"),
     ("é um atalho, e o Windows não deixa recriar", "it is a link, and Windows does not allow recreating it"),
+    (
+        "está aberto em outro programa ou é só para leitura",
+        "it is open in another program or read-only",
+    ),
     ("volta como era", "goes back to how it was"),
     ("não existia antes: sai", "not there before: removed"),
     ("existia antes: volta", "there before: comes back"),

@@ -17,7 +17,8 @@ impl Drop for Lab {
 impl Lab {
     fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("orbit-undo-{name}-{}", Uuid::new_v4()));
-        let root = dir.join("projeto");
+        // Espaço e acento no caminho, como numa pasta de usuário comum.
+        let root = dir.join("Loja do João");
         std::fs::create_dir_all(&root).unwrap();
         let root = dunce::canonicalize(&root).unwrap();
         git_in(&root, &["init", "-q", "-b", "main"]);
@@ -26,7 +27,7 @@ impl Lab {
         std::fs::write(root.join("b.txt"), "b\n").unwrap();
         git_in(&root, &["add", "."]);
         git_in(&root, &["commit", "-qm", "um"]);
-        let repo = UndoRepo::open(&dir.join("fotos"), &root).unwrap();
+        let repo = UndoRepo::open(&dir.join("cópias de segurança"), &root).unwrap();
         Self {
             dir,
             root,
@@ -414,7 +415,7 @@ fn old_records_and_their_copies_are_dropped() {
     assert_eq!(lab.undo(keep).done, 1);
     assert_eq!(lab.read("a.txt").unwrap(), "do agente\n");
     // Apagar tudo some com as pastas das fotos e não toca no projeto.
-    forget_all(&lab.dir.join("fotos")).unwrap();
+    forget_all(&lab.dir.join("cópias de segurança")).unwrap();
     assert!(!lab.repo.dir.exists() && lab.root.join("a.txt").exists());
 }
 
@@ -428,4 +429,124 @@ fn folders_outside_a_repository_are_refused() {
         Err(UndoError::Git(GitError::NotARepository))
     ));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn names_with_spaces_and_accents_work_and_clean_files_are_not_copied() {
+    let lab = Lab::new("nomes");
+    lab.write("Relatório de março.txt", "antes\n");
+    lab.write("ação & reação/não 100%.txt", "antes\n");
+    let id = lab.begin();
+    lab.write("Relatório de março.txt", "depois\n");
+    std::fs::remove_dir_all(lab.root.join("ação & reação")).unwrap();
+    lab.write("日本語/ファイル.txt", "novo\n");
+    lab.finish();
+    let report = lab.undo(id);
+    assert_eq!((report.done, report.skipped), (3, Vec::new()));
+    assert_eq!(lab.read("Relatório de março.txt").unwrap(), "antes\n");
+    assert_eq!(lab.read("ação & reação/não 100%.txt").unwrap(), "antes\n");
+    assert!(!lab.root.join("日本語").exists());
+    // a.txt está no Git da pessoa: a foto aponta para ele em vez de copiar.
+    let oid = text(lab.repo.user(&["rev-parse", "HEAD:a.txt"]).unwrap());
+    let copy = lab.repo.git_dir().join("objects").join(&oid[..2]);
+    assert!(!copy.join(&oid[2..]).exists());
+}
+
+#[test]
+fn windows_line_endings_survive_a_merge() {
+    let lab = Lab::new("crlf");
+    git_in(&lab.root, &["config", "core.autocrlf", "true"]);
+    let crlf = lines(1..=12).replace('\n', "\r\n");
+    lab.write("a.txt", &crlf);
+    let id = lab.begin();
+    lab.write("a.txt", &crlf.replace("linha 2\r\n", "do agente\r\n"));
+    lab.finish();
+    let mine = lab
+        .read("a.txt")
+        .unwrap()
+        .replace("linha 11\r\n", "minha\r\n");
+    lab.write("a.txt", &mine);
+    assert_eq!(lab.plan(id).files[0].action, Action::Merge);
+    assert_eq!(lab.undo(id).done, 1);
+    let expected = crlf.replace("linha 11\r\n", "minha\r\n");
+    assert_eq!(lab.read("a.txt").unwrap(), expected);
+}
+
+#[test]
+fn paths_longer_than_the_old_windows_limit_come_back() {
+    let lab = Lab::new("longo");
+    let deep = format!("{}arquivo.txt", "uma-pasta-com-nome-comprido/".repeat(12));
+    assert!(lab.root.join(&deep).as_os_str().len() > 330);
+    lab.write(&deep, "antes\n");
+    let id = lab.begin();
+    lab.write(&deep, "depois\n");
+    let created = deep.replace("arquivo", "criado");
+    lab.write(&created, "novo\n");
+    lab.finish();
+    let report = lab.undo(id);
+    assert_eq!((report.done, report.skipped), (2, Vec::new()));
+    assert_eq!(lab.read(&deep).unwrap(), "antes\n");
+    assert_eq!(lab.read(&created), None);
+}
+
+/// Um programa pode abrir o arquivo sem deixar mais ninguém ler (`share` 0) ou deixando ler e
+/// não trocar (`share` 1, como muitos editores).
+#[cfg(windows)]
+#[test]
+fn a_file_held_by_another_program_is_left_alone() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for share in [0, 1] {
+        let lab = Lab::new("preso");
+        let hold = |path: &str| {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).share_mode(share);
+            options.open(lab.root.join(path)).unwrap()
+        };
+        let id = lab.begin();
+        lab.write("a.txt", "do agente\n");
+        lab.write("b.txt", "do agente\n");
+        lab.write("novo.txt", "do agente\n");
+        lab.finish();
+        let held = [hold("a.txt"), hold("novo.txt")];
+        let report = lab.undo(id);
+        assert_eq!(report.done, 1, "{report:?}");
+        let skipped: Vec<_> = report.skipped.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(skipped, ["a.txt", "novo.txt"], "{report:?}");
+        assert!(report
+            .skipped
+            .iter()
+            .all(|(_, why)| why.contains("outro programa")));
+        drop(held);
+        assert_eq!(lab.read("a.txt").unwrap(), "do agente\n");
+        assert_eq!(lab.read("b.txt").unwrap(), "b\n");
+        // Nada sobra na pasta, e com o arquivo livre dá para terminar.
+        let names = std::fs::read_dir(&lab.root).unwrap().flatten();
+        assert!(!names
+            .into_iter()
+            .any(|e| e.file_name().to_string_lossy().contains(".orbit-")));
+        assert_eq!(lab.undo(id).done, 2);
+        assert_eq!(lab.read("a.txt").unwrap(), lines(1..=12));
+        assert!(!lab.root.join("novo.txt").exists());
+    }
+}
+
+/// Preso na hora da foto, o arquivo não pode parecer apagado pelo pedido.
+#[cfg(windows)]
+#[test]
+fn a_file_held_during_the_snapshot_does_not_look_deleted() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let lab = Lab::new("preso-na-foto");
+    let id = lab.begin();
+    lab.write("b.txt", "do agente\n");
+    let path = lab.root.join("a.txt");
+    // Muda a data, para o Git querer ler o arquivo de novo.
+    std::fs::write(&path, lines(1..=12)).unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    let held = options.read(true).share_mode(0).open(&path).unwrap();
+    lab.finish();
+    let plan = lab.plan(id);
+    let paths: Vec<_> = plan.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["b.txt"]);
+    drop(held);
+    assert_eq!(lab.undo(id).done, 1);
 }
