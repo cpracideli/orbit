@@ -559,6 +559,30 @@
     .lib-line { margin: 0; color: var(--fg-2); font-size: 14px; line-height: 1.45; }
     .lib-path { margin: 0; overflow-wrap: anywhere; }
 
+    /* Past conversations */
+    .start-actions .past-button { grid-column: 1 / -1; }
+    .conv-sheet { height: 82dvh; display: flex; flex-direction: column; }
+    .conv-tools { flex: none; display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+    .conv-sheet .seg.full { border: 1px solid var(--line); }
+    .conv-sheet .seg-option.active { background: var(--sel); }
+    .conv-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+    .conv-list .list-group { margin-bottom: 12px; }
+    .conv-row { width: 100%; padding: 12px 14px; display: flex; align-items: flex-start; gap: 11px; text-align: left; }
+    .conv-row + .conv-row { border-top: 1px solid var(--line); }
+    .conv-row:active { background: var(--sel); }
+    .conv-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .conv-main strong, .conv-below { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+    .conv-main strong { font-size: 14.5px; font-weight: 600; line-height: 1.35; }
+    .conv-below { color: var(--fg-2); font-size: 13px; line-height: 1.4; }
+    .conv-main small { color: var(--fg-3); font-size: 12px; overflow-wrap: anywhere; }
+    .conv-main em { color: var(--accent); font-style: normal; font-weight: 600; }
+    .conv-note { margin: 0 4px 12px; color: var(--fg-3); font-size: 13px; line-height: 1.45; }
+    .conv-picked .lib-back { align-self: flex-start; }
+    .conv-title { margin: 0 4px; font-size: 18px; font-weight: 650; line-height: 1.35; letter-spacing: -.015em; overflow-wrap: anywhere; }
+    .conv-picked .label { margin: 0 4px 6px; }
+    .conv-quote { margin: 0; padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--fg-2); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+    .conv-picked .lib-facts, .conv-picked .conv-note { margin: 0 4px; }
+
     /* Safari on the iPhone zooms the page when a field under 16px gets the focus. */
     @media (pointer: coarse) {
       .git-commit-row .field { font-size: 16px; }

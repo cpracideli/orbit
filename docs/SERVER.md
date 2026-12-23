@@ -191,6 +191,12 @@ O celular mostra e muda as skills, os agentes e as instruções dos projetos e d
 - O que é apagado vai para a lixeira da pasta gravável, como
   `/home/orbit/projects/.Trash-<uid>/files`. Esvazie de vez em quando.
 
+## Conversas antigas
+
+O celular lista as conversas dos agentes do usuário `orbit`, também as que começaram fora do Orbit, e
+continua a escolhida numa sessão nova ([CONVERSATIONS.md](CONVERSATIONS.md)). Só aparecem as das pastas
+dos projetos e de `allowed_roots`. Cada retomada fica no log de acessos.
+
 ## Usar o servidor no app desktop
 
 No Orbit desktop, abra **Configurações › Remoto › Servidores**, cole o link gerado por
