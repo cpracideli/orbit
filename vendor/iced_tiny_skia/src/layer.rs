@@ -6,7 +6,7 @@ use crate::graphics::damage;
 use crate::graphics::layer;
 use crate::graphics::text::{Editor, Paragraph, Text};
 use crate::graphics::{self, Image};
-use crate::Primitive;
+use crate::{engine, Primitive};
 
 use std::rc::Rc;
 
@@ -183,7 +183,9 @@ impl Layer {
             &previous.quads,
             &current.quads,
             |(quad, _)| {
-                quad.bounds
+                // Orbit patch: the shadow goes along with its quad.
+                engine::shadow_bounds(quad)
+                    .map_or(quad.bounds, |shadow| quad.bounds.union(&shadow))
                     .expand(1.0)
                     .intersection(&current.bounds)
                     .into_iter()
