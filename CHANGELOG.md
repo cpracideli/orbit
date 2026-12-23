@@ -25,7 +25,7 @@ Para as novidades do celular, atualize também o relay (`orbit-relay`), porque �
 - **Comentar linhas do diff**: clique no número de uma linha, escreva o que mudar e mande todos os comentários a um agente numa mensagem só. Detalhes em [docs/REVIEW.md](docs/REVIEW.md).
 - **Worktrees prontas para usar**: uma worktree nova recebe o `.env` e os outros arquivos locais que o Git ignora, e roda o comando de preparo que você escolher para o projeto. Vale também para o Orquestrador e para os agentes que você cadastrou. Detalhes em [docs/WORKTREES.md](docs/WORKTREES.md).
 - **Worktrees do projeto**: commits, PR e testes de cada worktree numa tela, com botões para pedir o commit, criar o PR, pedir a correção e limpar a pasta e a branch sem perder commits.
-- **Aviso dos testes de um PR**: o Orbit conta quando terminam e, se falharam, pede a correção ao agente com um clique. Usa o `gh`; para desligar, *Configurações > Notificações > Notificar testes de PR*.
+- **Aviso dos testes de um PR**: o Orbit conta quando terminam e, se falharam, pede a correção ao agente com um clique. Usa o `gh`; para desligar, *Configurações > Terminal > Notificações > Notificar testes de PR*.
 - **Fila e worktrees na API local e no MCP**: oito ferramentas novas, e `start_agent` aceita a pasta em que o agente abre. Detalhes em [docs/API.md](docs/API.md).
 
 **Celular e navegador**
