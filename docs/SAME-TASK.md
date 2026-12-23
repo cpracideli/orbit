@@ -12,6 +12,8 @@ Each agent gets a branch and a folder next to the project, created from the last
 
 The task is sent when the agent is ready. If it first asks whether you trust the folder, answer it in its tab and the task goes right after.
 
+Requests in the [queue](QUEUE.md) that are for any agent skip these agents, because they work in a copy of the project. A request with one of their tabs chosen still goes to it.
+
 ## Comparing
 
 Open "Compare the agents' results" from the palette. For each agent you see what it is doing, the files it changed with the difference, and its cost when Orbit knows it (Claude Code and Antigravity). With a subscription, that value is only what the usage would cost on the API.

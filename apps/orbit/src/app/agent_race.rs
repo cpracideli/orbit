@@ -143,6 +143,7 @@ impl OrbitApp {
                 continue;
             };
             opened += 1;
+            self.race_sessions.insert(sid);
             first = first.or(Some(sid));
             self.session_titles.insert(sid, race.name(runner.id));
             self.pending_agent_input
@@ -174,15 +175,16 @@ impl OrbitApp {
 
     /// Fecha as abas dos agentes e as que ficaram numa pasta que vai ser apagada.
     fn close_race_tabs(&mut self, sessions: &[SessionId], folders: &[PathBuf]) {
-        let inside: Vec<SessionId> = self
-            .workspaces
-            .iter()
-            .flat_map(|w| w.sessions.iter())
-            .filter(|s| sessions.contains(&s.id) || folders.iter().any(|f| s.cwd.starts_with(f)))
-            .map(|s| s.id)
-            .collect();
-        for sid in inside {
-            self.close_exited_session(sid);
+        for sid in sessions {
+            self.race_sessions.remove(sid);
+            if self.session_ref(*sid).is_some() {
+                self.close_exited_session(*sid);
+            }
+        }
+        for folder in folders {
+            for tab in self.tabs_in(folder) {
+                self.close_exited_session(tab.session);
+            }
         }
     }
 

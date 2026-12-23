@@ -1266,13 +1266,6 @@ pub fn remove_worktree(root: &Path, path: &Path) -> Result<(), GitError> {
     run_checked(root, &["worktree", "remove", &path]).map(|_| ())
 }
 
-/// Remove a worktree em `path` com o que houver nela. Só para quando os arquivos dela já estão
-/// guardados em outro lugar (ver [`crate::agent_race`]).
-pub fn force_remove_worktree(root: &Path, path: &Path) -> Result<(), GitError> {
-    let path = path.to_string_lossy();
-    run_checked(root, &["worktree", "remove", "--force", &path]).map(|_| ())
-}
-
 /// Limite de linhas anotadas lidas de `git blame`; arquivos maiores param aqui.
 pub const MAX_BLAME_LINES: usize = 200_000;
 

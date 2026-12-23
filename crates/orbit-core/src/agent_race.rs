@@ -8,7 +8,7 @@
 //! desfeito. Fechar um agente apaga a worktree dele depois de guardar os arquivos dela; a
 //! branch só sai se não tiver commits.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -18,11 +18,12 @@ use uuid::Uuid;
 
 use crate::agent::AgentKind;
 use crate::agent_worktree::{self, AgentIsolation};
-use crate::git::{self, FileDiff, GitError};
+use crate::git::{FileDiff, GitError};
 use crate::git_history;
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use crate::request_undo::{self, FileChange, Plan, PlanFile, Snapshot, UndoError, UndoRepo};
 use crate::storage::atomic_write_private;
+use crate::worktree_close::{self, BranchFate};
 use crate::worktree_setup;
 
 /// Quantos agentes recebem a mesma tarefa.
@@ -167,6 +168,16 @@ impl Races {
         races.retain(|r| r.root == root && !r.expired(Utc::now()));
         races.sort_by_key(|r| std::cmp::Reverse(r.created));
         races
+    }
+
+    /// Abas dos agentes que ainda têm worktree, de todos os projetos.
+    pub fn sessions(&self) -> HashSet<Uuid> {
+        let races = self.read();
+        let runners = races.iter().flat_map(|r| &r.runners);
+        runners
+            .filter(|r| !r.removed)
+            .filter_map(|r| r.session)
+            .collect()
     }
 
     fn update(&self, id: Uuid, change: impl FnOnce(&mut Race)) -> Result<Race> {
@@ -387,58 +398,37 @@ impl Races {
 
 /// Tira a worktree e, se o agente não fez commits, a branch. `start` é o commit de partida.
 fn remove_worktree(iso: &AgentIsolation, start: Option<&String>) -> Result<Dropped> {
-    let (root, worktree) = (&iso.repo_root, &iso.worktree);
-    if worktree.join(".git").exists() {
-        wait_until_free(worktree)?;
-        let removed = git::force_remove_worktree(root, worktree);
-        if worktree.exists() {
-            removed?;
-            // O git já a esqueceu; sobraram pastas que ele não tirou.
-            std::fs::remove_dir_all(worktree)?;
-        }
-    }
+    let root = &iso.repo_root;
     // Só sai a que ainda está no commit de onde o agente partiu.
     let tip = git_history::branch_tip(root, &iso.branch);
-    let untouched = tip.is_some() && tip.as_ref() == start;
-    let gone =
-        tip.is_none() || (untouched && git_history::delete_branch(root, &iso.branch, true).is_ok());
+    let fate = match &tip {
+        None => BranchFate::NoBranch,
+        Some(_) if tip.as_ref() == start => BranchFate::Deleted,
+        Some(_) => BranchFate::Kept,
+    };
+    if iso.worktree.join(".git").exists() {
+        let path = canonical(&iso.worktree);
+        let work = worktree_close::read(root)?
+            .works
+            .into_iter()
+            .find(|w| canonical(&w.path) == path)
+            .ok_or(UndoError::NotFound)?;
+        // O agente pode ter trocado de branch: a que sai é a que o Orbit criou.
+        let own = work.branch.as_ref() == Some(&iso.branch);
+        let now = if own { fate } else { BranchFate::NoBranch };
+        worktree_close::finish(root, &work, now, true)?;
+        if own {
+            return Ok(Dropped {
+                kept_branch: (fate == BranchFate::Kept).then(|| iso.branch.clone()),
+            });
+        }
+    }
+    let gone = fate == BranchFate::NoBranch
+        || (fate == BranchFate::Deleted
+            && git_history::delete_branch(root, &iso.branch, true).is_ok());
     Ok(Dropped {
         kept_branch: (!gone).then(|| iso.branch.clone()),
     })
-}
-
-/// No Windows, uma pasta com um programa dentro não pode ser apagada, e o git pararia no meio,
-/// com parte dos arquivos já apagada. Renomear mostra isso sem tocar em nada, e o agente pode
-/// levar um instante para sair depois que a aba fecha.
-fn wait_until_free(worktree: &Path) -> Result<()> {
-    if !cfg!(windows) {
-        return Ok(());
-    }
-    let mut name = worktree.as_os_str().to_os_string();
-    name.push(".orbit");
-    let aside = PathBuf::from(name);
-    for attempt in 0..20 {
-        if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        }
-        if std::fs::rename(worktree, &aside).is_ok() {
-            // Um antivírus pode segurar a pasta por um instante logo depois da troca.
-            for _ in 0..20 {
-                if std::fs::rename(&aside, worktree).is_ok() {
-                    return Ok(());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            return Err(UndoError::Io(trf(
-                "a worktree ficou em {path}",
-                &[("path", &aside.display())],
-            )));
-        }
-    }
-    Err(UndoError::Io(trf(
-        "{path} está em uso por outro programa",
-        &[("path", &worktree.display())],
-    )))
 }
 
 #[cfg(test)]

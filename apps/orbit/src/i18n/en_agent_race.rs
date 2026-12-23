@@ -26,7 +26,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("cerca de {usd}", "about {usd}"),
     ("{n} de {total}", "{n} of {total}"),
     ("fechado", "closed"),
-    ("aba fechada", "tab closed"),
     ("abrindo", "opening"),
     ("espera você", "waiting for you"),
     ("parou", "stopped"),

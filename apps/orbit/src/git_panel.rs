@@ -422,6 +422,8 @@ pub enum Msg {
     ArmRemove(PathBuf),
     /// Abre uma aba de terminal na pasta; tratado pelo app.
     OpenTerminal(PathBuf),
+    /// Abre a tela com o PR e os testes de cada worktree.
+    Worktrees,
     /// Comentarios nas linhas do diff; tratado pelo app, que conhece os agentes.
     Comment(diff_comments::Msg),
     /// Aprova o arquivo em revisao (prepara) e passa para o proximo.
@@ -642,7 +644,7 @@ impl GitPanel {
                 Task::none()
             }
             // O app abre a aba antes de chegar aqui.
-            Msg::OpenTerminal(_) | Msg::Comment(_) => Task::none(),
+            Msg::OpenTerminal(_) | Msg::Worktrees | Msg::Comment(_) => Task::none(),
             Msg::StatusLoaded(generation, result) => {
                 if generation != self.status_generation || !self.open {
                     return Task::none();
@@ -1483,7 +1485,17 @@ impl GitPanel {
                     .font(mono)
                     .size(12)
                     .color(tokens.text_muted),
+                iced::widget::horizontal_space(),
+                button(
+                    text(tr("Ver PRs e testes"))
+                        .font(tokens.font_regular())
+                        .size(12)
+                )
+                .padding([3, 10])
+                .style(theme::secondary_button)
+                .on_press(Msg::Worktrees),
             ]
+            .align_y(Alignment::Center)
             .spacing(6),
         );
         for (index, wt) in worktrees.iter().enumerate() {

@@ -58,6 +58,7 @@ mod palette;
 mod paste_guard;
 mod pdf_viewer;
 mod process_panel;
+mod queue_panel;
 mod race_panel;
 mod remote;
 mod remote_settings;
@@ -81,6 +82,7 @@ mod update_check;
 mod update_install;
 mod webview_slot;
 mod window_chrome;
+mod worktrees_panel;
 
 use app::OrbitApp;
 use iced::{window, Size};

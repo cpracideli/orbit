@@ -3,6 +3,7 @@ pub mod agent_conversations;
 pub mod agent_costs;
 pub mod agent_hooks;
 pub mod agent_options;
+pub mod agent_queue;
 pub mod agent_race;
 pub mod agent_resume;
 pub mod agent_trace;
@@ -23,6 +24,7 @@ pub mod git_extras;
 pub mod git_files;
 pub mod git_history;
 pub mod git_rebase;
+pub mod github_cli;
 pub mod i18n;
 pub mod launch_configs;
 pub mod link_peek;
@@ -51,6 +53,7 @@ pub mod theme_editor;
 pub mod theme_from_image;
 pub mod theme_import;
 pub mod ui_language;
+pub mod worktree_close;
 pub mod worktree_setup;
 
 pub use agent::{

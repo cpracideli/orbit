@@ -19,6 +19,8 @@ pub enum Command {
     ReopenClosed,
     OpenAgentPicker,
     ToggleAgentInbox,
+    OpenQueue,
+    OpenWorktrees,
     LaunchAgent(AgentKind),
     ConnectSsh(String),
     /// Agente cadastrado em Configurações > Agentes, pelo id.
@@ -359,6 +361,20 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "desfazer undo reverter revert rewind restaurar restore voltar pedido request prompt arquivos files claude codex gemini",
+    },
+    StaticCommand {
+        command: Command::OpenWorktrees,
+        title: "Worktrees do projeto",
+        category: "Git",
+        shortcut: None,
+        keywords: "worktree branch pr pull request testes ci checks merge concluir limpar remover fechar agente isolado",
+    },
+    StaticCommand {
+        command: Command::OpenQueue,
+        title: "Fila de pedidos",
+        category: "Agents",
+        shortcut: None,
+        keywords: "fila pedidos tarefas queue tasks proximo depois agendar enfileirar agente",
     },
     StaticCommand {
         command: Command::ToggleAgentInbox,
