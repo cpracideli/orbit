@@ -88,25 +88,36 @@ pub enum Icon {
 /// são tingidas, e o estado do agente vai num ponto ao lado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Brand {
+    /// Fagulha do Claude, em clay.
+    Claude,
     /// Blossom da OpenAI: preto no tema claro, branco no escuro.
     OpenAi,
     /// Ícone do Gemini CLI, com as cores dele.
     GeminiCli,
+    /// Arco do Antigravity, nas cores do Google.
+    Antigravity,
 }
 
 impl Brand {
-    /// Agentes sem marca aqui usam o desenho genérico: a Anthropic e o Google pedem autorização
-    /// para os ícones do Claude Code e do Antigravity.
     fn of(icon: Icon) -> Option<Self> {
         match icon {
+            Icon::AgentClaude => Some(Self::Claude),
             Icon::AgentCodex => Some(Self::OpenAi),
             Icon::AgentGemini => Some(Self::GeminiCli),
+            Icon::AgentAgy => Some(Self::Antigravity),
             _ => None,
         }
     }
 
     fn draw(self, frame: &mut Frame, area: Rectangle, light: bool) {
         match self {
+            Self::Claude => {
+                // Arquivo oficial do press kit da Anthropic, sem alteração de cor nem proporção.
+                static SPARK: OnceLock<Vec<LogoCommand>> = OnceLock::new();
+                let commands = SPARK.get_or_init(|| parse_logo_path(svg_path(CLAUDE_SPARK)));
+                let path = logo_path(commands, area.position(), area.width / 94.0);
+                frame.fill(&path, Color::from_rgb8(0xD9, 0x77, 0x57));
+            }
             Self::OpenAi => {
                 static BLOSSOM: OnceLock<Vec<LogoCommand>> = OnceLock::new();
                 let commands = BLOSSOM.get_or_init(|| parse_logo_path(svg_path(OPENAI_BLOSSOM)));
@@ -130,6 +141,24 @@ impl Brand {
                     frame.draw_image(area, image);
                 }
             }
+            Self::Antigravity => {
+                // Logo oficial do site do Antigravity (PNG com fundo transparente), reduzido
+                // para 96 px e embutido; as cores são as do arquivo.
+                static LOGO: OnceLock<Option<Handle>> = OnceLock::new();
+                let image = LOGO.get_or_init(|| {
+                    let png = base64::Engine::decode(
+                        &base64::engine::general_purpose::STANDARD,
+                        ANTIGRAVITY_LOGO_PNG,
+                    )
+                    .ok()?;
+                    let image = image::load_from_memory(&png).ok()?.to_rgba8();
+                    let (width, height) = image.dimensions();
+                    Some(Handle::from_rgba(width, height, image.into_raw()))
+                });
+                if let Some(image) = image {
+                    frame.draw_image(area, image);
+                }
+            }
         }
     }
 }
@@ -137,6 +166,91 @@ impl Brand {
 const OPENAI_BLOSSOM: &str = include_str!("../../../assets/brands/openai-blossom.svg");
 const GEMINI_CLI_32: &[u8] = include_bytes!("../../../assets/brands/gemini-cli-32.png");
 const GEMINI_CLI_64: &[u8] = include_bytes!("../../../assets/brands/gemini-cli-64.png");
+const CLAUDE_SPARK: &str = include_str!("../../../assets/brands/claude-spark.svg");
+
+/// PNG oficial `antigravity-logo.png` de antigravity.google, reduzido para 96 px, em base64.
+const ANTIGRAVITY_LOGO_PNG: &str = concat!(
+    "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAYAAADimHc4AAAWIUlEQVR42u2df6xkZ3nfP8/zvuecmXvXu7axHZpUCQ2WTXeN",
+    "IXbcOiT0LhCb1iQxIsxtkStEiuREJZVpi3+scTo7hRQ7QN0iosimlUoSEL1DlWIIuErAe/lh2cFrYzdeERqhpGkabPPD9u69",
+    "M3PO+z5P/zhn7i5tQGW9e3dtz/fq1XtGd7Vz5vnxfX6ddy4ssMACCyywwAILLLDAAgsssMACCyywwALbAnm23riD4Ec/hbD1",
+    "aoGTJvQh6sOV6EP0//mdIz5ciWuDQVhI6gRjOETdv1voX/v351c+PH+n33jpLv/nl/f/b+/w4VAXFHQCsLZGWF0lA3zzd350",
+    "dy8XV9uG/j029XyZhLOYijINTxd18fVQ631e+++V/+mBLwP4YBBkPM4LBRwn7hmuxFeN1tPXP/6iHzsrlCPbtDft0ljappKO",
+    "CLahMFXiLFA2AWkCsw2Hmd49rX145vi+PzrdlXDaKsDXBkFWx/lPP/OSN+xwfmsJOe/wd0CmkmQqIjMVmajIVNGpus7UZSYu",
+    "tYRdlDKbemON71v6+Jfe70OUEX46BurTkifvuWclyuo4P/KZi36l7BX/ZUJx3mMbmqZEn0mMtRShkahJoySNkkLUpCFkjdE0",
+    "ypM55xpivyzfd+T1r/y3MsIYDNRPQ4M77W7IfRBExvnLn730TTt78tHZ4Ww+g9CI6gzCTJCZojNFp4JOFZ0JYSbtXkNoQGrx",
+    "kDzvDGU8stm8+4xPfP7X7llZia9aX08LBXxP4aMi2Be/+IqXV+L32swqmzohqWoN0gn5qMCVOBN0KoRaiDNHOwXEBrTGQ5a8",
+    "UzQ+NUtvOvOu9Y+dbjFBTiPhCwzlwJ8dKNP/svuXinDx5KmUQ9YgrUWjDehMCZ0CwhRirYQa4lSItRNnEBonJIiNo41bzwSy",
+    "PyVp9vL+J7/0FwgiYIsYcAzG44GKjOzwX4Ybip3LF3/rSEhTqcKG99jwPpv02PQeE3psSo+JVEy1XTMpmYWCWgvqEGlCJGmg",
+    "0UAOQTcdX4rFWTXV7SL4eDCQhQd8V6E11P37Rz7+/BUvKsr4SM6ylKcuJBVJgjSKNoI2gtSt1cca4gyKmVDUTlE7sXbK2trf",
+    "pUzRODEZoXFitnwGGmYpXXHGXZ/9w9OFiuLpoIA9ew6JCPa7Xyhvjv1qx5Fv5+SuERfEFVxQD6hDcAiuRCAKFOqUCkmdKEZW",
+    "owyOWcDVcLF2t4xJoMHf5Qw/x/j0SElPuQcMfagjGfmH7v35Fwcp/ntOWjW1CEnxpJADkhRpBG2UUHcBt6G1/AbKGorGKGuj",
+    "aoyyMcomU9RG0WSKZMSciU3Ou1RDndLrdn3i7k+fDl5wyj1gD4cEsNp7b1ta7vU2vpWSeYhOwFzBAmICFlCUAATR1voFSoEs",
+    "TsLIksliZDFMEhYybt1yxUXJqkzd/iXwaXbv9ue1B7gjIvj77x2cHSi+6l6cU0/xlKNaVjxFPAVI2saBFJBGiI0SE5SNUzRy",
+    "1PJro5cSZWNUTaJKmapJFClTpkyREjFn77u51+my8z71qQfXBoOwegq94JR6wP4DKwHWk3v1Rlnun3v425azh5A8YFa0PO4B",
+    "CAgBdUVQIkp0aIACaMRIYiTNmGSyZkwzrg2uCdOEa8JVcU95l4Z4xKZvBR4cPL89wEVEePcXf+kLoer99MbT5JRjSCmQrcCa",
+    "iOcAKSI5QqNoUkISYiMUCcqGlvOTUaVMr2m9oNckqtR0e6JMDVVqiDn5Djehab6Ror3kxePxUw5yqvpEp8wDhj5UEbF/fe+1",
+    "L02ul28cUW8sarKCZJGcC7JFPEfcAmIRPKAeCKYUCA3QCDTaekCm9QDrrN60xkPCvME8gAecJEdyk8+uyhfabPIPgP98YGUl",
+    "cIpaFKeOgg6ggNVZ31gs7wjTzZwaK2KrgFb4ZgXuJWYBckQ8IBYIKLULBUKBk/E2+HbUY5YwbTAt2j00uDe41xgN5sFrFa+D",
+    "/UPgY3v37jXW159nFOQua+NVfeC8Fz5IsXzx4SNu2UptUkHKFZZaL7Bc4im2CsgRaQJqQkhCkZWYnDI7ZTaqJtPLiV7O9FJD",
+    "LzX0c0Mv1fRSQ5VrermhTLUveRZtpk+j6YKLP/YfHxsOhzoajba9PXFKWhGDtUFAxL989o+8rJH+RUc21BvraZ161LlPnXvM",
+    "rM/M+u1rW2JmS0xznyl9Zr7E1JeZ+DITlpnIMhOWmOgym7rc7UvdWmYzLDMJS0zDEpPQZxr7ckSqXPbP3GleXQnI3gOnRhan",
+    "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",
+);
 
 /// O `d` do único `<path>` de um SVG.
 fn svg_path(svg: &str) -> &str {
@@ -151,8 +265,8 @@ fn png_handle(png: &[u8]) -> Option<Handle> {
     Some(Handle::from_rgba(width, height, image.into_raw()))
 }
 
-/// Mark used for a known agent CLI in tabs and pane headers: the official one when its owner lets
-/// us use it ([`Brand`]), a generic shape otherwise.
+/// Mark used for a known agent CLI in tabs and pane headers: the provider mark when there is
+/// one ([`Brand`]), a generic shape otherwise.
 pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
     match kind {
         orbit_core::AgentKind::Claude => Icon::AgentClaude,
@@ -1371,33 +1485,8 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 frame.stroke(&outline, stroke);
                 frame.stroke(&inner, stroke);
             }
-            Icon::AgentClaude => {
-                // Lucide `asterisk`
-                let star = Path::new(|b| {
-                    b.move_to(p(8.0, 3.0));
-                    b.line_to(p(8.0, 13.0));
-                    b.move_to(p(12.33, 5.5));
-                    b.line_to(p(3.67, 10.5));
-                    b.move_to(p(3.67, 5.5));
-                    b.line_to(p(12.33, 10.5));
-                });
-                frame.stroke(&star, stroke);
-            }
             // Têm marca oficial, desenhada acima.
-            Icon::AgentCodex | Icon::AgentGemini => {}
-            Icon::AgentAgy => {
-                // Arrow rising off a ground line (anti-gravity)
-                let rise = Path::new(|b| {
-                    b.move_to(p(8.0, 11.0));
-                    b.line_to(p(8.0, 2.6));
-                    b.move_to(p(4.8, 5.8));
-                    b.line_to(p(8.0, 2.6));
-                    b.line_to(p(11.2, 5.8));
-                    b.move_to(p(3.0, 13.6));
-                    b.line_to(p(13.0, 13.6));
-                });
-                frame.stroke(&rise, stroke);
-            }
+            Icon::AgentClaude | Icon::AgentCodex | Icon::AgentGemini | Icon::AgentAgy => {}
             Icon::Zap => {
                 // Lucide `zap`
                 let bolt = Path::new(|b| {
@@ -1552,7 +1641,7 @@ mod tests {
     }
 
     #[test]
-    fn official_marks_are_whole_and_only_where_the_owner_allows() {
+    fn every_agent_has_its_whole_official_mark() {
         let blossom = parse_logo_path(svg_path(OPENAI_BLOSSOM));
         assert!(blossom.len() > 50, "{}", blossom.len());
         assert!(blossom.iter().all(|command| match *command {
@@ -1561,9 +1650,13 @@ mod tests {
             LogoCommand::Close => true,
         }));
         assert!(png_handle(GEMINI_CLI_32).is_some() && png_handle(GEMINI_CLI_64).is_some());
-        let branded = |kind| Brand::of(agent_icon(kind)).is_some();
-        assert!(branded(orbit_core::AgentKind::Codex) && branded(orbit_core::AgentKind::Gemini));
-        assert!(!branded(orbit_core::AgentKind::Claude) && !branded(orbit_core::AgentKind::Agy));
+        let spark = parse_logo_path(svg_path(CLAUDE_SPARK));
+        assert!(spark.len() > 20, "{}", spark.len());
+        let brand = |kind| Brand::of(agent_icon(kind));
+        assert_eq!(brand(orbit_core::AgentKind::Claude), Some(Brand::Claude));
+        assert_eq!(brand(orbit_core::AgentKind::Codex), Some(Brand::OpenAi));
+        assert_eq!(brand(orbit_core::AgentKind::Gemini), Some(Brand::GeminiCli));
+        assert_eq!(brand(orbit_core::AgentKind::Agy), Some(Brand::Antigravity));
     }
 
     /// Dentro do quadro de 24 por 24, com a margem do arquivo oficial.
