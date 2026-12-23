@@ -21,7 +21,7 @@ class Phone:
     def send(s, m): s.p.stdin.write((m if isinstance(m, str) else json.dumps(m)) + '\n'); s.p.stdin.flush()
     def last(s, t): return next((m for m in reversed(s.got) if m.get('type') == t), None)
     def ask(s, m, t, sec=10): k = len(s.got); s.send(m); until(lambda: any(x.get('type') in (t, '_error', '_unsent') for x in s.got[k:]), sec); return next((x for x in s.got[k:] if x.get('type') in (t, '_error', '_unsent')), None)
-    def hello(s): s.caps = (s.ask({'type': 'hello', 'version': 2, 'device_name': 'Celular', 'capabilities': ['approvals']}, 'hello') or {}).get('capabilities', []); return s.caps
+    def hello(s): s.caps = (s.ask({'type': 'hello', 'version': 2, 'device_name': 'Celular', 'capabilities': ['approvals']}, 'hello') or {}).get('capabilities', []); s.ws(); return s.caps
     def open(s):
         def go(): return (s.ask('open', '_open') or {}).get('type') == '_open' and s.hello()
         return until(go, 40)
