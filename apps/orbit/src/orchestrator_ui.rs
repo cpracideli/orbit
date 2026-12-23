@@ -28,6 +28,7 @@ use orbit_core::orchestrator_history::{
     history_dir, prune_runs_in, save_run_in, AdvisorCallRecord, AdvisorRunRecord,
     OrchestratorRunRecord, SubtaskRecord,
 };
+use orbit_core::worktree_setup::{self, WorktreeSetup};
 use orbit_core::{
     can_rerun, consolidate_results, display_output_line, format_duration, headless_command,
     headless_result_text, initial_runs, is_finished, mark_skips, model_for, parse_plan,
@@ -64,6 +65,9 @@ pub const FAKE_ADVISOR_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_ADVISOR";
 
 /// Generous per-process timeout.
 pub const PROCESS_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// Limite do comando de preparo de uma worktree.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Lines of output kept for the summary per subtask.
 const SUMMARY_TAIL_LINES: usize = 12;
@@ -126,6 +130,8 @@ pub struct RunnerConfig {
     pub vault_context: Option<String>,
     /// Vaults mapped to the project; exported as `ORBIT_PROJECT_VAULTS`.
     pub linked_vaults: Vec<PathBuf>,
+    /// O que copiar e rodar em cada worktree nova.
+    pub worktree_setup: WorktreeSetup,
 }
 
 /// ADVISOR-mode selection carried by a run.
@@ -248,6 +254,7 @@ impl RunnerConfig {
                 advisor: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
+                worktree_setup: WorktreeSetup::default(),
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -260,6 +267,7 @@ impl RunnerConfig {
                 advisor: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
+                worktree_setup: WorktreeSetup::default(),
             }),
         }
     }
@@ -537,8 +545,10 @@ fn prepare_cwd(
     cfg: &RunnerConfig,
     run_id: &str,
     t: &PlanSubtask,
-    notice: &dyn Fn(String),
+    cancel: &AtomicBool,
+    on_line: &Arc<dyn Fn(bool, String) + Send + Sync>,
 ) -> PathBuf {
+    let notice = |text: String| on_line(true, text);
     if !t.changes_code {
         return cfg.cwd.clone();
     }
@@ -555,6 +565,9 @@ fn prepare_cwd(
             "reaproveitando a worktree {branch} em {path}",
             &[("branch", &plan.branch), ("path", &plan.path.display())],
         ));
+        if setup_marker(&plan.path).is_some_and(|marker| marker.exists()) {
+            set_up_worktree(&cfg.worktree_setup, &root, &plan.path, cancel, on_line);
+        }
         return plan.path;
     }
     if let Some(parent) = plan.path.parent() {
@@ -576,6 +589,7 @@ fn prepare_cwd(
                 "worktree {branch} em {path}",
                 &[("branch", &plan.branch), ("path", &plan.path.display())],
             ));
+            set_up_worktree(&cfg.worktree_setup, &root, &plan.path, cancel, on_line);
             plan.path
         }
         Ok(o) => {
@@ -592,6 +606,64 @@ fn prepare_cwd(
             ));
             cfg.cwd.clone()
         }
+    }
+}
+
+/// Existe enquanto o preparo de uma worktree não termina. Fica na pasta do git dela, fora dos
+/// arquivos do projeto.
+fn setup_marker(worktree: &Path) -> Option<PathBuf> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--absolute-git-dir"])
+        .current_dir(worktree)
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Some(PathBuf::from(dir).join("orbit-preparo"))
+}
+
+/// Completa uma worktree nova com os arquivos locais e o comando que a pessoa escolheu para o
+/// repositório. Espera o comando, porque a subtarefa pode precisar das dependências; se ele
+/// falhar, a subtarefa roda do mesmo jeito.
+fn set_up_worktree(
+    setup: &WorktreeSetup,
+    root: &Path,
+    worktree: &Path,
+    cancel: &AtomicBool,
+    on_line: &Arc<dyn Fn(bool, String) + Send + Sync>,
+) {
+    let files = worktree_setup::copy_files(root, worktree, setup.copy_text());
+    if !files.is_empty() {
+        let files = files.join(", ");
+        on_line(true, trf("copiado: {files}", &[("files", &files)]));
+    }
+    let Some(command) = setup.command() else {
+        return;
+    };
+    on_line(true, trf("preparo: {command}", &[("command", &command)]));
+    // Interrompido no meio, o preparo roda de novo quando a subtarefa for reexecutada.
+    let marker = setup_marker(worktree);
+    if let Some(marker) = &marker {
+        let _ = std::fs::write(marker, "");
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return;
+    }
+    let mut shell = crate::bang_command::shell_command(command);
+    shell.env("GIT_TERMINAL_PROMPT", "0");
+    let code = run_process(shell, worktree, SETUP_TIMEOUT, cancel, on_line.clone());
+    if cancel.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(marker) = &marker {
+        let _ = std::fs::remove_file(marker);
+    }
+    if code != Some(0) {
+        on_line(
+            true,
+            tr("aviso: o preparo falhou; a subtarefa segue sem ele").to_string(),
+        );
     }
 }
 
@@ -771,15 +843,19 @@ fn spawn_subtask(
                 );
             }
         });
-        let notice_cb = on_line.clone();
-        let cwd = prepare_cwd(&cfg, &run_id, &t, &move |s| notice_cb(true, s));
-        let code = run_process(
-            cfg.subtask_command(&t),
-            &cwd,
-            PROCESS_TIMEOUT,
-            &cancel,
-            on_line,
-        );
+        let cwd = prepare_cwd(&cfg, &run_id, &t, &cancel, &on_line);
+        // Interrompida durante o preparo: o agente nem começa.
+        let code = if cancel.load(Ordering::SeqCst) {
+            None
+        } else {
+            run_process(
+                cfg.subtask_command(&t),
+                &cwd,
+                PROCESS_TIMEOUT,
+                &cancel,
+                on_line,
+            )
+        };
         push(
             &queue,
             OrchEvent::Exited {
@@ -868,11 +944,36 @@ pub fn advisor_call_index(id: &str) -> Option<usize> {
     id.strip_prefix(ADVISOR_NODE_PREFIX)?.parse().ok()
 }
 
+/// Projeto em que uma rodada trabalha.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunTarget {
+    pub cwd: PathBuf,
+    pub workspace_name: String,
+    pub vaults: Vec<PathBuf>,
+}
+
+/// Mensagem na fila, com o projeto em que estava quem a enviou: ela pode rodar bem depois,
+/// com outro projeto na tela.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedTask {
+    pub text: String,
+    pub target: RunTarget,
+}
+
+/// Próxima mensagem da fila, pronta para virar uma rodada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Followup {
+    pub task: String,
+    /// Texto do planejador: o pedido, com o contexto da rodada anterior quando é do mesmo projeto.
+    pub planner_task: String,
+    pub target: RunTarget,
+}
+
 /// All orchestrator state owned by the app.
 pub struct OrchestratorState {
     pub task_input: String,
     /// Mensagens enviadas com o orquestrador ocupado; rodam em ordem ao terminar.
-    pub queued: Vec<String>,
+    pub queued: Vec<QueuedTask>,
     pub task: String,
     pub phase: Phase,
     pub plan: Option<Plan>,
@@ -1366,28 +1467,39 @@ impl OrchestratorState {
     }
 
     /// Guarda uma mensagem enviada com o orquestrador ocupado.
-    pub fn enqueue(&mut self, message: &str) {
-        let message = message.trim();
-        if !message.is_empty() {
-            self.queued.push(message.to_string());
+    pub fn enqueue(&mut self, message: &str, target: RunTarget) {
+        let text = message.trim().to_string();
+        if !text.is_empty() {
+            self.queued.push(QueuedTask { text, target });
         }
     }
 
-    /// Tira a proxima mensagem da fila quando a rodada terminou bem. Devolve o pedido
-    /// mostrado e o texto do planejador, que inclui o pedido anterior e o resumo.
-    pub fn take_next_followup(&mut self) -> Option<(String, String)> {
+    /// Tira a proxima mensagem da fila quando a rodada terminou bem.
+    pub fn take_next_followup(&mut self) -> Option<Followup> {
         if self.phase != Phase::Finished || self.queued.is_empty() || self.viewing.is_some() {
             return None;
         }
-        let next = self.queued.remove(0);
+        let QueuedTask { text: next, target } = self.queued.remove(0);
+        if self.cfg.as_ref().is_some_and(|cfg| cfg.cwd != target.cwd) {
+            // Outro projeto: o que a rodada anterior fez nao diz respeito a este pedido.
+            return Some(Followup {
+                task: next.clone(),
+                planner_task: next,
+                target,
+            });
+        }
         let summary = self.summary.as_deref().unwrap_or("").trim();
         let summary: String = summary.chars().take(FOLLOWUP_CONTEXT_CHARS).collect();
-        let planner = format!(
+        let planner_task = format!(
             "Contexto: pedido anterior do usuario:\n{}\n\nResultado da rodada anterior:\n{summary}\n\n\
              Novo pedido do usuario (continue a partir do que ja foi feito):\n{next}",
             self.task
         );
-        Some((next, planner))
+        Some(Followup {
+            task: next,
+            planner_task,
+            target,
+        })
     }
 
     /// Run the current plan again from scratch.
@@ -1681,6 +1793,15 @@ impl OrchestratorState {
                 .runs
                 .iter()
                 .any(|r| r.id == id && r.state == SubtaskState::Running)
+    }
+
+    /// Fim do caminho da worktree de cada subtarefa que está rodando.
+    pub fn running_worktrees(&self) -> Vec<PathBuf> {
+        self.runs
+            .iter()
+            .filter(|run| run.state == SubtaskState::Running)
+            .map(|run| worktree_plan(&self.run_id, &run.id, true, Path::new("r"), true).path)
+            .collect()
     }
 
     /// Whether the inspector can offer "Reexecutar etapa" for `id`: a live
@@ -2810,6 +2931,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            worktree_setup: WorktreeSetup::default(),
         }
     }
 
@@ -3035,6 +3157,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            worktree_setup: WorktreeSetup::default(),
         };
         let providers = orbit_core::orchestrator_providers(&[
             orbit_core::DetectedAgent::new(AgentKind::Claude, Some("/usr/bin/claude".into())),
@@ -3117,6 +3240,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            worktree_setup: WorktreeSetup::default(),
         }
         .with_advisor(settings, &providers);
         let t = PlanSubtask {
@@ -3365,8 +3489,14 @@ mod tests {
             "-m",
             "i",
         ]);
+        std::fs::write(repo.join(".git/info/exclude"), ".env\n").unwrap();
+        std::fs::write(repo.join(".env"), "A=1").unwrap();
         let cfg = RunnerConfig {
             cwd: repo.clone(),
+            worktree_setup: WorktreeSetup {
+                copy: None,
+                command: "echo pronto > preparo.txt && echo rodou".into(),
+            },
             ..fake_cfg("pwd", Path::new("/nao-usado"))
         };
         let t = PlanSubtask {
@@ -3378,20 +3508,34 @@ mod tests {
             depends_on: Vec::new(),
             changes_code: true,
         };
-        let notes = Mutex::new(Vec::new());
-        let cwd = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let sink = notes.clone();
+        let on_line: Arc<dyn Fn(bool, String) + Send + Sync> =
+            Arc::new(move |_, s| sink.lock().unwrap().push(s));
+        let cancel = AtomicBool::new(false);
+        let prepare = |t: &PlanSubtask| prepare_cwd(&cfg, "run1", t, &cancel, &on_line);
+        let cwd = prepare(&t);
         assert_eq!(cwd, base.join(".orbit-worktrees/run1/s1"));
         assert!(cwd.join(".git").exists());
+        // O que o git ignora veio junto e o comando rodou na worktree.
+        assert_eq!(std::fs::read_to_string(cwd.join(".env")).unwrap(), "A=1");
+        assert!(cwd.join("preparo.txt").exists() && !repo.join("preparo.txt").exists());
+        let count = |text: &str| {
+            let notes = notes.lock().unwrap();
+            notes.iter().filter(|n| n.contains(text)).count()
+        };
+        assert_eq!((count("rodou"), count("copiado: .env")), (2, 1));
         // Not changing code: stays in cwd.
         let t2 = PlanSubtask {
             changes_code: false,
             ..t.clone()
         };
-        assert_eq!(prepare_cwd(&cfg, "run1", &t2, &|_| {}), repo);
+        assert_eq!(prepare(&t2), repo);
         // Rerun of the same subtask: reuses its worktree instead of falling back
         // to the user's own checkout.
-        let again = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
+        let again = prepare(&t);
         assert_eq!(again, cwd);
+        assert_eq!(count("copiado"), 1);
         assert!(notes
             .lock()
             .unwrap()
@@ -3400,8 +3544,22 @@ mod tests {
         // Branch exists but its worktree is gone: falls back with a notice.
         let _ = std::fs::remove_dir_all(&cwd);
         git(&["worktree", "prune"]);
-        let fallback = prepare_cwd(&cfg, "run1", &t, &|s| notes.lock().unwrap().push(s));
+        let fallback = prepare(&t);
         assert_eq!(fallback, repo);
+        // Interrompida durante o preparo: a mesma worktree é preparada de novo, uma vez.
+        let t3 = PlanSubtask {
+            id: "3".into(),
+            ..t.clone()
+        };
+        cancel.store(true, Ordering::SeqCst);
+        let cwd = prepare(&t3);
+        assert!(!cwd.join("preparo.txt").exists());
+        cancel.store(false, Ordering::SeqCst);
+        assert_eq!(prepare(&t3), cwd);
+        assert!(cwd.join("preparo.txt").exists());
+        std::fs::remove_file(cwd.join("preparo.txt")).unwrap();
+        assert_eq!(prepare(&t3), cwd);
+        assert!(!cwd.join("preparo.txt").exists());
         assert!(notes.lock().unwrap().iter().any(|n| n.contains("aviso")));
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -3718,23 +3876,56 @@ mod tests {
         }
     }
 
+    fn target(cwd: &str) -> RunTarget {
+        RunTarget {
+            cwd: PathBuf::from(cwd),
+            workspace_name: "projeto".into(),
+            vaults: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_queued_message_runs_in_the_project_it_was_sent_from() {
+        let mut st = OrchestratorState {
+            task: "primeira".into(),
+            phase: Phase::Finished,
+            cfg: Some(RunnerConfig {
+                cwd: PathBuf::from("/api"),
+                ..fake_cfg("true", Path::new("plano.json"))
+            }),
+            ..Default::default()
+        };
+        st.enqueue("no mesmo projeto", target("/api"));
+        st.enqueue("em outro projeto", target("/site"));
+        let same = st.take_next_followup().expect("follow-up");
+        assert_eq!(same.target.cwd, PathBuf::from("/api"));
+        assert!(same.planner_task.contains("primeira"));
+        // O contexto do projeto anterior não vai junto.
+        let other = st.take_next_followup().expect("follow-up");
+        assert_eq!(other.target.cwd, PathBuf::from("/site"));
+        assert_eq!(other.planner_task, "em outro projeto");
+    }
+
     #[test]
     fn queued_messages_wait_for_a_finished_run_and_carry_its_context() {
         let mut st = OrchestratorState {
             task: "primeira".into(),
             ..Default::default()
         };
-        st.enqueue("  segunda  ");
-        st.enqueue("   ");
-        assert_eq!(st.queued, vec!["segunda".to_string()]);
+        st.enqueue("  segunda  ", target("/projeto"));
+        st.enqueue("   ", target("/projeto"));
+        assert_eq!(st.queued.len(), 1);
+        assert_eq!(st.queued[0].text, "segunda");
 
         st.phase = Phase::Running;
         assert!(st.take_next_followup().is_none());
 
         st.phase = Phase::Finished;
         st.summary = Some("resumo da primeira".into());
-        let (shown, planner) = st.take_next_followup().expect("follow-up");
-        assert_eq!(shown, "segunda");
+        let next = st.take_next_followup().expect("follow-up");
+        let planner = next.planner_task;
+        assert_eq!(next.task, "segunda");
+        assert_eq!(next.target, target("/projeto"));
         assert!(planner.contains("primeira") && planner.contains("resumo da primeira"));
         assert!(planner.ends_with("segunda"));
         assert!(st.queued.is_empty());
@@ -3747,10 +3938,10 @@ mod tests {
             phase: Phase::Running,
             ..Default::default()
         };
-        st.enqueue("outra");
+        st.enqueue("outra", target("/projeto"));
         st.stop();
         assert!(st.queued.is_empty());
-        st.enqueue("mais uma");
+        st.enqueue("mais uma", target("/projeto"));
         st.reset();
         assert!(st.queued.is_empty());
     }

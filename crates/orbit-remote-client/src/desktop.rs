@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
-use orbit_core::remote::RemoteMessage;
+use orbit_core::remote::{fit_remote_message, RemoteMessage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -22,6 +22,7 @@ use crate::crypto::{
     normalize_pair_code, verify_pairing_proof, DesktopIdentity, E2eeSession, EphemeralKeypair,
     PeerRole,
 };
+use crate::link::{self, Liveness, WsStream};
 use crate::wire::{
     append_pairing_secret, parse_pairing_url, to_ws_endpoint, DesktopToRelay, PushReason,
     RelayEnvelope, RelayToDesktop,
@@ -82,7 +83,7 @@ enum DesktopCommand {
     },
     Send {
         device_id: String,
-        message: RemoteMessage,
+        message: Box<RemoteMessage>,
         reply: oneshot::Sender<Result<(), ClientError>>,
     },
     RevokeDevice {
@@ -119,7 +120,7 @@ impl DesktopHandle {
         paired_devices: Vec<PairedDevice>,
     ) -> Result<(Self, mpsc::UnboundedReceiver<DesktopEvent>), ClientError> {
         let ws_url = to_ws_endpoint(relay_url.as_ref(), "/ws/desktop")?;
-        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await?;
+        let mut ws = link::open(&ws_url).await?;
 
         let authorized_ids: Vec<String> =
             paired_devices.iter().map(|d| d.device_id.clone()).collect();
@@ -222,7 +223,7 @@ impl DesktopHandle {
         self.cmd_tx
             .send(DesktopCommand::Send {
                 device_id: device_id.to_string(),
-                message,
+                message: Box::new(message),
                 reply,
             })
             .map_err(|_| ClientError::Closed)?;
@@ -286,13 +287,9 @@ impl DesktopHandle {
     }
 }
 
-type WsStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 async fn send_desktop_msg(ws: &mut WsStream, msg: &DesktopToRelay) -> Result<(), ClientError> {
     let text = serde_json::to_string(msg)?;
-    ws.send(WsMessage::Text(text.into())).await?;
-    Ok(())
+    link::send(ws, WsMessage::Text(text.into())).await
 }
 
 async fn recv_desktop_msg(
@@ -339,6 +336,8 @@ async fn desktop_loop(
     let mut offers: HashMap<String, LocalOffer> = HashMap::new();
     let mut offer_expiry = tokio::time::interval(Duration::from_secs(1));
 
+    let mut liveness = Liveness::new();
+
     loop {
         tokio::select! {
             _ = offer_expiry.tick() => prune_expired_offers(&mut offers),
@@ -362,7 +361,7 @@ async fn desktop_loop(
                     }
                     DesktopCommand::Send { device_id, message, reply } => {
                         let result = match sessions.get_mut(&device_id) {
-                            Some(session) => match session.encrypt_message(&message) {
+                            Some(session) => match session.encrypt_message(&fit_remote_message(*message)) {
                                 Ok(ciphertext) => {
                                     let env = RelayEnvelope {
                                         from: identity.id().to_string(),
@@ -375,7 +374,11 @@ async fn desktop_loop(
                             },
                             None => Err(ClientError::DeviceNotConnected(device_id)),
                         };
+                        let stuck = matches!(result, Err(ClientError::Timeout));
                         let _ = reply.send(result);
+                        if stuck {
+                            break;
+                        }
                     }
                     DesktopCommand::RevokeDevice { device_id, reply } => {
                         paired_devices.remove(&device_id);
@@ -402,7 +405,14 @@ async fn desktop_loop(
                     }
                 }
             }
+            () = liveness.tick() => {
+                if liveness.check(&mut ws).await.is_err() {
+                    let _ = event_tx.send(DesktopEvent::Error("relay stopped answering".to_string()));
+                    break;
+                }
+            }
             ws_item = ws.next() => {
+                liveness.heard();
                 match ws_item {
                     Some(Ok(WsMessage::Text(txt))) => {
                         let msg: RelayToDesktop = match serde_json::from_str(&txt) {
@@ -564,7 +574,7 @@ async fn desktop_loop(
                         }
                     }
                     Some(Ok(WsMessage::Ping(payload))) => {
-                        if ws.send(WsMessage::Pong(payload)).await.is_err() {
+                        if link::send(&mut ws, WsMessage::Pong(payload)).await.is_err() {
                             break;
                         }
                     }

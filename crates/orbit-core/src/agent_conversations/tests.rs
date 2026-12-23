@@ -1,0 +1,410 @@
+use super::*;
+use serde_json::json;
+use uuid::Uuid;
+
+const A: &str = "11111111-2222-4333-8444-555555555555";
+const B: &str = "019b4a10-0000-7000-8000-00000000000b";
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("orbit-conv-{tag}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn write(&self, rel: &str, lines: &[Value]) -> PathBuf {
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        self.raw(rel, text.as_bytes())
+    }
+
+    fn raw(&self, rel: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn terms(query: &str) -> Vec<String> {
+    fold(query).split_whitespace().map(str::to_string).collect()
+}
+
+fn claude_user(text: Value, entrypoint: &str) -> Value {
+    json!({"type":"user","isSidechain":false,"cwd":"/work/loja","gitBranch":"main",
+        "entrypoint":entrypoint,"message":{"role":"user","content":text}})
+}
+
+fn claude_says(text: &str) -> Value {
+    json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}})
+}
+
+#[test]
+fn claude_conversation_has_folder_first_and_last_prompt() {
+    let home = Home::new("claude");
+    home.write(
+        &format!("projects/-work-loja/{A}.jsonl"),
+        &[
+            json!({"type":"queue-operation","operation":"enqueue","content":"x"}),
+            claude_user(json!("<command-name>/clear</command-name>"), "cli"),
+            claude_user(
+                json!([{"type":"text","text":"Corrija o  relatório\nde vendas"}]),
+                "cli",
+            ),
+            claude_says("O relatório soma a coluna errada."),
+            claude_user(
+                json!([{"type":"tool_result","tool_use_id":"t","content":"saida"}]),
+                "cli",
+            ),
+            claude_user(json!("agora rode os testes"), "cli"),
+        ],
+    );
+    let got = list_claude(&home.0);
+    assert_eq!(got.len(), 1);
+    let c = &got[0];
+    assert_eq!((c.agent, c.id.as_str()), (AgentKind::Claude, A));
+    assert_eq!(c.cwd, PathBuf::from("/work/loja"));
+    assert_eq!(c.title, "Corrija o relatório de vendas");
+    assert_eq!(c.last_prompt.as_deref(), Some("agora rode os testes"));
+    assert_eq!(c.branch.as_deref(), Some("main"));
+
+    // Busca no texto, sem ligar para acento, inclusive no que o agente respondeu.
+    let hit = find_text(c, &terms("COLUNA relatorio"), &|| false).unwrap();
+    assert!(hit.contains("coluna errada"), "{hit}");
+    assert_eq!(find_text(c, &terms("banana"), &|| false), None);
+    // Saída de ferramenta não é conversa.
+    assert_eq!(find_text(c, &terms("saida"), &|| false), None);
+    assert_eq!(find_text(c, &terms("coluna"), &|| true), None);
+}
+
+#[test]
+fn claude_name_wins_over_the_first_prompt() {
+    let home = Home::new("claude-title");
+    home.write(
+        &format!("projects/p/{A}.jsonl"),
+        &[
+            claude_user(json!("oi"), "cli"),
+            json!({"type":"ai-title","aiTitle":"Título gerado"}),
+            json!({"type":"custom-title","customTitle":"entrega de março"}),
+            json!({"type":"ai-title","aiTitle":"Outro gerado"}),
+        ],
+    );
+    assert_eq!(list_claude(&home.0)[0].title, "entrega de março");
+}
+
+#[test]
+fn claude_hides_what_was_not_a_conversation() {
+    let home = Home::new("claude-hidden");
+    // `claude -p` do Orquestrador, subagente, conversa sem pedido e linha que não é JSON.
+    home.write(
+        &format!("projects/p/{A}.jsonl"),
+        &[claude_user(json!("planeje"), "sdk-cli")],
+    );
+    home.write(
+        "projects/p/agent-abc.jsonl",
+        &[claude_user(json!("sub"), "cli")],
+    );
+    home.write(
+        &format!("projects/p/{B}.jsonl"),
+        &[json!({"type":"mode","mode":"normal"})],
+    );
+    home.raw(
+        "projects/p/22222222-2222-4333-8444-555555555555.jsonl",
+        b"nada\n{\n",
+    );
+    assert!(list_claude(&home.0).is_empty());
+}
+
+fn codex_meta(id: &str, source: Value) -> Value {
+    json!({"timestamp":"2026-12-20T10:00:00Z","type":"session_meta","payload":{"id":id,
+        "timestamp":"2026-12-20T10:00:00Z","cwd":"/work/api","originator":"codex-tui",
+        "cli_version":"0.140.0","source":source,"git":{"branch":"dev"}}})
+}
+
+fn codex_user(text: &str) -> Value {
+    json!({"type":"event_msg","payload":{"type":"user_message","message":text,"images":[]}})
+}
+
+#[test]
+fn codex_reads_both_event_formats_names_and_compressed_files() {
+    let home = Home::new("codex");
+    let day = "sessions/2026/12/20/rollout-2026-12-20T10-00-00-";
+    home.write(
+        &format!("{day}{A}.jsonl"),
+        &[
+            codex_meta(A, json!("cli")),
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"<environment_context>"}]}}),
+            codex_user("<environment_context>x</environment_context>"),
+            codex_user("Crie o endpoint de pedidos"),
+            json!({"type":"event_msg","payload":{"type":"agent_message","message":"Pronto, usei Axum."}}),
+        ],
+    );
+    // Formato novo (item_completed), guardado comprimido depois de uma semana.
+    let packed: String = [
+        codex_meta(B, json!("vscode")),
+        json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage",
+            "content":[{"type":"text","text":"Revise a migração do banco"}]}}}),
+    ]
+    .iter()
+    .map(|l| format!("{l}\n"))
+    .collect();
+    home.raw(
+        &format!("{day}{B}.jsonl.zst"),
+        &ruzstd::encoding::compress_to_vec(
+            packed.as_bytes(),
+            ruzstd::encoding::CompressionLevel::Fastest,
+        ),
+    );
+    home.write(
+        "session_index.jsonl",
+        &[
+            json!({"id":B,"thread_name":"velho","updated_at":"x"}),
+            json!({"id":B,"thread_name":"migração","updated_at":"y"}),
+        ],
+    );
+    let mut got = list_codex(&home.0);
+    got.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].id, B);
+    assert_eq!(got[0].title, "migração");
+    assert!(find_text(&got[0], &terms("banco"), &|| false).is_some());
+    assert_eq!(got[1].title, "Crie o endpoint de pedidos");
+    assert_eq!(got[1].cwd, PathBuf::from("/work/api"));
+    assert_eq!(got[1].branch.as_deref(), Some("dev"));
+    assert!(find_text(&got[1], &terms("axum"), &|| false).is_some());
+
+    let sources = Sources {
+        codex: Some(home.0.clone()),
+        ..Sources::default()
+    };
+    assert!(exists(&sources, AgentKind::Codex, A));
+    assert!(exists(&sources, AgentKind::Codex, B));
+    assert!(!exists(
+        &sources,
+        AgentKind::Codex,
+        "33333333-2222-4333-8444-555555555555"
+    ));
+}
+
+#[test]
+fn codex_hides_exec_and_subagents() {
+    let home = Home::new("codex-hidden");
+    for (i, source) in [json!("exec"), json!("mcp"), json!({"subagent":"review"})]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("{i}1111111-2222-4333-8444-555555555555");
+        home.write(
+            &format!("sessions/2026/12/20/rollout-2026-12-20T10-00-00-{id}.jsonl"),
+            &[codex_meta(&id, source), codex_user("oi")],
+        );
+    }
+    assert!(list_codex(&home.0).is_empty());
+}
+
+fn gemini_meta(id: &str, kind: &str) -> Value {
+    json!({"sessionId":id,"projectHash":"h","startTime":"2026-12-20T10:00:00.000Z",
+        "lastUpdated":"2026-12-20T10:00:00.000Z","kind":kind})
+}
+
+fn gemini_user(id: &str, content: Value) -> Value {
+    json!({"id":id,"timestamp":"2026-12-20T10:00:01.000Z","type":"user","content":content})
+}
+
+#[test]
+fn gemini_reads_jsonl_and_the_old_document() {
+    let home = Home::new("gemini");
+    home.raw("tmp/loja/.project_root", b"/work/loja\n");
+    home.write(
+        "tmp/loja/chats/session-2026-12-20T10-00-11111111.jsonl",
+        &[
+            gemini_meta(A, "main"),
+            gemini_user("m0", json!("/help")),
+            gemini_user("m1", json!([{"text":"Explique o carrinho"}])),
+            json!({"id":"m2","type":"gemini","content":"O carrinho guarda itens."}),
+            json!({"$set":{"summary":"Carrinho da loja"}}),
+            gemini_user("m3", json!("e o frete?")),
+        ],
+    );
+    // Versão antiga: um documento só, na pasta com o SHA-256 do projeto.
+    let old = sha256_hex("/work/antigo");
+    home.raw(
+        &format!("tmp/{old}/chats/session-2026-01-02T10-00-019b4a10.json"),
+        json!({"sessionId":B,"startTime":"2026-01-02T10:00:00Z","lastUpdated":"x",
+            "messages":[gemini_user("a", json!("Pedido antigo")),
+                        {"id":"b","type":"gemini","content":"certo, entendi"}]})
+        .to_string()
+        .as_bytes(),
+    );
+    let got = list_gemini(&home.0, &[PathBuf::from("/work/antigo")]);
+    assert_eq!(got.len(), 2);
+    let new = got.iter().find(|c| c.id == A).unwrap();
+    assert_eq!(new.title, "Carrinho da loja");
+    assert_eq!(new.last_prompt.as_deref(), Some("e o frete?"));
+    assert_eq!(new.cwd, PathBuf::from("/work/loja"));
+    assert!(find_text(new, &terms("guarda itens"), &|| false).is_some());
+    let old = got.iter().find(|c| c.id == B).unwrap();
+    assert_eq!(old.title, "Pedido antigo");
+    assert_eq!(old.cwd, PathBuf::from("/work/antigo"));
+    assert!(find_text(old, &terms("entendi"), &|| false).is_some());
+    // Sem saber a pasta não dá para retomar, então a conversa não entra.
+    assert_eq!(list_gemini(&home.0, &[]).len(), 1);
+    let file = find_gemini_file(&home.0, A).unwrap();
+    assert!(find_gemini_file(&home.0, "11111111-9999-4333-8444-555555555555").is_none());
+    let (text, _) = latest_prompt(AgentKind::Gemini, &file).unwrap();
+    assert_eq!(text, "e o frete?");
+}
+
+#[test]
+fn latest_codex_prompt_comes_with_its_time() {
+    let home = Home::new("codex-latest");
+    let user = |at: &str, text: &str| json!({"timestamp":at,"type":"event_msg","payload":{"type":"user_message","message":text}});
+    home.write(
+        &format!("sessions/2026/12/20/rollout-2026-12-20T10-00-00-{A}.jsonl"),
+        &[
+            codex_meta(A, json!("cli")),
+            user("2026-12-20T10:01:00Z", "Primeiro"),
+            user("2026-12-20T10:05:00.500Z", "Segundo"),
+            json!({"timestamp":"2026-12-20T10:06:00Z","type":"event_msg",
+                "payload":{"type":"agent_message","message":"Pronto"}}),
+        ],
+    );
+    let sources = Sources {
+        codex: Some(home.0.clone()),
+        ..Sources::default()
+    };
+    let file = conversation_file(&sources, AgentKind::Codex, A).unwrap();
+    let (text, at) = latest_prompt(AgentKind::Codex, &file).unwrap();
+    assert_eq!(text, "Segundo");
+    assert_eq!(at.to_rfc3339(), "2026-12-20T10:05:00.500+00:00");
+    assert!(conversation_file(&sources, AgentKind::Claude, A).is_none());
+}
+
+#[test]
+fn gemini_tab_finds_the_conversation_it_started() {
+    let home = Home::new("gemini-tab");
+    let work = home.0.join("obra");
+    fs::create_dir_all(&work).unwrap();
+    home.raw("tmp/obra/.project_root", work.to_string_lossy().as_bytes());
+    let start = DateTime::parse_from_rfc3339("2026-12-20T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    home.write(
+        "tmp/obra/chats/session-2026-12-20T10-00-11111111.jsonl",
+        &[gemini_meta(A, "main")],
+    );
+    home.write(
+        "tmp/obra/chats/session-2026-12-20T10-00-sub.jsonl",
+        &[gemini_meta(B, "subagent")],
+    );
+    let find = |at, claimed: &HashSet<String>| find_gemini_started(&home.0, &work, at, claimed);
+    let none = HashSet::new();
+    assert_eq!(find(start, &none).as_deref(), Some(A));
+    assert_eq!(find(start, &HashSet::from([A.to_string()])), None);
+    // Aba aberta depois: a conversa é de outra.
+    assert_eq!(find(start + Duration::minutes(5), &none), None);
+    assert_eq!(
+        find_gemini_started(&home.0, &home.0, start, &none),
+        None,
+        "outra pasta"
+    );
+}
+
+#[test]
+fn antigravity_lists_what_orbit_saw_and_still_exists() {
+    let orbit = Home::new("agy-orbit");
+    let agy = Home::new("agy");
+    let seen = |id: &str, title: &str, minutes| SeenConversation {
+        id: id.into(),
+        cwd: "/work/loja".into(),
+        title: title.into(),
+        updated: Utc::now() - Duration::minutes(minutes),
+    };
+    remember_seen(&orbit.0, seen(A, "Primeira", 9)).unwrap();
+    remember_seen(&orbit.0, seen(B, "Segunda", 5)).unwrap();
+    remember_seen(&orbit.0, seen(A, "Primeira, renomeada", 1)).unwrap();
+    remember_seen(&orbit.0, seen("sem-titulo", " ", 1)).unwrap();
+    remember_seen(&orbit.0, seen("--dangerously", "malicioso", 1)).unwrap();
+    let titles = |agy: Option<&Path>| -> Vec<String> {
+        list_agy(&orbit.0, agy)
+            .into_iter()
+            .map(|c| c.title)
+            .collect()
+    };
+    assert_eq!(titles(None), ["Primeira, renomeada", "Segunda"]);
+    // Apagada na CLI some da lista.
+    agy.raw(&format!("conversations/{B}.db"), b"x");
+    assert_eq!(titles(Some(&agy.0)), ["Segunda"]);
+}
+
+#[test]
+fn ids_that_could_be_options_are_refused() {
+    assert!(valid_id(A));
+    assert!(valid_id("c0ffee_1"));
+    for bad in ["", "-p", "--yolo", "a b", "a;b", "../x", "a\nb"] {
+        assert!(!valid_id(bad), "{bad:?}");
+        assert!(!exists(&Sources::default(), AgentKind::Agy, bad));
+    }
+}
+
+#[test]
+fn list_merges_agents_newest_first() {
+    let home = Home::new("all");
+    let path = home.write(
+        &format!("claude/projects/p/{A}.jsonl"),
+        &[claude_user(json!("antiga"), "cli")],
+    );
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now() - std::time::Duration::from_secs(9_000))
+        .unwrap();
+    home.write(
+        &format!("codex/sessions/2026/12/20/rollout-2026-12-20T10-00-00-{B}.jsonl"),
+        &[codex_meta(B, json!("cli")), codex_user("nova")],
+    );
+    let got = list(&Sources {
+        claude: Some(home.0.join("claude")),
+        codex: Some(home.0.join("codex")),
+        gemini: Some(home.0.join("nao-existe")),
+        ..Sources::default()
+    });
+    let titles: Vec<&str> = got.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(titles, ["nova", "antiga"]);
+    assert!(search_key(&got[0]).contains("/work/api"));
+}
+
+#[test]
+fn folder_comparison_respects_names() {
+    let home = Home::new("dirs");
+    for d in ["loja/src", "loja2"] {
+        fs::create_dir_all(home.0.join(d)).unwrap();
+    }
+    let loja = home.0.join("loja");
+    assert!(is_within(&loja.join("src"), &loja));
+    assert!(is_within(&loja, &home.0.join("loja/")));
+    assert!(!is_within(&home.0.join("loja2"), &loja));
+}
+
+#[test]
+fn snippets_and_titles_are_cut_on_characters() {
+    let long = "ação ".repeat(100);
+    let title = one_line(&long, 20);
+    assert_eq!(title.chars().count(), 21);
+    assert!(title.ends_with('…'));
+    let text = format!("{long} o ponto é aqui {long}");
+    let got = snippet(&text, &terms("PONTO")).unwrap();
+    assert!(
+        got.starts_with('…') && got.contains("ponto é aqui"),
+        "{got}"
+    );
+}

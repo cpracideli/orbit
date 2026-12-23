@@ -1,21 +1,28 @@
 //! Persistencia do estado do `orbit-server` em `$STATE_DIRECTORY`:
 //! - `identity.json` (0600, chave X25519 estatica)
 //! - `devices.json` (0600, aparelhos pareados)
+//! - `push.json` (0600, para onde mandar os avisos de cada celular)
 //! - `sessions.json` (workspaces e sessoes vivas para restauracao)
+//! - `agent_queue.json` (0600, fila de pedidos para os agentes)
 //! - `scrollback/<session_id>.ansi` (telas salvas via `OrbitStorage`)
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use orbit_core::remote::RemotePushTarget;
 use orbit_core::{AgentKind, OrbitStorage, SessionId, SessionKind, WorkspaceId};
 use orbit_remote_client::{DesktopIdentity, PairedDevice};
 use serde::{Deserialize, Serialize};
 
 use crate::security::{verify_secret_file_mode, write_secret_file};
+use crate::server::StoredQueue;
 
 pub const IDENTITY_FILE: &str = "identity.json";
 pub const DEVICES_FILE: &str = "devices.json";
+pub const PUSH_FILE: &str = "push.json";
 pub const SESSIONS_FILE: &str = "sessions.json";
+pub const QUEUE_FILE: &str = "agent_queue.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedSession {
@@ -89,6 +96,28 @@ pub fn save_devices(state_dir: &Path, devices: &[PairedDevice]) -> Result<(), St
     write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
 }
 
+pub fn load_push_targets(state_dir: &Path) -> Result<BTreeMap<String, RemotePushTarget>, String> {
+    let path = state_dir.join(PUSH_FILE);
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    verify_secret_file_mode(&path)?;
+    let raw =
+        fs::read_to_string(&path).map_err(|e| format!("Falha ao ler {}: {e}", path.display()))?;
+    // Perder os avisos nao e motivo para o servidor nao subir.
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+pub fn save_push_targets(
+    state_dir: &Path,
+    targets: &BTreeMap<String, RemotePushTarget>,
+) -> Result<(), String> {
+    let path = state_dir.join(PUSH_FILE);
+    let json = serde_json::to_vec_pretty(targets)
+        .map_err(|e| format!("Falha ao serializar os avisos: {e}"))?;
+    write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
+}
+
 pub fn load_sessions(state_dir: &Path) -> PersistedServerState {
     let path = state_dir.join(SESSIONS_FILE);
     fs::read_to_string(&path)
@@ -101,6 +130,27 @@ pub fn save_sessions(state_dir: &Path, state: &PersistedServerState) -> Result<(
     let path = state_dir.join(SESSIONS_FILE);
     let json = serde_json::to_vec_pretty(state)
         .map_err(|e| format!("Falha ao serializar sessoes: {e}"))?;
+    write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
+}
+
+/// Fila de pedidos. Um arquivo que nao da para ler fica guardado ao lado, para nao ser apagado
+/// pela proxima gravacao.
+pub(crate) fn load_queue(state_dir: &Path) -> StoredQueue {
+    let path = state_dir.join(QUEUE_FILE);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return StoredQueue::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_else(|err| {
+        tracing::warn!(%err, "agent_queue.json invalido; guardado como agent_queue.json.bad");
+        let _ = fs::rename(&path, state_dir.join(format!("{QUEUE_FILE}.bad")));
+        StoredQueue::default()
+    })
+}
+
+pub(crate) fn save_queue(state_dir: &Path, queue: &StoredQueue) -> Result<(), String> {
+    let path = state_dir.join(QUEUE_FILE);
+    let json =
+        serde_json::to_vec_pretty(queue).map_err(|e| format!("Falha ao serializar a fila: {e}"))?;
     write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
 }
 

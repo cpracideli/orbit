@@ -71,8 +71,17 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
+      - name: Test file uploads from the phone app
+        run: node --test crates/orbit-relay/web/tests/uploads.test.mjs
+
+      - name: Test the queue of the phone app
+        run: node --test crates/orbit-relay/web/tests/queue.test.mjs crates/orbit-relay/web/tests/review.test.mjs crates/orbit-relay/web/tests/worktrees.test.mjs
+
+      - name: Check the phone app's English
+        run: node --test crates/orbit-relay/web/tests/i18n.test.mjs
+
       - name: Check browser crypto parity
-        run: node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/ui.test.mjs crates/orbit-relay/web/tests/term.test.mjs
+        run: node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/ui.test.mjs crates/orbit-relay/web/tests/term.test.mjs crates/orbit-relay/web/tests/approvals.test.mjs
 
   build-windows:
     name: Build Windows (orbit.exe)
@@ -96,6 +105,16 @@ jobs:
         with:
           key: release
           save-if: ${{ env.SAVE_RUST_CACHE }}
+
+      # So aqui o ConPTY roda de verdade: o fim do shell e o encerramento da sessao dependem
+      # dele. O pacote e pequeno e compila em segundos.
+      - name: Test the Windows terminal session
+        run: cargo test --package orbit-pty
+
+      # Desfazer um pedido troca e apaga arquivos da pessoa: arquivo preso por outro programa,
+      # CRLF e caminho longo so existem aqui.
+      - name: Test undoing a request and removing worktrees on Windows
+        run: cargo test --package orbit-core -- request_undo agent_race
 
       - name: Build release binary
         run: cargo build --release --package orbit --features browser

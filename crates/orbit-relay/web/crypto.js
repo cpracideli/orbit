@@ -5,6 +5,7 @@ import {
   sha256,
   x25519,
 } from "./vendor/noble-crypto.js";
+import { t } from "./i18n.js";
 
 const ID_DOMAIN = utf8("orbit-id-v1");
 const SAFETY_DOMAIN = utf8("orbit-safety-v1");
@@ -52,14 +53,14 @@ export function decodeBase64(value) {
 function asKey(value) {
   const bytes = typeof value === "string" ? decodeBase64(value) : value;
   if (!(bytes instanceof Uint8Array) || bytes.length !== 32) {
-    throw new Error("A chave precisa ter 32 bytes.");
+    throw new Error(t("A chave precisa ter 32 bytes."));
   }
   return bytes;
 }
 
 function assertContributory(shared) {
   if (shared.every((byte) => byte === 0)) {
-    throw new Error("Segredo X25519 inválido (shared secret nulo).");
+    throw new Error(t("Segredo X25519 inválido (shared secret nulo)."));
   }
   return shared;
 }
@@ -144,7 +145,7 @@ export function createSession({
   peerStaticPublic,
   peerEphemeralPublic,
 }) {
-  if (role !== "desktop" && role !== "device") throw new Error("Papel E2EE desconhecido.");
+  if (role !== "desktop" && role !== "device") throw new Error(t("Papel E2EE desconhecido."));
   const localStatic = asKey(localStaticSecret);
   const localEphemeral = asKey(localEphemeralSecret);
   const peerStatic = asKey(peerStaticPublic);
@@ -177,11 +178,11 @@ export function createSession({
   const receiveDirection = role === "desktop" ? 2 : 1;
 
   function checkReplay(counter) {
-    if (counter === 0n) throw new Error("Replay de mensagem com contador zero.");
+    if (counter === 0n) throw new Error(t("Replay de mensagem com contador zero."));
     if (counter > highestReceived) return;
     const delta = highestReceived - counter;
     if (delta >= 64n || ((replayBitmap >> delta) & 1n) !== 0n) {
-      throw new Error(`Mensagem repetida ou fora da janela: ${counter}.`);
+      throw new Error(t("Mensagem repetida ou fora da janela: {0}.", counter));
     }
   }
 
@@ -197,7 +198,7 @@ export function createSession({
 
   return {
     encryptBytes(plaintext) {
-      if (sendCounter === 0xffffffffffffffffn) throw new Error("Contador E2EE esgotado.");
+      if (sendCounter === 0xffffffffffffffffn) throw new Error(t("Contador E2EE esgotado."));
       const counter = ++sendCounter;
       const sealed = chacha20poly1305(
         sending.subarray(0, 32),
@@ -211,7 +212,7 @@ export function createSession({
     },
     decryptBytes(encoded) {
       const frame = decodeBase64(encoded);
-      if (frame.length < 24) throw new Error("Ciphertext E2EE incompleto.");
+      if (frame.length < 24) throw new Error(t("Ciphertext E2EE incompleto."));
       const counter = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getBigUint64(0, true);
       checkReplay(counter);
       const plaintext = chacha20poly1305(
@@ -239,7 +240,7 @@ export function randomKey() {
 export function toWebSocketUrl(value) {
   const url = new URL(value);
   if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) {
-    throw new Error("Use um endereço http(s) ou ws(s) do Orbit Relay.");
+    throw new Error(t("Use um endereço http(s) ou ws(s) do Orbit Relay."));
   }
   url.protocol = url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:";
   url.pathname = "/ws/device";

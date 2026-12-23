@@ -20,6 +20,8 @@ use iced::widget::column;
 
 use super::*;
 
+mod work;
+
 /// Últimas ações guardadas para mostrar nas Configurações.
 const MAX_ACTIVITY: usize = 30;
 const SHOWN_ACTIVITY: usize = 8;
@@ -196,6 +198,11 @@ impl<'a> Args<'a> {
             .clamp(min, max)
     }
 
+    /// Número inteiro, sem arredondar o que não for.
+    fn whole(self, name: &str) -> Option<u64> {
+        self.0.get(name).and_then(Value::as_u64)
+    }
+
     fn list(self, name: &str) -> Result<Vec<&'a str>, ApiError> {
         match self.0.get(name) {
             None | Some(Value::Null) => Ok(Vec::new()),
@@ -263,6 +270,17 @@ fn last_lines(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
+/// Pedido a um agente, sem caracteres que apertariam tecla por conta própria.
+fn clean_prompt(text: &str) -> Result<String, ApiError> {
+    if text.len() > MAX_INPUT_BYTES {
+        return Err(ApiError::invalid("The prompt is larger than 64 KB."));
+    }
+    Ok(text
+        .chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .collect())
+}
+
 /// Um comando de uma linha, sem nada que aperte tecla por conta própria.
 fn check_command(command: &str) -> Result<(), ApiError> {
     if command.chars().any(char::is_control) {
@@ -276,6 +294,18 @@ fn check_command(command: &str) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+/// Por que o agente espera, quando ele mesmo contou.
+fn wait_reason_id(reason: orbit_core::WaitReason) -> Option<&'static str> {
+    use orbit_core::WaitReason;
+    match reason {
+        WaitReason::Quiet => None,
+        WaitReason::Permission => Some("permission"),
+        WaitReason::Question => Some("answer"),
+        WaitReason::Plan => Some("plan_approval"),
+        WaitReason::Finished => Some("next_task"),
+    }
 }
 
 fn agent_status_id(status: AgentStatus) -> &'static str {
@@ -603,6 +633,14 @@ impl OrbitApp {
             "read_command" => self.api_read_command(args),
             "list_agents" => done(self.api_list_agents()),
             "start_agent" => self.api_start_agent(args),
+            "list_requests" => self.api_list_requests(args),
+            "queue_request" => self.api_queue_request(args),
+            "remove_request" => self.api_remove_request(args),
+            "pause_requests" => self.api_pause_requests(args),
+            "list_worktrees" => self.api_list_worktrees(args),
+            "create_worktree" => self.api_create_worktree(args),
+            "open_pull_request" => self.api_open_pull_request(args),
+            "finish_worktree" => self.api_finish_worktree(args),
             "open_file" => self.api_open_file(args),
             "search" => self.api_search(args),
             "orchestrator_status" => self.api_orchestrator_status(args),
@@ -772,6 +810,9 @@ impl OrbitApp {
                 .unwrap_or_else(|| "agent".to_string());
             out["agent"] = json!(name);
             out["agent_status"] = json!(agent_status_id(tracker.status()));
+            if let Some(reason) = wait_reason_id(tracker.wait_reason()) {
+                out["agent_waits_for"] = json!(reason);
+            }
         }
         if let Some(prompt) = self.session_credential_prompt(sid) {
             out["asks_for"] = json!(credential_id(prompt.kind));
@@ -1506,15 +1547,8 @@ impl OrbitApp {
 
     fn api_start_agent(&mut self, args: Args<'_>) -> Outcome {
         let ws = self.api_group(args.text("group"))?;
-        let prompt: String = args
-            .text("prompt")
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
-            .collect();
-        if prompt.len() > MAX_INPUT_BYTES {
-            return Err(ApiError::invalid("The prompt is larger than 64 KB."));
-        }
+        let prompt = clean_prompt(args.text("prompt").unwrap_or_default())?;
+        let cwd = args.text("cwd").map(Self::api_folder).transpose()?;
         if !self.detected_agents.iter().any(DetectedAgent::is_available) {
             self.rescan_agents();
         }
@@ -1528,7 +1562,7 @@ impl OrbitApp {
             .map_err(|(_, message)| ApiError::not_found(message))?;
         let shown = self.api_shown_tab(ws);
         let sid = self
-            .start_agent_with_input(ws, kind, &[])
+            .start_agent_with_input(ws, kind, cwd, &[])
             .map_err(ApiError::failed)?;
         if !prompt.is_empty() {
             // Vai quando o agente já desenhou a tela (ver `flush_pending_agent_input`).

@@ -8,6 +8,14 @@
 
 const TAB = 8;
 
+/**
+ * Streaming decoder for the terminal bytes. Invalid bytes (a binary file shown with `cat`)
+ * become U+FFFD like in any terminal: refusing them would stop the output for good.
+ */
+export function outputDecoder() {
+  return new TextDecoder("utf-8");
+}
+
 const ZERO_WIDTH = [
   [0x0300, 0x036f], [0x0483, 0x0489], [0x0591, 0x05bd], [0x0610, 0x061a], [0x064b, 0x065f],
   [0x0e31, 0x0e31], [0x0e34, 0x0e3a], [0x0e47, 0x0e4e], [0x1ab0, 0x1aff], [0x1dc0, 0x1dff],

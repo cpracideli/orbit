@@ -34,6 +34,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Conexão SSH {name} não encontrada", "SSH connection {name} not found"),
     ("Configuração Azure DevOps salva", "Azure DevOps settings saved"),
     ("Copiado", "Copied"),
+    (
+        "A fila de pedidos foi retomada por um programa, pela API.",
+        "A program resumed the request queue through the API.",
+    ),
+    (
+        "Uma subtarefa do orquestrador está rodando nesta worktree. Espere ela terminar.",
+        "An orchestrator subtask is running in this worktree. Wait for it to end.",
+    ),
     ("Segredos ocultos na tela", "Secrets hidden on screen"),
     ("Segredos visíveis na tela", "Secrets visible on screen"),
     ("Criando a worktree do agente", "Creating the agent worktree"),

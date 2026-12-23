@@ -125,6 +125,9 @@ pub struct AppConfig {
     /// Native notification when a terminal agent starts waiting for you or exits.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub notify_agent_events: bool,
+    /// Tell when the checks of a pull request from an open folder or worktree finish.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub notify_pr_checks: bool,
     /// What the terminal bell (`BEL`, `\x07`) does (Settings > Notifications). Off by default.
     #[serde(default, skip_serializing_if = "TerminalBell::is_default")]
     pub terminal_bell: TerminalBell,
@@ -184,9 +187,15 @@ pub struct AppConfig {
     /// Save each shell tab's screen and history on exit and show it again on reopen.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub restore_scrollback: bool,
+    /// Guarda os arquivos do repositório antes de cada pedido a um agente, para poder desfazer.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub request_undo: bool,
     /// Agentes CLI cadastrados em Configurações > Agentes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_agents: Vec<crate::custom_agents::CustomAgent>,
+    /// Preparo das worktrees novas, pela pasta principal de cada repositório.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub worktree_setup: std::collections::BTreeMap<String, crate::worktree_setup::WorktreeSetup>,
     /// Executor, advisor and call limit of ADVISOR mode. `None` = defaults of the active provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_advisor: Option<AdvisorSettings>,
@@ -534,6 +543,7 @@ impl Default for AppConfig {
             prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
+            notify_pr_checks: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             url_scheme: false,
@@ -550,6 +560,8 @@ impl Default for AppConfig {
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            request_undo: true,
+            worktree_setup: Default::default(),
             orchestrator_advisor: None,
             keybindings: Default::default(),
             vertical_tabs: false,
@@ -852,6 +864,9 @@ pub struct PersistedSession {
     pub agent_kind: Option<AgentKind>,
     pub agent_options: crate::agent_options::AgentRunOptions,
     pub custom_agent: Option<String>,
+    /// Conversa da CLI a retomar (ver [`crate::Session::conversation`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     pub cwd: PathBuf,
     pub display_mode: DisplayMode,
     pub blocks: Vec<PersistedBlock>,
@@ -866,6 +881,7 @@ impl Default for PersistedSession {
             agent_kind: None,
             agent_options: Default::default(),
             custom_agent: None,
+            conversation: None,
             cwd: PathBuf::from("."),
             display_mode: DisplayMode::Blocks,
             blocks: Vec::new(),
@@ -1889,6 +1905,7 @@ host = "-oProxyCommand=x"
             prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
+            notify_pr_checks: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             url_scheme: false,
@@ -1905,6 +1922,8 @@ host = "-oProxyCommand=x"
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            request_undo: true,
+            worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 7,
                 ..AdvisorSettings::default_for(AgentKind::Codex)
@@ -1919,8 +1938,10 @@ host = "-oProxyCommand=x"
                 advisor: Some("opus".into()),
             },
             usage: crate::agent_costs::UsageSettings {
+                spend_alert_usd: Some(7.5),
                 billing: crate::agent_costs::BillingPreference::Api,
                 read_status_line: false,
+                follow_agent: false,
             },
             environment: Default::default(),
             panels: PanelVisibility {
@@ -1991,6 +2012,7 @@ host = "-oProxyCommand=x"
             prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
+            notify_pr_checks: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             url_scheme: false,
@@ -2007,6 +2029,8 @@ host = "-oProxyCommand=x"
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            request_undo: true,
+            worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 0,
                 ..AdvisorSettings::default_for(AgentKind::Claude)
@@ -2220,6 +2244,7 @@ theme = "dark"
                                 agent_kind: None,
                                 agent_options: Default::default(),
                                 custom_agent: None,
+                                conversation: None,
                                 cwd: PathBuf::from("/home/dev/orbit"),
                                 display_mode: DisplayMode::Blocks,
                                 blocks: persisted_blocks,
@@ -2231,6 +2256,7 @@ theme = "dark"
                                 agent_kind: Some(AgentKind::Claude),
                                 agent_options: Default::default(),
                                 custom_agent: None,
+                                conversation: None,
                                 cwd: PathBuf::from("/home/dev/orbit"),
                                 display_mode: DisplayMode::Raw,
                                 blocks: Vec::new(),
@@ -2267,6 +2293,7 @@ theme = "dark"
                             agent_kind: None,
                             agent_options: Default::default(),
                             custom_agent: None,
+                            conversation: None,
                             cwd: PathBuf::from("/home/dev/docs"),
                             display_mode: DisplayMode::Raw,
                             blocks: Vec::new(),
@@ -2454,6 +2481,7 @@ theme = "dark"
                             agent_kind: None,
                             agent_options: Default::default(),
                             custom_agent: None,
+                            conversation: None,
                             cwd: PathBuf::from("/home/dev/orbit"),
                             display_mode: DisplayMode::Blocks,
                             blocks: Vec::new(),

@@ -10,6 +10,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
 use orbit_core::remote::PROTOCOL_VERSION;
 use orbit_remote_client::crypto::{
@@ -335,6 +336,7 @@ async fn handle_desktop_socket(mut socket: WebSocket, state: Arc<RelayState>) {
     let mut last_activity = Instant::now();
 
     loop {
+        let throttle = bucket.delay();
         tokio::select! {
             _ = ping_interval.tick() => {
                 if last_activity.elapsed() > state.config.ping_timeout {
@@ -359,7 +361,7 @@ async fn handle_desktop_socket(mut socket: WebSocket, state: Arc<RelayState>) {
                     }
                 }
             }
-            incoming = ws_stream.next() => {
+            incoming = next_within_rate(&mut ws_stream, throttle) => {
                 match incoming {
                     Some(Ok(Message::Text(txt))) => {
                         last_activity = Instant::now();
@@ -371,13 +373,7 @@ async fn handle_desktop_socket(mut socket: WebSocket, state: Arc<RelayState>) {
                             let _ = ws_sink.close().await;
                             break;
                         }
-                        if !bucket.try_consume() {
-                            let _ = send_sink_json(&mut ws_sink, &RelayToDesktop::Error {
-                                code: relay_error_codes::RATE_LIMITED.to_string(),
-                                message: "rate limit exceeded".to_string(),
-                            }).await;
-                            continue;
-                        }
+                        bucket.consume();
                         let msg: DesktopToRelay = match serde_json::from_str(&txt) {
                             Ok(m) => m,
                             Err(e) => {
@@ -729,6 +725,7 @@ async fn handle_device_socket(mut socket: WebSocket, state: Arc<RelayState>) {
     let mut last_activity = Instant::now();
 
     loop {
+        let throttle = bucket.delay();
         tokio::select! {
             _ = ping_interval.tick() => {
                 if last_activity.elapsed() > state.config.ping_timeout {
@@ -753,7 +750,7 @@ async fn handle_device_socket(mut socket: WebSocket, state: Arc<RelayState>) {
                     }
                 }
             }
-            incoming = ws_stream.next() => {
+            incoming = next_within_rate(&mut ws_stream, throttle) => {
                 match incoming {
                     Some(Ok(Message::Text(txt))) => {
                         last_activity = Instant::now();
@@ -765,13 +762,7 @@ async fn handle_device_socket(mut socket: WebSocket, state: Arc<RelayState>) {
                             let _ = ws_sink.close().await;
                             break;
                         }
-                        if !bucket.try_consume() {
-                            let _ = send_sink_json(&mut ws_sink, &RelayToDevice::Error {
-                                code: relay_error_codes::RATE_LIMITED.to_string(),
-                                message: "rate limit exceeded".to_string(),
-                            }).await;
-                            continue;
-                        }
+                        bucket.consume();
                         let msg: DeviceToRelay = match serde_json::from_str(&txt) {
                             Ok(m) => m,
                             Err(e) => {
@@ -852,6 +843,20 @@ async fn handle_device_socket(mut socket: WebSocket, state: Arc<RelayState>) {
 
     state.unregister_device(&desktop_id, &device_id, conn_id);
     debug!(device_id = %device_id, desktop_id = %desktop_id, conn_id, "device disconnected");
+}
+
+/// Next frame of an authenticated peer, read only once the rate limit allows it.
+///
+/// Over the limit the frame waits in the socket and TCP slows the sender down. Dropping it
+/// would leave a hole in the terminal output that the other side never gets past.
+async fn next_within_rate(
+    stream: &mut SplitStream<WebSocket>,
+    throttle: Duration,
+) -> Option<Result<Message, axum::Error>> {
+    if !throttle.is_zero() {
+        tokio::time::sleep(throttle).await;
+    }
+    stream.next().await
 }
 
 async fn recv_text_timeout(

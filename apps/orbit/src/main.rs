@@ -20,12 +20,14 @@ mod code_highlight;
 mod command_correction;
 mod composer;
 mod composer_vim;
+mod conversation_search;
 mod costs_panel;
 #[cfg(windows)]
 mod credential_store;
 mod deep_link;
 mod density;
 mod diagnostics;
+mod diff_comments;
 mod docker_panel;
 mod drop_paths;
 mod editor;
@@ -56,8 +58,9 @@ mod palette;
 mod paste_guard;
 mod pdf_viewer;
 mod process_panel;
+mod queue_panel;
+mod race_panel;
 mod remote;
-mod remote_input;
 mod remote_settings;
 mod remote_tabs;
 mod servers;
@@ -74,10 +77,12 @@ mod theme_compare;
 mod theme_editor;
 mod title_settle;
 mod trace_flow;
+mod undo_panel;
 mod update_check;
 mod update_install;
 mod webview_slot;
 mod window_chrome;
+mod worktrees_panel;
 
 use app::OrbitApp;
 use iced::{window, Size};
@@ -149,7 +154,9 @@ fn main() -> iced::Result {
     // aparece so com a aba do navegador visivel e sem nada do Orbit por cima.
     let update = |app: &mut OrbitApp, message| {
         terminal::perf::time_update(message, |message| {
+            let behind = app.local_tab_behind_remote(&message);
             let task = app.update(message);
+            app.show_local_tab_if_changed(behind);
             // Abas remotas: o que foi digitado/redimensionado vai para o servidor.
             let task = iced::Task::batch([
                 task,

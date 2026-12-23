@@ -93,6 +93,8 @@ pub struct BuiltinAgentLaunch<'a> {
     pub session_id: SessionId,
     pub kind: AgentKind,
     pub mode: LaunchMode,
+    /// Conversa da CLI a retomar, quando não é o próprio id da aba.
+    pub conversation: Option<&'a str>,
     pub binary_path: PathBuf,
     pub cwd: PathBuf,
     /// Modelo e esforco escolhidos para a aba (`None` quando a sessao nao existe mais).
@@ -114,7 +116,8 @@ pub struct BuiltinAgentLaunch<'a> {
 /// linha de status, cofres e a pasta do binario no `PATH` (fora do Windows).
 pub fn builtin_agent_spec(launch: BuiltinAgentLaunch<'_>) -> AgentSpec {
     let kind = launch.kind;
-    let mut args = agent_resume::launch_args(kind, launch.session_id, launch.mode);
+    let mut args =
+        agent_resume::launch_args(kind, launch.session_id, launch.mode, launch.conversation);
     if let Some(options) = launch.options {
         args.extend(agent_options::option_args(kind, options));
         if kind == AgentKind::Claude {
@@ -200,6 +203,7 @@ mod tests {
             session_id: SessionId::nil(),
             kind,
             mode: LaunchMode::New,
+            conversation: None,
             binary_path: PathBuf::from("/opt/agents/bin/agent"),
             cwd: PathBuf::from("/work"),
             options,
@@ -279,7 +283,7 @@ mod tests {
         let spec = builtin_agent_spec(l);
 
         let mut expected =
-            agent_resume::launch_args(AgentKind::Claude, SessionId::nil(), LaunchMode::New);
+            agent_resume::launch_args(AgentKind::Claude, SessionId::nil(), LaunchMode::New, None);
         expected.extend(agent_options::option_args(AgentKind::Claude, &options));
         expected.extend(agent_options::claude_default_args(&defaults, &options));
         expected.push("--status".to_string());

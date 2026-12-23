@@ -5123,8 +5123,10 @@ dependencies = [
  "dunce",
  "notify",
  "regex",
+ "ruzstd",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "toml 0.8.23",
  "uuid",
  "windows-sys 0.52.0",
@@ -5138,6 +5140,8 @@ dependencies = [
  "chrono",
  "orbit-core",
  "orbit-pty",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5175,6 +5179,7 @@ dependencies = [
 name = "orbit-remote-client"
 version = "0.84.0"
 dependencies = [
+ "aes-gcm",
  "base64 0.22.1",
  "blake3",
  "chacha20poly1305",
@@ -5182,7 +5187,9 @@ dependencies = [
  "futures-util",
  "hkdf",
  "orbit-core",
+ "p256",
  "rand 0.8.8",
+ "reqwest",
  "rustls",
  "serde",
  "serde_json",
@@ -5202,6 +5209,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "directories",
+ "orbit-api",
  "orbit-core",
  "orbit-host",
  "orbit-pty",
@@ -6581,6 +6589,12 @@ dependencies = [
  "unicode-properties",
  "unicode-script",
 ]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "ryu"

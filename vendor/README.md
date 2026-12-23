@@ -50,6 +50,15 @@ license in `iced_tiny_skia/LICENSE`.
 - `src/layer.rs`, `src/engine.rs` and `src/primitive.rs`: when a canvas changes,
   only the shapes and texts that are different are drawn again. Each key typed in
   the terminal used to redraw the whole window.
+- `src/engine.rs` (`draw_quad`) and `src/layer.rs` (`damage`): a shadow is cut to
+  the region being redrawn and counts as part of its quad. Each small change over
+  a panel with a shadow used to paint the whole shadow again, until the panel was
+  black.
+- `src/engine.rs` (`draw_primitive`): the bounds of a stroke include its width. A
+  horizontal or vertical line has no area without it and was skipped, so icons
+  such as "minus" were blank.
+- `src/engine.rs` (`draw_quad`): a quad without width or height is skipped
+  instead of stopping debug builds.
 
 ## Removing them
 

@@ -25,8 +25,12 @@ RuntimeDirectoryMode=0700
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/home/orbit/projects /home/orbit/.claude /home/orbit/.codex /home/orbit/.gemini /home/orbit/.config
+# O "-" deixa o servico abrir sem a pasta de um agente que voce nao usa.
+ReadWritePaths=/home/orbit/projects /home/orbit/.claude -/home/orbit/.codex -/home/orbit/.gemini -/home/orbit/.config
 PrivateTmp=yes
+# O Claude Code guarda as respostas dele (como "confiar nesta pasta") em ~/.claude.json, que
+# ProtectHome deixa so para leitura. Com isto elas ficam em ~/.claude, onde ele pode gravar.
+Environment=CLAUDE_CONFIG_DIR=/home/orbit/.claude
 
 # Protecao de memoria para agentes nao derrubarem o Coolify na maquina Oracle Always Free (12 GB)
 MemoryHigh=5G

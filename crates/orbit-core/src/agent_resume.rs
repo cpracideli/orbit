@@ -1,15 +1,17 @@
 //! Launch arguments that let an agent tab pick its conversation back up after Orbit restarts.
 //!
 //! Each agent tab already has a stable UUID ([`crate::SessionId`]) that survives restarts in
-//! the persisted session. For CLIs that accept a caller-chosen conversation id, Orbit hands
-//! that UUID to the CLI when the tab is created, and on the next launch asks the CLI to resume
-//! the same conversation if the CLI wrote a transcript for it.
+//! the persisted session. Claude Code accepts a caller-chosen conversation id, so Orbit hands
+//! it that UUID when the tab is created. The other CLIs pick their own id; Orbit finds it out
+//! while the tab runs and keeps it in [`crate::Session::conversation`]. The same field is set
+//! when Claude Code moves to another conversation (`/clear`, `/resume`) and when the user opens
+//! an old conversation ([`crate::agent_conversations`]).
 //!
-//! Supported today:
-//! - Claude Code: `--session-id <uuid>` on first launch, `--resume <uuid>` once its transcript
-//!   (`<config>/projects/<project>/<uuid>.jsonl`) exists.
-//!
-//! Other CLIs start fresh, as before.
+//! On the next launch Orbit asks the CLI to resume that conversation, if it still exists:
+//! - Claude Code: `--resume <id>` (`--session-id <tab>` starts a new one).
+//! - Codex: `codex resume <id>`.
+//! - Gemini: `--resume <id>`.
+//! - Antigravity: `--conversation <id>`.
 
 use std::path::{Path, PathBuf};
 
@@ -17,6 +19,7 @@ use directories::BaseDirs;
 use uuid::Uuid;
 
 use crate::agent::AgentKind;
+use crate::agent_conversations::{self, Sources};
 
 /// How an agent tab is being launched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,19 +30,61 @@ pub enum LaunchMode {
     Restore,
 }
 
-/// Arguments to pass to the agent CLI for the tab `session_id`.
+/// Arguments to pass to the agent CLI for the tab `session_id`, whose CLI conversation is
+/// `conversation` when Orbit knows one other than the tab id.
 ///
-/// Only touches the file system for restores of CLIs that support resuming.
-pub fn launch_args(kind: AgentKind, session_id: Uuid, mode: LaunchMode) -> Vec<String> {
-    match kind {
-        AgentKind::Claude => {
-            let resume = mode == LaunchMode::Restore
-                && claude_config_dir()
-                    .is_some_and(|dir| claude_transcript_exists(&dir, session_id));
-            claude_args(session_id, resume)
+/// Only touches the file system for restores.
+pub fn launch_args(
+    kind: AgentKind,
+    session_id: Uuid,
+    mode: LaunchMode,
+    conversation: Option<&str>,
+) -> Vec<String> {
+    let sources = || Sources {
+        claude: claude_config_dir(),
+        codex: crate::codex_usage::codex_home(),
+        gemini: agent_conversations::gemini_dir(),
+        agy: crate::agent_costs::agy_config_dir(),
+        ..Sources::default()
+    };
+    launch_args_in(kind, session_id, mode, conversation, sources)
+}
+
+fn launch_args_in(
+    kind: AgentKind,
+    session_id: Uuid,
+    mode: LaunchMode,
+    conversation: Option<&str>,
+    sources: impl FnOnce() -> Sources,
+) -> Vec<String> {
+    let tab = session_id.to_string();
+    if mode == LaunchMode::Restore {
+        let sources = sources();
+        // Claude's own tab id is the fallback: it is a real conversation there.
+        let tab_id = (kind == AgentKind::Claude).then_some(tab.as_str());
+        let found = conversation
+            .into_iter()
+            .chain(tab_id)
+            .find(|id| agent_conversations::exists(&sources, kind, id));
+        if let Some(id) = found {
+            return resume_args(kind, id);
         }
+    }
+    match kind {
+        AgentKind::Claude => vec!["--session-id".to_string(), tab],
         AgentKind::Codex | AgentKind::Gemini | AgentKind::Agy => Vec::new(),
     }
+}
+
+/// Arguments that make the CLI continue the conversation `id`. They come first on the command
+/// line: for Codex, `resume` is a subcommand.
+pub fn resume_args(kind: AgentKind, id: &str) -> Vec<String> {
+    let flag = match kind {
+        AgentKind::Claude | AgentKind::Gemini => "--resume",
+        AgentKind::Codex => "resume",
+        AgentKind::Agy => "--conversation",
+    };
+    vec![flag.to_string(), id.to_string()]
 }
 
 /// Extra CLI arguments that expose the project's reference vaults to the agent. Only Claude
@@ -83,22 +128,6 @@ pub fn vault_env(vaults: &[PathBuf]) -> Vec<(String, String)> {
     }
 }
 
-/// Whether the CLI for `kind` can resume a conversation Orbit started.
-pub fn supports_resume(kind: AgentKind) -> bool {
-    matches!(kind, AgentKind::Claude)
-}
-
-/// Claude Code arguments: resume the conversation when its transcript exists, otherwise start
-/// a new conversation that carries the tab's id so a later restart can find it.
-pub fn claude_args(session_id: Uuid, transcript_exists: bool) -> Vec<String> {
-    let flag = if transcript_exists {
-        "--resume"
-    } else {
-        "--session-id"
-    };
-    vec![flag.to_string(), session_id.to_string()]
-}
-
 /// Claude Code's configuration directory: `CLAUDE_CONFIG_DIR` when set, else `~/.claude`.
 pub fn claude_config_dir() -> Option<PathBuf> {
     let from_env = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
@@ -137,37 +166,82 @@ mod tests {
         dir
     }
 
+    const TAB: &str = "550e8400-e29b-41d4-a716-446655440000";
+    const OTHER: &str = "11111111-2222-4333-8444-555555555555";
+
+    fn claude_with(ids: &[&str]) -> (PathBuf, Sources) {
+        let config = temp_dir("launch");
+        let project = config.join("projects").join("-tmp-demo");
+        std::fs::create_dir_all(&project).unwrap();
+        for id in ids {
+            std::fs::write(project.join(format!("{id}.jsonl")), "{}\n").unwrap();
+        }
+        let sources = Sources {
+            claude: Some(config.clone()),
+            ..Sources::default()
+        };
+        (config, sources)
+    }
+
     #[test]
     fn claude_starts_with_the_tab_id_and_resumes_it_later() {
-        let id = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
-        assert_eq!(
-            claude_args(id, false),
-            vec!["--session-id", "550e8400-e29b-41d4-a716-446655440000"]
-        );
-        assert_eq!(
-            claude_args(id, true),
-            vec!["--resume", "550e8400-e29b-41d4-a716-446655440000"]
-        );
+        let tab = Uuid::parse_str(TAB).unwrap();
+        let (empty, none) = claude_with(&[]);
+        let (config, one) = claude_with(&[TAB]);
+        let claude = AgentKind::Claude;
+        let run =
+            |mode, sources: &Sources| launch_args_in(claude, tab, mode, None, || sources.clone());
+        assert_eq!(run(LaunchMode::New, &one), ["--session-id", TAB]);
+        assert_eq!(run(LaunchMode::Restore, &none), ["--session-id", TAB]);
+        assert_eq!(run(LaunchMode::Restore, &one), ["--resume", TAB]);
+        let _ = std::fs::remove_dir_all(&empty);
+        let _ = std::fs::remove_dir_all(&config);
     }
 
     #[test]
-    fn new_claude_tabs_never_resume() {
-        let id = Uuid::new_v4();
-        assert_eq!(
-            launch_args(AgentKind::Claude, id, LaunchMode::New),
-            claude_args(id, false)
-        );
+    fn claude_follows_the_tab_to_another_conversation() {
+        let tab = Uuid::parse_str(TAB).unwrap();
+        let (config, both) = claude_with(&[TAB, OTHER]);
+        let (config2, only_tab) = claude_with(&[TAB]);
+        let run = |sources: &Sources| {
+            launch_args_in(
+                AgentKind::Claude,
+                tab,
+                LaunchMode::Restore,
+                Some(OTHER),
+                || sources.clone(),
+            )
+        };
+        assert_eq!(run(&both), ["--resume", OTHER]);
+        // A conversa nova sumiu (ou nunca teve pedido): volta à da aba.
+        assert_eq!(run(&only_tab), ["--resume", TAB]);
+        let _ = std::fs::remove_dir_all(&config);
+        let _ = std::fs::remove_dir_all(&config2);
     }
 
     #[test]
-    fn other_agents_start_fresh() {
-        let id = Uuid::new_v4();
-        for kind in [AgentKind::Codex, AgentKind::Gemini, AgentKind::Agy] {
-            assert!(launch_args(kind, id, LaunchMode::Restore).is_empty());
-            assert!(launch_args(kind, id, LaunchMode::New).is_empty());
-            assert!(!supports_resume(kind));
-        }
-        assert!(supports_resume(AgentKind::Claude));
+    fn other_agents_resume_only_a_conversation_that_exists() {
+        let tab = Uuid::parse_str(TAB).unwrap();
+        let home = temp_dir("codex");
+        let day = home.join("sessions/2026/12/20");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-12-20T10-00-00-{OTHER}.jsonl")),
+            "{}\n",
+        )
+        .unwrap();
+        let sources = Sources {
+            codex: Some(home.clone()),
+            ..Sources::default()
+        };
+        let run = |mode, id| launch_args_in(AgentKind::Codex, tab, mode, id, || sources.clone());
+        assert_eq!(run(LaunchMode::Restore, Some(OTHER)), ["resume", OTHER]);
+        assert!(run(LaunchMode::Restore, Some(TAB)).is_empty());
+        assert!(run(LaunchMode::Restore, None).is_empty());
+        assert!(run(LaunchMode::New, Some(OTHER)).is_empty());
+        assert_eq!(resume_args(AgentKind::Gemini, "x"), ["--resume", "x"]);
+        assert_eq!(resume_args(AgentKind::Agy, "x"), ["--conversation", "x"]);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

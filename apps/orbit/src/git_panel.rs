@@ -21,6 +21,7 @@ use orbit_core::git::{
 };
 use orbit_core::secrets::{StagedSecret, MAX_STAGED_SECRETS};
 
+use crate::diff_comments::{self, DiffComments, OnDiff};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
@@ -421,6 +422,10 @@ pub enum Msg {
     ArmRemove(PathBuf),
     /// Abre uma aba de terminal na pasta; tratado pelo app.
     OpenTerminal(PathBuf),
+    /// Abre a tela com o PR e os testes de cada worktree.
+    Worktrees,
+    /// Comentarios nas linhas do diff; tratado pelo app, que conhece os agentes.
+    Comment(diff_comments::Msg),
     /// Aprova o arquivo em revisao (prepara) e passa para o proximo.
     Approve(Selection),
     /// Primeiro clique em "Descartar": pede confirmacao.
@@ -639,7 +644,7 @@ impl GitPanel {
                 Task::none()
             }
             // O app abre a aba antes de chegar aqui.
-            Msg::OpenTerminal(_) => Task::none(),
+            Msg::OpenTerminal(_) | Msg::Worktrees | Msg::Comment(_) => Task::none(),
             Msg::StatusLoaded(generation, result) => {
                 if generation != self.status_generation || !self.open {
                     return Task::none();
@@ -909,10 +914,15 @@ impl GitPanel {
                 }
             }
             Msg::DiffLoaded(generation, sel, result) => {
-                if generation != self.diff_generation || self.selected.as_ref() != Some(&sel) {
+                if generation != self.diff_generation {
                     return Task::none();
                 }
+                // Mesmo sem a selecao, a leitura acabou: senao a atualizacao automatica, que
+                // espera por ela, parava ate a pessoa escolher outro arquivo.
                 self.diff_loading = false;
+                if self.selected.as_ref() != Some(&sel) {
+                    return Task::none();
+                }
                 // Evita redesenhar quando nada mudou numa atualizacao automatica.
                 if self.diff.as_ref() != Some(&result) {
                     self.diff = Some(result);
@@ -1111,7 +1121,22 @@ impl GitPanel {
         )
     }
 
-    pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+    /// Aviso no proprio painel, que cobre os avisos da janela.
+    pub fn show_notice(&mut self, text: String, is_error: bool) {
+        self.notice = Some(Notice { text, is_error });
+    }
+
+    /// Raiz do repositorio aberto.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub fn view<'a>(
+        &'a self,
+        comments: &'a DiffComments,
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
         let header = self.view_header(tokens, mono);
 
         let body: Element<'_, Msg> = match &self.status {
@@ -1132,8 +1157,15 @@ impl GitPanel {
                 container(
                     column![
                         container(self.view_scope_bar(tokens)).padding([0, 16]),
-                        self.view_diff(status, tokens, mono),
+                        container(self.view_diff(status, comments, tokens, mono))
+                            .height(Length::Fill),
                     ]
+                    .push_maybe(comments.view_bar(self.root(), tokens, mono).map(|bar| {
+                        container(bar.map(Msg::Comment)).padding(iced::Padding {
+                            left: 8.0,
+                            ..iced::Padding::ZERO
+                        })
+                    }),)
                     .spacing(12)
                 )
                 .width(Length::Fill)
@@ -1453,7 +1485,17 @@ impl GitPanel {
                     .font(mono)
                     .size(12)
                     .color(tokens.text_muted),
+                iced::widget::horizontal_space(),
+                button(
+                    text(tr("Ver PRs e testes"))
+                        .font(tokens.font_regular())
+                        .size(12)
+                )
+                .padding([3, 10])
+                .style(theme::secondary_button)
+                .on_press(Msg::Worktrees),
             ]
+            .align_y(Alignment::Center)
             .spacing(6),
         );
         for (index, wt) in worktrees.iter().enumerate() {
@@ -2138,6 +2180,7 @@ impl GitPanel {
     fn view_diff<'a>(
         &'a self,
         status: &'a RepoStatus,
+        comments: &'a DiffComments,
         tokens: ThemeTokens,
         mono: Font,
     ) -> Element<'a, Msg> {
@@ -2192,7 +2235,12 @@ impl GitPanel {
             Some(Ok(diff)) if diff.is_empty() => {
                 muted_line(tr("Sem diferenças de conteúdo"), tokens).into()
             }
-            Some(Ok(diff)) => view_diff_lines(diff, tokens, mono),
+            Some(Ok(diff)) => view_diff_lines(
+                diff,
+                &comments.on_diff(self.root(), &sel.path, None, diff),
+                tokens,
+                mono,
+            ),
         };
 
         column![
@@ -2209,10 +2257,15 @@ impl GitPanel {
     }
 }
 
-fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> Element<'a, Msg> {
+fn view_diff_lines<'a>(
+    diff: &'a FileDiff,
+    comments: &OnDiff<'a>,
+    tokens: ThemeTokens,
+    mono: Font,
+) -> Element<'a, Msg> {
     let mut col = Column::new().spacing(0);
     let mut shown = 0usize;
-    for line in &diff.lines {
+    for (pos, line) in diff.lines.iter().enumerate() {
         if line.kind == DiffLineKind::Meta {
             continue;
         }
@@ -2241,13 +2294,16 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
             text(n.map(|n| n.to_string()).unwrap_or_default())
                 .font(mono)
                 .size(12)
-                .color(tokens.text_muted)
                 .width(Length::Fixed(40.0))
                 .align_x(alignment::Horizontal::Right)
         };
         let content = row![
-            number(line.old_no),
-            number(line.new_no),
+            comments.numbers(
+                row![number(line.old_no), number(line.new_no)].spacing(6),
+                tokens.text_muted,
+                line,
+                Msg::Comment
+            ),
             text(marker)
                 .font(mono)
                 .size(12)
@@ -2272,6 +2328,7 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
                     ..container::Style::default()
                 }),
         );
+        col = col.push_maybe(comments.below(pos, tokens).map(|e| e.map(Msg::Comment)));
     }
     let rendered = diff
         .lines
@@ -2287,6 +2344,13 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
             .padding([8, 8]),
         );
     }
+    col = col.push(
+        container(muted_line(
+            tr("Clique no número de uma linha para comentar e mandar ao agente."),
+            tokens,
+        ))
+        .padding([8, 8]),
+    );
     scrollable(col)
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
@@ -2373,7 +2437,10 @@ fn commit_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Bindi
     text_editor::Binding::from_key_press(press)
 }
 
-fn commit_editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+pub(crate) fn commit_editor_style(
+    theme: &Theme,
+    status: text_editor::Status,
+) -> text_editor::Style {
     let t = theme::tokens_from_theme(theme);
     let border = match status {
         text_editor::Status::Focused => t.border_active,
@@ -2684,6 +2751,29 @@ mod tests {
                 side: DiffSide::Staged,
             })
         );
+    }
+
+    #[test]
+    fn a_diff_that_lost_its_selection_does_not_stop_the_refresh() {
+        let mut panel = GitPanel {
+            open: true,
+            root: Some(PathBuf::from("/repo")),
+            status: Some(Ok(sample())),
+            ..GitPanel::default()
+        };
+        let sel = Selection {
+            path: "a.rs".into(),
+            orig_path: None,
+            side: DiffSide::Unstaged,
+        };
+        let _ = panel.update(Msg::Select(sel.clone()));
+        assert!(panel.diff_loading);
+        // A lista ficou vazia antes de o diff chegar.
+        panel.selected = None;
+        let generation = panel.diff_generation;
+        let _ = panel.update(Msg::DiffLoaded(generation, sel, Ok(FileDiff::default())));
+        assert!(!panel.diff_loading);
+        assert!(panel.diff.is_none());
     }
 
     #[test]

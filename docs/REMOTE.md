@@ -135,6 +135,11 @@ fragmento do QR, e o navegador o remove da barra de endereço ao abrir `/pair`.
 O storage IndexedDB contém a identidade X25519 do dispositivo e os dados
 públicos/URLs dos desktops pareados.
 
+### Idioma
+
+O app fala português ou inglês: segue o idioma do navegador, e **Ajustes > Idioma**
+fixa um dos dois. Os avisos saem no mesmo idioma. Detalhes em `docs/I18N.md`.
+
 ### Reconexão e computadores salvos
 
 - Ao abrir, o app reconecta sozinho ao último computador usado (ou ao único
@@ -259,23 +264,100 @@ memória).
 Fixos no código: 5 tentativas por código, ping a cada 30s, timeout de 60s sem
 resposta, handshake de 15s, até 1024 códigos pendentes no relay.
 
+## Pedidos dos agentes
+
+Quando o Claude Code pede permissão para usar uma ferramenta, faz uma pergunta com
+opções ou quer aprovação de um plano, o pedido aparece em quatro lugares ao mesmo
+tempo: no diálogo do terminal, num cartão no canto do Orbit, na lista de agentes da
+barra de status e nos aparelhos pareados. Vale a primeira resposta, de onde vier; nos
+outros lugares o pedido some.
+
+- No celular, a folha **Precisa de você** mostra a aba, o comando inteiro, o trecho que
+  muda ou o plano, com **Permitir** e **Negar**, ou as opções da pergunta. **Depois**
+  recolhe a folha num aviso, e o agente continua esperando.
+- Quando o pedido não cabe na tela (mais de 6 mil letras), ela mostra o começo e manda ver o
+  resto na aba, sem **Permitir**. Na lista de agentes do computador, um comando de várias
+  linhas ou uma edição também se permite só depois de abrir.
+- Um clique ou toque logo depois de a lista mudar não conta: o botão pode ser o de outro
+  pedido.
+- Um app do celular antigo, servido por um relay ainda não atualizado, não recebe pedidos: ele
+  só mostraria a primeira linha do comando. O aviso de que o agente espera continua chegando.
+- Um aparelho que conecta depois recebe os pedidos que ainda esperam.
+- Quem entrou por link de compartilhamento não vê nem responde pedidos.
+- Aprovar um plano por aqui volta o Claude ao modo em que ele pergunta antes de editar. O
+  modo automático se escolhe no terminal.
+- Permitir vale para aquele pedido. Regras permanentes ("não perguntar de novo") só no
+  terminal.
+
+**Como funciona.** O Orbit abre a aba do Claude com três hooks do tipo `http`
+(`UserPromptSubmit`, `PermissionRequest` e `Stop`) no `--settings`, sem mudar os
+arquivos de configuração do Claude, e escuta numa porta sorteada de `127.0.0.1`. O
+código de acesso vai pelo ambiente da aba e só serve para avisar: quem o tem não
+consegue responder a um pedido. Os hooks que você já usa continuam valendo. No
+protocolo, o computador manda `approval_request` e `approval_resolved`, e o aparelho
+responde com `approval_decision`, dentro do canal cifrado.
+
+**Limites.**
+
+- Só para abas do Claude Code abertas pelo Orbit, da versão 2.1.80 em diante. Codex,
+  Gemini e Antigravity continuam com o aviso de que esperam você, sem o conteúdo do
+  pedido.
+- Perguntas pelo celular aceitam as opções oferecidas; para escrever outra resposta,
+  abra a aba.
+- Uma organização pode bloquear hooks nas configurações gerenciadas do Claude. Nesse
+  caso o Orbit volta a adivinhar o estado pela tela.
+- Para desligar: Configurações > Agentes > Custos e uso > **Pedidos do Claude Code**
+  (`follow_agent = false` em `[usage]`, no `config.toml`). Vale para abas novas.
+
 ## Notificações push (Web Push / VAPID)
 
-O PWA instalado pode receber um aviso no celular quando um agente remoto passa
-a aguardar input/aprovação ou termina, mesmo com o app fechado.
+O PWA instalado recebe um aviso no celular quando um agente remoto passa a
+precisar de você ou termina, mesmo com o app fechado. O aviso diz o motivo:
 
-**Privacidade.** O push é enviado sem corpo (`Content-Length: 0`, `TTL: 0`,
-`Urgency: normal`): o serviço de push (FCM, Mozilla, Apple) e o relay não veem
-conteúdo do terminal, nome de sessão nem status. O service worker mostra sempre
-o mesmo texto genérico ("Uma sessão do seu desktop precisa de você") com a tag
-`orbit-remote`, que substitui a notificação anterior. A única informação
-transmitida é o instante do aviso.
+| Quando | Título | Texto |
+| --- | --- | --- |
+| Pede permissão | "Claude pede sua permissão" | projeto e o que ele quer fazer |
+| Fez uma pergunta | "Claude fez uma pergunta" | projeto e a pergunta |
+| Montou um plano | "Claude tem um plano para você aprovar" | projeto e o começo do plano |
+| Terminou | "Claude terminou" | projeto e o começo da resposta |
+| Parou, sem dizer por quê | "Codex está esperando você" | projeto |
+| O processo saiu | "Claude foi encerrado" | projeto |
 
-**Fluxo.** O desktop detecta a transição de status e envia `notify_push` ao relay
-(só para dispositivos pareados, com a preferência ligada); o relay assina um JWT
-VAPID (ES256, `aud` = origem do endpoint, validade de 12h) e faz um `POST` vazio
-em cada inscrição do aparelho. 404/410 removem a inscrição. Há no máximo 1 push
-por aparelho a cada 5 s no relay.
+Os quatro primeiros dependem do que o Claude Code conta ao Orbit (veja
+"Pedidos do Claude Code"); nos outros agentes o Orbit só sabe que a tela parou. Tocar no aviso abre a
+aba. Um aviso novo da mesma aba troca o anterior, e abrir a aba apaga o aviso dela.
+
+**Quem envia.** O próprio computador (ou o `orbit-server`), direto ao serviço de
+push do navegador. O celular cria a chave VAPID dele, faz a inscrição e entrega
+endereço e chaves ao computador pelo canal cifrado (`set_push`, capability `push`).
+O computador guarda isso em disco, então reiniciar o relay não perde nada, e o
+aviso sai mesmo com o relay fora do ar.
+
+**Privacidade.** O texto vai cifrado para o navegador do celular (RFC 8291,
+`aes128gcm`): o serviço de push (Google, Mozilla, Apple) vê o endereço do aparelho,
+o instante, o tamanho, se é urgente e um código que identifica a aba (`Topic`). O relay
+não vê nada. O texto aparece na tela bloqueada conforme a configuração de
+notificações do celular.
+
+**Regras.** Só aparelhos pareados e com a preferência ligada; convidados não
+recebem. O mesmo aviso não se repete em menos de 5 s na mesma aba, menos quando o
+agente está parado por sua causa. Um aviso não entregue em 4 horas é descartado. 404/410 apagam a
+inscrição.
+
+### Versões antigas
+
+| Computador | Relay | Como o aviso chega |
+| --- | --- | --- |
+| com `push` | app web novo | direto, com o motivo |
+| sem `push` | qualquer | pelo relay, texto genérico |
+| com `push` | app web antigo | pelo relay, texto genérico |
+
+O navegador só aceita uma inscrição por vez. Quem usa o mesmo celular com um computador
+novo e um antigo recebe avisos do último a que se conectou, até atualizar o antigo.
+
+No caminho antigo o desktop envia `notify_push` ao relay, que faz um `POST` sem corpo
+em cada inscrição, com a chave VAPID dele. O service worker mostra "Uma sessão do
+seu desktop precisa de você". As chaves abaixo só servem para esse caminho.
 
 ### Gerar as chaves VAPID
 
@@ -301,12 +383,12 @@ privada.
 - **HTTPS obrigatório.** Service workers e Web Push só funcionam em origem
   segura (HTTPS); `http://localhost` é aceito para testes. No iPhone o PWA
   precisa estar instalado na Tela de Início (iOS 16.4+).
-- Inscrições ficam **só em memória** no relay (ele é stateless por design; nada
-  em disco). Ao reiniciar o relay, o app se reinscreve sozinho na próxima vez
-  que abrir e conectar; até lá não há push para aquele aparelho.
+- No caminho antigo as inscrições ficam **só em memória** no relay (nada em disco).
+  Ao reiniciar o relay, o app se reinscreve na próxima vez que abrir e conectar;
+  até lá não há push para aquele aparelho.
 - Revogar um dispositivo remove a inscrição dele. Fechar o app **não** remove.
-- O relay recusa endpoints que não sejam `https://` e hosts internos
-  (localhost, IPs privados/loopback), e não segue redirecionamentos.
+- O computador e o relay recusam endpoints que não sejam `https://` e hosts internos
+  (localhost, IPs privados/loopback), e não seguem redirecionamentos.
 - Preferência no desktop: **Configurações > Remoto > Notificações push**
   (`push_notifications` em `remote.json`, padrão ligado). No celular, o botão
   **Ativar notificações** pede a permissão do navegador.
@@ -359,6 +441,55 @@ chave continua no fragmento (`#`), que nunca vai ao relay.
 - Só existe uma oferta de pareamento por vez: pedir um link cancela um QR
   aberto, e o contrário também.
 
+### Fotos e arquivos pelo celular
+
+O clipe ao lado do campo de mensagem, na aba de um terminal ou agente, abre a câmera, a galeria
+ou os arquivos do celular. Cada arquivo sobe na hora e fica acima do campo até você enviar a
+mensagem: o texto e os arquivos vão juntos para a aba.
+
+- **Num agente**, a foto entra na mensagem como imagem (testado com o Claude Code) e os outros
+  arquivos entram como caminho, que o agente lê. **Num shell**, os caminhos entram entre aspas no
+  comando; um arquivo sem texto só digita o caminho, sem Enter.
+- Enviar antes de o arquivo terminar segura a mensagem, que sai sozinha quando o último chega. Se
+  a conexão cair no meio, o envio continua de onde parou.
+- Até 6 arquivos por mensagem, de até 20 MB cada. Fotos grandes são reduzidas no celular (2400 px
+  no lado maior, JPEG) antes de subir.
+- O arquivo passa pelo mesmo canal cifrado das outras mensagens: o relay não vê conteúdo nem nome.
+- No computador ele só pode cair na pasta `uploads`, dentro da pasta de configuração do Orbit
+  (no `orbit-server`, dentro de `/var/lib/orbit-server`), com permissão só para o seu usuário. O
+  computador escolhe o nome (`data-hora-nome`); do nome enviado ficam só letras, números, `.`, `-`
+  e `_`. Os arquivos somem depois de 7 dias, ou antes se a pasta passar de 500 MB.
+- Convidados de um link de compartilhamento não enviam arquivos.
+- **Na tela larga** o clipe fica no alto da janela, e também dá para soltar arquivos no terminal ou
+  colar uma imagem copiada. Lá não há campo de mensagem: quando o envio termina, os arquivos entram
+  no ponto em que você está digitando, sem Enter.
+- O botão aparece com o relay e o Orbit atualizados. O relay antigo já repassa os arquivos; ele só
+  não tem a tela nova.
+
+No protocolo, o host anuncia a capability `uploads`. O celular manda `upload_chunk` (96 KiB por
+parte, duas de cada vez) e o host responde `upload_progress` com quanto já tem; uma parte fora de
+ordem é ignorada, e uma parte vazia só pergunta de onde retomar. `input_with_files` cola o texto e
+os caminhos na sessão, sem Enter.
+
+### Fila de pedidos pelo celular
+
+Como usar está em `docs/QUEUE.md`. No protocolo, o host anuncia a capability `queue`. O celular
+manda `watch_queue` a cada conexão, e o host responde `queue_state` (pedidos, motivo da pausa e
+agentes abertos) e o repete quando algo muda. `queue_add` leva um `request_id` escolhido pelo
+celular: repetido, o host confirma com `queue_added` sem pôr de novo. `queue_remove` só vale para
+quem ainda espera, e `queue_pause` diz o estado desejado (`paused`), para dois toques seguidos não
+se anularem.
+
+Os comentários no diff (`docs/REVIEW.md`) vão por essa fila, sem mensagem própria.
+`git_status_result` ganhou `root`, a pasta de onde partem os caminhos.
+
+### Worktrees pelo celular
+
+Como usar está em `docs/WORKTREES.md`. O host anuncia a capability `worktrees`. O celular manda
+`list_worktrees` e o host responde `worktrees_result`: as worktrees, o PR e os testes de cada uma e o
+agente aberto nela, que pode estar noutro projeto. `no_prs` diz por que não há PRs (`cli` ou
+`remote`). O pedido de correção vai por `queue_add`.
+
 ### Tela larga (desktop no navegador)
 
 A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop (v1) o terminal segue o tamanho da aba do computador. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.
@@ -368,8 +499,8 @@ A trava local (Ajustes) é só uma proteção de conveniência deste navegador: 
 ### Arquivos
 
 `remote.json` no diretório de configuração do Orbit (o mesmo de `config.toml`):
-identidade do desktop (chave privada), dispositivos pareados e a preferência
-`push_notifications`.
+identidade do desktop (chave privada), dispositivos pareados, para onde mandar os
+avisos de cada celular e a preferência `push_notifications`.
 
 ## Limites e o que não é persistido
 
@@ -399,5 +530,4 @@ identidade do desktop (chave privada), dispositivos pareados e a preferência
 
 ## Pendências
 
-- Persistência opcional das inscrições push (hoje só em memória).
 - TLS nativo opcional no relay e métricas.
