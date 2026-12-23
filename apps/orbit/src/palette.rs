@@ -19,6 +19,8 @@ pub enum Command {
     ReopenClosed,
     OpenAgentPicker,
     ToggleAgentInbox,
+    /// Vai para o próximo agente que precisa de você ou que terminou.
+    NextWaitingAgent,
     OpenQueue,
     OpenWorktrees,
     LaunchAgent(AgentKind),
@@ -382,6 +384,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "inbox caixa atencao agentes aguardando entrada esperando pendentes sessoes ir para aba",
+    },
+    StaticCommand {
+        command: Command::NextWaitingAgent,
+        title: "Próximo agente que espera você",
+        category: "Agents",
+        shortcut: Some("Ctrl+Shift+J"),
+        keywords: "proximo seguinte agente aguardando terminou pular ir para aba next jump waiting",
     },
     StaticCommand {
         command: Command::CompactAgentContext,

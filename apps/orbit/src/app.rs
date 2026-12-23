@@ -8168,7 +8168,7 @@ impl OrbitApp {
                 )
                 .padding([2, 4])
                 .style(theme::status_bar_button)
-                .on_press(Message::OpenAgentPicker),
+                .on_press(Message::ToggleAgentInbox),
             );
         }
         // Inbox de atencao: so aparece com agente aguardando entrada.
@@ -9762,6 +9762,18 @@ impl OrbitApp {
             self.agent_picker_open = false;
         }
         self.sync_terminal_focus();
+    }
+
+    /// Vai para a aba do próximo agente que precisa de você ou que terminou.
+    fn go_to_next_waiting_agent(&mut self) {
+        let entries = self.agent_inbox_entries();
+        match agent_inbox::next_waiting(&entries, self.active_session_id()) {
+            Some(session) => {
+                self.agent_inbox_open = false;
+                self.focus_session_anywhere(session);
+            }
+            None => self.block_notice = Some(tr("Nenhum agente espera você").to_string()),
+        }
     }
 
     /// Sessoes de agente de todos os workspaces, na ordem do inbox.
@@ -15833,6 +15845,10 @@ impl OrbitApp {
     }
 
     fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
+        // A lista de agentes abre no mesmo canto e já mostra os mesmos pedidos.
+        if self.agent_inbox_open {
+            return None;
+        }
         let tokens = self.active_tokens;
         let mut pending: Vec<(SessionId, String, Option<String>)> = Vec::new();
         // O painel em foco ja esta diante do usuario: avisar que ele "aguarda entrada" a cada
@@ -15954,19 +15970,23 @@ impl OrbitApp {
         }
 
         if extra > 0 {
+            let label = if extra == 1 {
+                tr("Ver mais 1 agente").to_string()
+            } else {
+                trf("Ver mais {extra} agentes", &[("extra", &extra)])
+            };
             stack_col = stack_col.push(
                 container(
-                    ui_text(
-                        trf(
-                            "+{extra} outro(s) agente(s) aguardando entrada",
-                            &[("extra", &extra)],
-                        ),
-                        tokens,
+                    button(
+                        ui_text(label, tokens)
+                            .size(theme::type_scale::META)
+                            .color(tokens.text_secondary),
                     )
-                    .size(theme::type_scale::META)
-                    .color(tokens.text_secondary),
+                    .padding([6, 12])
+                    .width(Length::Fill)
+                    .style(theme::status_bar_button)
+                    .on_press(Message::ToggleAgentInbox),
                 )
-                .padding([6, 12])
                 .width(Length::Fill)
                 .style(theme::notice_card),
             );
@@ -16152,6 +16172,7 @@ impl OrbitApp {
             AppShortcut::ToggleProcesses => self.execute_command(Command::ToggleProcesses),
             AppShortcut::ToggleGit => self.execute_command(Command::ToggleGit),
             AppShortcut::ToggleAgentFlow => self.toggle_agent_flow(),
+            AppShortcut::NextWaitingAgent => self.execute_command(Command::NextWaitingAgent),
             AppShortcut::QuickSelect => {
                 self.toggle_quick_select();
                 Task::none()
@@ -16252,6 +16273,7 @@ impl OrbitApp {
             Command::ReopenClosed => task = self.reopen_closed(),
             Command::OpenAgentPicker => self.open_agent_picker(),
             Command::ToggleAgentInbox => self.toggle_agent_inbox(),
+            Command::NextWaitingAgent => self.go_to_next_waiting_agent(),
             Command::OpenQueue => task = self.open_queue(),
             Command::OpenWorktrees => task = self.open_worktrees(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
@@ -26673,7 +26695,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::LaunchAgent(kind) => icons::agent_icon(*kind),
         Command::AgentVoice | Command::AgentDictateAgy | Command::MicrophoneSettings => Icon::Mic,
         Command::ShowAgentRun | Command::ToggleAgentFlow => Icon::GitFork,
-        Command::ToggleAgentInbox => Icon::Bell,
+        Command::ToggleAgentInbox | Command::NextWaitingAgent => Icon::Bell,
         Command::RaceAgents | Command::CompareAgents => Icon::GitFork,
         Command::UndoRequest => Icon::History,
         Command::OpenQueue => Icon::Rows,

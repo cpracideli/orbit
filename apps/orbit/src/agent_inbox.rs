@@ -4,9 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, scrollable, text, Column,
-};
+use iced::widget::{button, column, container, horizontal_rule, row, scrollable, text, Column};
 use iced::{Alignment, Color, Element, Length};
 use orbit_core::agent_hooks::{self, AskKind, Decision};
 use orbit_core::{CredentialPromptKind, SessionId, WaitReason};
@@ -36,7 +34,7 @@ pub struct InboxEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxAsk {
     pub id: AskId,
-    /// "quer rodar um comando: npm test".
+    /// "quer rodar um comando: npm test", ou só a pergunta.
     pub text: String,
     /// Uma pergunta se responde no cartao ou na aba, nao com sim ou nao.
     pub yes_or_no: bool,
@@ -50,7 +48,11 @@ impl From<&PendingAsk> for InboxAsk {
         let ask = &pending.ask;
         Self {
             id: pending.id,
-            text: format!("{}: {}", agent_hooks::wants(ask), ask.summary),
+            text: match ask.kind {
+                AskKind::Tool => format!("{}: {}", agent_hooks::wants(ask), ask.summary),
+                // A linha de cima já diz que é uma pergunta ou um plano.
+                AskKind::Question | AskKind::Plan => ask.summary.clone(),
+            },
             yes_or_no: ask.kind != AskKind::Question,
             partial: !ask.summary_is_all(),
         }
@@ -85,6 +87,24 @@ pub fn sort_entries(entries: &mut [InboxEntry]) {
 
 pub fn waiting_count(entries: &[InboxEntry]) -> usize {
     entries.iter().filter(|e| e.look.needs_you()).count()
+}
+
+/// O próximo da lista depois de `current`, dando a volta: quem precisa de uma resposta e, depois,
+/// quem terminou e ainda não foi visto. `None` quando não há outro além do que está à vista.
+pub fn next_waiting(entries: &[InboxEntry], current: Option<SessionId>) -> Option<SessionId> {
+    let waiting: Vec<SessionId> = entries
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.look,
+                AgentLook::NeedsYou | AgentLook::Finished { seen: false }
+            )
+        })
+        .map(|e| e.session_id)
+        .collect();
+    let at = waiting.iter().position(|id| Some(*id) == current);
+    let next = at.map_or(0, |at| at + 1) % waiting.len().max(1);
+    waiting.get(next).copied().filter(|id| Some(*id) != current)
 }
 
 /// "2 aguardando você · 1 terminou", ou que ninguém espera.
@@ -174,20 +194,24 @@ pub fn view<'a>(
     let subtitle = summary(&entries);
     let header = row![
         icons::icon(Icon::Agent, 14.0, tokens.text_secondary),
-        text(tr("Agentes"))
-            .size(13)
-            .font(tokens.font_semibold())
-            .color(tokens.text_primary),
-        text(subtitle)
-            .size(12)
-            .font(tokens.font_regular())
-            .color(tokens.text_muted),
-        horizontal_space(),
+        column![
+            text(tr("Agentes"))
+                .size(13)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            text(subtitle)
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted),
+        ]
+        .spacing(1)
+        .width(Length::Fill),
         button(
             text(tr("Fila"))
                 .size(12)
                 .font(tokens.font_medium())
-                .color(tokens.text_secondary),
+                .color(tokens.text_secondary)
+                .wrapping(Wrapping::None),
         )
         .padding([3, 10])
         .style(theme::secondary_button)
@@ -362,6 +386,26 @@ mod tests {
         assert_eq!(order[4].0, AgentLook::Idle);
         assert_eq!(order[5].0, AgentLook::Exited);
         assert_eq!(waiting_count(&list), 2);
+    }
+
+    #[test]
+    fn the_shortcut_goes_around_who_needs_you_and_then_who_finished() {
+        let list = vec![
+            entry(AgentLook::NeedsYou, Some(10)),
+            entry(AgentLook::NeedsYou, Some(50)),
+            entry(AgentLook::Finished { seen: false }, Some(5)),
+            entry(AgentLook::Running, None),
+        ];
+        let id = |at: usize| Some(list[at].session_id);
+        assert_eq!(next_waiting(&list, None), id(0));
+        assert_eq!(next_waiting(&list, id(3)), id(0));
+        assert_eq!(next_waiting(&list, id(0)), id(1));
+        assert_eq!(next_waiting(&list, id(1)), id(2));
+        assert_eq!(next_waiting(&list, id(2)), id(0));
+        assert_eq!(next_waiting(&list[2..], id(3)), id(2));
+        assert_eq!(next_waiting(&list[3..], None), None);
+        assert_eq!(next_waiting(&list[1..2], id(1)), None);
+        assert_eq!(next_waiting(&[], None), None);
     }
 
     #[test]
