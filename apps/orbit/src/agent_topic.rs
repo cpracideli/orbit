@@ -11,18 +11,20 @@ const MAX_CHARS: usize = 48;
 
 /// Assunto no título que a CLI pôs no terminal, sem o símbolo de estado da frente. `None` para
 /// o título padrão. Só o Claude Code escreve o assunto ali: as outras CLIs põem pasta e estado.
+///
+/// Sem o símbolo, o título não é dele: no Windows, um comando que o agente roda (`npm`, um
+/// `.cmd`) também troca o título do terminal.
 pub fn from_terminal_title(agent: Option<AgentKind>, title: &str) -> Option<String> {
     if agent != Some(AgentKind::Claude) {
         return None;
     }
-    let topic = match title.trim().split_once(' ') {
-        Some((mark, rest)) if !mark.is_empty() && !mark.chars().any(is_text) => rest,
-        _ => title,
-    };
+    let (mark, topic) = title.trim().split_once(' ')?;
+    if mark.chars().any(is_text) {
+        return None;
+    }
     let topic = tidy(topic)?;
-    let generic = ["claude code", "claude", "claude.exe"];
-    let is_path = topic.starts_with(['/', '~']) || topic.get(1..3) == Some(":\\");
-    (!generic.contains(&topic.to_lowercase().as_str()) && !is_path).then_some(topic)
+    let generic = ["claude code", "claude"];
+    (!generic.contains(&topic.to_lowercase().as_str())).then_some(topic)
 }
 
 /// Assunto tirado de um pedido: a primeira linha com texto. Comandos da CLI (`/clear`, `!ls`)
@@ -74,7 +76,7 @@ mod tests {
 
     #[test]
     fn claude_title_gives_the_topic_without_the_state_mark() {
-        for mark in ["✳ ", "◐ ", "⠂ ", ""] {
+        for mark in ["✳ ", "◐ ", "⠂ "] {
             assert_eq!(
                 from_terminal_title(CLAUDE, &format!("{mark}Corrigir o login")).as_deref(),
                 Some("Corrigir o login")
@@ -82,13 +84,13 @@ mod tests {
         }
         // Um assunto que começa com número ou aspas fica inteiro.
         assert_eq!(
-            from_terminal_title(CLAUDE, "3 testes quebrados").as_deref(),
+            from_terminal_title(CLAUDE, "✳ 3 testes quebrados").as_deref(),
             Some("3 testes quebrados")
         );
     }
 
     #[test]
-    fn default_titles_and_paths_are_not_topics() {
+    fn default_titles_and_those_of_other_programs_are_not_topics() {
         for title in [
             "Claude Code",
             "✳ Claude Code",
@@ -98,6 +100,8 @@ mod tests {
             "C:\\Users\\caio\\claude.exe",
             "/usr/bin/claude",
             "~/dev/loja",
+            "npm run test",
+            "Administrator: C:\\WINDOWS\\system32\\cmd.exe",
         ] {
             assert_eq!(from_terminal_title(CLAUDE, title), None, "{title}");
         }
