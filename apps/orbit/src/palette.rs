@@ -19,6 +19,7 @@ pub enum Command {
     ReopenClosed,
     OpenAgentPicker,
     ToggleAgentInbox,
+    OpenQueue,
     LaunchAgent(AgentKind),
     ConnectSsh(String),
     /// Agente cadastrado em Configurações > Agentes, pelo id.
@@ -335,6 +336,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "conversas conversa antiga old anterior historico retomar continuar resume session sessao claude codex gemini antigravity agy",
+    },
+    StaticCommand {
+        command: Command::OpenQueue,
+        title: "Fila de pedidos",
+        category: "Agents",
+        shortcut: None,
+        keywords: "fila pedidos tarefas queue tasks proximo depois agendar enfileirar agente",
     },
     StaticCommand {
         command: Command::ToggleAgentInbox,

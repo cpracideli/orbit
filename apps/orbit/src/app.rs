@@ -18,6 +18,7 @@ mod first_run;
 mod floating;
 mod launch_configs;
 mod prompt_chips;
+mod queue;
 mod send_comments;
 mod spend;
 mod suggestions;
@@ -693,6 +694,9 @@ pub enum Message {
     OpenAgentPicker,
     ToggleAgentInbox,
     AgentInbox(agent_inbox::Msg),
+    /// Fila de pedidos para os agentes.
+    Queue(crate::queue_panel::Msg),
+    QueueOpen,
     /// Resposta a um pedido do agente (permissao, pergunta ou plano).
     DecideAsk(
         orbit_host::approvals::AskId,
@@ -1282,6 +1286,7 @@ pub struct OrbitApp {
     notifier: crate::notify::Notifier,
     agent_picker_open: bool,
     agent_inbox_open: bool,
+    queue: queue::QueueState,
     agent_picker_selected: usize,
     /// Abrir o agente do iniciador numa worktree própria.
     agent_picker_isolate: bool,
@@ -1830,6 +1835,7 @@ impl OrbitApp {
             notifier: crate::notify::Notifier::default(),
             agent_picker_open: false,
             agent_inbox_open: false,
+            queue: queue::QueueState::default(),
             agent_picker_selected: initial_agent_sel,
             agent_picker_isolate: false,
             worktree_project: Default::default(),
@@ -1873,6 +1879,9 @@ impl OrbitApp {
             bell_marks: HashSet::new(),
             closed_tabs: closed_tabs::ClosedStack::default(),
         };
+        let projects: Vec<WorkspaceId> = app.workspaces.iter().map(|w| w.id).collect();
+        app.queue.list =
+            orbit_core::agent_queue::AgentQueue::load(app.storage.config_dir(), &projects);
 
         app.refresh_active_workspace_links_state();
         app.config.custom_agents =
@@ -2110,6 +2119,8 @@ impl OrbitApp {
             event::listen_with(listen_global_events)
         } else if self.docker.is_open() {
             event::listen_with(listen_docker_events)
+        } else if self.queue.form.open {
+            event::listen_with(listen_queue_events)
         } else if self.agent_options.is_open() {
             event::listen_with(listen_agent_options_events)
         } else if self.azure.is_open() {
@@ -3637,7 +3648,8 @@ impl OrbitApp {
             Message::AgentStatusTick => {
                 self.tick_agent_statuses();
                 self.flush_pending_agent_input();
-                let mut remote_tasks = vec![self.drain_agent_hooks()];
+                self.settle_answered_asks();
+                let mut remote_tasks = vec![self.drain_agent_hooks(), self.run_queue()];
                 let statuses: Vec<(SessionId, RemoteAgentStatus)> = self
                     .agent_trackers
                     .iter()
@@ -3662,6 +3674,8 @@ impl OrbitApp {
                 return Task::batch(remote_tasks);
             }
             Message::ToggleAgentInbox => self.toggle_agent_inbox(),
+            Message::QueueOpen => return self.open_queue(),
+            Message::Queue(msg) => return self.handle_queue(msg),
             Message::AgentInbox(agent_inbox::Msg::Jump(session_id)) => {
                 self.agent_inbox_open = false;
                 self.focus_session_anywhere(session_id);
@@ -3670,6 +3684,7 @@ impl OrbitApp {
                 self.agent_inbox_open = false;
                 self.sync_terminal_focus();
             }
+            Message::AgentInbox(agent_inbox::Msg::Queue) => return self.open_queue(),
             Message::AgentInbox(agent_inbox::Msg::Noop) => {}
             Message::AgentInbox(agent_inbox::Msg::Decide(id, decision))
             | Message::DecideAsk(id, decision) => {
@@ -6301,6 +6316,30 @@ impl OrbitApp {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
+        } else if self.queue.form.open {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Queue(crate::queue_panel::Msg::Close));
+            let card = mouse_area(self.view_queue())
+                .on_press(Message::Queue(crate::queue_panel::Msg::Noop));
+            let overlay = container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 68.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         } else if self.agent_inbox_open {
             // Sem escurecer o fundo: a lista e um menu leve preso a barra de status.
             let backdrop = mouse_area(
@@ -7865,6 +7904,14 @@ impl OrbitApp {
                 .padding([2, 4])
                 .style(theme::status_bar_button)
                 .on_press(Message::ToggleAgentInbox),
+            );
+        }
+        if let Some(label) = self.queue_label() {
+            right_group = right_group.push(
+                button(status_text(label))
+                    .padding([2, 4])
+                    .style(theme::status_bar_button)
+                    .on_press(Message::QueueOpen),
             );
         }
         // Modo foco ligado: ponto de acento + rotulo discreto, para lembrar
@@ -15846,6 +15893,7 @@ impl OrbitApp {
             Command::ReopenClosed => task = self.reopen_closed(),
             Command::OpenAgentPicker => self.open_agent_picker(),
             Command::ToggleAgentInbox => self.toggle_agent_inbox(),
+            Command::OpenQueue => task = self.open_queue(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
             Command::ConnectSsh(name) => self.connect_ssh(&name),
             Command::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
@@ -16363,6 +16411,7 @@ impl OrbitApp {
             || self.agent_run.is_some()
             || self.history.is_open()
             || self.conversations.is_open()
+            || self.queue.form.open
             || self.block_filter.is_open()
             || self.global.is_open()
             || self.docker.is_open()
@@ -18717,6 +18766,7 @@ impl OrbitApp {
         }
         self.cleanup_sessions(&session_ids);
         self.workspaces.remove(idx);
+        self.queue.list.forget_workspace(workspace_id);
         self.workspace_remotes.remove(&workspace_id);
         command_history::remove(&command_history::history_path(
             self.storage.config_dir(),
@@ -20678,6 +20728,7 @@ impl OrbitApp {
 
     fn needs_agent_tick(&self) -> bool {
         !self.pending_agent_input.is_empty()
+            || self.queue_is_active()
             || self.agent_trackers.values().any(|t| {
                 matches!(t.status(), AgentStatus::Running | AgentStatus::WaitingInput)
                     || t.has_pending_notification()
@@ -24746,6 +24797,26 @@ fn listen_docker_events(
     }
 }
 
+fn listen_queue_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::Queue(crate::queue_panel::Msg::Close)),
+        _ => None,
+    }
+}
+
 fn listen_agent_inbox_events(
     event: Event,
     _status: event::Status,
@@ -26094,6 +26165,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::AgentVoice | Command::AgentDictateAgy | Command::MicrophoneSettings => Icon::Mic,
         Command::ShowAgentRun | Command::ToggleAgentFlow => Icon::GitFork,
         Command::ToggleAgentInbox => Icon::Bell,
+        Command::OpenQueue => Icon::Rows,
         Command::RescanAgents => Icon::Refresh,
         Command::ClearTerminal => Icon::Clear,
         Command::SendInterrupt => Icon::Interrupt,

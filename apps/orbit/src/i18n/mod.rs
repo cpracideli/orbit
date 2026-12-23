@@ -29,6 +29,7 @@ mod en_messages;
 mod en_misc;
 mod en_notices;
 mod en_panels;
+mod en_queue;
 mod en_settings;
 mod en_usage;
 mod en_worktree;
@@ -51,6 +52,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_usage::ENTRIES,
     en_diff_comments::ENTRIES,
     en_worktree::ENTRIES,
+    en_queue::ENTRIES,
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
