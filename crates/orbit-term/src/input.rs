@@ -352,6 +352,65 @@ pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     }
 }
 
+/// What the left mouse button did over a program that asked for mouse reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    Press,
+    /// The pointer moved to another cell with the button held.
+    Drag,
+    Release,
+}
+
+/// Left button over a program that asked for mouse reports, such as a full-screen agent that
+/// selects and copies its own text. Empty when the program did not ask for this action:
+/// drags need DECSET 1002 or 1003, presses and releases any of the three.
+pub fn encode_mouse_button_report(
+    action: MouseAction,
+    col: usize,
+    row: usize,
+    alt: bool,
+    mode: TermMode,
+) -> Vec<u8> {
+    let wanted = match action {
+        MouseAction::Drag => TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+        MouseAction::Press | MouseAction::Release => TermMode::MOUSE_MODE,
+    };
+    if !mode.intersects(wanted) {
+        return Vec::new();
+    }
+    let release = action == MouseAction::Release;
+    let button = match action {
+        MouseAction::Press => 0,
+        MouseAction::Drag => 32,
+        // The old encodings do not say which button was released.
+        MouseAction::Release if mode.contains(TermMode::SGR_MOUSE) => 0,
+        MouseAction::Release => 3,
+    };
+    mouse_report(button + if alt { 8 } else { 0 }, col, row, mode, release)
+}
+
+/// One mouse report in the encoding the program asked for: SGR (1006), UTF-8 (1005) or X10.
+fn mouse_report(button: u32, col: usize, row: usize, mode: TermMode, release: bool) -> Vec<u8> {
+    let x = col as u32 + 1;
+    let y = row as u32 + 1;
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let end = if release { 'm' } else { 'M' };
+        return format!("\x1b[<{button};{x};{y}{end}").into_bytes();
+    }
+    let mut seq = b"\x1b[M".to_vec();
+    for value in [button, x, y] {
+        let code = 32 + value;
+        if mode.contains(TermMode::UTF8_MOUSE) {
+            let ch = char::from_u32(code.min(2047)).unwrap_or(' ');
+            let mut buf = [0u8; 4];
+            seq.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+        } else {
+            seq.push(code.min(255) as u8);
+        }
+    }
+    seq
+}
+
 /// Wheel turned over a program that asked for mouse reports (DECSET 1000/1002/1003), such as
 /// a full-screen TUI that scrolls its own content. `reports` is the number of wheel steps,
 /// positive up; `col`/`row` are the 0-based cell under the pointer. Uses SGR (1006) when the
@@ -362,24 +421,7 @@ pub fn encode_mouse_wheel_report(reports: i32, col: usize, row: usize, mode: Ter
         return Vec::new();
     }
     let button: u32 = if reports > 0 { 64 } else { 65 };
-    let x = col as u32 + 1;
-    let y = row as u32 + 1;
-    let one: Vec<u8> = if mode.contains(TermMode::SGR_MOUSE) {
-        format!("\x1b[<{button};{x};{y}M").into_bytes()
-    } else {
-        let mut seq = b"\x1b[M".to_vec();
-        for value in [button, x, y] {
-            let code = 32 + value;
-            if mode.contains(TermMode::UTF8_MOUSE) {
-                let ch = char::from_u32(code.min(2047)).unwrap_or(' ');
-                let mut buf = [0u8; 4];
-                seq.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-            } else {
-                seq.push(code.min(255) as u8);
-            }
-        }
-        seq
-    };
+    let one = mouse_report(button, col, row, mode, false);
     let count = reports.unsigned_abs().min(32) as usize;
     one.repeat(count)
 }
@@ -866,6 +908,25 @@ mod tests {
         let seq = encode_mouse_wheel_report(-1, 299, 0, utf8);
         assert_eq!(&seq[..4], &[0x1b, b'[', b'M', 32 + 65]);
         assert_eq!(std::str::from_utf8(&seq[4..]).unwrap(), "\u{14c}!");
+    }
+
+    #[test]
+    fn button_reports_follow_what_the_program_asked_for() {
+        use MouseAction::*;
+        let sgr = TermMode::default() | TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
+        let report = |action, mode| encode_mouse_button_report(action, 4, 9, false, mode);
+        assert_eq!(report(Press, sgr), b"\x1b[<0;5;10M");
+        assert_eq!(report(Drag, sgr), b"\x1b[<32;5;10M");
+        assert_eq!(report(Release, sgr), b"\x1b[<0;5;10m");
+        assert_eq!(
+            encode_mouse_button_report(Press, 0, 0, true, sgr),
+            b"\x1b[<8;1;1M"
+        );
+        // Só cliques (1000): sem arrasto. Na codificação antiga, soltar é o botão 3.
+        let x10 = TermMode::default() | TermMode::MOUSE_REPORT_CLICK;
+        assert!(report(Drag, x10).is_empty());
+        assert_eq!(report(Release, x10), b"\x1b[M#%*");
+        assert!(report(Press, TermMode::default()).is_empty());
     }
 
     #[test]

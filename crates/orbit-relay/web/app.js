@@ -1585,6 +1585,49 @@ function updateJumpButton(output) {
   if (btn) btn.hidden = !away;
 }
 
+// Enquanto a pessoa seleciona o texto do terminal, a tela não é refeita: refazer apagaria a
+// seleção. O que chegou nesse meio-tempo aparece quando ela copia ou desiste.
+const picking = { text: "", render: false, output: false, timer: null };
+
+function pickingOutput() {
+  const output = $("#terminal-output");
+  const selection = window.getSelection();
+  if (!output || state.screen !== "terminal" || output.dataset.session !== String(state.activeSession)) return false;
+  if (!selection?.rangeCount || selection.isCollapsed) return false;
+  return output.contains(selection.anchorNode) || output.contains(selection.focusNode);
+}
+
+function followPicking() {
+  const bar = $("#pick-bar");
+  if (pickingOutput()) {
+    clearTimeout(picking.timer);
+    picking.timer = null;
+    picking.text = String(window.getSelection());
+    if (bar) bar.hidden = false;
+    return;
+  }
+  if (picking.timer || !(picking.render || picking.output || (bar && !bar.hidden))) return;
+  // No iPhone o toque em Copiar desfaz a seleção antes do clique: o botão espera por ele.
+  picking.timer = setTimeout(stopPicking, 350);
+}
+
+function stopPicking() {
+  clearTimeout(picking.timer);
+  const { render: all, output } = picking;
+  Object.assign(picking, { text: "", render: false, output: false, timer: null });
+  if (pickingOutput()) window.getSelection().removeAllRanges();
+  const bar = $("#pick-bar");
+  if (bar) bar.hidden = true;
+  if (all) render();
+  else if (output) queueTerminalRender();
+}
+
+document.addEventListener("selectionchange", followPicking);
+// Um toque em outra parte da tela vale mais que a seleção.
+document.addEventListener("click", (event) => {
+  if (pickingOutput() && !event.target.closest?.("#terminal-output, #pick-bar")) stopPicking();
+}, true);
+
 function queueTerminalRender() {
   if (state.renderQueued) return;
   state.renderQueued = true;
@@ -1592,6 +1635,11 @@ function queueTerminalRender() {
     state.renderQueued = false;
     const output = $("#terminal-output");
     if (!output) return;
+    for (const key of document.querySelectorAll("[data-page-key]")) key.hidden = !state.term.altActive;
+    if (pickingOutput() || picking.timer) {
+      picking.output = true;
+      return;
+    }
     const stick = !state.scrolledAway && (output.scrollHeight - output.scrollTop - output.clientHeight < 80);
     output.innerHTML = renderTerminalBody();
     if (stick) {
@@ -2872,13 +2920,19 @@ function renderTerminal() {
       <button class="icon-button" data-action="menu" aria-label="${t("Mais opções")}" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
     </header>
     ${renderOffline()}
-    <div class="terminal-output" id="terminal-output" role="log" aria-label="${t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
+    <div class="terminal-output" id="terminal-output" data-session="${escapeHtml(state.activeSession)}" role="log" aria-label="${t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
+    <div class="pick-bar" id="pick-bar" hidden>
+      <span>${t("Tela parada enquanto você seleciona")}</span>
+      <button class="button compact subtle" data-action="pick-stop">${t("Cancelar")}</button>
+      <button class="button compact primary" data-action="pick-copy">${t("Copiar")}</button>
+    </div>
     <button class="jump-bottom" id="jump-bottom" data-action="jump-bottom" aria-label="${t("Ir para o final")}" ${state.scrolledAway ? "" : "hidden"}>${icon("arrow-down", "icon-sm")}</button>
     ${state.error ? `<p class="notice" style="margin:0 16px 8px">${escapeHtml(state.error)}</p>` : ""}
     ${readOnly() ? `<div class="term-dock"><p class="empty-note" style="margin:0;padding:4px">${t("Só leitura: esta aba foi compartilhada com você.")}</p></div>` : `<div class="term-dock">
       <div class="key-strip">
         <button class="key-button tinted" data-open-sheet="snippets" aria-label="${t("Comandos rápidos")}">Snippets</button>
         ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="${t("Enviar {0}", keyLabel[key] ?? key)}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`).join("")}
+        ${[["PgUp", t("Página acima")], ["PgDn", t("Página abaixo")]].map(([key, label]) => `<button class="key-button" data-page-key data-key="${key}" aria-label="${label}" ${state.term.altActive ? "" : "hidden"}>${key}</button>`).join("")}
       </div>
       <div class="attach-strip" id="attach-strip" hidden></div>
       <form class="composer" id="terminal-form">
@@ -3275,6 +3329,10 @@ function render() {
   if (state.locked && state.lockConfig) {
     app.innerHTML = renderLockScreen();
     bindLockEvents();
+    return;
+  }
+  if (pickingOutput() || picking.timer) {
+    picking.render = true;
     return;
   }
   const useWide = wideShell();
@@ -3721,6 +3779,17 @@ function bindEvents() {
       output.scrollTop = output.scrollHeight;
       updateJumpButton(output);
     });
+  });
+  $('[data-action="pick-stop"]')?.addEventListener("click", stopPicking);
+  $('[data-action="pick-copy"]')?.addEventListener("click", async () => {
+    const { text } = picking;
+    stopPicking();
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(t("Texto copiado"));
+    } catch {
+      setError(t("Não foi possível copiar para a área de transferência."));
+    }
   });
   $("#terminal-output")?.addEventListener("scroll", (event) => {
     updateJumpButton(event.currentTarget);
