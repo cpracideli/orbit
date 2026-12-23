@@ -4,11 +4,19 @@ on:
     branches: ["tmp/win-undo*"]
 permissions: {contents: read, actions: read}
 jobs:
-  core:
+  app:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-      - run: cargo test --package orbit-core request_undo -- --nocapture
+      - uses: actions/download-artifact@v7
+        with: {name: orbit-windows-x86_64, path: exe, run-id: 51244594071, github-token: "${{ github.token }}"}
+      - shell: powershell
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - shell: bash
+        env: {PYTHONUTF8: "1"}
+        run: python tmp-undo/drive.py exe/orbit.exe out
       - if: always()
-        run: git --version
+        uses: actions/upload-artifact@v6
+        with: {name: telas, path: "out/*.png"}
