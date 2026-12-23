@@ -29,7 +29,7 @@ use orbit_term::{
 use crate::density::DensityMetrics;
 use crate::theme::{self, ThemeTokens};
 
-pub use fix_prompt::{bracketed_paste_submit, build_fix_prompt};
+pub use fix_prompt::{bracketed_paste_submit, build_fix_prompt, build_tests_prompt};
 pub use output_card::{BlockCard, CardAction, CardTarget};
 pub use search::TerminalSearch;
 pub use widget::{BlockAction, TerminalEvent, TerminalWidget};
@@ -441,14 +441,22 @@ impl TerminalSession {
         self.cards.get(&block)
     }
 
-    /// Changes what the buttons of the cards say or do.
-    pub fn update_cards(&mut self, mut change: impl FnMut(BlockId, &mut BlockCard) -> bool) {
-        let mut changed = false;
-        for (id, card) in &mut self.cards {
-            changed |= change(*id, card);
-        }
-        if changed {
-            self.cache.clear();
+    /// Cards of test runs with failures, and the folder where each command ran.
+    pub fn failing_cards(&self) -> impl Iterator<Item = (BlockId, Option<&str>)> {
+        self.cards.iter().filter_map(|(id, card)| {
+            card.failures()?;
+            Some((*id, self.blocks.block_by_id(*id)?.cwd.as_deref()))
+        })
+    }
+
+    /// Changes what the buttons of a card say or do; redraws only when something changed.
+    pub fn update_card(&mut self, block: BlockId, change: impl FnOnce(&mut BlockCard)) {
+        if let Some(card) = self.cards.get_mut(&block) {
+            let before = card.clone();
+            change(card);
+            if *card != before {
+                self.cache.clear();
+            }
         }
     }
 

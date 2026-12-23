@@ -16,26 +16,10 @@ pub fn build_fix_prompt(
     cwd: Option<&str>,
     vault_context: Option<&str>,
 ) -> String {
-    let command = sanitize(command.trim());
     let output = sanitize(output.trim_end());
     let (tail, omitted) = tail_lines(&output, MAX_OUTPUT_LINES, MAX_OUTPUT_CHARS);
 
-    let mut prompt = String::from(tr("O comando abaixo falhou no terminal"));
-    match exit_code {
-        Some(code) => prompt.push_str(&format!(" (exit {code})")),
-        None => prompt.push_str(tr(" (sem código de saída)")),
-    }
-    if let Some(cwd) = cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
-        prompt.push_str(&trf(" na pasta {cwd}", &[("cwd", &sanitize(cwd))]));
-    }
-    prompt.push_str(tr(
-        ". Encontre a causa e corrija; se a correção for só o comando, me diga o comando certo.",
-    ));
-    prompt.push_str("\n\n");
-    prompt.push_str(tr("Comando:"));
-    prompt.push_str("\n```\n");
-    prompt.push_str(&command);
-    prompt.push_str("\n```\n\n");
+    let mut prompt = opening(command, exit_code, cwd);
     if tail.is_empty() {
         prompt.push_str(tr("O comando não produziu saída."));
     } else {
@@ -50,11 +34,54 @@ pub fn build_fix_prompt(
         prompt.push_str(&tail);
         prompt.push_str("\n```");
     }
+    push_context(&mut prompt, vault_context);
+    prompt
+}
+
+/// The same request for a test run: `details` already holds only what failed, so none of it is
+/// cut here.
+pub fn build_tests_prompt(
+    command: &str,
+    details: &str,
+    exit_code: Option<i32>,
+    cwd: Option<&str>,
+    vault_context: Option<&str>,
+) -> String {
+    let mut prompt = opening(command, exit_code, cwd);
+    prompt.push_str(tr("Testes que falharam"));
+    prompt.push_str(":\n````\n");
+    prompt.push_str(&sanitize(details.trim_end()));
+    prompt.push_str("\n````");
+    push_context(&mut prompt, vault_context);
+    prompt
+}
+
+/// What failed, where, and the command.
+fn opening(command: &str, exit_code: Option<i32>, cwd: Option<&str>) -> String {
+    let mut prompt = String::from(tr("O comando abaixo falhou no terminal"));
+    match exit_code {
+        Some(code) => prompt.push_str(&format!(" (exit {code})")),
+        None => prompt.push_str(tr(" (sem código de saída)")),
+    }
+    if let Some(cwd) = cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
+        prompt.push_str(&trf(" na pasta {cwd}", &[("cwd", &sanitize(cwd))]));
+    }
+    prompt.push_str(tr(
+        ". Encontre a causa e corrija; se a correção for só o comando, me diga o comando certo.",
+    ));
+    prompt.push_str("\n\n");
+    prompt.push_str(tr("Comando:"));
+    prompt.push_str("\n```\n");
+    prompt.push_str(&sanitize(command.trim()));
+    prompt.push_str("\n```\n\n");
+    prompt
+}
+
+fn push_context(prompt: &mut String, vault_context: Option<&str>) {
     if let Some(ctx) = vault_context.map(str::trim).filter(|c| !c.is_empty()) {
         prompt.push_str("\n\n");
         prompt.push_str(&sanitize(ctx));
     }
-    prompt
 }
 
 /// Wraps `text` in bracketed-paste markers and submits it, so multi-line prompts arrive in an
@@ -107,6 +134,16 @@ fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> (String, usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tests_prompt_keeps_every_failure() {
+        let details = (0..200).map(|n| format!("falha {n}\n")).collect::<String>();
+        let prompt = build_tests_prompt("cargo test", &details, Some(101), Some("/a"), None);
+        assert!(prompt.contains("(exit 101)"));
+        assert!(prompt.contains("cargo test"));
+        assert!(prompt.contains("falha 0\n") && prompt.contains("falha 199"));
+        assert!(!build_tests_prompt("x", "a\x1b[201~b", None, None, None).contains('\x1b'));
+    }
 
     #[test]
     fn includes_command_exit_code_cwd_and_output() {

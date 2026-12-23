@@ -12,7 +12,18 @@ const RUNNERS: &[&str] = &[
 
 /// Programs that print someone else's output: a saved log is not a test run.
 const VIEWERS: &[&str] = &[
-    "bat", "cat", "gc", "get-content", "gh", "glab", "grep", "head", "less", "more", "rg", "tail",
+    "bat",
+    "cat",
+    "gc",
+    "get-content",
+    "gh",
+    "glab",
+    "grep",
+    "head",
+    "less",
+    "more",
+    "rg",
+    "tail",
     "type",
 ];
 
@@ -92,7 +103,10 @@ pub fn rerun_failed(command: &str, report: &TestReport) -> Option<String> {
                 && words.all(|w| w != "--" && w != "--doc");
             let names: Vec<&str> = report.failures.iter().map(|f| f.name.as_str()).collect();
             let simple = |name: &&str| {
-                !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || "_:".contains(c))
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "_:".contains(c))
             };
             if !plain
                 || names.len() != report.failed as usize

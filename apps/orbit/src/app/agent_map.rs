@@ -307,7 +307,7 @@ impl OrbitApp {
     }
 
     /// O que impede o agente de receber um pedido agora, por extenso.
-    fn map_refusal(&self, sid: SessionId) -> Option<String> {
+    pub(super) fn map_refusal(&self, sid: SessionId) -> Option<String> {
         let name = self.session_tab_title(sid);
         let name: [(&str, &dyn std::fmt::Display); 1] = [("name", &name)];
         let gone = self

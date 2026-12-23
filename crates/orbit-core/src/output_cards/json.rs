@@ -316,7 +316,10 @@ mod tests {
             .join(",");
         let list = format!("[{}]", vec![format!("{{{item}}}"); 300].join(","));
         let table = read(&list).unwrap();
-        assert_eq!((table.rows.len(), table.columns.len()), (MAX_ROWS, MAX_COLUMNS));
+        assert_eq!(
+            (table.rows.len(), table.columns.len()),
+            (MAX_ROWS, MAX_COLUMNS)
+        );
         assert_eq!((table.total_rows, table.total_columns), (300, 12));
     }
 

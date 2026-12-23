@@ -1584,7 +1584,7 @@ fn draw_terminal(
 
     // Draw terminal cursor.
     if let Some(effective_shape) = cursor_shape {
-        if let Some(vp) = cursor_vp {
+        if let Some(vp) = cursor_vp.filter(|vp| !row_layout.is_hidden_row(vp.line)) {
             let x = TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w;
             let y = TERMINAL_PADDING + row_layout.row_y(vp.line);
             let cursor_rgb = palette.resolve_color(AnsiColor::Named(NamedColor::Cursor), colors);
@@ -2026,8 +2026,7 @@ fn visible_blocks<'a>(
     let cursor_abs = emu.cursor_abs_line();
     // Rows pushed above the canvas by the gaps are gone, along with what sits on them.
     let canvas_top = TERMINAL_PADDING + row_layout.row_y(first_whole_row(row_layout));
-    let canvas_bottom =
-        TERMINAL_PADDING + row_layout.row_ys.len() as f32 * row_layout.cell_height;
+    let canvas_bottom = TERMINAL_PADDING + row_layout.row_ys.len() as f32 * row_layout.cell_height;
     session
         .blocks()
         .blocks()
@@ -2046,7 +2045,11 @@ fn visible_blocks<'a>(
             let y_top = TERMINAL_PADDING + row_layout.row_y(vis_start);
             let y_bottom = (TERMINAL_PADDING + row_layout.line_end_y(vp_top + vis_end as i64))
                 .max(y_top + row_layout.cell_height)
-                .max(row_layout.card_bottom(block.id).map_or(0.0, |y| TERMINAL_PADDING + y))
+                .max(
+                    row_layout
+                        .card_bottom(block.id)
+                        .map_or(0.0, |y| TERMINAL_PADDING + y),
+                )
                 .min(canvas_bottom);
             if y_bottom <= canvas_top || y_top >= canvas_bottom {
                 return None;

@@ -74,17 +74,26 @@ impl TestReport {
         self.passed + self.failed
     }
 
-    /// What the tool said about every failure, for an agent to read.
-    pub fn details(&self) -> String {
-        let parts: Vec<String> = self
-            .failures
-            .iter()
-            .map(|f| match &f.location {
-                Some(at) => format!("## {} ({at})\n{}", f.name, f.detail),
-                None => format!("## {}\n{}", f.name, f.detail),
-            })
-            .collect();
-        parts.join("\n\n")
+    /// What the tool said about the failures, for an agent to read. Every test is named; what
+    /// was printed about each one goes in while the text stays under `max` characters.
+    pub fn details(&self, max: usize) -> String {
+        let mut out = String::new();
+        let mut left = max;
+        for f in &self.failures {
+            out.push_str("## ");
+            out.push_str(&f.name);
+            if let Some(at) = &f.location {
+                out.push_str(&format!(" ({at})"));
+            }
+            out.push('\n');
+            let size = f.detail.chars().count();
+            if size > 0 && size <= left {
+                left -= size;
+                out.push_str(&f.detail);
+                out.push_str("\n\n");
+            }
+        }
+        out
     }
 }
 
@@ -135,7 +144,11 @@ fn failure(name: &str, location: Option<Location>, reason: Reason, section: &[&s
 /// `path:line:col` or `path:line`, whatever follows the numbers being ignored.
 fn location(text: &str) -> Option<Location> {
     // The drive letter of a Windows path has a colon of its own.
-    let from = if text.as_bytes().get(1) == Some(&b':') { 2 } else { 0 };
+    let from = if text.as_bytes().get(1) == Some(&b':') {
+        2
+    } else {
+        0
+    };
     let colon = from + text[from..].find(':')?;
     let line = text[colon + 1..].split(':').next()?.trim();
     let path = &text[..colon];
@@ -179,7 +192,9 @@ fn cargo(lines: &[&str]) -> Option<TestReport> {
                     .find(|(of, ..)| *of == name)
                     .map_or(&[][..], |(_, from, to)| &lines[*from..*to]);
                 let (at, reason) = cargo_reason(section);
-                report.failures.push(failure(name, at, Reason::Text(reason), section));
+                report
+                    .failures
+                    .push(failure(name, at, Reason::Text(reason), section));
             }
             sections.clear();
             listing = false;
@@ -375,7 +390,10 @@ fn jest(lines: &[&str]) -> Option<TestReport> {
         }
         if new_file {
             let words = status.split_whitespace().skip(1);
-            file = words.filter(|w| w.contains('.')).find(|w| !w.starts_with('(')).unwrap_or("");
+            file = words
+                .filter(|w| w.contains('.'))
+                .find(|w| !w.starts_with('('))
+                .unwrap_or("");
         } else if let Some(name) = title.filter(|name| *name != "Console") {
             open = Some((file, name, i + 1));
         }
@@ -491,9 +509,12 @@ fn vitest(lines: &[&str]) -> Option<TestReport> {
                     head.split(" [ ").next().unwrap_or(head)
                 }
             };
-            report
-                .failures
-                .push(failure(name, at.clone(), Reason::Text(reason.into()), section));
+            report.failures.push(failure(
+                name,
+                at.clone(),
+                Reason::Text(reason.into()),
+                section,
+            ));
         }
     }
     check_files(report)
@@ -538,7 +559,12 @@ mod tests {
     }
 
     fn totals(report: &TestReport) -> (u32, u32, u32, u32) {
-        (report.passed, report.failed, report.skipped, report.files_not_run)
+        (
+            report.passed,
+            report.failed,
+            report.skipped,
+            report.files_not_run,
+        )
     }
 
     #[test]
@@ -549,7 +575,11 @@ mod tests {
         check(
             &report,
             &[
-                ("tests::com_assert", "src/lib.rs:11", "assertion failed: 1 > 2"),
+                (
+                    "tests::com_assert",
+                    "src/lib.rs:11",
+                    "assertion failed: 1 > 2",
+                ),
                 (
                     "tests::com_unwrap",
                     "src/lib.rs:10",
@@ -560,13 +590,25 @@ mod tests {
                     "src/lib.rs:9",
                     "desconto passou do total · left: 110.0 · right: 90.0",
                 ),
-                ("tests::devia_falhar", "src/lib.rs:13", "test did not panic as expected"),
+                (
+                    "tests::devia_falhar",
+                    "src/lib.rs:13",
+                    "test did not panic as expected",
+                ),
                 ("tests::retorna_erro", "", "Error: \"faltou o arquivo\""),
-                ("tests::soma_por_cliente_vazia", "src/lib.rs:8", "left: 2.0 · right: 0.0"),
+                (
+                    "tests::soma_por_cliente_vazia",
+                    "src/lib.rs:8",
+                    "left: 2.0 · right: 0.0",
+                ),
             ],
         );
         assert!(report.failures[5].detail.starts_with("log qualquer"));
-        assert!(report.details().contains("## tests::com_assert (src/lib.rs:11)"));
+        let details = report.details(10_000);
+        assert!(details.contains("## tests::com_assert (src/lib.rs:11)\n"));
+        assert!(details.contains("left: 2.0"));
+        let names = report.details(0);
+        assert_eq!(names.lines().count(), 6);
 
         let ok = read(include_str!("testdata/cargo_ok.txt")).unwrap();
         assert_eq!(totals(&ok), (1, 0, 0, 0));

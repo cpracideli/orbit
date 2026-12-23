@@ -54,6 +54,10 @@ pub struct BlockCard {
     pub rerun: Option<String>,
     pub target: Option<CardTarget>,
     pub other_targets: bool,
+    /// The person chose the target.
+    pub picked: bool,
+    /// Asked for the target after the current one, at the next check.
+    pub pick_next: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +94,8 @@ impl BlockCard {
             rerun,
             target: None,
             other_targets: false,
+            picked: false,
+            pick_next: false,
         }
     }
 
@@ -140,7 +146,11 @@ fn plan(card: &BlockCard, cols: u16, rows: u16, appearance: &TerminalAppearance)
     let row = row_height(appearance);
     let fixed = HEADER
         + if card.column_header() { row } else { 0.0 }
-        + if card.failures().is_some() { FOOTER } else { 0.0 };
+        + if card.failures().is_some() {
+            FOOTER
+        } else {
+            0.0
+        };
     let space = (f32::from(rows) - FREE_ROWS) * appearance.cell_height - MARGIN_TOP - fixed;
     if space < 0.0 {
         return None;
@@ -326,7 +336,13 @@ impl<'a> PlacedCard<'a> {
             }
             if matches!(self.card.card, OutputCard::Json(_)) {
                 let label = tr("Abrir formatado").to_string();
-                out.push(on_the_right(right, header, label, CardAction::OpenJson, Look::Quiet));
+                out.push(on_the_right(
+                    right,
+                    header,
+                    label,
+                    CardAction::OpenJson,
+                    Look::Quiet,
+                ));
             }
             return out;
         };
@@ -433,7 +449,13 @@ impl<'a> PlacedCard<'a> {
         };
         let title_end = self.rect.x + PAD + ui_width(&title, TITLE_SIZE);
         let rest_start = right - ui_width(&rest, LABEL_SIZE);
-        self.header_text(frame, title, self.rect.x + PAD, TITLE_SIZE, tokens.text_primary);
+        self.header_text(
+            frame,
+            title,
+            self.rect.x + PAD,
+            TITLE_SIZE,
+            tokens.text_primary,
+        );
         if !rest.is_empty() && rest_start > title_end + 12.0 {
             self.header_text(frame, rest, rest_start, LABEL_SIZE, tokens.text_muted);
         }
@@ -491,7 +513,13 @@ impl<'a> PlacedCard<'a> {
             };
             if room >= 8 {
                 let x = x + MARK + after as f32 * char_w;
-                self.mono(frame, clip_end(&reason, room), x, row, tokens.text_secondary);
+                self.mono(
+                    frame,
+                    clip_end(&reason, room),
+                    x,
+                    row,
+                    tokens.text_secondary,
+                );
             }
         }
         if self.plan.more {
@@ -509,7 +537,7 @@ impl<'a> PlacedCard<'a> {
     fn draw_json(&self, frame: &mut Frame, table: &JsonTable, buttons: &[Button]) {
         let tokens = &self.appearance.tokens;
         let title = match (table.is_list(), table.total_rows) {
-            (true, 1) => tr("1 item").to_string(),
+            (true, 1) => "1 item".to_string(),
             (true, n) => trf("{count} itens", &[("count", &n)]),
             (false, 1) => tr("1 campo").to_string(),
             (false, n) => trf("{count} campos", &[("count", &n)]),
@@ -575,7 +603,13 @@ impl<'a> PlacedCard<'a> {
                 let key = clip_end(&keys[i], widths[0]);
                 self.mono(frame, key, x, row, tokens.text_muted);
                 let value = clip_end(&self.shown(&keys[i], &cells[0].text), widths[1]);
-                self.mono(frame, value, x + offsets[1], row, self.cell_color(&cells[0]));
+                self.mono(
+                    frame,
+                    value,
+                    x + offsets[1],
+                    row,
+                    self.cell_color(&cells[0]),
+                );
                 continue;
             }
             for c in 0..fitting {
@@ -664,7 +698,15 @@ impl<'a> PlacedCard<'a> {
                 self.appearance.tokens.font_regular()
             };
             let at = Point::new(x, header.center_y());
-            fill_text(frame, content, at, color, size, font, alignment::Horizontal::Left);
+            fill_text(
+                frame,
+                content,
+                at,
+                color,
+                size,
+                font,
+                alignment::Horizontal::Left,
+            );
         }
     }
 
@@ -854,11 +896,11 @@ fn draw_cross(frame: &mut Frame, center: Point, color: Color) {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
     use orbit_core::output_cards::{read_output, Location, TestTool};
 
-    pub fn failing(count: usize) -> BlockCard {
+    fn failing(count: usize) -> BlockCard {
         let failures = (0..count)
             .map(|n| Failure {
                 name: format!("tests::caso_{n}"),

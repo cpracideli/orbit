@@ -31,6 +31,7 @@ mod en_library;
 mod en_messages;
 mod en_misc;
 mod en_notices;
+mod en_output_cards;
 mod en_panels;
 mod en_queue;
 mod en_request_undo;
@@ -44,6 +45,7 @@ mod en_worktrees;
 const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_settings::ENTRIES,
     en_chrome::ENTRIES,
+    en_output_cards::ENTRIES,
     en_panels::ENTRIES,
     en_request_undo::ENTRIES,
     en_agent_conversations::ENTRIES,
