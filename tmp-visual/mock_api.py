@@ -46,6 +46,8 @@ class H(BaseHTTPRequestHandler):
             blocks=[('tool','Write',{'file_path':miss[1],'content':'# Plano\n1. Criar o arquivo\n2. Testar\n'})]
         elif has_result and 'plans/' in dump and 'created' in dump:
             blocks=[('tool','ExitPlanMode',{})]
+        elif body.get('tools') and not has_result and 'imagens antigas' in texts:
+            blocks=[('tool','Bash',{'command':'cd imagens\nfind . -name "*.tmp" -mtime +30 -print > /tmp/antigas.txt\nxargs rm < /tmp/antigas.txt','description':'Limpa'})]
         elif body.get('tools') and not has_result and ('RUN' in texts or 'totais' in texts):
             blocks=[('text','Vou rodar.'),('tool','Bash',{'command':'npm test && touch /tmp/lab-proof','description':'Compila o projeto'})]
         elif body.get('tools') and not has_result and 'cabe\u00e7alho' in texts:
@@ -66,6 +68,8 @@ class H(BaseHTTPRequestHandler):
         else:
             time.sleep(1)
             blocks=[('text','Pronto. **O total agora soma por cliente** e o teste cobre lista vazia.\n\n- `src/main.rs`: a soma usa o valor em centavos\n- `src/app.ts`: sem mudança\n\nFalta rodar `cargo test` no CI.')]
+        if 'webhook' in json.dumps(msgs):
+            out=b'{"type":"error","error":{"type":"invalid_request_error","message":"Limite de contexto passado"}}'; self.send_response(400);self.send_header('content-type','application/json');self.send_header('content-length',str(len(out)));self.end_headers();self.wfile.write(out);return
         self.send_response(200);self.send_header('content-type','text/event-stream');self.end_headers()
         def ev(t,d):
             d['type']=t; self.wfile.write(f'event: {t}\ndata: {json.dumps(d)}\n\n'.encode()); self.wfile.flush()
