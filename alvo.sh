@@ -1,1 +1,1 @@
-REF=duet/celular-em-ingles
+REF=duet/anexar-na-tela-larga
