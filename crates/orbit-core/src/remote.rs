@@ -25,9 +25,10 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_hooks::{AskKind, AskQuestion};
 use crate::orchestrator_history::{OrchestratorRunRecord, RunOutcome, SubtaskRecord};
 use crate::orchestrator_run::SubtaskState;
-use crate::{AgentStatus, SessionKind};
+use crate::{AgentStateMachine, AgentStatus, SessionKind, WaitReason};
 
 /// Current Orbit Remote application protocol version.
 ///
@@ -119,6 +120,15 @@ impl From<AgentStatus> for RemoteAgentStatus {
             AgentStatus::Running => Self::Running,
             AgentStatus::WaitingInput => Self::AwaitingInput,
             AgentStatus::Exited => Self::Done,
+        }
+    }
+}
+
+impl From<&AgentStateMachine> for RemoteAgentStatus {
+    fn from(value: &AgentStateMachine) -> Self {
+        match value.wait_reason() {
+            WaitReason::Permission | WaitReason::Plan => Self::AwaitingApproval,
+            _ => value.status().into(),
         }
     }
 }
@@ -231,6 +241,23 @@ impl From<&OrchestratorRunRecord> for RemoteOrchestratorRun {
     }
 }
 
+/// O que o agente quer, por extenso, num [`RemoteMessage::ApprovalRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAsk {
+    pub kind: AskKind,
+    /// Nome da aba.
+    pub tab: String,
+    /// "quer rodar um comando", "fez uma pergunta".
+    pub wants: String,
+    /// Comando, arquivo ou pergunta, em uma linha.
+    pub subject: String,
+    /// Comando inteiro, trecho que muda ou plano.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<AskQuestion>,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -286,14 +313,22 @@ pub enum RemoteMessage {
     ApprovalRequest {
         id: String,
         session_id: String,
+        /// Uma linha que ja se entende sozinha (clientes antigos so mostram isto).
         summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<RemoteAsk>,
     },
+    /// O pedido foi respondido em outro lugar, ou deixou de valer.
+    ApprovalResolved { id: String },
     /// Mobile user's decision for a pending [`RemoteMessage::ApprovalRequest`].
     ApprovalDecision {
         id: String,
         approve: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// Respostas das perguntas, na ordem do pedido.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<String>,
     },
     /// Request the desktop/server to launch a new agent session in a workspace.
     /// An empty `prompt` opens the agent without typing anything into it.
@@ -2123,16 +2158,48 @@ mod tests {
                 id: "apr-1".to_string(),
                 session_id: "sess-2".to_string(),
                 summary: "Run rm -rf target".to_string(),
+                ask: None,
+            },
+            RemoteMessage::ApprovalRequest {
+                id: "apr-3".to_string(),
+                session_id: "sess-2".to_string(),
+                summary: "Loja fez uma pergunta: Qual banco?".to_string(),
+                ask: Some(RemoteAsk {
+                    kind: AskKind::Question,
+                    tab: "Loja".to_string(),
+                    wants: "fez uma pergunta".to_string(),
+                    subject: "Qual banco?".to_string(),
+                    detail: String::new(),
+                    questions: vec![AskQuestion {
+                        question: "Qual banco?".to_string(),
+                        options: vec![crate::agent_hooks::AskOption {
+                            label: "SQLite".to_string(),
+                            description: "simples".to_string(),
+                        }],
+                        multi_select: true,
+                    }],
+                }),
+            },
+            RemoteMessage::ApprovalResolved {
+                id: "apr-3".to_string(),
             },
             RemoteMessage::ApprovalDecision {
                 id: "apr-1".to_string(),
                 approve: true,
                 reason: None,
+                answers: Vec::new(),
             },
             RemoteMessage::ApprovalDecision {
                 id: "apr-2".to_string(),
                 approve: false,
                 reason: Some("Too risky".to_string()),
+                answers: Vec::new(),
+            },
+            RemoteMessage::ApprovalDecision {
+                id: "apr-3".to_string(),
+                approve: true,
+                reason: None,
+                answers: vec!["SQLite".to_string()],
             },
             RemoteMessage::StartAgent {
                 workspace_id: "ws-1".to_string(),
@@ -2250,6 +2317,7 @@ mod tests {
             id: "a1".to_string(),
             approve: true,
             reason: None,
+            answers: Vec::new(),
         };
         let dv = serde_json::to_value(&decision).unwrap();
         assert_eq!(dv["type"], "approval_decision");

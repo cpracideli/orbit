@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 chrono.workspace = true
 directories.workspace = true
+orbit-api.workspace = true
 orbit-core.workspace = true
 orbit-host.workspace = true
 orbit-pty.workspace = true

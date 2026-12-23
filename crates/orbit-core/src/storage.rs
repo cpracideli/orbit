@@ -1921,6 +1921,7 @@ host = "-oProxyCommand=x"
             usage: crate::agent_costs::UsageSettings {
                 billing: crate::agent_costs::BillingPreference::Api,
                 read_status_line: false,
+                follow_agent: false,
             },
             environment: Default::default(),
             panels: PanelVisibility {

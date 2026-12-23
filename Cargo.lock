@@ -5142,6 +5142,7 @@ dependencies = [
  "chrono",
  "orbit-core",
  "orbit-pty",
+ "serde_json",
 ]
 
 [[package]]
@@ -5206,6 +5207,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "directories",
+ "orbit-api",
  "orbit-core",
  "orbit-host",
  "orbit-pty",

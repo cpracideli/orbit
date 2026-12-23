@@ -1,0 +1,379 @@
+//! Pedidos do Claude Code respondidos daqui: permissões, perguntas e planos aparecem num
+//! cartão no canto, na lista de agentes e no celular, com os botões para responder.
+//!
+//! Os avisos chegam pelos hooks do Claude ([`orbit_api::hooks`]) e entram na janela pela mesma
+//! porta da saída dos terminais. O diálogo do terminal continua valendo: a primeira resposta,
+//! de onde vier, resolve o pedido em todos os lugares.
+
+use orbit_api::hooks::{Answered, HookEvent, HookServer};
+use orbit_core::agent_hooks::{self, AskKind, Decision};
+use orbit_core::WaitReason;
+use orbit_host::approvals::{self, Approvals, AskId, PendingAsk};
+
+use iced::widget::column;
+
+use super::*;
+
+/// Opções de uma pergunta que viram botões no cartão; com mais do que isso, abre a aba.
+const MAX_CARD_OPTIONS: usize = 4;
+const MAX_CARD_LINES: usize = 6;
+const MAX_CARD_CHARS: usize = 400;
+
+#[derive(Default)]
+pub(super) struct ApprovalState {
+    /// Sobe quando a primeira aba do Claude abre.
+    server: Option<HookServer>,
+    /// Avisos ainda não vistos pela janela.
+    events: Arc<Mutex<Vec<HookEvent>>>,
+    pub(super) pending: Approvals,
+}
+
+/// Trecho do pedido que cabe no cartão.
+fn card_excerpt(ask: &agent_hooks::Ask) -> String {
+    let source = if ask.detail.is_empty() {
+        &ask.summary
+    } else {
+        &ask.detail
+    };
+    let mut lines: Vec<&str> = source.lines().take(MAX_CARD_LINES + 1).collect();
+    let more = lines.len() > MAX_CARD_LINES || source.chars().count() > MAX_CARD_CHARS;
+    lines.truncate(MAX_CARD_LINES);
+    let mut shown: String = lines.join("\n").chars().take(MAX_CARD_CHARS).collect();
+    if more {
+        shown.push('…');
+    }
+    shown
+}
+
+/// Opções que o cartão mostra como botões: só quando uma escolha responde ao pedido inteiro.
+fn card_options(ask: &agent_hooks::Ask) -> Option<&[agent_hooks::AskOption]> {
+    match ask.questions.as_slice() {
+        [one]
+            if !one.multi_select
+                && !one.options.is_empty()
+                && one.options.len() <= MAX_CARD_OPTIONS =>
+        {
+            Some(&one.options)
+        }
+        _ => None,
+    }
+}
+
+impl OrbitApp {
+    /// Acrescenta os hooks aos argumentos de uma aba do Claude e diz que variável ela precisa
+    /// no ambiente. Sem hooks (opção desligada, Claude antigo), tudo fica como estava.
+    pub(super) fn claude_hook_launch(
+        &mut self,
+        session_id: SessionId,
+        binary: &Path,
+        args: Vec<String>,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        if !self.config.usage.follow_agent
+            || !agent_hooks::claude_supports_hooks(self.storage.config_dir(), binary)
+        {
+            return (args, Vec::new());
+        }
+        if self.approvals.server.is_none() {
+            let events = Arc::clone(&self.approvals.events);
+            let wake = self.make_pty_waker();
+            self.approvals.server = HookServer::start(Arc::new(move |event| {
+                if let Ok(mut events) = events.lock() {
+                    events.push(event);
+                }
+                wake();
+            }))
+            .map_err(|err| eprintln!("orbit: agent hooks: {err}"))
+            .ok();
+        }
+        match &self.approvals.server {
+            Some(server) => (
+                agent_hooks::with_hooks(args, server.port(), session_id),
+                vec![(
+                    agent_hooks::TOKEN_ENV.to_string(),
+                    server.token().to_string(),
+                )],
+            ),
+            None => (args, Vec::new()),
+        }
+    }
+
+    /// Trata os avisos que chegaram e repassa os pedidos aos aparelhos conectados.
+    pub(super) fn drain_agent_hooks(&mut self) -> Task<Message> {
+        let events = match self.approvals.events.lock() {
+            Ok(mut events) => std::mem::take(&mut *events),
+            Err(_) => return Task::none(),
+        };
+        let mut messages = Vec::new();
+        for event in events {
+            messages.extend(self.apply_hook_event(event));
+        }
+        let devices = self.owner_devices();
+        Task::batch(messages.iter().flat_map(|message| {
+            devices.iter().map(|device| {
+                self.remote
+                    .send_task(device.clone(), message.clone())
+                    .map(Message::Remote)
+            })
+        }))
+    }
+
+    /// Aparelhos conectados que podem ver e responder pedidos: convidados não podem.
+    fn owner_devices(&self) -> Vec<String> {
+        self.remote
+            .proto
+            .connected_devices()
+            .iter()
+            .filter(|device| self.remote.guest_grant(device).is_none())
+            .cloned()
+            .collect()
+    }
+
+    fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
+        let now = Utc::now();
+        match event {
+            HookEvent::Prompt { session } => {
+                self.agent_trackers.get_mut(&session)?.on_prompt(now);
+                self.agent_status_changed(session);
+                None
+            }
+            HookEvent::Finished { session, message } => {
+                self.agent_trackers.get_mut(&session)?.on_finished(now);
+                self.agent_status_changed(session);
+                self.notify_agent_wait(session, WaitReason::Finished, message.as_deref());
+                None
+            }
+            HookEvent::Asked { id, session, ask } => {
+                let Some(tracker) = self.agent_trackers.get_mut(&session) else {
+                    if let Some(server) = &self.approvals.server {
+                        server.skip(id);
+                    }
+                    return None;
+                };
+                let reason = approvals::wait_reason(&ask);
+                tracker.on_ask(reason, now);
+                self.agent_status_changed(session);
+                self.notify_agent_wait(session, reason, Some(&ask.summary));
+                let pending = PendingAsk {
+                    id,
+                    session,
+                    ask,
+                    since: now,
+                };
+                let message =
+                    approvals::request_message(&pending, &self.session_tab_title(session));
+                self.approvals.pending.add(pending);
+                Some(message)
+            }
+            HookEvent::Settled { id } => {
+                let session = self.approvals.pending.remove(id)?.session;
+                if self.approvals.pending.first_of(session).is_none() {
+                    if let Some(tracker) = self.agent_trackers.get_mut(&session) {
+                        tracker.on_ask_resolved(now);
+                    }
+                    self.agent_status_changed(session);
+                }
+                Some(RemoteMessage::ApprovalResolved { id: id.to_string() })
+            }
+        }
+    }
+
+    fn agent_status_changed(&mut self, session: SessionId) {
+        let status = self.agent_status(session);
+        self.session_status
+            .insert(session, status.description().to_string());
+        self.api_publish_agent(session);
+    }
+
+    fn notify_agent_wait(&mut self, session: SessionId, reason: WaitReason, detail: Option<&str>) {
+        let enabled = self.config.notify_agent_events && !self.session_in_view(session);
+        let title = self.session_tab_title(session);
+        let body = match detail {
+            Some(detail) => format!("{title} · {}", truncate_single_line(detail, 120)),
+            None => title,
+        };
+        if let Some(notification) =
+            self.notifier
+                .agent_wait(enabled, session, reason, body, Instant::now())
+        {
+            crate::notify::deliver(notification);
+        }
+    }
+
+    /// Entrega a resposta ao agente. O pedido some da tela quando o ouvinte confirma.
+    pub(super) fn decide_ask(&mut self, id: AskId, decision: &Decision) -> bool {
+        self.approvals
+            .server
+            .as_ref()
+            .is_some_and(|server| server.answer(id, decision) == Answered::Sent)
+    }
+
+    /// Pedidos em aberto, para um aparelho que acabou de conectar.
+    pub(super) fn pending_ask_messages(&self) -> Vec<RemoteMessage> {
+        self.approvals
+            .pending
+            .iter()
+            .map(|p| approvals::request_message(p, &self.session_tab_title(p.session)))
+            .collect()
+    }
+
+    /// Cartão de um pedido: o que o agente quer fazer e os botões para responder.
+    pub(super) fn view_ask_card<'a>(
+        &'a self,
+        pending: &'a PendingAsk,
+        title: String,
+        workspace: Option<String>,
+    ) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        let ask = &pending.ask;
+        let label = |value: String| {
+            text(value)
+                .size(theme::type_scale::META)
+                .font(tokens.font_medium())
+        };
+        let wants = agent_hooks::wants(ask);
+        let subtitle = match workspace {
+            Some(name) => format!("{wants} · {name}"),
+            None => wants,
+        };
+        let icon = self
+            .session_active_agent(pending.session)
+            .map_or(Icon::Agent, icons::agent_icon);
+        let header = row![
+            container(icons::icon(icon, 16.0, tokens.warning))
+                .center_x(Length::Fixed(32.0))
+                .center_y(Length::Fixed(32.0))
+                .style(theme::notice_card_badge),
+            column![
+                text(truncate_single_line(&title, 34))
+                    .size(theme::type_scale::BODY)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_primary)
+                    .wrapping(Wrapping::None),
+                text(truncate_single_line(&subtitle, 48))
+                    .size(theme::type_scale::META)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
+                .padding([5, 5])
+                .style(theme::icon_ghost_button)
+                .on_press(Message::DismissAgentNotification(pending.session)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let excerpt = text(card_excerpt(ask))
+            .size(theme::type_scale::META)
+            .color(tokens.text_primary);
+        let excerpt: Element<'a, Message> = if ask.kind == AskKind::Tool {
+            container(excerpt.font(crate::terminal::FONT_REGULAR))
+                .padding([8, 10])
+                .width(Length::Fill)
+                .style(theme::settings_section_card)
+                .into()
+        } else {
+            excerpt.font(tokens.font_regular()).into()
+        };
+
+        let open = |name: &str| {
+            button(label(name.to_string()))
+                .padding([5, 12])
+                .style(theme::secondary_button)
+                .on_press(Message::FocusAgentNotification(pending.session))
+        };
+        let decide = |decision| Message::DecideAsk(pending.id, decision);
+        let mut body = column![header, excerpt].spacing(10);
+        if ask.kind != AskKind::Question {
+            let allow = if ask.kind == AskKind::Plan {
+                tr("Aprovar")
+            } else {
+                tr("Permitir")
+            };
+            body = body.push(
+                row![
+                    open(tr("Abrir")),
+                    horizontal_space(),
+                    button(label(tr("Negar").to_string()))
+                        .padding([5, 12])
+                        .style(theme::secondary_button)
+                        .on_press(decide(Decision::Deny(None))),
+                    button(label(allow.to_string()))
+                        .padding([5, 12])
+                        .style(theme::primary_button)
+                        .on_press(decide(Decision::Allow)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        } else if let Some(options) = card_options(ask) {
+            for option in options {
+                body = body.push(
+                    button(label(option.label.clone()))
+                        .padding([6, 12])
+                        .width(Length::Fill)
+                        .style(theme::secondary_button)
+                        .on_press(decide(Decision::Answer(vec![option.label.clone()]))),
+                );
+            }
+        } else {
+            body = body.push(row![horizontal_space(), open(tr("Responder na aba"))]);
+        }
+        container(body)
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(theme::notice_card)
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn ask(tool: &str, input: Value) -> agent_hooks::Ask {
+        let body = json!({"hook_event_name": "PermissionRequest", "tool_name": tool,
+                          "tool_input": input});
+        match agent_hooks::parse(&body) {
+            Some(agent_hooks::Signal::Ask(ask)) => *ask,
+            other => panic!("esperava um pedido, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_card_shows_only_the_start_of_a_long_request() {
+        assert_eq!(
+            card_excerpt(&ask("Bash", json!({"command": "npm test"}))),
+            "npm test"
+        );
+        let long = (1..=20).map(|n| n.to_string()).collect::<Vec<_>>();
+        let shown = card_excerpt(&ask("Bash", json!({"command": long.join("\n")})));
+        assert_eq!(shown, "1\n2\n3\n4\n5\n6…");
+        let wide = card_excerpt(&ask("Bash", json!({"command": "x".repeat(1_000)})));
+        assert_eq!(wide.chars().count(), MAX_CARD_CHARS + 1);
+    }
+
+    #[test]
+    fn only_a_single_choice_becomes_buttons() {
+        let options = |n: usize| -> Vec<Value> {
+            (0..n).map(|i| json!({"label": format!("o{i}")})).collect()
+        };
+        let question = |n: usize, multi: bool| json!({"question": "Qual?", "multiSelect": multi, "options": options(n)});
+        let one = ask(
+            "AskUserQuestion",
+            json!({"questions": [question(3, false)]}),
+        );
+        assert_eq!(card_options(&one).map(<[_]>::len), Some(3));
+        for other in [
+            json!([question(3, true)]),
+            json!([question(MAX_CARD_OPTIONS + 1, false)]),
+            json!([question(0, false)]),
+            json!([question(2, false), question(2, false)]),
+        ] {
+            assert!(card_options(&ask("AskUserQuestion", json!({ "questions": other }))).is_none());
+        }
+    }
+}

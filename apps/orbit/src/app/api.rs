@@ -278,6 +278,18 @@ fn check_command(command: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Por que o agente espera, quando ele mesmo contou.
+fn wait_reason_id(reason: orbit_core::WaitReason) -> Option<&'static str> {
+    use orbit_core::WaitReason;
+    match reason {
+        WaitReason::Quiet => None,
+        WaitReason::Permission => Some("permission"),
+        WaitReason::Question => Some("answer"),
+        WaitReason::Plan => Some("plan_approval"),
+        WaitReason::Finished => Some("next_task"),
+    }
+}
+
 fn agent_status_id(status: AgentStatus) -> &'static str {
     match status {
         AgentStatus::Running => "working",
@@ -772,6 +784,9 @@ impl OrbitApp {
                 .unwrap_or_else(|| "agent".to_string());
             out["agent"] = json!(name);
             out["agent_status"] = json!(agent_status_id(tracker.status()));
+            if let Some(reason) = wait_reason_id(tracker.wait_reason()) {
+                out["agent_waits_for"] = json!(reason);
+            }
         }
         if let Some(prompt) = self.session_credential_prompt(sid) {
             out["asks_for"] = json!(credential_id(prompt.kind));
