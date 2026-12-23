@@ -11,6 +11,8 @@ pub mod wire;
 pub mod desktop;
 #[cfg(feature = "client")]
 pub mod device;
+#[cfg(feature = "client")]
+mod link;
 
 pub use crypto::{
     compute_auth_proof, compute_pairing_proof, decode_key_b64, derive_identity_id, encode_key_b64,
