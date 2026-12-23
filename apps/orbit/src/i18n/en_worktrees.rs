@@ -48,4 +48,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Worktree removida. A branch {branch} ficou, com os commits dela.", "Worktree removed. The branch {branch} stays, with its commits."),
     ("Faça commit do que está pronto nesta worktree, com uma mensagem que explique a mudança. Não inclua arquivos temporários.", "Commit what is ready in this worktree, with a message that explains the change. Leave temporary files out."),
     ("Os testes do PR #{n} falharam: {names}. Veja o motivo com `gh pr checks {n}`, corrija, faça commit e push.", "The checks on PR #{n} failed: {names}. See why with `gh pr checks {n}`, fix it, commit and push."),
+    ("{names} e mais {n}", "{names} and {n} more"),
+    ("Os testes do PR #{n} passaram", "The checks of PR #{n} passed"),
+    ("Os testes do PR #{n} falharam", "The checks of PR #{n} failed"),
+    ("Ver no GitHub", "View on GitHub"),
+    ("Notificar testes de PR", "Notify PR checks"),
+    ("Aviso quando os testes dos seus PRs terminam, para as pastas e worktrees dos projetos abertos. Usa o GitHub CLI (gh).", "A notice when the checks of your PRs finish, for the folders and worktrees of the open projects. Uses the GitHub CLI (gh)."),
 ];
