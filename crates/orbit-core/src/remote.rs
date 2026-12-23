@@ -587,6 +587,9 @@ pub enum RemoteMessage {
     GitStatusResult {
         workspace_id: String,
         is_repo: bool,
+        /// Folder the paths start from; it is not always the project's folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1169,6 +1172,7 @@ pub fn git_workspace_status(cwd: &Path, workspace_id: String) -> RemoteMessage {
             return RemoteMessage::GitStatusResult {
                 workspace_id,
                 is_repo: false,
+                root: None,
                 branch: None,
                 upstream: None,
                 ahead: 0,
@@ -1228,6 +1232,7 @@ pub fn git_workspace_status(cwd: &Path, workspace_id: String) -> RemoteMessage {
     RemoteMessage::GitStatusResult {
         workspace_id,
         is_repo: true,
+        root: Some(root.display().to_string()),
         branch,
         upstream: status.branch.upstream,
         ahead: status.branch.ahead,
@@ -3011,6 +3016,7 @@ mod tests {
 
         let RemoteMessage::GitStatusResult {
             is_repo,
+            root,
             branch,
             unstaged,
             untracked,
@@ -3021,6 +3027,8 @@ mod tests {
             panic!("expected GitStatusResult");
         };
         assert!(is_repo);
+        let root = PathBuf::from(root.expect("paths start somewhere"));
+        assert_eq!(root.canonicalize().unwrap(), base.canonicalize().unwrap());
         assert_eq!(branch.as_deref(), Some("main"));
         assert_eq!(unstaged.len(), 1);
         assert_eq!(unstaged[0].path, "README.md");
