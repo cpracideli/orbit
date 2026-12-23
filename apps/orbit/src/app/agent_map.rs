@@ -48,9 +48,16 @@ pub(super) struct AgentMapState {
     only: Option<WorkspaceId>,
     /// Para quem é o pedido que está sendo escrito. Um campo só, fora da lista: os cartões mudam
     /// de lugar, e o que se digita não pode ir parar em outro agente.
-    reply: Option<(SessionId, String)>,
+    reply: Option<Reply>,
     work: HashMap<SessionId, Work>,
     reading: bool,
+}
+
+struct Reply {
+    to: SessionId,
+    text: String,
+    /// Por que o texto não saiu, na última tentativa.
+    refused: Option<String>,
 }
 
 /// O que um agente está fazendo, lido da conversa dele.
@@ -201,7 +208,6 @@ impl OrbitApp {
     /// Abre a aba da Órbita, ou a traz para a frente.
     pub(super) fn open_agent_map(&mut self) -> Task<Message> {
         self.agent_inbox_open = false;
-        self.settings_open = false;
         self.remote_tabs.active = None;
         // Ela é uma só para todos os projetos: a que ficou aberta em outro sai de lá.
         let active = self.active_workspace;
@@ -245,13 +251,21 @@ impl OrbitApp {
             }
             Msg::Write(sid) => {
                 // Trocar de agente no meio do texto leva o texto junto.
-                let text = self.agent_map.reply.take().map_or(String::new(), |r| r.1);
-                self.agent_map.reply = Some((sid, text));
+                self.agent_map.reply = Some(Reply {
+                    to: sid,
+                    text: self
+                        .agent_map
+                        .reply
+                        .take()
+                        .map_or(String::new(), |r| r.text),
+                    refused: None,
+                });
                 return text_input::focus(text_input::Id::new(REPLY_INPUT));
             }
             Msg::Input(value) => {
-                if let Some((_, text)) = self.agent_map.reply.as_mut() {
-                    *text = value;
+                if let Some(reply) = self.agent_map.reply.as_mut() {
+                    reply.text = value;
+                    reply.refused = None;
                 }
             }
             Msg::Send => return self.send_from_map(),
@@ -269,44 +283,52 @@ impl OrbitApp {
     }
 
     /// Manda o texto ao agente escolhido. Se ele não pode receber agora, o texto fica no campo e
-    /// a tela diz por quê.
+    /// a linha de cima diz por quê.
     fn send_from_map(&mut self) -> Task<Message> {
-        let Some((sid, text)) = self.agent_map.reply.clone() else {
+        let Some(reply) = self.agent_map.reply.take() else {
             return Task::none();
         };
-        let text = text.trim();
+        let text = reply.text.trim();
         if text.is_empty() {
+            self.agent_map.reply = Some(reply);
             return Task::none();
         }
+        self.check_draft(reply.to);
+        match self.map_refusal(reply.to) {
+            Some(why) => {
+                self.agent_map.reply = Some(Reply {
+                    refused: Some(why),
+                    ..reply
+                });
+                Task::none()
+            }
+            None => self.submit_to_agent(reply.to, text),
+        }
+    }
+
+    /// O que impede o agente de receber um pedido agora, por extenso.
+    fn map_refusal(&self, sid: SessionId) -> Option<String> {
         let name = self.session_tab_title(sid);
-        if self
+        let name: [(&str, &dyn std::fmt::Display); 1] = [("name", &name)];
+        let gone = self
             .agent_trackers
             .get(&sid)
-            .is_none_or(|t| t.status().is_exited())
-        {
-            self.block_notice = Some(trf("{name} já encerrou.", &[("name", &name)]));
-            return Task::none();
+            .is_none_or(|t| t.status().is_exited());
+        if gone {
+            return Some(trf("{name} já encerrou.", &name));
         }
-        self.check_draft(sid);
-        if let Some(hold) = self.agent_hold(sid) {
-            let name: [(&str, &dyn std::fmt::Display); 1] = [("name", &name)];
-            self.block_notice = Some(match hold {
-                Hold::Asking => trf("{name} espera uma resposta sua.", &name),
-                Hold::Draft => trf(
-                    "{name} tem um texto digitado e não enviado na aba. Envie ou apague antes.",
-                    &name,
-                ),
-                Hold::UsageLimit(_) => trf("{name} está parado no limite de uso.", &name),
-                Hold::Working => trf(
-                    "{name} ainda está ocupado. Espere um instante e mande de novo.",
-                    &name,
-                ),
-            });
-            return Task::none();
-        }
-        let task = self.submit_to_agent(sid, text);
-        self.agent_map.reply = None;
-        task
+        Some(match self.agent_hold(sid)? {
+            Hold::Asking => trf("{name} espera uma resposta sua.", &name),
+            Hold::Draft => trf(
+                "{name} tem um texto digitado e não enviado na aba. Envie ou apague antes.",
+                &name,
+            ),
+            Hold::UsageLimit(_) => trf("{name} está parado no limite de uso.", &name),
+            Hold::Working => trf(
+                "{name} ainda está ocupado. Espere um instante e mande de novo.",
+                &name,
+            ),
+        })
     }
 
     /// Lê, numa thread, o que os agentes do Claude que estão trabalhando fizeram desde a última
@@ -318,7 +340,7 @@ impl OrbitApp {
             .agent_map
             .reply
             .as_ref()
-            .is_some_and(|(sid, _)| !open.contains(sid))
+            .is_some_and(|reply| !open.contains(&reply.to))
         {
             self.agent_map.reply = None;
         }
@@ -753,20 +775,27 @@ impl OrbitApp {
     /// O campo do próximo pedido, preso embaixo da lista, com o nome de quem vai receber.
     fn view_map_reply(&self) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
-        let (sid, value) = self.agent_map.reply.as_ref()?;
-        let name = truncate_single_line(&self.session_tab_title(*sid), 48);
+        let reply = self.agent_map.reply.as_ref()?;
+        let value = reply.text.as_str();
+        let name = truncate_single_line(&self.session_tab_title(reply.to), 48);
+        let (line, color) = match &reply.refused {
+            Some(why) => (why.clone(), tokens.warning),
+            None => (
+                trf("Para {name}", &[("name", &name)]),
+                tokens.text_secondary,
+            ),
+        };
         Some(
             column![
                 horizontal_rule(1).style(theme::hairline_rule),
                 container(
                     column![
                         row![
-                            ui_text(trf("Para {name}", &[("name", &name)]), tokens)
+                            ui_text(line, tokens)
                                 .size(type_scale::META)
                                 .font(tokens.font_medium())
-                                .color(tokens.text_secondary)
-                                .wrapping(Wrapping::None),
-                            horizontal_space(),
+                                .color(color)
+                                .width(Length::Fill),
                             flow_icon_button(
                                 Icon::Close,
                                 tr("Fechar"),
