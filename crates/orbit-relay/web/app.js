@@ -30,6 +30,7 @@ import {
   computeTerminalSize,
   connectionLabel,
   extractPairingUrl,
+  fitsRelayFrame,
   flattenSessions,
   formatBytes,
   formatCompactCount,
@@ -39,6 +40,7 @@ import {
   groupByProject,
   hasCapability,
   highlightCodeLine,
+  inputChunks,
   isWideViewport,
   layoutGraph,
   normalizeAccent,
@@ -414,6 +416,12 @@ function socketMessage(socket, message) {
 function sendApp(message) {
   if (!state.session || !state.desktop || !state.socket) {
     setError("Conecte um Orbit desktop antes de enviar comandos.");
+    return;
+  }
+  if (!fitsRelayFrame(message)) {
+    // The relay closes the connection of whoever sends a frame over its limit.
+    state.noteSaving = false;
+    setError("Texto grande demais para enviar pelo celular.");
     return;
   }
   const ciphertext = state.session.encryptMessage(message);
@@ -1227,7 +1235,7 @@ function mountXtermIntoHost() {
     xtermCtrl.fit = fit;
     term.onData((data) => {
       if (readOnly() || !connected() || state.activeSession !== targetSession) return;
-      sendApp({ type: "input", session_id: targetSession, data });
+      sendInput(targetSession, data);
     });
     if (xtermCtrl.pending) term.write(xtermCtrl.pending);
     try {
@@ -1278,13 +1286,18 @@ function queueTerminalRender() {
   });
 }
 
+// The desktop refuses more than 64 KiB in one message, so a long paste goes in parts.
+function sendInput(sessionId, text) {
+  for (const data of inputChunks(text)) sendApp({ type: "input", session_id: sessionId, data });
+}
+
 function sendTerminalText(text) {
   const sessionId = state.activeSession;
   if (!sessionId || !text) return;
   // Text and Enter go as separate writes: TUIs in raw mode (e.g. Claude Code)
   // treat a single chunk ending in "\n" as a paste and never submit it, and
   // Enter is "\r" there, not "\n".
-  sendApp({ type: "input", session_id: sessionId, data: text });
+  sendInput(sessionId, text);
   setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), 60);
 }
 
@@ -1677,9 +1690,9 @@ function renderProjectNotes() {
       <div class="diff-head">
         <button class="crumb-btn" data-action="note-close" style="color:var(--accent)">← Notas</button>
         <span class="crumb-btn cur" style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(note.title)}</span>
-        <button class="text-button accent" style="margin-left:auto;min-height:32px;padding:0 8px" data-action="note-edit-start">Editar</button>
+        ${note.truncated ? "" : `<button class="text-button accent" style="margin-left:auto;min-height:32px;padding:0 8px" data-action="note-edit-start">Editar</button>`}
       </div>
-      ${note.truncated ? '<p class="push-hint" style="margin:0 2px 8px">Nota truncada em 256 KB.</p>' : ""}
+      ${note.truncated ? '<p class="push-hint" style="margin:0 2px 8px">Nota grande: só o começo aparece aqui. Para editar, abra no Orbit do computador.</p>' : ""}
       <article class="note-card">${renderNoteMarkdown(note.content)}</article>
     </section>`;
   }
@@ -3267,7 +3280,7 @@ function bindEvents() {
   });
   app.querySelectorAll('[data-action="note-edit-start"]').forEach((button) => {
     button.addEventListener("click", () => {
-      if (!state.noteOpen) return;
+      if (!state.noteOpen || state.noteOpen.truncated) return;
       state.noteEditDraft = state.noteOpen.content;
       state.noteEditing = true;
       render();

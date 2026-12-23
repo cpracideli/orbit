@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
-use orbit_core::remote::RemoteMessage;
+use orbit_core::remote::{fit_remote_message, RemoteMessage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -362,7 +362,7 @@ async fn desktop_loop(
                     }
                     DesktopCommand::Send { device_id, message, reply } => {
                         let result = match sessions.get_mut(&device_id) {
-                            Some(session) => match session.encrypt_message(&message) {
+                            Some(session) => match session.encrypt_message(&fit_remote_message(message)) {
                                 Ok(ciphertext) => {
                                     let env = RelayEnvelope {
                                         from: identity.id().to_string(),

@@ -683,3 +683,27 @@ export function orbitXtermTheme(accent = ORBIT_ACCENTS[0], light = false) {
     brightWhite: "#F8F9FB",
   };
 }
+
+// Same limit as `MAX_REMOTE_MESSAGE_BYTES` in orbit-core: encrypted and in base64 the message
+// still has to fit the relay's 256 KiB frame.
+export const MAX_REMOTE_MESSAGE_BYTES = 180 * 1024;
+
+export function fitsRelayFrame(message) {
+  const json = JSON.stringify(message);
+  return json.length <= MAX_REMOTE_MESSAGE_BYTES
+    && new TextEncoder().encode(json).length <= MAX_REMOTE_MESSAGE_BYTES;
+}
+
+/** Splits terminal input in parts of up to `max` UTF-16 units, never in the middle of a character. */
+export function inputChunks(text, max = 16000) {
+  const chunks = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(start + max, text.length);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && end - start > 1 && last >= 0xd800 && last <= 0xdbff) end -= 1;
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
+}

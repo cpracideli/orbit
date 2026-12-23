@@ -20,6 +20,7 @@ import {
   cleanDesktopName,
   connectionLabel,
   extractPairingUrl,
+  fitsRelayFrame,
   flattenSessions,
   folderName,
   formatBytes,
@@ -30,6 +31,7 @@ import {
   gitStatusTone,
   groupByProject,
   highlightCodeLine,
+  inputChunks,
   layoutGraph,
   normalizeAccent,
   normalizeSnippets,
@@ -427,4 +429,20 @@ test("xterm theme follows the accent and the light/dark mode", () => {
       assert.match(theme[key], /^#[0-9A-F]{6}$/i);
     }
   }
+});
+
+test("a long paste goes in parts and keeps every character", () => {
+  assert.deepEqual(inputChunks(""), []);
+  assert.deepEqual(inputChunks("abc"), ["abc"]);
+  assert.deepEqual(inputChunks("ab🙂cd", 3), ["ab", "🙂c", "d"]);
+  const long = "linha com acentuação 🙂\n".repeat(9000);
+  const parts = inputChunks(long);
+  assert.equal(parts.join(""), long);
+  for (const part of parts) assert.ok(new TextEncoder().encode(part).length <= 64 * 1024);
+});
+
+test("a message over the relay frame is caught before it is sent", () => {
+  assert.ok(fitsRelayFrame({ type: "save_note", content: "x".repeat(100_000) }));
+  assert.ok(!fitsRelayFrame({ type: "save_note", content: "x".repeat(200_000) }));
+  assert.ok(!fitsRelayFrame({ type: "save_note", content: "é".repeat(100_000) }));
 });
