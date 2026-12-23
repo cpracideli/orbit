@@ -6,7 +6,7 @@ const ok = (name, c, extra) => { n++; if (!c) fails++; console.log((c ? 'ok   ' 
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 const env = { ...process.env, HOME: '/tmp/home', ANTHROPIC_BASE_URL: 'http://127.0.0.1:8899', ANTHROPIC_API_KEY: 'fake-key-for-local-mock', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1' };
 fs.mkdirSync('/tmp/srv', { recursive: true }); fs.mkdirSync('/tmp/home/.claude', { recursive: true });
-fs.writeFileSync('/tmp/home/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, hasSeenAutoDefaultNudge: true, theme: 'dark', customApiKeyResponses: { approved: ['fake-key-for-local-mock'.slice(-20)], rejected: [] }, projects: { '/tmp/loja': { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }));
+fs.writeFileSync('/tmp/home/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, hasSeenAutoDefaultNudge: true, theme: 'dark', customApiKeyResponses: { approved: ['fake-key-for-local-mock'.slice(-20)], rejected: [] }, projects: { '/tmp/loja': { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true }, '/tmp/cofre': { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }));
 fs.writeFileSync('/tmp/srv/config.toml', `relay_url = "http://127.0.0.1:8787"\nserver_name = "Servidor teste"\nallowed_roots = ["/tmp"]\nvaults = ["/tmp/cofre"]\n[[workspace]]\nname = "Loja"\npath = "/tmp/loja"\nlinked_vaults = ["/tmp/cofre"]\n`, { mode: 0o600 });
 const log = fs.openSync(OUT + '/remote.log', 'a');
 const kids = [spawn(relay, [], { env: { ...process.env, ORBIT_RELAY_BIND: '127.0.0.1:8787', ORBIT_RELAY_PUBLIC_URL: 'http://localhost:8787', ORBIT_RELAY_WEB_DIR: web }, stdio: ['ignore', log, log] })];
@@ -25,6 +25,7 @@ const tap = async (sel, name, ms = 900) => { try { await pg.click(sel, { timeout
 globalThis.tap = tap;
 const btn = (t) => `button:has-text("${t}")`;
 fs.writeFileSync('/tmp/home/.claude/settings.json', JSON.stringify({ permissions: { defaultMode: 'default' } }));
+process.on('uncaughtException', async (e) => { console.log('CRASH', e.message.split('\n').slice(0, 3).join(' ')); await shot(pg, '99-crash').catch(() => {}); console.log((await text().catch(() => '')).slice(-900)); process.exit(0); });
 const text = () => pg.innerText('body'); const until = async (f, s = 20) => { const e = Date.now() + s * 1000; while (Date.now() < e) { if (await f()) return true; await wait(250); } return false; };
 const start1 = async (prompt) => { await pg.click('.tab-item[data-screen="home"]').catch(() => {}); await wait(300); await pg.click('.tab-item[data-screen="new-agent"]'); await wait(500); await pg.fill('#agent-prompt', prompt); await pg.click('button[type="submit"]:has-text("Iniciar agente")'); };
 await start1('RUN pelo celular'); ok('permission sheet shows the command', await until(async () => /quer rodar um comando/.test(await text()) && /touch \/tmp\/lab-proof/.test(await text())), (await text()).slice(-800)); await wait(400); await shot(pg, '02-permissao');
