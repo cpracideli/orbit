@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.87.0] - 2026-12-23
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- **Skills e agentes**: uma tela com o que o Claude Code, Codex, Gemini e Antigravity leem do projeto e da sua pasta de usuário, para criar, editar no Orbit e mandar para a lixeira. Servidores MCP e hooks aparecem sem nenhum valor. Detalhes em [docs/LIBRARY.md](docs/LIBRARY.md).
+- **Skills no celular**: listar, ler, criar, editar e apagar, do computador ou do Orbit Server.
+- Celular: fechar um terminal do computador e teclas Shift Tab, esquerda e direita.
+- **Lateral por projeto**: quantos agentes esperam você, terminaram ou estão rodando.
+
+### Changed
+- Pedidos de Read, Glob e Grep mostram o arquivo ou a busca numa linha.
+- Saída só é recolhida quando esconde três linhas ou mais.
+
+### Fixed
+- Blocos de comando, imagens e busca acompanham o texto quando o terminal muda de tamanho, sem perder o histórico.
+- Textos de uma linha terminam em reticências em vez de quebrar letra a letra.
+- Celular: o agente aberto com um pedido agora começa sozinho, e uma nota que mudou não é gravada por cima.
+- Compartilhar aba por link volta a copiar o link.
+- Linux: a lista de processos não conta cada thread como um processo.
+
 ## [0.86.0] - 2026-12-23
 
 ### Added

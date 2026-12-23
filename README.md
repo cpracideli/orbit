@@ -112,9 +112,10 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Answer your agents from anywhere**: when Claude Code asks for permission, asks a question or wants a plan approved, the whole request shows up on a card, in the agent list and on your paired phones. The first answer wins. Other agents get a card that says they are waiting.
 - **Request queue**: write what comes next and each free agent takes the next request. It waits for open questions and for the Claude Code usage limit to reset. See [docs/QUEUE.md](docs/QUEUE.md).
 - **Undo a request**: take the files back to how they were before one request to an agent, including changes made by commands. Later edits stay, and Git history is not touched. See [docs/UNDO.md](docs/UNDO.md).
-- **Know who needs you**: agent tabs are named after the conversation, finished agents are listed apart from the ones waiting for you, and `Ctrl+Shift+J` jumps to the next one waiting.
+- **Know who needs you**: agent tabs are named after the conversation, finished agents are listed apart from the ones waiting for you, and `Ctrl+Shift+J` jumps to the next one waiting. The sidebar counts the agents of each project.
 - **The same task in several agents**: send one task to 2 to 5 agents, each in its own worktree, compare the results and bring one into your project. See [docs/SAME-TASK.md](docs/SAME-TASK.md).
 - **Past conversations**: search the Claude Code, Codex, Gemini and Antigravity conversations on this computer and resume one in a tab. See [docs/CONVERSATIONS.md](docs/CONVERSATIONS.md).
+- **Skills and agents**: one screen with the skills, subagents, commands and instructions that Claude Code, Codex, Gemini and Antigravity read from your project and home folder, to create, edit and trash them, also from your phone. MCP servers and hooks are view only. See [docs/LIBRARY.md](docs/LIBRARY.md).
 - **Ready-to-run worktrees**: a new worktree gets your local files (`.env` and friends) and runs the setup command you choose for the project. One screen shows the pull request and checks of each worktree and cleans it up, and Orbit tells you when the checks finish. See [docs/WORKTREES.md](docs/WORKTREES.md).
 - **Spend warning**: set an amount in dollars and Orbit warns before an agent tab goes over it. See [docs/COSTS.md](docs/COSTS.md).
 - **Live run flow** (`Ctrl+Shift+L`) for Claude tabs: the request, its tools, subagents and reply as a tree you can zoom, filter and open step by step, read live from the local transcript.
@@ -373,6 +374,7 @@ orbit/
 │   ├── COSTS.md                # Agent costs and the spend warning
 │   ├── I18N.md                 # Interface language configuration and coverage
 │   ├── images/                 # Screenshots used in this README and the docs
+│   ├── LIBRARY.md              # Skills, agents and instructions screen
 │   ├── QUEUE.md                # Request queue for agents, on the desktop and on Orbit Server
 │   ├── release-key.asc         # Public GPG key for verifying releases
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
