@@ -75,6 +75,8 @@ pub mod capabilities {
     /// Host sends notifications to the phone's push service by itself
     /// ([`super::RemoteMessage::SetPush`]).
     pub const PUSH: &str = "push";
+    /// Host has a queue of requests for its agents ([`super::RemoteMessage::WatchQueue`]).
+    pub const QUEUE: &str = "queue";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -93,6 +95,18 @@ pub mod error_codes {
     pub const INTERNAL_ERROR: &str = "internal_error";
     /// O aparelho entrou por um link de compartilhamento: só lê uma aba.
     pub const READ_ONLY: &str = "read_only";
+}
+
+/// Why a [`RemoteMessage::QueueAdd`] was refused.
+pub mod queue_errors {
+    /// The project is not open on the computer anymore.
+    pub const WORKSPACE: &str = "workspace";
+    /// The chosen tab was closed or has no agent.
+    pub const TARGET: &str = "target";
+    /// The text is empty.
+    pub const EMPTY: &str = "empty";
+    /// This host has no queue.
+    pub const UNSUPPORTED: &str = "unsupported";
 }
 
 /// Reasons carried by [`RemoteMessage::UploadFailed`].
@@ -283,6 +297,42 @@ impl std::fmt::Debug for RemotePushTarget {
     }
 }
 
+/// A request in the agents' queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteQueueTask {
+    pub id: u64,
+    pub workspace_id: String,
+    pub text: String,
+    /// The text was cut to fit one relay frame.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    /// Tab the person picked; `None` is the first free agent of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// `"waiting"`, `"running"` or `"done"`.
+    pub state: String,
+    /// Tab the request went to, when it is running or done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+}
+
+/// An open agent that can take requests from the queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteQueueAgent {
+    pub session_id: String,
+    pub workspace_id: String,
+    pub title: String,
+    /// Why it can't take a request right now: `"working"`, `"asking"` (waits for the person) or
+    /// `"draft"` (text typed and not sent). Clients read an unknown value as `"working"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+}
+
 /// O que o agente quer, por extenso, num [`RemoteMessage::ApprovalRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteAsk {
@@ -428,6 +478,39 @@ pub enum RemoteMessage {
     },
     /// Reply to [`RemoteMessage::SetPush`]: whether notifications are on for this phone.
     PushSet { active: bool },
+    /// Asks for the agents' queue: the host answers with [`RemoteMessage::QueueState`] and sends
+    /// it again whenever something changes, until the client disconnects.
+    WatchQueue,
+    /// The whole queue, of every open project.
+    QueueState {
+        #[serde(default)]
+        tasks: Vec<RemoteQueueTask>,
+        /// `"asked"`, `"restored"` (Orbit was reopened) or `"interrupted"` (an agent stopped
+        /// halfway); `None` while the queue is running.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pause: Option<String>,
+        #[serde(default)]
+        agents: Vec<RemoteQueueAgent>,
+    },
+    /// Puts a request at the end of the queue. The client picks `request_id` and repeats it when
+    /// it sends the same request again, so a double tap or a dropped connection adds only one.
+    QueueAdd {
+        request_id: String,
+        workspace_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+    },
+    /// Reply to [`RemoteMessage::QueueAdd`]; `error` is one of [`queue_errors`].
+    QueueAdded {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Takes a request that is still waiting out of the queue.
+    QueueRemove { id: u64 },
+    /// Pauses or resumes the queue.
+    QueuePause { paused: bool },
     /// One piece of a file going from the phone to the host. The host picks the folder and the
     /// final name; `name` is only a hint. A piece whose `offset` is not what the host has so
     /// far is ignored and answered with the current [`RemoteMessage::UploadProgress`], so an
@@ -722,6 +805,8 @@ pub struct RemoteDirEntry {
     pub git_status: Option<String>,
 }
 
+/// Requests of the queue sent to a client.
+pub const MAX_REMOTE_QUEUE: usize = 200;
 /// Maximum number of entries returned in a single [`RemoteMessage::DirListing`].
 pub const MAX_REMOTE_DIR_ENTRIES: usize = 300;
 /// Maximum number of bytes read for a single [`RemoteMessage::FileContent`].
@@ -792,6 +877,12 @@ pub fn fit_remote_message(mut message: RemoteMessage) -> RemoteMessage {
             }
             *truncated |= keep < lines.len();
             lines.truncate(keep);
+        }
+        RemoteMessage::QueueState { tasks, .. } => {
+            let share = MAX_REMOTE_TEXT_JSON / 2 / tasks.len().max(1);
+            for task in tasks {
+                task.truncated |= truncate_json_text(&mut task.text, share);
+            }
         }
         _ => {}
     }
@@ -2276,6 +2367,33 @@ impl CreditWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huge_queue_still_fits_and_says_what_was_cut() {
+        let task = |id, text: String| RemoteQueueTask {
+            id,
+            workspace_id: "w".into(),
+            text,
+            truncated: false,
+            target: None,
+            state: "waiting".into(),
+            session_id: None,
+            started_at: None,
+            finished_at: None,
+        };
+        let state = RemoteMessage::QueueState {
+            tasks: vec![task(1, "\n".repeat(200_000)), task(2, "curto".into())],
+            pause: None,
+            agents: Vec::new(),
+        };
+        let fitted = fit_remote_message(state);
+        assert!(serde_json::to_vec(&fitted).unwrap().len() <= MAX_REMOTE_MESSAGE_BYTES);
+        let RemoteMessage::QueueState { tasks, .. } = fitted else {
+            panic!("not a queue");
+        };
+        assert!(tasks[0].truncated && !tasks[1].truncated);
+        assert_eq!(tasks[1].text, "curto");
+    }
 
     #[test]
     fn serde_round_trip_all_remote_messages() {

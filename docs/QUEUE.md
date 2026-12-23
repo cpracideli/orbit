@@ -14,6 +14,21 @@ um agente do projeto termina o que estava fazendo.
 Na lista dá para mudar a ordem, editar e apagar o que ainda não saiu. O que está rodando e o que
 terminou mostram em que aba e por quanto tempo.
 
+## Pelo celular
+
+Na tela do projeto, abaixo das abas abertas, o app do celular mostra a mesma fila: o que está
+rodando, o que espera e o que terminou. Dá para pôr um pedido, escolher o agente, tirar um que
+ainda não saiu, pausar e retomar. Na tela larga do navegador ela fica no painel **Fila**. Mudar a
+ordem e editar continuam só no computador.
+
+- Um pedido mostra o texto inteiro. Se a fila for grande demais para o relay, o app diz qual texto
+  foi cortado; no computador ele está inteiro.
+- Um pedido feito sem conexão aparece como "Enviando ao computador…" e vai quando ela voltar.
+  Tocar duas vezes, ou cair no meio do envio, não põe o pedido duas vezes.
+- Convidados de um link de compartilhamento não veem a fila.
+- Precisa do Orbit do computador e do relay atualizados. Com um dos dois antigo, a fila só não
+  aparece no celular. O `orbit-server` ainda não tem fila.
+
 ## Quando um pedido sai
 
 O agente precisa estar aberto no projeto da fila, parado e com o campo dele vazio. O Orbit

@@ -3708,6 +3708,7 @@ impl OrbitApp {
                     self.run_queue(),
                     self.tick_race_panel(),
                 ];
+                remote_tasks.push(self.publish_queue());
                 let statuses: Vec<(SessionId, RemoteAgentStatus)> = self
                     .agent_trackers
                     .iter()
@@ -20963,6 +20964,7 @@ impl OrbitApp {
     fn needs_agent_tick(&self) -> bool {
         !self.pending_agent_input.is_empty()
             || self.queue_is_active()
+            || self.remote.proto.queue_is_watched()
             || self.agent_trackers.values().any(|t| {
                 matches!(t.status(), AgentStatus::Running | AgentStatus::WaitingInput)
                     || t.has_pending_notification()
@@ -26715,6 +26717,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
         vec![
             orbit_core::remote::capabilities::UPLOADS.to_string(),
             orbit_core::remote::capabilities::PUSH.to_string(),
+            orbit_core::remote::capabilities::QUEUE.to_string(),
         ]
     }
 
@@ -26733,6 +26736,41 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
 
     fn decide_approval(&mut self, id: &str, decision: &orbit_core::agent_hooks::Decision) -> bool {
         id.parse().is_ok_and(|id| self.app.decide_ask(id, decision))
+    }
+
+    fn queue_state(&self) -> Option<RemoteMessage> {
+        Some(self.app.remote_queue_state())
+    }
+
+    fn queue_add(
+        &mut self,
+        workspace: WorkspaceId,
+        text: &str,
+        target: Option<SessionId>,
+    ) -> Result<(), &'static str> {
+        let task = self.app.queue_from_phone(workspace, text, target)?;
+        self.pending_tasks.push(task);
+        Ok(())
+    }
+
+    fn queue_remove(&mut self, id: u64) {
+        let waits = |t: &orbit_core::agent_queue::QueueTask| {
+            t.state == orbit_core::agent_queue::TaskState::Waiting
+        };
+        if self.app.queue.list.task(id).is_some_and(waits) {
+            self.app.remove_queued(id);
+        }
+    }
+
+    fn queue_pause(&mut self, paused: bool) {
+        use orbit_core::agent_queue::Pause;
+        // Pausar o que já parou não muda o motivo que a tela mostra.
+        if paused != self.app.queue.list.pause().is_some() {
+            let pause = paused.then_some(Pause::Asked);
+            self.app.queue.list.set_pause(pause);
+            let task = self.app.run_queue();
+            self.pending_tasks.push(task);
+        }
     }
 
     fn session_running(&self, id: SessionId) -> bool {

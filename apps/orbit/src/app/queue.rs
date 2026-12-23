@@ -105,13 +105,7 @@ impl OrbitApp {
                 }
             }
             Msg::CancelEdit => self.queue.form.clear(),
-            Msg::Remove(id) => {
-                self.queue.list.remove(id);
-                if self.queue.form.editing == Some(id) {
-                    self.queue.form.clear();
-                }
-                self.save_queue();
-            }
+            Msg::Remove(id) => self.remove_queued(id),
             Msg::Shift(id, up) => {
                 self.queue.list.shift(id, up);
                 self.save_queue();
@@ -135,6 +129,14 @@ impl OrbitApp {
             }
         }
         Task::none()
+    }
+
+    pub(super) fn remove_queued(&mut self, id: orbit_core::agent_queue::TaskId) {
+        self.queue.list.remove(id);
+        if self.queue.form.editing == Some(id) {
+            self.queue.form.clear();
+        }
+        self.save_queue();
     }
 
     /// Põe um pedido na fila de um agente e devolve o aviso para a pessoa.
@@ -385,8 +387,95 @@ impl OrbitApp {
         self.agent_asks_choice(session).then_some(Hold::Asking)
     }
 
-    pub(super) fn view_queue(&self) -> Element<'_, Message> {
-        let ws = self.active_workspace();
+    /// A fila como o celular a mostra.
+    pub(super) fn remote_queue_state(&self) -> RemoteMessage {
+        use orbit_core::remote::{RemoteQueueAgent, RemoteQueueTask, MAX_REMOTE_QUEUE};
+
+        let secs = |at: DateTime<Utc>| at.timestamp();
+        let tasks = self.queue.list.tasks().iter().take(MAX_REMOTE_QUEUE);
+        let tasks = tasks.map(|t| {
+            let (state, session, started_at, finished_at) = match t.state {
+                TaskState::Waiting => ("waiting", None, None, None),
+                TaskState::Running { session, since } => {
+                    ("running", Some(session), Some(secs(since)), None)
+                }
+                TaskState::Done { session, since, at } => {
+                    ("done", Some(session), Some(secs(since)), Some(secs(at)))
+                }
+            };
+            RemoteQueueTask {
+                id: t.id,
+                workspace_id: t.workspace.to_string(),
+                text: t.text.clone(),
+                truncated: false,
+                target: t.target.map(|s| s.to_string()),
+                state: state.to_string(),
+                session_id: session.map(|s| s.to_string()),
+                started_at,
+                finished_at,
+            }
+        });
+        let pause = self.queue.list.pause().map(|pause| match pause {
+            Pause::Asked => "asked",
+            Pause::Restored => "restored",
+            Pause::Interrupted => "interrupted",
+        });
+        let agents = self.workspaces.iter().flat_map(|w| {
+            let agents = self.queue_agents(Some(w)).into_iter();
+            agents.map(|agent| RemoteQueueAgent {
+                session_id: agent.session.to_string(),
+                workspace_id: w.id.to_string(),
+                title: agent.title,
+                hold: agent.hold.map(|hold| hold.code().to_string()),
+            })
+        });
+        RemoteMessage::QueueState {
+            tasks: tasks.collect(),
+            pause: pause.map(str::to_string),
+            agents: agents.collect(),
+        }
+    }
+
+    /// Pedido vindo do celular. O erro é um de [`queue_errors`].
+    pub(super) fn queue_from_phone(
+        &mut self,
+        workspace: WorkspaceId,
+        text: &str,
+        target: Option<SessionId>,
+    ) -> Result<Task<Message>, &'static str> {
+        use orbit_core::remote::queue_errors;
+
+        let Some(project) = self.workspaces.iter().find(|w| w.id == workspace) else {
+            return Err(queue_errors::WORKSPACE);
+        };
+        let agents = self.queue_agents(Some(project));
+        if target.is_some_and(|sid| !agents.iter().any(|a| a.session == sid)) {
+            return Err(queue_errors::TARGET);
+        }
+        self.queue
+            .list
+            .add(workspace, text, target)
+            .ok_or(queue_errors::EMPTY)?;
+        self.save_queue();
+        Ok(self.run_queue())
+    }
+
+    /// Manda a fila a quem a acompanha pelo celular, se mudou.
+    pub(super) fn publish_queue(&mut self) -> Task<Message> {
+        if !self.remote.proto.queue_is_watched() {
+            return Task::none();
+        }
+        let state = self.remote_queue_state();
+        let updates = self.remote.proto.queue_notifications(&state);
+        Task::batch(
+            updates
+                .into_iter()
+                .map(|(device, message)| self.send_remote_message(device, message)),
+        )
+    }
+
+    /// Agentes abertos de um projeto e o que falta para cada um receber um pedido.
+    fn queue_agents(&self, ws: Option<&Workspace>) -> Vec<AgentRow> {
         let mut agents: Vec<AgentRow> = ws
             .into_iter()
             .flat_map(|w| &w.sessions)
@@ -410,6 +499,12 @@ impl OrbitApp {
             })
             .collect();
         queue_panel::number_repeated(&mut agents);
+        agents
+    }
+
+    pub(super) fn view_queue(&self) -> Element<'_, Message> {
+        let ws = self.active_workspace();
+        let agents = self.queue_agents(ws);
         queue_panel::view(Scene {
             form: &self.queue.form,
             queue: &self.queue.list,

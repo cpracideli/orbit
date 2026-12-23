@@ -471,6 +471,15 @@ parte, duas de cada vez) e o host responde `upload_progress` com quanto já tem;
 ordem é ignorada, e uma parte vazia só pergunta de onde retomar. `input_with_files` cola o texto e
 os caminhos na sessão, sem Enter.
 
+### Fila de pedidos pelo celular
+
+Como usar está em `docs/QUEUE.md`. No protocolo, o host anuncia a capability `queue`. O celular
+manda `watch_queue` a cada conexão, e o host responde `queue_state` (pedidos, motivo da pausa e
+agentes abertos) e o repete quando algo muda. `queue_add` leva um `request_id` escolhido pelo
+celular: repetido, o host confirma com `queue_added` sem pôr de novo. `queue_remove` só vale para
+quem ainda espera, e `queue_pause` diz o estado desejado (`paused`), para dois toques seguidos não
+se anularem.
+
 ### Tela larga (desktop no navegador)
 
 A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop (v1) o terminal segue o tamanho da aba do computador. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.

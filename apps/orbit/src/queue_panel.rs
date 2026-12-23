@@ -54,6 +54,17 @@ pub enum Hold {
     UsageLimit(Option<DateTime<Utc>>),
 }
 
+impl Hold {
+    /// Como o motivo vai para o celular.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Asking => "asking",
+            Self::Draft => "draft",
+            _ => "working",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     Input(text_editor::Action),

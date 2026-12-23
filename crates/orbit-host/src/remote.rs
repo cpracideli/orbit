@@ -4,7 +4,7 @@
 //! janelas de credito de saida de terminal, isolamento de convidados somente leitura,
 //! validacoes de payload e despacho de [`RemoteMessage`] atras do trait [`HostBackend`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 
 use base64::Engine as _;
@@ -12,7 +12,7 @@ use chrono::DateTime;
 use orbit_core::agent_hooks::Decision;
 use orbit_core::orchestrator_history::OrchestratorRunRecord;
 use orbit_core::remote::{
-    capabilities, error_codes, validate_remote_size, CreditWindow, RemoteAgentStatus,
+    capabilities, error_codes, queue_errors, validate_remote_size, CreditWindow, RemoteAgentStatus,
     RemoteMessage, RemoteOrchestratorRun, RemotePushTarget, RemoteSessionKind,
     RemoteSessionSummary, RemoteWorkspaceSummary, SequencedChunk, PROTOCOL_VERSION,
 };
@@ -34,6 +34,9 @@ pub const MAX_TERMINAL_QUEUE: usize = 256;
 pub const DEFAULT_ORCHESTRATOR_RUNS: usize = 20;
 /// Teto de rodadas do Orquestrador retornadas em `ListOrchestratorRuns`.
 pub const MAX_ORCHESTRATOR_RUNS: usize = 50;
+
+/// Pedidos da fila lembrados para nao entrarem duas vezes.
+const MAX_REMEMBERED_REQUESTS: usize = 256;
 
 /// O que fazer com um pedido de convidado (aparelho que entrou por link).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +182,11 @@ pub struct RemoteProtocolState {
     shows_approvals: BTreeSet<String>,
     /// Arquivos vindos dos aparelhos. `clear_all` nao mexe aqui: o envio retoma na conexao nova.
     uploads: Uploads,
+    /// Aparelhos que acompanham a fila, com o que cada um ja recebeu.
+    queue_seen: HashMap<String, Option<RemoteMessage>>,
+    /// Pedidos ja postos na fila (aparelho, `request_id`). Fica entre conexoes: e depois de uma
+    /// queda que o mesmo pedido chega de novo.
+    queued: VecDeque<(String, String)>,
 }
 
 impl RemoteProtocolState {
@@ -193,6 +201,7 @@ impl RemoteProtocolState {
     pub fn device_disconnected(&mut self, device_id: &str) {
         self.connected.remove(device_id);
         self.shows_approvals.remove(device_id);
+        self.queue_seen.remove(device_id);
         self.output_windows
             .retain(|(subscribed_device, _), _| subscribed_device != device_id);
         self.output_sizes
@@ -202,6 +211,7 @@ impl RemoteProtocolState {
     pub fn clear_all(&mut self) {
         self.connected.clear();
         self.shows_approvals.clear();
+        self.queue_seen.clear();
         self.output_windows.clear();
         self.output_sizes.clear();
     }
@@ -217,6 +227,37 @@ impl RemoteProtocolState {
     /// Aparelhos conectados que podem receber pedidos de agentes.
     pub fn approval_devices(&self) -> impl Iterator<Item = &String> {
         self.connected.intersection(&self.shows_approvals)
+    }
+
+    /// Algum aparelho acompanha a fila de pedidos.
+    pub fn queue_is_watched(&self) -> bool {
+        !self.queue_seen.is_empty()
+    }
+
+    /// A fila para quem a acompanha e ainda nao tem este estado.
+    pub fn queue_notifications(&mut self, state: &RemoteMessage) -> Vec<(String, RemoteMessage)> {
+        let mut out = Vec::new();
+        for (device_id, seen) in &mut self.queue_seen {
+            if seen.as_ref() != Some(state) {
+                *seen = Some(state.clone());
+                out.push((device_id.clone(), state.clone()));
+            }
+        }
+        out
+    }
+
+    /// `true` se este pedido do aparelho ja entrou na fila antes.
+    fn already_queued(&self, device_id: &str, request_id: &str) -> bool {
+        self.queued
+            .iter()
+            .any(|(device, request)| device == device_id && request == request_id)
+    }
+
+    fn remember_queued(&mut self, device_id: &str, request_id: String) {
+        self.queued.push_back((device_id.to_string(), request_id));
+        while self.queued.len() > MAX_REMEMBERED_REQUESTS {
+            self.queued.pop_front();
+        }
     }
 
     pub fn connected_count(&self) -> usize {
@@ -440,6 +481,22 @@ pub trait HostBackend {
     fn decide_approval(&mut self, _id: &str, _decision: &Decision) -> bool {
         false
     }
+    /// A fila de pedidos (`QueueState`). `None` num host sem fila.
+    fn queue_state(&self) -> Option<RemoteMessage> {
+        None
+    }
+    /// Poe um pedido no fim da fila. O erro e um de `queue_errors`.
+    fn queue_add(
+        &mut self,
+        _workspace: WorkspaceId,
+        _text: &str,
+        _target: Option<SessionId>,
+    ) -> Result<(), &'static str> {
+        Err(queue_errors::UNSUPPORTED)
+    }
+    /// Tira da fila um pedido que ainda espera.
+    fn queue_remove(&mut self, _id: u64) {}
+    fn queue_pause(&mut self, _paused: bool) {}
     /// Registros recentes de acesso (`AccessLog`, v2).
     fn access_log(&self, _limit: usize) -> Vec<String> {
         Vec::new()
@@ -992,8 +1049,76 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                 },
             )])
         }
+        RemoteMessage::WatchQueue => {
+            let Some(state) = backend.queue_state() else {
+                return DispatchOutcome::Handled(Vec::new());
+            };
+            proto.queue_seen.insert(device_id.to_string(), None);
+            DispatchOutcome::Handled(proto.queue_notifications(&state))
+        }
+        RemoteMessage::QueueAdd {
+            request_id,
+            workspace_id,
+            text,
+            target,
+        } => {
+            let result = if proto.already_queued(device_id, &request_id) {
+                Ok(())
+            } else {
+                queue_add(backend, &workspace_id, &text, target.as_deref())
+                    .inspect(|()| proto.remember_queued(device_id, request_id.clone()))
+            };
+            let added = RemoteMessage::QueueAdded {
+                request_id,
+                error: result.err().map(str::to_string),
+            };
+            let state = backend.queue_state();
+            DispatchOutcome::Handled(
+                std::iter::once((device_id.to_string(), added))
+                    .chain(
+                        state
+                            .iter()
+                            .flat_map(|state| proto.queue_notifications(state)),
+                    )
+                    .collect(),
+            )
+        }
+        RemoteMessage::QueueRemove { id } => {
+            backend.queue_remove(id);
+            queue_changed(backend, proto)
+        }
+        RemoteMessage::QueuePause { paused } => {
+            backend.queue_pause(paused);
+            queue_changed(backend, proto)
+        }
         other => DispatchOutcome::Unhandled(other),
     }
+}
+
+fn queue_changed<B: HostBackend>(backend: &B, proto: &mut RemoteProtocolState) -> DispatchOutcome {
+    DispatchOutcome::Handled(
+        backend
+            .queue_state()
+            .map(|state| proto.queue_notifications(&state))
+            .unwrap_or_default(),
+    )
+}
+
+fn queue_add<B: HostBackend>(
+    backend: &mut B,
+    workspace: &str,
+    text: &str,
+    target: Option<&str>,
+) -> Result<(), &'static str> {
+    let workspace = workspace.parse().map_err(|_| queue_errors::WORKSPACE)?;
+    let target = target
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| queue_errors::TARGET)?;
+    if text.trim().is_empty() {
+        return Err(queue_errors::EMPTY);
+    }
+    backend.queue_add(workspace, text, target)
 }
 
 /// Forma simplificada de [`dispatch_or_passthrough`]: devolve as mensagens geradas e ignora
@@ -1014,6 +1139,7 @@ pub fn dispatch<B: HostBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbit_core::remote::RemoteQueueTask;
 
     struct FakeBackend {
         ws_id: WorkspaceId,
@@ -1025,6 +1151,9 @@ mod tests {
         /// Pedido em aberto e o que responderam a ele.
         ask: Option<&'static str>,
         decided: Vec<Decision>,
+        /// Fila de pedidos; `None` num host sem fila.
+        queue: Option<Vec<String>>,
+        paused: bool,
     }
 
     impl FakeBackend {
@@ -1038,6 +1167,8 @@ mod tests {
                 agents: vec![AgentKind::Claude, AgentKind::Codex],
                 ask: None,
                 decided: Vec::new(),
+                queue: None,
+                paused: false,
             }
         }
     }
@@ -1086,6 +1217,50 @@ mod tests {
             true
         }
 
+        fn queue_state(&self) -> Option<RemoteMessage> {
+            let queue = self.queue.as_ref()?;
+            let tasks = queue.iter().enumerate().map(|(id, text)| RemoteQueueTask {
+                id: id as u64,
+                workspace_id: self.ws_id.to_string(),
+                text: text.clone(),
+                truncated: false,
+                target: None,
+                state: "waiting".to_string(),
+                session_id: None,
+                started_at: None,
+                finished_at: None,
+            });
+            Some(RemoteMessage::QueueState {
+                tasks: tasks.collect(),
+                pause: self.paused.then(|| "asked".to_string()),
+                agents: Vec::new(),
+            })
+        }
+
+        fn queue_add(
+            &mut self,
+            workspace: WorkspaceId,
+            text: &str,
+            _target: Option<SessionId>,
+        ) -> Result<(), &'static str> {
+            let queue = self.queue.as_mut().ok_or(queue_errors::UNSUPPORTED)?;
+            if workspace != self.ws_id {
+                return Err(queue_errors::WORKSPACE);
+            }
+            queue.push(text.to_string());
+            Ok(())
+        }
+
+        fn queue_remove(&mut self, id: u64) {
+            if let Some(queue) = &mut self.queue {
+                queue.remove(id as usize);
+            }
+        }
+
+        fn queue_pause(&mut self, paused: bool) {
+            self.paused = paused;
+        }
+
         fn snapshot(&self, _id: SessionId) -> (String, (u16, u16)) {
             ("\x1b[8;24;80t$ ".to_string(), (80, 24))
         }
@@ -1113,6 +1288,112 @@ mod tests {
         fn available_agents(&self) -> Vec<AgentKind> {
             self.agents.clone()
         }
+    }
+
+    #[test]
+    fn the_queue_reaches_the_phones_that_asked_and_a_repeated_request_enters_once() {
+        let mut backend = FakeBackend::new();
+        backend.queue = Some(vec!["um".to_string()]);
+        let mut proto = RemoteProtocolState::new();
+        proto.device_connected("a".to_string());
+        proto.device_connected("b".to_string());
+        let texts = |messages: &[(String, RemoteMessage)]| {
+            messages
+                .iter()
+                .filter_map(|(device, message)| match message {
+                    RemoteMessage::QueueState { tasks, pause, .. } => {
+                        let texts: Vec<&str> = tasks.iter().map(|t| t.text.as_str()).collect();
+                        Some(format!("{device}:{}:{}", texts.join(","), pause.is_some()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let watched = dispatch(
+            &mut backend,
+            &mut proto,
+            "a",
+            None,
+            RemoteMessage::WatchQueue,
+        );
+        assert_eq!(texts(&watched), ["a:um:false"]);
+        assert!(proto.queue_is_watched());
+
+        let add = |id: &str, workspace: &str, text: &str| RemoteMessage::QueueAdd {
+            request_id: id.to_string(),
+            workspace_id: workspace.to_string(),
+            text: text.to_string(),
+            target: None,
+        };
+        let ws = backend.ws_id.to_string();
+        let added = |error: Option<&str>| RemoteMessage::QueueAdded {
+            request_id: "r1".to_string(),
+            error: error.map(str::to_string),
+        };
+        let out = dispatch(&mut backend, &mut proto, "a", None, add("r1", &ws, "dois"));
+        assert_eq!(out[0], ("a".to_string(), added(None)));
+        assert_eq!(texts(&out), ["a:um,dois:false"]);
+        // Toque duplo, ou o mesmo pedido depois de uma queda: confirma sem por de novo.
+        let again = dispatch(&mut backend, &mut proto, "a", None, add("r1", &ws, "dois"));
+        assert_eq!(again, [("a".to_string(), added(None))]);
+        proto.device_disconnected("a");
+        assert!(!proto.queue_is_watched());
+        dispatch(&mut backend, &mut proto, "a", None, add("r1", &ws, "dois"));
+        assert_eq!(backend.queue.as_ref().unwrap().len(), 2);
+        // Outro aparelho com o mesmo id e outro pedido.
+        dispatch(&mut backend, &mut proto, "b", None, add("r1", &ws, "tres"));
+        assert_eq!(backend.queue.as_ref().unwrap().len(), 3);
+
+        // Um pedido recusado pode ser mandado de novo.
+        for (workspace, text, error) in [
+            ("nada", "x", queue_errors::WORKSPACE),
+            (ws.as_str(), "  ", queue_errors::EMPTY),
+        ] {
+            let out = dispatch(
+                &mut backend,
+                &mut proto,
+                "c",
+                None,
+                add("r1", workspace, text),
+            );
+            assert_eq!(out, [("c".to_string(), added(Some(error)))]);
+        }
+
+        dispatch(
+            &mut backend,
+            &mut proto,
+            "b",
+            None,
+            RemoteMessage::WatchQueue,
+        );
+        let pause = RemoteMessage::QueuePause { paused: true };
+        let out = dispatch(&mut backend, &mut proto, "b", None, pause.clone());
+        assert_eq!(texts(&out), ["b:um,dois,tres:true"]);
+        assert!(dispatch(&mut backend, &mut proto, "b", None, pause).is_empty());
+        let out = dispatch(
+            &mut backend,
+            &mut proto,
+            "b",
+            None,
+            RemoteMessage::QueueRemove { id: 0 },
+        );
+        assert_eq!(texts(&out), ["b:dois,tres:true"]);
+    }
+
+    #[test]
+    fn guests_and_hosts_without_a_queue_get_none() {
+        let mut backend = FakeBackend::new();
+        let mut proto = RemoteProtocolState::new();
+        let watch = || RemoteMessage::WatchQueue;
+        assert!(dispatch(&mut backend, &mut proto, "a", None, watch()).is_empty());
+        assert!(!proto.queue_is_watched());
+        backend.queue = Some(Vec::new());
+        let shared = backend.sess_id.to_string();
+        let out = dispatch(&mut backend, &mut proto, "a", Some(&shared), watch());
+        assert!(
+            matches!(&out[0].1, RemoteMessage::Error { code, .. } if code == error_codes::READ_ONLY)
+        );
+        assert!(!proto.queue_is_watched());
     }
 
     #[test]
