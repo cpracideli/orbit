@@ -4,18 +4,11 @@ on:
     branches: ["tmp/win-undo*"]
 permissions: {contents: read, actions: read}
 jobs:
-  servidor:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+  celular:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/checkout@v5
-        with: {ref: duet/revisao-servidor, path: orbit-src}
-      - uses: actions/download-artifact@v7
-        with: {name: orbit-server-linux-arm64, path: bin, run-id: 51301299753, github-token: "${{ github.token }}"}
-      - uses: actions/download-artifact@v7
-        with: {name: orbit-relay-linux-arm64, path: bin, run-id: 51301299753, github-token: "${{ github.token }}"}
-      - env: {GH_TOKEN: "${{ github.token }}"}
-        run: gh release download v0.84.0 -p orbit-server-linux-arm64 -D old && chmod +x bin/* old/* && ls -la bin old
-      - run: cd phone && cargo build 2>&1 | tail -3
-      - run: WEB=$PWD/orbit-src/crates/orbit-relay/web PYTHONUNBUFFERED=1 python3 tmp-srv/drive.py systemd $PWD/bin/orbit-server-linux-arm64 $PWD/bin/orbit-relay-linux-arm64 $PWD/phone/target/debug/phone $PWD/old/orbit-server-linux-arm64
+        with: {ref: duet/revisao-servidor}
+      - run: sudo mkdir -p /home/node/orbit-night/shots /tmp/shots && sudo chmod -R 777 /home/node /tmp/shots && npm ci && npx playwright install --with-deps chromium && ORBIT_SHOTS_DIR=/tmp/shots npm test; echo "IMG $(base64 -w0 /tmp/shots/fila-parado.png)"
+        working-directory: crates/orbit-relay/web/tests/e2e
