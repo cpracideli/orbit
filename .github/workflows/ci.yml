@@ -113,8 +113,9 @@ jobs:
 
       # Desfazer um pedido troca e apaga arquivos da pessoa: arquivo preso por outro programa,
       # CRLF e caminho longo so existem aqui.
-      - name: Test undoing a request and removing worktrees on Windows
-        run: cargo test --package orbit-core -- request_undo agent_race
+      # Criar e apagar skills e agentes passa pelos mesmos cuidados.
+      - name: Test undoing a request, removing worktrees and managing skills on Windows
+        run: cargo test --package orbit-core -- request_undo agent_race agent_library
 
       - name: Build release binary
         run: cargo build --release --package orbit --features browser
