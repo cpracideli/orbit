@@ -15,7 +15,7 @@ agentes de IA (Claude Code, Codex, Antigravity, Gemini) ligados 24 horas e acess
 - **Nunca como root:** o binário recusa iniciar com `UID == 0`. Crie um usuário dedicado
   (`orbit`) **fora do grupo `docker`** (na Oracle Cloud, o Coolify controla o Docker da
   máquina).
-- **Chaves protegidas (`0600`):** `identity.json` e `devices.json` são criados com permissão
+- **Chaves protegidas (`0600`):** `identity.json`, `devices.json` e `push.json` são criados com permissão
   `0600` e o servidor recusa iniciar se estiverem mais abertos.
 - **Caminhos confinados:** `CreateWorkspace`, arquivos e notas resolvem symlinks com
   `canonicalize` e rejeitam qualquer caminho fora de `allowed_roots` / do workspace / do vault.
@@ -146,6 +146,7 @@ Guarde com segurança (fora da máquina, criptografado):
 - `/var/lib/orbit-server/identity.json` (chave X25519 do servidor; sem ela todos os aparelhos
   precisam parear de novo)
 - `/var/lib/orbit-server/devices.json`
+- `/var/lib/orbit-server/push.json` (para onde mandar os avisos de cada celular)
 
 ## Imagem Docker opcional
 

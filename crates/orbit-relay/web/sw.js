@@ -1,10 +1,13 @@
-const CACHE = "orbit-remote-shell-v19";
+importScripts("./notices.js");
+
+const CACHE = "orbit-remote-shell-v20";
 const SHELL = [
   "./",
   "./index.html",
   "./app.js",
   "./approvals.js",
   "./crypto.js",
+  "./notices.js",
   "./push.js",
   "./ui.js",
   "./uploads.js",
@@ -93,27 +96,29 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(caches.match(request).then((cached) => cached || fetch(request)));
 });
 
-// Web Push: the relay sends content-free wake-ups (no payload), so the text is
-// generic. Browsers require a visible notification for every push, so we always
-// show one; the shared tag makes a new one replace the previous.
+// Web Push: the computer sends, encrypted for this browser, why the agent needs the person. An
+// older computer goes through the relay, whose wake-ups have no content. Browsers require a
+// visible notification for every push, so we always show one.
 self.addEventListener("push", (event) => {
-  event.waitUntil(self.registration.showNotification("Orbit Remoto", {
-    body: "Uma sessão do seu desktop precisa de você",
-    icon: "./icon-192.png",
-    badge: "./icon-192.png",
-    tag: "orbit-remote",
-    renotify: true,
-    data: { url: "/index.html" },
-  }));
+  let data = null;
+  try {
+    data = event.data?.json() ?? null;
+  } catch {
+    // Unknown payload: the generic notice is still true.
+  }
+  const { title, options } = self.orbitNotices.noticeOf(data);
+  event.waitUntil(self.registration.showNotification(title, options));
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
+  const { host, session } = event.notification.data ?? {};
   const target = new URL(event.notification.data?.url ?? "/index.html", self.registration.scope).href;
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const existing = windows.find((client) => new URL(client.url).origin === new URL(target).origin);
     if (existing) {
+      if (session) existing.postMessage({ type: "open-session", host, session });
       await existing.focus();
       return;
     }

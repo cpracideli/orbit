@@ -1,12 +1,15 @@
 //! Persistencia do estado do `orbit-server` em `$STATE_DIRECTORY`:
 //! - `identity.json` (0600, chave X25519 estatica)
 //! - `devices.json` (0600, aparelhos pareados)
+//! - `push.json` (0600, para onde mandar os avisos de cada celular)
 //! - `sessions.json` (workspaces e sessoes vivas para restauracao)
 //! - `scrollback/<session_id>.ansi` (telas salvas via `OrbitStorage`)
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use orbit_core::remote::RemotePushTarget;
 use orbit_core::{AgentKind, OrbitStorage, SessionId, SessionKind, WorkspaceId};
 use orbit_remote_client::{DesktopIdentity, PairedDevice};
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,7 @@ use crate::security::{verify_secret_file_mode, write_secret_file};
 
 pub const IDENTITY_FILE: &str = "identity.json";
 pub const DEVICES_FILE: &str = "devices.json";
+pub const PUSH_FILE: &str = "push.json";
 pub const SESSIONS_FILE: &str = "sessions.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +90,28 @@ pub fn save_devices(state_dir: &Path, devices: &[PairedDevice]) -> Result<(), St
     let path = state_dir.join(DEVICES_FILE);
     let json = serde_json::to_vec_pretty(devices)
         .map_err(|e| format!("Falha ao serializar aparelhos: {e}"))?;
+    write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
+}
+
+pub fn load_push_targets(state_dir: &Path) -> Result<BTreeMap<String, RemotePushTarget>, String> {
+    let path = state_dir.join(PUSH_FILE);
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    verify_secret_file_mode(&path)?;
+    let raw =
+        fs::read_to_string(&path).map_err(|e| format!("Falha ao ler {}: {e}", path.display()))?;
+    // Perder os avisos nao e motivo para o servidor nao subir.
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+pub fn save_push_targets(
+    state_dir: &Path,
+    targets: &BTreeMap<String, RemotePushTarget>,
+) -> Result<(), String> {
+    let path = state_dir.join(PUSH_FILE);
+    let json = serde_json::to_vec_pretty(targets)
+        .map_err(|e| format!("Falha ao serializar os avisos: {e}"))?;
     write_secret_file(&path, &json).map_err(|e| format!("Falha ao gravar {}: {e}", path.display()))
 }
 

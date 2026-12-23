@@ -51,3 +51,25 @@ export function registerFrame(subscription) {
     subscription: { endpoint: json.endpoint, p256dh: keys.p256dh, auth: keys.auth },
   };
 }
+
+/**
+ * This phone's own VAPID key pair: `secret` (base64url scalar) and `publicKey` (raw bytes).
+ * The computer signs the notices with it, so no relay has to keep the subscription.
+ */
+export async function createPushKey(subtle = crypto.subtle) {
+  const pair = await subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const { d } = await subtle.exportKey("jwk", pair.privateKey);
+  return { secret: d, publicKey: new Uint8Array(await subtle.exportKey("raw", pair.publicKey)) };
+}
+
+/** Builds the `set_push` message (sent encrypted to the computer) from a PushSubscription. */
+export function pushTarget(subscription, secret) {
+  const { endpoint, p256dh, auth } = registerFrame(subscription).subscription;
+  return { type: "set_push", target: { endpoint, p256dh, auth, vapid_key: secret } };
+}
+
+/** `#abrir=<computer>.<session>` of a tapped notification, or null. */
+export function openTargetOf(hash) {
+  const [host, session] = (new URLSearchParams(String(hash).replace(/^#/, "")).get("abrir") ?? "").split(".");
+  return host && session ? { host, session } : null;
+}

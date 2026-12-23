@@ -10,7 +10,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
     use std::time::{Duration, Instant};
 
     use base64::Engine as _;
-    use orbit_core::remote::{capabilities, RemoteMessage, PROTOCOL_VERSION};
+    use orbit_core::remote::{capabilities, RemoteMessage, RemotePushTarget, PROTOCOL_VERSION};
     use orbit_relay::{RelayConfig, RelayServer};
     use orbit_remote_client::{DeviceHandle, DeviceIdentity};
     use orbit_server::config::{ServerConfig, WorkspaceConfig};
@@ -141,6 +141,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             assert!(caps.iter().any(|c| c == capabilities::RESIZE));
             assert!(caps.iter().any(|c| c == capabilities::OPEN_SHELL));
             assert!(caps.iter().any(|c| c == capabilities::FILES));
+            assert!(caps.iter().any(|c| c == capabilities::PUSH));
         }
         other => panic!("esperava Hello, veio {other:?}"),
     }
@@ -259,6 +260,46 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
     assert_eq!(saved.len(), 1);
     assert!(saved[0].to_string_lossy().ends_with("-Erro-na-tela.png"));
     assert_eq!(std::fs::read(&saved[0]).unwrap(), photo);
+
+    // 7c. O celular diz para onde mandar os avisos; o servidor guarda em disco e so para ele.
+    let target = |endpoint: &str| {
+        RemotePushTarget {
+        endpoint: endpoint.into(),
+        // Par de chaves de exemplo da RFC 8291.
+        p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4".into(),
+        auth: "BTBZMqHH6r4Tts7J_aSIgg".into(),
+        vapid_key: "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw".into(),
+    }
+    };
+    let push_file = state_dir.join("push.json");
+    for (target, active, saved) in [
+        (Some(target("https://127.0.0.1/interno")), false, false),
+        (Some(target("https://push.example/a")), true, true),
+        (None, false, false),
+        (Some(target("https://push.example/b")), true, true),
+    ] {
+        device
+            .send(RemoteMessage::SetPush { target })
+            .await
+            .unwrap();
+        loop {
+            match recv_msg(&mut dev_rx).await {
+                RemoteMessage::PushSet { active: got } => {
+                    assert_eq!(got, active);
+                    break;
+                }
+                RemoteMessage::TerminalOutput { .. } => continue,
+                other => panic!("esperava PushSet, veio {other:?}"),
+            }
+        }
+        let text = std::fs::read_to_string(&push_file).unwrap_or_default();
+        assert_eq!(text.contains("push.example"), saved);
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&push_file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 
     // 8. Desconecta, reconecta e confere que o retrato da tela traz `ORBIT_SRV_OK`.
     let desktop_pub_b64 = {

@@ -13,8 +13,8 @@ use orbit_core::agent_hooks::Decision;
 use orbit_core::orchestrator_history::OrchestratorRunRecord;
 use orbit_core::remote::{
     capabilities, error_codes, validate_remote_size, CreditWindow, RemoteAgentStatus,
-    RemoteMessage, RemoteOrchestratorRun, RemoteSessionKind, RemoteSessionSummary,
-    RemoteWorkspaceSummary, SequencedChunk, PROTOCOL_VERSION,
+    RemoteMessage, RemoteOrchestratorRun, RemotePushTarget, RemoteSessionKind,
+    RemoteSessionSummary, RemoteWorkspaceSummary, SequencedChunk, PROTOCOL_VERSION,
 };
 use orbit_core::{AgentKind, SessionId, Workspace, WorkspaceId};
 
@@ -365,6 +365,11 @@ pub trait HostBackend {
     fn snapshot(&self, id: SessionId) -> (String, (u16, u16));
     /// Escreve entrada de teclado vinda do cliente remoto no PTY da sessao.
     fn write(&mut self, id: SessionId, bytes: &[u8]);
+    /// Guarda (ou esquece, com `None`) para onde mandar os avisos de um aparelho. `false` quando
+    /// o host nao manda avisos ou a inscricao nao serve.
+    fn set_push(&mut self, _device_id: &str, _target: Option<RemotePushTarget>) -> bool {
+        false
+    }
     /// Pasta onde caem os arquivos enviados pelos aparelhos (`uploads`). `None` recusa.
     fn uploads_dir(&self) -> Option<PathBuf> {
         None
@@ -652,6 +657,14 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     },
                 )]),
             }
+        }
+        RemoteMessage::SetPush { target } => {
+            let wanted = target.is_some();
+            let active = backend.set_push(device_id, target) && wanted;
+            DispatchOutcome::Handled(vec![(
+                device_id.to_string(),
+                RemoteMessage::PushSet { active },
+            )])
         }
         RemoteMessage::UploadChunk {
             upload_id,

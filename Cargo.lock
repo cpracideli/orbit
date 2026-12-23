@@ -5138,6 +5138,7 @@ dependencies = [
  "chrono",
  "orbit-core",
  "orbit-pty",
+ "serde",
  "serde_json",
 ]
 
@@ -5176,6 +5177,7 @@ dependencies = [
 name = "orbit-remote-client"
 version = "0.84.0"
 dependencies = [
+ "aes-gcm",
  "base64 0.22.1",
  "blake3",
  "chacha20poly1305",
@@ -5183,7 +5185,9 @@ dependencies = [
  "futures-util",
  "hkdf",
  "orbit-core",
+ "p256",
  "rand 0.8.8",
+ "reqwest",
  "rustls",
  "serde",
  "serde_json",
