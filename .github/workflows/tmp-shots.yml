@@ -16,7 +16,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with: {name: orbit-lab, path: exe, run-id: "${{ env.run }}", github-token: "${{ github.token }}"}
       - run: |
-          sudo apt-get update -q >/dev/null; sudo apt-get install -yq --no-install-recommends xvfb xdotool imagemagick fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 tesseract-ocr tesseract-ocr-por fluxbox >/dev/null
+          sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 update -q >/dev/null; sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 install -yq --no-install-recommends xvfb xdotool imagemagick fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 tesseract-ocr tesseract-ocr-por >/dev/null
           chmod +x exe/orbit; cd tmp-skills
           export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg
           timeout -k 3 300 xvfb-run -a -s "-screen 0 1280x800x24" python3 ${{ matrix.script }} 2>&1 | tee /tmp/run.txt || true
