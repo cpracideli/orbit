@@ -3,16 +3,20 @@
 Uma worktree nova traz só o que está no git: falta o `.env` e faltam as dependências. O Orbit
 completa isso sozinho quando você:
 
-- abre um agente com **Isolar em worktree** ligado no iniciador (`Ctrl+Shift+A`, tecla `W`);
+- abre um agente com **Isolar em worktree** ligado no iniciador (`Ctrl+Shift+A`, tecla `W`). Vale
+  também para os agentes que você cadastrou, e a branch leva o nome dele;
 - cria uma worktree no painel Git (`Ctrl+Shift+G`, aba Branches);
-- manda [a mesma tarefa a vários agentes](SAME-TASK.md).
+- manda [a mesma tarefa a vários agentes](SAME-TASK.md);
+- roda uma tarefa no orquestrador, em cada subtarefa que mexe no código.
 
 ## O que acontece
 
 1. **Copia arquivos locais** da pasta de onde a worktree saiu. Sem você mexer em nada:
    `.env`, `.env.*`, `.envrc` e `.claude/settings.local.json`.
 2. **Roda um comando**, se você escolheu um para o projeto, num terminal próprio na worktree. O
-   agente abre ao mesmo tempo, sem esperar o comando terminar.
+   agente abre ao mesmo tempo, sem esperar o comando terminar. No orquestrador não há terminal: a
+   subtarefa espera o comando, por até 10 minutos, e a saída aparece nela. Se ele falhar, a
+   subtarefa segue do mesmo jeito, com um aviso.
 
 O aviso no canto diz o que foi copiado e o que está rodando.
 
@@ -42,8 +46,8 @@ command = "npm ci"
 - Um arquivo que já existe na worktree nunca é trocado. Arquivos com mais de 5 MB ficam de fora.
 - As escolhas ficam só no seu computador. O Orbit não lê comandos de um arquivo do projeto, então
   um repositório baixado não consegue rodar nada por aqui.
-- As subtarefas do orquestrador usam worktrees próprias, sem interface, e ainda não passam por
-  este preparo.
+- No orquestrador o comando roda em `sh` (no Windows, em `cmd`), e não no shell que você escolheu
+  para os terminais.
 
 # Do commit ao fim da worktree
 

@@ -153,7 +153,8 @@ fn cap_output(mut text: String) -> String {
     text
 }
 
-fn shell_command(command: &str) -> Command {
+/// `command` no shell do sistema: `sh -c` ou `cmd /C`.
+pub fn shell_command(command: &str) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

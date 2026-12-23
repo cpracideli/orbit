@@ -30,9 +30,46 @@ pub struct IsolatedStart {
     pub start_dir: PathBuf,
 }
 
-/// Nome da branch de um agente isolado: `orbit/<cli>-<sufixo>`.
-pub fn branch_name(kind: AgentKind, suffix: &str) -> String {
-    format!("orbit/{}-{suffix}", kind.id())
+/// Quem vai trabalhar na worktree; dá nome à branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Worker {
+    Cli(AgentKind),
+    /// Nome de um agente cadastrado em Configurações > Agentes.
+    Custom(String),
+}
+
+impl From<AgentKind> for Worker {
+    fn from(kind: AgentKind) -> Self {
+        Self::Cli(kind)
+    }
+}
+
+/// Nome da branch de um agente isolado: `orbit/<agente>-<sufixo>`.
+pub fn branch_name(worker: &Worker, suffix: &str) -> String {
+    match worker {
+        Worker::Cli(kind) => format!("orbit/{}-{suffix}", kind.id()),
+        Worker::Custom(name) => format!("orbit/{}-{suffix}", slug(name)),
+    }
+}
+
+/// `Revisor (Opus)` vira `revisor-opus`. Um nome sem nenhuma letra ASCII vira `agente`.
+fn slug(name: &str) -> String {
+    const MAX: usize = 30;
+    let mut out = String::new();
+    for c in name.chars().map(|c| c.to_ascii_lowercase()) {
+        if out.len() >= MAX {
+            break;
+        }
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    match out.trim_end_matches('-') {
+        "" => "agente".to_string(),
+        slug => slug.to_string(),
+    }
 }
 
 /// Sufixo curto e aleatório para [`branch_name`].
@@ -42,7 +79,11 @@ pub fn random_suffix() -> String {
 
 /// Cria a branch e a worktree do agente a partir do HEAD do repositório que contém `cwd`.
 /// Faz chamadas ao git e deve rodar fora da thread da UI.
-pub fn prepare(cwd: &Path, kind: AgentKind, suffix: &str) -> Result<IsolatedStart, GitError> {
+pub fn prepare(
+    cwd: &Path,
+    worker: impl Into<Worker>,
+    suffix: &str,
+) -> Result<IsolatedStart, GitError> {
     let root = git::discover_root(cwd)?;
     let branch_info = git::read_status(&root)?.branch;
     let Some(oid) = branch_info.oid else {
@@ -54,7 +95,7 @@ pub fn prepare(cwd: &Path, kind: AgentKind, suffix: &str) -> Result<IsolatedStar
     let base = branch_info
         .head
         .unwrap_or_else(|| oid.get(..7).unwrap_or(&oid).to_string());
-    let branch = branch_name(kind, suffix);
+    let branch = branch_name(&worker.into(), suffix);
     let worktree = git::suggested_worktree_path(&root, &branch);
     git::add_worktree(&root, &worktree, &branch)?;
     let start_dir = subdir_in(&root, cwd, &worktree);
@@ -94,9 +135,18 @@ mod tests {
     #[test]
     fn branch_name_uses_the_cli_id() {
         assert_eq!(
-            branch_name(AgentKind::Claude, "1a2b3c4d"),
+            branch_name(&AgentKind::Claude.into(), "1a2b3c4d"),
             "orbit/claude-1a2b3c4d"
         );
+        for (name, branch) in [
+            ("Revisor (Opus)", "orbit/revisor-opus-1a"),
+            ("../..//x.lock", "orbit/x-lock-1a"),
+            ("--force", "orbit/force-1a"),
+            ("日本", "orbit/agente-1a"),
+        ] {
+            assert_eq!(branch_name(&Worker::Custom(name.into()), "1a"), branch);
+        }
+        assert!(slug(&"a".repeat(99)).len() <= 30);
         assert_eq!(random_suffix().len(), 8);
         assert_ne!(random_suffix(), random_suffix());
     }
