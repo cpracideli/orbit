@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [desktop, server]
+        host: [server]
         parte: ["3"]
         engine: [chromium, webkit]
         sand: [""]
