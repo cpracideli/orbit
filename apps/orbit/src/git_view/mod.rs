@@ -29,6 +29,7 @@ use orbit_core::git_history::{
 use orbit_core::git_rebase::{self, RebaseAction, RebaseStep};
 use orbit_core::secrets::StagedSecret;
 
+use crate::diff_comments::DiffComments;
 use crate::git_panel::run_blocking;
 use crate::i18n::{tr, trf};
 
@@ -674,6 +675,8 @@ pub enum Msg {
     RebaseMove(usize, bool),
     RebaseMessage(usize, String),
     ToggleLine(usize, usize),
+    /// Comentarios nas linhas do diff; tratado pelo app, que conhece os agentes.
+    Comment(crate::diff_comments::Msg),
     ClearLines,
     Summary(String),
     Description(text_editor::Action),
@@ -765,6 +768,8 @@ pub struct GitView {
     change_diff: Option<Result<FileDiff, GitError>>,
     /// Linhas escolhidas no diff: (trecho, linha do corpo do trecho).
     selected_lines: BTreeSet<(usize, usize)>,
+    /// Comentarios para o agente, por repositorio; o painel Git mostra os mesmos.
+    pub comments: DiffComments,
     /// Arquivo em conflito aberto no editor de tres paineis.
     merge: Option<MergeState>,
     /// Editores da coluna do meio, por conflito, quando a pessoa digita o resultado.
@@ -838,6 +843,7 @@ impl Default for GitView {
             selected_change: None,
             change_diff: None,
             selected_lines: BTreeSet::new(),
+            comments: DiffComments::default(),
             merge: None,
             merge_editors: HashMap::new(),
             summary: String::new(),
@@ -895,10 +901,12 @@ impl GitView {
             let mode = self.mode;
             let diff_layout = self.diff_layout;
             let collapsed = std::mem::take(&mut self.collapsed);
+            let comments = std::mem::take(&mut self.comments);
             *self = Self {
                 mode,
                 diff_layout,
                 collapsed,
+                comments,
                 ..Self::default()
             };
             self.cwd = cwd;
@@ -1228,7 +1236,7 @@ impl GitView {
         )
     }
 
-    fn set_notice(&mut self, text: impl Into<String>, is_error: bool) {
+    pub fn set_notice(&mut self, text: impl Into<String>, is_error: bool) {
         let text = text.into();
         if text.is_empty() {
             return;
@@ -2423,7 +2431,7 @@ impl GitView {
                 self.notice = None;
                 Task::none()
             }
-            Msg::OpenTerminal(_) => Task::none(),
+            Msg::OpenTerminal(_) | Msg::Comment(_) => Task::none(),
         }
     }
 

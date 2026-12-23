@@ -39,6 +39,7 @@ pub mod quick_select;
 pub mod remote;
 pub mod secrets;
 pub mod snippets;
+pub mod spend_alert;
 pub mod ssh;
 pub mod storage;
 pub mod text_fold;
@@ -47,6 +48,7 @@ pub mod theme_editor;
 pub mod theme_from_image;
 pub mod theme_import;
 pub mod ui_language;
+pub mod worktree_setup;
 
 pub use agent::{
     detect_agents, detect_agents_from_env, detect_agents_in_dirs, fallback_agent_dirs,

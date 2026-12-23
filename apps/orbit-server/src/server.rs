@@ -1893,14 +1893,15 @@ mod tests {
     }
 
     /// Um agente de mentira: terminal em modo cru, como os de verdade, com uma linha no
-    /// registro para cada leitura.
+    /// registro para cada leitura. Responde a `--version`, que o servidor pergunta antes de
+    /// abrir o Claude, sem ler nada.
     fn fake_agent(base: &Path) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let (script, log) = (base.join("agent.sh"), base.join("agent.log"));
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nsleep 0.5\nstty raw -echo\nprintf 'pronto> '\nwhile :; do\n  \
+                "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\nsleep 0.5\nstty raw -echo\nprintf 'pronto> '\nwhile :; do\n  \
                  dd bs=4096 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \\n' >> '{log}'\n  \
                  echo >> '{log}'\ndone\n",
                 log = log.display()

@@ -17,6 +17,7 @@ use orbit_core::agent_costs::{
     self, Billing, BillingPreference, CostSource, CostTotals, DisplayMode, LimitWindow,
     LimitsSnapshot, UsageHistory, UsageRecord, UsageSettings,
 };
+use orbit_core::spend_alert::{self, SpendStage};
 use orbit_core::AgentKind;
 
 use crate::i18n::{self, tr, trf, Language};
@@ -43,6 +44,9 @@ pub struct CostsPanel {
     pub open: bool,
     confirm_clear: bool,
     notice: Option<String>,
+    /// Texto do campo do aviso de gasto enquanto é editado; sem ele, o campo mostra o valor
+    /// salvo.
+    amount_input: Option<String>,
 }
 
 /// O que o app deve fazer depois de uma mensagem da tela.
@@ -54,6 +58,22 @@ pub enum Outcome {
 }
 
 impl CostsPanel {
+    /// As Configurações abriram: o campo do aviso de gasto volta a mostrar o valor salvo.
+    pub fn reset_amount_input(&mut self) {
+        self.amount_input = None;
+    }
+
+    /// Texto do campo do aviso de gasto e se ele é um valor válido.
+    fn amount_field(&self, settings: &UsageSettings) -> (String, bool) {
+        match &self.amount_input {
+            Some(typed) => (typed.clone(), spend_alert::parse_amount(typed).is_ok()),
+            None => (
+                settings.spend_alert().map(plain_amount).unwrap_or_default(),
+                true,
+            ),
+        }
+    }
+
     pub fn open(&mut self) {
         self.open = true;
         self.confirm_clear = false;
@@ -102,6 +122,20 @@ fn portuguese() -> bool {
 /// Dólares no formato do idioma da interface.
 pub fn usd(value: f64) -> String {
     agent_costs::format_usd(value, portuguese())
+}
+
+/// Valor sem a moeda, para o campo de edição: "5" ou "5,50".
+fn plain_amount(value: f64) -> String {
+    let text = if value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    };
+    if portuguese() {
+        text.replace('.', ",")
+    } else {
+        text
+    }
 }
 
 /// Percentual sem casas, ou com uma abaixo de 10%.
@@ -704,6 +738,18 @@ pub struct StatusItem {
     pub detail: Vec<String>,
 }
 
+/// Linha da dica com o quanto do valor do aviso de gasto a aba já usou.
+fn alert_line(settings: &UsageSettings, cost: f64) -> Option<String> {
+    let amount = settings.spend_alert()?;
+    Some(trf(
+        "Aviso de gasto: {percent} de {usd}",
+        &[
+            ("percent", &percent(cost / amount * 100.0)),
+            ("usd", &usd(amount)),
+        ],
+    ))
+}
+
 /// Item da barra de status: percentuais para assinatura, custo para API.
 pub fn status_item(
     history: &UsageHistory,
@@ -749,6 +795,7 @@ pub fn status_item(
                     "Esta aba equivale a {usd} na API",
                     &[("usd", &usd(usd_value))],
                 ));
+                detail.extend(alert_line(settings, usd_value));
             }
             detail.push(tr("Clique para ver custos e uso").to_string());
             Some(StatusItem {
@@ -769,6 +816,9 @@ pub fn status_item(
                 trf("Esta aba: {usd}", &[("usd", &usd(value))]),
                 trf("Hoje: {usd}", &[("usd", &usd(day.usd))]),
             ];
+            if let Some(line) = alert_line(settings, value) {
+                detail.push(line);
+            }
             if billing != Billing::Unknown {
                 detail.push(tr(billing.label()).to_string());
             }
@@ -784,7 +834,9 @@ pub fn status_item(
             detail.push(tr("Clique para ver custos e uso").to_string());
             Some(StatusItem {
                 label: usd(value),
-                warn: false,
+                warn: settings
+                    .spend_alert()
+                    .is_some_and(|a| spend_alert::stage(value, a) != SpendStage::Below),
                 detail,
             })
         }
@@ -794,6 +846,7 @@ pub fn status_item(
 /// Cartão "Custos e uso" em Configurações > Agentes.
 #[derive(Debug, Clone)]
 pub enum SettingsMsg {
+    SpendAmount(String),
     Billing(BillingPick),
     ReadStatusLine(bool),
     FollowAgent(bool),
@@ -801,8 +854,24 @@ pub enum SettingsMsg {
 }
 
 /// Aplica a mudança; `true` quando precisa salvar.
-pub fn update_settings(settings: &mut UsageSettings, msg: SettingsMsg) -> bool {
+pub fn update_settings(
+    panel: &mut CostsPanel,
+    settings: &mut UsageSettings,
+    msg: SettingsMsg,
+) -> bool {
     match msg {
+        SettingsMsg::SpendAmount(typed) => {
+            // Texto incompleto ou inválido fica no campo e não muda o valor salvo.
+            let parsed = spend_alert::parse_amount(&typed);
+            panel.amount_input = Some(typed);
+            match parsed {
+                Ok(amount) if amount != settings.spend_alert_usd => {
+                    settings.spend_alert_usd = amount;
+                    true
+                }
+                _ => false,
+            }
+        }
         SettingsMsg::Billing(pick) => {
             let changed = settings.billing != pick.0;
             settings.billing = pick.0;
@@ -823,6 +892,7 @@ pub fn update_settings(settings: &mut UsageSettings, msg: SettingsMsg) -> bool {
 }
 
 pub fn view_settings<'a>(
+    panel: &CostsPanel,
     settings: &UsageSettings,
     tokens: ThemeTokens,
 ) -> Element<'a, SettingsMsg> {
@@ -848,6 +918,21 @@ pub fn view_settings<'a>(
     .padding([5, 8])
     .width(Length::Fixed(170.0))
     .style(theme::settings_pick_list);
+    let (typed, valid) = panel.amount_field(settings);
+    let amount = iced::widget::text_input(tr("Desligado"), &typed)
+        .on_input(SettingsMsg::SpendAmount)
+        .font(tokens.font_regular())
+        .size(12)
+        .padding([5, 8])
+        .width(Length::Fixed(110.0))
+        .style(theme::command_input_style);
+    let amount_note = if valid {
+        tr(
+            "O Orbit avisa quando uma aba chega a 80% deste valor, quando passa dele e de novo a cada vez que o valor se repete. Vazio, não avisa. O agente não para sozinho. Na assinatura, o valor é o equivalente na API, que não é cobrado. O Codex e o Gemini não informam o custo e ficam de fora.",
+        )
+    } else {
+        tr("Digite um valor maior que zero, como 5 ou 2,50.")
+    };
     container(
         column![
             row![
@@ -873,6 +958,10 @@ pub fn view_settings<'a>(
             note(tr(
                 "Automático mostra o percentual das janelas de 5 horas e da semana para quem usa assinatura (Pro, Max, Ultra) e o custo para quem usa a API da Anthropic, o Microsoft Foundry, o Bedrock ou o Vertex."
             )),
+            row![name(tr("Avisar gasto de")), muted("US$", tokens), amount]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            note(amount_note),
             row![
                 name(tr("Ler pelo Claude Code")),
                 iced::widget::toggler(settings.read_status_line)
@@ -1032,6 +1121,79 @@ mod tests {
         )
         .unwrap();
         assert!(item.label.starts_with("US$"));
+    }
+
+    #[test]
+    fn spend_amount_is_saved_only_when_valid() {
+        let mut panel = CostsPanel::default();
+        let mut settings = UsageSettings::default();
+        let mut typed = |text: &str| {
+            let saved = update_settings(
+                &mut panel,
+                &mut settings,
+                SettingsMsg::SpendAmount(text.into()),
+            );
+            (
+                saved,
+                settings.spend_alert_usd,
+                panel.amount_field(&settings),
+            )
+        };
+        assert_eq!(typed("5"), (true, Some(5.0), ("5".into(), true)));
+        // "5," ainda vale 5: nada a salvar, e o campo não apaga a vírgula de quem digita.
+        assert_eq!(typed("5,"), (false, Some(5.0), ("5,".into(), true)));
+        assert_eq!(typed("5,5"), (true, Some(5.5), ("5,5".into(), true)));
+        assert_eq!(typed("5,5x"), (false, Some(5.5), ("5,5x".into(), false)));
+        panel.reset_amount_input();
+        assert_eq!(panel.amount_field(&settings), ("5,50".into(), true));
+        assert!(update_settings(
+            &mut panel,
+            &mut settings,
+            SettingsMsg::SpendAmount(String::new())
+        ));
+        assert!(settings.is_default());
+    }
+
+    #[test]
+    fn status_item_turns_yellow_near_the_amount() {
+        let now = Utc::now();
+        let tab = uuid::Uuid::new_v4();
+        let mut history = UsageHistory::default();
+        history.apply(
+            &SessionUpdate {
+                tab,
+                billing: Billing::Foundry,
+                status: Some(StatusSnapshot {
+                    session_id: Some("s".into()),
+                    cost_usd: Some(4.2),
+                    ..StatusSnapshot::default()
+                }),
+                ..SessionUpdate::default()
+            },
+            now,
+        );
+        let item = |amount| {
+            let settings = UsageSettings {
+                spend_alert_usd: amount,
+                ..UsageSettings::default()
+            };
+            status_item(
+                &history,
+                &settings,
+                AgentKind::Claude,
+                Billing::Foundry,
+                tab,
+                now,
+            )
+            .unwrap()
+        };
+        assert!(!item(None).warn);
+        assert!(!item(Some(20.0)).warn);
+        let near = item(Some(5.0));
+        assert!(near.warn);
+        assert!(near
+            .detail
+            .contains(&"Aviso de gasto: 84% de US$ 5,00".to_string()));
     }
 
     #[test]
