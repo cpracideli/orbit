@@ -1,4 +1,5 @@
 pub mod fix_prompt;
+pub mod glyph_font;
 pub mod input;
 pub mod kitty;
 pub mod perf;

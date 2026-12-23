@@ -10,12 +10,49 @@ Copied from crates.io (checksum
 `ba25a18cfa6d5cc160aca7e1b34f73ccdff21680fa8702168c09739767b6c66f`), MIT
 license in `iced_graphics/LICENSE`.
 
-The only change is in `src/damage.rs` (`group`): regions with a NaN or
+In `src/damage.rs` (`group`), regions with a NaN or
 infinite coordinate become the whole viewport, and the sort uses
 `f32::total_cmp`. Without it, the software renderer (tiny-skia, used when there
 is no GPU: remote desktop, virtual machines, some laptops) could panic with
 "user-provided comparison function does not correctly implement a total
 order" and close Orbit, for example when switching or opening tabs.
 
-iced 0.14 sorts with `total_cmp` upstream. Remove this folder and the patch
-when Orbit moves to iced 0.14.
+In the same function, regions that pile up on each other, or more than eight of
+them, become a single one, so a scrolling terminal does not draw the same pixels
+many times.
+
+`src/frame_stats.rs` is new and `src/text/cache.rs` records into it: how long
+text shaping takes, for the `ORBIT_PERF` report.
+
+## iced_wgpu 0.13.5
+
+Copied from crates.io (checksum
+`15708887133671d2bcc6c1d01d1f176f43a64d6cdc3b2bf893396c3ee498295f`), MIT
+license in `iced_wgpu/LICENSE`.
+
+Two changes in `src/window/compositor.rs`:
+
+- On Windows, `with_backend` refuses a software adapter (WARP), so iced falls
+  back to tiny-skia, about three times faster there. `ICED_BACKEND=wgpu` still
+  forces WARP.
+- It records the adapter and the time spent waiting for the previous frame in
+  `iced_graphics::frame_stats`.
+
+## iced_tiny_skia 0.13.0
+
+Copied from crates.io (checksum
+`c625d368284fcc43b0b36b176f76eff1abebe7959dd58bd8ce6897d641962a50`), MIT
+license in `iced_tiny_skia/LICENSE`.
+
+- `src/lib.rs` (`draw_geometry`): the clip bounds of a canvas are moved to window
+  coordinates. Without it, shapes that needed clipping were cut against the
+  window's corner and most icons disappeared.
+- `src/layer.rs`, `src/engine.rs` and `src/primitive.rs`: when a canvas changes,
+  only the shapes and texts that are different are drawn again. Each key typed in
+  the terminal used to redraw the whole window.
+
+## Removing them
+
+iced 0.14 sorts the damage regions with `total_cmp` upstream. When Orbit moves
+to it, check the other changes against the new version and remove these folders
+and the patches.

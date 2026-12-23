@@ -48,8 +48,10 @@ trash = "5"
 uuid = { version = "1", features = ["v4", "serde"] }
 vte = "0.13"
 
-# iced 0.13 crashes the software renderer (PCs without a GPU, remote desktop,
-# virtual machines) when a damage region has a NaN coordinate. The vendored
-# copy only changes `damage::group`; drop this when moving to iced 0.14.
+# Small fixes to iced 0.13, mostly for PCs without a GPU (remote desktop,
+# virtual machines). `vendor/README.md` lists each change; drop this when
+# moving to iced 0.14.
 [patch.crates-io]
 iced_graphics = { path = "vendor/iced_graphics" }
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+iced_wgpu = { path = "vendor/iced_wgpu" }
