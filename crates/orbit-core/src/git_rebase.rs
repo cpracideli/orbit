@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use crate::git::{commit_failure, git_command_with_magic, GitError};
-use crate::git_history::{is_valid_oid, parse_log, CommitInfo};
+use crate::git_history::{is_valid_oid, parse_log, read_commit, CommitInfo};
 use crate::i18n::tr;
 
 /// O que fazer com cada commit.
@@ -110,6 +110,21 @@ fn shell_quote(path: &Path) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// Mensagem que o commit renomeado recebe. A tela so edita o titulo; o corpo do commit
+/// original vem junto, a nao ser que a mensagem nova ja traga o seu.
+fn reworded_message(root: &Path, step: &RebaseStep) -> Result<String, GitError> {
+    let message = step.message.trim();
+    if message.contains('\n') {
+        return Ok(message.to_string());
+    }
+    let body = read_commit(root, &step.oid)?.body;
+    Ok(if body.is_empty() {
+        message.to_string()
+    } else {
+        format!("{message}\n\n{body}")
+    })
+}
+
 /// Texto do `git-rebase-todo`. `message_file(i)` da o arquivo da mensagem nova do passo `i`.
 pub fn build_todo(steps: &[RebaseStep], message_file: impl Fn(usize) -> PathBuf) -> String {
     let mut out = String::new();
@@ -157,7 +172,7 @@ pub fn run_interactive_rebase(
         let message_file = |i: usize| dir.join(format!("msg-{i}.txt"));
         for (i, step) in steps.iter().enumerate() {
             if step.action == RebaseAction::Reword {
-                std::fs::write(message_file(i), step.message.trim())
+                std::fs::write(message_file(i), reworded_message(root, step)?)
                     .map_err(|e| GitError::Failed(e.to_string()))?;
             }
         }
@@ -261,7 +276,9 @@ mod tests {
         for (name, msg) in [("a", "um"), ("b", "dois"), ("c", "tres"), ("d", "quatro")] {
             std::fs::write(dir.join(name), name).unwrap();
             git(&["add", name]).unwrap();
-            git(&["commit", "-q", "-m", msg]).unwrap();
+            // O corpo da mensagem tem que sobreviver a mudanca do titulo.
+            let body = format!("corpo de {msg}");
+            git(&["commit", "-q", "-m", msg, "-m", &body]).unwrap();
         }
         let base = String::from_utf8(git(&["rev-parse", "HEAD~3"]).unwrap().stdout)
             .unwrap()
@@ -295,6 +312,8 @@ mod tests {
         run_interactive_rebase(&dir, &base, &steps).unwrap();
         let log = String::from_utf8(git(&["log", "--format=%s"]).unwrap().stdout).unwrap();
         assert_eq!(log.lines().collect::<Vec<_>>(), ["quatro renomeado", "um"]);
+        let body = String::from_utf8(git(&["log", "-1", "--format=%b"]).unwrap().stdout).unwrap();
+        assert_eq!(body.trim(), "corpo de quatro");
         assert!(!dir.join("b").exists());
         assert!(dir.join("c").exists() && dir.join("d").exists());
         let _ = std::fs::remove_dir_all(&dir);

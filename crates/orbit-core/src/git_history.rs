@@ -823,7 +823,7 @@ pub fn commit_with(root: &Path, message: &str, amend: bool) -> Result<String, Gi
             tr("Escreva uma mensagem de commit").into(),
         ));
     };
-    let mut args = vec!["commit", "--quiet", "--cleanup=strip", "-F", "-"];
+    let mut args = vec!["commit", "--quiet", "--cleanup=whitespace", "-F", "-"];
     if amend {
         args.push("--amend");
     }
