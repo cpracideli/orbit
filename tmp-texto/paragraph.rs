@@ -87,8 +87,6 @@ fn shorten(
     );
     let ellipsis_width = text::measure(&ellipsis).width;
 
-    println!("room {room} ell {ellipsis_width} runs {}", buffer.layout_runs().count());
-    for r in buffer.layout_runs() { println!("line_w {} {:?}", r.line_w, r.glyphs.iter().map(|g| (g.start, g.end, g.x, g.w)).collect::<Vec<_>>()); }
     let kept = {
         let Some(run) = buffer.layout_runs().next() else {
             return false;
@@ -96,11 +94,18 @@ fn shorten(
         if run.rtl {
             return false;
         }
-        run.glyphs
+        let fitting = run
+            .glyphs
             .iter()
-            .take_while(|glyph| glyph.x + glyph.w + ellipsis_width <= room)
-            .last()
-            .map_or(0, |glyph| glyph.end)
+            .take_while(|glyph| glyph.x + glyph.w + ellipsis_width <= room);
+        match text.shaping {
+            // One glyph per letter, and the glyph only knows its place inside the word.
+            Shaping::Basic => fitting
+                .zip(text.content.char_indices())
+                .last()
+                .map_or(0, |(_, (start, letter))| start + letter.len_utf8()),
+            Shaping::Advanced => fitting.last().map_or(0, |glyph| glyph.end),
+        }
     };
     let mut short = text.content.get(..kept).unwrap_or_default().trim_end().to_string();
     if ellipsis_width <= room {
@@ -561,7 +566,7 @@ mod tests {
 
     #[test]
     fn a_shortened_text_keeps_every_letter_that_fits() {
-        let content = "RUN agora: confere os totais por cliente";
+        let content = "Página nova: confere os totais por cliente";
         let whole = one_line(content, f32::INFINITY).min_bounds().width;
         if whole == 0.0 {
             return;
@@ -569,11 +574,10 @@ mod tests {
         for share in [0.3, 0.5, 0.8, 0.95] {
             let room = whole * share;
             let tight = one_line(content, room);
-            println!("{share} {room} {} {:?}", tight.min_bounds().width, shown(&tight));
-            // Two letters and the dots are the most that can be left over.
+            // A letter and a space are the most that can be left over.
+            assert!(tight.min_bounds().width > room - 20.0);
             // Laid out again in the room it asked for, it does not shrink further.
             let again = one_line(content, tight.min_bounds().width);
-            println!("   {} {:?}", again.min_bounds().width, shown(&again));
             assert_eq!(shown(&again), shown(&tight));
         }
     }
