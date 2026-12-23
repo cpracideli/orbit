@@ -1,0 +1,24 @@
+name: tmp skills win
+on:
+  push:
+    branches: ["tmp/skills-win"]
+permissions: {contents: read, actions: read}
+concurrency: {group: tmp-skills-win, cancel-in-progress: true}
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - shell: bash
+        run: echo "run=$(cat tmp-skills/WINRUN)" >> $GITHUB_ENV
+      - uses: actions/download-artifact@v7
+        with: {name: orbit-windows-x86_64, path: exe, run-id: "${{ env.run }}", github-token: "${{ github.token }}"}
+      - shell: powershell
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - shell: bash
+        env: {PYTHONUTF8: "1"}
+        run: |
+          cd tmp-skills; python win.py ../exe/orbit.exe ../out; r=$?
+          python -m pip -q install pillow; python shots_win.py ../out; exit $r
