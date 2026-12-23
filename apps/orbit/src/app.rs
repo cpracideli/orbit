@@ -12,6 +12,7 @@ mod agent_map;
 mod agent_race;
 mod api;
 mod approvals;
+mod away;
 mod bell;
 mod closed_tabs;
 mod conversations;
@@ -605,6 +606,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: F,
+            label: "Resumo ao voltar",
+            description: "Depois de 15 minutos longe do Orbit, abre uma aba com quem espera você, o que terminou e o gasto. Só se algo aconteceu.",
+            keywords: "resumo voltar volta fora ausente ausencia enquanto estava agentes away summary",
+        },
+        E {
+            section: F,
             label: "Notificar testes de PR",
             description: "Aviso quando os testes dos seus PRs terminam.",
             keywords: "notificacao notificacoes aviso github pull request pr ci checks testes",
@@ -858,6 +865,8 @@ pub enum Message {
     ToggleAgentInbox,
     AgentInbox(agent_inbox::Msg),
     AgentMap(agent_map::Msg),
+    /// Resumo de enquanto você estava fora.
+    Away(away::Msg),
     /// Fila de pedidos para os agentes.
     Queue(crate::queue_panel::Msg),
     QueueOpen,
@@ -1419,6 +1428,7 @@ pub struct OrbitApp {
     /// Fluxo ao vivo da aba do Claude ativa, no painel ao lado do terminal.
     agent_flow: Option<AgentFlowPanel>,
     agent_map: agent_map::AgentMapState,
+    away: away::AwayState,
     /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
     /// Espaço.
     voice_hold: Option<(SessionId, Arc<AtomicBool>)>,
@@ -2008,6 +2018,7 @@ impl OrbitApp {
             agent_run: None,
             agent_flow: None,
             agent_map: agent_map::AgentMapState::default(),
+            away: away::AwayState::restored(&usage_history),
             voice_hold: None,
             voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
@@ -2402,6 +2413,7 @@ impl OrbitApp {
             theme_watch_sub,
             config_watch_sub,
             glyph_font_sub,
+            event::listen_with(away::listen_presence),
             // `git checkout` no terminal, num agente ou em outro programa.
             iced::time::every(StdDuration::from_secs(2)).map(|_| Message::WorkspaceBranchTick),
         ];
@@ -2459,6 +2471,9 @@ impl OrbitApp {
             subs.push(
                 iced::time::every(agent_map::TICK).map(|_| Message::AgentMap(agent_map::Msg::Tick)),
             );
+        }
+        if self.away_shown() && !self.input_overlay_active() && !self.agent_inbox_open {
+            subs.push(event::listen_with(away::listen_escape));
         }
         if self.processes.is_open() && process_panel::SUPPORTED {
             // Apenas drena o canal da thread de coleta (a coleta em si ocorre a cada 2 s).
@@ -3910,6 +3925,7 @@ impl OrbitApp {
                     self.save_usage_history();
                 }
                 self.check_spend_alerts();
+                self.note_costs();
             }
             Message::Costs(msg) => return self.handle_costs(msg),
             Message::CostsOpen => return self.open_costs(),
@@ -3977,6 +3993,7 @@ impl OrbitApp {
             Message::AgentInbox(agent_inbox::Msg::Queue) => return self.open_queue(),
             Message::AgentInbox(agent_inbox::Msg::Map) => return self.open_agent_map(),
             Message::AgentMap(msg) => return self.handle_agent_map(msg),
+            Message::Away(msg) => return self.handle_away(msg),
             Message::AgentInbox(agent_inbox::Msg::Noop) => {}
             Message::AgentInbox(agent_inbox::Msg::Decide(id, decision))
             | Message::DecideAsk(id, decision) => {
@@ -5599,7 +5616,13 @@ impl OrbitApp {
                 }
             }
             Some(ToolTabKind::Browser) => {}
-            Some(ToolTabKind::Orchestrator | ToolTabKind::Git | ToolTabKind::AgentMap) | None => {}
+            Some(
+                ToolTabKind::Orchestrator
+                | ToolTabKind::Git
+                | ToolTabKind::AgentMap
+                | ToolTabKind::Away,
+            )
+            | None => {}
         }
     }
 
@@ -10277,6 +10300,7 @@ impl OrbitApp {
                     ToolTabKind::Browser => self.view_browser_panel(),
                     ToolTabKind::Orchestrator => self.view_orchestrator_tab(),
                     ToolTabKind::AgentMap => self.view_agent_map(),
+                    ToolTabKind::Away => self.view_away(),
                     ToolTabKind::Git => self
                         .git_view
                         .view(self.active_tokens, self.git_mono_font())
@@ -14815,6 +14839,9 @@ impl OrbitApp {
         let notify_agent_toggle = toggler(self.config.notify_agent_events)
             .size(18)
             .on_toggle(Message::SetNotifyAgentEvents);
+        let away_toggle = toggler(self.config.away_summary)
+            .size(18)
+            .on_toggle(|on| Message::Away(away::Msg::Set(on)));
         let notify_pr_toggle = toggler(self.config.notify_pr_checks)
             .size(18)
             .on_toggle(Message::SetNotifyPrChecks);
@@ -15141,6 +15168,14 @@ impl OrbitApp {
                     tr("Notificar agentes (aguardando/encerrado)"),
                     tr("Aviso quando um agente passa a aguardar você ou é encerrado."),
                     notify_agent_toggle.into(),
+                    narrow,
+                    density,
+                    tokens,
+                ),
+                settings_ui::settings_row(
+                    tr("Resumo ao voltar"),
+                    tr("Depois de 15 minutos longe do Orbit, abre uma aba com quem espera você, o que terminou e o gasto. Só se algo aconteceu."),
+                    away_toggle.into(),
                     narrow,
                     density,
                     tokens,
@@ -16210,8 +16245,9 @@ impl OrbitApp {
     }
 
     fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
-        // A lista de agentes abre no mesmo canto e já mostra os mesmos pedidos; a Órbita também.
-        if self.agent_inbox_open || self.agent_map_shown() {
+        // A lista de agentes abre no mesmo canto e já mostra os mesmos pedidos; a Órbita e o
+        // resumo da volta também.
+        if self.agent_inbox_open || self.agent_map_shown() || self.away_shown() {
             return None;
         }
         let tokens = self.active_tokens;
@@ -16614,6 +16650,7 @@ impl OrbitApp {
                 self.active_activity = ActivityItem::AgentMap;
                 task = self.open_agent_map();
             }
+            Command::OpenAwaySummary => self.open_away_summary(),
             Command::NextWaitingAgent => self.go_to_next_waiting_agent(),
             Command::OpenQueue => task = self.open_queue(),
             Command::OpenWorktrees => task = self.open_worktrees(),
@@ -20416,6 +20453,7 @@ impl OrbitApp {
                 (Some(ToolTabKind::Orchestrator), _) => Icon::Agent,
                 (Some(ToolTabKind::Git), _) => Icon::GitBranch,
                 (Some(ToolTabKind::AgentMap), _) => Icon::Orbit,
+                (Some(ToolTabKind::Away), _) => Icon::History,
                 (None, Some(agent)) => icons::agent_icon(agent),
                 (None, None) if tab.file_id().is_some() => Icon::FileText,
                 (None, None) => Icon::Terminal,
@@ -27216,6 +27254,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::UndoRequest => Icon::History,
         Command::OpenQueue => Icon::Rows,
         Command::OpenAgentMap => Icon::Orbit,
+        Command::OpenAwaySummary => Icon::History,
         Command::OpenWorktrees => Icon::GitFork,
         Command::OpenLibrary => Icon::Package,
         Command::RescanAgents => Icon::Refresh,

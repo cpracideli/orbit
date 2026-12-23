@@ -30,6 +30,13 @@ const ITEMS: &[Item] = &[
         command: Command::OpenAgentMap,
     },
     Item {
+        edition: 2,
+        icon: Icon::History,
+        title: "Enquanto você estava fora",
+        text: "Quem espera você, o que terminou e o gasto, quando você volta depois de 15 minutos.",
+        command: Command::OpenAwaySummary,
+    },
+    Item {
         edition: 1,
         icon: Icon::Rows,
         title: "Fila de pedidos",
