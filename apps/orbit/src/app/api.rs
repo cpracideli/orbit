@@ -1562,7 +1562,7 @@ impl OrbitApp {
             .map_err(|(_, message)| ApiError::not_found(message))?;
         let shown = self.api_shown_tab(ws);
         let sid = self
-            .start_agent_tab(ws, kind, cwd)
+            .start_agent_tab(ws, kind, cwd, None)
             .map_err(ApiError::failed)?;
         if !prompt.is_empty() {
             // Vai quando o agente já desenhou a tela (ver `flush_pending_agent_input`).

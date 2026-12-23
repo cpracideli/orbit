@@ -124,13 +124,18 @@ impl OrbitApp {
             .entry(self.active_workspace)
             .or_default()
             .open_tab(sid, fallback_title);
+        self.type_worktree_setup(sid, command);
+        self.sync_terminal_focus();
+        self.persist_state();
+    }
+
+    /// Dá nome à aba do preparo e digita o comando nela.
+    pub(super) fn type_worktree_setup(&mut self, sid: SessionId, command: &str) {
         self.session_titles
             .insert(sid, trf("preparo: {command}", &[("command", &command)]));
         // Digitado quando o shell já desenhou o prompt (ver flush_pending_agent_input).
         self.pending_agent_input
             .insert(sid, (format!("{command}\r").into_bytes(), Instant::now()));
-        self.sync_terminal_focus();
-        self.persist_state();
     }
 
     /// Resumo do preparo no iniciador, com o atalho para ajustar.

@@ -170,6 +170,8 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
         prompt: mobile_secret.to_string(),
         provider: Some("claude".to_string()),
         skip_permissions: false,
+        model: None,
+        isolate: false,
     };
     device.send(from_mobile.clone()).await.expect("device send");
 
