@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use orbit_core::{BlockId, CommandBlock};
@@ -39,6 +39,8 @@ pub struct BlockTracker {
     progress: Option<CommandProgress>,
     /// Column where the output of a finished block stopped without a line break.
     open_ends: HashMap<BlockId, usize>,
+    /// Blocks whose last line was drawn over by the prompt after a resize.
+    overwritten: HashSet<BlockId>,
 }
 
 /// Progress reported by the running command through `OSC 9 ; 4`.
@@ -71,6 +73,7 @@ impl BlockTracker {
             seq_tail: Vec::new(),
             progress: None,
             open_ends: HashMap::new(),
+            overwritten: HashSet::new(),
         }
     }
 
@@ -298,6 +301,7 @@ impl BlockTracker {
             lost |= place.is_none();
             place
         };
+        let last = self.blocks.last().map(|b| b.id);
         for block in &mut self.blocks {
             let prompt = follow(block.prompt_start_line);
             let command = follow(block.command_start_line);
@@ -308,6 +312,12 @@ impl BlockTracker {
             block.output_start_line = output.map(|(l, _)| l);
             block.output_start_col = output.map_or(0, |(_, c)| c);
             block.output_end_line = match (end, self.open_ends.get_mut(&block.id)) {
+                // O shell redesenha o prompt no começo da linha, por cima do fim da saída.
+                (Some((l, _)), Some(_)) if Some(block.id) == last => {
+                    self.open_ends.remove(&block.id);
+                    self.overwritten.insert(block.id);
+                    Some(l)
+                }
                 (Some((l, 0)), Some(_)) => {
                     self.open_ends.remove(&block.id);
                     Some(l)
@@ -592,6 +602,9 @@ impl BlockTracker {
         emulator: &TerminalEmulator,
         block: &CommandBlock,
     ) -> String {
+        if self.overwritten.contains(&block.id) {
+            return block.output.clone();
+        }
         extract_block_output_from_grid(emulator, block).unwrap_or_else(|| block.output.clone())
     }
 
@@ -1585,14 +1598,26 @@ mod tests {
         assert_eq!(tracker.blocks()[1].output_end_line, Some(5));
         assert_eq!(emu.cursor_abs_line(), 4);
 
+        // With a command after it, the line stays shared wherever it goes.
+        tracker.feed(
+            &mut emu,
+            b"d\r\n\x1b]133;E;d\x07\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07",
+        );
         tracker.resize(&mut emu, 40, 10, &[]);
         assert_eq!(tracker.open_end(open), Some(25));
         assert_eq!(tracker.blocks()[1].output_end_line, Some(4));
-        assert_eq!(emu.cursor_abs_line(), 3);
-        let block = &tracker.blocks()[1];
-        assert!(tracker
-            .extract_block_output(&emu, block)
-            .starts_with(&"x".repeat(25)));
+
+        // At the prompt, the shell draws over the end of the output: the saved text counts.
+        let mut emu = TerminalEmulator::new(20, 10, 100);
+        let mut tracker = BlockTracker::new();
+        tracker.feed(&mut emu, run(&"x".repeat(25)).as_bytes());
+        tracker.feed(&mut emu, b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        tracker.resize(&mut emu, 40, 10, &[]);
+        tracker.feed(&mut emu, b"\r$ \x1b[K");
+        let block = &tracker.blocks()[0];
+        assert_eq!(tracker.open_end(block.id), None);
+        assert_eq!(block.output_end_line, Some(1));
+        assert_eq!(tracker.extract_block_output(&emu, block), "x".repeat(25));
     }
 
     #[test]
