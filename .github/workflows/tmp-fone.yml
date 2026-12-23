@@ -23,8 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [server]
-        parte: ["2"]
+        host: [desktop, server]
+        parte: ["1", "2"]
         engine: [chromium, webkit]
         sand: ["", "1"]
         exclude: [{parte: "1", sand: "1"}, {engine: webkit, sand: "1"}, {host: desktop, sand: "1"}]
@@ -52,4 +52,4 @@ jobs:
           cd /tmp/out; tail -25 host.log; mkdir -p small; for f in *.png; do convert "$f" -resize '390x>' -quality 78 "small/${f%.png}.jpg"; done; cd small
           montage -font /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf -label '%t' -pointsize 15 *.jpg -tile 7x2 -geometry +5+5 -quality 78 sheet.jpg
           for f in sheet*.jpg; do echo "@@BEGIN $f"; base64 -w 3000 $f; echo "@@END"; done
-          for n in $(cat $GITHUB_WORKSPACE/fone/quero 2>/dev/null); do f=../$n.png; [ -f $f ] && { convert $f -quality 88 q.jpg; echo "@@BEGIN $n.jpg"; base64 -w 3000 q.jpg; echo "@@END"; }; done; true
+          for n in $(cat $GITHUB_WORKSPACE/fone/quero 2>/dev/null); do f=$(ls ../*-$n.png | head -1); [ -f "$f" ] && { convert $f -quality 88 q.jpg; echo "@@BEGIN $n.jpg"; base64 -w 3000 q.jpg; echo "@@END"; }; done; true
