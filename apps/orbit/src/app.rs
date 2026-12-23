@@ -9641,6 +9641,7 @@ impl OrbitApp {
                 entries.push(agent_inbox::InboxEntry {
                     session_id: session.id,
                     title: self.session_display_title(session.id, &session.title),
+                    agent: self.session_active_agent(session.id),
                     workspace: (ws.id != self.active_workspace).then(|| ws.name.clone()),
                     status,
                     waiting_since,

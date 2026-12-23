@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   DEFAULT_SNIPPETS,
   KEY_SEQUENCES,
+  agentMark,
   ORBIT_ACCENTS,
   RECONNECT_MAX_MS,
   TERM_FONT_DEFAULT,
@@ -461,4 +462,13 @@ test("a message over the relay frame is caught before it is sent", () => {
   assert.ok(fitsRelayFrame({ type: "save_note", content: "x".repeat(100_000) }));
   assert.ok(!fitsRelayFrame({ type: "save_note", content: "x".repeat(200_000) }));
   assert.ok(!fitsRelayFrame({ type: "save_note", content: "é".repeat(100_000) }));
+});
+
+test("claude and antigravity carry their marks, by id or by name", () => {
+  assert.equal(agentMark("claude"), agentMark("Claude Code"));
+  assert.match(agentMark("Claude"), /#D97757/);
+  assert.equal(agentMark("agy"), agentMark("Antigravity (agy)"));
+  assert.match(agentMark("Antigravity"), /data:image\/png;base64,/);
+  assert.equal(agentMark(""), "");
+  assert.equal(agentMark("Meu agente"), "");
 });

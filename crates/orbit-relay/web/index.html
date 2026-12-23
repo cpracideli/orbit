@@ -142,6 +142,11 @@
 
     .icon { width: 19px; height: 19px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
     .icon-sm { width: 16px; height: 16px; }
+    .agent-mark { flex: none; width: 18px; height: 18px; display: block; }
+    .with-mark { display: inline-flex; align-items: center; gap: 8px; }
+    .field-mark { position: relative; display: block; }
+    .field-mark > span { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+    .field-mark > span:not(:empty) + .field { padding-left: 42px; }
     .icon-xs { width: 14px; height: 14px; }
     .icon-lg { width: 24px; height: 24px; }
 

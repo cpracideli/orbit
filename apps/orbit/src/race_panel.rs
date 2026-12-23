@@ -669,6 +669,7 @@ impl RacePanel {
             };
             agents = agents.push(
                 row![
+                    icons::icon(icons::agent_icon(*kind), 15.0, tokens.text_secondary),
                     text(kind.tab_title())
                         .size(13)
                         .font(tokens.font_medium())
