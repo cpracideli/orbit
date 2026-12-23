@@ -202,6 +202,19 @@ fn place(planets: &[Planet], size: Size) -> Vec<PlacedPlanet> {
         .collect()
 }
 
+/// Largura para o nome do projeto, centrado na altura `y`: sem passar por cima da órbita nem de um
+/// agente que esteja ao lado.
+fn name_width(spot: &PlacedPlanet, y: f32) -> f32 {
+    let (half_w, _) = extent();
+    let half = spot
+        .moons
+        .iter()
+        .filter(|moon| (moon.at.y - y).abs() < LINE)
+        .map(|moon| (moon.at.x - spot.center.x).abs() - HIT)
+        .fold(half_w * spot.scale * 0.65, f32::min);
+    2.0 * half
+}
+
 fn mix(a: Color, b: Color, t: f32) -> Color {
     let part = |a: f32, b: f32| a + (b - a) * t;
     Color::from_rgba(
@@ -360,7 +373,8 @@ impl<Message> MapCanvas<Message> {
                     Point::new(spot.center.x - away, spot.center.y - away),
                     radius * (1.0 - 0.82 * k),
                 ),
-                fade(mix(shade, lit, k)),
+                // Apagado, mistura com o fundo: transparentes, os círculos somariam.
+                mix(t.bg_root, mix(shade, lit, k), dim),
             );
         }
         if chosen {
@@ -370,11 +384,11 @@ impl<Message> MapCanvas<Message> {
             );
         }
 
-        let (half_w, _) = extent();
+        let under = spot.center.y + radius + 14.0;
         self.text(
             frame,
-            fit(&planet.name, half_w * spot.scale * 1.3),
-            Point::new(spot.center.x, spot.center.y + radius + 14.0),
+            fit(&planet.name, name_width(spot, under)),
+            Point::new(spot.center.x, under),
             fade(t.text_primary),
             true,
             alignment::Horizontal::Center,
@@ -680,6 +694,16 @@ mod tests {
         );
         assert_eq!(map.hit(size, placed[1].center), Some(Hit::Project(project)));
         assert_eq!(map.hit(size, Point::new(1.0, 1.0)), None);
+    }
+
+    #[test]
+    fn a_project_name_does_not_reach_an_agent_beside_it() {
+        let list = planets(&[2, 2, 1]);
+        let small = &place(&list, Size::new(820.0, 260.0))[0];
+        let moon = small.moons[1].at;
+        let width = name_width(small, moon.y);
+        assert!(small.center.x + width / 2.0 < moon.x);
+        assert!(name_width(small, small.center.y - 200.0) > width);
     }
 
     #[test]
