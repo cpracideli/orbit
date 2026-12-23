@@ -7,6 +7,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nenhuma worktree além da pasta principal. Abra um agente com \"Isolar em worktree\" para ele trabalhar numa só dele.", "No worktrees besides the main folder. Open an agent with \"Isolate in worktree\" to give it one of its own."),
     ("Para ver o PR e os testes aqui, instale o GitHub CLI (gh) e entre com gh auth login.", "To see the PR and its checks here, install the GitHub CLI (gh) and sign in with gh auth login."),
     ("a pasta foi apagada", "the folder was deleted"),
+    ("o git não conseguiu ler esta worktree", "git could not read this worktree"),
     ("sem commits próprios", "no commits of its own"),
     ("nenhum commit novo", "no new commits"),
     ("1 arquivo sem commit", "1 uncommitted file"),

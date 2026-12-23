@@ -595,6 +595,7 @@ impl WorktreesPanel {
             folder
         }];
         facts.push(match work.ahead {
+            _ if work.unreadable => tr("o git não conseguiu ler esta worktree").into(),
             0 if fate == BranchFate::Deleted => tr("sem commits próprios").into(),
             0 => tr("nenhum commit novo").into(),
             // Igual nas duas línguas.
@@ -615,7 +616,8 @@ impl WorktreesPanel {
         if let Some(agent) = agent.filter(|_| work.dirty > 0) {
             buttons = buttons.push(act(tr("Pedir commit"), Msg::AskCommit(agent.session)));
         }
-        let new_work = work.ahead > 0 && fate == BranchFate::Kept && !work.missing;
+        let new_work =
+            work.ahead > 0 && !work.unreadable && fate == BranchFate::Kept && !work.missing;
         if new_work && work.branch.is_some() && open_pr.is_none() {
             let remote = self.overview().is_some_and(|o| o.remote.is_some());
             if self.on_github() {
@@ -624,7 +626,7 @@ impl WorktreesPanel {
                 buttons = buttons.push(act(tr("Enviar branch"), Msg::Push(work.path.clone())));
             }
         }
-        if !work.locked {
+        if !work.locked && !work.unreadable {
             let done = fate == BranchFate::Deleted && pr.is_some() && work.dirty == 0;
             buttons = buttons.push(
                 button(small(tr("Concluir").into()))
