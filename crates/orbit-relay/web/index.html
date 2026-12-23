@@ -520,8 +520,8 @@
     .activity-bar .seg-option { flex: 1 0 auto; min-height: 34px; padding: 0 8px; font-size: 12.5px; white-space: nowrap; }
 
     /* Skills and agents */
-    .lib-kinds { margin-bottom: 8px; }
-    .lib-kinds .seg-option { padding: 0 11px; }
+    .lib-kinds { display: grid; grid-template-columns: repeat(3, 1fr); margin-bottom: 8px; }
+    @media (min-width: 700px) { .lib-kinds { grid-template-columns: repeat(6, 1fr); } }
     .lib-kinds small { color: var(--fg-3); font-weight: 500; }
     .lib-help { margin: 0 4px 12px; line-height: 1.45; }
     .lib-tools { margin-bottom: 14px; }
