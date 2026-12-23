@@ -26,3 +26,20 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v6
         with: {name: "audit-${{ matrix.part }}", path: "/tmp/out"}
+  remote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with: {name: orbit-relay-linux-x86_64, path: exe, run-id: 51115231979, github-token: "${{ github.token }}"}
+      - uses: actions/download-artifact@v7
+        with: {name: orbit-server-linux-x86_64, path: exe, run-id: 51115231979, github-token: "${{ github.token }}"}
+      - run: |
+          chmod +x exe/*; sudo apt-get install -yq --no-install-recommends imagemagick fonts-dejavu-core >/dev/null
+          npm i -g --silent @anthropic-ai/claude-code; cd tmp-e2e; npm init -y >/dev/null; npm i --silent playwright-core
+          python3 -c "from orbitlab import *; vault('/tmp/cofre'); project('/tmp/loja')"
+          (python3 -I mock_api.py 8899 &) ; LAB_OUT=/tmp/out node audit_remote.mjs $PWD/../exe/orbit-relay-linux-x86_64 $PWD/../exe/orbit-server-linux-x86_64 $PWD/../crates/orbit-relay/web
+          cd /tmp/out; tail -40 remote.log; mkdir small; mogrify -path small -resize 60% -quality 75 -format jpg *.png; cd small
+          montage -font /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf -label '%t' -pointsize 15 *.jpg -tile 4x2 -geometry +4+4 sheet.jpg
+          for f in sheet*.jpg; do echo "@@BEGIN $f"; base64 -w 3000 $f; echo "@@END"; done
