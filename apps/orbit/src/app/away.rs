@@ -32,7 +32,7 @@ pub enum Msg {
     Returned(Back),
     Changes(u64, Vec<Change>),
     Jump(SessionId),
-    /// Abre o agente e o que os pedidos dele mudaram.
+    /// Abre a área de Git na pasta do agente.
     Review(SessionId),
     Close,
     Set(bool),
@@ -480,7 +480,7 @@ impl OrbitApp {
             Msg::Jump(sid) => self.focus_session_anywhere(sid),
             Msg::Review(sid) => {
                 self.focus_session_anywhere(sid);
-                return self.open_undo_panel();
+                return self.execute_command(Command::OpenGitArea);
             }
             Msg::Close => self.close_away(),
             Msg::Set(on) => {

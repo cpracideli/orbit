@@ -5,10 +5,10 @@ When you come back to Orbit after 15 minutes, a **Summary** tab opens with what 
 ## What it shows
 
 - **Who needs you**, longest wait first. A short request is answered on its line, with **Allow** and **Deny** or the options of the question. A longer one shows whole below it. A password prompt, or an agent that does not send its requests to Orbit, is answered in its tab.
-- **What finished** in the period (Claude Code), newest first, with the start of the answer and how many files and lines it changed. **See changes** opens [Undo a request](UNDO.md) in that agent's folder.
+- **What finished** in the period (Claude Code), newest first, with the start of the answer and how many files and lines it changed. **See changes** opens the Git area in that agent's folder.
 - **What it cost**, only for agents billed by use. On a subscription the amount is left out.
 
-The lines come from the snapshots that Undo a request keeps, so they need a Git project and that option on. A file two agents changed in the same folder counts once.
+The lines come from the snapshots that [Undo a request](UNDO.md) keeps, so they need a Git project and that option on. A file two agents changed in the same folder counts once.
 
 ## When you are away
 
