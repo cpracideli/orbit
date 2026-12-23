@@ -2,7 +2,7 @@
 //! quando um agente fica livre e acompanha até ele terminar.
 
 use orbit_core::agent_queue::{AgentQueue, Pause, TaskState};
-use orbit_core::usage_stop::{self, UsageStops};
+use orbit_core::usage_stop::{self, Held, UsageStops};
 
 use crate::queue_panel::{self, AgentRow, Hold, QueueForm, Scene};
 
@@ -208,8 +208,8 @@ impl OrbitApp {
         }
     }
 
-    /// Quando volta o limite de uso que segura esta aba.
-    fn usage_hold(&self, session: SessionId) -> Option<DateTime<Utc>> {
+    /// O limite de uso que segura esta aba.
+    fn usage_hold(&self, session: SessionId) -> Option<Held> {
         self.is_claude(session)
             .then(|| self.queue.stops.holding(session, Utc::now()))
             .flatten()
@@ -373,8 +373,8 @@ impl OrbitApp {
             return Some(Hold::Draft);
         }
         // Um texto novo cancelaria a espera do próprio agente.
-        if let Some(reset) = self.usage_hold(session) {
-            return Some(Hold::UsageLimit(reset));
+        if let Some(held) = self.usage_hold(session) {
+            return Some(Hold::UsageLimit(held.reset));
         }
         if !tracker.is_free(Utc::now())
             || !self.host.contains(session)
@@ -403,7 +403,7 @@ impl OrbitApp {
                     .list
                     .running_on(s.id)
                     .map(|_| match self.usage_hold(s.id) {
-                        Some(reset) => Hold::UsageLimit(reset),
+                        Some(held) => Hold::UsageLimit(held.reset),
                         None => Hold::Working,
                     })
                     .or_else(|| self.agent_hold(s.id)),
@@ -422,16 +422,16 @@ impl OrbitApp {
         .map(Message::Queue)
     }
 
-    /// Volta do limite de uso, quando ele segura todos os agentes abertos.
-    fn queue_limit_reset(&self) -> Option<DateTime<Utc>> {
-        let mut resets = self
+    /// O limite de uso, quando ele segura todos os agentes abertos: o que volta primeiro.
+    fn queue_held(&self) -> Option<Held> {
+        let held = self
             .agent_trackers
             .iter()
             .filter(|(_, t)| !t.status().is_exited())
             .map(|(sid, _)| self.usage_hold(*sid))
-            .peekable();
-        resets.peek()?;
-        resets.collect::<Option<Vec<_>>>()?.into_iter().min()
+            .collect::<Option<Vec<_>>>()?;
+        held.into_iter()
+            .min_by_key(|h| (h.reset.is_none(), h.reset))
     }
 
     /// `2 na fila`, para a barra de status; `None` com a fila vazia.
@@ -440,9 +440,14 @@ impl OrbitApp {
         (n > 0).then(|| {
             if self.queue.list.pause().is_some() {
                 trf("{n} na fila, pausada", &[("n", &n)])
-            } else if let Some(reset) = self.queue_limit_reset() {
-                let time = crate::costs_panel::clock(reset, Utc::now());
-                trf("{n} na fila até {time}", &[("n", &n), ("time", &time)])
+            } else if let Some(held) = self.queue_held() {
+                match held.reset {
+                    Some(reset) => {
+                        let time = crate::costs_panel::clock(reset, Utc::now());
+                        trf("{n} na fila até {time}", &[("n", &n), ("time", &time)])
+                    }
+                    None => trf("{n} na fila, no limite de uso", &[("n", &n)]),
+                }
             } else {
                 trf("{n} na fila", &[("n", &n)])
             }

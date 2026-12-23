@@ -50,8 +50,8 @@ pub enum Hold {
     Asking,
     /// Há texto digitado no campo dele.
     Draft,
-    /// Parado no limite de uso da conta até este horário.
-    UsageLimit(DateTime<Utc>),
+    /// Parado no limite de uso da conta, até este horário se ela o informou.
+    UsageLimit(Option<DateTime<Utc>>),
 }
 
 #[derive(Debug, Clone)]
@@ -209,18 +209,20 @@ pub fn waiting_reason(
         ));
     }
     // Um agente trabalhando ainda pode pegar o próximo antes de o limite voltar.
-    let resets: Option<Vec<DateTime<Utc>>> = agents
+    let limits: Vec<Option<DateTime<Utc>>> = agents
         .iter()
         .map(|a| match a.hold {
             Some(Hold::UsageLimit(reset)) => Some(reset),
             _ => None,
         })
-        .collect();
-    let time = clock(resets?.into_iter().min()?, now);
-    Some(trf(
-        "Limite de uso atingido. A fila continua sozinha depois das {time}.",
-        &[("time", &time)],
-    ))
+        .collect::<Option<_>>()?;
+    Some(match limits.into_iter().flatten().min() {
+        Some(reset) => trf(
+            "Limite de uso atingido. A fila continua sozinha a partir de {time}.",
+            &[("time", &clock(reset, now))],
+        ),
+        None => tr("Limite de uso atingido. A fila continua sozinha quando ele voltar.").into(),
+    })
 }
 
 pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
@@ -365,7 +367,13 @@ pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
     };
     let limit_of = |session: SessionId| {
         agents.iter().find_map(|a| match a.hold {
-            Some(Hold::UsageLimit(reset)) if a.session == session => Some(clock(reset, now)),
+            Some(Hold::UsageLimit(reset)) if a.session == session => Some(match reset {
+                Some(reset) => trf(
+                    "no limite de uso até {time}",
+                    &[("time", &clock(reset, now))],
+                ),
+                None => tr("no limite de uso").to_string(),
+            }),
             _ => None,
         })
     };
@@ -454,13 +462,9 @@ fn view_task<'a>(
             Icon::Agent,
             tokens.accent,
             match limit_of(session) {
-                Some(time) => trf(
-                    "{name}, no limite de uso até {time}",
-                    &[
-                        ("name", &title_of(session).unwrap_or_else(closed)),
-                        ("time", &time),
-                    ],
-                ),
+                Some(limit) => {
+                    format!("{}, {limit}", title_of(session).unwrap_or_else(closed))
+                }
                 None => trf(
                     "{name}, há {time}",
                     &[
@@ -606,10 +610,14 @@ mod tests {
             .unwrap()
             .contains("resposta sua"));
         // No limite, só explica quando não sobra ninguém trabalhando.
-        let limit = Some(Hold::UsageLimit(now + chrono::Duration::minutes(5)));
+        let limit = Some(Hold::UsageLimit(Some(now + chrono::Duration::minutes(5))));
         assert!(why(&q, &[agent(1, limit), agent(2, limit)])
             .unwrap()
-            .contains("Limite de uso"));
+            .contains("a partir de"));
+        let unknown = Some(Hold::UsageLimit(None));
+        assert!(why(&q, &[agent(1, unknown)])
+            .unwrap()
+            .contains("quando ele voltar"));
         assert_eq!(
             why(&q, &[agent(1, limit), agent(2, Some(Hold::Working))]),
             None

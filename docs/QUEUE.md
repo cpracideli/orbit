@@ -41,7 +41,7 @@ Quando o Claude Code chega ao limite de uso da assinatura, a fila espera e conti
    Codex, Gemini e Antigravity seguem normalmente.
 3. Quando ele termina, sai o próximo pedido.
 
-A tela e a barra de status mostram o horário da volta. Deixe o Orbit aberto e o computador
+A tela e a barra de status mostram o horário da volta, quando a conta o informa. Deixe o Orbit aberto e o computador
 ligado.
 
 A espera é do Claude Code, da versão 2.1.234 em diante. Esc no agente cancela, e **Continue

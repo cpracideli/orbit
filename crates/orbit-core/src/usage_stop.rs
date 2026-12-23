@@ -64,6 +64,13 @@ impl Stop {
     }
 }
 
+/// Um agente que não deve receber pedidos por causa do limite de uso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    /// Quando o limite volta, se a conta informou.
+    pub reset: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Default)]
 pub struct UsageStops(Vec<Stop>);
 
@@ -118,13 +125,13 @@ impl UsageStops {
         self.0.retain(|s| s.session != session);
     }
 
-    /// A parada que segura `session` agora: devolve quando o limite volta.
-    pub fn holding(&self, session: SessionId, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    /// O que segura `session` agora.
+    pub fn holding(&self, session: SessionId, now: DateTime<Utc>) -> Option<Held> {
         self.0
             .iter()
             .filter(|s| s.holds(session).is_some_and(|end| now < end))
-            .map(Stop::reset)
-            .max()
+            .max_by_key(|s| s.reset())
+            .map(|s| Held { reset: s.until })
     }
 
     /// O agente parou no limite e ainda não voltou, mesmo que o horário já tenha passado.
@@ -174,17 +181,21 @@ mod tests {
     #[test]
     fn everyone_on_the_account_waits_for_the_reset() {
         let mut stops = UsageStops::default();
+        let reset = Some(Held {
+            reset: Some(at(60)),
+        });
+        let unknown = Some(Held { reset: None });
         assert_eq!(stops.holding(id(1), at(0)), None);
         stops.stopped(id(1), LimitScope::Account, at(0));
         assert!(stops.wants_reset());
         // Sem horário, espera até um dia.
-        assert_eq!(stops.holding(id(2), at(1)), Some(at(24 * 60)));
+        assert_eq!(stops.holding(id(2), at(1)), unknown);
         stops.set_reset(at(60));
         assert!(!stops.wants_reset());
-        assert_eq!(stops.holding(id(1), at(59)), Some(at(60)));
-        assert_eq!(stops.holding(id(2), at(59)), Some(at(60)));
+        assert_eq!(stops.holding(id(1), at(59)), reset);
+        assert_eq!(stops.holding(id(2), at(59)), reset);
         // Quem parou tem uma folga para voltar sozinho; os outros já podem trabalhar.
-        assert_eq!(stops.holding(id(1), at(65)), Some(at(60)));
+        assert_eq!(stops.holding(id(1), at(65)), reset);
         assert_eq!(stops.holding(id(2), at(65)), None);
         assert_eq!(stops.holding(id(1), at(70)), None);
         assert!(stops.is_stopped(id(1)));
@@ -193,12 +204,15 @@ mod tests {
     #[test]
     fn working_again_frees_the_account() {
         let mut stops = UsageStops::default();
+        let reset = Some(Held {
+            reset: Some(at(60)),
+        });
         stops.stopped(id(1), LimitScope::Account, at(0));
         stops.set_reset(at(60));
         // Voltou antes (créditos, outro plano): os outros esperam a primeira resposta.
         stops.resumed(id(1));
         assert_eq!(stops.holding(id(1), at(5)), None);
-        assert_eq!(stops.holding(id(2), at(5)), Some(at(60)));
+        assert_eq!(stops.holding(id(2), at(5)), reset);
         // Bateu de novo.
         stops.stopped(id(1), LimitScope::Account, at(6));
         assert!(stops.is_stopped(id(1)));
@@ -209,16 +223,17 @@ mod tests {
         assert_eq!(stops.holding(id(2), at(7)), None);
         assert_eq!(stops.holding(id(1), at(7)), None);
         // O terceiro ainda espera sozinho: um texto novo cancelaria a espera dele.
-        assert_eq!(stops.holding(id(3), at(7)), Some(at(60)));
+        assert_eq!(stops.holding(id(3), at(7)), reset);
     }
 
     #[test]
     fn a_model_limit_holds_only_that_agent() {
         let mut stops = UsageStops::default();
+        let unknown = Some(Held { reset: None });
         stops.stopped(id(1), LimitScope::Model, at(0));
         stops.set_reset(at(60));
         assert_eq!(stops.holding(id(2), at(1)), None);
-        assert_eq!(stops.holding(id(1), at(100)), Some(at(24 * 60)));
+        assert_eq!(stops.holding(id(1), at(100)), unknown);
         // Outro agente trabalhar não diz nada sobre o modelo deste.
         stops.worked(id(2));
         assert!(stops.is_stopped(id(1)));
