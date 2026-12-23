@@ -37,14 +37,11 @@ impl Engine {
         clip_mask: &mut tiny_skia::Mask,
         clip_bounds: Rectangle,
     ) {
-        debug_assert!(
-            quad.bounds.width.is_normal(),
-            "Quad with non-normal width!"
-        );
-        debug_assert!(
-            quad.bounds.height.is_normal(),
-            "Quad with non-normal height!"
-        );
+        // Orbit: a panel squeezed to nothing (many tabs in a narrow window)
+        // has nothing to draw. It used to stop debug builds.
+        if !quad.bounds.width.is_normal() || !quad.bounds.height.is_normal() {
+            return;
+        }
 
         let physical_bounds = quad.bounds * transformation;
 
@@ -524,11 +521,15 @@ impl Engine {
                 let physical_bounds = {
                     let bounds = path.bounds();
 
+                    // Orbit: a horizontal or vertical line has no area
+                    // of its own and was never drawn.
+                    let half = stroke.width / 2.0;
+
                     Rectangle {
-                        x: bounds.x(),
-                        y: bounds.y(),
-                        width: bounds.width(),
-                        height: bounds.height(),
+                        x: bounds.x() - half,
+                        y: bounds.y() - half,
+                        width: bounds.width() + stroke.width,
+                        height: bounds.height() + stroke.width,
                     } * transformation
                 };
 

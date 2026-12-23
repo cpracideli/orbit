@@ -197,8 +197,8 @@ impl OrbitApp {
             }
             HookEvent::Finished { session, message } => {
                 self.agent_trackers.get_mut(&session)?.on_finished(now);
-                self.queue_finished(session);
                 self.request_finished(session, true);
+                self.queue_finished(session);
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, WaitReason::Finished, message.as_deref());
                 self.approvals.pending.finished(session, message);

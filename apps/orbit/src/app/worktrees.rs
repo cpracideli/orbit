@@ -59,7 +59,7 @@ impl OrbitApp {
     }
 
     /// Abas, de qualquer projeto, que estão dentro de `path`.
-    fn tabs_in(&self, path: &Path) -> Vec<TabHere> {
+    pub(super) fn tabs_in(&self, path: &Path) -> Vec<TabHere> {
         tabs_under(&self.tab_folders(), path)
     }
 

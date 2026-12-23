@@ -939,6 +939,14 @@ pub fn delete_branch(root: &Path, name: &str, force: bool) -> Result<(), GitErro
     run_checked(root, &["branch", "--quiet", flag, name]).map(|_| ())
 }
 
+/// O commit em que a branch local está, se ela existe.
+pub fn branch_tip(root: &Path, name: &str) -> Option<String> {
+    check_ref(name).ok()?;
+    let name = format!("refs/heads/{name}");
+    let out = run_checked(root, &["rev-parse", "--verify", "--quiet", &name]).ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 /// Apaga uma branch no remoto (`origin/feature` apaga `feature` em `origin`).
 pub fn delete_remote_branch(root: &Path, remote_branch: &str) -> Result<(), GitError> {
     check_ref(remote_branch)?;

@@ -215,27 +215,58 @@ pub fn finish(
     } else {
         &[]
     };
-    let remove = |flags: &[&str]| {
-        let mut args = vec!["worktree", "remove"];
-        args.extend(flags);
-        args.push(&path);
-        run_checked(root, &args)
-    };
-    let mut result = remove(force);
-    // No Windows a pasta fica presa por um instante depois que a aba fecha, e o git pode parar
-    // no meio. O que havia nela já foi conferido acima.
-    for _ in 0..3 {
-        if result.is_ok() || !cfg!(windows) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(700));
-        result = remove(&["--force"]);
+    // A pasta apagada por fora não tem o que esperar.
+    if work.path.exists() {
+        wait_until_free(&work.path)?;
     }
-    result?;
+    let mut args = vec!["worktree", "remove"];
+    args.extend(force);
+    args.push(&path);
+    let removed = run_checked(root, &args);
+    if removed.is_err() && work.path.exists() && !work.path.join(".git").exists() {
+        // O git já a esqueceu e parou no meio. O que havia nela foi conferido acima.
+        std::fs::remove_dir_all(&work.path).map_err(|e| GitError::Failed(e.to_string()))?;
+    } else {
+        removed?;
+    }
     if let (BranchFate::Deleted, Some(branch)) = (fate, &work.branch) {
         run_checked(root, &["branch", "-D", "--quiet", "--", branch])?;
     }
     Ok(())
+}
+
+/// No Windows, uma pasta com um programa dentro não pode ser apagada, e o git pararia no meio,
+/// com parte dos arquivos já apagada. Renomear mostra isso sem tocar em nada, e o agente pode
+/// levar um instante para sair depois que a aba fecha.
+fn wait_until_free(worktree: &Path) -> Result<(), GitError> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let mut name = worktree.as_os_str().to_os_string();
+    name.push(".orbit");
+    let aside = PathBuf::from(name);
+    for attempt in 0..20 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        if std::fs::rename(worktree, &aside).is_ok() {
+            // Um antivírus pode segurar a pasta por um instante logo depois da troca.
+            for _ in 0..20 {
+                if std::fs::rename(&aside, worktree).is_ok() {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            return Err(GitError::Failed(trf(
+                "a worktree ficou em {path}",
+                &[("path", &aside.display())],
+            )));
+        }
+    }
+    Err(GitError::Failed(trf(
+        "{path} está em uso por outro programa",
+        &[("path", &worktree.display())],
+    )))
 }
 
 #[cfg(test)]

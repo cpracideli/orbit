@@ -2437,7 +2437,10 @@ fn commit_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Bindi
     text_editor::Binding::from_key_press(press)
 }
 
-fn commit_editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+pub(crate) fn commit_editor_style(
+    theme: &Theme,
+    status: text_editor::Status,
+) -> text_editor::Style {
     let t = theme::tokens_from_theme(theme);
     let border = match status {
         text_editor::Status::Focused => t.border_active,

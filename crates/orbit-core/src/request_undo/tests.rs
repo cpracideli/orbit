@@ -550,3 +550,86 @@ fn a_file_held_during_the_snapshot_does_not_look_deleted() {
     drop(held);
     assert_eq!(lab.undo(id).done, 1);
 }
+
+#[test]
+fn the_result_of_another_worktree_is_carried_and_can_be_undone() {
+    let lab = Lab::new("trazer");
+    let other = lab.dir.join("outra árvore");
+    let path = other.to_string_lossy().into_owned();
+    git_in(&lab.root, &["worktree", "add", "-q", "-b", "agente", &path]);
+    let there = lab.repo.beside(&other);
+    let start = there.capture().unwrap();
+    // O agente muda, cria, apaga e até faz um commit na worktree dele.
+    let changed = lines(1..=12).replace("linha 2\n", "do agente\n");
+    std::fs::write(other.join("a.txt"), changed).unwrap();
+    std::fs::write(other.join("novo.txt"), "novo\n").unwrap();
+    git_in(&other, &["add", "."]);
+    git_in(&other, &["commit", "-qm", "do agente"]);
+    std::fs::remove_file(other.join("b.txt")).unwrap();
+    let result = there.capture().unwrap();
+    let seen: Vec<_> = there.compare(&start, &result).unwrap();
+    let seen: Vec<_> = seen
+        .iter()
+        .map(|f| (f.path.as_str(), f.added, f.removed))
+        .collect();
+    assert_eq!(seen, [("a.txt", 1, 1), ("b.txt", 0, 1), ("novo.txt", 1, 0)]);
+    let diff = there.file_diff(&start, &result, "a.txt").unwrap();
+    assert_eq!((diff.added(), diff.removed()), (1, 1));
+
+    // Na pasta principal a pessoa mexeu em outra linha e está num arquivo que não junta.
+    lab.write("a.txt", &lines(1..=12).replace("linha 11\n", "minha\n"));
+    lab.write("novo.txt", "outro com o mesmo nome\n");
+    let plan = |tab| {
+        lab.repo
+            .plan_carry(tab, "claude", "a tarefa", &start, &result)
+            .unwrap()
+    };
+    let plan = plan(lab.tab);
+    let later = Action::Blocked(Blocked::ChangedLater);
+    assert_eq!(
+        actions(&plan),
+        [
+            ("a.txt", &Action::Merge, None),
+            ("b.txt", &Action::Remove, None),
+            ("novo.txt", &later, None),
+        ]
+    );
+    // A worktree pode sair: o resultado está guardado.
+    git_in(&lab.root, &["worktree", "remove", "--force", &path]);
+    there.forget_index();
+    let paths = plan.files.iter().map(|f| f.path.clone()).collect();
+    let report = lab.repo.undo(&plan, &paths).unwrap();
+    assert_eq!(report.done, 2);
+    let both = lines(1..=12)
+        .replace("linha 2\n", "do agente\n")
+        .replace("linha 11\n", "minha\n");
+    assert_eq!(lab.read("a.txt").unwrap(), both);
+    assert_eq!(lab.read("novo.txt").unwrap(), "outro com o mesmo nome\n");
+    let entry = &lab.repo.list().unwrap()[0];
+    assert_eq!(entry.record.title.as_deref(), Some("a tarefa"));
+    assert_eq!(entry.record.undo_of, None);
+    lab.undo(entry.record.id);
+    assert!(lab.read("a.txt").unwrap().contains("linha 2\n"));
+    assert!(lab.read("b.txt").is_some());
+}
+
+#[test]
+fn a_worktree_index_that_lost_its_objects_is_rebuilt() {
+    let lab = Lab::new("índice");
+    let there = lab.repo.beside(&lab.root);
+    lab.write("solto.txt", "só aqui\n");
+    let first = there.capture().unwrap();
+    // Solta a foto e limpa: o índice da worktree aponta para objetos que sumiram.
+    lab.repo.keep_only(&BTreeSet::new()).unwrap();
+    lab.repo.run(&["prune", "--expire=now"], None).unwrap();
+    assert!(
+        lab.repo
+            .missing(&BTreeSet::from([first.tree.as_str()]))
+            .unwrap()
+            .len()
+            == 1
+    );
+    lab.write("mais.txt", "outro\n");
+    let second = there.capture().unwrap();
+    assert!(there.blob_in(&second.tree, "solto.txt").unwrap().is_some());
+}

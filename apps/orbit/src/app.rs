@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod agent_race;
 mod api;
 mod approvals;
 mod bell;
@@ -1005,6 +1006,9 @@ pub enum Message {
     ConversationsOpen,
     UndoPanel(crate::undo_panel::Msg),
     UndoPanelOpen,
+    RacePanel(crate::race_panel::Msg),
+    /// `true`: abre na tarefa nova.
+    RacePanelOpen(bool),
     RequestUndoSet(bool),
     RequestUndoForget,
     RequestUndoForgotten(Result<(), String>),
@@ -1150,6 +1154,9 @@ pub struct OrbitApp {
     history: history_search::HistorySearch,
     conversations: conversation_search::ConversationSearch,
     undo_panel: crate::undo_panel::UndoPanel,
+    race_panel: crate::race_panel::RacePanel,
+    /// Abas que receberam a mesma tarefa de outras, para comparar.
+    race_sessions: HashSet<SessionId>,
     request_undo: request_undo::RequestUndo,
     /// Última versão guardada da conversa do Antigravity de cada aba: id, título e tokens.
     seen_conversations: HashMap<SessionId, (String, String, u64)>,
@@ -1500,6 +1507,7 @@ impl OrbitApp {
         let mut remote = RemoteState::load(storage.config_dir());
         let servers = crate::servers::ServersState::load(storage.config_dir());
         let usage_history = UsageHistory::load(&agent_costs::history_path(storage.config_dir()));
+        let race_sessions = orbit_core::agent_race::Races::new(storage.config_dir()).sessions();
         let spend = spend::SpendState::restored(config.usage.spend_alert(), &usage_history);
         // JSON de linhas de status de abas que sumiram há mais de um mês.
         agent_costs::prune_status_files(
@@ -1748,6 +1756,8 @@ impl OrbitApp {
             history: history_search::HistorySearch::default(),
             conversations: conversation_search::ConversationSearch::default(),
             undo_panel: crate::undo_panel::UndoPanel::default(),
+            race_panel: crate::race_panel::RacePanel::default(),
+            race_sessions,
             request_undo: request_undo::RequestUndo::default(),
             seen_conversations: HashMap::new(),
             saved_history: HashMap::new(),
@@ -2130,6 +2140,8 @@ impl OrbitApp {
             event::listen_with(listen_conversation_events)
         } else if self.undo_panel.is_open() {
             event::listen_with(listen_undo_events)
+        } else if self.race_panel.is_open() {
+            event::listen_with(listen_race_events)
         } else if self.block_filter.is_open() {
             event::listen_with(listen_block_filter_events)
         } else if self.global.is_open() {
@@ -3674,7 +3686,11 @@ impl OrbitApp {
                 self.tick_agent_statuses();
                 self.flush_pending_agent_input();
                 self.settle_answered_asks();
-                let mut remote_tasks = vec![self.drain_agent_hooks(), self.run_queue()];
+                let mut remote_tasks = vec![
+                    self.drain_agent_hooks(),
+                    self.run_queue(),
+                    self.tick_race_panel(),
+                ];
                 let statuses: Vec<(SessionId, RemoteAgentStatus)> = self
                     .agent_trackers
                     .iter()
@@ -4855,6 +4871,8 @@ impl OrbitApp {
             Message::ConversationsOpen => return self.open_conversations(),
             Message::UndoPanel(msg) => return self.handle_undo_panel(msg),
             Message::UndoPanelOpen => return self.open_undo_panel(),
+            Message::RacePanel(msg) => return self.handle_race_panel(msg),
+            Message::RacePanelOpen(compose) => return self.open_race_panel(compose),
             Message::RequestUndoSet(on) => self.set_request_undo(on),
             Message::RequestUndoForget => return self.forget_requests(),
             Message::RequestUndoForgotten(result) => {
@@ -6254,6 +6272,35 @@ impl OrbitApp {
                 .map(Message::UndoPanel);
             let overlay = container(
                 mouse_area(card).on_press(Message::UndoPanel(crate::undo_panel::Msg::Noop)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .padding(Padding {
+                top: 68.0,
+                right: 24.0,
+                bottom: 24.0,
+                left: 24.0,
+            });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.race_panel.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::RacePanel(crate::race_panel::Msg::Close));
+            let mono = self.appearance.font_for_style(false, false);
+            let card = self
+                .race_panel
+                .view(self.active_tokens, mono)
+                .map(Message::RacePanel);
+            let overlay = container(
+                mouse_area(card).on_press(Message::RacePanel(crate::race_panel::Msg::Noop)),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -15572,6 +15619,7 @@ impl OrbitApp {
                 horizontal_rule(1).style(theme::subtle_rule),
                 list,
                 self.view_agent_isolation_toggle(),
+                self.view_race_shortcut(),
             ]
             .push_maybe(
                 self.agent_picker_isolate
@@ -16258,6 +16306,8 @@ impl OrbitApp {
             Command::AgentConversations => {
                 task = self.open_conversations();
             }
+            Command::RaceAgents => task = self.open_race_panel(true),
+            Command::CompareAgents => task = self.open_race_panel(false),
             Command::UndoRequest => {
                 task = self.open_undo_panel();
             }
@@ -16529,9 +16579,10 @@ impl OrbitApp {
             || self.agent_run.is_some()
             || self.history.is_open()
             || self.conversations.is_open()
+            || self.undo_panel.is_open()
+            || self.race_panel.is_open()
             || self.queue.form.open
             || self.worktrees.is_open()
-            || self.undo_panel.is_open()
             || self.block_filter.is_open()
             || self.global.is_open()
             || self.docker.is_open()
@@ -24828,6 +24879,13 @@ fn listen_undo_events(event: Event, status: event::Status, window: window::Id) -
     crate::undo_panel::key_msg(&event, status).map(Message::UndoPanel)
 }
 
+fn listen_race_events(event: Event, _status: event::Status, window: window::Id) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    crate::race_panel::key_msg(&event).map(Message::RacePanel)
+}
+
 fn listen_global_events(
     event: Event,
     status: event::Status,
@@ -26329,9 +26387,10 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::AgentVoice | Command::AgentDictateAgy | Command::MicrophoneSettings => Icon::Mic,
         Command::ShowAgentRun | Command::ToggleAgentFlow => Icon::GitFork,
         Command::ToggleAgentInbox => Icon::Bell,
+        Command::RaceAgents | Command::CompareAgents => Icon::GitFork,
+        Command::UndoRequest => Icon::History,
         Command::OpenQueue => Icon::Rows,
         Command::OpenWorktrees => Icon::GitFork,
-        Command::UndoRequest => Icon::History,
         Command::RescanAgents => Icon::Refresh,
         Command::ClearTerminal => Icon::Clear,
         Command::SendInterrupt => Icon::Interrupt,

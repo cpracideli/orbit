@@ -59,6 +59,7 @@ mod paste_guard;
 mod pdf_viewer;
 mod process_panel;
 mod queue_panel;
+mod race_panel;
 mod remote;
 mod remote_settings;
 mod remote_tabs;

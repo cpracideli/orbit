@@ -195,6 +195,17 @@ impl AgentQueue {
         })
     }
 
+    /// Como [`Self::next_for`], só com os pedidos que têm esta aba escolhida: para um agente que
+    /// está numa tarefa à parte e não deve pegar os que são de qualquer um.
+    pub fn next_only_for(&self, session: SessionId) -> Option<&QueueTask> {
+        if self.pause.is_some() || self.running_on(session).is_some() {
+            return None;
+        }
+        self.tasks
+            .iter()
+            .find(|t| t.state == TaskState::Waiting && t.target == Some(session))
+    }
+
     pub fn start(&mut self, id: TaskId, session: SessionId, now: DateTime<Utc>) {
         if let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) {
             task.state = TaskState::Running {
@@ -279,6 +290,9 @@ mod tests {
         assert_eq!(q.next_for(ws, id(1)), None);
         assert_eq!(q.next_for(ws, id(3)).unwrap().id, c);
         assert_eq!(q.next_for(ws, id(2)).unwrap().id, b);
+        // Um agente numa tarefa à parte só recebe o que é para ele.
+        assert_eq!(q.next_only_for(id(2)).unwrap().id, b);
+        assert_eq!(q.next_only_for(id(3)), None);
         q.finish(id(1), t0() + Duration::seconds(5));
         assert!(matches!(q.task(a).unwrap().state, TaskState::Done { .. }));
         assert_eq!(q.next_for(ws, id(1)).unwrap().id, c);

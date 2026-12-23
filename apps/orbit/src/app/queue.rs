@@ -186,11 +186,11 @@ impl OrbitApp {
             .collect();
         let mut tasks = Vec::new();
         for (workspace, session) in agents {
-            if self.queue.list.next_for(workspace, session).is_none() {
+            if self.next_queued(workspace, session).is_none() {
                 continue;
             }
             self.check_draft(session);
-            let Some(next) = self.queue.list.next_for(workspace, session) else {
+            let Some(next) = self.next_queued(workspace, session) else {
                 continue;
             };
             // O que está sendo corrigido na tela espera a pessoa salvar.
@@ -208,6 +208,19 @@ impl OrbitApp {
             self.save_queue();
         }
         Task::batch(tasks)
+    }
+
+    /// Um agente de uma comparação trabalha numa cópia do projeto: só recebe o que é para ele.
+    fn next_queued(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Option<&orbit_core::agent_queue::QueueTask> {
+        if self.race_sessions.contains(&session) {
+            self.queue.list.next_only_for(session)
+        } else {
+            self.queue.list.next_for(workspace, session)
+        }
     }
 
     /// Pedidos cujo agente parou sem avisar ou sumiu.
