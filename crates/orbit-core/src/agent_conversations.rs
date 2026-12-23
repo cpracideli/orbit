@@ -736,22 +736,48 @@ pub fn find_gemini_started(
     best.map(|(_, id)| id)
 }
 
-fn gemini_exists(gemini: &Path, id: &str) -> bool {
+fn find_gemini_file(gemini: &Path, id: &str) -> Option<PathBuf> {
     // O nome do arquivo termina com os oito primeiros caracteres do id.
     let short: String = id.chars().take(8).collect();
     read_dirs(&gemini.join("tmp"))
         .iter()
         .flat_map(|dir| gemini_files(dir))
-        .filter(|p| {
+        .find(|p| {
             p.file_stem()
                 .and_then(|s| s.to_str())
                 .is_some_and(|s| s.ends_with(&short))
+                && {
+                    let head = gemini_values(p, false);
+                    head.iter().any(|v| text_field(v, "sessionId") == Some(id))
+                        && head.iter().any(|v| gemini_prompt(v).is_some())
+                }
         })
-        .any(|p| {
-            let head = gemini_values(&p, false);
-            head.iter().any(|v| text_field(v, "sessionId") == Some(id))
-                && head.iter().any(|v| gemini_prompt(v).is_some())
-        })
+}
+
+/// Arquivo da conversa `id` do Codex ou do Gemini. O Claude Code avisa por hooks, e o do
+/// Antigravity não é documentado.
+pub fn conversation_file(sources: &Sources, agent: AgentKind, id: &str) -> Option<PathBuf> {
+    if !valid_id(id) {
+        return None;
+    }
+    match agent {
+        AgentKind::Codex => find_codex_file(sources.codex.as_deref()?, id),
+        AgentKind::Gemini => find_gemini_file(sources.gemini.as_deref()?, id),
+        AgentKind::Claude | AgentKind::Agy => None,
+    }
+}
+
+/// O pedido mais recente de uma conversa do Codex ou do Gemini e quando ele foi feito.
+pub fn latest_prompt(agent: AgentKind, file: &Path) -> Option<(String, DateTime<Utc>)> {
+    let (values, prompt): (_, fn(&Value) -> Option<String>) = match agent {
+        AgentKind::Codex => (tail_values(file), codex_prompt),
+        AgentKind::Gemini => (gemini_values(file, true), gemini_prompt),
+        AgentKind::Claude | AgentKind::Agy => return None,
+    };
+    values.iter().find_map(|line| {
+        let at = text_field(line, "timestamp")?.parse().ok()?;
+        Some((prompt(line)?, at))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -841,7 +867,7 @@ pub fn exists(sources: &Sources, agent: AgentKind, id: &str) -> bool {
         AgentKind::Gemini => sources
             .gemini
             .as_deref()
-            .is_some_and(|dir| gemini_exists(dir, id)),
+            .is_some_and(|dir| find_gemini_file(dir, id).is_some()),
         AgentKind::Agy => sources.agy.as_deref().is_none_or(|dir| agy_exists(dir, id)),
     }
 }

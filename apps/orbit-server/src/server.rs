@@ -1096,7 +1096,7 @@ impl RuntimeCore {
     fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
         let now = Utc::now();
         match event {
-            HookEvent::Prompt { session } => {
+            HookEvent::Prompt { session, .. } => {
                 self.trackers.get_mut(&session)?.on_prompt(now);
                 self.expect_notice(session);
                 None

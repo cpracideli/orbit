@@ -19,6 +19,7 @@ mod floating;
 mod launch_configs;
 mod prompt_chips;
 mod queue;
+mod request_undo;
 mod send_comments;
 mod spend;
 mod suggestions;
@@ -1002,6 +1003,11 @@ pub enum Message {
     /// Busca de conversas antigas dos agentes.
     Conversations(conversation_search::Msg),
     ConversationsOpen,
+    UndoPanel(crate::undo_panel::Msg),
+    UndoPanelOpen,
+    RequestUndoSet(bool),
+    RequestUndoForget,
+    RequestUndoForgotten(Result<(), String>),
     BlockFilter(block_filter::Msg),
     Global(global_search::Msg),
     BlockAi(block_ai::Msg),
@@ -1143,6 +1149,8 @@ pub struct OrbitApp {
     git_view: git_view::GitView,
     history: history_search::HistorySearch,
     conversations: conversation_search::ConversationSearch,
+    undo_panel: crate::undo_panel::UndoPanel,
+    request_undo: request_undo::RequestUndo,
     /// Última versão guardada da conversa do Antigravity de cada aba: id, título e tokens.
     seen_conversations: HashMap<SessionId, (String, String, u64)>,
     /// Saved command history per workspace, for the gray prompt suggestion.
@@ -1739,6 +1747,8 @@ impl OrbitApp {
             git_view: git_view::GitView::default(),
             history: history_search::HistorySearch::default(),
             conversations: conversation_search::ConversationSearch::default(),
+            undo_panel: crate::undo_panel::UndoPanel::default(),
+            request_undo: request_undo::RequestUndo::default(),
             seen_conversations: HashMap::new(),
             saved_history: HashMap::new(),
             block_filter: block_filter::BlockFilter::default(),
@@ -2118,6 +2128,8 @@ impl OrbitApp {
             event::listen_with(listen_history_events)
         } else if self.conversations.is_open() {
             event::listen_with(listen_conversation_events)
+        } else if self.undo_panel.is_open() {
+            event::listen_with(listen_undo_events)
         } else if self.block_filter.is_open() {
             event::listen_with(listen_block_filter_events)
         } else if self.global.is_open() {
@@ -4841,6 +4853,16 @@ impl OrbitApp {
             },
             Message::Conversations(msg) => return self.handle_conversations(msg),
             Message::ConversationsOpen => return self.open_conversations(),
+            Message::UndoPanel(msg) => return self.handle_undo_panel(msg),
+            Message::UndoPanelOpen => return self.open_undo_panel(),
+            Message::RequestUndoSet(on) => self.set_request_undo(on),
+            Message::RequestUndoForget => return self.forget_requests(),
+            Message::RequestUndoForgotten(result) => {
+                self.block_notice = Some(match result {
+                    Ok(()) => tr("Apaguei os arquivos guardados dos pedidos").to_string(),
+                    Err(err) => err,
+                });
+            }
             Message::BlockFilter(msg) => match self.block_filter.update(msg) {
                 block_filter::Outcome::Copy(text) => {
                     self.block_notice = Some(tr("Linhas filtradas copiadas").to_string());
@@ -6203,6 +6225,35 @@ impl OrbitApp {
                 .map(Message::Conversations);
             let overlay = container(
                 mouse_area(card).on_press(Message::Conversations(conversation_search::Msg::Noop)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .padding(Padding {
+                top: 68.0,
+                right: 24.0,
+                bottom: 24.0,
+                left: 24.0,
+            });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.undo_panel.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::UndoPanel(crate::undo_panel::Msg::Close));
+            let mono = self.appearance.font_for_style(false, false);
+            let card = self
+                .undo_panel
+                .view(self.active_tokens, mono)
+                .map(Message::UndoPanel);
+            let overlay = container(
+                mouse_area(card).on_press(Message::UndoPanel(crate::undo_panel::Msg::Noop)),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -8007,6 +8058,29 @@ impl OrbitApp {
         }
         if let Some(item) = self.view_agent_usage_item(STATUS_TEXT) {
             right_group = right_group.push(item);
+        }
+        let agent_tab = self
+            .active_session_id()
+            .and_then(|sid| self.session_ref(sid))
+            .is_some_and(|s| s.agent_kind.is_some());
+        if agent_tab && self.config.request_undo {
+            right_group = right_group.push(
+                button(
+                    row![
+                        icons::icon(Icon::History, 12.0, tokens.text_muted),
+                        text(tr("Desfazer pedido"))
+                            .size(STATUS_TEXT)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_muted)
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([2, 4])
+                .style(theme::status_bar_button)
+                .on_press(Message::UndoPanelOpen),
+            );
         }
         if self.active_claude_sid().is_some() {
             let on = self.config.agent_flow_panel;
@@ -14881,6 +14955,7 @@ impl OrbitApp {
                 .map(Message::AgentsSettings),
                 costs_panel::view_settings(&self.costs, &self.config.usage, tokens)
                     .map(Message::CostsSettings),
+                self.view_request_undo_settings(),
                 self.view_worktree_settings(),
                 self.view_env_settings(),
             ]
@@ -16183,6 +16258,9 @@ impl OrbitApp {
             Command::AgentConversations => {
                 task = self.open_conversations();
             }
+            Command::UndoRequest => {
+                task = self.open_undo_panel();
+            }
             Command::HistorySearch => {
                 task = self.open_history_search();
             }
@@ -16453,6 +16531,7 @@ impl OrbitApp {
             || self.conversations.is_open()
             || self.queue.form.open
             || self.worktrees.is_open()
+            || self.undo_panel.is_open()
             || self.block_filter.is_open()
             || self.global.is_open()
             || self.docker.is_open()
@@ -19230,6 +19309,7 @@ impl OrbitApp {
             self.session_display_modes.remove(&sid);
             self.session_inner_bounds.remove(&sid);
             self.agent_trackers.remove(&sid);
+            self.unwatch_requests(sid);
             self.notifier.forget(sid);
             self.bell_marks.remove(&sid);
             self.api_publish_closed(sid);
@@ -19885,6 +19965,7 @@ impl OrbitApp {
         if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
             tracker.on_pty_write(bytes, Utc::now());
         }
+        self.request_typed(session_id, bytes);
         if let Err(err) = self.transport_for(session_id).write(session_id, bytes) {
             if let Some(term) = self.terminals.get_mut(&session_id) {
                 let _ = term.feed(format!("\r\n[pty write error] {err}\r\n").as_bytes());
@@ -20554,10 +20635,13 @@ impl OrbitApp {
         let mut tracker = AgentStateMachine::new(kind, now);
 
         let mut status_line_args = Vec::new();
+        let mut hooked = false;
+        let agent_cwd = cwd.clone();
         let mut session_env = orbit_core::env_profiles::session_env();
         if kind == AgentKind::Claude {
             let args = self.claude_status_line_args(session_id, &cwd);
             let (args, hook_env) = self.claude_hook_launch(session_id, &binary_path, args);
+            hooked = !hook_env.is_empty();
             status_line_args.extend(args);
             session_env.extend(hook_env);
             let billing = agent_costs::detect_billing(claude_env_lookup);
@@ -20597,6 +20681,7 @@ impl OrbitApp {
 
         match self.host.spawn_agent(session_id, spec) {
             Ok(_) => {
+                self.watch_requests(session_id, kind, agent_cwd, hooked);
                 self.session_shells
                     .insert(session_id, kind.tab_title().to_string());
                 self.session_status
@@ -20903,14 +20988,22 @@ impl OrbitApp {
     fn tick_agent_statuses(&mut self) {
         let now = Utc::now();
         let mut any_waiting = false;
+        let mut stopped = Vec::new();
         for (&sid, tracker) in &mut self.agent_trackers {
+            let before = tracker.status();
             tracker.tick(now);
             let status = tracker.status();
+            if before == AgentStatus::Running && status != before {
+                stopped.push(sid);
+            }
             self.session_status
                 .insert(sid, status.description().to_string());
             if status.is_waiting_input() || tracker.has_pending_notification() {
                 any_waiting = true;
             }
+        }
+        for sid in stopped {
+            self.request_finished(sid, false);
         }
         if any_waiting {
             self.pulse_phase = !self.pulse_phase;
@@ -21355,6 +21448,8 @@ impl OrbitApp {
                             self.sync_terminal_focus();
                             return Task::none();
                         }
+                        let path = doc.path.clone();
+                        self.note_editor_save(Some(path));
                     }
                 }
                 self.close_tab(tab_id);
@@ -21452,6 +21547,7 @@ impl OrbitApp {
         match result {
             Ok(()) => {
                 self.block_notice = None;
+                self.note_editor_save(self.active_editor().map(|d| d.path.clone()));
                 if let Some(id) = self.active_file_id() {
                     if self.lsp_files.contains_key(&id) {
                         self.lsp_pending.insert(id);
@@ -24725,6 +24821,13 @@ fn listen_conversation_events(
     conversation_search::key_msg(&event, status).map(Message::Conversations)
 }
 
+fn listen_undo_events(event: Event, status: event::Status, window: window::Id) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    crate::undo_panel::key_msg(&event, status).map(Message::UndoPanel)
+}
+
 fn listen_global_events(
     event: Event,
     status: event::Status,
@@ -26228,6 +26331,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::ToggleAgentInbox => Icon::Bell,
         Command::OpenQueue => Icon::Rows,
         Command::OpenWorktrees => Icon::GitFork,
+        Command::UndoRequest => Icon::History,
         Command::RescanAgents => Icon::Refresh,
         Command::ClearTerminal => Icon::Clear,
         Command::SendInterrupt => Icon::Interrupt,

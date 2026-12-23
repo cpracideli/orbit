@@ -34,6 +34,7 @@ const ALIVE_CHECK: Duration = Duration::from_millis(250);
 pub enum HookEvent {
     Prompt {
         session: SessionId,
+        text: String,
     },
     Asked {
         id: Uuid,
@@ -203,7 +204,7 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
         .and_then(agent_hooks::parse);
     let event = match signal {
         Some(Signal::Ask(ask)) => return wait_for_decision(stream, shared, session, *ask),
-        Some(Signal::Prompt) => HookEvent::Prompt { session },
+        Some(Signal::Prompt(text)) => HookEvent::Prompt { session, text },
         Some(Signal::Finished(message)) => HookEvent::Finished { session, message },
         None => return write(stream, 200, &agent_hooks::no_decision()),
     };
@@ -369,7 +370,7 @@ mod tests {
         );
         assert!(matches!(
             events.recv_timeout(WAIT).unwrap(),
-            HookEvent::Prompt { session: from } if from == session
+            HookEvent::Prompt { session: from, .. } if from == session
         ));
         send(json!({"hook_event_name": "Stop", "last_assistant_message": "Pronto."}));
         let HookEvent::Finished { message, .. } = events.recv_timeout(WAIT).unwrap() else {

@@ -101,8 +101,8 @@ pub enum Decision {
 /// O que um hook contou.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Signal {
-    /// A pessoa mandou um pedido; o agente começou a trabalhar.
-    Prompt,
+    /// A pessoa mandou um pedido, com o texto dele; o agente começou a trabalhar.
+    Prompt(String),
     Ask(Box<Ask>),
     /// O agente terminou de responder, com a última mensagem dele.
     Finished(Option<String>),
@@ -111,7 +111,12 @@ pub enum Signal {
 /// Lê o corpo de um hook. `None` para um evento que o Orbit não usa.
 pub fn parse(body: &Value) -> Option<Signal> {
     match body.get("hook_event_name")?.as_str()? {
-        "UserPromptSubmit" => Some(Signal::Prompt),
+        "UserPromptSubmit" => Some(Signal::Prompt(
+            body.get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        )),
         "PermissionRequest" => {
             let tool = body.get("tool_name")?.as_str()?;
             let input = body.get("tool_input").cloned().unwrap_or(Value::Null);
@@ -616,7 +621,10 @@ mod tests {
     #[test]
     fn prompt_and_stop_become_signals_and_the_rest_is_ignored() {
         let event = |name: &str| json!({"hook_event_name": name, "last_assistant_message": "\n Pronto.\nMais"});
-        assert_eq!(parse(&event("UserPromptSubmit")), Some(Signal::Prompt));
+        assert_eq!(
+            parse(&json!({"hook_event_name": "UserPromptSubmit", "prompt": "Oi"})),
+            Some(Signal::Prompt("Oi".to_string()))
+        );
         assert_eq!(
             parse(&event("Stop")),
             Some(Signal::Finished(Some("Pronto.".to_string())))
