@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.85.0] - 2026-12-23
+
+### Added
+- **Fila de pedidos**: no app, no celular e no Orbit Server. Os pedidos saem um a um quando o agente termina o anterior; no servidor a fila continua com o computador desligado.
+- **Worktrees e testes do PR no celular**, comentários no diff pelo celular, desfazer o que um pedido mudou, a mesma tarefa em vários agentes, aviso de gasto, anexar fotos e arquivos, buscar e retomar conversas antigas e app do celular em inglês.
+
+### Fixed
+- Windows: terminal sem travar em ícones e mais rápido sem placa de vídeo; janelas com sombra não ficam mais pretas sem placa de vídeo.
+
 ## [0.84.0] - 2026-12-22
 
 ### Added
