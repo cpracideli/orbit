@@ -1052,6 +1052,9 @@ pub struct PersistedState {
     pub explorer_open: bool,
     #[serde(default)]
     pub notes_open: bool,
+    /// Última edição da tela de Novidades que a pessoa viu; 0 em quem vem de antes dela.
+    #[serde(default)]
+    pub news_seen: u32,
 }
 
 impl Default for PersistedState {
@@ -1062,6 +1065,7 @@ impl Default for PersistedState {
             workspaces: Vec::new(),
             explorer_open: false,
             notes_open: false,
+            news_seen: 0,
         }
     }
 }
@@ -2220,6 +2224,7 @@ theme = "dark"
             active_workspace_id: Some(ws2_id),
             explorer_open: false,
             notes_open: false,
+            news_seen: 1,
             workspaces: vec![
                 PersistedWorkspace {
                     id: ws1_id,
@@ -2441,6 +2446,7 @@ theme = "dark"
             workspaces: Vec::new(),
             explorer_open: false,
             notes_open: false,
+            news_seen: 1,
         };
         store.save_state(&empty_state).expect("save empty state");
 
@@ -2463,6 +2469,7 @@ theme = "dark"
             active_workspace_id: Some(ws_id),
             explorer_open: true,
             notes_open: true,
+            news_seen: 1,
             workspaces: vec![PersistedWorkspace {
                 id: ws_id,
                 name: "Orbit".to_string(),

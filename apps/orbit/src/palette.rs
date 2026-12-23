@@ -79,6 +79,7 @@ pub enum Command {
     OpenSettings,
     /// Reabre o guia do primeiro uso.
     OpenFirstRun,
+    OpenWhatsNew,
     SelectTheme(String),
     /// Escolhe uma imagem e cria um tema com as cores dela.
     ThemeFromImage,
@@ -700,6 +701,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Themes",
         shortcut: None,
         keywords: "tema theme imagem image foto photo wallpaper papel de parede cores colors paleta palette gerar generate",
+    },
+    StaticCommand {
+        command: Command::OpenWhatsNew,
+        title: "Novidades do Orbit",
+        category: "Settings",
+        shortcut: None,
+        keywords: "novidades novo nova recursos versao atualizacao whats new news features changelog release",
     },
     StaticCommand {
         command: Command::OpenFirstRun,

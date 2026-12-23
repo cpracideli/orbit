@@ -27,6 +27,7 @@ mod spend;
 mod suggestions;
 mod tab_reveal;
 mod vertical_tabs;
+mod whats_new;
 mod worktree_settings;
 mod worktrees;
 
@@ -747,6 +748,9 @@ pub enum Message {
     SetPanels(orbit_core::PanelVisibility),
     SetUiLanguage(orbit_core::UiLanguage),
     FirstRunClose,
+    WhatsNewClose,
+    /// Fecha as Novidades e abre o que o item mostra.
+    WhatsNewOpen(Command),
     SetInheritCwdNewTab(bool),
     SetNotifyLongCommands(bool),
     SetNotifyAgentEvents(bool),
@@ -1331,6 +1335,7 @@ pub struct OrbitApp {
     pending_close: Option<close_guard::PendingClose<TabId, pane_grid::Pane, window::Id>>,
     /// Guia do primeiro uso aberto (primeira abertura ou paleta).
     first_run_open: bool,
+    whats_new: whats_new::WhatsNew,
     pending_dirty_close: Option<DirtyCloseAction>,
     pending_link_open: Option<PendingLinkOpen>,
     /// Colar aguardando confirmação (texto com várias linhas ou caracteres de controle).
@@ -1721,8 +1726,10 @@ impl OrbitApp {
         let mut total_sessions = 0usize;
         let mut explorer_open = false;
         let mut notes_open = false;
+        let mut news_seen = 0;
 
         if let Some(persisted) = storage.load_state() {
+            news_seen = persisted.news_seen;
             explorer_open = persisted.explorer_open;
             notes_open = persisted.notes_open;
             for pws in persisted.workspaces {
@@ -1930,6 +1937,7 @@ impl OrbitApp {
             focus_mode: FocusModeState::default(),
             pending_close: None,
             first_run_open: first_run,
+            whats_new: whats_new::WhatsNew::at_start(first_run, news_seen),
             pending_dirty_close: None,
             pending_link_open: None,
             pending_paste: None,
@@ -2265,6 +2273,8 @@ impl OrbitApp {
             event::listen_with(listen_paste_guard_events)
         } else if self.first_run_open {
             event::listen_with(first_run::listen_first_run_events)
+        } else if self.whats_new.open {
+            event::listen_with(whats_new::listen_whats_new_events)
         } else if self.block_ai.is_open() {
             event::listen_with(listen_block_ai_events)
         } else if self.peek.is_open() {
@@ -3773,6 +3783,11 @@ impl OrbitApp {
                 return self.launch_from_picker(PickedAgent::Custom(id));
             }
             Message::FirstRunClose => self.close_first_run(),
+            Message::WhatsNewClose => self.close_whats_new(),
+            Message::WhatsNewOpen(command) => {
+                self.close_whats_new();
+                return self.update(Message::ExecuteCommand(command));
+            }
             Message::AgentsSettings(msg) => {
                 if agents_settings::update(
                     &mut self.agents_form,
@@ -5981,6 +5996,30 @@ impl OrbitApp {
             )
             .on_press(Message::FirstRunClose);
             let overlay = container(mouse_area(self.view_first_run()).on_press(Message::Noop))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 90.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
+            return stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
+        if self.whats_new.open {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::WhatsNewClose);
+            let overlay = container(mouse_area(self.view_whats_new()).on_press(Message::Noop))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Alignment::Center)
@@ -16493,6 +16532,7 @@ impl OrbitApp {
             }
             Command::OpenSettings => task = self.open_settings(),
             Command::OpenFirstRun => self.open_first_run(),
+            Command::OpenWhatsNew => self.open_whats_new(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
             Command::ThemeFromImage => {
                 task = self.update(Message::BackgroundImage(
@@ -16841,6 +16881,7 @@ impl OrbitApp {
             || self.pending_link_open.is_some()
             || self.pending_paste.is_some()
             || self.first_run_open
+            || self.whats_new.open
             || self.peek.is_open()
             || self.agent_picker_open
             || self.settings_open
@@ -18541,6 +18582,7 @@ impl OrbitApp {
             workspaces: persisted_workspaces,
             explorer_open: self.explorer.is_open(),
             notes_open: self.notes.is_open(),
+            news_seen: self.whats_new.seen,
         }
     }
 
@@ -26804,6 +26846,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::ThemeFromImage => Icon::Image,
         Command::SelectTheme(_) => Icon::Image,
         Command::CheckForUpdates => Icon::Export,
+        Command::OpenWhatsNew => Icon::Star,
         Command::ToggleBrowser => Icon::Globe,
         Command::ToggleGit | Command::ToggleGitBlame => Icon::GitBranch,
         Command::OpenGitArea => Icon::GitCommit,
