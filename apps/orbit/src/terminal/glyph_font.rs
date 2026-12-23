@@ -24,6 +24,9 @@ const PREFERRED: [&str; 4] = [
     "Segoe UI Historic",
 ];
 
+/// Bem mais símbolos do que se usa; só impede uma saída estranha de crescer a lista sem fim.
+const MAX_KNOWN: usize = 4096;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
     /// A própria fonte do terminal desenha.
@@ -79,11 +82,11 @@ pub fn for_glyph(glyph: &str, base: Font) -> Option<(Font, Shaping)> {
             } else {
                 Found::Own
             };
-            state
-                .known
-                .entry(base)
-                .or_default()
-                .insert(glyph.to_string(), found);
+            let known = state.known.entry(base).or_default();
+            if known.len() >= MAX_KNOWN {
+                known.clear();
+            }
+            known.insert(glyph.to_string(), found);
             found
         }
     };
