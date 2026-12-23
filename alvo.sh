@@ -1,1 +1,1 @@
-REF=duet/avisos-do-celular
+REF=duet/celular-em-ingles

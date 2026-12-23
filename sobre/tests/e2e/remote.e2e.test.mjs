@@ -357,6 +357,7 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
     const context = await browser.newContext({
+      locale: "pt-BR",
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 1,
       isMobile: true,
@@ -506,7 +507,7 @@ test("PWA shell opens from cache when the network is offline", { timeout: 60000 
   const baseUrl = await relay.listen();
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
     await page.goto(baseUrl);
     await page.evaluate(() => navigator.serviceWorker.ready);
@@ -528,6 +529,7 @@ test("PWA offers notifications, subscribes with the relay VAPID key and register
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
     const context = await browser.newContext({
+      locale: "pt-BR",
       viewport: { width: 390, height: 844 },
       isMobile: true,
       hasTouch: true,
@@ -617,7 +619,7 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
   const baseUrl = await relay.listen();
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
     await page.goto(baseUrl);
     await page.evaluate(() => navigator.serviceWorker.ready);
@@ -626,8 +628,9 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
       const calls = [];
       const original = self.registration.showNotification.bind(self.registration);
       self.registration.showNotification = async (title, options) => { calls.push({ title, options }); };
-      self.dispatchEvent(Object.assign(new Event("push"), { waitUntil: (promise) => promise, data: null }));
-      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+      let done;
+      self.dispatchEvent(Object.assign(new Event("push"), { waitUntil: (promise) => { done = promise; }, data: null }));
+      await done;
       self.registration.showNotification = original;
       return calls;
     });
@@ -646,7 +649,7 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
 });
 
 /** Saves the phone's identity and pairs it with the mock computer. */
-async function pairPhone(page, baseUrl) {
+async function pairPhone(page, baseUrl, connect = "Conectar") {
   await page.goto(baseUrl);
   await page.evaluate(async (savedIdentity) => {
     const database = await new Promise((resolveDb, rejectDb) => {
@@ -664,7 +667,7 @@ async function pairPhone(page, baseUrl) {
     database.close();
   }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
   await page.goto(`${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`);
-  await page.getByRole("button", { name: "Conectar", exact: true }).click();
+  await page.getByRole("button", { name: connect, exact: true }).click();
   await page.locator('[data-project="workspace-1"]').waitFor();
 }
 
@@ -679,7 +682,7 @@ test("phone gives the computer its own push subscription and a tapped notice ope
   const browser = await chromium.launch({ channel: "chromium", headless: true, args: ["--no-sandbox"] });
   const shots = process.env.ORBIT_SHOTS_DIR;
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
     await context.grantPermissions(["notifications"], { origin: baseUrl });
     await context.addInitScript(() => {
       let current = null;
@@ -701,7 +704,6 @@ test("phone gives the computer its own push subscription and a tapped notice ope
     await pairPhone(page, baseUrl);
     await page.locator('.tab-item[data-screen="settings"]').click();
     await page.getByRole("button", { name: "Ativar notificações" }).click();
-    console.log("DEBUG", await page.evaluate(() => [Notification.permission, document.querySelector(".push-hint")?.textContent]));
     const { target } = await relay.waitForMessage("set_push");
     assert.equal(target.endpoint, "https://push.example.test/send/abc");
     // The subscription is for the public half of the key that the computer got.
@@ -759,6 +761,69 @@ test("phone gives the computer its own push subscription and a tapped notice ope
   }
 });
 
+test("app follows the browser's language and can be switched in the settings", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["push", "uploads", "access_log", "agent_permissions"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "awaiting_input" }];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    /** What a person can read or hear on this screen that still looks Portuguese. */
+    const checkEnglish = async (name) => {
+      const left = await page.evaluate(() => {
+        const texts = [document.title, ...document.body.innerText.split("\n")];
+        document.querySelectorAll("[aria-label], [placeholder], [title]").forEach((element) => {
+          texts.push(element.ariaLabel, element.getAttribute("placeholder"), element.title);
+        });
+        return texts.filter((text) => /[áéíóúâêôãõç]|\b(de|do|da|para|em|um|uma|novo|nova|abrir|voltar|enviar|nenhum)\b/i.test((text ?? "").replace("Português", "")));
+      });
+      assert.deepEqual(left, [], name);
+      if (shots) await page.screenshot({ path: join(shots, `en-${name}.png`) });
+    };
+    await page.goto(baseUrl);
+    await page.getByRole("heading", { name: "Orbit Remote" }).waitFor();
+    await checkEnglish("pairing");
+    await pairPhone(page, baseUrl, "Connect");
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
+    await checkEnglish("home");
+    await page.locator('.tab-item[data-screen="usage"]').click();
+    await checkEnglish("usage");
+    await page.locator('.tab-item[data-screen="new-agent"]').click();
+    await checkEnglish("agent");
+    await page.locator('.tab-item[data-screen="home"]').click();
+    await page.locator('[data-project="workspace-1"]').click();
+    for (const tab of ["files", "git", "graph", "notes", "sessions"]) {
+      await page.locator(`[data-project-tab="${tab}"]`).click();
+      await checkEnglish(`project-${tab}`);
+    }
+    await page.locator('[data-session="session-1"]').first().click();
+    await page.locator("#terminal-output").waitFor();
+    await checkEnglish("terminal");
+    await page.locator('[data-open-sheet="snippets"]').first().click();
+    await checkEnglish("snippets");
+
+    // The choice survives the reload and beats the browser's language.
+    await page.goto(baseUrl);
+    await page.locator('.tab-item[data-screen="settings"]').click();
+    await checkEnglish("settings");
+    await page.getByRole("button", { name: "Português" }).click();
+    await page.locator('.tab-item[data-screen="settings"]', { hasText: "Ajustes" }).click();
+    await page.getByRole("heading", { name: "Ajustes" }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "pt-BR");
+    if (shots) await page.screenshot({ path: join(shots, "pt-settings.png") });
+    // The service worker writes notices in the same language.
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    assert.equal(await worker.evaluate(() => self.orbitNotices.language()), "pt");
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
 test("phone sends a photo to an agent and the message waits for it", { timeout: 60000 }, async () => {
   const relay = new MockRelay();
   relay.capabilities = ["uploads"];
@@ -767,7 +832,7 @@ test("phone sends a photo to an agent and the message waits for it", { timeout: 
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   const shots = process.env.ORBIT_SHOTS_DIR;
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const errors = [];
@@ -897,6 +962,7 @@ test("phone lists Orchestrator runs and draws the subtask graph", { timeout: 600
   const shots = process.env.ORBIT_SHOTS_DIR ?? "/home/node/orbit-night/shots";
   try {
     const context = await browser.newContext({
+      locale: "pt-BR",
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 2,
       isMobile: true,
@@ -1006,7 +1072,7 @@ test("wide screen PWA shows sidebar, tabs and an interactive xterm for a server 
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   const shots = process.env.ORBIT_SHOTS_DIR ?? "/home/node/orbit-night/shots";
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const errors = [];
@@ -1078,7 +1144,7 @@ test("wide screen without server capabilities hides v2-only controls", { timeout
   const baseUrl = await relay.listen();
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(baseUrl);

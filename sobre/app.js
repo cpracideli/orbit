@@ -29,7 +29,7 @@ import {
   togglePick,
   waitingLabel,
 } from "./approvals.js";
-import { TerminalScreen } from "./term.js";
+import { TerminalScreen, outputDecoder } from "./term.js";
 import {
   GRAPH,
   KEY_SEQUENCES,
@@ -40,7 +40,9 @@ import {
   cleanDesktopName,
   computeTerminalSize,
   connectionLabel,
+  desktopOnlyAreas,
   extractPairingUrl,
+  fitsRelayFrame,
   flattenSessions,
   formatBytes,
   formatCompactCount,
@@ -50,6 +52,7 @@ import {
   groupByProject,
   hasCapability,
   highlightCodeLine,
+  inputChunks,
   isWideViewport,
   layoutGraph,
   normalizeAccent,
@@ -73,8 +76,10 @@ import {
   terminalViewMode,
   themeMode,
   tierLabel,
+  timeUntil,
 } from "./ui.js";
 
+import { language, languageMode, saveLanguageMode, savedLanguageMode, t } from "./i18n.js";
 import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -90,9 +95,10 @@ const state = {
   activeSession: null,
   outputBuffer: new Map(),
   lastAck: 0,
+  lastHeard: 0,
   receiveWindow: 32,
   term: new TerminalScreen(),
-  decoder: new TextDecoder("utf-8", { fatal: true }),
+  decoder: outputDecoder(),
   renderQueued: false,
   approvals: new Map(),
   /** Escolhas marcadas em cada pergunta ainda não respondida. */
@@ -189,6 +195,7 @@ const state = {
   projectId: null,
   returnScreen: "home",
   agentWorkspace: null,
+  agentProvider: "",
   starting: null,
 };
 
@@ -423,19 +430,94 @@ function setScreen(screen) {
   render();
 }
 
+/** The wide layout (sidebar, tabs and panels) is on the screen. */
+function wideShell() {
+  return Boolean(state.wideMode && !readOnly() && state.desktop
+    && (state.screen === "home" || state.screen === "project" || state.screen === "terminal"));
+}
+
+/** The files, git, graph or notes of the current project are on the screen. */
+function showingTab(tab) {
+  return wideShell() ? state.widePanel === tab : state.screen === "project" && state.projectTab === tab;
+}
+
+/** Moves to another project and forgets everything loaded from the previous one. */
+function selectProject(id) {
+  if (String(state.projectId) === String(id)) return;
+  // A field still on the screen would bring its text back on the next render.
+  clearField("#git-commit-msg");
+  clearField("#note-search");
+  Object.assign(state, {
+    projectId: id == null ? null : String(id),
+    projectTab: "sessions",
+    dirPath: "",
+    dirEntries: [],
+    dirTruncated: false,
+    dirLoading: false,
+    dirLoaded: false,
+    fileOpen: null,
+    gitSubtab: "changes",
+    gitStatus: null,
+    gitLoading: false,
+    gitLog: [],
+    gitMaxLanes: 1,
+    gitLogLoaded: false,
+    gitDiff: null,
+    gitCommitDetail: null,
+    gitRefs: null,
+    gitRefsLoading: false,
+    gitCommitDraft: "",
+    gitSecretWarning: "",
+    gitBusyOp: "",
+    notesList: [],
+    notesVaultName: "",
+    notesLoading: false,
+    notesLoaded: false,
+    notesSearch: "",
+    noteOpen: null,
+    noteEditing: false,
+    noteCreating: false,
+    noteSaving: false,
+    agentWorkspace: null,
+  });
+}
+
+/** Asks for what `tab` shows and is not loaded yet, then draws it. */
+function loadProjectTab(tab) {
+  if (tab === "files" && !state.dirLoaded) requestDir(state.dirPath);
+  else if (tab === "git") {
+    if (!state.gitStatus) requestGitStatus();
+    if (!state.gitLogLoaded) requestGitLog();
+  } else if (tab === "graph") requestOrchestratorState();
+  else if (tab === "notes" && !state.notesLoaded) requestNotes();
+  render();
+}
+
+/** Empties a field whose text was sent; `render` keeps what is typed in the ones on the screen. */
+function clearField(selector) {
+  const field = $(selector);
+  if (field) field.value = "";
+}
+
 function setBusy(busy) {
   state.busy = busy;
   render();
 }
 
 function socketMessage(socket, message) {
-  if (socket.readyState !== WebSocket.OPEN) throw new Error("Conexão com o relay fechada.");
+  if (socket.readyState !== WebSocket.OPEN) throw new Error(t("Conexão com o relay fechada."));
   socket.send(JSON.stringify(message));
 }
 
 function sendApp(message) {
   if (!state.session || !state.desktop || !state.socket) {
-    setError("Conecte um Orbit desktop antes de enviar comandos.");
+    setError(t("Conecte um Orbit desktop antes de enviar comandos."));
+    return;
+  }
+  if (!fitsRelayFrame(message)) {
+    // The relay closes the connection of whoever sends a frame over its limit.
+    state.noteSaving = false;
+    setError(t("Texto grande demais para enviar pelo celular."));
     return;
   }
   const ciphertext = state.session.encryptMessage(message);
@@ -451,16 +533,16 @@ function parsePairingUrl(raw) {
   const url = new URL(raw.trim());
   const params = new URLSearchParams(url.hash.slice(1));
   if (params.get("v") && params.get("v") !== "1") {
-    throw new Error("Versão de pareamento não suportada.");
+    throw new Error(t("Versão de pareamento não suportada."));
   }
   const code = params.get("code");
   const desktopPublic = params.get("dpk");
   const pairingSecret = params.get("ps");
   if (!code || !desktopPublic) {
-    throw new Error("A URL precisa conter code e dpk no fragmento de pareamento.");
+    throw new Error(t("A URL precisa conter code e dpk no fragmento de pareamento."));
   }
-  if (decodeBase64(desktopPublic).length !== 32) throw new Error("Chave pública do desktop inválida.");
-  if (pairingSecret && decodeBase64(pairingSecret).length !== 32) throw new Error("Segredo de pareamento inválido.");
+  if (decodeBase64(desktopPublic).length !== 32) throw new Error(t("Chave pública do desktop inválida."));
+  if (pairingSecret && decodeBase64(pairingSecret).length !== 32) throw new Error(t("Segredo de pareamento inválido."));
   const relayUrl = `${url.protocol}//${url.host}`;
   return {
     relayUrl,
@@ -477,7 +559,7 @@ function waitForFrame(socket, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       socket.removeEventListener("message", onMessage);
-      reject(new Error("Tempo esgotado durante o handshake."));
+      reject(new Error(t("Tempo esgotado durante o handshake.")));
     }, timeoutMs);
     const onMessage = (event) => {
       clearTimeout(timer);
@@ -485,13 +567,13 @@ function waitForFrame(socket, timeoutMs = 15000) {
       try {
         resolve(JSON.parse(event.data));
       } catch {
-        reject(new Error("O relay enviou uma mensagem inválida."));
+        reject(new Error(t("O relay enviou uma mensagem inválida.")));
       }
     };
     socket.addEventListener("message", onMessage);
     socket.addEventListener("error", () => {
       clearTimeout(timer);
-      reject(new Error("Falha ao conectar ao Orbit Relay."));
+      reject(new Error(t("Falha ao conectar ao Orbit Relay.")));
     }, { once: true });
   });
 }
@@ -499,7 +581,7 @@ function waitForFrame(socket, timeoutMs = 15000) {
 async function answerChallenge(socket, identity) {
   const challenge = await waitForFrame(socket);
   if (challenge.type === "error") throw new Error(`${challenge.code}: ${challenge.message}`);
-  if (challenge.type !== "challenge") throw new Error("Resposta inesperada: esperava Challenge do relay.");
+  if (challenge.type !== "challenge") throw new Error(t("Resposta inesperada: esperava Challenge do relay."));
   const proof = authProof(
     decodeBase64(identity.secret),
     decodeBase64(identity.publicKey),
@@ -512,8 +594,8 @@ async function answerChallenge(socket, identity) {
 function waitForReady(socket, type) {
   return waitForFrame(socket).then((frame) => {
     if (frame.type === "error") throw new Error(`${frame.code}: ${frame.message}`);
-    if (frame.type === "revoked") throw new Error(`Dispositivo revogado: ${frame.reason}`);
-    if (frame.type !== type) throw new Error(`Resposta inesperada do relay: ${frame.type}.`);
+    if (frame.type === "revoked") throw new Error(t("Dispositivo revogado: {0}", frame.reason));
+    if (frame.type !== type) throw new Error(t("Resposta inesperada do relay: {0}.", frame.type));
     return frame;
   });
 }
@@ -530,7 +612,7 @@ async function connectPairing(pairing) {
     const ws = new WebSocket(toWebSocketUrl(pairing.relayUrl));
     await new Promise((resolve, reject) => {
       ws.addEventListener("open", resolve, { once: true });
-      ws.addEventListener("error", () => reject(new Error("Não foi possível abrir o WebSocket do relay.")), { once: true });
+      ws.addEventListener("error", () => reject(new Error(t("Não foi possível abrir o WebSocket do relay."))), { once: true });
     });
 
     const proof = pairing.pairingSecret
@@ -553,7 +635,7 @@ async function connectPairing(pairing) {
     await answerChallenge(ws, identity);
     const paired = await waitForReady(ws, "paired");
     if (paired.desktop_id !== pairing.desktopId || paired.device_id !== identity.id) {
-      throw new Error("O relay retornou uma identidade diferente da esperada.");
+      throw new Error(t("O relay retornou uma identidade diferente da esperada."));
     }
     state.desktop = {
       id: paired.desktop_id,
@@ -577,7 +659,7 @@ async function connectPairing(pairing) {
     sendApp({ type: "hello", version: 2, device_name: "Orbit Web" });
     sendApp({ type: "list_workspaces" });
   } catch (error) {
-    setError(error.message || "Falha ao parear com o desktop.");
+    setError(error.message || t("Falha ao parear com o desktop."));
   } finally {
     setBusy(false);
   }
@@ -593,13 +675,13 @@ async function reconnectDesktop(desktop, { background = false } = {}) {
   setBusy(true);
   try {
     const identity = state.identity;
-    if (!identity) throw new Error("A identidade local não foi encontrada.");
+    if (!identity) throw new Error(t("A identidade local não foi encontrada."));
     const ephemeral = randomKey();
     const ephemeralPublic = publicKey(ephemeral);
     const ws = new WebSocket(toWebSocketUrl(desktop.relayUrl));
     await new Promise((resolve, reject) => {
       ws.addEventListener("open", resolve, { once: true });
-      ws.addEventListener("error", () => reject(new Error("Não foi possível abrir o WebSocket do relay.")), { once: true });
+      ws.addEventListener("error", () => reject(new Error(t("Não foi possível abrir o WebSocket do relay."))), { once: true });
     });
     socketMessage(ws, {
       type: "reconnect",
@@ -610,7 +692,7 @@ async function reconnectDesktop(desktop, { background = false } = {}) {
     await answerChallenge(ws, identity);
     const ready = await waitForReady(ws, "ready");
     if (ready.desktop_id !== desktop.id || ready.device_id !== identity.id) {
-      throw new Error("O relay retornou uma identidade diferente da esperada.");
+      throw new Error(t("O relay retornou uma identidade diferente da esperada."));
     }
     state.desktop = desktop;
     state.session = createSession({
@@ -636,7 +718,7 @@ async function reconnectDesktop(desktop, { background = false } = {}) {
     if (background) {
       scheduleReconnect();
     } else {
-      setError(error.message || "Falha ao reconectar.");
+      setError(error.message || t("Falha ao reconectar."));
     }
   } finally {
     setBusy(false);
@@ -663,6 +745,40 @@ function scheduleReconnect() {
   render();
 }
 
+const PROBE_TIMEOUT_MS = 6000;
+
+/**
+ * App back in front or network back: the socket may have died while the phone slept and still
+ * read as open. Ask for a sign of life and reconnect when none comes.
+ */
+function probeConnection() {
+  const socket = state.socket;
+  if (!connected()) {
+    // Already closing: do not wait for its "close" event.
+    if (socket) dropSocket(socket);
+    reconnectSoon();
+    return;
+  }
+  const asked = Date.now();
+  sendApp({ type: "ping", nonce: asked });
+  setTimeout(() => {
+    if (state.socket !== socket || state.lastHeard >= asked) return;
+    dropSocket(socket);
+    socket.close();
+    // Skip the first backoff step: the person is looking at the screen.
+    if (!state.revoked) reconnectSoon();
+  }, PROBE_TIMEOUT_MS);
+}
+
+/** The connection is gone; `true` when `socket` was the current one. */
+function dropSocket(socket) {
+  if (state.socket !== socket) return false;
+  state.pushRegistered = false;
+  state.socket = null;
+  state.session = null;
+  return true;
+}
+
 /** Reconnect now (app back in front, network back). */
 function reconnectSoon() {
   if (!state.desktop || state.socket || state.revoked || state.busy) return;
@@ -686,7 +802,7 @@ async function switchDesktop(desktop) {
   disconnect();
   uploads.clear();
   state.workspaces = [];
-  state.projectId = null;
+  selectProject(null);
   clearStarting();
   state.statuses.clear();
   clearApprovals();
@@ -708,7 +824,7 @@ async function forgetDesktop(id) {
     disconnect();
     state.desktop = null;
     state.workspaces = [];
-    state.projectId = null;
+    selectProject(null);
     state.activeSession = null;
     setScreen("pairing");
   } else {
@@ -810,7 +926,7 @@ async function syncPush() {
     state.pushHint = "";
   } catch (error) {
     console.warn("Web Push subscription failed", error);
-    state.pushHint = "Não foi possível ativar as notificações agora.";
+    state.pushHint = t("Não foi possível ativar as notificações agora.");
     render();
   }
 }
@@ -857,7 +973,7 @@ async function enablePush() {
     ? await Notification.requestPermission()
     : pushPermission();
   if (permission !== "granted") {
-    state.pushHint = "Notificações bloqueadas. Libere nas configurações do navegador.";
+    state.pushHint = t("Notificações bloqueadas. Libere nas configurações do navegador.");
     render();
     return;
   }
@@ -890,34 +1006,32 @@ function activateSocket(socket) {
   if (state.socket && state.socket !== socket) state.socket.close();
   state.socket = socket;
   socket.addEventListener("message", (event) => {
+    state.lastHeard = Date.now();
     try {
       const frame = JSON.parse(event.data);
       if (frame.type === "envelope") {
-        if (frame.from !== state.desktop.id) throw new Error("Identidade do desktop não confere.");
+        if (frame.from !== state.desktop.id) throw new Error(t("Identidade do desktop não confere."));
         handleRemoteMessage(state.session.decryptMessage(frame.ciphertext));
       } else if (frame.type === "revoked") {
         state.revoked = true;
-        throw new Error(`Dispositivo revogado: ${frame.reason}`);
+        throw new Error(t("Dispositivo revogado: {0}", frame.reason));
       } else if (frame.type === "push_registered") {
         state.pushRegistered = true;
       } else if (frame.type === "desktop_disconnected") {
-        state.error = "O Orbit desktop foi desconectado do relay.";
+        state.error = t("O Orbit desktop foi desconectado do relay.");
         render();
       } else if (frame.type === "error") {
         state.error = `${frame.code}: ${frame.message}`;
         render();
       }
     } catch (error) {
-      state.error = error.message || "Não foi possível processar a mensagem do relay.";
+      state.error = error.message || t("Não foi possível processar a mensagem do relay.");
       render();
     }
   });
   state.hostGreeted = false;
   socket.addEventListener("close", () => {
-    if (state.socket === socket) {
-      state.pushRegistered = false;
-      state.socket = null;
-      state.session = null;
+    if (dropSocket(socket)) {
       // Unexpected drop (sleep, network change, relay restart): retry with backoff.
       if (state.desktop && !state.revoked) {
         scheduleReconnect();
@@ -942,6 +1056,12 @@ function handleRemoteMessage(message) {
       clearApprovals();
       state.hostVersion = Number(message.version) || 1;
       state.hostCapabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
+      if (!desktopOnlyAreas(state.hostCapabilities)) {
+        // Vindo de um computador com uma dessas telas aberta.
+        if (state.projectTab === "graph") state.projectTab = "sessions";
+        if (state.widePanel === "graph") state.widePanel = "terminal";
+        if (state.screen === "usage" || state.screen === "graph") state.screen = "home";
+      }
       if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
         state.desktop.name = message.device_name;
       }
@@ -955,7 +1075,7 @@ function handleRemoteMessage(message) {
     case "push_set":
       state.pushRegistered = message.active;
       if (state.pushEnabled && !message.active) {
-        state.pushHint = "O computador não aceitou os avisos deste navegador.";
+        state.pushHint = t("O computador não aceitou os avisos deste navegador.");
         render();
       }
       break;
@@ -1009,7 +1129,7 @@ function handleRemoteMessage(message) {
       break;
     case "error":
       if (message.code === "approval_not_found") {
-        showToast("Esse pedido já foi respondido");
+        showToast(t("Esse pedido já foi respondido"));
         break;
       }
       state.error = `${message.code}: ${message.message}`;
@@ -1035,7 +1155,7 @@ function handleRemoteMessage(message) {
         state.dirTruncated = Boolean(message.truncated);
         state.dirLoading = false;
         state.dirLoaded = true;
-        if (state.screen === "project" && state.projectTab === "files") render();
+        if (showingTab("files")) render();
       }
       break;
     case "file_content":
@@ -1048,14 +1168,14 @@ function handleRemoteMessage(message) {
           binary: Boolean(message.binary),
           loading: false,
         };
-        if (state.screen === "project" && state.projectTab === "files") render();
+        if (showingTab("files")) render();
       }
       break;
     case "git_status_result":
       if (String(message.workspace_id) === String(state.projectId)) {
         state.gitStatus = message;
         state.gitLoading = false;
-        if (state.screen === "project" && state.projectTab === "git") render();
+        if (showingTab("git")) render();
       }
       break;
     case "git_diff_result":
@@ -1071,7 +1191,7 @@ function handleRemoteMessage(message) {
           binary: Boolean(message.binary),
           loading: false,
         };
-        if (state.screen === "project" && state.projectTab === "git") render();
+        if (showingTab("git")) render();
       }
       break;
     case "git_log_result":
@@ -1079,7 +1199,7 @@ function handleRemoteMessage(message) {
         state.gitLog = Array.isArray(message.commits) ? message.commits : [];
         state.gitMaxLanes = Math.max(1, Number(message.max_lanes) || 1);
         state.gitLogLoaded = true;
-        if (state.screen === "project" && state.projectTab === "git") render();
+        if (showingTab("git")) render();
       }
       break;
     case "git_commit_files_result":
@@ -1093,14 +1213,14 @@ function handleRemoteMessage(message) {
           files: Array.isArray(message.files) ? message.files : [],
           loading: false,
         };
-        if (state.screen === "project" && state.projectTab === "git") render();
+        if (showingTab("git")) render();
       }
       break;
     case "git_refs_result":
       if (String(message.workspace_id) === String(state.projectId)) {
         state.gitRefs = message;
         state.gitRefsLoading = false;
-        if (state.sheet === "git-refs" || (state.screen === "project" && state.projectTab === "git")) render();
+        if (state.sheet === "git-refs" || showingTab("git")) render();
       }
       break;
     case "git_op_result":
@@ -1108,13 +1228,16 @@ function handleRemoteMessage(message) {
         state.gitBusyOp = "";
         if (message.ok) {
           state.gitSecretWarning = "";
-          if (message.op === "commit") state.gitCommitDraft = "";
+          if (message.op === "commit") {
+            state.gitCommitDraft = "";
+            clearField("#git-commit-msg");
+          }
           if (message.op === "checkout") state.sheet = null;
-          showToast(message.message || "Concluído");
+          showToast(message.message || t("Concluído"));
         } else if (message.secret_warning) {
-          state.gitSecretWarning = message.message || "Possível segredo detectado nas alterações preparadas.";
+          state.gitSecretWarning = message.message || t("Possível segredo detectado nas alterações preparadas.");
         } else {
-          state.error = message.message || "Operação Git falhou.";
+          state.error = message.message || t("Operação Git falhou.");
         }
         render();
       }
@@ -1125,7 +1248,7 @@ function handleRemoteMessage(message) {
         state.notesList = Array.isArray(message.notes) ? message.notes : [];
         state.notesLoading = false;
         state.notesLoaded = true;
-        if (state.screen === "project" && state.projectTab === "notes") render();
+        if (showingTab("notes")) render();
       }
       break;
     case "note_content":
@@ -1142,7 +1265,7 @@ function handleRemoteMessage(message) {
         state.noteEditing = false;
         state.noteCreating = false;
         state.noteSaving = false;
-        if (state.screen === "project" && state.projectTab === "notes") render();
+        if (showingTab("notes")) render();
       }
       break;
     case "note_saved":
@@ -1152,7 +1275,7 @@ function handleRemoteMessage(message) {
         state.noteCreating = false;
         state.noteNewTitle = "";
         state.noteNewBody = "";
-        showToast("Nota salva");
+        showToast(t("Nota salva"));
         render();
       }
       break;
@@ -1166,9 +1289,10 @@ function handleRemoteMessage(message) {
       if (state.orchSending) {
         state.orchSending = false;
         state.orchTaskDraft = "";
-        showToast(message.queued?.length ? "Mensagem adicionada à fila" : "Orquestrador iniciado");
+        clearField("#orch-task-input");
+        showToast(message.queued?.length ? t("Mensagem adicionada à fila") : t("Orquestrador iniciado"));
       }
-      if (state.screen === "project" && state.projectTab === "graph") render();
+      if (showingTab("graph")) render();
       break;
     case "agent_usage_result":
       state.usageData = message;
@@ -1180,7 +1304,7 @@ function handleRemoteMessage(message) {
       const changed = !state.orchestratorLoaded || JSON.stringify(runs) !== JSON.stringify(state.orchestratorRuns);
       state.orchestratorRuns = runs;
       state.orchestratorLoaded = true;
-      if (changed && (state.screen === "home" || state.screen === "graph" || (state.screen === "project" && state.projectTab === "graph"))) render();
+      if (changed && (state.screen === "home" || state.screen === "graph" || showingTab("graph"))) render();
       break;
     }
     case "pong":
@@ -1194,7 +1318,7 @@ function consumeOutput(message) {
   if (message.session_id !== state.activeSession) return;
   if (!Number.isSafeInteger(message.seq) || message.seq <= state.lastAck) return;
   if (message.seq > state.lastAck + state.receiveWindow) {
-    state.error = "O desktop enviou saída fora da janela de crédito.";
+    state.error = t("O desktop enviou saída fora da janela de crédito.");
     render();
     return;
   }
@@ -1202,7 +1326,7 @@ function consumeOutput(message) {
   try {
     data = message.is_base64 ? decodeBase64(message.data) : message.data;
   } catch {
-    state.error = "A saída do terminal chegou corrompida.";
+    state.error = t("A saída do terminal chegou corrompida.");
     render();
     return;
   }
@@ -1211,7 +1335,7 @@ function consumeOutput(message) {
   let consumed = false;
   while (state.outputBuffer.has(state.lastAck + 1)) {
     const next = state.lastAck + 1;
-    if (!appendTerminal(state.outputBuffer.get(next))) return;
+    appendTerminal(state.outputBuffer.get(next));
     state.outputBuffer.delete(next);
     state.lastAck = next;
     consumed = true;
@@ -1223,20 +1347,10 @@ function consumeOutput(message) {
 // moves and spacing come out as the desktop shows them. Chunks are decoded in order
 // with a streaming decoder, because a character can be split between two chunks.
 function appendTerminal(data) {
-  let text = data;
-  if (typeof data !== "string") {
-    try {
-      text = state.decoder.decode(data, { stream: true });
-    } catch {
-      state.error = "A saída do terminal não está em UTF-8 válido.";
-      render();
-      return false;
-    }
-  }
+  const text = typeof data === "string" ? data : state.decoder.decode(data, { stream: true });
   state.term.feed(text);
   writeXterm(state.activeSession, text);
   queueTerminalRender();
-  return true;
 }
 
 const xtermCtrl = {
@@ -1353,7 +1467,7 @@ function mountXtermIntoHost() {
     xtermCtrl.fit = fit;
     term.onData((data) => {
       if (readOnly() || !connected() || state.activeSession !== targetSession) return;
-      sendApp({ type: "input", session_id: targetSession, data });
+      sendInput(targetSession, data);
     });
     if (xtermCtrl.pending) term.write(xtermCtrl.pending);
     try {
@@ -1404,13 +1518,18 @@ function queueTerminalRender() {
   });
 }
 
+// The desktop refuses more than 64 KiB in one message, so a long paste goes in parts.
+function sendInput(sessionId, text) {
+  for (const data of inputChunks(text)) sendApp({ type: "input", session_id: sessionId, data });
+}
+
 function sendTerminalText(text) {
   const sessionId = state.activeSession;
   if (!sessionId || !text) return;
   // Text and Enter go as separate writes: TUIs in raw mode (e.g. Claude Code)
   // treat a single chunk ending in "\n" as a paste and never submit it, and
   // Enter is "\r" there, not "\n".
-  sendApp({ type: "input", session_id: sessionId, data: text });
+  sendInput(sessionId, text);
   setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), 60);
 }
 
@@ -1463,7 +1582,7 @@ function attachFiles(files) {
   const sessionId = state.activeSession;
   if (!sessionId) return;
   const room = Math.max(0, MAX_FILES - uploads.of(sessionId).length);
-  if (files.length > room) showToast(`Até ${MAX_FILES} arquivos por mensagem`);
+  if (files.length > room) showToast(t("Até {0} arquivos por mensagem", MAX_FILES));
   for (const file of files.slice(0, room)) {
     uploads.add(sessionId, file.name || "foto.jpg", () => preparePhoto(file));
   }
@@ -1492,13 +1611,13 @@ function submitWithFiles(text, { held = false } = {}) {
   const sessionId = state.activeSession;
   if (!uploads.of(sessionId).length) return false;
   if (uploads.failed(sessionId)) {
-    showToast("Tire o arquivo que falhou ou toque nele para tentar de novo");
+    showToast(t("Tire o arquivo que falhou ou toque nele para tentar de novo"));
     return false;
   }
   if (uploads.sending(sessionId) || !connected()) {
     submitPending = { sessionId, text: held ? text : null };
     renderAttachments();
-    showToast("A mensagem sai quando o envio terminar");
+    showToast(t("A mensagem sai quando o envio terminar"));
     return false;
   }
   submitPending = null;
@@ -1530,13 +1649,13 @@ function submitWhenReady() {
 
 function resetTerminal() {
   state.term = new TerminalScreen();
-  state.decoder = new TextDecoder("utf-8", { fatal: true });
+  state.decoder = outputDecoder();
 }
 
 function subscribe(sessionId) {
   state.returnScreen = state.screen === "project" ? "project" : "home";
   const owner = sessionProject(state.workspaces, sessionId);
-  if (owner) state.projectId = owner.id;
+  if (owner) selectProject(owner.id);
   if (state.activeSession !== sessionId) {
     disposeXterm();
     xtermCtrl.sessionId = sessionId;
@@ -1570,7 +1689,7 @@ function openNewShell(workspaceId) {
 
 function closeRemoteSession(sessionId) {
   if (!sessionId || !connected() || !hasCapability(state.hostCapabilities, "close_session")) return;
-  if (typeof window !== "undefined" && !window.confirm("Encerrar esta sessão no servidor?")) return;
+  if (typeof window !== "undefined" && !window.confirm(t("Encerrar esta sessão no servidor?"))) return;
   sendApp({ type: "close_session", session_id: sessionId });
   if (state.activeSession === sessionId) {
     disposeXterm();
@@ -1593,25 +1712,25 @@ function renderPairing() {
     </button>`).join("");
   const paste = state.pasteOpen ? `
     <div class="paste-panel">
-      <textarea id="pairing-url" class="field mono" rows="3" placeholder="Cole aqui o link de pareamento…" aria-label="Link de pareamento">${escapeHtml(state.pasteValue)}</textarea>
-      <button class="button primary wide" id="pair-url" ${state.busy ? "disabled" : ""}>${state.busy ? "Conectando…" : "Conectar"}</button>
+      <textarea id="pairing-url" class="field mono" rows="3" placeholder="${t("Cole aqui o link de pareamento…")}" aria-label="${t("Link de pareamento")}">${escapeHtml(state.pasteValue)}</textarea>
+      <button class="button primary wide" id="pair-url" ${state.busy ? "disabled" : ""}>${state.busy ? t("Conectando…") : t("Conectar")}</button>
       <details class="manual-pair">
-        <summary>Inserir dados manualmente</summary>
+        <summary>${t("Inserir dados manualmente")}</summary>
         <div class="fields">
-          <label>Endereço do relay<input id="relay-url" class="field" placeholder="https://relay.exemplo.com" inputmode="url"></label>
-          <label>Código<input id="pair-code" class="field mono" placeholder="AB12-CD34"></label>
-          <label>Chave pública do desktop (dpk)<input id="desktop-key" class="field mono" placeholder="Base64 URL-safe"></label>
-          <label>Segredo do QR (ps)<input id="pair-secret" class="field mono" placeholder="Base64 URL-safe"></label>
-          <button class="button wide" id="pair-manual" ${state.busy ? "disabled" : ""}>Parear dispositivo</button>
+          <label>${t("Endereço do relay")}<input id="relay-url" class="field" placeholder="${t("https://relay.exemplo.com")}" inputmode="url"></label>
+          <label>${t("Código")}<input id="pair-code" class="field mono" placeholder="AB12-CD34"></label>
+          <label>${t("Chave pública do desktop (dpk)")}<input id="desktop-key" class="field mono" placeholder="Base64 URL-safe"></label>
+          <label>${t("Segredo do QR (ps)")}<input id="pair-secret" class="field mono" placeholder="Base64 URL-safe"></label>
+          <button class="button wide" id="pair-manual" ${state.busy ? "disabled" : ""}>${t("Parear dispositivo")}</button>
         </div>
       </details>
     </div>` : "";
   return `
     <section class="pairing-screen">
       ${renderBrand()}
-      <h1>Orbit Remoto</h1>
-      <p class="lede">${state.scanning ? "Aponte a câmera para o código do Orbit no desktop." : "Escaneie o código mostrado no Orbit do seu desktop."}</p>
-      <div class="viewfinder" aria-label="Visor da câmera">
+      <h1>${t("Orbit Remoto")}</h1>
+      <p class="lede">${state.scanning ? t("Aponte a câmera para o código do Orbit no desktop.") : t("Escaneie o código mostrado no Orbit do seu desktop.")}</p>
+      <div class="viewfinder" aria-label="${t("Visor da câmera")}">
         ${state.scanning ? '<video id="scan-video" playsinline muted></video>' : ""}
         <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
         <span class="scan-line"></span>
@@ -1619,14 +1738,14 @@ function renderPairing() {
       ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
       ${state.scanHint ? `<p class="push-hint" role="status">${escapeHtml(state.scanHint)}</p>` : ""}
       <div class="pairing-actions">
-        <button class="button primary large wide" id="scan-start" ${state.busy ? "disabled" : ""}>${icon("scan")} ${state.scanning ? "Parar câmera" : "Escanear código"}</button>
-        <button class="button large wide" id="photo-scan" ${state.busy ? "disabled" : ""}>${icon("scan")} Tirar foto do QR</button>
+        <button class="button primary large wide" id="scan-start" ${state.busy ? "disabled" : ""}>${icon("scan")} ${state.scanning ? t("Parar câmera") : t("Escanear código")}</button>
+        <button class="button large wide" id="photo-scan" ${state.busy ? "disabled" : ""}>${icon("scan")} ${t("Tirar foto do QR")}</button>
         <input id="photo-input" type="file" accept="image/*" capture="environment" hidden>
         ${state.pasteOpen ? "" : '<button class="text-button" id="paste-toggle">Colar link de pareamento</button>'}
       </div>
       ${paste}
-      ${saved ? `<div class="saved-list"><p class="label">Dispositivos pareados</p><div class="list-group">${saved}</div></div>` : ""}
-      <p class="crypto-note">${icon("lock", "icon-sm")} Criptografado de ponta a ponta</p>
+      ${saved ? `<div class="saved-list"><p class="label">${t("Dispositivos pareados")}</p><div class="list-group">${saved}</div></div>` : ""}
+      <p class="crypto-note">${icon("lock", "icon-sm")} ${t("Criptografado de ponta a ponta")}</p>
     </section>`;
 }
 
@@ -1677,7 +1796,7 @@ function renderProjectRow(project) {
 
 function renderViewToggle() {
   const option = (mode, label) => `<button class="seg-option${state.sessionView === mode ? " active" : ""}" data-view="${mode}" aria-pressed="${state.sessionView === mode}">${label}</button>`;
-  return `<div class="seg" role="group" aria-label="Mostrar terminais">${option("projects", "Por projeto")}${option("all", "Todos")}</div>`;
+  return `<div class="seg" role="group" aria-label="${t("Mostrar terminais")}">${option("projects", t("Por projeto"))}${option("all", t("Todos"))}</div>`;
 }
 
 // Início: terminals grouped by project (default) or one flat list.
@@ -1685,34 +1804,34 @@ function renderSessionsSection(rows) {
   if (readOnly()) {
     const body = rows.length
       ? rows.map((row) => renderSessionRow(row)).join("")
-      : '<p class="empty-note">O compartilhamento terminou ou a aba foi fechada no computador.</p>';
-    return `<section class="section"><p class="label">Sessões</p><div class="list-group">${body}</div></section>`;
+      : `<p class="empty-note">${t("O compartilhamento terminou ou a aba foi fechada no computador.")}</p>`;
+    return `<section class="section"><p class="label">${t("Sessões")}</p><div class="list-group">${body}</div></section>`;
   }
   const projects = groupByProject(state.workspaces, state.statuses, state.activity);
   if (!projects.length) {
-    return '<section class="section"><p class="label">Projetos</p><div class="list-group"><p class="empty-note">Nenhum projeto aberto no computador.</p></div></section>';
+    return `<section class="section"><p class="label">${t("Projetos")}</p><div class="list-group"><p class="empty-note">${t("Nenhum projeto aberto no computador.")}</p></div></section>`;
   }
   if (state.sessionView === "all") {
     const body = rows.length
       ? rows.map((row) => renderSessionRow(row)).join("")
-      : '<p class="empty-note">Nenhum terminal aberto. Abra um projeto para iniciar um.</p>';
+      : `<p class="empty-note">${t("Nenhum terminal aberto. Abra um projeto para iniciar um.")}</p>`;
     return `<section class="section" id="sessions-section">
-      <div class="section-head"><p class="label">Terminais</p>${renderViewToggle()}</div>
+      <div class="section-head"><p class="label">${t("Terminais")}</p>${renderViewToggle()}</div>
       <div class="list-group">${body}</div>
     </section>`;
   }
   return `<section class="section" id="sessions-section">
-    <div class="section-head"><p class="label">Projetos</p>${renderViewToggle()}</div>
+    <div class="section-head"><p class="label">${t("Projetos")}</p>${renderViewToggle()}</div>
     <div class="list-group">${projects.map(renderProjectRow).join("")}</div>
   </section>`;
 }
 
 function renderStartActions(workspaceId) {
   const busy = Boolean(state.starting) || !connected();
-  const label = state.starting?.kind === "terminal" ? "Abrindo…" : "Terminal";
+  const label = state.starting?.kind === "terminal" ? t("Abrindo…") : "Terminal";
   return `<div class="start-actions">
     <button class="button primary" data-start-terminal="${escapeHtml(workspaceId)}" ${busy ? "disabled" : ""}>${icon("terminal", "icon-sm")} ${label}</button>
-    <button class="button subtle" data-start-agent="${escapeHtml(workspaceId)}" ${busy ? "disabled" : ""}>${icon("bot", "icon-sm")} Agente</button>
+    <button class="button subtle" data-start-agent="${escapeHtml(workspaceId)}" ${busy ? "disabled" : ""}>${icon("bot", "icon-sm")} ${t("Agente")}</button>
   </div>`;
 }
 
@@ -1742,7 +1861,7 @@ function openStartedSession(sessionId) {
   const known = state.workspaces.some((workspace) => (workspace.sessions ?? []).some((item) => item.id === sessionId));
   if (!known) sendApp({ type: "list_workspaces" });
   if (workspaceId) {
-    state.projectId = workspaceId;
+    selectProject(workspaceId);
     state.screen = "project";
   }
   subscribe(sessionId);
@@ -1848,79 +1967,79 @@ function renderProjectGraph() {
   const live = state.orchLive;
   const active = Boolean(live?.active);
   const phaseMap = {
-    idle: "Pronto",
-    planning: "Planejando…",
-    review: "Aguardando revisão",
-    running: "Executando…",
-    finished: "Concluído",
-    stopped: "Parado",
-    error: "Erro",
+    idle: t("Pronto"),
+    planning: t("Planejando…"),
+    review: t("Aguardando revisão"),
+    running: t("Executando…"),
+    finished: t("Concluído"),
+    stopped: t("Parado"),
+    error: t("Erro"),
   };
-  const phaseLabel = phaseMap[live?.phase] ?? "Pronto";
+  const phaseLabel = phaseMap[live?.phase] ?? t("Pronto");
   const queued = live?.queued ?? [];
   const queueHtml = queued.length
     ? `<div class="orch-queue-list">
-        <p class="label" style="font-size:11.5px">Na fila (${queued.length})</p>
+        <p class="label" style="font-size:11.5px">${t("Na fila ({0})", queued.length)}</p>
         ${queued.map((q, i) => `<div class="orch-queue-item"><span class="orch-queue-num">#${i + 1}</span><span>${escapeHtml(q)}</span></div>`).join("")}
       </div>`
     : "";
   const liveBox = `<div class="orch-live-box">
     <div class="orch-live-head">
       <span style="display:inline-flex;align-items:center;gap:8px">${renderLeadDot(active ? "accent" : "", active)}<span>${escapeHtml(phaseLabel)}</span></span>
-      <button type="button" class="icon-button" style="width:32px;height:32px" data-action="orch-refresh" aria-label="Atualizar orquestrador">${icon("refresh", "icon-xs")}</button>
+      <button type="button" class="icon-button" style="width:32px;height:32px" data-action="orch-refresh" aria-label="${t("Atualizar orquestrador")}">${icon("refresh", "icon-xs")}</button>
     </div>
     ${active && live?.task ? `<p class="note-p" style="margin:0;font-size:13px">${escapeHtml(live.task)}</p>` : ""}
     <form class="git-commit-row" id="orch-task-form">
-      <input id="orch-task-input" class="field" placeholder="${active ? "Enfileirar próxima mensagem…" : "Nova tarefa para o Orquestrador…"}" value="${escapeHtml(state.orchTaskDraft)}" autocomplete="off">
-      <button type="submit" class="button primary" ${state.orchSending || !connected() ? "disabled" : ""}>${active ? "Fila" : "Rodar"}</button>
+      <input id="orch-task-input" class="field" placeholder="${active ? t("Enfileirar próxima mensagem…") : t("Nova tarefa para o Orquestrador…")}" value="${escapeHtml(state.orchTaskDraft)}" autocomplete="off">
+      <button type="submit" class="button primary" ${state.orchSending || !connected() ? "disabled" : ""}>${active ? t("Fila") : t("Rodar")}</button>
     </form>
     ${queueHtml}
   </div>`;
   const runs = state.orchestratorRuns;
   const list = runs.length
     ? runs.slice(0, 10).map(renderRunRow).join("")
-    : '<p class="empty-note">Nenhuma execução do Orquestrador ainda.</p>';
-  return `${liveBox}<section class="section"><p class="label">Execuções recentes</p><div class="list-group">${list}</div></section>`;
+    : `<p class="empty-note">${t("Nenhuma execução do Orquestrador ainda.")}</p>`;
+  return `${liveBox}<section class="section"><p class="label">${t("Execuções recentes")}</p><div class="list-group">${list}</div></section>`;
 }
 
 function renderProjectNotes() {
   if (state.noteCreating) {
     return `<section class="section">
       <div class="diff-head">
-        <button class="crumb-btn" data-action="note-close" style="color:var(--accent)">← Notas</button>
-        <span class="crumb-btn cur">Nova nota</span>
+        <button class="crumb-btn" data-action="note-close" style="color:var(--accent)">${t("← Notas")}</button>
+        <span class="crumb-btn cur">${t("Nova nota")}</span>
       </div>
       <form class="sheet-stack" id="note-create-form">
-        <input id="note-new-title" class="field" placeholder="Nome da nota (ex.: Arquitetura)" value="${escapeHtml(state.noteNewTitle)}" required>
-        <textarea id="note-new-body" class="field prompt-field mono" rows="10" placeholder="# Título&#10;&#10;Escreva em Markdown…">${escapeHtml(state.noteNewBody)}</textarea>
-        <button type="submit" class="button primary wide" ${state.noteSaving || !connected() ? "disabled" : ""}>${state.noteSaving ? "Salvando…" : "Criar nota"}</button>
+        <input id="note-new-title" class="field" placeholder="${t("Nome da nota (ex.: Arquitetura)")}" value="${escapeHtml(state.noteNewTitle)}" required>
+        <textarea id="note-new-body" class="field prompt-field mono" rows="10" placeholder="${t("# Título&#10;&#10;Escreva em Markdown…")}">${escapeHtml(state.noteNewBody)}</textarea>
+        <button type="submit" class="button primary wide" ${state.noteSaving || !connected() ? "disabled" : ""}>${state.noteSaving ? t("Salvando…") : t("Criar nota")}</button>
       </form>
     </section>`;
   }
   if (state.noteOpen) {
     const note = state.noteOpen;
     if (note.loading) {
-      return '<section class="section"><div class="list-group"><p class="empty-note">Carregando nota…</p></div></section>';
+      return `<section class="section"><div class="list-group"><p class="empty-note">${t("Carregando nota…")}</p></div></section>`;
     }
     if (state.noteEditing) {
       return `<section class="section">
         <div class="diff-head">
-          <button class="crumb-btn" data-action="note-edit-cancel" style="color:var(--accent)">Cancelar</button>
+          <button class="crumb-btn" data-action="note-edit-cancel" style="color:var(--accent)">${t("Cancelar")}</button>
           <span class="crumb-btn cur" style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(note.title)}</span>
         </div>
         <form class="sheet-stack" id="note-edit-form">
           <textarea id="note-edit-text" class="field prompt-field mono" rows="14">${escapeHtml(state.noteEditDraft)}</textarea>
-          <button type="submit" class="button primary wide" ${state.noteSaving || !connected() ? "disabled" : ""}>${state.noteSaving ? "Salvando…" : "Salvar alterações"}</button>
+          <button type="submit" class="button primary wide" ${state.noteSaving || !connected() ? "disabled" : ""}>${state.noteSaving ? t("Salvando…") : t("Salvar alterações")}</button>
         </form>
       </section>`;
     }
     return `<section class="section">
       <div class="diff-head">
-        <button class="crumb-btn" data-action="note-close" style="color:var(--accent)">← Notas</button>
+        <button class="crumb-btn" data-action="note-close" style="color:var(--accent)">${t("← Notas")}</button>
         <span class="crumb-btn cur" style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(note.title)}</span>
-        <button class="text-button accent" style="margin-left:auto;min-height:32px;padding:0 8px" data-action="note-edit-start">Editar</button>
+        ${note.truncated ? "" : `<button class="text-button accent" style="margin-left:auto;min-height:32px;padding:0 8px" data-action="note-edit-start">${t("Editar")}</button>`}
       </div>
-      ${note.truncated ? '<p class="push-hint" style="margin:0 2px 8px">Nota truncada em 256 KB.</p>' : ""}
+      ${note.truncated ? `<p class="push-hint" style="margin:0 2px 8px">${t("Nota grande: só o começo aparece aqui. Para editar, abra no Orbit do computador.")}</p>` : ""}
       <article class="note-card">${renderNoteMarkdown(note.content)}</article>
     </section>`;
   }
@@ -1931,11 +2050,11 @@ function renderProjectNotes() {
     : state.notesList;
   let body;
   if (state.notesLoading && !state.notesLoaded) {
-    body = '<p class="empty-note">Carregando notas do vault…</p>';
+    body = `<p class="empty-note">${t("Carregando notas do vault…")}</p>`;
   } else if (!hasVault && !state.notesList.length) {
-    body = '<p class="empty-note">Nenhum vault de notas configurado no desktop para este projeto.</p>';
+    body = `<p class="empty-note">${t("Nenhum vault de notas configurado no desktop para este projeto.")}</p>`;
   } else if (!filtered.length) {
-    body = '<p class="empty-note">Nenhuma nota encontrada.</p>';
+    body = `<p class="empty-note">${t("Nenhuma nota encontrada.")}</p>`;
   } else {
     body = filtered.map((n) => `<button class="tree-row" data-open-note="${escapeHtml(n.path)}" data-note-vault="${n.vault_index ?? 0}">
       ${icon("note", "icon-sm")}
@@ -1949,9 +2068,9 @@ function renderProjectNotes() {
   }
   return `<section class="section">
     <div class="git-commit-row" style="margin-bottom:12px">
-      <input id="note-search" class="field" placeholder="${hasVault ? `Buscar em ${state.notesVaultName}…` : "Buscar notas…"}" value="${escapeHtml(state.notesSearch)}" autocomplete="off">
-      ${hasVault ? `<button class="button primary" data-action="note-new-open" ${!connected() ? "disabled" : ""}>+ Nota</button>` : ""}
-      <button class="icon-button" style="width:40px;height:40px" data-action="notes-refresh" aria-label="Atualizar notas">${icon("refresh", "icon-xs")}</button>
+      <input id="note-search" class="field" placeholder="${hasVault ? t("Buscar em {0}…", state.notesVaultName) : t("Buscar notas…")}" value="${escapeHtml(state.notesSearch)}" autocomplete="off">
+      ${hasVault ? `<button class="button primary" data-action="note-new-open" ${!connected() ? "disabled" : ""}>${t("+ Nota")}</button>` : ""}
+      <button class="icon-button" style="width:40px;height:40px" data-action="notes-refresh" aria-label="${t("Atualizar notas")}">${icon("refresh", "icon-xs")}</button>
     </div>
     <div class="list-group">${body}</div>
   </section>`;
@@ -1962,38 +2081,38 @@ function renderUsage() {
   const meter = (label, pct, resetIso) => {
     if (pct == null) return "";
     const cls = pct >= 90 ? "err" : pct >= 80 ? "warn" : "";
-    const reset = resetIso ? relativeTime(Date.parse(resetIso)) : "";
+    const reset = resetIso ? timeUntil(Date.parse(resetIso)) : "";
     return `<div class="quota-meter">
-      <div class="quota-meter-row"><span>${escapeHtml(label)}${reset ? ` · reinicia ${escapeHtml(reset)}` : ""}</span><strong>${pct}%</strong></div>
+      <div class="quota-meter-row"><span>${escapeHtml(label)}${reset ? ` · ${t("reinicia {0}", escapeHtml(reset))}` : ""}</span><strong>${pct}%</strong></div>
       <div class="quota-track"><div class="quota-fill ${cls}" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>
     </div>`;
   };
   let content;
   if (state.usageLoading && !data) {
-    content = '<div class="list-group"><p class="empty-note">Carregando cotas e uso…</p></div>';
+    content = `<div class="list-group"><p class="empty-note">${t("Carregando cotas e uso…")}</p></div>`;
   } else if (!data) {
-    content = '<div class="list-group"><p class="empty-note">Sem dados de uso ou desktop ainda sem suporte a cotas remotas.</p></div>';
+    content = `<div class="list-group"><p class="empty-note">${t("Sem dados de uso ou desktop ainda sem suporte a cotas remotas.")}</p></div>`;
   } else {
     const kpis = `<div class="kpi-grid">
-      <div class="kpi-tile"><small>Hoje</small><strong>${escapeHtml(formatUsdCents(data.today_cents))}</strong></div>
-      <div class="kpi-tile"><small>7 dias</small><strong>${escapeHtml(formatUsdCents(data.week_cents))}</strong></div>
-      <div class="kpi-tile"><small>30 dias</small><strong>${escapeHtml(formatUsdCents(data.month_cents))}</strong></div>
+      <div class="kpi-tile"><small>${t("Hoje")}</small><strong>${escapeHtml(formatUsdCents(data.today_cents))}</strong></div>
+      <div class="kpi-tile"><small>${t("7 dias")}</small><strong>${escapeHtml(formatUsdCents(data.week_cents))}</strong></div>
+      <div class="kpi-tile"><small>${t("30 dias")}</small><strong>${escapeHtml(formatUsdCents(data.month_cents))}</strong></div>
     </div>`;
     const cards = (data.providers ?? []).map((p) => {
-      const meters = meter("Janela de 5h", p.five_hour_pct, p.five_hour_reset)
-        + meter("Semana (7d)", p.seven_day_pct, p.seven_day_reset);
-      const obs = p.observed_at ? `Atualizado ${relativeTime(Date.parse(p.observed_at))}` : "Sem leitura de cota ainda";
+      const meters = meter(t("Janela de 5h"), p.five_hour_pct, p.five_hour_reset)
+        + meter(t("Semana (7d)"), p.seven_day_pct, p.seven_day_reset);
+      const obs = p.observed_at ? t("Atualizado {0}", relativeTime(Date.parse(p.observed_at))) : t("Sem leitura de cota ainda");
       return `<div class="quota-card">
         <div class="quota-head"><strong>${escapeHtml(p.name)}</strong><small>${escapeHtml(obs)}</small></div>
-        ${meters || '<p class="empty-note" style="padding:4px 0">Abra uma sessão deste agente no desktop para capturar a cota.</p>'}
+        ${meters || `<p class="empty-note" style="padding:4px 0">${t("Abra uma sessão deste agente no desktop para capturar a cota.")}</p>`}
         <div class="quota-meter-row" style="padding-top:6px;border-top:1px solid var(--line)">
-          <span>${p.sessions} sess${p.sessions === 1 ? "ão" : "ões"} (7d) · ${escapeHtml(formatCompactCount(p.tokens))} tokens</span>
+          <span>${p.sessions === 1 ? t("1 sessão (7d) · {0} tokens", escapeHtml(formatCompactCount(p.tokens))) : t("{0} sessões (7d) · {1} tokens", p.sessions, escapeHtml(formatCompactCount(p.tokens)))}</span>
           <strong>${escapeHtml(formatUsdCents(p.week_cents))}</strong>
         </div>
       </div>`;
     }).join("");
     const recent = (data.recent ?? []).length
-      ? `<section class="section"><p class="label">Sessões recentes</p><div class="list-group">${data.recent.map((r) => {
+      ? `<section class="section"><p class="label">${t("Sessões recentes")}</p><div class="list-group">${data.recent.map((r) => {
         const when = r.updated_at ? relativeTime(Date.parse(r.updated_at)) : "";
         return `<div class="setting-row">
           <span class="session-copy"><strong>${escapeHtml(r.project || r.agent)}</strong><small>${escapeHtml(r.agent)}${r.model ? ` · ${escapeHtml(r.model)}` : ""} · ${escapeHtml(formatCompactCount(r.tokens))} tok${when ? ` · ${escapeHtml(when)}` : ""}</small></span>
@@ -2001,13 +2120,13 @@ function renderUsage() {
         </div>`;
       }).join("")}</div></section>`
       : "";
-    content = `${kpis}<section class="section"><p class="label">Cotas dos agentes</p><div class="sheet-stack">${cards}</div></section>${recent}`;
+    content = `${kpis}<section class="section"><p class="label">${t("Cotas dos agentes")}</p><div class="sheet-stack">${cards}</div></section>${recent}`;
   }
   return `<main class="page">
     <header class="page-head">
-      <h1>Uso e cotas</h1>
+      <h1>${t("Uso e cotas")}</h1>
       <div class="head-actions">
-        <button class="circle-btn" data-action="usage-refresh" aria-label="Atualizar uso">${icon("refresh", "icon-sm")}</button>
+        <button class="circle-btn" data-action="usage-refresh" aria-label="${t("Atualizar uso")}">${icon("refresh", "icon-sm")}</button>
       </div>
     </header>
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
@@ -2026,11 +2145,11 @@ function renderGitDiffView(diff) {
   const fileName = diff.path.split("/").pop() || diff.path;
   let body;
   if (diff.loading) {
-    body = '<p class="empty-note">Carregando diff…</p>';
+    body = `<p class="empty-note">${t("Carregando diff…")}</p>`;
   } else if (diff.binary) {
-    body = '<p class="empty-note">Arquivo binário — diff indisponível.</p>';
+    body = `<p class="empty-note">${t("Arquivo binário — diff indisponível.")}</p>`;
   } else if (!diff.lines.length) {
-    body = '<p class="empty-note">Nenhuma diferença encontrada.</p>';
+    body = `<p class="empty-note">${t("Nenhuma diferença encontrada.")}</p>`;
   } else {
     body = `<div class="code-viewer"><div class="code-scroll" style="--term-size:${state.termFontSize}px">${diff.lines.map((l) => {
       const sign = l.kind === "added" ? "+" : l.kind === "removed" ? "-" : l.kind === "context" ? " " : "";
@@ -2040,11 +2159,11 @@ function renderGitDiffView(diff) {
   }
   return `<section class="section">
     <div class="diff-head">
-      <button class="crumb-btn" data-action="git-close-diff" style="color:var(--accent)">← Voltar</button>
+      <button class="crumb-btn" data-action="git-close-diff" style="color:var(--accent)">${t("← Voltar")}</button>
       <span class="crumb-btn cur" style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(fileName)}</span>
       <span class="diff-stats"><span class="add">+${diff.additions}</span><span class="del">-${diff.deletions}</span></span>
     </div>
-    ${diff.truncated ? '<p class="push-hint" style="margin:0 2px 8px">Diff truncado nas primeiras 800 linhas.</p>' : ""}
+    ${diff.truncated ? `<p class="push-hint" style="margin:0 2px 8px">${t("Diff truncado nas primeiras 800 linhas.")}</p>` : ""}
     ${body}
   </section>`;
 }
@@ -2052,13 +2171,13 @@ function renderGitDiffView(diff) {
 function renderGitChangeGroup(title, items, side, { stageAction = null, bulkAction = null } = {}) {
   if (!items.length) return "";
   const bulk = bulkAction
-    ? `<button class="text-button accent" style="min-height:28px;padding:0 6px;font-size:12.5px" data-git-stage-all="${bulkAction === "stage" ? "1" : "0"}">${bulkAction === "stage" ? "Preparar tudo" : "Tirar tudo"}</button>`
+    ? `<button class="text-button accent" style="min-height:28px;padding:0 6px;font-size:12.5px" data-git-stage-all="${bulkAction === "stage" ? "1" : "0"}">${bulkAction === "stage" ? t("Preparar tudo") : t("Tirar tudo")}</button>`
     : "";
   const rows = items.map((item) => {
     const { name, dir } = splitPathParts(item.path);
     const tone = gitStatusTone(item.status);
     const btn = stageAction
-      ? `<button class="git-stage-btn" data-git-stage="${escapeHtml(item.path)}" data-stage-flag="${stageAction === "stage" ? "1" : "0"}" aria-label="${stageAction === "stage" ? "Preparar" : "Tirar do stage"} ${escapeHtml(item.path)}">${stageAction === "stage" ? "+" : "−"}</button>`
+      ? `<button class="git-stage-btn" data-git-stage="${escapeHtml(item.path)}" data-stage-flag="${stageAction === "stage" ? "1" : "0"}" aria-label="${stageAction === "stage" ? t("Preparar") : t("Tirar do stage")} ${escapeHtml(item.path)}">${stageAction === "stage" ? "+" : "−"}</button>`
       : "";
     return `<div class="git-file-row">
       <button class="git-file-btn" data-git-diff="${escapeHtml(item.path)}" data-diff-side="${escapeHtml(side)}" ${item.orig_path ? `data-diff-orig="${escapeHtml(item.orig_path)}"` : ""}>
@@ -2077,7 +2196,7 @@ function renderGitChangeGroup(title, items, side, { stageAction = null, bulkActi
 function renderGitCommitDetail(detail) {
   let body;
   if (detail.loading) {
-    body = '<p class="empty-note">Carregando commit…</p>';
+    body = `<p class="empty-note">${t("Carregando commit…")}</p>`;
   } else {
     const rows = detail.files.length
       ? detail.files.map((item) => {
@@ -2090,7 +2209,7 @@ function renderGitCommitDetail(detail) {
           </button>
         </div>`;
       }).join("")
-      : '<p class="empty-note">Nenhum arquivo alterado neste commit.</p>';
+      : `<p class="empty-note">${t("Nenhum arquivo alterado neste commit.")}</p>`;
     const when = detail.time ? relativeTime(detail.time * 1000) : "";
     body = `
       <div class="git-commit-detail-body">
@@ -2098,12 +2217,12 @@ function renderGitCommitDetail(detail) {
         <small style="color:var(--fg-3)">${escapeHtml(detail.oid.slice(0, 7))} · ${escapeHtml(detail.author)}${when ? ` · ${escapeHtml(when)}` : ""}</small>
         ${detail.body ? `<div style="margin-top:8px">${escapeHtml(detail.body)}</div>` : ""}
       </div>
-      <p class="label" style="margin:0 4px 8px">Arquivos (${detail.files.length})</p>
+      <p class="label" style="margin:0 4px 8px">${t("Arquivos ({0})", detail.files.length)}</p>
       <div class="list-group">${rows}</div>`;
   }
   return `<section class="section">
     <div class="diff-head">
-      <button class="crumb-btn" data-action="git-close-commit" style="color:var(--accent)">← Histórico</button>
+      <button class="crumb-btn" data-action="git-close-commit" style="color:var(--accent)">${t("← Histórico")}</button>
       <span class="crumb-btn cur mono">${escapeHtml(detail.oid.slice(0, 7))}</span>
     </div>
     ${body}
@@ -2114,39 +2233,39 @@ function renderProjectGit() {
   if (state.gitDiff) return renderGitDiffView(state.gitDiff);
   if (state.gitCommitDetail) return renderGitCommitDetail(state.gitCommitDetail);
   if (state.gitLoading && !state.gitStatus) {
-    return '<section class="section"><div class="list-group"><p class="empty-note">Carregando status do Git…</p></div></section>';
+    return `<section class="section"><div class="list-group"><p class="empty-note">${t("Carregando status do Git…")}</p></div></section>`;
   }
   if (!state.gitStatus) {
-    return '<section class="section"><div class="list-group"><p class="empty-note">Sem dados do Git ou desktop ainda sem suporte a Git remoto.</p></div></section>';
+    return `<section class="section"><div class="list-group"><p class="empty-note">${t("Sem dados do Git ou desktop ainda sem suporte a Git remoto.")}</p></div></section>`;
   }
   if (!state.gitStatus.is_repo) {
-    return '<section class="section"><div class="list-group"><p class="empty-note">Esta pasta não é um repositório Git.</p></div></section>';
+    return `<section class="section"><div class="list-group"><p class="empty-note">${t("Esta pasta não é um repositório Git.")}</p></div></section>`;
   }
   const st = state.gitStatus;
   const ab = [st.ahead ? `↑${st.ahead}` : "", st.behind ? `↓${st.behind}` : ""].filter(Boolean).join(" ");
   const busy = Boolean(state.gitBusyOp) || !connected();
   const bar = `<div class="git-bar">
-    <button class="git-branch-pill" data-action="git-refs" aria-label="Branches e refs">
+    <button class="git-branch-pill" data-action="git-refs" aria-label="${t("Branches e refs")}">
       ${icon("branch", "icon-xs")}
       <span>${escapeHtml(st.branch || "HEAD")}</span>
       ${ab ? `<span class="git-ab">${escapeHtml(ab)}</span>` : ""}
     </button>
-    <button class="git-act" data-git-sync="fetch" ${busy ? "disabled" : ""}>${state.gitBusyOp === "fetch" ? "Buscando…" : "Fetch"}</button>
-    <button class="git-act" data-git-sync="pull" ${busy ? "disabled" : ""}>${icon("download", "icon-xs")} ${state.gitBusyOp === "pull" ? "Puxando…" : "Pull"}</button>
-    <button class="git-act" data-git-sync="push" ${busy ? "disabled" : ""}>${icon("upload", "icon-xs")} ${state.gitBusyOp === "push" ? "Enviando…" : "Push"}</button>
-    <button class="git-act" data-action="git-refresh" aria-label="Atualizar Git">${icon("refresh", "icon-xs")}</button>
+    <button class="git-act" data-git-sync="fetch" ${busy ? "disabled" : ""}>${state.gitBusyOp === "fetch" ? t("Buscando…") : "Fetch"}</button>
+    <button class="git-act" data-git-sync="pull" ${busy ? "disabled" : ""}>${icon("download", "icon-xs")} ${state.gitBusyOp === "pull" ? t("Puxando…") : "Pull"}</button>
+    <button class="git-act" data-git-sync="push" ${busy ? "disabled" : ""}>${icon("upload", "icon-xs")} ${state.gitBusyOp === "push" ? t("Enviando…") : "Push"}</button>
+    <button class="git-act" data-action="git-refresh" aria-label="${t("Atualizar Git")}">${icon("refresh", "icon-xs")}</button>
   </div>`;
   const subBtn = (id, label) => `<button class="seg-option${state.gitSubtab === id ? " active" : ""}" data-git-subtab="${id}" aria-pressed="${state.gitSubtab === id}">${label}</button>`;
   const totalChanges = st.staged.length + st.unstaged.length + st.untracked.length + st.conflicted.length;
-  const subtabs = `<div class="seg full" style="margin-bottom:14px" role="group" aria-label="Visão Git">${subBtn("changes", totalChanges ? `Alterações (${totalChanges})` : "Alterações")}${subBtn("history", "Histórico")}</div>`;
+  const subtabs = `<div class="seg full" style="margin-bottom:14px" role="group" aria-label="${t("Visão Git")}">${subBtn("changes", totalChanges ? t("Alterações ({0})", totalChanges) : t("Alterações"))}${subBtn("history", t("Histórico"))}</div>`;
 
   if (state.gitSubtab === "history") {
     const commits = state.gitLog;
     let body;
     if (!state.gitLogLoaded) {
-      body = '<p class="empty-note">Carregando histórico e grafo…</p>';
+      body = `<p class="empty-note">${t("Carregando histórico e grafo…")}</p>`;
     } else if (!commits.length) {
-      body = '<p class="empty-note">Nenhum commit neste repositório.</p>';
+      body = `<p class="empty-note">${t("Nenhum commit neste repositório.")}</p>`;
     } else {
       body = commits.map((c) => {
         const svg = gitGraphRowSvg(c, { maxLanes: Math.min(state.gitMaxLanes, 6) });
@@ -2168,25 +2287,25 @@ function renderProjectGit() {
     <div class="git-secret-warn" role="alert">
       <span>${escapeHtml(state.gitSecretWarning)}</span>
       <div style="display:flex;gap:8px">
-        <button type="button" class="button compact subtle" data-action="git-secret-dismiss">Cancelar</button>
-        <button type="button" class="button compact danger-soft" data-action="git-commit-force">Comitar mesmo assim</button>
+        <button type="button" class="button compact subtle" data-action="git-secret-dismiss">${t("Cancelar")}</button>
+        <button type="button" class="button compact danger-soft" data-action="git-commit-force">${t("Comitar mesmo assim")}</button>
       </div>
     </div>` : "";
   const commitBox = `<form class="git-commit-box" id="git-commit-form">
     <div class="git-commit-row">
-      <input id="git-commit-msg" class="field" placeholder="${st.staged.length ? `Mensagem do commit (${st.staged.length} preparado${st.staged.length === 1 ? "" : "s"})…` : "Prepare alterações (+) para comitar…"}" value="${escapeHtml(state.gitCommitDraft)}" autocomplete="off">
+      <input id="git-commit-msg" class="field" placeholder="${st.staged.length ? (st.staged.length === 1 ? t("Mensagem do commit (1 preparado)…") : t("Mensagem do commit ({0} preparados)…", st.staged.length)) : t("Prepare alterações (+) para comitar…")}" value="${escapeHtml(state.gitCommitDraft)}" autocomplete="off">
       <button type="submit" class="button primary" ${busy || !st.staged.length ? "disabled" : ""}>${state.gitBusyOp === "commit" ? "…" : "Commit"}</button>
     </div>
     ${secretWarn}
   </form>`;
   const lists = totalChanges
     ? [
-      renderGitChangeGroup("Conflitos", st.conflicted, "unstaged"),
-      renderGitChangeGroup("Preparadas", st.staged, "staged", { stageAction: "unstage", bulkAction: "unstage" }),
-      renderGitChangeGroup("Alteradas", st.unstaged, "unstaged", { stageAction: "stage", bulkAction: "stage" }),
-      renderGitChangeGroup("Não rastreadas", st.untracked, "untracked", { stageAction: "stage" }),
+      renderGitChangeGroup(t("Conflitos"), st.conflicted, "unstaged"),
+      renderGitChangeGroup(t("Preparadas"), st.staged, "staged", { stageAction: "unstage", bulkAction: "unstage" }),
+      renderGitChangeGroup(t("Alteradas"), st.unstaged, "unstaged", { stageAction: "stage", bulkAction: "stage" }),
+      renderGitChangeGroup(t("Não rastreadas"), st.untracked, "untracked", { stageAction: "stage" }),
     ].join("")
-    : '<div class="list-group"><p class="empty-note">Árvore de trabalho limpa. Nenhuma alteração pendente.</p></div>';
+    : `<div class="list-group"><p class="empty-note">${t("Árvore de trabalho limpa. Nenhuma alteração pendente.")}</p></div>`;
   return `${bar}${subtabs}${commitBox}${lists}`;
 }
 
@@ -2196,21 +2315,21 @@ function renderProjectFiles(projectName) {
     const fileName = f.path.split("/").pop() || f.path;
     let body;
     if (f.loading) {
-      body = '<p class="empty-note">Carregando arquivo…</p>';
+      body = `<p class="empty-note">${t("Carregando arquivo…")}</p>`;
     } else if (f.binary) {
-      body = `<p class="empty-note">Arquivo binário (${escapeHtml(formatBytes(f.size))}). Visualização disponível apenas para texto.</p>`;
+      body = `<p class="empty-note">${t("Arquivo binário ({0}). Visualização disponível apenas para texto.", escapeHtml(formatBytes(f.size)))}</p>`;
     } else {
       const lines = f.content.replace(/\r\n?/g, "\n").split("\n");
       body = `<div class="code-viewer"><div class="code-scroll" style="--term-size:${state.termFontSize}px">${lines.map((line, idx) => `<div class="code-line"><span class="code-ln">${idx + 1}</span><span class="code-txt">${highlightCodeLine(line, f.path)}</span></div>`).join("")}</div></div>`;
     }
     return `<section class="section">
       <div class="crumb-bar">
-        <button class="crumb-btn" data-action="close-file" style="color:var(--accent)">← Arquivos</button>
+        <button class="crumb-btn" data-action="close-file" style="color:var(--accent)">${t("← Arquivos")}</button>
         <span>/</span>
         <span class="crumb-btn cur">${escapeHtml(fileName)}</span>
-        ${!f.loading && !f.binary ? `<button class="icon-button" style="margin-left:auto;width:34px;height:34px" data-action="copy-file" aria-label="Copiar código">${icon("copy", "icon-xs")}</button>` : ""}
+        ${!f.loading && !f.binary ? `<button class="icon-button" style="margin-left:auto;width:34px;height:34px" data-action="copy-file" aria-label="${t("Copiar código")}">${icon("copy", "icon-xs")}</button>` : ""}
       </div>
-      ${f.truncated ? `<p class="push-hint" style="margin:0 2px 10px">Exibindo os primeiros 256 KB de ${escapeHtml(formatBytes(f.size))}.</p>` : ""}
+      ${f.truncated ? `<p class="push-hint" style="margin:0 2px 10px">${t("Exibindo os primeiros 256 KB de {0}.", escapeHtml(formatBytes(f.size)))}</p>` : ""}
       ${body}
     </section>`;
   }
@@ -2218,9 +2337,9 @@ function renderProjectFiles(projectName) {
   const entries = state.dirEntries;
   let body;
   if (state.dirLoading && !state.dirLoaded) {
-    body = '<p class="empty-note">Carregando arquivos…</p>';
+    body = `<p class="empty-note">${t("Carregando arquivos…")}</p>`;
   } else if (!entries.length) {
-    body = '<p class="empty-note">Pasta vazia ou desktop ainda sem suporte a arquivos remotos.</p>';
+    body = `<p class="empty-note">${t("Pasta vazia ou desktop ainda sem suporte a arquivos remotos.")}</p>`;
   } else {
     body = entries.map((entry) => `<button class="tree-row" ${entry.is_dir ? `data-open-dir="${escapeHtml(entry.path)}"` : `data-open-file="${escapeHtml(entry.path)}"`}>
       ${icon(entry.is_dir ? "folder" : "file", "icon-sm")}
@@ -2232,9 +2351,9 @@ function renderProjectFiles(projectName) {
   return `<section class="section">
     <div class="crumb-bar">
       ${crumbs.map((c, idx) => `${idx > 0 ? "<span>/</span>" : ""}<button class="crumb-btn${idx === crumbs.length - 1 ? " cur" : ""}" data-open-dir="${escapeHtml(c.path)}">${escapeHtml(idx === 0 ? projectName : c.label)}</button>`).join("")}
-      <button class="icon-button" style="margin-left:auto;width:34px;height:34px" data-open-dir="${escapeHtml(state.dirPath)}" aria-label="Atualizar pasta">${icon("refresh", "icon-xs")}</button>
+      <button class="icon-button" style="margin-left:auto;width:34px;height:34px" data-open-dir="${escapeHtml(state.dirPath)}" aria-label="${t("Atualizar pasta")}">${icon("refresh", "icon-xs")}</button>
     </div>
-    ${state.dirTruncated ? '<p class="push-hint" style="margin:0 2px 8px">Mostrando os primeiros 300 itens.</p>' : ""}
+    ${state.dirTruncated ? `<p class="push-hint" style="margin:0 2px 8px">${t("Mostrando os primeiros 300 itens.")}</p>` : ""}
     <div class="list-group">${body}</div>
   </section>`;
 }
@@ -2243,11 +2362,11 @@ function renderProject() {
   const project = groupByProject(state.workspaces, state.statuses, state.activity)
     .find((item) => item.id === state.projectId);
   const workspace = state.workspaces.find((item) => String(item.id) === state.projectId);
-  const name = project?.name ?? workspace?.name ?? "Projeto";
+  const name = project?.name ?? workspace?.name ?? t("Projeto");
   const path = project?.path ?? workspace?.path ?? "";
   const body = project?.rows.length
     ? project.rows.map((row) => renderSessionRow(row, { showFolder: false })).join("")
-    : `<p class="empty-note">${workspace ? "Nenhum terminal aberto neste projeto." : "Este projeto foi fechado no computador."}</p>`;
+    : `<p class="empty-note">${workspace ? t("Nenhum terminal aberto neste projeto.") : t("Este projeto foi fechado no computador.")}</p>`;
   const tabBtn = (id, label) => `<button class="seg-option${state.projectTab === id ? " active" : ""}" data-project-tab="${id}" aria-pressed="${state.projectTab === id}">${label}</button>`;
   let content;
   if (state.projectTab === "files" && !readOnly()) {
@@ -2261,17 +2380,17 @@ function renderProject() {
   } else {
     content = `${workspace ? renderStartActions(state.projectId) : ""}
     <section class="section">
-      <p class="label">${project?.rows.length ? `Abertos (${project.rows.length})` : "Terminais"}</p>
+      <p class="label">${project?.rows.length ? t("Abertos ({0})", project.rows.length) : t("Terminais")}</p>
       <div class="list-group">${body}</div>
     </section>`;
   }
   return `<main class="page project-page">
     <header class="project-head">
-      <button class="back-link" data-screen="home" aria-label="Voltar">${icon("back", "icon-sm")} Projetos</button>
+      <button class="back-link" data-screen="home" aria-label="${t("Voltar")}">${icon("back", "icon-sm")} ${t("Projetos")}</button>
       <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
       <span></span>
     </header>
-    ${!readOnly() && workspace ? `<div class="activity-bar" role="group" aria-label="Área do projeto">${tabBtn("sessions", "Sessões")}${tabBtn("files", "Arquivos")}${tabBtn("git", "Git")}${tabBtn("graph", "Grafo")}${tabBtn("notes", "Notas")}</div>` : ""}
+    ${!readOnly() && workspace ? `<div class="activity-bar" role="group" aria-label="${t("Área do projeto")}">${tabBtn("sessions", t("Sessões"))}${tabBtn("files", t("Arquivos"))}${tabBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? tabBtn("graph", t("Grafo")) : ""}${tabBtn("notes", t("Notas"))}</div>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${content}
   </main>
@@ -2279,9 +2398,9 @@ function renderProject() {
 }
 
 function renderHostPill() {
-  const label = state.desktop?.name ?? "Desconectado";
+  const label = state.desktop?.name ?? t("Desconectado");
   const title = connected() ? label : `${label} · ${connectionStatus().toLowerCase()}`;
-  return `<button class="host-pill" data-open-sheet="hosts" aria-label="Trocar computador: ${escapeHtml(title)}">
+  return `<button class="host-pill" data-open-sheet="hosts" aria-label="${t("Trocar computador: {0}", escapeHtml(title))}">
     <span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>
     <span>${escapeHtml(label)}</span>
     ${icon("chev-down", "icon-xs")}
@@ -2292,14 +2411,14 @@ function renderHome() {
   const rows = flattenSessions(state.workspaces, state.statuses, state.activity);
   const items = attentionItems(rows);
   const attention = items.length ? `
-    <section class="attention" aria-label="Precisa de você">
+    <section class="attention" aria-label="${t("Precisa de você")}">
       <div class="attention-top">
-        <span>Precisa de você</span>
-        ${items.length > 1 ? `<span>${items.length} itens</span>` : ""}
+        <span>${t("Precisa de você")}</span>
+        ${items.length > 1 ? `<span>${t("{0} itens", items.length)}</span>` : ""}
       </div>
       <div class="attention-inline-row">
-        <div class="copy"><strong>${escapeHtml(items[0].title)}</strong><small>Toque para revisar no terminal</small></div>
-        <button class="button compact approve" data-review="${escapeHtml(items[0].id)}">Revisar</button>
+        <div class="copy"><strong>${escapeHtml(items[0].title)}</strong><small>${t("Toque para revisar no terminal")}</small></div>
+        <button class="button compact approve" data-review="${escapeHtml(items[0].id)}">${t("Revisar")}</button>
       </div>
     </section>` : "";
   const isServer = hasCapability(state.hostCapabilities, "server");
@@ -2309,16 +2428,16 @@ function renderHome() {
       <h1>Orbit</h1>
       <div class="head-actions">
         ${renderHostPill()}
-        ${canCreateWs && !readOnly() ? `<button class="circle-btn" data-open-sheet="create-workspace" aria-label="Novo projeto no servidor">${icon("folder", "icon-sm")}</button>` : ""}
-        ${readOnly() || !state.workspaces.length ? "" : `<button class="circle-btn" data-open-sheet="quick-new" aria-label="Abrir novo terminal ou agente">${icon("plus", "icon-sm")}</button>`}
-        <button class="circle-btn" data-action="refresh" aria-label="Atualizar lista">${icon("refresh", "icon-sm")}</button>
+        ${canCreateWs && !readOnly() ? `<button class="circle-btn" data-open-sheet="create-workspace" aria-label="${t("Novo projeto no servidor")}">${icon("folder", "icon-sm")}</button>` : ""}
+        ${readOnly() || !state.workspaces.length ? "" : `<button class="circle-btn" data-open-sheet="quick-new" aria-label="${t("Abrir novo terminal ou agente")}">${icon("plus", "icon-sm")}</button>`}
+        <button class="circle-btn" data-action="refresh" aria-label="${t("Atualizar lista")}">${icon("refresh", "icon-sm")}</button>
       </div>
     </header>
-    ${isServer ? '<p class="push-hint" style="margin:-12px 2px 14px">Conectado ao Orbit Server</p>' : ""}
+    ${isServer ? `<p class="push-hint" style="margin:-12px 2px 14px">${t("Conectado ao Orbit Server")}</p>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${attention}
     ${renderSessionsSection(rows)}
-    ${readOnly() ? "" : renderOrchestratorSection()}
+    ${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : renderOrchestratorSection()}
   </main>
   ${renderNav("home")}`;
 }
@@ -2330,7 +2449,7 @@ function renderRunRow(run) {
   const when = relativeTime(Date.parse(run.started_at));
   return `<button class="session-row run-row" data-run="${escapeHtml(run.id)}" aria-label="${escapeHtml(`${run.task} · ${info.label}`)}">
     ${renderLeadDot(tone, info.running)}
-    <span class="session-copy"><strong>${escapeHtml(run.task || run.id)}</strong><small>${escapeHtml(run.provider)} · ${done} de ${total}</small></span>
+    <span class="session-copy"><strong>${escapeHtml(run.task || run.id)}</strong><small>${t("{0} · {1} de {2}", escapeHtml(run.provider), done, total)}</small></span>
     ${when ? `<time>${escapeHtml(when)}</time>` : ""}
     <span class="saved-chevron">${icon("back", "icon-sm")}</span>
   </button>`;
@@ -2340,11 +2459,11 @@ function renderOrchestratorSection() {
   const runs = state.orchestratorRuns;
   const visible = state.runsExpanded ? runs : runs.slice(0, HOME_RUNS);
   const more = runs.length > HOME_RUNS
-    ? `<button class="text-button more-button" data-action="runs-more">${state.runsExpanded ? "Mostrar menos" : `Ver todas (${runs.length})`}</button>`
+    ? `<button class="text-button more-button" data-action="runs-more">${state.runsExpanded ? t("Mostrar menos") : t("Ver todas ({0})", runs.length)}</button>`
     : "";
   return `<section class="section" id="orchestrator-section">
-    <p class="label">Orquestrador</p>
-    <div class="list-group">${visible.length ? visible.map(renderRunRow).join("") + more : '<p class="empty-note">Nenhuma execução do Orquestrador ainda.</p>'}</div>
+    <p class="label">${t("Orquestrador")}</p>
+    <div class="list-group">${visible.length ? visible.map(renderRunRow).join("") + more : `<p class="empty-note">${t("Nenhuma execução do Orquestrador ainda.")}</p>`}</div>
   </section>`;
 }
 
@@ -2363,14 +2482,14 @@ function renderGraphDetail(graph) {
   if (!node) return "";
   const info = subtaskStateInfo(node.state);
   const titles = new Map(graph.nodes.map((item) => [item.id, item.fullTitle]));
-  const deps = node.dependsOn.length ? node.dependsOn.map((id) => titles.get(id) ?? id).join(", ") : "Nenhuma";
-  return `<section class="node-detail" id="node-detail" aria-label="Detalhe da subtarefa">
-    <div class="node-detail-head"><p class="label">Subtarefa</p><button class="icon-button" data-action="node-close" aria-label="Fechar detalhe">${icon("x", "icon-sm")}</button></div>
+  const deps = node.dependsOn.length ? node.dependsOn.map((id) => titles.get(id) ?? id).join(", ") : t("Nenhuma");
+  return `<section class="node-detail" id="node-detail" aria-label="${t("Detalhe da subtarefa")}">
+    <div class="node-detail-head"><p class="label">${t("Subtarefa")}</p><button class="icon-button" data-action="node-close" aria-label="${t("Fechar detalhe")}">${icon("x", "icon-sm")}</button></div>
     <strong class="node-detail-title">${escapeHtml(node.fullTitle)}</strong>
     <dl class="node-facts">
-      <div><dt>Estado</dt><dd><span class="dot ${info.tone === "muted" ? "" : info.tone}"></span>${escapeHtml(info.label)}</dd></div>
-      <div><dt>Nível</dt><dd>${escapeHtml(tierLabel(node.tier) || "—")}</dd></div>
-      <div><dt>Depende de</dt><dd>${escapeHtml(deps)}</dd></div>
+      <div><dt>${t("Estado")}</dt><dd><span class="dot ${info.tone === "muted" ? "" : info.tone}"></span>${escapeHtml(info.label)}</dd></div>
+      <div><dt>${t("Nível")}</dt><dd>${escapeHtml(tierLabel(node.tier) || "—")}</dd></div>
+      <div><dt>${t("Depende de")}</dt><dd>${escapeHtml(deps)}</dd></div>
     </dl>
   </section>`;
 }
@@ -2378,11 +2497,11 @@ function renderGraphDetail(graph) {
 function renderGraph() {
   const run = state.orchestratorRuns.find((item) => item.id === state.graphRunId);
   const head = (title, meta) => `<header class="term-head graph-head">
-      <button class="icon-button" data-screen="home" aria-label="Voltar">${icon("back")}</button>
+      <button class="icon-button" data-screen="home" aria-label="${t("Voltar")}">${icon("back")}</button>
       <div class="term-title"><strong class="graph-task">${escapeHtml(title)}</strong>${meta}</div>
     </header>`;
   if (!run) {
-    return `<div class="graph-screen">${head("Orquestrador", "")}<p class="empty-note graph-empty">${state.orchestratorLoaded ? "Execução não encontrada." : "Carregando…"}</p></div>`;
+    return `<div class="graph-screen">${head(t("Orquestrador"), "")}<p class="empty-note graph-empty">${state.orchestratorLoaded ? t("Execução não encontrada.") : t("Carregando…")}</p></div>`;
   }
   const info = runStatusInfo(run);
   const { done, total } = runProgress(run);
@@ -2399,15 +2518,15 @@ function renderGraph() {
       <span class="dot ${tone === "muted" ? "" : tone} ${node.state === "running" ? "pulse" : ""}"></span><span class="graph-node-title">${escapeHtml(node.title)}</span>
     </button>`;
   }).join("");
-  const meta = `<small><span class="dot ${info.tone === "muted" ? "" : info.tone}"></span>${escapeHtml(run.provider)} · ${done} de ${total} · ${escapeHtml(info.label.toLowerCase())}</small>`;
+  const meta = `<small><span class="dot ${info.tone === "muted" ? "" : info.tone}"></span>${t("{0} · {1} de {2} · {3}", escapeHtml(run.provider), done, total, escapeHtml(info.label.toLowerCase()))}</small>`;
   return `<div class="graph-screen">
     ${head(run.task || run.id, meta)}
     ${state.error ? `<p class="notice" style="margin:0 20px 8px">${escapeHtml(state.error)}</p>` : ""}
-    <p class="label graph-label">Subtarefas</p>
+    <p class="label graph-label">${t("Subtarefas")}</p>
     ${graph.nodes.length ? `<div class="graph-scroll" id="graph-scroll"><div class="graph-pad"><div class="graph-canvas" id="graph-canvas" style="width:${graph.width}px;height:${graph.height}px">
       <svg class="graph-edges" width="${graph.width}" height="${graph.height}" viewBox="0 0 ${graph.width} ${graph.height}" aria-hidden="true">${edges}</svg>
       ${nodes}
-    </div></div></div>` : '<p class="empty-note graph-empty">Esta execução não tem subtarefas.</p>'}
+    </div></div></div>` : `<p class="empty-note graph-empty">${t("Esta execução não tem subtarefas.")}</p>`}
     ${renderGraphDetail(graph)}
   </div>`;
 }
@@ -2431,6 +2550,7 @@ function readOnly() {
 function syncOrchestratorPolling() {
   const wanted = (state.screen === "home" || state.screen === "graph")
     && !readOnly()
+    && desktopOnlyAreas(state.hostCapabilities)
     && connected()
     && document.visibilityState !== "hidden";
   if (wanted && !orchestratorPoll.timer) {
@@ -2452,64 +2572,71 @@ function renderDesktopRow(desktop) {
   const status = current ? connectionStatus() : hostName(desktop.relayUrl);
   let action;
   if (state.forgetPending === desktop.id) {
-    action = `<button class="text-button" data-forget-cancel="${escapeHtml(desktop.id)}">Cancelar</button><button class="text-button danger" data-forget-confirm="${escapeHtml(desktop.id)}">Esquecer</button>`;
+    action = `<button class="text-button" data-forget-cancel="${escapeHtml(desktop.id)}">${t("Cancelar")}</button><button class="text-button danger" data-forget-confirm="${escapeHtml(desktop.id)}">${t("Esquecer")}</button>`;
   } else if (current && (connected() || state.reconnecting)) {
-    action = `<button class="text-button" data-forget="${escapeHtml(desktop.id)}">Esquecer</button>`;
+    action = `<button class="text-button" data-forget="${escapeHtml(desktop.id)}">${t("Esquecer")}</button>`;
   } else {
-    action = `<button class="text-button accent" data-switch="${escapeHtml(desktop.id)}" ${state.busy ? "disabled" : ""}>Conectar</button><button class="text-button" data-forget="${escapeHtml(desktop.id)}">Esquecer</button>`;
+    action = `<button class="text-button accent" data-switch="${escapeHtml(desktop.id)}" ${state.busy ? "disabled" : ""}>${t("Conectar")}</button><button class="text-button" data-forget="${escapeHtml(desktop.id)}">${t("Esquecer")}</button>`;
   }
   const safety = safetyLine(desktopSafetyNumber(desktop), desktop.verifiedSafety);
   const safetyButton = safety.text
     ? `<button class="safety-line mono${safety.verified ? " ok" : ""}" data-safety="${escapeHtml(desktop.id)}" aria-expanded="${state.safetyOpen === desktop.id}">${escapeHtml(safety.text)}</button>`
     : "";
-  const nameButton = `<button class="name-button" data-rename="${escapeHtml(desktop.id)}" aria-label="Renomear ${escapeHtml(desktop.name)}">${escapeHtml(desktop.name)}</button>`;
+  const nameButton = `<button class="name-button" data-rename="${escapeHtml(desktop.id)}" aria-label="${t("Renomear {0}", escapeHtml(desktop.name))}">${escapeHtml(desktop.name)}</button>`;
   const row = `<div class="setting-row">${icon("monitor")}<span class="session-copy">${nameButton}<small>${escapeHtml(status)}</small>${safetyButton}</span>${current ? `<span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>` : ""}${action}</div>`;
   if (state.renamePending === desktop.id) {
-    return `${row}<form class="rename-form" data-rename-form="${escapeHtml(desktop.id)}"><input class="field" name="name" maxlength="40" autocomplete="off" enterkeyhint="done" aria-label="Nome do computador" value="${escapeHtml(desktop.name)}"><div class="safety-actions"><button type="button" class="text-button" data-rename-cancel>Cancelar</button><button class="text-button accent">Salvar</button></div></form>`;
+    return `${row}<form class="rename-form" data-rename-form="${escapeHtml(desktop.id)}"><input class="field" name="name" maxlength="40" autocomplete="off" enterkeyhint="done" aria-label="${t("Nome do computador")}" value="${escapeHtml(desktop.name)}"><div class="safety-actions"><button type="button" class="text-button" data-rename-cancel>${t("Cancelar")}</button><button class="text-button accent">${t("Salvar")}</button></div></form>`;
   }
   if (state.safetyOpen !== desktop.id || !safety.text) return row;
-  return `${row}<div class="safety-check"><p>Abra Configurações &gt; Remoto no computador. O número de segurança deste celular precisa ser igual a este.</p><div class="safety-actions"><button class="text-button" data-safety-mismatch="${escapeHtml(desktop.id)}">Não confere</button><button class="text-button accent" data-safety-ok="${escapeHtml(desktop.id)}">Confere</button></div></div>`;
+  return `${row}<div class="safety-check"><p>${t("Abra Configurações &gt; Remoto no computador. O número de segurança deste celular precisa ser igual a este.")}</p><div class="safety-actions"><button class="text-button" data-safety-mismatch="${escapeHtml(desktop.id)}">${t("Não confere")}</button><button class="text-button accent" data-safety-ok="${escapeHtml(desktop.id)}">${t("Confere")}</button></div></div>`;
 }
 
 function renderPushControl() {
   if (!pushSupported(window)) return "";
   const hint = state.pushHint ? `<small class="push-hint">${escapeHtml(state.pushHint)}</small>` : "";
   const control = state.pushEnabled
-    ? `<button class="text-button accent" data-action="push-disable" aria-pressed="true">Notificações ativas</button>`
-    : `<button class="text-button accent" data-action="push-enable" aria-pressed="false">Ativar notificações</button>`;
-  return `<div class="setting-row">${icon("bell")}<span class="session-copy"><strong>Notificações</strong><small>Avisa quando um agente precisar de você.</small>${hint}</span>${control}</div>`;
+    ? `<button class="text-button accent" data-action="push-disable" aria-pressed="true">${t("Notificações ativas")}</button>`
+    : `<button class="text-button accent" data-action="push-enable" aria-pressed="false">${t("Ativar notificações")}</button>`;
+  return `<div class="setting-row">${icon("bell")}<span class="session-copy"><strong>${t("Notificações")}</strong><small>${t("Avisa quando um agente precisar de você.")}</small>${hint}</span>${control}</div>`;
 }
 
 function renderThemeControl() {
   const opt = (mode, label) => `<button class="seg-option${state.theme === mode ? " active" : ""}" data-theme-set="${mode}" aria-pressed="${state.theme === mode}">${label}</button>`;
-  return `<div class="setting-row"><span class="session-copy"><strong>Aparência</strong><small>Tema do app no celular</small></span><div class="seg" role="group" aria-label="Aparência">${opt("system", "Auto")}${opt("dark", "Escuro")}${opt("light", "Claro")}</div></div>`;
+  return `<div class="setting-row"><span class="session-copy"><strong>${t("Aparência")}</strong><small>${t("Tema do app no celular")}</small></span><div class="seg" role="group" aria-label="${t("Aparência")}">${opt("system", "Auto")}${opt("dark", t("Escuro"))}${opt("light", t("Claro"))}</div></div>`;
+}
+
+function renderLanguageControl() {
+  const saved = savedLanguageMode();
+  const opt = (mode, label) => `<button class="seg-option${saved === mode ? " active" : ""}" data-language-set="${mode}" aria-pressed="${saved === mode}">${label}</button>`;
+  return `<div class="setting-row"><span class="session-copy"><strong>${t("Idioma")}</strong><small>${t("Idioma do app no celular")}</small></span><div class="seg" role="group" aria-label="${t("Idioma")}">${opt("system", "Auto")}${opt("pt", "Português")}${opt("en", "English")}</div></div>`;
 }
 
 function renderAccentControl() {
-  return `<div class="setting-row"><span class="session-copy"><strong>Cor de destaque</strong><small>Mesma paleta do Orbit desktop</small></span><div class="swatches" role="group" aria-label="Cor de destaque">${ORBIT_ACCENTS.map((hex) => `<button class="swatch${state.accent === hex ? " active" : ""}" data-accent-set="${hex}" style="background:${hex}" aria-label="Cor ${hex}" aria-pressed="${state.accent === hex}"></button>`).join("")}</div></div>`;
+  return `<div class="setting-row"><span class="session-copy"><strong>${t("Cor de destaque")}</strong><small>${t("Mesma paleta do Orbit desktop")}</small></span><div class="swatches" role="group" aria-label="${t("Cor de destaque")}">${ORBIT_ACCENTS.map((hex) => `<button class="swatch${state.accent === hex ? " active" : ""}" data-accent-set="${hex}" style="background:${hex}" aria-label="${t("Cor {0}", hex)}" aria-pressed="${state.accent === hex}"></button>`).join("")}</div></div>`;
 }
 
 function renderSettings() {
   return `<main class="page">
-    <header class="page-head"><h1>Ajustes</h1></header>
+    <header class="page-head"><h1>${t("Ajustes")}</h1></header>
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     <section class="section">
-      <p class="label">Computadores</p>
+      <p class="label">${t("Computadores")}</p>
       <div class="list-group">
         ${state.desktops.map(renderDesktopRow).join("")}
-        <div class="setting-row">${icon("link")}<span class="session-copy"><strong>Parear outro computador</strong></span><button class="text-button accent" data-action="pair">Abrir</button></div>
+        <div class="setting-row">${icon("link")}<span class="session-copy"><strong>${t("Parear outro computador")}</strong></span><button class="text-button accent" data-action="pair">${t("Abrir")}</button></div>
       </div>
     </section>
     <section class="section">
-      <p class="label">Preferências</p>
+      <p class="label">${t("Preferências")}</p>
       <div class="list-group">
+        ${renderLanguageControl()}
         ${renderThemeControl()}
         ${renderAccentControl()}
         ${renderPushControl()}
-        <div class="setting-row">${icon("zap")}<span class="session-copy"><strong>Snippets rápidos</strong><small>${state.snippets.length} comandos salvos para o terminal</small></span><button class="text-button accent" data-open-sheet="snippets">Gerenciar</button></div>
-        <div class="setting-row">${icon("lock")}<span class="session-copy"><strong>Trava local do navegador</strong><small>${state.lockConfig ? `Ativa (${state.lockConfig.mode === "webauthn" ? "Passkey / biometria" : "Senha local"})` : "Desligada · protege este navegador"}</small></span>${state.lockConfig ? `<button class="text-button" data-action="lock-now">Bloquear</button><button class="text-button danger" data-action="lock-clear">Remover</button>` : `<button class="text-button accent" data-open-sheet="lock-setup">Configurar</button>`}</div>
-        ${hasCapability(state.hostCapabilities, "access_log") ? `<div class="setting-row">${icon("note")}<span class="session-copy"><strong>Log de acessos do servidor</strong><small>Pareamentos, conexões e sessões</small></span><button class="text-button accent" data-action="open-access-log">Ver</button></div>` : ""}
-        <div class="setting-row">${icon("refresh")}<span class="session-copy"><strong>Atualizar aplicativo</strong><small>Recarrega a versão mais recente do relay</small></span><button class="text-button accent" data-action="force-reload">Atualizar</button></div>
+        <div class="setting-row">${icon("zap")}<span class="session-copy"><strong>${t("Snippets rápidos")}</strong><small>${t("{0} comandos salvos para o terminal", state.snippets.length)}</small></span><button class="text-button accent" data-open-sheet="snippets">${t("Gerenciar")}</button></div>
+        <div class="setting-row">${icon("lock")}<span class="session-copy"><strong>${t("Trava local do navegador")}</strong><small>${state.lockConfig ? t("Ativa ({0})", state.lockConfig.mode === "webauthn" ? t("Passkey / biometria") : t("Senha local")) : t("Desligada · protege este navegador")}</small></span>${state.lockConfig ? `<button class="text-button" data-action="lock-now">${t("Bloquear")}</button><button class="text-button danger" data-action="lock-clear">${t("Remover")}</button>` : `<button class="text-button accent" data-open-sheet="lock-setup">${t("Configurar")}</button>`}</div>
+        ${hasCapability(state.hostCapabilities, "access_log") ? `<div class="setting-row">${icon("note")}<span class="session-copy"><strong>${t("Log de acessos do servidor")}</strong><small>${t("Pareamentos, conexões e sessões")}</small></span><button class="text-button accent" data-action="open-access-log">${t("Ver")}</button></div>` : ""}
+        <div class="setting-row">${icon("refresh")}<span class="session-copy"><strong>${t("Atualizar aplicativo")}</strong><small>${t("Recarrega a versão mais recente do relay")}</small></span><button class="text-button accent" data-action="force-reload">${t("Atualizar")}</button></div>
       </div>
     </section>
   </main>
@@ -2521,7 +2648,7 @@ function renderBlocks(text, live) {
   return blocks.map((block, index) => {
     const last = index === blocks.length - 1;
     const running = live && last && !block.failed;
-    const meta = block.failed ? `exit ${block.exit}` : running ? "executando" : "";
+    const meta = block.failed ? `exit ${block.exit}` : running ? t("executando") : "";
     const output = block.output.join("\n");
     return `<div class="block${block.failed ? " failed" : ""}${running ? " live" : ""}">${block.command ? `<div class="block-cmd">${escapeHtml(block.command)}</div>` : ""}${output ? `<div class="block-out">${escapeHtml(output)}</div>` : ""}${meta ? `<div class="block-meta">${escapeHtml(meta)}</div>` : ""}</div>`;
   }).join("");
@@ -2547,59 +2674,63 @@ function renderTerminal() {
     ["Sim", "y↵"],
     ["Não", "n↵"],
   ];
-  const keyLabel = { "↑": "Seta para cima", "↓": "Seta para baixo", "Ctrl C": "Interromper (Ctrl C)", Enter: "Enter", Sim: "Responder sim (y)", "Não": "Responder não (n)" };
+  const keyLabel = { "↑": t("Seta para cima"), "↓": t("Seta para baixo"), "Ctrl C": t("Interromper (Ctrl C)"), Enter: "Enter", Sim: t("Responder sim (y)"), "Não": t("Responder não (n)") };
   const subtitle = owner && owner.sessions.length > 1
-    ? `${owner.name} · ${owner.sessions.length} abas`
+    ? t("{0} · {1} abas", owner.name, owner.sessions.length)
     : (connected() ? status.label : "Offline");
-  const titleBlock = `<button class="term-switcher" data-open-sheet="tabs" aria-label="Trocar aba do projeto">
+  const titleBlock = `<button class="term-switcher" data-open-sheet="tabs" aria-label="${t("Trocar aba do projeto")}">
     ${renderLeadDot(status.tone === "muted" ? "" : status.tone, running)}
     <span class="term-title"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small>${escapeHtml(subtitle)}</small></span>
     ${owner && !readOnly() ? icon("chev-down", "icon-xs") : ""}
   </button>`;
   return `<div class="term">
     <header class="term-head">
-      <button class="icon-button" data-screen="${state.returnScreen}" aria-label="Voltar">${icon("back")}</button>
+      <button class="icon-button" data-screen="${state.returnScreen}" aria-label="${t("Voltar")}">${icon("back")}</button>
       ${titleBlock}
-      <button class="icon-button" data-action="menu" aria-label="Mais opções" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
+      <button class="icon-button" data-action="menu" aria-label="${t("Mais opções")}" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
     </header>
-    <div class="terminal-output" id="terminal-output" role="log" aria-label="Saída do terminal" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
-    <button class="jump-bottom" id="jump-bottom" data-action="jump-bottom" aria-label="Ir para o final" ${state.scrolledAway ? "" : "hidden"}>${icon("arrow-down", "icon-sm")}</button>
+    <div class="terminal-output" id="terminal-output" role="log" aria-label="${t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
+    <button class="jump-bottom" id="jump-bottom" data-action="jump-bottom" aria-label="${t("Ir para o final")}" ${state.scrolledAway ? "" : "hidden"}>${icon("arrow-down", "icon-sm")}</button>
     ${state.error ? `<p class="notice" style="margin:0 16px 8px">${escapeHtml(state.error)}</p>` : ""}
-    ${readOnly() ? `<div class="term-dock"><p class="empty-note" style="margin:0;padding:4px">Só leitura: esta aba foi compartilhada com você.</p></div>` : `<div class="term-dock">
+    ${readOnly() ? `<div class="term-dock"><p class="empty-note" style="margin:0;padding:4px">${t("Só leitura: esta aba foi compartilhada com você.")}</p></div>` : `<div class="term-dock">
       <div class="key-strip">
-        <button class="key-button tinted" data-open-sheet="snippets" aria-label="Comandos rápidos">Snippets</button>
-        ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="Enviar ${keyLabel[key] ?? key}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`).join("")}
+        <button class="key-button tinted" data-open-sheet="snippets" aria-label="${t("Comandos rápidos")}">Snippets</button>
+        ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="${t("Enviar {0}", keyLabel[key] ?? key)}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`).join("")}
       </div>
       <div class="attach-strip" id="attach-strip" hidden></div>
       <form class="composer" id="terminal-form">
-        ${canUpload() ? `<button type="button" class="composer-tool" data-action="attach" aria-label="Anexar foto ou arquivo">${icon("clip", "icon-sm")}</button>` : `<span class="prompt-mark" aria-hidden="true">$</span>`}
-        <input id="terminal-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="Comando ou mensagem…" aria-label="Comando do terminal">
-        <button type="button" class="composer-tool" data-open-sheet="long-prompt" aria-label="Mensagem longa">${icon("expand", "icon-xs")}</button>
-        <button class="send-button" aria-label="Enviar">${icon("send", "icon-sm")}</button>
+        ${canUpload() ? `<button type="button" class="composer-tool" data-action="attach" aria-label="${t("Anexar foto ou arquivo")}">${icon("clip", "icon-sm")}</button>` : `<span class="prompt-mark" aria-hidden="true">$</span>`}
+        <input id="terminal-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="${t("Comando ou mensagem…")}" aria-label="${t("Comando do terminal")}">
+        <button type="button" class="composer-tool" data-open-sheet="long-prompt" aria-label="${t("Mensagem longa")}">${icon("expand", "icon-xs")}</button>
+        <button class="send-button" aria-label="${t("Enviar")}">${icon("send", "icon-sm")}</button>
       </form>
     </div>`}
   </div>`;
 }
 
+const AGENT_PROVIDERS = [["", t("Automático")], ["claude", "Claude"], ["codex", "Codex"], ["gemini", "Gemini"], ["agy", "Antigravity"]];
+
 function renderNewAgent() {
   const selected = state.agentWorkspace ?? state.projectId;
   const workspaceOptions = state.workspaces.map((workspace) =>
     `<option value="${escapeHtml(workspace.id)}" ${String(workspace.id) === selected ? "selected" : ""}>${escapeHtml(workspace.name)}</option>`).join("");
+  const providerOptions = AGENT_PROVIDERS.map(([id, label]) =>
+    `<option value="${id}" ${id === state.agentProvider ? "selected" : ""}>${label}</option>`).join("");
   const starting = state.starting?.kind === "agent";
   const canPerms = hasCapability(state.hostCapabilities, "agent_permissions") || hasCapability(state.hostCapabilities, "server");
   const permOpt = (skip, label) => `<button type="button" class="seg-option${state.agentSkipPermissions === skip ? " active" : ""}" data-agent-skip="${skip ? "1" : "0"}" aria-pressed="${state.agentSkipPermissions === skip}">${label}</button>`;
   return `<main class="page">
     <header class="page-head">
-      <h1>Agentes</h1>
+      <h1>${t("Agentes")}</h1>
       ${renderHostPill()}
     </header>
     <form class="agent-form" id="agent-form">
       ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
-      <label>Projeto<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
-      <label>Provedor<select class="field" id="agent-provider"><option value="">Automático</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option><option value="agy">Antigravity</option></select></label>
-      ${canPerms ? `<label>Permissões no servidor<div class="seg full" role="group" aria-label="Modo de permissões">${permOpt(false, "Pedir permissão")}${permOpt(true, "Pular permissões")}</div></label>` : ""}
-      <label>O que você quer fazer? (opcional)<textarea class="field prompt-field" id="agent-prompt" placeholder="Descreva a tarefa, ou deixe em branco para só abrir o agente…"></textarea></label>
-      <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus", "icon-sm")} ${starting ? "Iniciando…" : "Iniciar agente"}</button>
+      <label>${t("Projeto")}<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
+      <label>${t("Provedor")}<select class="field" id="agent-provider">${providerOptions}</select></label>
+      ${canPerms ? `<label>${t("Permissões no servidor")}<div class="seg full" role="group" aria-label="${t("Modo de permissões")}">${permOpt(false, t("Pedir permissão"))}${permOpt(true, t("Pular permissões"))}</div></label>` : ""}
+      <label>${t("O que você quer fazer? (opcional)")}<textarea class="field prompt-field" id="agent-prompt" placeholder="${t("Descreva a tarefa, ou deixe em branco para só abrir o agente…")}"></textarea></label>
+      <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus", "icon-sm")} ${starting ? t("Iniciando…") : t("Iniciar agente")}</button>
     </form>
   </main>
   ${renderNav("new-agent")}`;
@@ -2624,19 +2755,19 @@ function renderWideShell() {
             ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? s.status) === "running")}
             <span class="ds-sess-label">${escapeHtml(s.title)}</span>
           </button>
-          ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="Fechar ${escapeHtml(s.title)}">${icon("x", "icon-xs")}</button>` : ""}
+          ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar {0}", escapeHtml(s.title))}">${icon("x", "icon-xs")}</button>` : ""}
         </div>`;
       }).join("");
       return `<div class="ds-ws-block">
         <div class="ds-ws-row${isCurWs ? " active" : ""}">
-          <button class="ds-ws-name" data-wide-ws="${escapeHtml(wsId)}" data-project="${escapeHtml(wsId)}">${escapeHtml(ws.name)}</button>
-          <button class="ds-ws-act" data-start-terminal="${escapeHtml(wsId)}" title="Novo terminal (Alt+T)" aria-label="Novo terminal em ${escapeHtml(ws.name)}">${icon("plus", "icon-xs")}</button>
-          <button class="ds-ws-act" data-start-agent="${escapeHtml(wsId)}" title="Novo agente" aria-label="Novo agente em ${escapeHtml(ws.name)}">${icon("bot", "icon-xs")}</button>
+          <button class="ds-ws-name" data-wide-ws="${escapeHtml(wsId)}">${escapeHtml(ws.name)}</button>
+          <button class="ds-ws-act" data-start-terminal="${escapeHtml(wsId)}" title="${t("Novo terminal (Alt+T)")}" aria-label="${t("Novo terminal em {0}", escapeHtml(ws.name))}">${icon("plus", "icon-xs")}</button>
+          <button class="ds-ws-act" data-start-agent="${escapeHtml(wsId)}" title="${t("Novo agente")}" aria-label="${t("Novo agente em {0}", escapeHtml(ws.name))}">${icon("bot", "icon-xs")}</button>
         </div>
         ${sessions}
       </div>`;
     }).join("")
-    : '<p class="empty-note">Nenhum projeto aberto.</p>';
+    : `<p class="empty-note">${t("Nenhum projeto aberto.")}</p>`;
 
   const tabs = wsSessions.map((s) => {
     const cur = s.id === state.activeSession && state.widePanel === "terminal";
@@ -2646,7 +2777,7 @@ function renderWideShell() {
         <span class="dot ${st.tone === "muted" ? "" : st.tone}"></span>
         <span class="ds-tab-title">${escapeHtml(s.title)}</span>
       </button>
-      ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="Fechar aba">${icon("x", "icon-xs")}</button>` : ""}
+      ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar aba")}">${icon("x", "icon-xs")}</button>` : ""}
     </div>`;
   }).join("");
 
@@ -2661,17 +2792,17 @@ function renderWideShell() {
   } else if (state.widePanel === "notes" && activeWs) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectNotes()}</div>`;
   } else if (state.activeSession) {
-    mainBody = `<div class="ds-xterm-wrap" id="xterm-host" aria-label="Terminal interativo"></div>`;
+    mainBody = `<div class="ds-xterm-wrap" id="xterm-host" aria-label="${t("Terminal interativo")}"></div>`;
   } else {
     mainBody = `<div class="ds-empty">
-      <p>${activeWs ? `Selecione um terminal ou abra um novo em ${escapeHtml(activeWs.name)}.` : "Conecte um servidor ou desktop Orbit."}</p>
-      ${activeWs ? `<div style="display:flex;gap:8px"><button class="button primary" data-start-terminal="${escapeHtml(String(activeWs.id))}">${icon("terminal", "icon-sm")} Novo terminal</button><button class="button subtle" data-start-agent="${escapeHtml(String(activeWs.id))}">${icon("bot", "icon-sm")} Novo agente</button></div>` : ""}
-      <p class="push-hint">Atalhos: Alt+T nova aba · Alt+W fechar · Alt+[ / Alt+] trocar · Alt+K paleta</p>
+      <p>${activeWs ? t("Selecione um terminal ou abra um novo em {0}.", escapeHtml(activeWs.name)) : t("Conecte um servidor ou desktop Orbit.")}</p>
+      ${activeWs ? `<div style="display:flex;gap:8px"><button class="button primary" data-start-terminal="${escapeHtml(String(activeWs.id))}">${icon("terminal", "icon-sm")} ${t("Novo terminal")}</button><button class="button subtle" data-start-agent="${escapeHtml(String(activeWs.id))}">${icon("bot", "icon-sm")} ${t("Novo agente")}</button></div>` : ""}
+      <p class="push-hint">${t("Atalhos: Alt+T nova aba · Alt+W fechar · Alt+[ / Alt+] trocar · Alt+K paleta")}</p>
     </div>`;
   }
 
   return `<div class="desktop-shell" data-layout="wide">
-    <aside class="ds-sidebar" aria-label="Projetos e sessões">
+    <aside class="ds-sidebar" aria-label="${t("Projetos e sessões")}">
       <div class="ds-head">
         <h1>Orbit ${isServer ? '<span class="ds-badge">Server</span>' : ""}</h1>
         ${renderHostPill()}
@@ -2679,27 +2810,27 @@ function renderWideShell() {
       <div class="ds-scroll">
         <div>
           <div class="ds-group-head">
-            <span>Projetos</span>
-            ${canCreateWs ? `<button class="ds-ws-act" data-open-sheet="create-workspace" title="Novo projeto" aria-label="Novo projeto">${icon("plus", "icon-xs")}</button>` : ""}
+            <span>${t("Projetos")}</span>
+            ${canCreateWs ? `<button class="ds-ws-act" data-open-sheet="create-workspace" title="${t("Novo projeto")}" aria-label="${t("Novo projeto")}">${icon("plus", "icon-xs")}</button>` : ""}
           </div>
           ${sidebarWorkspaces}
         </div>
       </div>
       <div class="ds-foot">
-        <button data-screen="new-agent" title="Agentes">${icon("bot", "icon-xs")} Agentes</button>
-        <button data-screen="usage" title="Uso e cotas">${icon("chart", "icon-xs")} Uso</button>
-        <button data-screen="settings" title="Ajustes">${icon("sliders", "icon-xs")} Ajustes</button>
+        <button data-screen="new-agent" title="${t("Agentes")}">${icon("bot", "icon-xs")} ${t("Agentes")}</button>
+        ${desktopOnlyAreas(state.hostCapabilities) ? `<button data-screen="usage" title="${t("Uso e cotas")}">${icon("chart", "icon-xs")} ${t("Uso")}</button>` : ""}
+        <button data-screen="settings" title="${t("Ajustes")}">${icon("sliders", "icon-xs")} ${t("Ajustes")}</button>
       </div>
     </aside>
     <section class="ds-main">
       <header class="ds-topbar">
         <div class="ds-tabs" role="tablist">
           ${tabs}
-          ${activeWs ? `<button class="ds-ws-act" data-start-terminal="${escapeHtml(String(activeWs.id))}" title="Novo terminal (Alt+T)" aria-label="Novo terminal">${icon("plus", "icon-xs")}</button>` : ""}
+          ${activeWs ? `<button class="ds-ws-act" data-start-terminal="${escapeHtml(String(activeWs.id))}" title="${t("Novo terminal (Alt+T)")}" aria-label="${t("Novo terminal")}">${icon("plus", "icon-xs")}</button>` : ""}
         </div>
-        ${activeWs ? `<div class="seg" role="group" aria-label="Painel">${panelBtn("terminal", "Terminal")}${panelBtn("files", "Arquivos")}${panelBtn("git", "Git")}${panelBtn("graph", "Grafo")}${panelBtn("notes", "Notas")}</div>` : ""}
-        <button class="ds-ws-act" data-open-sheet="palette" title="Paleta (Alt+K)" aria-label="Paleta rápida">${icon("zap", "icon-xs")}</button>
-        <button class="ds-ws-act" data-action="refresh" title="Atualizar" aria-label="Atualizar">${icon("refresh", "icon-xs")}</button>
+        ${activeWs ? `<div class="seg" role="group" aria-label="${t("Painel")}">${panelBtn("terminal", "Terminal")}${panelBtn("files", t("Arquivos"))}${panelBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? panelBtn("graph", t("Grafo")) : ""}${panelBtn("notes", t("Notas"))}</div>` : ""}
+        <button class="ds-ws-act" data-open-sheet="palette" title="${t("Paleta (Alt+K)")}" aria-label="${t("Paleta rápida")}">${icon("zap", "icon-xs")}</button>
+        <button class="ds-ws-act" data-action="refresh" title="${t("Atualizar")}" aria-label="${t("Atualizar")}">${icon("refresh", "icon-xs")}</button>
       </header>
       ${state.error ? `<p class="notice" style="margin:10px 14px 0" role="alert">${escapeHtml(state.error)}</p>` : ""}
       <div class="ds-body">${mainBody}</div>
@@ -2711,14 +2842,14 @@ function renderLockScreen() {
   const mode = state.lockConfig?.mode ?? "password";
   return `<section class="lock-screen" id="lock-screen">
     ${renderBrand()}
-    <h1>Orbit bloqueado</h1>
-    <p>Confirme sua identidade local antes de abrir o servidor.</p>
+    <h1>${t("Orbit bloqueado")}</h1>
+    <p>${t("Confirme sua identidade local antes de abrir o servidor.")}</p>
     ${state.lockError ? `<p class="notice" role="alert">${escapeHtml(state.lockError)}</p>` : ""}
     ${mode === "webauthn"
-      ? `<button class="button primary large wide" id="lock-webauthn-btn">${icon("lock", "icon-sm")} Desbloquear com Passkey</button>`
+      ? `<button class="button primary large wide" id="lock-webauthn-btn">${icon("lock", "icon-sm")} ${t("Desbloquear com Passkey")}</button>`
       : `<form class="lock-form" id="lock-unlock-form">
-          <input id="lock-pass-input" class="field" type="password" autocomplete="current-password" placeholder="Senha local" required>
-          <button type="submit" class="button primary large wide">Desbloquear</button>
+          <input id="lock-pass-input" class="field" type="password" autocomplete="current-password" placeholder="${t("Senha local")}" required>
+          <button type="submit" class="button primary large wide">${t("Desbloquear")}</button>
         </form>`}
   </section>`;
 }
@@ -2726,8 +2857,8 @@ function renderLockScreen() {
 function renderNav(active) {
   const hasAttention = state.approvals.size > 0 || flattenSessions(state.workspaces, state.statuses, state.activity).some((r) => r.info.attention);
   const item = (screen, name, label, dot = false) => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot"></span>' : ""}</button>`;
-  return `<nav class="tab-bar" aria-label="Navegação principal"><div>
-    ${item("home", "home", "Início", hasAttention)}${readOnly() ? "" : item("new-agent", "bot", "Agentes")}${readOnly() ? "" : item("usage", "chart", "Uso")}${item("settings", "sliders", "Ajustes")}
+  return `<nav class="tab-bar" aria-label="${t("Navegação principal")}"><div>
+    ${item("home", "home", t("Início"), hasAttention)}${readOnly() ? "" : item("new-agent", "bot", t("Agentes"))}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", t("Uso"))}${item("settings", "sliders", t("Ajustes"))}
   </div></nav>`;
 }
 
@@ -2736,31 +2867,31 @@ function renderSheet() {
     const modeOpt = (mode, label) => `<button class="seg-option${state.termView === mode ? " active" : ""}" data-term-view="${mode}" aria-pressed="${state.termView === mode}">${label}</button>`;
     return `<div class="approval-overlay" data-action="menu-close"><div class="approval-sheet" role="menu">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Opções do terminal</h3></div>
+      <div class="sheet-head"><h3>${t("Opções do terminal")}</h3></div>
       <div class="sheet-stack">
-        <div class="seg full" role="group" aria-label="Modo de exibição">${modeOpt("blocks", "Blocos")}${modeOpt("screen", "Tela inteira")}</div>
+        <div class="seg full" role="group" aria-label="${t("Modo de exibição")}">${modeOpt("blocks", t("Blocos"))}${modeOpt("screen", t("Tela inteira"))}</div>
         <div class="list-group">
           <div class="sheet-row">
-            <div><strong>Tamanho da fonte</strong><small class="mono">${state.termFontSize} px</small></div>
+            <div><strong>${t("Tamanho da fonte")}</strong><small class="mono">${state.termFontSize} px</small></div>
             <div style="display:flex;gap:6px">
-              <button class="button compact subtle" data-font-delta="-1" aria-label="Diminuir fonte">A-</button>
-              <button class="button compact subtle" data-font-delta="1" aria-label="Aumentar fonte">A+</button>
+              <button class="button compact subtle" data-font-delta="-1" aria-label="${t("Diminuir fonte")}">A-</button>
+              <button class="button compact subtle" data-font-delta="1" aria-label="${t("Aumentar fonte")}">A+</button>
             </div>
           </div>
-          <button class="sheet-row" role="menuitem" data-action="copy-output"><strong>Copiar saída visível</strong>${icon("copy", "icon-sm")}</button>
-          <button class="sheet-row" role="menuitem" data-action="clear"><strong>Limpar tela</strong>${icon("refresh", "icon-sm")}</button>
-          <button class="sheet-row" role="menuitem" data-screen="home"><strong>Voltar ao início</strong>${icon("home", "icon-sm")}</button>
+          <button class="sheet-row" role="menuitem" data-action="copy-output"><strong>${t("Copiar saída visível")}</strong>${icon("copy", "icon-sm")}</button>
+          <button class="sheet-row" role="menuitem" data-action="clear"><strong>${t("Limpar tela")}</strong>${icon("refresh", "icon-sm")}</button>
+          <button class="sheet-row" role="menuitem" data-screen="home"><strong>${t("Voltar ao início")}</strong>${icon("home", "icon-sm")}</button>
         </div>
-        ${readOnly() ? "" : `<button class="button danger-soft wide" role="menuitem" data-action="send-interrupt">Interromper processo (Ctrl+C)</button>`}
-        ${!readOnly() && hasCapability(state.hostCapabilities, "close_session") && state.activeSession ? `<button class="button danger-soft wide" role="menuitem" data-close-session="${escapeHtml(state.activeSession)}">Fechar terminal no servidor</button>` : ""}
+        ${readOnly() ? "" : `<button class="button danger-soft wide" role="menuitem" data-action="send-interrupt">${t("Interromper processo (Ctrl+C)")}</button>`}
+        ${!readOnly() && hasCapability(state.hostCapabilities, "close_session") && state.activeSession ? `<button class="button danger-soft wide" role="menuitem" data-close-session="${escapeHtml(state.activeSession)}">${t("Fechar terminal no servidor")}</button>` : ""}
       </div>
     </div></div>`;
   }
   if (!state.sheet) return "";
   if (state.sheet === "hosts") {
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Trocar computador">
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Trocar computador")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Computadores</h3><button class="text-button accent" data-action="pair" style="min-height:36px">Parear novo</button></div>
+      <div class="sheet-head"><h3>${t("Computadores")}</h3><button class="text-button accent" data-action="pair" style="min-height:36px">${t("Parear novo")}</button></div>
       <div class="list-group">
         ${state.desktops.map((d) => {
           const cur = state.desktop?.id === d.id;
@@ -2778,19 +2909,19 @@ function renderSheet() {
   if (state.sheet === "quick-new") {
     const projects = groupByProject(state.workspaces, state.statuses, state.activity);
     const target = projects.find((p) => p.id === state.projectId) ?? projects[0];
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Abrir novo">
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Abrir novo")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Novo em ${escapeHtml(target?.name ?? "projeto")}</h3></div>
-      ${target ? renderStartActions(target.id) : '<p class="empty-note">Nenhum projeto aberto.</p>'}
-      ${projects.length > 1 ? `<p class="label" style="margin:0 4px 8px">Ou escolha outro projeto</p><div class="list-group">${projects.map((p) => `<button class="sheet-row" data-project="${escapeHtml(p.id)}"><strong>${escapeHtml(p.name)}</strong><small>${escapeHtml(projectSummary(p))}</small></button>`).join("")}</div>` : ""}
+      <div class="sheet-head"><h3>${t("Novo em {0}", escapeHtml(target?.name ?? t("projeto")))}</h3></div>
+      ${target ? renderStartActions(target.id) : `<p class="empty-note">${t("Nenhum projeto aberto.")}</p>`}
+      ${projects.length > 1 ? `<p class="label" style="margin:0 4px 8px">${t("Ou escolha outro projeto")}</p><div class="list-group">${projects.map((p) => `<button class="sheet-row" data-project="${escapeHtml(p.id)}"><strong>${escapeHtml(p.name)}</strong><small>${escapeHtml(projectSummary(p))}</small></button>`).join("")}</div>` : ""}
     </div></div>`;
   }
   if (state.sheet === "tabs") {
     const owner = sessionProject(state.workspaces, state.activeSession);
     if (!owner) return "";
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Abas do projeto">
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Abas do projeto")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>${escapeHtml(owner.name)}</h3>${readOnly() ? "" : `<button class="text-button accent" data-start-terminal="${escapeHtml(owner.id)}" style="min-height:36px">+ Nova aba</button>`}</div>
+      <div class="sheet-head"><h3>${escapeHtml(owner.name)}</h3>${readOnly() ? "" : `<button class="text-button accent" data-start-terminal="${escapeHtml(owner.id)}" style="min-height:36px">${t("+ Nova aba")}</button>`}</div>
       <div class="list-group">
         ${owner.sessions.map((s) => {
           const st = statusInfo(state.statuses.get(s.id) ?? s.status);
@@ -2808,9 +2939,9 @@ function renderSheet() {
   }
   if (state.sheet === "snippets") {
     const inTerminal = state.screen === "terminal" && !readOnly();
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Snippets rápidos">
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Snippets rápidos")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Snippets rápidos</h3></div>
+      <div class="sheet-head"><h3>${t("Snippets rápidos")}</h3></div>
       <div class="sheet-stack">
         <div class="list-group">
           ${state.snippets.length ? state.snippets.map((item, idx) => `<div class="sheet-row">
@@ -2818,14 +2949,14 @@ function renderSheet() {
               <strong>${escapeHtml(item.label)}</strong>
               <small class="mono">${escapeHtml(item.command)}</small>
             </button>
-            ${inTerminal ? `<button class="text-button accent" style="min-height:36px;padding:0 8px" data-run-snippet="${idx}">Enviar</button>` : ""}
-            <button class="icon-button" style="width:36px;height:36px" data-del-snippet="${idx}" aria-label="Remover snippet">${icon("trash", "icon-xs")}</button>
-          </div>`).join("") : '<p class="empty-note">Nenhum snippet salvo ainda.</p>'}
+            ${inTerminal ? `<button class="text-button accent" style="min-height:36px;padding:0 8px" data-run-snippet="${idx}">${t("Enviar")}</button>` : ""}
+            <button class="icon-button" style="width:36px;height:36px" data-del-snippet="${idx}" aria-label="${t("Remover snippet")}">${icon("trash", "icon-xs")}</button>
+          </div>`).join("") : `<p class="empty-note">${t("Nenhum snippet salvo ainda.")}</p>`}
         </div>
         <form class="sheet-stack" id="snippet-form">
-          <input class="field" id="snippet-label" maxlength="40" placeholder="Nome curto (ex.: Testes)">
-          <input class="field mono" id="snippet-cmd" maxlength="500" placeholder="Comando (ex.: cargo test)" required>
-          <button class="button primary wide" type="submit">${icon("plus", "icon-sm")} Adicionar snippet</button>
+          <input class="field" id="snippet-label" maxlength="40" placeholder="${t("Nome curto (ex.: Testes)")}">
+          <input class="field mono" id="snippet-cmd" maxlength="500" placeholder="${t("Comando (ex.: cargo test)")}" required>
+          <button class="button primary wide" type="submit">${icon("plus", "icon-sm")} ${t("Adicionar snippet")}</button>
         </form>
       </div>
     </div></div>`;
@@ -2840,80 +2971,80 @@ function renderSheet() {
       </button>`;
     };
     const body = state.gitRefsLoading && !refs
-      ? '<div class="list-group"><p class="empty-note">Carregando branches e stashes…</p></div>'
+      ? `<div class="list-group"><p class="empty-note">${t("Carregando branches e stashes…")}</p></div>`
       : !refs
-        ? '<div class="list-group"><p class="empty-note">Nenhuma referência carregada.</p></div>'
+        ? `<div class="list-group"><p class="empty-note">${t("Nenhuma referência carregada.")}</p></div>`
         : `<div class="sheet-stack">
-          ${refs.locals?.length ? `<div><p class="label" style="margin:0 4px 6px">Branches locais (${refs.locals.length})</p><div class="list-group">${refs.locals.map((b) => renderBranch(b, false)).join("")}</div></div>` : ""}
-          ${refs.remotes?.length ? `<div><p class="label" style="margin:0 4px 6px">Remotas (${refs.remotes.length})</p><div class="list-group">${refs.remotes.slice(0, 25).map((b) => renderBranch(b, true)).join("")}</div></div>` : ""}
+          ${refs.locals?.length ? `<div><p class="label" style="margin:0 4px 6px">${t("Branches locais ({0})", refs.locals.length)}</p><div class="list-group">${refs.locals.map((b) => renderBranch(b, false)).join("")}</div></div>` : ""}
+          ${refs.remotes?.length ? `<div><p class="label" style="margin:0 4px 6px">${t("Remotas ({0})", refs.remotes.length)}</p><div class="list-group">${refs.remotes.slice(0, 25).map((b) => renderBranch(b, true)).join("")}</div></div>` : ""}
           ${refs.stashes?.length ? `<div><p class="label" style="margin:0 4px 6px">Stashes (${refs.stashes.length})</p><div class="list-group">${refs.stashes.map((s) => `<div class="sheet-row"><span style="min-width:0;flex:1"><strong class="mono">${escapeHtml(s.selector)}</strong><small>${escapeHtml(s.title)}</small></span></div>`).join("")}</div></div>` : ""}
           ${refs.tags?.length ? `<div><p class="label" style="margin:0 4px 6px">Tags (${refs.tags.length})</p><div class="list-group">${refs.tags.slice(0, 20).map((t) => `<div class="sheet-row"><strong class="mono">${escapeHtml(t)}</strong></div>`).join("")}</div></div>` : ""}
         </div>`;
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Branches e refs">
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Branches e refs")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Branches e refs</h3></div>
+      <div class="sheet-head"><h3>${t("Branches e refs")}</h3></div>
       ${body}
     </div></div>`;
   }
   if (state.sheet === "create-workspace") {
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Novo projeto no servidor">
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Novo projeto no servidor")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Novo projeto no servidor</h3></div>
+      <div class="sheet-head"><h3>${t("Novo projeto no servidor")}</h3></div>
       <form class="sheet-stack" id="create-ws-form">
-        <input class="field" id="create-ws-name" maxlength="80" placeholder="Nome do projeto (ex.: api)" required>
-        <input class="field mono" id="create-ws-path" placeholder="Caminho dentro de allowed_roots (ex.: /home/orbit/projects/api)" required>
+        <input class="field" id="create-ws-name" maxlength="80" placeholder="${t("Nome do projeto (ex.: api)")}" required>
+        <input class="field mono" id="create-ws-path" placeholder="${t("Caminho dentro de allowed_roots (ex.: /home/orbit/projects/api)")}" required>
         <div class="decision-actions">
-          <button type="button" class="button subtle" data-action="sheet-close">Cancelar</button>
-          <button type="submit" class="button primary">Criar</button>
+          <button type="button" class="button subtle" data-action="sheet-close">${t("Cancelar")}</button>
+          <button type="submit" class="button primary">${t("Criar")}</button>
         </div>
       </form>
     </div></div>`;
   }
   if (state.sheet === "access-log") {
     const body = state.accessLogLoading && !state.accessLog.length
-      ? '<p class="empty-note">Carregando log de acessos…</p>'
+      ? `<p class="empty-note">${t("Carregando log de acessos…")}</p>`
       : state.accessLog.length
         ? `<pre class="note-pre" style="max-height:55dvh;margin:0">${escapeHtml(state.accessLog.join("\n"))}</pre>`
-        : '<p class="empty-note">Nenhum registro ainda.</p>';
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Log de acessos">
+        : `<p class="empty-note">${t("Nenhum registro ainda.")}</p>`;
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Log de acessos")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Log de acessos</h3><button class="text-button accent" data-action="open-access-log" style="min-height:32px">Atualizar</button></div>
+      <div class="sheet-head"><h3>${t("Log de acessos")}</h3><button class="text-button accent" data-action="open-access-log" style="min-height:32px">${t("Atualizar")}</button></div>
       ${body}
     </div></div>`;
   }
   if (state.sheet === "palette") {
     const rows = flattenSessions(state.workspaces, state.statuses, state.activity);
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Paleta rápida">
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Paleta rápida")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Ir para sessão</h3></div>
+      <div class="sheet-head"><h3>${t("Ir para sessão")}</h3></div>
       <div class="list-group">
-        ${rows.length ? rows.map((r) => `<button class="sheet-row" data-session="${escapeHtml(r.id)}"><strong class="mono">${escapeHtml(r.title)}</strong><small>${escapeHtml(r.folder || r.info.label)}</small></button>`).join("") : '<p class="empty-note">Nenhuma sessão aberta.</p>'}
+        ${rows.length ? rows.map((r) => `<button class="sheet-row" data-session="${escapeHtml(r.id)}"><strong class="mono">${escapeHtml(r.title)}</strong><small>${escapeHtml(r.folder || r.info.label)}</small></button>`).join("") : `<p class="empty-note">${t("Nenhuma sessão aberta.")}</p>`}
       </div>
     </div></div>`;
   }
   if (state.sheet === "lock-setup") {
     const hasPasskey = typeof window !== "undefined" && Boolean(window.PublicKeyCredential && navigator.credentials?.create);
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Configurar trava local">
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Configurar trava local")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Trava local do navegador</h3></div>
+      <div class="sheet-head"><h3>${t("Trava local do navegador")}</h3></div>
       <div class="sheet-stack">
-        ${hasPasskey ? `<button class="button subtle wide" data-action="lock-register-webauthn">${icon("lock", "icon-sm")} Usar Passkey / Biometria</button>` : ""}
+        ${hasPasskey ? `<button class="button subtle wide" data-action="lock-register-webauthn">${icon("lock", "icon-sm")} ${t("Usar Passkey / Biometria")}</button>` : ""}
         <form class="sheet-stack" id="lock-setup-form">
-          <input class="field" id="lock-setup-pass" type="password" minlength="4" placeholder="Definir senha local (mín. 4 caracteres)" required>
-          <button type="submit" class="button primary wide">Ativar trava com senha</button>
+          <input class="field" id="lock-setup-pass" type="password" minlength="4" placeholder="${t("Definir senha local (mín. 4 caracteres)")}" required>
+          <button type="submit" class="button primary wide">${t("Ativar trava com senha")}</button>
         </form>
       </div>
     </div></div>`;
   }
   if (state.sheet === "long-prompt") {
-    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="Mensagem longa">
+    return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Mensagem longa")}">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>Mensagem longa</h3></div>
+      <div class="sheet-head"><h3>${t("Mensagem longa")}</h3></div>
       <form class="sheet-stack" id="long-prompt-form">
-        <textarea class="field prompt-field" id="long-prompt-text" placeholder="Escreva ou cole instruções detalhadas para o terminal ou agente…">${escapeHtml(state.longPromptDraft)}</textarea>
+        <textarea class="field prompt-field" id="long-prompt-text" placeholder="${t("Escreva ou cole instruções detalhadas para o terminal ou agente…")}">${escapeHtml(state.longPromptDraft)}</textarea>
         <div class="decision-actions">
-          <button type="button" class="button subtle" data-action="sheet-close">Cancelar</button>
-          <button type="submit" class="button primary">Enviar</button>
+          <button type="button" class="button subtle" data-action="sheet-close">${t("Cancelar")}</button>
+          <button type="submit" class="button primary">${t("Enviar")}</button>
         </div>
       </form>
     </div></div>`;
@@ -2923,9 +3054,12 @@ function renderSheet() {
 
 function renderApprovals() {
   return `<div class="approval-sheet"><div class="sheet-grabber"></div>
-    <div class="sheet-head"><p class="label">Precisa de você</p><button class="text-button" data-action="approvals-later">Depois</button></div>
+    <div class="sheet-head"><p class="label">${t("Precisa de você")}</p><button class="text-button" data-action="approvals-later">${t("Depois")}</button></div>
     ${Array.from(state.approvals.values()).map((approval) => renderApproval(approval, state.approvalPicks.get(approval.id), { escapeHtml, icon })).join("")}</div>`;
 }
+
+// Fields with no copy in `state`: a status update must not empty them half-way.
+const PLAIN_FIELDS = ["#snippet-label", "#snippet-cmd", "#create-ws-name", "#create-ws-path"];
 
 function render() {
   if (state.locked && state.lockConfig) {
@@ -2933,7 +3067,7 @@ function render() {
     bindLockEvents();
     return;
   }
-  const useWide = state.wideMode && !readOnly() && state.desktop && (state.screen === "home" || state.screen === "project" || state.screen === "terminal");
+  const useWide = wideShell();
   let content;
   if (state.screen === "pairing") {
     content = renderPairing();
@@ -2962,7 +3096,7 @@ function render() {
   if (state.screen !== "pairing" && state.approvals.size) {
     approvalOverlay = state.approvalsLater
       ? `<button class="approval-pill" data-action="approvals-open">${escapeHtml(waitingLabel(state.approvals.size))}</button>`
-      : `<div id="approvals" class="approval-overlay${openAsks ? " still" : ""}" role="dialog" aria-modal="true" aria-label="Pedidos dos agentes">${renderApprovals()}</div>`;
+      : `<div id="approvals" class="approval-overlay${openAsks ? " still" : ""}" role="dialog" aria-modal="true" aria-label="${t("Pedidos dos agentes")}">${renderApprovals()}</div>`;
   }
   const graphScroll = $("#graph-scroll")?.scrollLeft ?? 0;
   const prevTermOut = $("#terminal-output");
@@ -2992,6 +3126,7 @@ function render() {
   const noteEditDraft = captureInput("#note-edit-text");
   const noteNewTitleDraft = captureInput("#note-new-title");
   const noteNewBodyDraft = captureInput("#note-new-body");
+  const plainDrafts = PLAIN_FIELDS.map((selector) => [selector, captureInput(selector)]);
   if (longDraft) state.longPromptDraft = longDraft.value;
   if (gitCommitDraft) state.gitCommitDraft = gitCommitDraft.value;
   if (orchDraft) state.orchTaskDraft = orchDraft.value;
@@ -3033,6 +3168,7 @@ function render() {
   restoreInput("#note-edit-text", noteEditDraft);
   restoreInput("#note-new-title", noteNewTitleDraft);
   restoreInput("#note-new-body", noteNewBodyDraft);
+  for (const [selector, draft] of plainDrafts) restoreInput(selector, draft);
 
   attachScan();
   mountXtermIntoHost();
@@ -3077,7 +3213,7 @@ async function handleQrText(text) {
   if (!url) return false;
   stopScan();
   const pairing = parsePairingUrl(url);
-  if (!pairing.pairingSecret) throw new Error("A URL do QR precisa incluir o segredo ps.");
+  if (!pairing.pairingSecret) throw new Error(t("A URL do QR precisa incluir o segredo ps."));
   state.pasteValue = url;
   await connectPairing(pairing);
   return true;
@@ -3098,7 +3234,7 @@ async function startScan() {
   state.scanHint = "";
   if (!cameraSupported()) {
     state.pasteOpen = true;
-    state.scanHint = "Este navegador não tem acesso à câmera. Tire uma foto do QR ou cole o link.";
+    state.scanHint = t("Este navegador não tem acesso à câmera. Tire uma foto do QR ou cole o link.");
     render();
     return;
   }
@@ -3110,7 +3246,7 @@ async function startScan() {
   } catch {
     stopScan();
     state.pasteOpen = true;
-    state.scanHint = "Não foi possível usar a câmera. Cole o link de pareamento.";
+    state.scanHint = t("Não foi possível usar a câmera. Cole o link de pareamento.");
     render();
   }
 }
@@ -3126,12 +3262,12 @@ async function scanPhoto(file) {
     await image.decode();
     const text = decodeQrPixels(image, image.naturalWidth, image.naturalHeight, 1280);
     if (!text) {
-      setError("Não encontrei um QR Code nessa foto. Tente de mais perto e com boa luz.");
+      setError(t("Não encontrei um QR Code nessa foto. Tente de mais perto e com boa luz."));
     } else if (!(await handleQrText(text))) {
-      setError("Esse QR não é de pareamento do Orbit.");
+      setError(t("Esse QR não é de pareamento do Orbit."));
     }
   } catch (error) {
-    setError(error.message || "Não consegui ler essa foto.");
+    setError(error.message || t("Não consegui ler essa foto."));
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -3172,7 +3308,7 @@ function bindEvents() {
   $("#pair-url")?.addEventListener("click", async () => {
     try {
       const pairing = parsePairingUrl($("#pairing-url").value);
-      if (!pairing.pairingSecret) throw new Error("A URL do QR precisa incluir o segredo ps.");
+      if (!pairing.pairingSecret) throw new Error(t("A URL do QR precisa incluir o segredo ps."));
       await connectPairing(pairing);
     } catch (error) { setError(error.message); }
   });
@@ -3181,12 +3317,12 @@ function bindEvents() {
       const relayUrl = $("#relay-url").value.trim();
       const desktopPublic = $("#desktop-key").value.trim();
       const code = $("#pair-code").value.trim();
-      if (!relayUrl || !desktopPublic || !code) throw new Error("Informe endereço do relay, código e chave pública.");
+      if (!relayUrl || !desktopPublic || !code) throw new Error(t("Informe endereço do relay, código e chave pública."));
       const desktopKey = decodeBase64(desktopPublic);
-      if (desktopKey.length !== 32) throw new Error("A chave pública precisa ter 32 bytes.");
+      if (desktopKey.length !== 32) throw new Error(t("A chave pública precisa ter 32 bytes."));
       const pairingSecret = $("#pair-secret").value.trim();
-      if (!pairingSecret) throw new Error("Informe também o segredo ps incluído no QR Code.");
-      if (decodeBase64(pairingSecret).length !== 32) throw new Error("O segredo precisa ter 32 bytes.");
+      if (!pairingSecret) throw new Error(t("Informe também o segredo ps incluído no QR Code."));
+      if (decodeBase64(pairingSecret).length !== 32) throw new Error(t("O segredo precisa ter 32 bytes."));
       await connectPairing({
         relayUrl,
         code,
@@ -3250,7 +3386,7 @@ function bindEvents() {
   app.querySelectorAll("[data-safety-mismatch]").forEach((button) => {
     button.addEventListener("click", () => {
       state.safetyOpen = null;
-      setError("Os números não conferem. Esqueça este computador e pareie de novo pelo QR do Orbit.");
+      setError(t("Os números não conferem. Esqueça este computador e pareie de novo pelo QR do Orbit."));
     });
   });
   app.querySelectorAll("[data-forget-cancel]").forEach((button) => {
@@ -3297,7 +3433,7 @@ function bindEvents() {
       state.menuOpen = false;
       state.scrolledAway = false;
       render();
-      showToast("Tela limpa");
+      showToast(t("Tela limpa"));
     });
   });
   app.querySelectorAll('[data-action="copy-output"]').forEach((button) => {
@@ -3307,9 +3443,9 @@ function bindEvents() {
       render();
       try {
         await navigator.clipboard.writeText(text);
-        showToast("Saída copiada");
+        showToast(t("Saída copiada"));
       } catch {
-        setError("Não foi possível copiar para a área de transferência.");
+        setError(t("Não foi possível copiar para a área de transferência."));
       }
     });
   });
@@ -3318,7 +3454,7 @@ function bindEvents() {
       state.menuOpen = false;
       sendApp({ type: "input", session_id: state.activeSession, data: KEY_SEQUENCES["Ctrl C"] });
       render();
-      showToast("Ctrl+C enviado");
+      showToast(t("Ctrl+C enviado"));
     });
   });
   app.querySelectorAll("[data-term-view]").forEach((button) => {
@@ -3331,6 +3467,14 @@ function bindEvents() {
     button.addEventListener("click", () => {
       saveTermFontSize(state.termFontSize + Number(button.dataset.fontDelta));
       render();
+    });
+  });
+  app.querySelectorAll("[data-language-set]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const mode = languageMode(button.dataset.languageSet);
+      if (mode === savedLanguageMode()) return;
+      saveLanguageMode(mode);
+      window.location.reload();
     });
   });
   app.querySelectorAll("[data-theme-set]").forEach((button) => {
@@ -3358,7 +3502,7 @@ function bindEvents() {
       state.sheet = null;
       sendTerminalText(item.command);
       render();
-      showToast(`Enviado: ${item.label}`);
+      showToast(t("Enviado: {0}", item.label));
     });
   });
   app.querySelectorAll("[data-del-snippet]").forEach((button) => {
@@ -3373,8 +3517,10 @@ function bindEvents() {
     const command = $("#snippet-cmd")?.value ?? "";
     if (!command.trim()) return;
     saveSnippets(addSnippet(state.snippets, label, command));
+    clearField("#snippet-label");
+    clearField("#snippet-cmd");
     render();
-    showToast("Snippet salvo");
+    showToast(t("Snippet salvo"));
   });
   $("#long-prompt-text")?.addEventListener("input", (event) => {
     state.longPromptDraft = event.target.value;
@@ -3384,17 +3530,18 @@ function bindEvents() {
     const text = ($("#long-prompt-text")?.value ?? "").trim();
     if (!text) return;
     state.longPromptDraft = "";
+    clearField("#long-prompt-text");
     state.sheet = null;
     if (uploads.of(state.activeSession).length) {
       const sent = submitWithFiles(text, { held: true });
       if (!sent && !submitPending) state.longPromptDraft = text;
       render();
-      if (sent) showToast("Mensagem enviada");
+      if (sent) showToast(t("Mensagem enviada"));
       return;
     }
     sendTerminalText(text);
     render();
-    showToast("Mensagem enviada");
+    showToast(t("Mensagem enviada"));
   });
   app.querySelectorAll('[data-action="force-reload"]').forEach((button) => {
     button.addEventListener("click", async () => {
@@ -3414,36 +3561,7 @@ function bindEvents() {
   });
   app.querySelectorAll("[data-project]").forEach((button) => {
     button.addEventListener("click", () => {
-      const nextId = button.dataset.project;
-      if (state.projectId !== nextId) {
-        state.projectId = nextId;
-        state.projectTab = "sessions";
-        state.dirPath = "";
-        state.dirEntries = [];
-        state.dirLoaded = false;
-        state.dirLoading = false;
-        state.fileOpen = null;
-        state.gitSubtab = "changes";
-        state.gitStatus = null;
-        state.gitLoading = false;
-        state.gitLog = [];
-        state.gitMaxLanes = 1;
-        state.gitLogLoaded = false;
-        state.gitDiff = null;
-        state.gitCommitDetail = null;
-        state.gitRefs = null;
-        state.gitCommitDraft = "";
-        state.gitSecretWarning = "";
-        state.gitBusyOp = "";
-        state.notesList = [];
-        state.notesVaultName = "";
-        state.notesLoading = false;
-        state.notesLoaded = false;
-        state.notesSearch = "";
-        state.noteOpen = null;
-        state.noteEditing = false;
-        state.noteCreating = false;
-      }
+      selectProject(button.dataset.project);
       setScreen("project");
       window.scrollTo(0, 0);
     });
@@ -3458,21 +3576,7 @@ function bindEvents() {
       state.noteOpen = null;
       state.noteEditing = false;
       state.noteCreating = false;
-      if (tab === "files" && !state.dirLoaded) {
-        requestDir(state.dirPath);
-      } else if (tab === "git") {
-        if (!state.gitStatus) requestGitStatus();
-        else render();
-        if (!state.gitLogLoaded) requestGitLog();
-      } else if (tab === "graph") {
-        requestOrchestratorState();
-        render();
-      } else if (tab === "notes") {
-        if (!state.notesLoaded) requestNotes();
-        else render();
-      } else {
-        render();
-      }
+      loadProjectTab(tab);
     });
   });
   app.querySelectorAll('[data-action="orch-refresh"]').forEach((button) => {
@@ -3519,7 +3623,7 @@ function bindEvents() {
   });
   app.querySelectorAll('[data-action="note-edit-start"]').forEach((button) => {
     button.addEventListener("click", () => {
-      if (!state.noteOpen) return;
+      if (!state.noteOpen || state.noteOpen.truncated) return;
       state.noteEditDraft = state.noteOpen.content;
       state.noteEditing = true;
       render();
@@ -3683,9 +3787,9 @@ function bindEvents() {
       if (!state.fileOpen?.content) return;
       try {
         await navigator.clipboard.writeText(state.fileOpen.content);
-        showToast("Código copiado");
+        showToast(t("Código copiado"));
       } catch {
-        setError("Não foi possível copiar o arquivo.");
+        setError(t("Não foi possível copiar o arquivo."));
       }
     });
   });
@@ -3706,15 +3810,10 @@ function bindEvents() {
   });
   app.querySelectorAll("[data-wide-ws]").forEach((button) => {
     button.addEventListener("click", () => {
-      const nextId = button.dataset.wideWs;
-      if (state.projectId !== nextId) {
-        state.projectId = nextId;
-        state.dirLoaded = false;
-        state.gitStatus = null;
-        state.gitLogLoaded = false;
-        state.notesLoaded = false;
-      }
-      render();
+      selectProject(button.dataset.wideWs);
+      // The open panel stays, now with this project's data.
+      state.projectTab = state.widePanel === "terminal" ? "sessions" : state.widePanel;
+      loadProjectTab(state.widePanel);
     });
   });
   app.querySelectorAll("[data-wide-panel]").forEach((button) => {
@@ -3722,16 +3821,7 @@ function bindEvents() {
       const panel = button.dataset.widePanel;
       state.widePanel = panel;
       state.projectTab = panel === "terminal" ? "sessions" : panel;
-      if (panel === "files" && !state.dirLoaded) requestDir(state.dirPath);
-      else if (panel === "git") {
-        if (!state.gitStatus) requestGitStatus();
-        if (!state.gitLogLoaded) requestGitLog();
-        render();
-      } else if (panel === "graph") {
-        requestOrchestratorState();
-        render();
-      } else if (panel === "notes" && !state.notesLoaded) requestNotes();
-      else render();
+      loadProjectTab(panel);
     });
   });
   app.querySelectorAll("[data-agent-skip]").forEach((button) => {
@@ -3748,7 +3838,7 @@ function bindEvents() {
     state.sheet = null;
     sendApp({ type: "create_workspace", name, path });
     render();
-    showToast("Criando workspace…");
+    showToast(t("Criando workspace…"));
   });
   app.querySelectorAll('[data-action="open-access-log"]').forEach((button) => {
     button.addEventListener("click", () => {
@@ -3773,7 +3863,7 @@ function bindEvents() {
       state.lockConfig = null;
       state.locked = false;
       render();
-      showToast("Trava local removida");
+      showToast(t("Trava local removida"));
     });
   });
   app.querySelectorAll('[data-action="lock-register-webauthn"]').forEach((button) => {
@@ -3896,6 +3986,12 @@ function bindEvents() {
       sendApp({ type: "input", session_id: state.activeSession, data: KEY_SEQUENCES[button.dataset.key] });
     });
   });
+  $("#agent-workspace")?.addEventListener("change", (event) => {
+    state.agentWorkspace = event.target.value;
+  });
+  $("#agent-provider")?.addEventListener("change", (event) => {
+    state.agentProvider = event.target.value;
+  });
   $("#agent-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const workspaceId = $("#agent-workspace").value;
@@ -3927,9 +4023,9 @@ async function setupPasswordLock(password) {
     await dbPut({ key: "lock", value: state.lockConfig });
     state.sheet = null;
     render();
-    showToast("Trava local ativada");
+    showToast(t("Trava local ativada"));
   } catch (err) {
-    setError(`Falha ao configurar trava: ${err.message}`);
+    setError(t("Falha ao configurar trava: {0}", err.message));
   }
 }
 
@@ -3940,21 +4036,21 @@ async function registerWebAuthnLock() {
     const cred = await navigator.credentials.create({
       publicKey: {
         challenge,
-        rp: { name: "Orbit Remoto" },
+        rp: { name: t("Orbit Remoto") },
         user: { id: userId, name: "orbit-local", displayName: "Orbit Local" },
         pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
         authenticatorSelection: { userVerification: "required" },
         timeout: 60000,
       },
     });
-    if (!cred?.rawId) throw new Error("Credencial cancelada.");
+    if (!cred?.rawId) throw new Error(t("Credencial cancelada."));
     state.lockConfig = { mode: "webauthn", credId: encodeBase64(new Uint8Array(cred.rawId), true) };
     await dbPut({ key: "lock", value: state.lockConfig });
     state.sheet = null;
     render();
-    showToast("Trava Passkey ativada");
+    showToast(t("Trava Passkey ativada"));
   } catch (err) {
-    setError(`Falha ao registrar Passkey: ${err.message}`);
+    setError(t("Falha ao registrar Passkey: {0}", err.message));
   }
 }
 
@@ -3965,7 +4061,7 @@ function bindLockEvents() {
     try {
       const hash = await deriveLockHash(pass, decodeBase64(state.lockConfig.salt));
       if (hash !== state.lockConfig.hash) {
-        state.lockError = "Senha incorreta.";
+        state.lockError = t("Senha incorreta.");
         render();
         return;
       }
@@ -3973,7 +4069,7 @@ function bindLockEvents() {
       state.lockError = "";
       await resumeAfterUnlock();
     } catch {
-      state.lockError = "Falha ao verificar senha.";
+      state.lockError = t("Falha ao verificar senha.");
       render();
     }
   });
@@ -3991,7 +4087,7 @@ function bindLockEvents() {
       state.lockError = "";
       await resumeAfterUnlock();
     } catch {
-      state.lockError = "Verificação Passkey cancelada ou falhou.";
+      state.lockError = t("Verificação Passkey cancelada ou falhou.");
       render();
     }
   });
@@ -4033,11 +4129,15 @@ function clearApprovals() {
 }
 
 async function start() {
+  document.documentElement.lang = language === "en" ? "en" : "pt-BR";
+  document.title = t("Orbit Remoto");
   applyTheme(state.theme);
   applyAccent(state.accent);
   document.fonts?.load?.('400 12px "JetBrains Mono"').catch(() => {});
   try {
     const savedIdentity = await dbGet("identity");
+    // O service worker escreve os avisos neste idioma.
+    dbPut({ key: "language", value: language }).catch(() => {});
     state.identity = savedIdentity?.value ?? null;
     const savedLock = await dbGet("lock");
     if (savedLock?.value) {
@@ -4071,7 +4171,7 @@ async function start() {
       await reconnectDesktop(auto);
     }
   } catch (error) {
-    state.error = `Não foi possível abrir o armazenamento local: ${error.message}`;
+    state.error = t("Não foi possível abrir o armazenamento local: {0}", error.message);
     render();
   }
 }
@@ -4085,12 +4185,12 @@ function checkSwUpdate() {
 document.addEventListener("visibilitychange", () => {
   syncOrchestratorPolling();
   if (document.visibilityState === "visible") {
-    reconnectSoon();
+    probeConnection();
     checkSwUpdate();
   }
 });
 window.addEventListener("online", () => {
-  reconnectSoon();
+  probeConnection();
   checkSwUpdate();
 });
 window.addEventListener("resize", () => {

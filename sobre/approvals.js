@@ -1,6 +1,8 @@
 // Pedidos dos agentes (permissão, pergunta, plano) que a pessoa responde pelo celular.
 // Só texto e regra: quem desenha a tela e fala com o computador é o app.js.
 
+import { t } from "./i18n.js";
+
 /** Uma resposta por pergunta; as escolhas múltiplas vão juntas, como no terminal. */
 export function answersFrom(questions, picks = []) {
   return questions.map((_, index) => (picks[index] ?? []).join(", "));
@@ -47,11 +49,11 @@ function renderQuestions(approval, picks, { escapeHtml, icon }) {
       const description = option.description ? `<small>${escapeHtml(option.description)}</small>` : "";
       return `<button class="ask-option${picked ? " picked" : ""}" data-ask-pick="${id}" data-question="${index}" data-option="${at}"${oneTap ? "" : ` aria-pressed="${picked}"`}><strong>${escapeHtml(option.label)}</strong>${description}</button>`;
     }).join("");
-    const hint = question.multi_select ? '<small class="ask-hint">Pode marcar mais de uma</small>' : "";
+    const hint = question.multi_select ? `<small class="ask-hint">${t("Pode marcar mais de uma")}</small>` : "";
     return `<div class="ask-question"><p>${escapeHtml(question.question)}</p>${hint}${options}</div>`;
   }).join("");
-  const send = oneTap ? "" : `<button class="button approve" data-ask-answer="${id}"${allAnswered(questions, picks) ? "" : " disabled"}>${icon("check", "icon-sm")} Responder</button>`;
-  return `${list}<div class="decision-actions${send ? "" : " single"}"><button class="button subtle" data-session="${escapeHtml(approval.session_id)}">Abrir a aba</button>${send}</div>`;
+  const send = oneTap ? "" : `<button class="button approve" data-ask-answer="${id}"${allAnswered(questions, picks) ? "" : " disabled"}>${icon("check", "icon-sm")} ${t("Responder")}</button>`;
+  return `${list}<div class="decision-actions${send ? "" : " single"}"><button class="button subtle" data-session="${escapeHtml(approval.session_id)}">${t("Abrir a aba")}</button>${send}</div>`;
 }
 
 /** Um pedido. `picks` são as escolhas já marcadas, uma lista por pergunta. */
@@ -76,13 +78,13 @@ export function renderApproval(approval, picks, helpers) {
   }
   return `<article class="approval-item" data-approval="${id}">${head}${detail}
       <div class="decision-actions">
-        <button class="button subtle" data-reject="${id}">${icon("x", "icon-sm")} Negar</button>
-        <button class="button approve" data-approve="${id}">${icon("check", "icon-sm")} ${ask?.kind === "plan" ? "Aprovar" : "Permitir"}</button>
+        <button class="button subtle" data-reject="${id}">${icon("x", "icon-sm")} ${t("Negar")}</button>
+        <button class="button approve" data-approve="${id}">${icon("check", "icon-sm")} ${ask?.kind === "plan" ? t("Aprovar") : t("Permitir")}</button>
       </div>
-      ${ask ? `<button class="ask-open" data-session="${escapeHtml(approval.session_id)}">Abrir a aba</button>` : ""}
+      ${ask ? `<button class="ask-open" data-session="${escapeHtml(approval.session_id)}">${t("Abrir a aba")}</button>` : ""}
     </article>`;
 }
 
 export function waitingLabel(count) {
-  return count === 1 ? "1 pedido esperando você" : `${count} pedidos esperando você`;
+  return count === 1 ? t("1 pedido esperando você") : t("{0} pedidos esperando você", count);
 }

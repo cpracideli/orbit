@@ -19,7 +19,9 @@ import {
   clampTermFontSize,
   cleanDesktopName,
   connectionLabel,
+  desktopOnlyAreas,
   extractPairingUrl,
+  fitsRelayFrame,
   flattenSessions,
   folderName,
   formatBytes,
@@ -30,6 +32,7 @@ import {
   gitStatusTone,
   groupByProject,
   highlightCodeLine,
+  inputChunks,
   layoutGraph,
   normalizeAccent,
   normalizeSnippets,
@@ -39,6 +42,7 @@ import {
   projectSummary,
   reconnectDelay,
   relativeTime,
+  timeUntil,
   removeSnippet,
   renderNoteMarkdown,
   runProgress,
@@ -74,6 +78,15 @@ test("relativeTime is compact and pt-BR", () => {
   assert.equal(relativeTime(now - 3 * 3_600_000, now), "3 h");
   assert.equal(relativeTime(now - 26 * 3_600_000, now), "ontem");
   assert.equal(relativeTime(null, now), "");
+});
+
+test("the time until a quota reset points ahead", () => {
+  const now = Date.parse("2026-12-22T12:00:00Z");
+  assert.equal(timeUntil(now + 25 * 60_000, now), "em 25 min");
+  assert.equal(timeUntil(now + 3 * 3_600_000, now), "em 3 h");
+  assert.equal(timeUntil(now + 5 * 86_400_000, now), "em 5 dias");
+  assert.equal(timeUntil(now - 60_000, now), "agora");
+  assert.equal(timeUntil(Number.NaN, now), "");
 });
 
 test("flattenSessions puts attention first and keeps order otherwise", () => {
@@ -405,6 +418,11 @@ test("wide layout starts at 900px and capabilities gate v2 controls", () => {
   assert.equal(hasCapability("server", "server"), false);
 });
 
+test("the server hides the areas only the desktop app has", () => {
+  assert.equal(desktopOnlyAreas([]), true, "computador com o app do Orbit");
+  assert.equal(desktopOnlyAreas(["server", "files", "git", "notes"]), false);
+});
+
 test("remote terminal sizes stay inside the protocol limits", () => {
   assert.deepEqual(clampRemoteSize(120, 40), { cols: 120, rows: 40 });
   assert.deepEqual(clampRemoteSize(2, 1), { cols: 20, rows: 5 });
@@ -427,4 +445,20 @@ test("xterm theme follows the accent and the light/dark mode", () => {
       assert.match(theme[key], /^#[0-9A-F]{6}$/i);
     }
   }
+});
+
+test("a long paste goes in parts and keeps every character", () => {
+  assert.deepEqual(inputChunks(""), []);
+  assert.deepEqual(inputChunks("abc"), ["abc"]);
+  assert.deepEqual(inputChunks("ab🙂cd", 3), ["ab", "🙂c", "d"]);
+  const long = "linha com acentuação 🙂\n".repeat(9000);
+  const parts = inputChunks(long);
+  assert.equal(parts.join(""), long);
+  for (const part of parts) assert.ok(new TextEncoder().encode(part).length <= 64 * 1024);
+});
+
+test("a message over the relay frame is caught before it is sent", () => {
+  assert.ok(fitsRelayFrame({ type: "save_note", content: "x".repeat(100_000) }));
+  assert.ok(!fitsRelayFrame({ type: "save_note", content: "x".repeat(200_000) }));
+  assert.ok(!fitsRelayFrame({ type: "save_note", content: "é".repeat(100_000) }));
 });
