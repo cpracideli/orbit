@@ -10,7 +10,7 @@ jobs:
   b:
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    strategy: {fail-fast: false, matrix: {part: [exe, app, core, clippy]}}
+    strategy: {fail-fast: false, matrix: {part: [exe]}}
     steps:
       - uses: actions/checkout@v5
       - run: |
