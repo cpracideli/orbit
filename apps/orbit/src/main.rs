@@ -26,6 +26,7 @@ mod credential_store;
 mod deep_link;
 mod density;
 mod diagnostics;
+mod diff_comments;
 mod docker_panel;
 mod drop_paths;
 mod editor;
