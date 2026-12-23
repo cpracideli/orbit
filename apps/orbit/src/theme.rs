@@ -1903,8 +1903,13 @@ pub fn notice_card(theme: &Theme) -> container::Style {
 /// Quadrado com o icone do agente no cartao de aviso, tingido de aviso.
 pub fn notice_card_badge(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
-    container::Style {
-        background: Some(Background::Color(with_alpha(t.warning, 0.14))),
+    notice_card_badge_in(t.warning)(theme)
+}
+
+/// O mesmo quadrado de ícone, na cor do que o cartão conta.
+pub fn notice_card_badge_in(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(color, 0.14))),
         border: Border {
             radius: radius::CONTROL.into(),
             ..Border::default()

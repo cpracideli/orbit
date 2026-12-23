@@ -73,6 +73,7 @@ import {
   sessionProject,
   sessionViewMode,
   statusInfo,
+  statusOf,
   subtaskStateInfo,
   terminalViewMode,
   themeMode,
@@ -1169,7 +1170,7 @@ function handleRemoteMessage(message) {
       break;
     }
     case "agent_status":
-      state.statuses.set(message.session_id, message.status);
+      state.statuses.set(message.session_id, statusOf(message));
       if (message.title) renameSession(message.session_id, message.title);
       state.activity.set(message.session_id, Date.now());
       render();
@@ -2817,7 +2818,7 @@ function sessionIsRunning() {
 function renderTerminal() {
   const current = state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === state.activeSession);
   const owner = sessionProject(state.workspaces, state.activeSession);
-  const status = statusInfo(state.statuses.get(state.activeSession) ?? current?.status);
+  const status = statusInfo(state.statuses.get(state.activeSession) ?? statusOf(current));
   const running = sessionIsRunning();
   const keys = [
     ["Ctrl C", "^C"],
@@ -2903,11 +2904,11 @@ function renderWideShell() {
       const wsId = String(ws.id);
       const isCurWs = activeWs && String(activeWs.id) === wsId;
       const sessions = (ws.sessions ?? []).map((s) => {
-        const st = statusInfo(state.statuses.get(s.id) ?? s.status);
+        const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
         const cur = s.id === state.activeSession;
         return `<div class="ds-sess-row${cur ? " active" : ""}">
           <button style="flex:1;min-width:0;display:flex;align-items:center;gap:7px;text-align:left" data-session="${escapeHtml(s.id)}">
-            ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? s.status) === "running")}
+            ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? statusOf(s)) === "running")}
             <span class="ds-sess-label">${escapeHtml(s.title)}</span>
           </button>
           ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar {0}", escapeHtml(s.title))}">${icon("x", "icon-xs")}</button>` : ""}
@@ -2926,7 +2927,7 @@ function renderWideShell() {
 
   const tabs = wsSessions.map((s) => {
     const cur = s.id === state.activeSession && state.widePanel === "terminal";
-    const st = statusInfo(state.statuses.get(s.id) ?? s.status);
+    const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
     return `<div class="ds-tab${cur ? " active" : ""}">
       <button style="display:inline-flex;align-items:center;gap:7px;min-width:0;flex:1" data-session="${escapeHtml(s.id)}">
         <span class="dot ${st.tone === "muted" ? "" : st.tone}"></span>
@@ -3082,11 +3083,11 @@ function renderSheet() {
       <div class="sheet-head"><h3>${escapeHtml(owner.name)}</h3>${readOnly() ? "" : `<button class="text-button accent" data-start-terminal="${escapeHtml(owner.id)}" style="min-height:36px">${t("+ Nova aba")}</button>`}</div>
       <div class="list-group">
         ${owner.sessions.map((s) => {
-          const st = statusInfo(state.statuses.get(s.id) ?? s.status);
+          const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
           const cur = s.id === state.activeSession;
           return `<button class="sheet-row" data-session="${escapeHtml(s.id)}">
             <span style="display:flex;align-items:center;gap:12px;min-width:0;flex:1">
-              ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? s.status) === "running")}
+              ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? statusOf(s)) === "running")}
               <span class="session-copy"><strong class="mono">${escapeHtml(s.title)}</strong><small>${escapeHtml(st.label)}</small></span>
             </span>
             ${cur ? `<span style="color:var(--accent)">${icon("check", "icon-sm")}</span>` : ""}

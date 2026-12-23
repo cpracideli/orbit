@@ -880,6 +880,7 @@ mod tests {
                 title: "Shell".into(),
                 kind: RemoteSessionKind::Shell,
                 status: RemoteAgentStatus::Idle,
+                finished: false,
             }],
         }];
         let (_, inbound) = state.update(ServersMsg::Worker(
@@ -900,6 +901,7 @@ mod tests {
                 status: RemoteAgentStatus::Running,
                 detail: None,
                 title: None,
+                finished: false,
             }),
         ));
         assert!(inbound.is_some());

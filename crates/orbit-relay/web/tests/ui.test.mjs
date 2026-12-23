@@ -51,6 +51,7 @@ import {
   sessionProject,
   sessionViewMode,
   statusInfo,
+  statusOf,
   subtaskStateInfo,
   terminalViewMode,
   themeMode,
@@ -100,6 +101,23 @@ test("flattenSessions puts attention first and keeps order otherwise", () => {
   assert.deepEqual(rows.map((row) => row.id), ["3", "1", "2"]);
   assert.equal(rows[0].folder, "b");
   assert.equal(rows[2].at, 5);
+});
+
+test("an agent that finished is told apart from one that needs you", () => {
+  assert.equal(statusOf({ status: "awaiting_input", finished: true }), "finished");
+  assert.equal(statusOf({ status: "awaiting_input" }), "awaiting_input");
+  assert.equal(statusOf(undefined), undefined);
+  assert.equal(statusInfo("finished").attention, false);
+  const workspaces = [{ id: "w", name: "loja", path: "/w/loja", sessions: [
+    { id: "1", title: "one", kind: "agent", status: "running" },
+    { id: "2", title: "two", kind: "agent", status: "awaiting_input", finished: true },
+    { id: "3", title: "three", kind: "agent", status: "awaiting_input" },
+  ] }];
+  assert.deepEqual(flattenSessions(workspaces).map((row) => row.id), ["3", "2", "1"]);
+  const [project] = groupByProject(workspaces);
+  assert.equal(project.attention, 1);
+  assert.equal(project.finished, 1);
+  assert.equal(projectSummary({ rows: [{}], attention: 0, running: 0, finished: 1 }), "1 terminal · 1 terminou");
 });
 
 test("groupByProject puts the ones that need you first and empty projects last", () => {

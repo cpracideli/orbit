@@ -7,12 +7,20 @@ const STATUS = {
   running: { label: t("Rodando"), tone: "accent", attention: false },
   awaiting_input: { label: t("Precisa de você"), tone: "warn", attention: true },
   awaiting_approval: { label: t("Pede permissão"), tone: "warn", attention: true },
+  // The agent finished and is free: it tells, but nothing waits for an answer.
+  finished: { label: t("Terminou"), tone: "ok", attention: false },
   done: { label: t("Concluído"), tone: "ok", attention: false },
   error: { label: t("Erro"), tone: "err", attention: false },
 };
 
 export function statusInfo(status) {
   return STATUS[status] ?? STATUS.idle;
+}
+
+// Status of a session or of an `agent_status` message. The computer says "finished" beside
+// `awaiting_input`, so that older phones keep working.
+export function statusOf(source) {
+  return source?.finished ? "finished" : source?.status;
 }
 
 export function folderName(path = "") {
@@ -43,12 +51,17 @@ export function timeUntil(then, now = Date.now()) {
   return t("em {0} dias", Math.round(hours / 24));
 }
 
+// Who needs you first, then who finished, then the computer's order.
+function urgency(row) {
+  return row.info.attention ? 2 : row.status === "finished" ? 1 : 0;
+}
+
 // Flattens workspaces into one row per session, attention first (stable).
 export function flattenSessions(workspaces = [], statuses = new Map(), activity = new Map()) {
   const rows = [];
   for (const workspace of workspaces) {
     for (const session of workspace.sessions ?? []) {
-      const status = statuses.get(session.id) ?? session.status;
+      const status = statuses.get(session.id) ?? statusOf(session);
       const info = statusInfo(status);
       rows.push({
         id: session.id,
@@ -63,7 +76,7 @@ export function flattenSessions(workspaces = [], statuses = new Map(), activity 
   }
   return rows
     .map((row, index) => ({ row, index }))
-    .sort((a, b) => Number(b.row.info.attention) - Number(a.row.info.attention) || a.index - b.index)
+    .sort((a, b) => urgency(b.row) - urgency(a.row) || a.index - b.index)
     .map(({ row }) => row);
 }
 
@@ -76,6 +89,7 @@ export function groupByProject(workspaces = [], statuses = new Map(), activity =
     const rows = flattenSessions([workspace], statuses, activity);
     const attention = rows.filter((row) => row.info.attention).length;
     const running = rows.filter((row) => row.status === "running").length;
+    const finished = rows.filter((row) => row.status === "finished").length;
     const failed = rows.filter((row) => row.status === "error").length;
     const times = rows.map((row) => row.at).filter(Number.isFinite);
     return {
@@ -85,7 +99,8 @@ export function groupByProject(workspaces = [], statuses = new Map(), activity =
       rows,
       attention,
       running,
-      tone: attention ? "warn" : running ? "accent" : failed ? "err" : "",
+      finished,
+      tone: attention ? "warn" : running ? "accent" : failed ? "err" : finished ? "ok" : "",
       at: times.length ? Math.max(...times) : null,
       index,
     };
@@ -105,6 +120,8 @@ export function projectSummary(project = {}) {
     parts.push(project.attention === 1 ? t("1 precisa de você") : t("{0} precisam de você", project.attention));
   } else if (project.running) {
     parts.push(t("{0} rodando", project.running));
+  } else if (project.finished) {
+    parts.push(project.finished === 1 ? t("1 terminou") : t("{0} terminaram", project.finished));
   }
   return parts.join(" · ");
 }

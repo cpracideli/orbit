@@ -76,6 +76,7 @@ use orbit_term::{encode_paste, GridSize, TermEvent};
 
 use crate::agent_flow;
 use crate::agent_inbox;
+use crate::agent_look::AgentLook;
 use crate::agent_options;
 use crate::agent_voice;
 use crate::agents_settings;
@@ -3589,8 +3590,9 @@ impl OrbitApp {
                 let names = self.agent_names();
                 let (workspaces, trackers) = (&self.workspaces, &self.agent_trackers);
                 let snapshot = || {
-                    let status = |id| trackers.get(&id).map(RemoteAgentStatus::from);
-                    named_summaries(workspaces, &names, status)
+                    crate::remote::workspace_summaries(workspaces, |id| {
+                        Some(agent_report(trackers.get(&id)?, names.get(&id)))
+                    })
                 };
                 let old_url = self.config.remote.relay_url.clone();
                 let mut tasks = vec![self.remote.update(msg, snapshot).map(Message::Remote)];
@@ -3828,22 +3830,19 @@ impl OrbitApp {
                     self.tick_race_panel(),
                 ];
                 remote_tasks.push(self.publish_queue());
-                let statuses: Vec<(SessionId, RemoteAgentStatus)> = self
+                let names = self.agent_names();
+                let reports: Vec<_> = self
                     .agent_trackers
                     .iter()
-                    .map(|(session_id, tracker)| (*session_id, RemoteAgentStatus::from(tracker)))
+                    .map(|(sid, tracker)| (*sid, agent_report(tracker, names.get(sid))))
                     .collect();
-                let mut names = self.agent_names();
-                for (session, status) in statuses {
+                for (session, report) in reports {
+                    let status = report.status;
                     let session_id = session.to_string();
                     if self.remote.needs_user(&session_id, status) {
                         let notice = self.phone_notice(session, status);
                         remote_tasks.push(self.remote.push_notice(notice).map(Message::Remote));
                     }
-                    let report = crate::remote::AgentReport {
-                        status,
-                        title: names.remove(&session),
-                    };
                     for (device_id, message) in
                         self.remote.status_notifications(&session_id, report)
                     {
@@ -7201,9 +7200,9 @@ impl OrbitApp {
                     );
 
                     if session.kind == SessionKind::Agent {
-                        let status = self.agent_status(session.id);
-                        let status_color = agent_status_color(status, &tokens);
-                        let is_waiting = status.is_waiting_input();
+                        let look = self.agent_look(session.id);
+                        let status_color = look.color(&tokens);
+                        let is_waiting = look.needs_you();
                         let dot_color = if is_waiting && !self.pulse_phase {
                             Color::from_rgba(status_color.r, status_color.g, status_color.b, 0.40)
                         } else {
@@ -7238,9 +7237,7 @@ impl OrbitApp {
                         let status_row = row![
                             Space::new(Length::Fixed(22.0), Length::Fixed(1.0)),
                             status_dot(status_color, 5.0),
-                            ui_text(tr(status.label()), tokens)
-                                .size(11)
-                                .color(status_color),
+                            ui_text(look.label(), tokens).size(11).color(status_color),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center);
@@ -8109,7 +8106,11 @@ impl OrbitApp {
 
         // Right: running agents, remote, model/mode, palette hint. No fills or pills.
         let ai_label = self.status_bar_ai_label();
-        let (running_agents, waiting_agents) = self.status_bar_agent_counts();
+        let AgentCounts {
+            running: running_agents,
+            waiting: waiting_agents,
+            finished: finished_agents,
+        } = self.agent_counts();
 
         let mut right_group = row![].spacing(14).align_y(Alignment::Center);
         if let Some(notice) = self.update_notice.as_deref() {
@@ -8180,6 +8181,24 @@ impl OrbitApp {
             right_group = right_group.push(
                 button(
                     row![status_dot(tokens.warning, 6.0), status_text(label)]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                )
+                .padding([2, 4])
+                .style(theme::status_bar_button)
+                .on_press(Message::ToggleAgentInbox),
+            );
+        }
+        // Quem terminou e você ainda não viu: avisa, sem a urgência de quem está parado.
+        if finished_agents > 0 {
+            let label = if finished_agents == 1 {
+                tr("1 terminou").to_string()
+            } else {
+                trf("{count} terminaram", &[("count", &finished_agents)])
+            };
+            right_group = right_group.push(
+                button(
+                    row![status_dot(tokens.success, 6.0), status_text(label)]
                         .spacing(6)
                         .align_y(Alignment::Center),
                 )
@@ -9752,17 +9771,17 @@ impl OrbitApp {
             for session in &ws.sessions {
                 let prompt = self.session_credential_prompt(session.id);
                 let tracker = self.agent_trackers.get(&session.id);
-                let (status, waiting_since) = match (prompt, tracker) {
+                let (look, waiting_since) = match (prompt, tracker) {
                     // Pedido de senha/confirmacao: aguarda voce, mesmo num terminal comum.
-                    (Some(p), _) => (AgentStatus::WaitingInput, Some(p.since)),
-                    (None, Some(t)) => (t.status(), t.waiting_since()),
+                    (Some(p), _) => (AgentLook::NeedsYou, Some(p.since)),
+                    (None, Some(t)) => (AgentLook::from(t), t.waiting_since()),
                     (None, None) => continue,
                 };
                 entries.push(agent_inbox::InboxEntry {
                     session_id: session.id,
                     title: self.session_display_title(session.id, &session.title),
                     workspace: (ws.id != self.active_workspace).then(|| ws.name.clone()),
-                    status,
+                    look,
                     waiting_since,
                     prompt: prompt.map(|p| p.kind),
                     reason: tracker
@@ -9920,7 +9939,7 @@ impl OrbitApp {
     }
 
     fn refresh_keep_awake(&mut self) {
-        let (running_agents, _) = self.status_bar_agent_counts();
+        let running_agents = self.agent_counts().running;
         let running: std::collections::HashSet<SessionId> = self
             .terminals
             .iter()
@@ -9935,29 +9954,29 @@ impl OrbitApp {
         );
     }
 
-    fn status_bar_agent_counts(&self) -> (usize, usize) {
-        let mut running = 0usize;
-        let mut waiting = 0usize;
+    fn agent_counts(&self) -> AgentCounts {
+        let mut counts = AgentCounts::default();
         for (&sid, machine) in &self.agent_trackers {
             if self.session_credential_prompt(sid).is_some() {
-                waiting += 1;
+                counts.waiting += 1;
                 continue;
             }
-            match machine.status() {
-                AgentStatus::Running => running += 1,
-                AgentStatus::WaitingInput => waiting += 1,
-                AgentStatus::Idle | AgentStatus::Exited => {}
+            match AgentLook::from(machine) {
+                AgentLook::Running => counts.running += 1,
+                AgentLook::NeedsYou => counts.waiting += 1,
+                AgentLook::Finished { seen: false } => counts.finished += 1,
+                AgentLook::Finished { seen: true } | AgentLook::Idle | AgentLook::Exited => {}
             }
         }
         // Terminais comuns parados num pedido de senha tambem aguardam voce.
-        waiting += self
+        counts.waiting += self
             .terminals
             .iter()
             .filter(|(sid, term)| {
                 !self.agent_trackers.contains_key(sid) && term.credential_prompt().is_some()
             })
             .count();
-        (running, waiting)
+        counts
     }
 
     /// True when the welcome (empty) screen is what the main pane renders.
@@ -10212,19 +10231,22 @@ impl OrbitApp {
     ) -> iced::widget::Row<'a, Message> {
         let tokens = self.active_tokens;
         let (title, shell) = self.tab_display_parts(tab);
-        let agent_status = self.tab_agent_status(tab);
+        // A aba à vista já mostra que terminou.
+        let look = self
+            .tab_agent_look(tab)
+            .filter(|look| !(is_active && matches!(look, AgentLook::Finished { .. })));
         let is_dirty = tab
             .file_id()
             .and_then(|id| self.editors.get(&id))
             .is_some_and(EditorDocument::is_dirty);
 
         let mut label = row![].spacing(8).align_y(Alignment::Center);
-        if let Some(dot) = tab_state_dot(is_dirty, agent_status) {
+        if let Some(dot) = tab_state_dot(is_dirty, look) {
             let color = match dot {
                 TabDot::Running => tokens.accent,
+                TabDot::Finished => tokens.success,
                 TabDot::Attention => {
-                    if agent_status.is_some_and(AgentStatus::is_waiting_input) && !self.pulse_phase
-                    {
+                    if look.is_some_and(AgentLook::needs_you) && !self.pulse_phase {
                         Color {
                             a: 0.35,
                             ..tokens.warning
@@ -11705,10 +11727,10 @@ impl OrbitApp {
 
         let active_agent_status = active_session_id
             .filter(|&id| self.is_agent_session(id))
-            .map(|id| self.agent_status(id));
+            .map(|id| self.agent_look(id));
 
-        let status_text_raw = if let Some(agent_status) = active_agent_status {
-            agent_status.description().to_string()
+        let status_text_raw = if let Some(look) = active_agent_status {
+            look.label().to_string()
         } else {
             active_session_id
                 .and_then(|id| self.session_status.get(&id).cloned())
@@ -11718,8 +11740,8 @@ impl OrbitApp {
         let is_online = active_session_id
             .map(|id| self.host.contains(id))
             .unwrap_or(false);
-        let status_color = if let Some(agent_status) = active_agent_status {
-            agent_status_color(agent_status, &tokens)
+        let status_color = if let Some(look) = active_agent_status {
+            look.color(&tokens)
         } else if is_online {
             tokens.success
         } else if active_session_id.is_some() {
@@ -13735,7 +13757,9 @@ impl OrbitApp {
         let branch = ws
             .and_then(|w| self.workspace_git_branches.get(&w.id))
             .and_then(|b| b.as_deref());
-        let (running, waiting) = self.status_bar_agent_counts();
+        let AgentCounts {
+            running, waiting, ..
+        } = self.agent_counts();
         let unsaved = self.editors.values().filter(|d| d.is_dirty()).count();
         let (state, attention) = palette_context_state(running, waiting, unsaved);
         let muted = |label: String| {
@@ -15849,10 +15873,12 @@ impl OrbitApp {
                 stack_col = stack_col.push(self.view_ask_card(ask, title, ws_label));
                 continue;
             }
-            let dot_color = if self.pulse_phase {
-                tokens.warning
+            let look = self.agent_look(session_id);
+            let color = look.color(&tokens);
+            let dot_color = if self.pulse_phase || !look.needs_you() {
+                color
             } else {
-                Color::from_rgba(tokens.warning.r, tokens.warning.g, tokens.warning.b, 0.45)
+                Color { a: 0.45, ..color }
             };
             let told = self
                 .agent_trackers
@@ -15874,10 +15900,10 @@ impl OrbitApp {
                 .session_active_agent(session_id)
                 .map_or(Icon::Agent, icons::agent_icon);
 
-            let badge = container(icons::icon(agent_icon, 16.0, tokens.warning))
+            let badge = container(icons::icon(agent_icon, 16.0, color))
                 .center_x(Length::Fixed(32.0))
                 .center_y(Length::Fixed(32.0))
-                .style(theme::notice_card_badge);
+                .style(theme::notice_card_badge_in(color));
             let card_row = row![
                 stack![
                     badge,
@@ -19992,15 +20018,16 @@ impl OrbitApp {
             ]
             .spacing(10)
             .align_y(Alignment::Center);
-            if let Some(status) = self.tab_agent_status(tab) {
+            if let Some(look) = self.tab_agent_look(tab) {
                 line = line.push(
-                    text(tr(status.label()).to_lowercase())
+                    text(look.label().to_lowercase())
                         .size(11)
                         .font(tokens.font_regular())
-                        .color(if status.is_waiting_input() {
-                            tokens.warning
-                        } else {
-                            tokens.text_muted
+                        .color(match look {
+                            AgentLook::NeedsYou | AgentLook::Finished { seen: false } => {
+                                look.color(&tokens)
+                            }
+                            _ => tokens.text_muted,
                         })
                         .wrapping(Wrapping::None),
                 );
@@ -21121,24 +21148,33 @@ impl OrbitApp {
         )
     }
 
-    fn tab_agent_status(&self, tab: &TerminalTab) -> Option<AgentStatus> {
+    fn tab_agent_look(&self, tab: &TerminalTab) -> Option<AgentLook> {
         let sids = tab.session_ids();
-        // Prioritize WaitingInput across any split pane in this tab so alerts are never hidden.
-        for &sid in &sids {
-            if self.session_credential_prompt(sid).is_some()
-                || (self.is_agent_session(sid) && self.agent_status(sid).is_waiting_input())
-            {
-                return Some(AgentStatus::WaitingInput);
-            }
+        if sids
+            .iter()
+            .any(|&sid| self.session_credential_prompt(sid).is_some())
+        {
+            return Some(AgentLook::NeedsYou);
         }
-        if let Some(focused) = tab.focused_session() {
-            if self.is_agent_session(focused) {
-                return Some(self.agent_status(focused));
-            }
+        let looks = |sid: SessionId| self.is_agent_session(sid).then(|| self.agent_look(sid));
+        // Um painel que precisa de você, ou que terminou, não fica escondido atrás dos outros.
+        let first = sids
+            .iter()
+            .filter_map(|&sid| looks(sid))
+            .min_by_key(|look| look.rank())?;
+        if matches!(
+            first,
+            AgentLook::NeedsYou | AgentLook::Finished { seen: false }
+        ) {
+            return Some(first);
         }
-        sids.into_iter()
-            .find(|&sid| self.is_agent_session(sid))
-            .map(|sid| self.agent_status(sid))
+        tab.focused_session().and_then(looks).or(Some(first))
+    }
+
+    fn agent_look(&self, session_id: SessionId) -> AgentLook {
+        self.agent_trackers
+            .get(&session_id)
+            .map_or(AgentLook::Idle, AgentLook::from)
     }
 
     fn needs_agent_tick(&self) -> bool {
@@ -21295,7 +21331,7 @@ impl OrbitApp {
             }
             self.session_status
                 .insert(sid, status.description().to_string());
-            if status.is_waiting_input() || tracker.has_pending_notification() {
+            if AgentLook::from(&*tracker).needs_you() {
                 any_waiting = true;
             }
         }
@@ -26039,19 +26075,32 @@ fn apply_accent(resolved: &ResolvedTheme, accent: Option<&str>) -> ResolvedTheme
     }
 }
 
+/// Agentes de todos os workspaces, como a barra de status os conta.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct AgentCounts {
+    running: usize,
+    /// Só andam com você.
+    waiting: usize,
+    /// Terminaram e você ainda não viu.
+    finished: usize,
+}
+
 /// Optional 5px state dot shown before a tab title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TabDot {
     /// Agent running: accent.
     Running,
-    /// Modified file or agent waiting for input: `warn`.
+    /// Modified file or agent waiting for you: `warn`.
     Attention,
+    /// Agent finished and the tab was not seen since: `success`.
+    Finished,
 }
 
-fn tab_state_dot(is_dirty: bool, agent: Option<AgentStatus>) -> Option<TabDot> {
+fn tab_state_dot(is_dirty: bool, agent: Option<AgentLook>) -> Option<TabDot> {
     match agent {
-        Some(AgentStatus::Running) => Some(TabDot::Running),
-        Some(AgentStatus::WaitingInput) => Some(TabDot::Attention),
+        Some(AgentLook::Running) => Some(TabDot::Running),
+        Some(AgentLook::NeedsYou) => Some(TabDot::Attention),
+        Some(AgentLook::Finished { seen: false }) => Some(TabDot::Finished),
         _ if is_dirty => Some(TabDot::Attention),
         _ => None,
     }
@@ -26089,15 +26138,6 @@ fn listen_manual_resize_events(
             Some(Message::ManualResizeEnd)
         }
         _ => None,
-    }
-}
-
-fn agent_status_color(status: AgentStatus, tokens: &theme::ThemeTokens) -> Color {
-    match status {
-        AgentStatus::Running => tokens.accent,
-        AgentStatus::Idle => tokens.success,
-        AgentStatus::WaitingInput => tokens.warning,
-        AgentStatus::Exited => tokens.text_muted,
     }
 }
 
@@ -26890,21 +26930,12 @@ struct DesktopHostBackend<'a> {
     pending_tasks: Vec<Task<Message>>,
 }
 
-/// Lista de abas para o celular, com o nome que cada agente tem na tela do computador.
-fn named_summaries(
-    workspaces: &[Workspace],
-    names: &HashMap<SessionId, String>,
-    status_of: impl Fn(SessionId) -> Option<RemoteAgentStatus>,
-) -> Vec<orbit_core::remote::RemoteWorkspaceSummary> {
-    let mut list = crate::remote::workspace_summaries(workspaces, status_of);
-    let named = names.iter().map(|(id, name)| (id.to_string(), name));
-    let named: HashMap<String, &String> = named.collect();
-    for session in list.iter_mut().flat_map(|w| &mut w.sessions) {
-        if let Some(name) = named.get(&session.id) {
-            session.title = name.to_string();
-        }
+/// O que o celular mostra de um agente, com o nome que ele tem na tela do computador.
+fn agent_report(tracker: &AgentStateMachine, name: Option<&String>) -> crate::remote::AgentReport {
+    crate::remote::AgentReport {
+        title: name.cloned(),
+        ..tracker.into()
     }
-    list
 }
 
 impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
@@ -26927,9 +26958,10 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
     }
 
     fn workspaces(&self) -> Vec<orbit_core::remote::RemoteWorkspaceSummary> {
-        let trackers = &self.app.agent_trackers;
-        named_summaries(&self.app.workspaces, &self.app.agent_names(), |id| {
-            trackers.get(&id).map(RemoteAgentStatus::from)
+        let names = self.app.agent_names();
+        crate::remote::workspace_summaries(&self.app.workspaces, |id| {
+            let tracker = self.app.agent_trackers.get(&id)?;
+            Some(agent_report(tracker, names.get(&id)))
         })
     }
 
@@ -27653,15 +27685,24 @@ mod tests {
         assert_eq!(tab_state_dot(false, None), None);
         assert_eq!(tab_state_dot(true, None), Some(TabDot::Attention));
         assert_eq!(
-            tab_state_dot(false, Some(AgentStatus::Running)),
+            tab_state_dot(false, Some(AgentLook::Running)),
             Some(TabDot::Running)
         );
         assert_eq!(
-            tab_state_dot(false, Some(AgentStatus::WaitingInput)),
+            tab_state_dot(false, Some(AgentLook::NeedsYou)),
             Some(TabDot::Attention)
         );
-        assert_eq!(tab_state_dot(false, Some(AgentStatus::Idle)), None);
-        assert_eq!(tab_state_dot(false, Some(AgentStatus::Exited)), None);
+        assert_eq!(
+            tab_state_dot(false, Some(AgentLook::Finished { seen: false })),
+            Some(TabDot::Finished)
+        );
+        for quiet in [
+            AgentLook::Finished { seen: true },
+            AgentLook::Idle,
+            AgentLook::Exited,
+        ] {
+            assert_eq!(tab_state_dot(false, Some(quiet)), None);
+        }
     }
 
     #[test]

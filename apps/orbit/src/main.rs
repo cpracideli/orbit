@@ -4,6 +4,7 @@ mod about_settings;
 mod advisor_settings;
 mod agent_flow;
 mod agent_inbox;
+mod agent_look;
 mod agent_options;
 mod agent_topic;
 mod agent_voice;

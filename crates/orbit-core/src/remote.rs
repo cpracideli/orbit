@@ -180,6 +180,9 @@ pub struct RemoteSessionSummary {
     pub title: String,
     pub kind: RemoteSessionKind,
     pub status: RemoteAgentStatus,
+    /// See `finished` in [`RemoteMessage::AgentStatus`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
 }
 
 /// Summary of a desktop workspace and its sessions.
@@ -483,6 +486,10 @@ pub enum RemoteMessage {
         /// Name of the tab, when it follows the conversation. Older phones ignore it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// The agent finished and is free, unlike one that waits for an answer: both are
+        /// `awaiting_input`. Older phones ignore it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        finished: bool,
     },
     /// Subscribe to terminal output for a session with a credit window.
     Subscribe { session_id: String, window: u32 },
@@ -2540,12 +2547,14 @@ mod tests {
                             title: "PowerShell".to_string(),
                             kind: RemoteSessionKind::Shell,
                             status: RemoteAgentStatus::Idle,
+                            finished: false,
                         },
                         RemoteSessionSummary {
                             id: "sess-2".to_string(),
                             title: "claude".to_string(),
                             kind: RemoteSessionKind::Agent,
                             status: RemoteAgentStatus::AwaitingApproval,
+                            finished: false,
                         },
                     ],
                 }],
@@ -2555,12 +2564,14 @@ mod tests {
                 status: RemoteAgentStatus::AwaitingInput,
                 detail: Some("Confirm git push?".to_string()),
                 title: Some("Fix the login".to_string()),
+                finished: true,
             },
             RemoteMessage::AgentStatus {
                 session_id: "sess-2".to_string(),
                 status: RemoteAgentStatus::Done,
                 detail: None,
                 title: None,
+                finished: false,
             },
             RemoteMessage::Subscribe {
                 session_id: "sess-1".to_string(),

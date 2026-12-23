@@ -631,6 +631,11 @@ impl AgentStateMachine {
         }
     }
 
+    /// Terminou o pedido e espera o proximo.
+    pub fn is_finished(&self) -> bool {
+        self.wait_reason() == WaitReason::Finished
+    }
+
     /// Parado e sem nada pendente ha um instante: da para mandar um pedido novo sem se misturar
     /// ao que a pessoa digita nem ao que o agente desenha.
     ///

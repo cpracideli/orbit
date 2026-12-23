@@ -1944,6 +1944,7 @@ mod tests {
         let renamed = AgentReport {
             status: RemoteAgentStatus::Done,
             title: Some("Corrigir o login".into()),
+            finished: false,
         };
         let named = state.status_notifications("session-a", renamed.clone());
         assert!(matches!(
