@@ -1919,6 +1919,7 @@ host = "-oProxyCommand=x"
                 advisor: Some("opus".into()),
             },
             usage: crate::agent_costs::UsageSettings {
+                spend_alert_usd: Some(7.5),
                 billing: crate::agent_costs::BillingPreference::Api,
                 read_status_line: false,
             },

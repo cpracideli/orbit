@@ -16,6 +16,7 @@ mod first_run;
 mod floating;
 mod launch_configs;
 mod prompt_chips;
+mod spend;
 mod suggestions;
 mod vertical_tabs;
 
@@ -440,6 +441,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
+            label: "Avisar gasto de",
+            description: "Aviso antes de um agente passar de um valor em dólares.",
+            keywords: "gasto custo custos aviso alerta limite valor dolar dolares usd orcamento budget",
+        },
+        E {
+            section: G,
             label: "Variáveis de ambiente",
             description: "Perfis de variáveis para terminais e agentes, como o Microsoft Foundry.",
             keywords: "ambiente variaveis env environment perfil profile foundry azure anthropic chave api key segredo",
@@ -710,6 +717,8 @@ pub enum Message {
     Costs(costs_panel::Msg),
     CostsOpen,
     CostsSettings(costs_panel::SettingsMsg),
+    /// Cartão do aviso de gasto.
+    Spend(spend::Msg),
     /// Botão do microfone pressionado (ou clicado) na aba de agente ativa.
     VoicePress,
     /// Botão do microfone solto, ou o mouse saiu dele.
@@ -1161,6 +1170,8 @@ pub struct OrbitApp {
     usage_readers: HashMap<SessionId, UsageReader>,
     /// Histórico de custos do Claude e últimos limites da assinatura (`usage-history.json`).
     usage_history: UsageHistory,
+    /// Aviso de gasto por agente: etapas já avisadas e cartões na tela.
+    spend: spend::SpendState,
     /// Forma de cobrança de cada aba do Claude, pelas variáveis de ambiente ao abrir.
     session_billing: HashMap<SessionId, Billing>,
     costs: CostsPanel,
@@ -1439,6 +1450,7 @@ impl OrbitApp {
         let mut remote = RemoteState::load(storage.config_dir());
         let servers = crate::servers::ServersState::load(storage.config_dir());
         let usage_history = UsageHistory::load(&agent_costs::history_path(storage.config_dir()));
+        let spend = spend::SpendState::restored(config.usage.spend_alert(), &usage_history);
         // JSON de linhas de status de abas que sumiram há mais de um mês.
         agent_costs::prune_status_files(
             storage.config_dir(),
@@ -1726,6 +1738,7 @@ impl OrbitApp {
             remote_input: Default::default(),
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
+            spend,
             usage_history,
             session_billing: HashMap::new(),
             costs: CostsPanel::default(),
@@ -3541,15 +3554,17 @@ impl OrbitApp {
                 if history_changed {
                     self.save_usage_history();
                 }
+                self.check_spend_alerts();
             }
             Message::Costs(msg) => return self.handle_costs(msg),
             Message::CostsOpen => return self.open_costs(),
+            Message::Spend(msg) => self.handle_spend(msg),
             Message::CostsSettings(msg) => {
                 if matches!(msg, costs_panel::SettingsMsg::Open) {
                     self.close_settings();
                     return self.open_costs();
                 }
-                if costs_panel::update_settings(&mut self.config.usage, msg) {
+                if costs_panel::update_settings(&mut self.costs, &mut self.config.usage, msg) {
                     self.persist_config();
                 }
             }
@@ -9473,6 +9488,9 @@ impl OrbitApp {
             overlay =
                 overlay.push(mouse_area(notifications).interaction(iced::mouse::Interaction::Idle));
         }
+        if let Some(alerts) = self.view_spend_alerts() {
+            overlay = overlay.push(mouse_area(alerts).interaction(iced::mouse::Interaction::Idle));
+        }
         overlay = overlay.push(vertical_space());
         if self.active_file_id().is_none() {
             if let Some(notice) = self.block_notice.as_deref() {
@@ -14600,7 +14618,8 @@ impl OrbitApp {
                     self.appearance.font_for_style(false, false),
                 )
                 .map(Message::AgentsSettings),
-                costs_panel::view_settings(&self.config.usage, tokens).map(Message::CostsSettings),
+                costs_panel::view_settings(&self.costs, &self.config.usage, tokens)
+                    .map(Message::CostsSettings),
                 self.view_env_settings(),
             ]
             .spacing(16)
@@ -16086,6 +16105,7 @@ impl OrbitApp {
         self.settings_vault_error = None;
         self.settings_query.clear();
         self.settings_open = true;
+        self.costs.reset_amount_input();
         self.sync_terminal_focus();
         text_input::focus(text_input::Id::new(settings_ui::SEARCH_INPUT_ID))
     }

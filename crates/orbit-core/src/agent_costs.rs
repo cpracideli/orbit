@@ -52,7 +52,7 @@ const fn price(input: f64, output: f64, cache_read: f64) -> ModelPrice {
     }
 }
 
-/// Preços da API da Anthropic (os mesmos no Microsoft Foundry), conferidos em 19/12/2026.
+/// Preços da API da Anthropic (os mesmos no Microsoft Foundry), conferidos em 23/12/2026.
 /// Ordem importa: o primeiro trecho achado no nome do modelo vence, então as versões mais
 /// longas vêm antes. O Haiku 5.5 cobra mais acima de 100 mil tokens de entrada; a estimativa usa
 /// o preço base.
@@ -63,6 +63,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
     ("mythos-5-1", price(10.0, 50.0, 0.25)),
     ("fable-5", price(10.0, 50.0, 1.0)),
     ("mythos-5", price(10.0, 50.0, 1.0)),
+    ("opus-5-6", price(4.0, 20.0, 0.20)),
     ("opus-5-5", price(4.0, 20.0, 0.20)),
     ("opus-5", price(5.0, 25.0, 0.50)),
     ("opus-4-8", price(5.0, 25.0, 0.50)),
@@ -71,6 +72,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
     ("opus-4-5", price(5.0, 25.0, 0.50)),
     ("opus-4-1", price(15.0, 75.0, 1.50)),
     ("opus-4", price(15.0, 75.0, 1.50)),
+    ("sonnet-5-6", price(2.0, 10.0, 0.10)),
     ("sonnet-5-5", price(2.0, 10.0, 0.10)),
     ("sonnet-5", price(2.0, 10.0, 0.20)),
     ("sonnet-4-6", price(3.0, 15.0, 0.30)),
@@ -627,9 +629,13 @@ pub fn display_mode(
 }
 
 /// `[usage]` em `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageSettings {
+    /// Avisa antes de um agente passar deste valor, em dólares ([`crate::spend_alert`]).
+    /// Desligado enquanto não houver um valor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spend_alert_usd: Option<f64>,
     #[serde(skip_serializing_if = "is_auto")]
     pub billing: BillingPreference,
     /// Abre o Claude com a linha de status do Orbit para ler custo e limites.
@@ -648,6 +654,7 @@ fn is_true(v: &bool) -> bool {
 impl Default for UsageSettings {
     fn default() -> Self {
         Self {
+            spend_alert_usd: None,
             billing: BillingPreference::Auto,
             read_status_line: true,
         }
@@ -657,6 +664,12 @@ impl Default for UsageSettings {
 impl UsageSettings {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Valor do aviso de gasto, se for utilizável (o `config.toml` pode ter sido editado à mão).
+    pub fn spend_alert(&self) -> Option<f64> {
+        self.spend_alert_usd
+            .and_then(crate::spend_alert::valid_amount)
     }
 }
 
@@ -1442,6 +1455,8 @@ mod tests {
     fn prices_match_model_ids_from_every_platform() {
         let opus55 = price_for("claude-opus-5-5").unwrap();
         assert_eq!(opus55.input, 4.0);
+        assert_eq!(price_for("claude-opus-5-6"), Some(opus55));
+        assert_eq!(price_for("claude-sonnet-5-6").unwrap().input, 2.0);
         assert_eq!(price_for("claude-opus-5").unwrap().input, 5.0);
         assert_eq!(price_for("claude-opus-4-20250514").unwrap().input, 15.0);
         assert_eq!(price_for("claude-opus-4-5-20251101").unwrap().input, 5.0);
