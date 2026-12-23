@@ -1907,8 +1907,7 @@ function renderSessionsSection(rows) {
     return `<section class="section" id="sessions-section">
       <div class="section-head"><p class="label">${t("Terminais")}</p>${renderViewToggle()}</div>
       <div class="list-group">${body}</div>
-    </section>
-    ${workspace && hasQueue() ? renderProjectQueue(state.projectId) : ""}`;
+    </section>`;
   }
   return `<section class="section" id="sessions-section">
     <div class="section-head"><p class="label">${t("Projetos")}</p>${renderViewToggle()}</div>
@@ -2472,7 +2471,8 @@ function renderProject() {
     <section class="section">
       <p class="label">${project?.rows.length ? t("Abertos ({0})", project.rows.length) : t("Terminais")}</p>
       <div class="list-group">${body}</div>
-    </section>`;
+    </section>
+    ${workspace && hasQueue() ? renderProjectQueue(state.projectId) : ""}`;
   }
   return `<main class="page project-page">
     <header class="project-head">
