@@ -7,7 +7,7 @@ jobs:
   audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy: {fail-fast: false, matrix: {part: [0, 1, 2, 3]}}
+    strategy: {fail-fast: false, matrix: {part: [0, 1, 2, 3, keys]}}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
@@ -17,8 +17,12 @@ jobs:
           chmod +x exe/orbit
       - run: |
           cd tmp-e2e; export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg
-          xvfb-run -a -s "-screen 0 1500x950x24" python3 audit_commands.py ${{ matrix.part }} 4
-          cd /tmp/out; mkdir -p small; mogrify -path small -resize 50% -quality 80 -format jpg *.png; tail -50 orbit.log
+          if [ ${{ matrix.part }} = keys ]; then R="audit_keys.py"; else R="audit_commands.py ${{ matrix.part }} 4"; fi
+          xvfb-run -a -s "-screen 0 1500x950x24" python3 $R
+          cd /tmp/out; tail -30 orbit.log
+          mkdir small; mogrify -path small -resize 46% -quality 72 -format jpg *.png; cd small
+          montage -label '%t' -pointsize 15 *.jpg -tile 2x3 -geometry +4+4 sheet.jpg
+          for f in sheet*.jpg; do echo "@@BEGIN $f"; base64 -w 3000 $f; echo "@@END"; done
       - if: always()
         uses: actions/upload-artifact@v6
         with: {name: "audit-${{ matrix.part }}", path: "/tmp/out"}
