@@ -209,7 +209,7 @@ impl OrbitApp {
     }
 
     /// O limite de uso que segura esta aba.
-    fn usage_hold(&self, session: SessionId) -> Option<Held> {
+    pub(super) fn usage_hold(&self, session: SessionId) -> Option<Held> {
         self.is_claude(session)
             .then(|| self.queue.stops.holding(session, Utc::now()))
             .flatten()

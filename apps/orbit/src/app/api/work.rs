@@ -22,6 +22,7 @@ fn hold_id(hold: Option<Hold>) -> &'static str {
         Some(Hold::Working) => "working",
         Some(Hold::Asking) => "waiting_for_an_answer",
         Some(Hold::Draft) => "has_unsent_text",
+        Some(Hold::UsageLimit(_)) => "at_the_usage_limit",
     }
 }
 
@@ -172,9 +173,10 @@ impl OrbitApp {
                     .is_some_and(|t| !t.status().is_exited())
             })
             .map(|s| {
-                let hold = match self.queue.list.running_on(s.id) {
-                    Some(_) => Some(Hold::Working),
-                    None => self.agent_hold(s.id),
+                let hold = match (self.queue.list.running_on(s.id), self.usage_hold(s.id)) {
+                    (Some(_), Some(held)) => Some(Hold::UsageLimit(held.reset)),
+                    (Some(_), None) => Some(Hold::Working),
+                    (None, _) => self.agent_hold(s.id),
                 };
                 json!({
                     "terminal": short_id(s.id),
