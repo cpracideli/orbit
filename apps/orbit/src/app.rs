@@ -104,7 +104,7 @@ use crate::links::{
 use crate::note_cells;
 use crate::notes_panel::NotesPanel;
 use crate::orchestrator_ui::{
-    state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunnerConfig,
+    state_color, GraphCanvas, OrchestratorState, Phase, ProviderPick, RunTarget, RunnerConfig,
 };
 use crate::palette::{
     mention_for_path, BrowseSection, Command, CommandPalette, FileAction, FileActionTarget,
@@ -114,6 +114,7 @@ use crate::paste_guard::{self, PasteChoice, PendingPaste};
 use crate::pdf_viewer::{self, PdfViewer};
 use crate::process_panel::{self, EndAction, ProcessPanel, ProcessSort};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
+use crate::remote_tabs::{self, OnRemoteTab};
 use crate::settings_ui;
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::snippet_runner;
@@ -1156,8 +1157,8 @@ pub struct OrbitApp {
     session_status: HashMap<SessionId, String>,
     /// Input queued for freshly started agents until their TUI is ready to read it.
     pending_agent_input: HashMap<SessionId, (Vec<u8>, Instant)>,
-    /// Keeps the phone's Enter apart from the text before it (see remote_input).
-    remote_input: crate::remote_input::RemoteInputPacer<SessionId>,
+    /// Keeps the phone's Enter apart from the text before it (see orbit_host::remote_input).
+    remote_input: orbit_host::remote_input::RemoteInputPacer<SessionId>,
     /// Consumo de tokens por sessao de agente, lido dos logs locais da CLI.
     agent_usage: HashMap<SessionId, SessionUsage>,
     usage_readers: HashMap<SessionId, UsageReader>,
@@ -2449,7 +2450,7 @@ impl OrbitApp {
             // Ctrl+Tab segurado: alternador das abas recentes (com remapeamento sem Ctrl,
             // segue a troca em sequencia).
             Message::Shortcut(shortcut @ (AppShortcut::NextTab | AppShortcut::PrevTab))
-                if self.modifiers.control() =>
+                if self.modifiers.control() && self.remote_tabs.active.is_none() =>
             {
                 return self.press_tab_switcher(shortcut == AppShortcut::PrevTab);
             }
@@ -2767,11 +2768,13 @@ impl OrbitApp {
                 }
                 if self.orchestrator.is_active() {
                     // Ocupado: a mensagem entra na fila e roda ao terminar.
-                    self.orchestrator.enqueue(&task);
+                    let target = self.active_run_target();
+                    self.orchestrator.enqueue(&task, target);
                     self.orchestrator.task_input.clear();
                     return Task::none();
                 }
-                self.start_orchestrator_run(task, None);
+                let target = self.active_run_target();
+                self.start_orchestrator_run(task, None, target);
             }
             Message::OrchestratorUnqueue(idx) => {
                 if idx < self.orchestrator.queued.len() {
@@ -2780,8 +2783,8 @@ impl OrbitApp {
             }
             Message::OrchestratorTick => {
                 self.orchestrator.poll(Instant::now());
-                if let Some((task, planner_task)) = self.orchestrator.take_next_followup() {
-                    self.start_orchestrator_run(task, Some(planner_task));
+                if let Some(next) = self.orchestrator.take_next_followup() {
+                    self.start_orchestrator_run(next.task, Some(next.planner_task), next.target);
                 }
             }
             Message::OrchestratorSelect(id) => {
@@ -10227,7 +10230,7 @@ impl OrbitApp {
                 .color(tokens.text_muted)]
             .spacing(4);
             for (idx, msg) in orch.queued.iter().enumerate() {
-                let preview: String = msg.chars().take(90).collect();
+                let preview: String = msg.text.chars().take(90).collect();
                 queue = queue.push(
                     row![
                         ui_text(format!("{}. {preview}", idx + 1), tokens)
@@ -15374,6 +15377,23 @@ impl OrbitApp {
         if let Some(task) = self.floating_shortcut(shortcut) {
             return task;
         }
+        if self.remote_tabs.active.is_some() && self.detached_focused_session().is_none() {
+            match shortcut {
+                AppShortcut::SelectTab(_) => {
+                    self.remote_tabs.active = None;
+                }
+                AppShortcut::ResizePane(_)
+                | AppShortcut::SelectPrevBlock
+                | AppShortcut::SelectNextBlock
+                | AppShortcut::FindInFile
+                | AppShortcut::HistorySearch => return Task::none(),
+                AppShortcut::ToggleComposer | AppShortcut::QuickSelect => {
+                    self.block_notice = Some(tr(REMOTE_LOCAL_ONLY_NOTICE).to_string());
+                    return Task::none();
+                }
+                _ => {}
+            }
+        }
         match shortcut {
             AppShortcut::ToggleCommandPalette => {
                 self.refresh_ssh_targets();
@@ -15541,7 +15561,68 @@ impl OrbitApp {
         }
     }
 
+    /// A aba de servidor na frente cobre a aba local ativa. Um comando que age "nesta aba"
+    /// chegaria na que está escondida: fecharia ou digitaria nela sem ninguém ver.
+    fn command_on_remote_tab(&mut self, id: SessionId, command: &Command) -> Option<Task<Message>> {
+        match remote_tabs::on_remote_tab(command) {
+            OnRemoteTab::Run => None,
+            OnRemoteTab::CloseTab => Some(self.update(Message::CloseRemoteTab(id))),
+            OnRemoteTab::Interrupt => {
+                self.write_to_pty(id, b"\x03");
+                Some(Task::none())
+            }
+            OnRemoteTab::BackToLocal => {
+                self.remote_tabs.active = None;
+                self.sync_terminal_focus();
+                Some(Task::none())
+            }
+            OnRemoteTab::LocalOnly => {
+                self.block_notice = Some(tr(REMOTE_LOCAL_ONLY_NOTICE).to_string());
+                Some(Task::none())
+            }
+        }
+    }
+
+    /// O que está ativo neste computador antes de `message`, com uma aba de servidor na frente.
+    /// `None` sem ela, e para o que acontece sozinho (um terminal que terminou, a API).
+    pub fn local_tab_behind_remote(
+        &self,
+        message: &Message,
+    ) -> Option<(WorkspaceId, Option<TabId>)> {
+        if self.remote_tabs.active.is_none()
+            || matches!(message, Message::PollPty | Message::Api(_))
+        {
+            return None;
+        }
+        Some((self.active_workspace, self.active_tab().map(|t| t.id)))
+    }
+
+    /// Quem abriu ou escolheu uma aba deste computador quer vê-la: sai da aba de servidor.
+    pub fn show_local_tab_if_changed(&mut self, before: Option<(WorkspaceId, Option<TabId>)>) {
+        let Some(before) = before else {
+            return;
+        };
+        if before != (self.active_workspace, self.active_tab().map(|t| t.id))
+            && self.remote_tabs.active.take().is_some()
+        {
+            self.sync_terminal_focus();
+        }
+    }
+
     fn execute_command(&mut self, command: Command) -> Task<Message> {
+        let remote = self
+            .remote_tabs
+            .active
+            .filter(|_| self.detached_focused_session().is_none());
+        if let Some(id) = remote {
+            if let Some(task) = self.command_on_remote_tab(id, &command) {
+                if self.palette.is_open() {
+                    self.palette.close();
+                    self.sync_terminal_focus();
+                }
+                return task;
+            }
+        }
         let file_target = self.palette.file_action_target().cloned();
         if self.palette.is_open() {
             self.palette.close();
@@ -17302,7 +17383,12 @@ impl OrbitApp {
             active: self.orchestrator.is_active(),
             phase,
             task: self.orchestrator.task.clone(),
-            queued: self.orchestrator.queued.clone(),
+            queued: self
+                .orchestrator
+                .queued
+                .iter()
+                .map(|q| q.text.clone())
+                .collect(),
         }
     }
 
@@ -17316,19 +17402,22 @@ impl OrbitApp {
         if self.orchestrator.phase == Phase::Review {
             return Err("Orquestrador aguardando revisão de plano no desktop.".to_string());
         }
-        if self.orchestrator.is_active() {
-            self.orchestrator.enqueue(task);
-            return Ok(());
-        }
-        let ws_info = workspace_id
+        let target = workspace_id
             .parse::<WorkspaceId>()
             .ok()
             .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
-            .map(|w| (w.cwd.clone(), w.name.clone(), w.linked_vaults.clone()));
-        if let Some((cwd, ws_name, linked)) = ws_info {
-            self.start_orchestrator_run_with_target(task.to_string(), None, cwd, ws_name, linked);
-        } else {
-            self.start_orchestrator_run(task.to_string(), None);
+            .map(|w| RunTarget {
+                cwd: w.cwd.clone(),
+                workspace_name: w.name.clone(),
+                vaults: w.linked_vaults.clone(),
+            })
+            .unwrap_or_else(|| self.active_run_target());
+        if self.orchestrator.is_active() {
+            self.orchestrator.enqueue(task, target);
+            return Ok(());
+        }
+        if !self.start_orchestrator_run(task.to_string(), None, target) {
+            return Err("Nenhum agente do Orquestrador instalado neste computador.".to_string());
         }
         Ok(())
     }
@@ -19448,7 +19537,7 @@ impl OrbitApp {
     fn run_remote_input_plan(
         &mut self,
         session_id: SessionId,
-        plan: crate::remote_input::Plan,
+        plan: orbit_host::remote_input::Plan,
     ) -> Task<Message> {
         self.write_to_pty(session_id, &plan.write);
         match plan.enter_after {
@@ -21215,6 +21304,8 @@ impl OrbitApp {
         line: Option<usize>,
         col: Option<usize>,
     ) -> Task<Message> {
+        // O arquivo pode ser a aba que já estava ativa atrás da aba de servidor.
+        self.remote_tabs.active = None;
         let path = dunce::canonicalize(&path).unwrap_or(path);
         let existing = self.active_tabs().and_then(|tabs| {
             tabs.file_ids().into_iter().find(|id| {
@@ -21563,29 +21654,32 @@ impl OrbitApp {
         }
     }
 
-    /// Dispara uma rodada do orquestrador (a mensagem nova ou a proxima da fila).
-    fn start_orchestrator_run(&mut self, task: String, planner_task: Option<String>) {
-        let cwd = self
-            .active_workspace()
-            .map(|w| w.cwd.clone())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let name = self
-            .active_workspace()
-            .map(|w| w.name.clone())
-            .unwrap_or_default();
-        let vaults = self.active_linked_vaults();
-        self.start_orchestrator_run_with_target(task, planner_task, cwd, name, vaults);
+    /// O projeto na tela, onde uma tarefa enviada agora deve rodar.
+    fn active_run_target(&self) -> RunTarget {
+        let workspace = self.active_workspace();
+        RunTarget {
+            cwd: workspace
+                .map(|w| w.cwd.clone())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from(".")),
+            workspace_name: workspace.map(|w| w.name.clone()).unwrap_or_default(),
+            vaults: self.active_linked_vaults(),
+        }
     }
 
-    fn start_orchestrator_run_with_target(
+    /// Dispara uma rodada do orquestrador (a mensagem nova ou a proxima da fila). `false`
+    /// quando nao ha CLI de agente para rodar.
+    fn start_orchestrator_run(
         &mut self,
         task: String,
         planner_task: Option<String>,
-        cwd: PathBuf,
-        workspace_name: String,
-        vaults: Vec<PathBuf>,
-    ) {
+        target: RunTarget,
+    ) -> bool {
+        let RunTarget {
+            cwd,
+            workspace_name,
+            vaults,
+        } = target;
         let providers = orchestrator_providers(&self.detected_agents);
         let active =
             resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
@@ -21616,7 +21710,9 @@ impl OrbitApp {
                     .start_with_context(cfg, task, p, providers),
                 None => self.orchestrator.start(cfg, task, providers),
             }
+            return true;
         }
+        false
     }
 
     /// Ponto unico de abertura de links: link suspeito ou nao-http pede

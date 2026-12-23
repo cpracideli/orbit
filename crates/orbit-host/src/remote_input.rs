@@ -4,7 +4,7 @@
 //! in Enter as pasted text: the Enter becomes a line break in the prompt instead of submitting
 //! it. The phone already sends the text and the Enter (`\r`) as two messages, but the relay and
 //! the mobile network can deliver both at once, and then they reach the PTY in one chunk. So the
-//! desktop makes sure the Enter is written on its own, a short while after the text.
+//! host (the desktop app or `orbit-server`) makes sure the Enter is written on its own, a short while after the text.
 //!
 //! Older phone builds sent `text\n` in a single message; the trailing newline is treated as
 //! Enter too, so they submit as well.

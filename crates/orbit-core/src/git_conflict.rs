@@ -331,4 +331,39 @@ mod tests {
         let text = "<<<<<<<< x\n<<<<<<<x\n";
         assert_eq!(parse_conflicts(text).conflict_count(), 0);
     }
+
+    #[test]
+    fn resolves_a_file_deleted_on_one_side() {
+        for ours in [true, false] {
+            let dir =
+                std::env::temp_dir().join(format!("orbit-side-{ours}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            if run_checked(&dir, &["init", "-q"]).is_err() {
+                return; // sem git no ambiente
+            }
+            let git = |args: &[&str]| run_checked(&dir, args).unwrap();
+            git(&["config", "user.name", "t"]);
+            git(&["config", "user.email", "t@x"]);
+            std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+            git(&["add", "a.txt"]);
+            git(&["commit", "-q", "-m", "init"]);
+            git(&["switch", "-q", "-c", "outra"]);
+            std::fs::write(dir.join("a.txt"), "a\nb\n").unwrap();
+            git(&["commit", "-q", "-am", "muda"]);
+            git(&["switch", "-q", "-"]);
+            git(&["rm", "-q", "a.txt"]);
+            git(&["commit", "-q", "-m", "apaga"]);
+            assert!(crate::git_history::merge(&dir, "outra").is_err());
+
+            crate::git_history::resolve_with_side(&dir, "a.txt", ours).unwrap();
+            // A minha versao apagou o arquivo; a deles o manteve com a mudanca.
+            assert_eq!(dir.join("a.txt").exists(), !ours);
+            let status = crate::git::read_status(&dir).unwrap();
+            assert_eq!(status.conflicted().count(), 0);
+            // Ja resolvido: nao mexe de novo.
+            assert!(crate::git_history::resolve_with_side(&dir, "a.txt", ours).is_err());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }

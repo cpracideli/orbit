@@ -823,7 +823,7 @@ pub fn commit_with(root: &Path, message: &str, amend: bool) -> Result<String, Gi
             tr("Escreva uma mensagem de commit").into(),
         ));
     };
-    let mut args = vec!["commit", "--quiet", "--cleanup=strip", "-F", "-"];
+    let mut args = vec!["commit", "--quiet", "--cleanup=whitespace", "-F", "-"];
     if amend {
         args.push("--amend");
     }
@@ -1146,8 +1146,25 @@ pub fn finish_in_progress(root: &Path, op: InProgress, abort: bool) -> Result<()
     }
 }
 
-/// Resolve um conflito ficando com um dos lados inteiro e preparando o arquivo.
+/// Resolve um conflito ficando com um dos lados inteiro e preparando o arquivo. Quando o lado
+/// escolhido apagou o arquivo, a escolha e apagar.
 pub fn resolve_with_side(root: &Path, path: &str, ours: bool) -> Result<(), GitError> {
+    let stage = if ours { "2" } else { "3" };
+    let output = run_checked(root, &["ls-files", "--unmerged", "-z", "--", path])?;
+    // Cada registro: `<modo> <hash> <estagio>\t<caminho>`.
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let mut stages = listing
+        .split('\0')
+        .filter_map(|r| r.split_once('\t')?.0.rsplit(' ').next())
+        .peekable();
+    if stages.peek().is_none() {
+        return Err(GitError::Failed(
+            tr("O arquivo mudou; atualize e tente de novo").into(),
+        ));
+    }
+    if !stages.any(|s| s == stage) {
+        return run_checked(root, &["rm", "--quiet", "--force", "--", path]).map(|_| ());
+    }
     let side = if ours { "--ours" } else { "--theirs" };
     run_checked(root, &["checkout", side, "--", path])?;
     run_checked(root, &["add", "--", path]).map(|_| ())
@@ -1168,25 +1185,35 @@ pub enum HunkAction {
 }
 
 /// Um diff cru de um arquivo dividido em cabecalho e trechos (cada um com sua linha `@@`).
+/// As linhas ficam em bytes, como o git as escreveu: o `\r` de arquivos com CRLF e textos em
+/// outra codificacao precisam voltar iguais no patch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawFileDiff {
-    pub header: Vec<String>,
-    pub hunks: Vec<Vec<String>>,
+    pub header: Vec<Vec<u8>>,
+    pub hunks: Vec<Vec<Vec<u8>>>,
 }
 
-pub fn split_raw_diff(raw: &str) -> RawFileDiff {
+pub fn split_raw_diff(raw: &[u8]) -> RawFileDiff {
     let mut header = Vec::new();
-    let mut hunks: Vec<Vec<String>> = Vec::new();
-    for line in raw.lines() {
-        if line.starts_with("@@") {
-            hunks.push(vec![line.to_string()]);
+    let mut hunks: Vec<Vec<Vec<u8>>> = Vec::new();
+    let body = raw.strip_suffix(b"\n").unwrap_or(raw);
+    for line in body.split(|b| *b == b'\n') {
+        if line.starts_with(b"@@") {
+            hunks.push(vec![line.to_vec()]);
         } else if let Some(h) = hunks.last_mut() {
-            h.push(line.to_string());
-        } else {
-            header.push(line.to_string());
+            h.push(line.to_vec());
+        } else if !line.is_empty() {
+            header.push(line.to_vec());
         }
     }
     RawFileDiff { header, hunks }
+}
+
+/// Texto da linha `@@` como a tela a mostra (sem o `\r` do contexto da funcao).
+fn hunk_title(hunk: &[Vec<u8>]) -> String {
+    let line = hunk.first().map(Vec::as_slice).unwrap_or_default();
+    let text = String::from_utf8_lossy(line);
+    text.strip_suffix('\r').unwrap_or(&text).to_string()
 }
 
 fn parse_hunk_range(part: &str) -> Option<(u32, u32)> {
@@ -1202,11 +1229,11 @@ fn parse_hunk_range(part: &str) -> Option<(u32, u32)> {
 /// `reverse` (aplicar ao contrario, para tirar do indice) os papeis se invertem.
 /// Devolve `None` quando nada escolhido muda o arquivo.
 pub fn select_hunk_lines(
-    hunk: &[String],
+    hunk: &[Vec<u8>],
     selected: &[usize],
     reverse: bool,
-) -> Option<Vec<String>> {
-    let header = hunk.first()?;
+) -> Option<Vec<Vec<u8>>> {
+    let header = hunk_title(hunk);
     let mut parts = header.split_whitespace();
     parts.next()?; // @@
     let (old_start, _) = parse_hunk_range(parts.next()?)?;
@@ -1217,16 +1244,16 @@ pub fn select_hunk_lines(
         .and_then(|rest| rest.split_once("@@").map(|(_, t)| t.to_string()))
         .unwrap_or_default();
 
-    let (drop_mark, keep_mark) = if reverse { ('-', '+') } else { ('+', '-') };
-    let mut body = Vec::new();
+    let (drop_mark, keep_mark) = if reverse { (b'-', b'+') } else { (b'+', b'-') };
+    let mut body: Vec<Vec<u8>> = Vec::new();
     let mut old_count = 0u32;
     let mut new_count = 0u32;
     let mut changed = false;
     let mut last_dropped = false;
     for (i, line) in hunk.iter().skip(1).enumerate() {
-        let mark = line.chars().next().unwrap_or(' ');
+        let mark = line.first().copied().unwrap_or(b' ');
         let chosen = selected.contains(&i);
-        if mark == '\\' {
+        if mark == b'\\' {
             if !last_dropped {
                 body.push(line.clone());
             }
@@ -1234,9 +1261,9 @@ pub fn select_hunk_lines(
         }
         last_dropped = false;
         match mark {
-            '+' | '-' if chosen => {
+            b'+' | b'-' if chosen => {
                 changed = true;
-                if mark == '+' {
+                if mark == b'+' {
                     new_count += 1;
                 } else {
                     old_count += 1;
@@ -1249,7 +1276,9 @@ pub fn select_hunk_lines(
             m if m == keep_mark => {
                 old_count += 1;
                 new_count += 1;
-                body.push(format!(" {}", &line[1..]));
+                let mut kept = line.clone();
+                kept[0] = b' ';
+                body.push(kept);
             }
             _ => {
                 old_count += 1;
@@ -1261,21 +1290,101 @@ pub fn select_hunk_lines(
     if !changed {
         return None;
     }
+    // Um lado que era vazio (arquivo novo ou apagado) comeca em 0; com linhas, comeca em 1.
+    let start = |start: u32, count: u32| if count > 0 { start.max(1) } else { start };
     let mut out = vec![format!(
-        "@@ -{old_start},{old_count} +{new_start},{new_count} @@{tail}"
-    )];
+        "@@ -{},{old_count} +{},{new_count} @@{tail}",
+        start(old_start, old_count),
+        start(new_start, new_count)
+    )
+    .into_bytes()];
     out.extend(body);
     Some(out)
 }
 
-fn read_raw_diff(root: &Path, path: &str, cached: bool) -> Result<RawFileDiff, GitError> {
-    let mut args = vec!["diff", "--no-color", "--no-ext-diff"];
+const DEV_NULL: &[u8] = b"/dev/null";
+
+/// Cabecalho de uma alteracao comum, com o mesmo nome dos dois lados, a partir do cabecalho
+/// de um arquivo novo, apagado ou renomeado. Serve para mudar so parte das linhas dele.
+fn plain_header(header: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    let name = |mark: &[u8]| header.iter().find_map(|l| l.strip_prefix(mark));
+    let (old, new) = (name(b"--- ")?, name(b"+++ ")?);
+    let file = if new == DEV_NULL { old } else { new };
+    let side = |letter: u8| {
+        // `a/nome`, ou `"a/nome"` quando o git poe aspas no caminho.
+        let mut name = file.to_vec();
+        let at = usize::from(name.first() == Some(&b'"'));
+        if let Some(b) = name.get_mut(at) {
+            *b = letter;
+        }
+        name
+    };
+    let (a, b) = (side(b'a'), side(b'b'));
+    // Nomes com espaco terminam com uma tabulacao em `---` e `+++`, mas nao em `diff --git`.
+    let bare = |n: &[u8]| n.strip_suffix(b"\t").unwrap_or(n).to_vec();
+    Some(vec![
+        [b"diff --git ".as_slice(), &bare(&a), b" ", &bare(&b)].concat(),
+        [b"--- ".as_slice(), &a].concat(),
+        [b"+++ ".as_slice(), &b].concat(),
+    ])
+}
+
+/// O cabecalho diz que o arquivo inteiro nasce ou some, mas o trecho escolhido deixa linhas.
+fn keeps_part_of_file(header: &[Vec<u8>], hunk: &[Vec<u8>], reverse: bool) -> bool {
+    let gone: &[u8] = if reverse { b"--- " } else { b"+++ " };
+    header
+        .iter()
+        .any(|l| l.strip_prefix(gone).is_some_and(|name| name == DEV_NULL))
+        && hunk.iter().skip(1).any(|l| l.first() == Some(&b' '))
+}
+
+/// Nome antigo de `path` quando a renomeacao esta preparada.
+fn staged_rename_origin(root: &Path, path: &str) -> Result<Option<String>, GitError> {
+    let output = run_checked(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--no-color",
+            "--no-ext-diff",
+            "--name-status",
+            "-z",
+            "-M",
+            "--diff-filter=R",
+        ],
+    )?;
+    Ok(parse_name_status(&output.stdout, usize::MAX)
+        .files
+        .into_iter()
+        .find(|f| f.path == path)
+        .and_then(|f| f.orig_path))
+}
+
+fn read_raw_diff(
+    root: &Path,
+    path: &str,
+    orig_path: Option<&str>,
+    cached: bool,
+) -> Result<RawFileDiff, GitError> {
+    // Prefixos fixos: `diff.noprefix` e `diff.mnemonicPrefix` do usuario mudariam o patch.
+    let mut args = vec![
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ];
     if cached {
         args.push("--cached");
     }
-    args.extend(["--", path]);
+    if orig_path.is_some() {
+        args.push("-M");
+    }
+    args.push("--");
+    args.extend(orig_path);
+    args.push(path);
     let output = run_checked(root, &args)?;
-    Ok(split_raw_diff(&String::from_utf8_lossy(&output.stdout)))
+    Ok(split_raw_diff(&output.stdout))
 }
 
 /// Aplica (prepara, tira do indice ou descarta) o trecho de `path` que comeca com
@@ -1289,12 +1398,14 @@ pub fn apply_hunk(
     action: HunkAction,
 ) -> Result<(), GitError> {
     let cached = action == HunkAction::Unstage;
-    let raw = read_raw_diff(root, path, cached)?;
-    let Some(hunk) = raw
-        .hunks
-        .iter()
-        .find(|h| h.first().map(String::as_str) == Some(hunk_header))
-    else {
+    // A tela mostra um arquivo renomeado contra o nome antigo; os trechos vem do mesmo diff.
+    let orig = if cached {
+        staged_rename_origin(root, path)?
+    } else {
+        None
+    };
+    let raw = read_raw_diff(root, path, orig.as_deref(), cached)?;
+    let Some(hunk) = raw.hunks.iter().find(|h| hunk_title(h) == hunk_header) else {
         return Err(GitError::Failed(
             tr("O arquivo mudou; atualize e tente de novo").into(),
         ));
@@ -1305,10 +1416,16 @@ pub fn apply_hunk(
             .ok_or_else(|| GitError::Failed(tr("Escolha ao menos uma linha alterada").into()))?,
         None => hunk.clone(),
     };
-    let mut patch = raw.header.join("\n");
-    patch.push('\n');
-    patch.push_str(&hunk.join("\n"));
-    patch.push('\n');
+    let header = if orig.is_some() || keeps_part_of_file(&raw.header, &hunk, reverse) {
+        plain_header(&raw.header).unwrap_or(raw.header)
+    } else {
+        raw.header
+    };
+    let mut patch = Vec::new();
+    for line in header.iter().chain(&hunk) {
+        patch.extend_from_slice(line);
+        patch.push(b'\n');
+    }
 
     let mut args = vec!["apply", "--whitespace=nowarn", "--recount"];
     match action {
@@ -1317,7 +1434,7 @@ pub fn apply_hunk(
         HunkAction::Discard => args.push("--reverse"),
     }
     args.push("-");
-    let output = run_with_stdin(root, &args, patch.as_bytes())?;
+    let output = run_with_stdin(root, &args, &patch)?;
     if output.status.success() {
         Ok(())
     } else {
@@ -1488,17 +1605,17 @@ mod tests {
         assert_eq!(parse_track("gone"), (0, 0, true));
     }
 
-    fn hunk(lines: &[&str]) -> Vec<String> {
-        lines.iter().map(|l| l.to_string()).collect()
+    fn hunk(lines: &[&str]) -> Vec<Vec<u8>> {
+        lines.iter().map(|l| l.as_bytes().to_vec()).collect()
     }
 
     #[test]
     fn splits_raw_diff_into_header_and_hunks() {
         let raw = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n@@ -10 +10 @@ fn\n-d\n+e\n";
-        let d = split_raw_diff(raw);
+        let d = split_raw_diff(raw.as_bytes());
         assert_eq!(d.header.len(), 4);
         assert_eq!(d.hunks.len(), 2);
-        assert_eq!(d.hunks[1][0], "@@ -10 +10 @@ fn");
+        assert_eq!(hunk_title(&d.hunks[1]), "@@ -10 +10 @@ fn");
     }
 
     #[test]
@@ -1554,38 +1671,43 @@ mod tests {
             .replace("linha 28\n", "linha vinte e oito\n");
         std::fs::write(dir.join("f.txt"), changed).unwrap();
 
-        let raw = read_raw_diff(&dir, "f.txt", false).unwrap();
+        let raw = read_raw_diff(&dir, "f.txt", None, false).unwrap();
         assert_eq!(raw.hunks.len(), 2);
-        let first = raw.hunks[0][0].clone();
+        let first = hunk_title(&raw.hunks[0]);
         apply_hunk(&dir, "f.txt", &first, None, HunkAction::Stage).unwrap();
-        let staged = read_raw_diff(&dir, "f.txt", true).unwrap();
+        let staged = read_raw_diff(&dir, "f.txt", None, true).unwrap();
         assert_eq!(staged.hunks.len(), 1);
-        let unstaged = read_raw_diff(&dir, "f.txt", false).unwrap();
+        let unstaged = read_raw_diff(&dir, "f.txt", None, false).unwrap();
         assert_eq!(unstaged.hunks.len(), 1);
 
-        let staged_header = staged.hunks[0][0].clone();
+        let staged_header = hunk_title(&staged.hunks[0]);
         apply_hunk(&dir, "f.txt", &staged_header, None, HunkAction::Unstage).unwrap();
-        assert!(read_raw_diff(&dir, "f.txt", true).unwrap().hunks.is_empty());
+        assert!(read_raw_diff(&dir, "f.txt", None, true)
+            .unwrap()
+            .hunks
+            .is_empty());
 
         // Uma linha so: preparar so a adicao do segundo trecho.
-        let raw = read_raw_diff(&dir, "f.txt", false).unwrap();
+        let raw = read_raw_diff(&dir, "f.txt", None, false).unwrap();
         let second = raw.hunks[1].clone();
         let plus = second
             .iter()
             .skip(1)
-            .position(|l| l.starts_with('+'))
+            .position(|l| l.starts_with(b"+"))
             .unwrap();
-        apply_hunk(&dir, "f.txt", &second[0], Some(&[plus]), HunkAction::Stage).unwrap();
-        let staged = read_raw_diff(&dir, "f.txt", true).unwrap();
+        let title = hunk_title(&second);
+        apply_hunk(&dir, "f.txt", &title, Some(&[plus]), HunkAction::Stage).unwrap();
+        let staged = read_raw_diff(&dir, "f.txt", None, true).unwrap();
         assert_eq!(staged.hunks.len(), 1);
-        assert!(staged.hunks[0].iter().all(|l| !l.starts_with('-')));
+        assert!(staged.hunks[0].iter().all(|l| !l.starts_with(b"-")));
 
         // Trecho que nao existe mais.
         assert!(apply_hunk(&dir, "f.txt", "@@ -99 +99 @@", None, HunkAction::Stage).is_err());
 
         // Descartar o primeiro trecho restaura a linha 2.
-        let raw = read_raw_diff(&dir, "f.txt", false).unwrap();
-        apply_hunk(&dir, "f.txt", &raw.hunks[0][0], None, HunkAction::Discard).unwrap();
+        let raw = read_raw_diff(&dir, "f.txt", None, false).unwrap();
+        let title = hunk_title(&raw.hunks[0]);
+        apply_hunk(&dir, "f.txt", &title, None, HunkAction::Discard).unwrap();
         let now = std::fs::read_to_string(dir.join("f.txt")).unwrap();
         assert!(now.contains("linha 2\n"));
 
@@ -1628,6 +1750,119 @@ mod tests {
         assert_eq!(in_progress(&dir), Some(InProgress::Merge));
         finish_in_progress(&dir, InProgress::Merge, true).unwrap();
         assert_eq!(in_progress(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Repositorio de teste com um commit, ou `None` sem git no ambiente.
+    fn test_repo(name: &str, file: &str, content: &[u8]) -> Option<std::path::PathBuf> {
+        let dir = std::env::temp_dir().join(format!("orbit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run_checked(&dir, &["init", "-q"]).ok()?;
+        for (key, value) in [
+            ("user.name", "t"),
+            ("user.email", "t@x"),
+            ("core.autocrlf", "false"),
+        ] {
+            run_checked(&dir, &["config", key, value]).unwrap();
+        }
+        std::fs::write(dir.join(file), content).unwrap();
+        run_checked(&dir, &["add", "--", file]).unwrap();
+        run_checked(&dir, &["commit", "-q", "-m", "init"]).unwrap();
+        Some(dir)
+    }
+
+    /// O trecho unico que a tela mostra para `path`.
+    fn shown_hunk(
+        dir: &Path,
+        path: &str,
+        orig: Option<&str>,
+        side: crate::git::DiffSide,
+    ) -> String {
+        let diff = crate::git::read_diff(dir, path, orig, side).unwrap();
+        diff.lines
+            .iter()
+            .find(|l| l.kind == crate::git::DiffLineKind::Hunk)
+            .unwrap()
+            .text
+            .clone()
+    }
+
+    fn indexed(dir: &Path, path: &str) -> Vec<u8> {
+        run_checked(dir, &["show", &format!(":{path}")])
+            .unwrap()
+            .stdout
+    }
+
+    #[test]
+    fn stages_hunks_of_crlf_and_latin1_files() {
+        use crate::git::DiffSide;
+        let before = b"um\r\ncaf\xe9\r\ntres\r\n";
+        let after = b"um\r\ncaf\xe9 com leite\r\ntres\r\n";
+        let Some(dir) = test_repo("hunk-crlf", "a b.txt", before) else {
+            return;
+        };
+        std::fs::write(dir.join("a b.txt"), after).unwrap();
+        let title = shown_hunk(&dir, "a b.txt", None, DiffSide::Unstaged);
+        apply_hunk(&dir, "a b.txt", &title, None, HunkAction::Stage).unwrap();
+        assert_eq!(indexed(&dir, "a b.txt"), after);
+        let title = shown_hunk(&dir, "a b.txt", None, DiffSide::Staged);
+        apply_hunk(&dir, "a b.txt", &title, None, HunkAction::Unstage).unwrap();
+        assert_eq!(indexed(&dir, "a b.txt"), before);
+        let title = shown_hunk(&dir, "a b.txt", None, DiffSide::Unstaged);
+        apply_hunk(&dir, "a b.txt", &title, None, HunkAction::Discard).unwrap();
+        assert_eq!(std::fs::read(dir.join("a b.txt")).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moves_single_lines_of_new_and_deleted_files() {
+        use crate::git::DiffSide;
+        let Some(dir) = test_repo("hunk-new", "velho.txt", b"a\nb\nc\n") else {
+            return;
+        };
+        // Arquivo novo preparado: tira so a linha do meio.
+        std::fs::write(dir.join("meu novo.txt"), "a\nb\nc\n").unwrap();
+        run_checked(&dir, &["add", "--", "meu novo.txt"]).unwrap();
+        let title = shown_hunk(&dir, "meu novo.txt", None, DiffSide::Staged);
+        apply_hunk(
+            &dir,
+            "meu novo.txt",
+            &title,
+            Some(&[1]),
+            HunkAction::Unstage,
+        )
+        .unwrap();
+        assert_eq!(indexed(&dir, "meu novo.txt"), b"a\nc\n");
+        // O trecho inteiro ainda tira o arquivo do indice.
+        let title = shown_hunk(&dir, "meu novo.txt", None, DiffSide::Staged);
+        apply_hunk(&dir, "meu novo.txt", &title, None, HunkAction::Unstage).unwrap();
+        assert!(run_checked(&dir, &["show", ":meu novo.txt"]).is_err());
+
+        // Arquivo apagado: prepara so a remocao da linha do meio.
+        std::fs::remove_file(dir.join("velho.txt")).unwrap();
+        let title = shown_hunk(&dir, "velho.txt", None, DiffSide::Unstaged);
+        apply_hunk(&dir, "velho.txt", &title, Some(&[1]), HunkAction::Stage).unwrap();
+        assert_eq!(indexed(&dir, "velho.txt"), b"a\nc\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unstages_a_hunk_of_a_renamed_file() {
+        use crate::git::DiffSide;
+        let body: String = (1..=30).map(|i| format!("linha {i}\n")).collect();
+        let Some(dir) = test_repo("hunk-rename", "antes.txt", body.as_bytes()) else {
+            return;
+        };
+        run_checked(&dir, &["mv", "antes.txt", "depois.txt"]).unwrap();
+        let changed = body.replace("linha 10\n", "linha dez\n");
+        std::fs::write(dir.join("depois.txt"), changed).unwrap();
+        run_checked(&dir, &["add", "-A"]).unwrap();
+        let title = shown_hunk(&dir, "depois.txt", Some("antes.txt"), DiffSide::Staged);
+        apply_hunk(&dir, "depois.txt", &title, None, HunkAction::Unstage).unwrap();
+        // A renomeacao continua preparada; so o texto sai.
+        assert_eq!(indexed(&dir, "depois.txt"), body.as_bytes());
+        assert!(run_checked(&dir, &["show", ":antes.txt"]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

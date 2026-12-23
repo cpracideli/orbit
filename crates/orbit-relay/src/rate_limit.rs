@@ -1,5 +1,7 @@
 //! Per-connection token bucket rate limiter.
 
+use std::time::Duration;
+
 use tokio::time::Instant;
 
 /// Simple token bucket rate limiter enforcing a sustained `rate_per_sec` with
@@ -37,13 +39,40 @@ impl TokenBucket {
         self.try_consume_at(Instant::now())
     }
 
-    /// Attempts to consume one token at an explicit timestamp (for testing).
-    pub fn try_consume_at(&mut self, now: Instant) -> bool {
+    /// How long to wait until a token is available (zero when one already is).
+    pub fn delay(&mut self) -> Duration {
+        self.delay_at(Instant::now())
+    }
+
+    /// [`Self::delay`] at an explicit timestamp (for testing).
+    pub fn delay_at(&mut self, now: Instant) -> Duration {
+        self.refill(now);
+        if self.tokens >= 1.0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs_f64((1.0 - self.tokens) / self.refill_per_sec)
+        }
+    }
+
+    /// Consumes one token, going at most one token into debt. Call it for a message
+    /// that was already read after waiting for [`Self::delay`]: rounding in the timer
+    /// may leave the bucket a hair short, and that message must not be lost.
+    pub fn consume(&mut self) {
+        self.refill(Instant::now());
+        self.tokens = (self.tokens - 1.0).max(-1.0);
+    }
+
+    fn refill(&mut self, now: Instant) {
         if now > self.last_refill {
             let elapsed = now.duration_since(self.last_refill).as_secs_f64();
             self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
             self.last_refill = now;
         }
+    }
+
+    /// Attempts to consume one token at an explicit timestamp (for testing).
+    pub fn try_consume_at(&mut self, now: Instant) -> bool {
+        self.refill(now);
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
             true
@@ -55,9 +84,22 @@ impl TokenBucket {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
+
+    #[test]
+    fn delay_is_zero_with_tokens_and_covers_the_missing_part_without() {
+        let t0 = Instant::now();
+        let mut bucket = TokenBucket::with_capacity(10, 1, t0);
+        assert_eq!(bucket.delay_at(t0), Duration::ZERO);
+        assert!(bucket.try_consume_at(t0));
+
+        let wait = bucket.delay_at(t0);
+        assert!(wait > Duration::from_millis(99) && wait < Duration::from_millis(101));
+        let later = t0 + Duration::from_millis(60);
+        let wait = bucket.delay_at(later);
+        assert!(wait > Duration::from_millis(39) && wait < Duration::from_millis(41));
+        assert_eq!(bucket.delay_at(later + wait * 2), Duration::ZERO);
+    }
 
     #[test]
     fn token_bucket_limits_burst_and_refills_over_time() {

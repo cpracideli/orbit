@@ -868,11 +868,36 @@ pub fn advisor_call_index(id: &str) -> Option<usize> {
     id.strip_prefix(ADVISOR_NODE_PREFIX)?.parse().ok()
 }
 
+/// Projeto em que uma rodada trabalha.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunTarget {
+    pub cwd: PathBuf,
+    pub workspace_name: String,
+    pub vaults: Vec<PathBuf>,
+}
+
+/// Mensagem na fila, com o projeto em que estava quem a enviou: ela pode rodar bem depois,
+/// com outro projeto na tela.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedTask {
+    pub text: String,
+    pub target: RunTarget,
+}
+
+/// Próxima mensagem da fila, pronta para virar uma rodada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Followup {
+    pub task: String,
+    /// Texto do planejador: o pedido, com o contexto da rodada anterior quando é do mesmo projeto.
+    pub planner_task: String,
+    pub target: RunTarget,
+}
+
 /// All orchestrator state owned by the app.
 pub struct OrchestratorState {
     pub task_input: String,
     /// Mensagens enviadas com o orquestrador ocupado; rodam em ordem ao terminar.
-    pub queued: Vec<String>,
+    pub queued: Vec<QueuedTask>,
     pub task: String,
     pub phase: Phase,
     pub plan: Option<Plan>,
@@ -1366,28 +1391,39 @@ impl OrchestratorState {
     }
 
     /// Guarda uma mensagem enviada com o orquestrador ocupado.
-    pub fn enqueue(&mut self, message: &str) {
-        let message = message.trim();
-        if !message.is_empty() {
-            self.queued.push(message.to_string());
+    pub fn enqueue(&mut self, message: &str, target: RunTarget) {
+        let text = message.trim().to_string();
+        if !text.is_empty() {
+            self.queued.push(QueuedTask { text, target });
         }
     }
 
-    /// Tira a proxima mensagem da fila quando a rodada terminou bem. Devolve o pedido
-    /// mostrado e o texto do planejador, que inclui o pedido anterior e o resumo.
-    pub fn take_next_followup(&mut self) -> Option<(String, String)> {
+    /// Tira a proxima mensagem da fila quando a rodada terminou bem.
+    pub fn take_next_followup(&mut self) -> Option<Followup> {
         if self.phase != Phase::Finished || self.queued.is_empty() || self.viewing.is_some() {
             return None;
         }
-        let next = self.queued.remove(0);
+        let QueuedTask { text: next, target } = self.queued.remove(0);
+        if self.cfg.as_ref().is_some_and(|cfg| cfg.cwd != target.cwd) {
+            // Outro projeto: o que a rodada anterior fez nao diz respeito a este pedido.
+            return Some(Followup {
+                task: next.clone(),
+                planner_task: next,
+                target,
+            });
+        }
         let summary = self.summary.as_deref().unwrap_or("").trim();
         let summary: String = summary.chars().take(FOLLOWUP_CONTEXT_CHARS).collect();
-        let planner = format!(
+        let planner_task = format!(
             "Contexto: pedido anterior do usuario:\n{}\n\nResultado da rodada anterior:\n{summary}\n\n\
              Novo pedido do usuario (continue a partir do que ja foi feito):\n{next}",
             self.task
         );
-        Some((next, planner))
+        Some(Followup {
+            task: next,
+            planner_task,
+            target,
+        })
     }
 
     /// Run the current plan again from scratch.
@@ -3718,23 +3754,56 @@ mod tests {
         }
     }
 
+    fn target(cwd: &str) -> RunTarget {
+        RunTarget {
+            cwd: PathBuf::from(cwd),
+            workspace_name: "projeto".into(),
+            vaults: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_queued_message_runs_in_the_project_it_was_sent_from() {
+        let mut st = OrchestratorState {
+            task: "primeira".into(),
+            phase: Phase::Finished,
+            cfg: Some(RunnerConfig {
+                cwd: PathBuf::from("/api"),
+                ..fake_cfg("true", Path::new("plano.json"))
+            }),
+            ..Default::default()
+        };
+        st.enqueue("no mesmo projeto", target("/api"));
+        st.enqueue("em outro projeto", target("/site"));
+        let same = st.take_next_followup().expect("follow-up");
+        assert_eq!(same.target.cwd, PathBuf::from("/api"));
+        assert!(same.planner_task.contains("primeira"));
+        // O contexto do projeto anterior não vai junto.
+        let other = st.take_next_followup().expect("follow-up");
+        assert_eq!(other.target.cwd, PathBuf::from("/site"));
+        assert_eq!(other.planner_task, "em outro projeto");
+    }
+
     #[test]
     fn queued_messages_wait_for_a_finished_run_and_carry_its_context() {
         let mut st = OrchestratorState {
             task: "primeira".into(),
             ..Default::default()
         };
-        st.enqueue("  segunda  ");
-        st.enqueue("   ");
-        assert_eq!(st.queued, vec!["segunda".to_string()]);
+        st.enqueue("  segunda  ", target("/projeto"));
+        st.enqueue("   ", target("/projeto"));
+        assert_eq!(st.queued.len(), 1);
+        assert_eq!(st.queued[0].text, "segunda");
 
         st.phase = Phase::Running;
         assert!(st.take_next_followup().is_none());
 
         st.phase = Phase::Finished;
         st.summary = Some("resumo da primeira".into());
-        let (shown, planner) = st.take_next_followup().expect("follow-up");
-        assert_eq!(shown, "segunda");
+        let next = st.take_next_followup().expect("follow-up");
+        let planner = next.planner_task;
+        assert_eq!(next.task, "segunda");
+        assert_eq!(next.target, target("/projeto"));
         assert!(planner.contains("primeira") && planner.contains("resumo da primeira"));
         assert!(planner.ends_with("segunda"));
         assert!(st.queued.is_empty());
@@ -3747,10 +3816,10 @@ mod tests {
             phase: Phase::Running,
             ..Default::default()
         };
-        st.enqueue("outra");
+        st.enqueue("outra", target("/projeto"));
         st.stop();
         assert!(st.queued.is_empty());
-        st.enqueue("mais uma");
+        st.enqueue("mais uma", target("/projeto"));
         st.reset();
         assert!(st.queued.is_empty());
     }

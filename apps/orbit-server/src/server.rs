@@ -20,13 +20,17 @@ use orbit_core::{AgentKind, SessionId, SessionKind, WorkspaceId};
 use orbit_host::remote::{
     dispatch_or_passthrough, DispatchOutcome, HostBackend, RemoteProtocolState,
 };
+use orbit_host::remote_input::{Plan, RemoteInputPacer};
 use orbit_host::spec::{builtin_agent_spec, shell_spec, BuiltinAgentLaunch};
 use orbit_host::SessionHost;
 use orbit_pty::PtyEvent;
-use orbit_remote_client::{DesktopEvent, DesktopHandle, DesktopIdentity, PairedDevice, PushReason};
+use orbit_remote_client::{
+    ClientError, DesktopEvent, DesktopHandle, DesktopIdentity, PairedDevice, PushReason,
+};
 use orbit_term::{GridSize, TermEvent, TerminalEmulator};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::config::ServerConfig;
@@ -42,6 +46,10 @@ const SNAPSHOT_HISTORY: usize = 200;
 const MAX_BACKOFF_SECS: u64 = 30;
 const DRAIN_INTERVAL_MS: u64 = 25;
 const PERSIST_INTERVAL_SECS: u64 = 30;
+/// Um agente recem aberto recebe o pedido quando ja desenhou a tela e ficou quieto; depois do
+/// limite recebe de qualquer jeito, para o pedido nao se perder.
+const PROMPT_MIN_WAIT: Duration = Duration::from_secs(2);
+const PROMPT_MAX_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 struct ServerSession {
@@ -62,6 +70,9 @@ struct ServerWorkspace {
     path: PathBuf,
     linked_vaults: Vec<PathBuf>,
     sessions: Vec<ServerSession>,
+    /// Sessoes que nao abriram neste boot (agente fora do PATH, por exemplo). Continuam em
+    /// `sessions.json` para o proximo.
+    unrestored: Vec<PersistedSession>,
 }
 
 struct RuntimeCore {
@@ -74,7 +85,13 @@ struct RuntimeCore {
     emulators: HashMap<SessionId, TerminalEmulator>,
     trackers: HashMap<SessionId, orbit_core::AgentStateMachine>,
     workspaces: Vec<ServerWorkspace>,
+    /// Workspaces cuja pasta nao estava la no boot (disco ainda nao montado, por exemplo).
+    unavailable: Vec<PersistedWorkspace>,
     proto: RemoteProtocolState,
+    /// Separa o Enter do texto: os agentes tratam os dois juntos como texto colado.
+    pacer: RemoteInputPacer<SessionId>,
+    enter_due: HashMap<SessionId, Instant>,
+    pending_prompts: HashMap<SessionId, (String, Instant)>,
     detected_agents: Vec<DetectedAgent>,
     pushed_status: HashMap<String, RemoteAgentStatus>,
     session_counter: usize,
@@ -99,7 +116,11 @@ impl RuntimeCore {
             emulators: HashMap::new(),
             trackers: HashMap::new(),
             workspaces: Vec::new(),
+            unavailable: Vec::new(),
             proto: RemoteProtocolState::new(),
+            pacer: RemoteInputPacer::default(),
+            enter_due: HashMap::new(),
+            pending_prompts: HashMap::new(),
             detected_agents,
             pushed_status: HashMap::new(),
             session_counter: 0,
@@ -114,6 +135,8 @@ impl RuntimeCore {
         let persisted = load_sessions(&self.state_dir);
         for pws in persisted.workspaces {
             if !pws.path.is_dir() {
+                warn!(path = %pws.path.display(), "pasta do workspace indisponivel; mantido para o proximo inicio");
+                self.unavailable.push(pws);
                 continue;
             }
             let ws = ServerWorkspace {
@@ -122,11 +145,12 @@ impl RuntimeCore {
                 path: pws.path,
                 linked_vaults: pws.linked_vaults,
                 sessions: Vec::new(),
+                unrestored: Vec::new(),
             };
             self.workspaces.push(ws);
             for ps in pws.sessions {
                 let cwd = if ps.cwd.is_dir() {
-                    ps.cwd
+                    ps.cwd.clone()
                 } else {
                     self.workspaces
                         .iter()
@@ -136,33 +160,35 @@ impl RuntimeCore {
                 };
                 let size = (ps.cols.clamp(20, 500), ps.rows.clamp(5, 200));
                 let restored_ansi = load_scrollback(&self.state_dir, ps.id);
-                let ok = match (ps.kind, ps.agent_kind) {
-                    (SessionKind::Agent, Some(kind)) => self
-                        .spawn_agent_session(
-                            pws.id,
-                            ps.id,
-                            ps.title.clone(),
-                            kind,
-                            LaunchMode::Restore,
-                            ps.skip_permissions,
-                            cwd,
-                            size,
-                            restored_ansi.as_deref(),
-                        )
-                        .is_ok(),
-                    _ => self
-                        .spawn_shell_session(
-                            pws.id,
-                            ps.id,
-                            ps.title.clone(),
-                            cwd,
-                            size,
-                            restored_ansi.as_deref(),
-                        )
-                        .is_ok(),
+                let opened = match (ps.kind, ps.agent_kind) {
+                    (SessionKind::Agent, Some(kind)) => self.spawn_agent_session(
+                        pws.id,
+                        ps.id,
+                        ps.title.clone(),
+                        kind,
+                        LaunchMode::Restore,
+                        ps.skip_permissions,
+                        cwd,
+                        size,
+                        restored_ansi.as_deref(),
+                    ),
+                    _ => self.spawn_shell_session(
+                        pws.id,
+                        ps.id,
+                        ps.title.clone(),
+                        cwd,
+                        size,
+                        restored_ansi.as_deref(),
+                    ),
                 };
-                if ok {
-                    self.session_counter += 1;
+                match opened {
+                    Ok(()) => self.session_counter += 1,
+                    Err(err) => {
+                        warn!(session = %ps.id, %err, "sessao nao restaurada; mantida para o proximo inicio");
+                        if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == pws.id) {
+                            ws.unrestored.push(ps);
+                        }
+                    }
                 }
             }
         }
@@ -185,6 +211,7 @@ impl RuntimeCore {
                     path: wcfg.path,
                     linked_vaults: wcfg.linked_vaults,
                     sessions: Vec::new(),
+                    unrestored: Vec::new(),
                 });
                 self.dirty = true;
             }
@@ -373,8 +400,10 @@ impl RuntimeCore {
                                 rows,
                             }
                         })
+                        .chain(w.unrestored.iter().cloned())
                         .collect(),
                 })
+                .chain(self.unavailable.iter().cloned())
                 .collect(),
         };
         if let Err(err) = save_sessions(&self.state_dir, &persisted) {
@@ -385,13 +414,126 @@ impl RuntimeCore {
             .iter()
             .filter_map(|(&id, emu)| emu.scrollback_ansi(DEFAULT_SCROLLBACK).map(|s| (id, s)))
             .collect();
-        let keep: Vec<SessionId> = self.emulators.keys().copied().collect();
+        let keep: Vec<SessionId> = persisted
+            .workspaces
+            .iter()
+            .flat_map(|w| w.sessions.iter().map(|s| s.id))
+            .collect();
         save_scrollbacks(&self.state_dir, &scrollbacks, &keep);
         self.dirty = false;
     }
 
+    fn workspace_summaries(&self) -> Vec<RemoteWorkspaceSummary> {
+        self.workspaces
+            .iter()
+            .map(|w| RemoteWorkspaceSummary {
+                id: w.id.to_string(),
+                name: w.name.clone(),
+                path: w.path.display().to_string(),
+                sessions: w
+                    .sessions
+                    .iter()
+                    .map(|s| RemoteSessionSummary {
+                        id: s.id.to_string(),
+                        title: s.title.clone(),
+                        kind: RemoteSessionKind::from(s.kind),
+                        status: self
+                            .trackers
+                            .get(&s.id)
+                            .map(|t| RemoteAgentStatus::from(t.status()))
+                            .unwrap_or_else(|| {
+                                if self.host.contains(s.id) {
+                                    RemoteAgentStatus::Idle
+                                } else {
+                                    RemoteAgentStatus::Done
+                                }
+                            }),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Escreve agora o que o pacer liberou e agenda o Enter que ficou para depois.
+    fn run_input_plan(&mut self, sid: SessionId, plan: Plan) {
+        if !plan.write.is_empty() {
+            let _ = self.host.write(sid, &plan.write);
+        }
+        match plan.enter_after {
+            Some(wait) => {
+                self.enter_due.insert(sid, Instant::now() + wait);
+            }
+            None => {
+                self.enter_due.remove(&sid);
+            }
+        }
+    }
+
+    /// Entrada de texto numa sessao. Num agente, o Enter final vai sozinho, logo depois.
+    fn write_input(&mut self, sid: SessionId, data: &str) {
+        let Some(tracker) = self.trackers.get_mut(&sid) else {
+            let _ = self.host.write(sid, data.as_bytes());
+            return;
+        };
+        tracker.on_user_input();
+        let plan = self.pacer.input(sid, data, Instant::now());
+        // Com um Enter ainda na espera o pacer guarda o texto e nao pede outro prazo.
+        if plan != Plan::default() {
+            self.run_input_plan(sid, plan);
+        }
+    }
+
+    fn flush_due_input(&mut self, now: Instant) {
+        let due: Vec<SessionId> = self
+            .enter_due
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(sid, _)| *sid)
+            .collect();
+        for sid in due {
+            let plan = self.pacer.enter_due(sid, now);
+            self.run_input_plan(sid, plan);
+        }
+        let ready: Vec<SessionId> = self
+            .pending_prompts
+            .iter()
+            .filter(|(sid, (_, queued_at))| {
+                let waited = now.saturating_duration_since(*queued_at);
+                let quiet = self
+                    .trackers
+                    .get(sid)
+                    .is_none_or(|t| t.status() != orbit_core::AgentStatus::Running);
+                (waited >= PROMPT_MIN_WAIT && quiet) || waited >= PROMPT_MAX_WAIT
+            })
+            .map(|(sid, _)| *sid)
+            .collect();
+        for sid in ready {
+            if let Some((prompt, _)) = self.pending_prompts.remove(&sid) {
+                // Colado de uma vez: as quebras de linha do pedido nao enviam antes da hora.
+                self.write_input(sid, &format!("\x1b[200~{prompt}\x1b[201~\r"));
+            }
+        }
+    }
+
+    /// Esquece uma sessao encerrada, com o PTY e a tela.
+    fn forget_session(&mut self, sid: SessionId) {
+        self.host.close(sid);
+        self.emulators.remove(&sid);
+        self.trackers.remove(&sid);
+        self.pacer.forget(sid);
+        self.enter_due.remove(&sid);
+        self.pending_prompts.remove(&sid);
+        self.pushed_status.remove(&sid.to_string());
+        for ws in &mut self.workspaces {
+            ws.sessions.retain(|s| s.id != sid);
+        }
+        self.dirty = true;
+    }
+
     fn drain_ptys(&mut self) -> (Vec<(String, RemoteMessage)>, Vec<PushReason>) {
         let now = Utc::now();
+        self.flush_due_input(Instant::now());
+        let mut ended_shells = Vec::new();
         let mut outbound = Vec::new();
         let mut pushes = Vec::new();
         for (sid, events) in self.host.drain() {
@@ -422,11 +564,32 @@ impl RuntimeCore {
                     PtyEvent::Exited => {
                         if let Some(tracker) = self.trackers.get_mut(&sid) {
                             tracker.on_exit();
+                        } else {
+                            ended_shells.push(sid);
                         }
                     }
                     _ => {}
                 }
             }
+        }
+        // O shell saiu (`exit`): sem isto a sessao ficava na lista como ativa, contava no
+        // limite e voltava aberta no proximo inicio.
+        if !ended_shells.is_empty() {
+            for sid in ended_shells {
+                self.forget_session(sid);
+                self.proto.remove_session(&sid.to_string());
+                self.access_log
+                    .record("shell_exit", &format!("session={sid}"));
+            }
+            let workspaces = self.workspace_summaries();
+            outbound.extend(self.proto.connected_devices().iter().map(|device| {
+                (
+                    device.clone(),
+                    RemoteMessage::Workspaces {
+                        workspaces: workspaces.clone(),
+                    },
+                )
+            }));
         }
         // Tick dos trackers de agentes para detectar WaitingInput e enviar push/AgentStatus.
         let sids: Vec<SessionId> = self.trackers.keys().copied().collect();
@@ -485,36 +648,7 @@ impl HostBackend for ServerBackend<'_> {
     }
 
     fn workspaces(&self) -> Vec<RemoteWorkspaceSummary> {
-        self.core
-            .workspaces
-            .iter()
-            .map(|w| RemoteWorkspaceSummary {
-                id: w.id.to_string(),
-                name: w.name.clone(),
-                path: w.path.display().to_string(),
-                sessions: w
-                    .sessions
-                    .iter()
-                    .map(|s| RemoteSessionSummary {
-                        id: s.id.to_string(),
-                        title: s.title.clone(),
-                        kind: RemoteSessionKind::from(s.kind),
-                        status: self
-                            .core
-                            .trackers
-                            .get(&s.id)
-                            .map(|t| RemoteAgentStatus::from(t.status()))
-                            .unwrap_or_else(|| {
-                                if self.core.host.contains(s.id) {
-                                    RemoteAgentStatus::Idle
-                                } else {
-                                    RemoteAgentStatus::Done
-                                }
-                            }),
-                    })
-                    .collect(),
-            })
-            .collect()
+        self.core.workspace_summaries()
     }
 
     fn session_running(&self, id: SessionId) -> bool {
@@ -538,10 +672,7 @@ impl HostBackend for ServerBackend<'_> {
     }
 
     fn write(&mut self, id: SessionId, bytes: &[u8]) {
-        if let Some(tracker) = self.core.trackers.get_mut(&id) {
-            tracker.on_user_input();
-        }
-        let _ = self.core.host.write(id, bytes);
+        self.core.write_input(id, &String::from_utf8_lossy(bytes));
     }
 
     fn start_agent(
@@ -582,12 +713,16 @@ impl HostBackend for ServerBackend<'_> {
             (GridSize::DEFAULT.cols, GridSize::DEFAULT.rows),
             None,
         )?;
-        let prompt = prompt.trim();
+        // Sem caracteres de controle: um ESC terminaria a colagem no meio.
+        let prompt: String = prompt
+            .trim()
+            .chars()
+            .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+            .collect();
         if !prompt.is_empty() {
-            let _ = self
-                .core
-                .host
-                .write(session_id, format!("{prompt}\r").as_bytes());
+            self.core
+                .pending_prompts
+                .insert(session_id, (prompt, Instant::now()));
         }
         self.core.access_log.record(
             "start_agent",
@@ -656,13 +791,7 @@ impl HostBackend for ServerBackend<'_> {
     }
 
     fn close_session(&mut self, id: SessionId) -> Result<(), String> {
-        self.core.host.close(id);
-        self.core.emulators.remove(&id);
-        self.core.trackers.remove(&id);
-        for ws in &mut self.core.workspaces {
-            ws.sessions.retain(|s| s.id != id);
-        }
-        self.core.dirty = true;
+        self.core.forget_session(id);
         self.core
             .access_log
             .record("close_session", &format!("session={id}"));
@@ -690,6 +819,7 @@ impl HostBackend for ServerBackend<'_> {
             path: canon.clone(),
             linked_vaults: Vec::new(),
             sessions: Vec::new(),
+            unrestored: Vec::new(),
         });
         self.core.dirty = true;
         self.core.access_log.record(
@@ -797,6 +927,8 @@ pub async fn run_server(
 
     let mut relay_handle: Option<DesktopHandle> = None;
     let mut relay_events: Option<mpsc::UnboundedReceiver<DesktopEvent>> = None;
+    // Conectar roda a parte: com a rede fora, os terminais e o encerramento nao esperam por ela.
+    let mut connecting: Option<JoinHandle<Connection>> = None;
     let mut reconnect_attempt: u32 = 0;
     let mut next_connect_at = Instant::now();
 
@@ -804,27 +936,18 @@ pub async fn run_server(
     let mut persist_tick = tokio::time::interval(Duration::from_secs(PERSIST_INTERVAL_SECS));
 
     loop {
-        if relay_handle.is_none() && Instant::now() >= next_connect_at {
-            match DesktopHandle::connect(
-                &core.config.relay_url,
+        if relay_handle.is_none() && connecting.is_none() && Instant::now() >= next_connect_at {
+            let (relay_url, identity, devices) = (
+                core.config.relay_url.clone(),
                 core.identity.clone(),
                 core.devices.clone(),
-            )
-            .await
-            {
-                Ok((handle, rx)) => {
-                    info!(relay = %core.config.relay_url, "conectado ao orbit-relay");
-                    relay_handle = Some(handle);
-                    relay_events = Some(rx);
-                    reconnect_attempt = 0;
-                }
-                Err(err) => {
-                    let wait = (1u64 << reconnect_attempt.min(5)).min(MAX_BACKOFF_SECS);
-                    warn!(%err, wait_secs = wait, "falha ao conectar no relay; tentando novamente");
-                    reconnect_attempt = reconnect_attempt.saturating_add(1);
-                    next_connect_at = Instant::now() + Duration::from_secs(wait);
-                }
-            }
+            );
+            connecting = Some(tokio::spawn(async move {
+                let offered = devices.iter().map(|d| d.device_id.clone()).collect();
+                let (handle, events) =
+                    DesktopHandle::connect(&relay_url, identity, devices).await?;
+                Ok((handle, events, offered))
+            }));
         }
 
         tokio::select! {
@@ -852,6 +975,29 @@ pub async fn run_server(
             _ = persist_tick.tick() => {
                 core.persist_all();
             }
+            result = connected(&mut connecting) => {
+                connecting = None;
+                match result {
+                    Ok((handle, rx, offered)) => {
+                        info!(relay = %core.config.relay_url, "conectado ao orbit-relay");
+                        // Um aparelho revogado enquanto a conexao abria nao pode entrar por ela.
+                        for id in offered {
+                            if !core.devices.iter().any(|d| d.device_id == id) {
+                                let _ = handle.revoke_device(&id).await;
+                            }
+                        }
+                        relay_handle = Some(handle);
+                        relay_events = Some(rx);
+                        reconnect_attempt = 0;
+                    }
+                    Err(err) => {
+                        let wait = (1u64 << reconnect_attempt.min(5)).min(MAX_BACKOFF_SECS);
+                        warn!(%err, wait_secs = wait, "falha ao conectar no relay; tentando novamente");
+                        reconnect_attempt = reconnect_attempt.saturating_add(1);
+                        next_connect_at = Instant::now() + Duration::from_secs(wait);
+                    }
+                }
+            }
             Some((req, reply_tx)) = recv_ctrl(&mut ctrl_rx) => {
                 let resp = handle_control_request(&mut core, relay_handle.as_ref(), req).await;
                 let _ = reply_tx.send(resp);
@@ -865,6 +1011,9 @@ pub async fn run_server(
     // Desligamento gracioso: salva sessoes e telas ANTES de fechar os PTYs.
     core.persist_all();
     core.host.close_all();
+    if let Some(task) = connecting.take() {
+        task.abort();
+    }
     if let Some(handle) = relay_handle.take() {
         let _ = handle.close().await;
     }
@@ -882,6 +1031,23 @@ async fn recv_ctrl(
     rx: &mut mpsc::UnboundedReceiver<(ControlRequest, oneshot::Sender<ControlResponse>)>,
 ) -> Option<(ControlRequest, oneshot::Sender<ControlResponse>)> {
     rx.recv().await
+}
+
+/// Conexao pronta com o relay e os aparelhos autorizados com que ela foi aberta.
+type Connection = Result<
+    (
+        DesktopHandle,
+        mpsc::UnboundedReceiver<DesktopEvent>,
+        Vec<String>,
+    ),
+    ClientError,
+>;
+
+async fn connected(task: &mut Option<JoinHandle<Connection>>) -> Connection {
+    match task.as_mut() {
+        Some(task) => task.await.unwrap_or(Err(ClientError::Closed)),
+        None => std::future::pending().await,
+    }
 }
 
 async fn recv_relay_event(
@@ -1356,4 +1522,192 @@ pub fn resolve_socket_arg(explicit: Option<&Path>) -> PathBuf {
     explicit
         .map(Path::to_path_buf)
         .unwrap_or_else(crate::config::default_socket_path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::config::WorkspaceConfig;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("orbit-srv-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    fn boot(base: &Path, project: &Path) -> RuntimeCore {
+        let config = ServerConfig {
+            relay_url: "http://127.0.0.1:9".to_string(),
+            server_name: "Teste".to_string(),
+            allowed_roots: vec![base.to_path_buf()],
+            max_sessions: None,
+            default_shell: Some("/bin/sh".to_string()),
+            vaults: Vec::new(),
+            workspaces: vec![WorkspaceConfig {
+                name: "demo".to_string(),
+                path: project.to_path_buf(),
+                linked_vaults: Vec::new(),
+            }],
+        };
+        let mut core = RuntimeCore::boot(config, base.join("state")).expect("boot");
+        core.detected_agents.clear();
+        core
+    }
+
+    fn drain_until(core: &mut RuntimeCore, what: &str, mut done: impl FnMut(&RuntimeCore) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(core) {
+            assert!(Instant::now() < deadline, "tempo esgotado: {what}");
+            core.drain_ptys();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Um agente de mentira: terminal em modo cru, como os de verdade, com uma linha no
+    /// registro para cada leitura.
+    fn fake_agent(base: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (script, log) = (base.join("agent.sh"), base.join("agent.log"));
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nsleep 0.5\nstty raw -echo\nprintf 'pronto> '\nwhile :; do\n  \
+                 dd bs=4096 count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \\n' >> '{log}'\n  \
+                 echo >> '{log}'\ndone\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script, log)
+    }
+
+    fn hex(text: &str) -> String {
+        text.bytes().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn the_enter_reaches_an_agent_on_its_own() {
+        let base = temp_dir("enter");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (script, log) = fake_agent(&base);
+        let mut core = boot(&base, &project);
+        core.detected_agents = vec![DetectedAgent::new(AgentKind::Claude, Some(script))];
+        let ws = core.workspaces[0].id;
+        let reads = || std::fs::read_to_string(&log).unwrap_or_default();
+
+        // O pedido inicial so vai depois que o agente desenhou a tela, e e enviado.
+        let sid = ServerBackend { core: &mut core }
+            .start_agent(ws, AgentKind::Claude, "linha 1\nlinha 2")
+            .expect("abre o agente");
+        drain_until(&mut core, "pedido inicial", |_| {
+            reads().lines().any(|l| l == "0d")
+        });
+        assert_eq!(
+            reads().lines().collect::<Vec<_>>(),
+            [hex("\x1b[200~linha 1\nlinha 2\x1b[201~").as_str(), "0d"]
+        );
+
+        // Texto e Enter que chegam juntos do celular tambem saem separados.
+        let mut backend = ServerBackend { core: &mut core };
+        backend.write(sid, b"oi");
+        backend.write(sid, b"\r");
+        drain_until(&mut core, "segundo envio", |_| reads().lines().count() >= 4);
+        assert_eq!(
+            reads().lines().skip(2).collect::<Vec<_>>(),
+            [hex("oi").as_str(), "0d"]
+        );
+        core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_shell_that_exits_leaves_the_list() {
+        let base = temp_dir("exit");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut core = boot(&base, &project);
+        core.proto.device_connected("celular".to_string());
+        let ws = core.workspaces[0].id;
+        let mut backend = ServerBackend { core: &mut core };
+        let sid = backend.open_shell(ws, None, None).expect("abre o shell");
+        backend.write(sid, b"exit\n");
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let list = loop {
+            assert!(Instant::now() < deadline, "o shell nao saiu da lista");
+            let (outbound, _) = core.drain_ptys();
+            let list = outbound.into_iter().find_map(|(device, m)| match m {
+                RemoteMessage::Workspaces { workspaces } => Some((device, workspaces)),
+                _ => None,
+            });
+            if let Some(list) = list {
+                break list;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(list.0, "celular");
+        assert!(list.1[0].sessions.is_empty());
+        assert_eq!(core.total_sessions(), 0);
+        assert!(!core.host.contains(sid));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn what_did_not_come_back_at_boot_is_kept_for_the_next_one() {
+        let base = temp_dir("restore");
+        let (project, disk) = (base.join("project"), base.join("disk"));
+        std::fs::create_dir_all(&project).unwrap();
+        let state_dir = base.join("state");
+        let session = |kind, agent_kind| PersistedSession {
+            id: SessionId::new_v4(),
+            title: "Sessao".to_string(),
+            kind,
+            agent_kind,
+            skip_permissions: false,
+            cwd: project.clone(),
+            cols: 80,
+            rows: 24,
+        };
+        let agent = session(SessionKind::Agent, Some(AgentKind::Codex));
+        let away = PersistedWorkspace {
+            id: WorkspaceId::new_v4(),
+            name: "disco".to_string(),
+            path: disk.clone(),
+            linked_vaults: Vec::new(),
+            sessions: vec![session(SessionKind::Shell, None)],
+        };
+        let saved = PersistedServerState {
+            version: 1,
+            workspaces: vec![away.clone()],
+        };
+        std::fs::create_dir_all(&state_dir).unwrap();
+        save_sessions(&state_dir, &saved).unwrap();
+        save_scrollbacks(
+            &state_dir,
+            &[(away.sessions[0].id, "tela".to_string())],
+            &[away.sessions[0].id],
+        );
+
+        // Boot com o disco desmontado: a gravacao periodica nao pode apagar o que havia.
+        let mut core = boot(&base, &project);
+        core.workspaces[0].unrestored.push(agent.clone());
+        core.persist_all();
+        let kept = load_sessions(&state_dir);
+        assert!(kept.workspaces.contains(&away));
+        assert!(kept
+            .workspaces
+            .iter()
+            .any(|w| w.sessions == [agent.clone()]));
+        assert!(load_scrollback(&state_dir, away.sessions[0].id).is_some());
+
+        // De volta: a sessao reabre.
+        std::fs::create_dir_all(&disk).unwrap();
+        let core = boot(&base, &project);
+        let back = core.workspaces.iter().find(|w| w.id == away.id).unwrap();
+        assert_eq!(back.sessions.len(), 1);
+        core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

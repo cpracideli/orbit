@@ -18,7 +18,7 @@ import {
   relayHttpBase,
   sameKey,
 } from "./push.js";
-import { TerminalScreen } from "./term.js";
+import { TerminalScreen, outputDecoder } from "./term.js";
 import {
   GRAPH,
   KEY_SEQUENCES,
@@ -30,6 +30,7 @@ import {
   computeTerminalSize,
   connectionLabel,
   extractPairingUrl,
+  fitsRelayFrame,
   flattenSessions,
   formatBytes,
   formatCompactCount,
@@ -39,6 +40,7 @@ import {
   groupByProject,
   hasCapability,
   highlightCodeLine,
+  inputChunks,
   isWideViewport,
   layoutGraph,
   normalizeAccent,
@@ -62,6 +64,7 @@ import {
   terminalViewMode,
   themeMode,
   tierLabel,
+  timeUntil,
 } from "./ui.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -77,9 +80,10 @@ const state = {
   activeSession: null,
   outputBuffer: new Map(),
   lastAck: 0,
+  lastHeard: 0,
   receiveWindow: 32,
   term: new TerminalScreen(),
-  decoder: new TextDecoder("utf-8", { fatal: true }),
+  decoder: outputDecoder(),
   renderQueued: false,
   approvals: new Map(),
   statuses: new Map(),
@@ -168,6 +172,7 @@ const state = {
   projectId: null,
   returnScreen: "home",
   agentWorkspace: null,
+  agentProvider: "",
   starting: null,
 };
 
@@ -401,6 +406,75 @@ function setScreen(screen) {
   render();
 }
 
+/** The wide layout (sidebar, tabs and panels) is on the screen. */
+function wideShell() {
+  return Boolean(state.wideMode && !readOnly() && state.desktop
+    && (state.screen === "home" || state.screen === "project" || state.screen === "terminal"));
+}
+
+/** The files, git, graph or notes of the current project are on the screen. */
+function showingTab(tab) {
+  return wideShell() ? state.widePanel === tab : state.screen === "project" && state.projectTab === tab;
+}
+
+/** Moves to another project and forgets everything loaded from the previous one. */
+function selectProject(id) {
+  if (String(state.projectId) === String(id)) return;
+  // A field still on the screen would bring its text back on the next render.
+  clearField("#git-commit-msg");
+  clearField("#note-search");
+  Object.assign(state, {
+    projectId: id == null ? null : String(id),
+    projectTab: "sessions",
+    dirPath: "",
+    dirEntries: [],
+    dirTruncated: false,
+    dirLoading: false,
+    dirLoaded: false,
+    fileOpen: null,
+    gitSubtab: "changes",
+    gitStatus: null,
+    gitLoading: false,
+    gitLog: [],
+    gitMaxLanes: 1,
+    gitLogLoaded: false,
+    gitDiff: null,
+    gitCommitDetail: null,
+    gitRefs: null,
+    gitRefsLoading: false,
+    gitCommitDraft: "",
+    gitSecretWarning: "",
+    gitBusyOp: "",
+    notesList: [],
+    notesVaultName: "",
+    notesLoading: false,
+    notesLoaded: false,
+    notesSearch: "",
+    noteOpen: null,
+    noteEditing: false,
+    noteCreating: false,
+    noteSaving: false,
+    agentWorkspace: null,
+  });
+}
+
+/** Asks for what `tab` shows and is not loaded yet, then draws it. */
+function loadProjectTab(tab) {
+  if (tab === "files" && !state.dirLoaded) requestDir(state.dirPath);
+  else if (tab === "git") {
+    if (!state.gitStatus) requestGitStatus();
+    if (!state.gitLogLoaded) requestGitLog();
+  } else if (tab === "graph") requestOrchestratorState();
+  else if (tab === "notes" && !state.notesLoaded) requestNotes();
+  render();
+}
+
+/** Empties a field whose text was sent; `render` keeps what is typed in the ones on the screen. */
+function clearField(selector) {
+  const field = $(selector);
+  if (field) field.value = "";
+}
+
 function setBusy(busy) {
   state.busy = busy;
   render();
@@ -414,6 +488,12 @@ function socketMessage(socket, message) {
 function sendApp(message) {
   if (!state.session || !state.desktop || !state.socket) {
     setError("Conecte um Orbit desktop antes de enviar comandos.");
+    return;
+  }
+  if (!fitsRelayFrame(message)) {
+    // The relay closes the connection of whoever sends a frame over its limit.
+    state.noteSaving = false;
+    setError("Texto grande demais para enviar pelo celular.");
     return;
   }
   const ciphertext = state.session.encryptMessage(message);
@@ -641,6 +721,40 @@ function scheduleReconnect() {
   render();
 }
 
+const PROBE_TIMEOUT_MS = 6000;
+
+/**
+ * App back in front or network back: the socket may have died while the phone slept and still
+ * read as open. Ask for a sign of life and reconnect when none comes.
+ */
+function probeConnection() {
+  const socket = state.socket;
+  if (!connected()) {
+    // Already closing: do not wait for its "close" event.
+    if (socket) dropSocket(socket);
+    reconnectSoon();
+    return;
+  }
+  const asked = Date.now();
+  sendApp({ type: "ping", nonce: asked });
+  setTimeout(() => {
+    if (state.socket !== socket || state.lastHeard >= asked) return;
+    dropSocket(socket);
+    socket.close();
+    // Skip the first backoff step: the person is looking at the screen.
+    if (!state.revoked) reconnectSoon();
+  }, PROBE_TIMEOUT_MS);
+}
+
+/** The connection is gone; `true` when `socket` was the current one. */
+function dropSocket(socket) {
+  if (state.socket !== socket) return false;
+  state.pushRegistered = false;
+  state.socket = null;
+  state.session = null;
+  return true;
+}
+
 /** Reconnect now (app back in front, network back). */
 function reconnectSoon() {
   if (!state.desktop || state.socket || state.revoked || state.busy) return;
@@ -663,7 +777,7 @@ async function switchDesktop(desktop) {
   if (state.desktop?.id === desktop.id && connected()) return;
   disconnect();
   state.workspaces = [];
-  state.projectId = null;
+  selectProject(null);
   clearStarting();
   state.statuses.clear();
   state.approvals.clear();
@@ -685,7 +799,7 @@ async function forgetDesktop(id) {
     disconnect();
     state.desktop = null;
     state.workspaces = [];
-    state.projectId = null;
+    selectProject(null);
     state.activeSession = null;
     setScreen("pairing");
   } else {
@@ -812,6 +926,7 @@ function activateSocket(socket) {
   if (state.socket && state.socket !== socket) state.socket.close();
   state.socket = socket;
   socket.addEventListener("message", (event) => {
+    state.lastHeard = Date.now();
     try {
       const frame = JSON.parse(event.data);
       if (frame.type === "envelope") {
@@ -836,10 +951,7 @@ function activateSocket(socket) {
   });
   syncPush();
   socket.addEventListener("close", () => {
-    if (state.socket === socket) {
-      state.pushRegistered = false;
-      state.socket = null;
-      state.session = null;
+    if (dropSocket(socket)) {
       // Unexpected drop (sleep, network change, relay restart): retry with backoff.
       if (state.desktop && !state.revoked) {
         scheduleReconnect();
@@ -919,7 +1031,7 @@ function handleRemoteMessage(message) {
         state.dirTruncated = Boolean(message.truncated);
         state.dirLoading = false;
         state.dirLoaded = true;
-        if (state.screen === "project" && state.projectTab === "files") render();
+        if (showingTab("files")) render();
       }
       break;
     case "file_content":
@@ -932,14 +1044,14 @@ function handleRemoteMessage(message) {
           binary: Boolean(message.binary),
           loading: false,
         };
-        if (state.screen === "project" && state.projectTab === "files") render();
+        if (showingTab("files")) render();
       }
       break;
     case "git_status_result":
       if (String(message.workspace_id) === String(state.projectId)) {
         state.gitStatus = message;
         state.gitLoading = false;
-        if (state.screen === "project" && state.projectTab === "git") render();
+        if (showingTab("git")) render();
       }
       break;
     case "git_diff_result":
@@ -955,7 +1067,7 @@ function handleRemoteMessage(message) {
           binary: Boolean(message.binary),
           loading: false,
         };
-        if (state.screen === "project" && state.projectTab === "git") render();
+        if (showingTab("git")) render();
       }
       break;
     case "git_log_result":
@@ -963,7 +1075,7 @@ function handleRemoteMessage(message) {
         state.gitLog = Array.isArray(message.commits) ? message.commits : [];
         state.gitMaxLanes = Math.max(1, Number(message.max_lanes) || 1);
         state.gitLogLoaded = true;
-        if (state.screen === "project" && state.projectTab === "git") render();
+        if (showingTab("git")) render();
       }
       break;
     case "git_commit_files_result":
@@ -977,14 +1089,14 @@ function handleRemoteMessage(message) {
           files: Array.isArray(message.files) ? message.files : [],
           loading: false,
         };
-        if (state.screen === "project" && state.projectTab === "git") render();
+        if (showingTab("git")) render();
       }
       break;
     case "git_refs_result":
       if (String(message.workspace_id) === String(state.projectId)) {
         state.gitRefs = message;
         state.gitRefsLoading = false;
-        if (state.sheet === "git-refs" || (state.screen === "project" && state.projectTab === "git")) render();
+        if (state.sheet === "git-refs" || showingTab("git")) render();
       }
       break;
     case "git_op_result":
@@ -992,7 +1104,10 @@ function handleRemoteMessage(message) {
         state.gitBusyOp = "";
         if (message.ok) {
           state.gitSecretWarning = "";
-          if (message.op === "commit") state.gitCommitDraft = "";
+          if (message.op === "commit") {
+            state.gitCommitDraft = "";
+            clearField("#git-commit-msg");
+          }
           if (message.op === "checkout") state.sheet = null;
           showToast(message.message || "Concluído");
         } else if (message.secret_warning) {
@@ -1009,7 +1124,7 @@ function handleRemoteMessage(message) {
         state.notesList = Array.isArray(message.notes) ? message.notes : [];
         state.notesLoading = false;
         state.notesLoaded = true;
-        if (state.screen === "project" && state.projectTab === "notes") render();
+        if (showingTab("notes")) render();
       }
       break;
     case "note_content":
@@ -1026,7 +1141,7 @@ function handleRemoteMessage(message) {
         state.noteEditing = false;
         state.noteCreating = false;
         state.noteSaving = false;
-        if (state.screen === "project" && state.projectTab === "notes") render();
+        if (showingTab("notes")) render();
       }
       break;
     case "note_saved":
@@ -1050,9 +1165,10 @@ function handleRemoteMessage(message) {
       if (state.orchSending) {
         state.orchSending = false;
         state.orchTaskDraft = "";
+        clearField("#orch-task-input");
         showToast(message.queued?.length ? "Mensagem adicionada à fila" : "Orquestrador iniciado");
       }
-      if (state.screen === "project" && state.projectTab === "graph") render();
+      if (showingTab("graph")) render();
       break;
     case "agent_usage_result":
       state.usageData = message;
@@ -1064,7 +1180,7 @@ function handleRemoteMessage(message) {
       const changed = !state.orchestratorLoaded || JSON.stringify(runs) !== JSON.stringify(state.orchestratorRuns);
       state.orchestratorRuns = runs;
       state.orchestratorLoaded = true;
-      if (changed && (state.screen === "home" || state.screen === "graph" || (state.screen === "project" && state.projectTab === "graph"))) render();
+      if (changed && (state.screen === "home" || state.screen === "graph" || showingTab("graph"))) render();
       break;
     }
     case "pong":
@@ -1095,7 +1211,7 @@ function consumeOutput(message) {
   let consumed = false;
   while (state.outputBuffer.has(state.lastAck + 1)) {
     const next = state.lastAck + 1;
-    if (!appendTerminal(state.outputBuffer.get(next))) return;
+    appendTerminal(state.outputBuffer.get(next));
     state.outputBuffer.delete(next);
     state.lastAck = next;
     consumed = true;
@@ -1107,20 +1223,10 @@ function consumeOutput(message) {
 // moves and spacing come out as the desktop shows them. Chunks are decoded in order
 // with a streaming decoder, because a character can be split between two chunks.
 function appendTerminal(data) {
-  let text = data;
-  if (typeof data !== "string") {
-    try {
-      text = state.decoder.decode(data, { stream: true });
-    } catch {
-      state.error = "A saída do terminal não está em UTF-8 válido.";
-      render();
-      return false;
-    }
-  }
+  const text = typeof data === "string" ? data : state.decoder.decode(data, { stream: true });
   state.term.feed(text);
   writeXterm(state.activeSession, text);
   queueTerminalRender();
-  return true;
 }
 
 const xtermCtrl = {
@@ -1237,7 +1343,7 @@ function mountXtermIntoHost() {
     xtermCtrl.fit = fit;
     term.onData((data) => {
       if (readOnly() || !connected() || state.activeSession !== targetSession) return;
-      sendApp({ type: "input", session_id: targetSession, data });
+      sendInput(targetSession, data);
     });
     if (xtermCtrl.pending) term.write(xtermCtrl.pending);
     try {
@@ -1288,25 +1394,30 @@ function queueTerminalRender() {
   });
 }
 
+// The desktop refuses more than 64 KiB in one message, so a long paste goes in parts.
+function sendInput(sessionId, text) {
+  for (const data of inputChunks(text)) sendApp({ type: "input", session_id: sessionId, data });
+}
+
 function sendTerminalText(text) {
   const sessionId = state.activeSession;
   if (!sessionId || !text) return;
   // Text and Enter go as separate writes: TUIs in raw mode (e.g. Claude Code)
   // treat a single chunk ending in "\n" as a paste and never submit it, and
   // Enter is "\r" there, not "\n".
-  sendApp({ type: "input", session_id: sessionId, data: text });
+  sendInput(sessionId, text);
   setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), 60);
 }
 
 function resetTerminal() {
   state.term = new TerminalScreen();
-  state.decoder = new TextDecoder("utf-8", { fatal: true });
+  state.decoder = outputDecoder();
 }
 
 function subscribe(sessionId) {
   state.returnScreen = state.screen === "project" ? "project" : "home";
   const owner = sessionProject(state.workspaces, sessionId);
-  if (owner) state.projectId = owner.id;
+  if (owner) selectProject(owner.id);
   if (state.activeSession !== sessionId) {
     disposeXterm();
     xtermCtrl.sessionId = sessionId;
@@ -1511,7 +1622,7 @@ function openStartedSession(sessionId) {
   const known = state.workspaces.some((workspace) => (workspace.sessions ?? []).some((item) => item.id === sessionId));
   if (!known) sendApp({ type: "list_workspaces" });
   if (workspaceId) {
-    state.projectId = workspaceId;
+    selectProject(workspaceId);
     state.screen = "project";
   }
   subscribe(sessionId);
@@ -1687,9 +1798,9 @@ function renderProjectNotes() {
       <div class="diff-head">
         <button class="crumb-btn" data-action="note-close" style="color:var(--accent)">← Notas</button>
         <span class="crumb-btn cur" style="overflow:hidden;text-overflow:ellipsis">${escapeHtml(note.title)}</span>
-        <button class="text-button accent" style="margin-left:auto;min-height:32px;padding:0 8px" data-action="note-edit-start">Editar</button>
+        ${note.truncated ? "" : `<button class="text-button accent" style="margin-left:auto;min-height:32px;padding:0 8px" data-action="note-edit-start">Editar</button>`}
       </div>
-      ${note.truncated ? '<p class="push-hint" style="margin:0 2px 8px">Nota truncada em 256 KB.</p>' : ""}
+      ${note.truncated ? '<p class="push-hint" style="margin:0 2px 8px">Nota grande: só o começo aparece aqui. Para editar, abra no Orbit do computador.</p>' : ""}
       <article class="note-card">${renderNoteMarkdown(note.content)}</article>
     </section>`;
   }
@@ -1731,7 +1842,7 @@ function renderUsage() {
   const meter = (label, pct, resetIso) => {
     if (pct == null) return "";
     const cls = pct >= 90 ? "err" : pct >= 80 ? "warn" : "";
-    const reset = resetIso ? relativeTime(Date.parse(resetIso)) : "";
+    const reset = resetIso ? timeUntil(Date.parse(resetIso)) : "";
     return `<div class="quota-meter">
       <div class="quota-meter-row"><span>${escapeHtml(label)}${reset ? ` · reinicia ${escapeHtml(reset)}` : ""}</span><strong>${pct}%</strong></div>
       <div class="quota-track"><div class="quota-fill ${cls}" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>
@@ -2349,10 +2460,14 @@ function renderTerminal() {
   </div>`;
 }
 
+const AGENT_PROVIDERS = [["", "Automático"], ["claude", "Claude"], ["codex", "Codex"], ["gemini", "Gemini"], ["agy", "Antigravity"]];
+
 function renderNewAgent() {
   const selected = state.agentWorkspace ?? state.projectId;
   const workspaceOptions = state.workspaces.map((workspace) =>
     `<option value="${escapeHtml(workspace.id)}" ${String(workspace.id) === selected ? "selected" : ""}>${escapeHtml(workspace.name)}</option>`).join("");
+  const providerOptions = AGENT_PROVIDERS.map(([id, label]) =>
+    `<option value="${id}" ${id === state.agentProvider ? "selected" : ""}>${label}</option>`).join("");
   const starting = state.starting?.kind === "agent";
   const canPerms = hasCapability(state.hostCapabilities, "agent_permissions") || hasCapability(state.hostCapabilities, "server");
   const permOpt = (skip, label) => `<button type="button" class="seg-option${state.agentSkipPermissions === skip ? " active" : ""}" data-agent-skip="${skip ? "1" : "0"}" aria-pressed="${state.agentSkipPermissions === skip}">${label}</button>`;
@@ -2364,7 +2479,7 @@ function renderNewAgent() {
     <form class="agent-form" id="agent-form">
       ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
       <label>Projeto<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
-      <label>Provedor<select class="field" id="agent-provider"><option value="">Automático</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option><option value="agy">Antigravity</option></select></label>
+      <label>Provedor<select class="field" id="agent-provider">${providerOptions}</select></label>
       ${canPerms ? `<label>Permissões no servidor<div class="seg full" role="group" aria-label="Modo de permissões">${permOpt(false, "Pedir permissão")}${permOpt(true, "Pular permissões")}</div></label>` : ""}
       <label>O que você quer fazer? (opcional)<textarea class="field prompt-field" id="agent-prompt" placeholder="Descreva a tarefa, ou deixe em branco para só abrir o agente…"></textarea></label>
       <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus", "icon-sm")} ${starting ? "Iniciando…" : "Iniciar agente"}</button>
@@ -2397,7 +2512,7 @@ function renderWideShell() {
       }).join("");
       return `<div class="ds-ws-block">
         <div class="ds-ws-row${isCurWs ? " active" : ""}">
-          <button class="ds-ws-name" data-wide-ws="${escapeHtml(wsId)}" data-project="${escapeHtml(wsId)}">${escapeHtml(ws.name)}</button>
+          <button class="ds-ws-name" data-wide-ws="${escapeHtml(wsId)}">${escapeHtml(ws.name)}</button>
           <button class="ds-ws-act" data-start-terminal="${escapeHtml(wsId)}" title="Novo terminal (Alt+T)" aria-label="Novo terminal em ${escapeHtml(ws.name)}">${icon("plus", "icon-xs")}</button>
           <button class="ds-ws-act" data-start-agent="${escapeHtml(wsId)}" title="Novo agente" aria-label="Novo agente em ${escapeHtml(ws.name)}">${icon("bot", "icon-xs")}</button>
         </div>
@@ -2700,13 +2815,16 @@ function renderApprovals() {
     </article>`).join("")}</div>`;
 }
 
+// Fields with no copy in `state`: a status update must not empty them half-way.
+const PLAIN_FIELDS = ["#snippet-label", "#snippet-cmd", "#create-ws-name", "#create-ws-path"];
+
 function render() {
   if (state.locked && state.lockConfig) {
     app.innerHTML = renderLockScreen();
     bindLockEvents();
     return;
   }
-  const useWide = state.wideMode && !readOnly() && state.desktop && (state.screen === "home" || state.screen === "project" || state.screen === "terminal");
+  const useWide = wideShell();
   let content;
   if (state.screen === "pairing") {
     content = renderPairing();
@@ -2759,6 +2877,7 @@ function render() {
   const noteEditDraft = captureInput("#note-edit-text");
   const noteNewTitleDraft = captureInput("#note-new-title");
   const noteNewBodyDraft = captureInput("#note-new-body");
+  const plainDrafts = PLAIN_FIELDS.map((selector) => [selector, captureInput(selector)]);
   if (longDraft) state.longPromptDraft = longDraft.value;
   if (gitCommitDraft) state.gitCommitDraft = gitCommitDraft.value;
   if (orchDraft) state.orchTaskDraft = orchDraft.value;
@@ -2798,6 +2917,7 @@ function render() {
   restoreInput("#note-edit-text", noteEditDraft);
   restoreInput("#note-new-title", noteNewTitleDraft);
   restoreInput("#note-new-body", noteNewBodyDraft);
+  for (const [selector, draft] of plainDrafts) restoreInput(selector, draft);
 
   attachScan();
   mountXtermIntoHost();
@@ -3138,6 +3258,8 @@ function bindEvents() {
     const command = $("#snippet-cmd")?.value ?? "";
     if (!command.trim()) return;
     saveSnippets(addSnippet(state.snippets, label, command));
+    clearField("#snippet-label");
+    clearField("#snippet-cmd");
     render();
     showToast("Snippet salvo");
   });
@@ -3149,6 +3271,7 @@ function bindEvents() {
     const text = ($("#long-prompt-text")?.value ?? "").trim();
     if (!text) return;
     state.longPromptDraft = "";
+    clearField("#long-prompt-text");
     state.sheet = null;
     sendTerminalText(text);
     render();
@@ -3172,36 +3295,7 @@ function bindEvents() {
   });
   app.querySelectorAll("[data-project]").forEach((button) => {
     button.addEventListener("click", () => {
-      const nextId = button.dataset.project;
-      if (state.projectId !== nextId) {
-        state.projectId = nextId;
-        state.projectTab = "sessions";
-        state.dirPath = "";
-        state.dirEntries = [];
-        state.dirLoaded = false;
-        state.dirLoading = false;
-        state.fileOpen = null;
-        state.gitSubtab = "changes";
-        state.gitStatus = null;
-        state.gitLoading = false;
-        state.gitLog = [];
-        state.gitMaxLanes = 1;
-        state.gitLogLoaded = false;
-        state.gitDiff = null;
-        state.gitCommitDetail = null;
-        state.gitRefs = null;
-        state.gitCommitDraft = "";
-        state.gitSecretWarning = "";
-        state.gitBusyOp = "";
-        state.notesList = [];
-        state.notesVaultName = "";
-        state.notesLoading = false;
-        state.notesLoaded = false;
-        state.notesSearch = "";
-        state.noteOpen = null;
-        state.noteEditing = false;
-        state.noteCreating = false;
-      }
+      selectProject(button.dataset.project);
       setScreen("project");
       window.scrollTo(0, 0);
     });
@@ -3216,21 +3310,7 @@ function bindEvents() {
       state.noteOpen = null;
       state.noteEditing = false;
       state.noteCreating = false;
-      if (tab === "files" && !state.dirLoaded) {
-        requestDir(state.dirPath);
-      } else if (tab === "git") {
-        if (!state.gitStatus) requestGitStatus();
-        else render();
-        if (!state.gitLogLoaded) requestGitLog();
-      } else if (tab === "graph") {
-        requestOrchestratorState();
-        render();
-      } else if (tab === "notes") {
-        if (!state.notesLoaded) requestNotes();
-        else render();
-      } else {
-        render();
-      }
+      loadProjectTab(tab);
     });
   });
   app.querySelectorAll('[data-action="orch-refresh"]').forEach((button) => {
@@ -3277,7 +3357,7 @@ function bindEvents() {
   });
   app.querySelectorAll('[data-action="note-edit-start"]').forEach((button) => {
     button.addEventListener("click", () => {
-      if (!state.noteOpen) return;
+      if (!state.noteOpen || state.noteOpen.truncated) return;
       state.noteEditDraft = state.noteOpen.content;
       state.noteEditing = true;
       render();
@@ -3464,15 +3544,10 @@ function bindEvents() {
   });
   app.querySelectorAll("[data-wide-ws]").forEach((button) => {
     button.addEventListener("click", () => {
-      const nextId = button.dataset.wideWs;
-      if (state.projectId !== nextId) {
-        state.projectId = nextId;
-        state.dirLoaded = false;
-        state.gitStatus = null;
-        state.gitLogLoaded = false;
-        state.notesLoaded = false;
-      }
-      render();
+      selectProject(button.dataset.wideWs);
+      // The open panel stays, now with this project's data.
+      state.projectTab = state.widePanel === "terminal" ? "sessions" : state.widePanel;
+      loadProjectTab(state.widePanel);
     });
   });
   app.querySelectorAll("[data-wide-panel]").forEach((button) => {
@@ -3480,16 +3555,7 @@ function bindEvents() {
       const panel = button.dataset.widePanel;
       state.widePanel = panel;
       state.projectTab = panel === "terminal" ? "sessions" : panel;
-      if (panel === "files" && !state.dirLoaded) requestDir(state.dirPath);
-      else if (panel === "git") {
-        if (!state.gitStatus) requestGitStatus();
-        if (!state.gitLogLoaded) requestGitLog();
-        render();
-      } else if (panel === "graph") {
-        requestOrchestratorState();
-        render();
-      } else if (panel === "notes" && !state.notesLoaded) requestNotes();
-      else render();
+      loadProjectTab(panel);
     });
   });
   app.querySelectorAll("[data-agent-skip]").forEach((button) => {
@@ -3616,6 +3682,12 @@ function bindEvents() {
     button.addEventListener("click", () => {
       sendApp({ type: "input", session_id: state.activeSession, data: KEY_SEQUENCES[button.dataset.key] });
     });
+  });
+  $("#agent-workspace")?.addEventListener("change", (event) => {
+    state.agentWorkspace = event.target.value;
+  });
+  $("#agent-provider")?.addEventListener("change", (event) => {
+    state.agentProvider = event.target.value;
   });
   $("#agent-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -3786,12 +3858,12 @@ function checkSwUpdate() {
 document.addEventListener("visibilitychange", () => {
   syncOrchestratorPolling();
   if (document.visibilityState === "visible") {
-    reconnectSoon();
+    probeConnection();
     checkSwUpdate();
   }
 });
 window.addEventListener("online", () => {
-  reconnectSoon();
+  probeConnection();
   checkSwUpdate();
 });
 window.addEventListener("resize", () => {

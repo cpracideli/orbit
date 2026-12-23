@@ -527,6 +527,42 @@ pub struct ChangeRow {
     pub group: ChangeGroup,
 }
 
+/// Textos de um lado do conflito.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SideWords {
+    mine: bool,
+    title: &'static str,
+    named: &'static str,
+    all: &'static str,
+    pick: &'static str,
+}
+
+const MY_SIDE: SideWords = SideWords {
+    mine: true,
+    title: "Minha versão",
+    named: "Minha versão ({name})",
+    all: "Minha em todos",
+    pick: "Usar a minha",
+};
+
+const THEIR_SIDE: SideWords = SideWords {
+    mine: false,
+    title: "Versão deles",
+    named: "Versão deles ({name})",
+    all: "Deles em todos",
+    pick: "Usar a deles",
+};
+
+/// Textos dos lados `ours` e `theirs` do git. Num rebase o git troca os papeis: ele parte da
+/// outra branch e reaplica os commits da pessoa, entao a versao dela e `theirs`.
+fn side_words(op: Option<InProgress>) -> (SideWords, SideWords) {
+    if op == Some(InProgress::Rebase) {
+        (THEIR_SIDE, MY_SIDE)
+    } else {
+        (MY_SIDE, THEIR_SIDE)
+    }
+}
+
 /// Arquivos das duas listas: conflitos e nao preparados (inclusive novos), depois os
 /// preparados.
 pub fn change_rows(status: &RepoStatus) -> Vec<ChangeRow> {
@@ -3670,6 +3706,7 @@ impl GitView {
             .next()
             .map(|c| (c.ours_label.clone(), c.theirs_label.clone()))
             .unwrap_or_default();
+        let (ours, theirs) = side_words(self.in_progress);
         let ours_color = tokens.accent;
         let theirs_color = graph::lane_palette(&tokens)[1];
 
@@ -3690,14 +3727,14 @@ impl GitView {
                 horizontal_space(),
                 small_button(
                     None,
-                    tr("Minha em todos"),
+                    tr(ours.all),
                     (!busy).then_some(Msg::ChooseAll(Choice::Ours)),
                     false,
                     tokens
                 ),
                 small_button(
                     None,
-                    tr("Deles em todos"),
+                    tr(theirs.all),
                     (!busy).then_some(Msg::ChooseAll(Choice::Theirs)),
                     false,
                     tokens
@@ -3751,9 +3788,9 @@ impl GitView {
             column_title(
                 Icon::GitBranch,
                 if ours_label.is_empty() {
-                    tr("Minha versão").to_string()
+                    tr(ours.title).to_string()
                 } else {
-                    trf("Minha versão ({name})", &[("name", &ours_label)])
+                    trf(ours.named, &[("name", &ours_label)])
                 },
                 ours_color
             ),
@@ -3761,9 +3798,9 @@ impl GitView {
             column_title(
                 Icon::GitMerge,
                 if theirs_label.is_empty() {
-                    tr("Versão deles").to_string()
+                    tr(theirs.title).to_string()
                 } else {
-                    trf("Versão deles ({name})", &[("name", &theirs_label)])
+                    trf(theirs.named, &[("name", &theirs_label)])
                 },
                 theirs_color
             ),
@@ -3912,17 +3949,13 @@ impl GitView {
                     let ours_bg = tint(tokens.bg_root, ours_color, 0.12);
                     let theirs_bg = tint(tokens.bg_root, theirs_color, 0.12);
                     let ours_col = column![
-                        container(side_button(
-                            tr("Usar a minha").into(),
-                            Choice::Ours,
-                            ours_color
-                        ))
-                        .padding([6, 10]),
+                        container(side_button(tr(ours.pick).into(), Choice::Ours, ours_color))
+                            .padding([6, 10]),
                         code_lines(&c.ours, tokens.text_primary, ours_bg),
                     ];
                     let theirs_col = column![
                         container(side_button(
-                            tr("Usar a deles").into(),
+                            tr(theirs.pick).into(),
                             Choice::Theirs,
                             theirs_color
                         ))
@@ -3997,13 +4030,15 @@ impl GitView {
                                 .into(),
                             }
                         };
+                    // "As duas" e sempre a minha e depois a deles.
+                    let (both_order, swapped_order) = if ours.mine {
+                        (Choice::OursThenTheirs, Choice::TheirsThenOurs)
+                    } else {
+                        (Choice::TheirsThenOurs, Choice::OursThenTheirs)
+                    };
                     let both = row![
-                        side_button(tr("As duas").into(), Choice::OursThenTheirs, tokens.success),
-                        side_button(
-                            tr("Deles e minha").into(),
-                            Choice::TheirsThenOurs,
-                            tokens.success
-                        ),
+                        side_button(tr("As duas").into(), both_order, tokens.success),
+                        side_button(tr("Deles e minha").into(), swapped_order, tokens.success),
                         pill(
                             tr("Editar").into(),
                             typed,
@@ -4804,13 +4839,14 @@ fn diff_header<'a>(
         let on = |msg: Msg| (!busy).then_some(msg);
         match group {
             ChangeGroup::Conflict => {
+                let mine_is_ours = side_words(view.in_progress).0.mine;
                 r = r
                     .push(small_button(
                         None,
                         tr("Usar a minha versão"),
                         on(Msg::Run(Op::Resolve {
                             path: sel.path.clone(),
-                            ours: true,
+                            ours: mine_is_ours,
                         })),
                         false,
                         tokens,
@@ -4820,7 +4856,7 @@ fn diff_header<'a>(
                         tr("Usar a versão deles"),
                         on(Msg::Run(Op::Resolve {
                             path: sel.path.clone(),
-                            ours: false,
+                            ours: !mine_is_ours,
                         })),
                         false,
                         tokens,
@@ -5510,6 +5546,13 @@ mod tests {
             out.push(0);
         }
         out
+    }
+
+    #[test]
+    fn my_side_of_a_conflict_is_mine_during_a_rebase_too() {
+        assert_eq!(side_words(None), (MY_SIDE, THEIR_SIDE));
+        assert_eq!(side_words(Some(InProgress::Merge)), (MY_SIDE, THEIR_SIDE));
+        assert_eq!(side_words(Some(InProgress::Rebase)), (THEIR_SIDE, MY_SIDE));
     }
 
     #[test]

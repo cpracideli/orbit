@@ -57,7 +57,6 @@ mod paste_guard;
 mod pdf_viewer;
 mod process_panel;
 mod remote;
-mod remote_input;
 mod remote_settings;
 mod remote_tabs;
 mod servers;
@@ -149,7 +148,9 @@ fn main() -> iced::Result {
     // aparece so com a aba do navegador visivel e sem nada do Orbit por cima.
     let update = |app: &mut OrbitApp, message| {
         terminal::perf::time_update(message, |message| {
+            let behind = app.local_tab_behind_remote(&message);
             let task = app.update(message);
+            app.show_local_tab_if_changed(behind);
             // Abas remotas: o que foi digitado/redimensionado vai para o servidor.
             let task = iced::Task::batch([
                 task,

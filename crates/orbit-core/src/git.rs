@@ -994,7 +994,8 @@ pub fn staged_secrets(root: &Path) -> Result<Vec<crate::secrets::StagedSecret>, 
 
 /// Faz o commit do que esta preparado e devolve o hash curto do novo commit.
 ///
-/// A mensagem vai pelo stdin (`-F -`), sem editor. Hooks do repositorio rodam normalmente.
+/// A mensagem vai pelo stdin (`-F -`), sem editor. Linhas com `#` ficam: so o editor do git
+/// poe comentarios, e aqui elas sao texto da pessoa (`#45 corrige o login`). Hooks do repositorio rodam normalmente.
 pub fn commit(root: &Path, message: &str) -> Result<String, GitError> {
     use std::io::Write;
 
@@ -1004,7 +1005,7 @@ pub fn commit(root: &Path, message: &str) -> Result<String, GitError> {
         ));
     };
     let mut child = git_command(root)
-        .args(["commit", "--quiet", "--cleanup=strip", "-F", "-"])
+        .args(["commit", "--quiet", "--cleanup=whitespace", "-F", "-"])
         .env("GIT_EDITOR", "true")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2001,6 +2002,28 @@ mod tests {
         assert!(!wt_path.exists());
         assert_eq!(list_worktrees(&root).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&wt_path);
+    }
+
+    #[test]
+    fn commit_keeps_lines_that_start_with_hash() {
+        let Some(repo) = TempRepo::new() else {
+            return;
+        };
+        let root = discover_root(&repo.0).unwrap();
+        let message = "#45 corrige o login\n\n# Detalhes\n- item";
+        repo.write("a.txt", "a\n");
+        stage(&root, &["a.txt".into()]).unwrap();
+        commit(&root, message).unwrap();
+        assert_eq!(
+            crate::git_history::last_commit_message(&root).unwrap(),
+            message
+        );
+        // Pela area de Git, e corrigindo o ultimo commit.
+        crate::git_history::commit_with(&root, message, true).unwrap();
+        assert_eq!(
+            crate::git_history::last_commit_message(&root).unwrap(),
+            message
+        );
     }
 
     #[test]
