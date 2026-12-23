@@ -32,7 +32,7 @@ const MIN_COLUMNS: u16 = 44;
 /// Grid rows that a card always leaves for the command and the next prompt.
 const FREE_ROWS: f32 = 3.0;
 /// Average width of a character of the interface font, relative to its size.
-const UI_CHAR: f32 = 0.56;
+const UI_CHAR: f32 = 0.5;
 /// Characters between two columns.
 const COLUMN_GAP: usize = 3;
 const MAX_NAME_CHARS: usize = 28;
