@@ -1231,6 +1231,7 @@ test("phone shows the tests of each worktree and asks for a fix once", { timeout
 });
 
 test("without a connection the screens say so and go live again when it is back", { timeout: 60000 }, async () => {
+  const shots = process.env.ORBIT_SHOTS_DIR;
   const relay = new MockRelay();
   const baseUrl = await relay.listen();
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
