@@ -1224,15 +1224,11 @@ impl<Message> canvas::Program<Message> for LineNumberGutter {
                 frame.fill(&CanvasPath::circle(Point::new(5.5, dot_y), 2.3), t.warning);
             }
 
-            let (num_color, num_font) = match mark {
-                LineMark::None => (t.fg4, self.font),
-                LineMark::Cursor | LineMark::Match => (
-                    t.text_secondary,
-                    Font {
-                        weight: iced::font::Weight::Medium,
-                        ..self.font
-                    },
-                ),
+            // So a cor destaca a linha do cursor: o JetBrains Mono do Orbit nao tem peso medio,
+            // e no Windows o numero saia numa fonte de simbolos.
+            let num_color = match mark {
+                LineMark::None => t.fg4,
+                LineMark::Cursor | LineMark::Match => t.text_secondary,
             };
 
             frame.fill_text(CanvasText {
@@ -1241,7 +1237,7 @@ impl<Message> canvas::Program<Message> for LineNumberGutter {
                 color: num_color,
                 size: iced::Pixels((self.font_size - 1.0).max(10.0)),
                 line_height: LineHeight::Absolute(iced::Pixels(self.line_height)),
-                font: num_font,
+                font: self.font,
                 horizontal_alignment: alignment::Horizontal::Right,
                 vertical_alignment: alignment::Vertical::Center,
                 shaping: Shaping::Basic,
