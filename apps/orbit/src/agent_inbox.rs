@@ -67,6 +67,8 @@ pub enum Msg {
     Decide(AskId, Decision),
     /// Abre a fila de pedidos.
     Queue,
+    /// Abre a Órbita, com os mesmos agentes em tamanho grande.
+    Map,
     Close,
     Noop,
 }
@@ -145,7 +147,7 @@ pub fn wait_text(reason: WaitReason) -> Option<&'static str> {
 }
 
 /// " há 3 min"; vazio no primeiro minuto.
-fn waited_label(since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+pub fn waited_label(since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     let secs = since
         .map(|since| now.signed_duration_since(since).num_seconds().max(0))
         .unwrap_or(0);
@@ -208,16 +210,8 @@ pub fn view<'a>(
         ]
         .spacing(1)
         .width(Length::Fill),
-        button(
-            text(tr("Fila"))
-                .size(12)
-                .font(tokens.font_medium())
-                .color(tokens.text_secondary)
-                .wrapping(Wrapping::None),
-        )
-        .padding([3, 10])
-        .style(theme::secondary_button)
-        .on_press(Msg::Queue),
+        header_button(tr("Órbita"), Msg::Map, tokens),
+        header_button(tr("Fila"), Msg::Queue, tokens),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -303,6 +297,20 @@ pub fn view<'a>(
     .width(Length::Fixed(340.0))
     .max_height(420.0)
     .style(theme::palette_card)
+    .into()
+}
+
+fn header_button<'a>(label: &'static str, msg: Msg, tokens: ThemeTokens) -> Element<'a, Msg> {
+    button(
+        text(label)
+            .size(12)
+            .font(tokens.font_medium())
+            .color(tokens.text_secondary)
+            .wrapping(Wrapping::None),
+    )
+    .padding([3, 10])
+    .style(theme::secondary_button)
+    .on_press(msg)
     .into()
 }
 
