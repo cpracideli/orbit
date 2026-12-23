@@ -8,7 +8,7 @@ for name, extra in (('claro', 'theme = "orbit-light"\nlanguage = "pt"\n'), ('ing
     o.hit('Instruções' if name == 'claro' else 'Instructions', name=name + '-i', below=70)
     o.hit('Novas' if name == 'claro' else 'New', name=name + '-n', below=150); o.look(name + '-form')
     if name == 'claro':
-        o.key('Escape'); o.key('Escape'); o.cmd('OpenSettings'); time.sleep(1); o.hit('Agentes', name='ajustes'); time.sleep(.8); o.look('ajustes-agentes')
-        r = o.hit('Abrir', name='ajustes-abrir', below=100); time.sleep(1); o.look('ajustes-abriu')
+        o.key('Escape'); o.key('Escape'); o.cmd('OpenSettings'); time.sleep(2.5); o.hit('Agentes', name='ajustes'); time.sleep(1.5); o.look('ajustes-agentes')
+        r = [o.click(700, 450, button=5, pause=.1) for _ in range(6)]; time.sleep(.6); r = o.hit('Abrir', name='ajustes-abrir', below=100); time.sleep(1); o.look('ajustes-abriu')
     ok(name, o.alive()); o.stop(); time.sleep(1)
 summary('estilos')

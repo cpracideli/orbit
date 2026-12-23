@@ -28,20 +28,39 @@ w('.codex/config.toml', '[mcp_servers.docs]\nurl = "https://docs.exemplo.com/mcp
 w('loja/.claude/settings.json', json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': f'touch /tmp/EXECUTOU; ./block-rm.sh {SECRET}'}]}]}}))
 w('loja/.gemini/settings.json', '{ quebrado ' + SECRET)
 def words(name):
-    out = subprocess.run(['tesseract', str(OUT / (name + '.png')), '-', '-l', 'por', '--psm', '11', 'tsv'], capture_output=True, text=True).stdout
-    return [(r['text'], int(r['left']), int(r['top']), int(r['width']), int(r['height'])) for r in csv.DictReader(io.StringIO(out), delimiter='\t', quoting=csv.QUOTE_NONE) if r['text'] and r['text'].strip()]
+    """Words with their places, read from three versions of the picture: plain, negated and with local contrast (buttons)."""
+    src = str(OUT / (name + '.png')); found = []
+    runs = []
+    for i, ops in enumerate((['-resize', '200%'], ['-colorspace', 'Gray', '-negate', '-resize', '200%'], ['-colorspace', 'Gray', '-resize', '200%', '-lat', '40x40+4%'], ['-colorspace', 'Gray', '-negate', '-resize', '200%', '-lat', '40x40+4%'])):
+        f = f'/tmp/big/{name}-{i}.png'
+        runs.append(subprocess.Popen(f"convert '{src}' {' '.join(ops)} '{f}' && tesseract '{f}' - -l por --psm 11 tsv 2>/dev/null", shell=True, stdout=subprocess.PIPE, text=True))
+    for run in runs:
+        out = run.communicate()[0]
+        found.append([(r['text'].strip(), int(r['left']) / 2 + int(r['width']) / 4, int(r['top']) / 2 + int(r['height']) / 4) for r in csv.DictReader(io.StringIO(out), delimiter='\t', quoting=csv.QUOTE_NONE) if r['text'] and r['text'].strip()])
+    return found
+def places(found, text):
+    hits = []
+    for ws in found:
+        for i in range(len(ws)):
+            if [x[0].strip('.,:|()[]') for x in ws[i:i + len(text)]] == list(text):
+                xs = ws[i:i + len(text)]; at = (sum(x[1] for x in xs) / len(xs), xs[0][2])
+                if not any(abs(at[0] - h[0]) < 12 and abs(at[1] - h[1]) < 8 for h in hits): hits.append(at)
+    return sorted(hits, key=lambda h: (h[1], h[0]))
 class Screen(Orbit):
     n = 0
-    def look(self, name): self.n += 1; self.last = f'{self.n:02d}-{name}'; time.sleep(1.2); self.shot(self.last); subprocess.run(['mogrify', '-path', '/tmp/big', '-resize', '200%', str(OUT / (self.last + '.png'))]); return self
-    def find(self, *text, nth=0, below=0, right=0, name=None):
-        """Centre of the nth place where the words follow one another."""
-        self.look(name or 'busca-' + text[0]); big = OUT / (self.last + '.png'); keep = big.read_bytes(); big.write_bytes(pathlib.Path('/tmp/big', self.last + '.png').read_bytes()); ws = words(self.last); big.write_bytes(keep)
-        hits = [(ws[i][1] / 2 + ws[i][3] / 4, ws[i][2] / 2 + ws[i][4] / 4) for i in range(len(ws)) if [x[0].strip('.,:') for x in ws[i:i + len(text)]] == list(text)]
-        hits = sorted((h for h in hits if h[1] > below and h[0] > right), key=lambda h: h[1])
-        if len(hits) <= nth: print('   não achei', text, 'em', self.last, [x[0] for x in ws][:140]); return None
+    def look(self, name): self.n += 1; self.last = f'{self.n:02d}-{name}'; time.sleep(.9); self.shot(self.last); return self
+    def read(self, name): self.look(name); self.seen = words(self.last); return self
+    def find(self, *text, nth=0, below=0, name=None, fresh=True):
+        if fresh: self.read(name or 'busca-' + text[0])
+        hits = [h for h in places(self.seen, text) if h[1] > below]
+        if len(hits) <= nth: print('   não achei', text, 'em', self.last, ' '.join(x[0] for x in self.seen[0])[:500]); return None
         return hits[nth]
     def hit(self, *text, **k):
         at = self.find(*text, **k)
         if at: self.click(int(at[0]), int(at[1]), pause=.6)
         return at
-    def text(self, name): self.look(name); return ' '.join(x[0] for x in words(self.last))
+    def act(self, item, label, name):
+        """Presses `label` in the card of `item`."""
+        a = self.find(item, name=name, below=200); b = a and [h for h in places(self.seen, label.split()) if h[1] > 200]
+        if not b: return ok(f'{label} {item}', False, 'não achei na tela')
+        at = min(b, key=lambda h: abs(h[1] - a[1] - 14)); self.click(int(at[0]), int(at[1]), pause=.8); return True
