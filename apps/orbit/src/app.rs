@@ -114,6 +114,7 @@ use crate::paste_guard::{self, PasteChoice, PendingPaste};
 use crate::pdf_viewer::{self, PdfViewer};
 use crate::process_panel::{self, EndAction, ProcessPanel, ProcessSort};
 use crate::remote::{RemoteMsg, RemoteState, WorkerEvent};
+use crate::remote_tabs::{self, OnRemoteTab};
 use crate::settings_ui;
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::snippet_runner;
@@ -2439,7 +2440,7 @@ impl OrbitApp {
             // Ctrl+Tab segurado: alternador das abas recentes (com remapeamento sem Ctrl,
             // segue a troca em sequencia).
             Message::Shortcut(shortcut @ (AppShortcut::NextTab | AppShortcut::PrevTab))
-                if self.modifiers.control() =>
+                if self.modifiers.control() && self.remote_tabs.active.is_none() =>
             {
                 return self.press_tab_switcher(shortcut == AppShortcut::PrevTab);
             }
@@ -15365,6 +15366,23 @@ impl OrbitApp {
         if let Some(task) = self.floating_shortcut(shortcut) {
             return task;
         }
+        if self.remote_tabs.active.is_some() && self.detached_focused_session().is_none() {
+            match shortcut {
+                AppShortcut::SelectTab(_) => {
+                    self.remote_tabs.active = None;
+                }
+                AppShortcut::ResizePane(_)
+                | AppShortcut::SelectPrevBlock
+                | AppShortcut::SelectNextBlock
+                | AppShortcut::FindInFile
+                | AppShortcut::HistorySearch => return Task::none(),
+                AppShortcut::ToggleComposer | AppShortcut::QuickSelect => {
+                    self.block_notice = Some(tr(REMOTE_LOCAL_ONLY_NOTICE).to_string());
+                    return Task::none();
+                }
+                _ => {}
+            }
+        }
         match shortcut {
             AppShortcut::ToggleCommandPalette => {
                 self.refresh_ssh_targets();
@@ -15532,7 +15550,68 @@ impl OrbitApp {
         }
     }
 
+    /// A aba de servidor na frente cobre a aba local ativa. Um comando que age "nesta aba"
+    /// chegaria na que está escondida: fecharia ou digitaria nela sem ninguém ver.
+    fn command_on_remote_tab(&mut self, id: SessionId, command: &Command) -> Option<Task<Message>> {
+        match remote_tabs::on_remote_tab(command) {
+            OnRemoteTab::Run => None,
+            OnRemoteTab::CloseTab => Some(self.update(Message::CloseRemoteTab(id))),
+            OnRemoteTab::Interrupt => {
+                self.write_to_pty(id, b"\x03");
+                Some(Task::none())
+            }
+            OnRemoteTab::BackToLocal => {
+                self.remote_tabs.active = None;
+                self.sync_terminal_focus();
+                Some(Task::none())
+            }
+            OnRemoteTab::LocalOnly => {
+                self.block_notice = Some(tr(REMOTE_LOCAL_ONLY_NOTICE).to_string());
+                Some(Task::none())
+            }
+        }
+    }
+
+    /// O que está ativo neste computador antes de `message`, com uma aba de servidor na frente.
+    /// `None` sem ela, e para o que acontece sozinho (um terminal que terminou, a API).
+    pub fn local_tab_behind_remote(
+        &self,
+        message: &Message,
+    ) -> Option<(WorkspaceId, Option<TabId>)> {
+        if self.remote_tabs.active.is_none()
+            || matches!(message, Message::PollPty | Message::Api(_))
+        {
+            return None;
+        }
+        Some((self.active_workspace, self.active_tab().map(|t| t.id)))
+    }
+
+    /// Quem abriu ou escolheu uma aba deste computador quer vê-la: sai da aba de servidor.
+    pub fn show_local_tab_if_changed(&mut self, before: Option<(WorkspaceId, Option<TabId>)>) {
+        let Some(before) = before else {
+            return;
+        };
+        if before != (self.active_workspace, self.active_tab().map(|t| t.id))
+            && self.remote_tabs.active.take().is_some()
+        {
+            self.sync_terminal_focus();
+        }
+    }
+
     fn execute_command(&mut self, command: Command) -> Task<Message> {
+        let remote = self
+            .remote_tabs
+            .active
+            .filter(|_| self.detached_focused_session().is_none());
+        if let Some(id) = remote {
+            if let Some(task) = self.command_on_remote_tab(id, &command) {
+                if self.palette.is_open() {
+                    self.palette.close();
+                    self.sync_terminal_focus();
+                }
+                return task;
+            }
+        }
         let file_target = self.palette.file_action_target().cloned();
         if self.palette.is_open() {
             self.palette.close();
@@ -21214,6 +21293,8 @@ impl OrbitApp {
         line: Option<usize>,
         col: Option<usize>,
     ) -> Task<Message> {
+        // O arquivo pode ser a aba que já estava ativa atrás da aba de servidor.
+        self.remote_tabs.active = None;
         let path = dunce::canonicalize(&path).unwrap_or(path);
         let existing = self.active_tabs().and_then(|tabs| {
             tabs.file_ids().into_iter().find(|id| {
