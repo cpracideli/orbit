@@ -44,7 +44,7 @@ def front():
         u.keybd_event(0x12, 0, 0, 0); u.keybd_event(0x12, 0, 2, 0); u.SetForegroundWindow(H); time.sleep(.7)
 def click(x, y, wait=1):
     r = (ctypes.c_long * 4)(); u.GetWindowRect(H, r); u.SetCursorPos(r[0] + int(x), r[1] + int(y)); time.sleep(.2); u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(wait)
-VK = {'ctrl': 0x11, 'end': 0x23, 'esc': 0x1b}
+VK = {'ctrl': 0x11, 'end': 0x23, 'esc': 0x1b, 'enter': 0x0d}
 def combo(keys, wait=.6):
     vs = [VK.get(k) or ord(k.upper()) for k in keys.split('+')]
     for v in vs: u.keybd_event(v, 0, 1 if v == 0x23 else 0, 0); time.sleep(.02)
@@ -58,5 +58,9 @@ front(); print(ascii(call('create_group', path=str(repo), name='Loja'))); call('
 def panel(query=''):
     for _ in range(3): combo('esc', .2)
     call('run_app_command', id='OpenLibrary'); time.sleep(1.5); front(); typed(query)
-exec((pathlib.Path(__file__).parent / 'win_passos.py').read_text(encoding='utf8'))
+ENTER, END, SAVE, MCP = 'enter', 'ctrl+end', 'ctrl+s', 587
+def in_trash(name):
+    found = subprocess.run(['powershell', '-NoProfile', '-Command', "(New-Object -ComObject Shell.Application).NameSpace(10).Items() | % { $_.Name + '|' + $_.Path }"], capture_output=True, text=True).stdout; print(found)
+    return any(l.startswith(name + '|') and (pathlib.Path(l.split('|')[1].strip()) / 'scripts/a.py').exists() for l in found.splitlines())
+exec((pathlib.Path(__file__).parent / 'passos.py').read_text(encoding='utf8'))
 p.kill(); print('falhas', fails); sys.exit(bool(fails))

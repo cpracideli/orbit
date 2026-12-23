@@ -9,7 +9,7 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    strategy: {fail-fast: false, matrix: {script: [acoes.py, estilos.py]}}
+    strategy: {fail-fast: false, matrix: {script: [linux.py]}}
     steps:
       - uses: actions/checkout@v5
       - run: echo "run=$(cat tmp-skills/RUN)" >> $GITHUB_ENV
@@ -19,6 +19,6 @@ jobs:
           sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 update -q >/dev/null; sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 install -yq --no-install-recommends xvfb xdotool imagemagick fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 tesseract-ocr tesseract-ocr-por >/dev/null
           chmod +x exe/orbit; cd tmp-skills
           export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg
-          timeout -k 3 300 xvfb-run -a -s "-screen 0 1280x800x24" python3 ${{ matrix.script }} 2>&1 | tee /tmp/run.txt || true
+          timeout -k 3 150 xvfb-run -a -s "-screen 0 1280x800x24" python3 ${{ matrix.script }} 2>&1 | tee /tmp/run.txt || true
           cd /tmp/out; tail -20 orbit.log; mkdir small; mogrify -path small -quality 70 -format jpg *.png
           for f in small/*.jpg; do echo "@@BEGIN $(basename $f)"; base64 -w 3000 $f; echo "@@END"; done
