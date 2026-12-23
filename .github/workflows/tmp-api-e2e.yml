@@ -1,47 +1,24 @@
-name: tmp api mcp e2e
+name: tmp auditoria
 on:
   push:
     branches: ["tmp/api-mcp-e2e"]
 permissions: {contents: read, actions: read}
 jobs:
-  windows:
-    runs-on: windows-latest
+  audit:
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy: {fail-fast: false, matrix: {part: [0, 1, 2, 3]}}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
-        with: {name: orbit-windows-x86_64, path: exe, run-id: 51112772538, github-token: "${{ github.token }}"}
-      - shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory 'C:\Orbit Teste', C:\cfg, C:\proj, C:\cchome, C:\t | Out-Null
-          Copy-Item exe\orbit.exe 'C:\Orbit Teste\orbit.exe'
-          Copy-Item tmp-e2e\*.mjs C:\t\
-          Set-Content C:\cfg\config.toml 'api_access = "full"'
-          Set-Location C:\t; npm init -y | Out-Null; npm i --silent @modelcontextprotocol/sdk; npm i -g --silent @anthropic-ai/claude-code
-          Set-Location C:\proj; git init -q -b main; git config user.name t; git config user.email t@example.com; git config core.autocrlf false
-          [IO.File]::WriteAllText('C:\proj\a.txt', "primeira linha`n"); git add .; git commit -qm inicio
-      - name: API e MCP com o SDK oficial
-        shell: pwsh
-        env: {ORBIT_CONFIG_DIR: 'C:\cfg', ICED_BACKEND: tiny-skia, ORBIT_NO_UPDATE_CHECK: "1"}
-        run: |
-          $p = Start-Process 'C:\Orbit Teste\orbit.exe' -PassThru
-          for ($i = 0; $i -lt 40 -and -not (Test-Path C:\cfg\api.json); $i++) { Start-Sleep -Milliseconds 500 }
-          icacls C:\cfg\api.json
-          Set-Location C:\t
-          node e2e.mjs 'C:\Orbit Teste\orbit.exe' C:\proj
-          $r = $LASTEXITCODE
-          "orbit vivo: $(-not $p.HasExited)"
-          exit $r
-      - name: Claude Code pelo comando que o Orbit copia
-        if: always()
-        shell: pwsh
-        env: {ORBIT_CONFIG_DIR: 'C:\cfg', ICED_BACKEND: tiny-skia, ORBIT_NO_UPDATE_CHECK: "1", USERPROFILE: 'C:\cchome'}
-        run: |
-          Get-Process orbit -ErrorAction SilentlyContinue | Stop-Process -Force
-          $p = Start-Process 'C:\Orbit Teste\orbit.exe' -PassThru
-          Start-Sleep 6
-          Set-Location C:\proj
-          claude mcp add --scope user orbit "C:\Orbit Teste\orbit.exe" mcp
-          claude mcp get orbit
-          claude -p "oi" --output-format stream-json --verbose | node C:\t\cc.mjs
+        with: {name: orbit-linux-x86_64, path: exe, run-id: 51115231979, github-token: "${{ github.token }}"}
+      - run: |
+          sudo apt-get update -q; sudo apt-get install -yq --no-install-recommends xvfb xdotool imagemagick x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 fonts-dejavu-core zsh fish >/dev/null
+          chmod +x exe/orbit
+      - run: |
+          cd tmp-e2e; export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg
+          xvfb-run -a -s "-screen 0 1500x950x24" python3 audit_commands.py ${{ matrix.part }} 4
+          cd /tmp/out; mkdir -p small; mogrify -path small -resize 50% -quality 80 -format jpg *.png; tail -50 orbit.log
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with: {name: "audit-${{ matrix.part }}", path: "/tmp/out"}
