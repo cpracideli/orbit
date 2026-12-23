@@ -897,11 +897,14 @@ pub fn view_settings<'a>(
     tokens: ThemeTokens,
 ) -> Element<'a, SettingsMsg> {
     let name = |t: &'a str| {
-        text(t)
-            .size(13)
-            .font(tokens.font_regular())
-            .color(tokens.text_primary)
-            .width(Length::Fixed(150.0))
+        container(
+            text(t)
+                .size(13)
+                .font(tokens.font_regular())
+                .color(tokens.text_primary),
+        )
+        .id(crate::settings_ui::anchor_id(t))
+        .width(Length::Fixed(150.0))
     };
     let note = |t: &'a str| {
         text(t)

@@ -41,6 +41,7 @@
       --line: rgba(255, 255, 255, .06);
       --line-2: rgba(255, 255, 255, .10);
       --fg: #EDEDEF;
+      --mark: #fff;
       --fg-2: #A1A3A9;
       --fg-3: #6C6F76;
       --fg-4: #45474D;
@@ -78,6 +79,7 @@
         --line: rgba(0, 0, 0, .07);
         --line-2: rgba(0, 0, 0, .11);
         --fg: #17181A;
+        --mark: #000;
         --fg-2: #5D6066;
         --fg-3: #8D9096;
         --fg-4: #BFC1C5;
@@ -109,6 +111,7 @@
       --line: rgba(0, 0, 0, .07);
       --line-2: rgba(0, 0, 0, .11);
       --fg: #17181A;
+        --mark: #000;
       --fg-2: #5D6066;
       --fg-3: #8D9096;
       --fg-4: #BFC1C5;
@@ -142,6 +145,13 @@
 
     .icon { width: 19px; height: 19px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
     .icon-sm { width: 16px; height: 16px; }
+    .agent-mark { flex: none; width: 18px; height: 18px; display: block; }
+    /* Marca da OpenAI: só preto ou branco. */
+    .agent-mark.official { width: 22px; height: 22px; margin: -2px; fill: var(--mark); }
+    .with-mark { display: inline-flex; align-items: center; gap: 8px; }
+    .field-mark { position: relative; display: block; }
+    .field-mark > span { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+    .field-mark > span:not(:empty) + .field { padding-left: 42px; }
     .icon-xs { width: 14px; height: 14px; }
     .icon-lg { width: 24px; height: 24px; }
 
@@ -191,6 +201,11 @@
     textarea.field { resize: vertical; }
 
     .notice { margin: 0 0 16px; padding: 11px 14px; border-radius: 12px; background: var(--err-soft); color: var(--err); font-size: 13.5px; font-weight: 500; }
+    .offline-strip { flex: none; margin: 0 0 16px; padding: 10px 10px 10px 14px; border-radius: 12px; background: var(--warn-soft); display: flex; align-items: center; gap: 12px; animation: fadeIn 160ms both; }
+    .offline-strip .copy { min-width: 0; flex: 1; }
+    .offline-strip strong { display: block; color: var(--warn-fg); font-size: 13.5px; font-weight: 600; }
+    .offline-strip small { display: block; margin-top: 2px; color: var(--fg-2); font-size: 12.5px; }
+    .term .offline-strip { margin: 8px 12px; }
     .label { margin: 0; color: var(--fg-3); font-size: 13px; font-weight: 600; }
 
     /* Toast */
@@ -591,7 +606,9 @@
     .lock-screen p { margin: 0; font-size: 14px; color: var(--fg-2); }
     .lock-form { width: 100%; display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
 
-    .jump-bottom[hidden] { display: none; }
+    .jump-bottom[hidden], .pick-bar[hidden], .key-button[hidden] { display: none; }
+    .pick-bar { flex: none; margin: 0 12px 8px; padding: 8px 8px 8px 14px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line-2); display: flex; align-items: center; gap: 8px; color: var(--fg-2); font-size: 12.5px; }
+    .pick-bar span { min-width: 0; flex: 1; }
     .jump-bottom { position: absolute; right: 16px; bottom: calc(var(--safe-bottom) + 114px); z-index: 6; width: 40px; height: 40px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line-2); color: var(--fg); box-shadow: var(--shadow-toast); display: grid; place-items: center; }
 
     .term-dock { flex: none; padding: 8px 12px calc(var(--safe-bottom) + 10px); border-top: 1px solid var(--line); background: var(--chrome); backdrop-filter: blur(18px); }

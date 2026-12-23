@@ -21,6 +21,9 @@ In the same function, regions that pile up on each other, or more than eight of
 them, become a single one, so a scrolling terminal does not draw the same pixels
 many times.
 
+In `src/text.rs`, `aligned` is new and `visible_bounds` uses it: text anchored at
+its middle or right is moved to where it is drawn before it is cut to its clip.
+
 `src/frame_stats.rs` is new and `src/text/cache.rs` records into it: how long
 text shaping takes, for the `ORBIT_PERF` report.
 
@@ -59,6 +62,15 @@ license in `iced_tiny_skia/LICENSE`.
   such as "minus" were blank.
 - `src/engine.rs` (`draw_quad`): a quad without width or height is skipped
   instead of stopping debug builds.
+- `src/engine.rs` (`draw_text`): the bounds of a paragraph follow its alignment.
+  Text inputs anchor their text at the middle, so its upper half disappeared when
+  the redrawn region ended there, for example over the last line of a short file.
+- `src/layer.rs` (`damage`, `canvas_text_bounds`): the text of a canvas that only
+  moved is drawn again, and its bounds follow its alignment. The line numbers of
+  the editor stayed where they were while the file scrolled.
+- `src/text.rs` (`draw`): only the lines of an editor that show are drawn. The
+  code editor holds the whole file inside a scrollable, and every line was drawn
+  on each redraw.
 
 ## Removing them
 

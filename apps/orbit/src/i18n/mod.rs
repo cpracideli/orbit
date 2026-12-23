@@ -34,6 +34,7 @@ mod en_queue;
 mod en_request_undo;
 mod en_settings;
 mod en_usage;
+mod en_whats_new;
 mod en_worktree;
 mod en_worktrees;
 
@@ -56,6 +57,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_env::ENTRIES,
     en_usage::ENTRIES,
     en_diff_comments::ENTRIES,
+    en_whats_new::ENTRIES,
     en_worktree::ENTRIES,
     en_worktrees::ENTRIES,
     en_queue::ENTRIES,

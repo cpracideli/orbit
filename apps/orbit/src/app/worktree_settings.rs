@@ -61,14 +61,9 @@ impl OrbitApp {
         match &msg {
             WorktreeMsg::OpenSettings => {
                 let task = self.open_settings();
-                self.settings_section = SettingsSection::Agents;
-                // O cartão é um dos últimos da seção.
                 return Task::batch([
                     task,
-                    scrollable::snap_to(
-                        scrollable::Id::new(SETTINGS_BODY_SCROLL),
-                        scrollable::RelativeOffset::END,
-                    ),
+                    self.go_to_settings(SettingsSection::Agents, Some("Worktrees novas")),
                 ]);
             }
             WorktreeMsg::Copied {

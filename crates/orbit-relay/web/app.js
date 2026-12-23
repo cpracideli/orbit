@@ -34,6 +34,7 @@ import { TerminalScreen, outputDecoder } from "./term.js";
 import {
   GRAPH,
   KEY_SEQUENCES,
+  agentMark,
   ORBIT_ACCENTS,
   addSnippet,
   clampRemoteSize,
@@ -41,6 +42,7 @@ import {
   cleanDesktopName,
   computeTerminalSize,
   connectionLabel,
+  offlineNotice,
   desktopOnlyAreas,
   extractPairingUrl,
   fitsRelayFrame,
@@ -73,6 +75,7 @@ import {
   sessionProject,
   sessionViewMode,
   statusInfo,
+  statusOf,
   subtaskStateInfo,
   terminalViewMode,
   themeMode,
@@ -100,6 +103,7 @@ const state = {
   outputBuffer: new Map(),
   lastAck: 0,
   lastHeard: 0,
+  offlineAt: Date.now(),
   receiveWindow: 32,
   term: new TerminalScreen(),
   decoder: outputDecoder(),
@@ -796,6 +800,7 @@ function dropSocket(socket) {
   state.pushRegistered = false;
   state.socket = null;
   state.session = null;
+  state.offlineAt = Date.now();
   return true;
 }
 
@@ -812,6 +817,8 @@ function disconnect() {
   const socket = state.socket;
   state.socket = null;
   state.session = null;
+  state.offlineAt = Date.now();
+  state.lastHeard = 0;
   state.reconnecting = false;
   state.pushRegistered = false;
   socket?.close();
@@ -1169,7 +1176,8 @@ function handleRemoteMessage(message) {
       break;
     }
     case "agent_status":
-      state.statuses.set(message.session_id, message.status);
+      state.statuses.set(message.session_id, statusOf(message));
+      if (message.title) renameSession(message.session_id, message.title);
       state.activity.set(message.session_id, Date.now());
       render();
       break;
@@ -1578,6 +1586,49 @@ function updateJumpButton(output) {
   if (btn) btn.hidden = !away;
 }
 
+// Enquanto a pessoa seleciona o texto do terminal, a tela não é refeita: refazer apagaria a
+// seleção. O que chegou nesse meio-tempo aparece quando ela copia ou desiste.
+const picking = { text: "", render: false, output: false, timer: null };
+
+function pickingOutput() {
+  const output = $("#terminal-output");
+  const selection = window.getSelection();
+  if (!output || state.screen !== "terminal" || output.dataset.session !== String(state.activeSession)) return false;
+  if (!selection?.rangeCount || selection.isCollapsed) return false;
+  return output.contains(selection.anchorNode) || output.contains(selection.focusNode);
+}
+
+function followPicking() {
+  const bar = $("#pick-bar");
+  if (pickingOutput()) {
+    clearTimeout(picking.timer);
+    picking.timer = null;
+    picking.text = String(window.getSelection());
+    if (bar) bar.hidden = false;
+    return;
+  }
+  if (picking.timer || !(picking.render || picking.output || (bar && !bar.hidden))) return;
+  // No iPhone o toque em Copiar desfaz a seleção antes do clique: o botão espera por ele.
+  picking.timer = setTimeout(stopPicking, 350);
+}
+
+function stopPicking() {
+  clearTimeout(picking.timer);
+  const { render: all, output } = picking;
+  Object.assign(picking, { text: "", render: false, output: false, timer: null });
+  if (pickingOutput()) window.getSelection().removeAllRanges();
+  const bar = $("#pick-bar");
+  if (bar) bar.hidden = true;
+  if (all) render();
+  else if (output) queueTerminalRender();
+}
+
+document.addEventListener("selectionchange", followPicking);
+// Um toque em outra parte da tela vale mais que a seleção.
+document.addEventListener("click", (event) => {
+  if (pickingOutput() && !event.target.closest?.("#terminal-output, #pick-bar")) stopPicking();
+}, true);
+
 function queueTerminalRender() {
   if (state.renderQueued) return;
   state.renderQueued = true;
@@ -1585,6 +1636,11 @@ function queueTerminalRender() {
     state.renderQueued = false;
     const output = $("#terminal-output");
     if (!output) return;
+    for (const key of document.querySelectorAll("[data-page-key]")) key.hidden = !state.term.altActive;
+    if (pickingOutput() || picking.timer) {
+      picking.output = true;
+      return;
+    }
     const stick = !state.scrolledAway && (output.scrollHeight - output.scrollTop - output.clientHeight < 80);
     output.innerHTML = renderTerminalBody();
     if (stick) {
@@ -1976,6 +2032,14 @@ function clearStarting() {
   state.starting = null;
 }
 
+// O nome de uma aba de agente acompanha a conversa.
+function renameSession(sessionId, title) {
+  for (const workspace of state.workspaces) {
+    const session = (workspace.sessions ?? []).find((item) => item.id === sessionId);
+    if (session) session.title = title;
+  }
+}
+
 function openStartedSession(sessionId) {
   const workspaceId = state.starting?.workspaceId ?? null;
   clearStarting();
@@ -2224,7 +2288,7 @@ function renderUsage() {
         + meter(t("Semana (7d)"), p.seven_day_pct, p.seven_day_reset);
       const obs = p.observed_at ? t("Atualizado {0}", relativeTime(Date.parse(p.observed_at))) : t("Sem leitura de cota ainda");
       return `<div class="quota-card">
-        <div class="quota-head"><strong>${escapeHtml(p.name)}</strong><small>${escapeHtml(obs)}</small></div>
+        <div class="quota-head"><strong class="with-mark">${agentMark(p.name)}${escapeHtml(p.name)}</strong><small>${escapeHtml(obs)}</small></div>
         ${meters || `<p class="empty-note" style="padding:4px 0">${t("Abra uma sessão deste agente no desktop para capturar a cota.")}</p>`}
         <div class="quota-meter-row" style="padding-top:6px;border-top:1px solid var(--line)">
           <span>${p.sessions === 1 ? t("1 sessão (7d) · {0} tokens", escapeHtml(formatCompactCount(p.tokens))) : t("{0} sessões (7d) · {1} tokens", p.sessions, escapeHtml(formatCompactCount(p.tokens)))}</span>
@@ -2236,6 +2300,7 @@ function renderUsage() {
       ? `<section class="section"><p class="label">${t("Sessões recentes")}</p><div class="list-group">${data.recent.map((r) => {
         const when = r.updated_at ? relativeTime(Date.parse(r.updated_at)) : "";
         return `<div class="setting-row">
+          ${agentMark(r.agent)}
           <span class="session-copy"><strong>${escapeHtml(r.project || r.agent)}</strong><small>${escapeHtml(r.agent)}${r.model ? ` · ${escapeHtml(r.model)}` : ""} · ${escapeHtml(formatCompactCount(r.tokens))} tok${when ? ` · ${escapeHtml(when)}` : ""}</small></span>
           <strong class="mono" style="font-size:13px">${escapeHtml(formatUsdCents(r.cost_cents))}</strong>
         </div>`;
@@ -2250,6 +2315,7 @@ function renderUsage() {
         <button class="circle-btn" data-action="usage-refresh" aria-label="${t("Atualizar uso")}">${icon("refresh", "icon-sm")}</button>
       </div>
     </header>
+    ${renderOffline()}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${content}
   </main>
@@ -2517,6 +2583,7 @@ function renderProject() {
       <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
       <span></span>
     </header>
+    ${renderOffline()}
     ${!readOnly() && workspace ? `<div class="activity-bar" role="group" aria-label="${t("Área do projeto")}">${tabBtn("sessions", t("Sessões"))}${tabBtn("files", t("Arquivos"))}${tabBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? tabBtn("graph", t("Grafo")) : ""}${tabBtn("notes", t("Notas"))}</div>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${content}
@@ -2532,6 +2599,24 @@ function renderHostPill() {
     <span>${escapeHtml(label)}</span>
     ${icon("chev-down", "icon-xs")}
   </button>`;
+}
+
+// Sem conexão, a tela continua com os últimos dados: diz isso e de quando eles são.
+function renderOffline() {
+  const notice = offlineNotice({
+    connected: connected(),
+    revoked: state.revoked,
+    name: state.desktop?.name,
+    lastHeard: state.lastHeard,
+    offlineAt: state.offlineAt,
+  });
+  if (!notice) return "";
+  // Já à vista: cada nova tentativa redesenha a tela, sem repetir a entrada.
+  const entry = notice.delay ? `style="animation-delay:${notice.delay}ms"` : 'style="animation:none"';
+  return `<div class="offline-strip" role="status" ${entry}>
+    <span class="copy"><strong>${escapeHtml(notice.title)}</strong>${notice.detail ? `<small>${escapeHtml(notice.detail)}</small>` : ""}</span>
+    ${notice.retry ? `<button class="button compact subtle" data-action="reconnect-now" ${state.busy ? "disabled" : ""}>${state.busy ? t("Tentando…") : t("Tentar agora")}</button>` : ""}
+  </div>`;
 }
 
 function renderHome() {
@@ -2560,6 +2645,7 @@ function renderHome() {
         <button class="circle-btn" data-action="refresh" aria-label="${t("Atualizar lista")}">${icon("refresh", "icon-sm")}</button>
       </div>
     </header>
+    ${renderOffline()}
     ${isServer ? `<p class="push-hint" style="margin:-12px 2px 14px">${t("Conectado ao Orbit Server")}</p>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${attention}
@@ -2808,7 +2894,7 @@ function sessionIsRunning() {
 function renderTerminal() {
   const current = state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === state.activeSession);
   const owner = sessionProject(state.workspaces, state.activeSession);
-  const status = statusInfo(state.statuses.get(state.activeSession) ?? current?.status);
+  const status = statusInfo(state.statuses.get(state.activeSession) ?? statusOf(current));
   const running = sessionIsRunning();
   const keys = [
     ["Ctrl C", "^C"],
@@ -2823,7 +2909,7 @@ function renderTerminal() {
   const keyLabel = { "↑": t("Seta para cima"), "↓": t("Seta para baixo"), "Ctrl C": t("Interromper (Ctrl C)"), Enter: "Enter", Sim: t("Responder sim (y)"), "Não": t("Responder não (n)") };
   const subtitle = owner && owner.sessions.length > 1
     ? t("{0} · {1} abas", owner.name, owner.sessions.length)
-    : (connected() ? status.label : "Offline");
+    : status.label;
   const titleBlock = `<button class="term-switcher" data-open-sheet="tabs" aria-label="${t("Trocar aba do projeto")}">
     ${renderLeadDot(status.tone === "muted" ? "" : status.tone, running)}
     <span class="term-title"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small>${escapeHtml(subtitle)}</small></span>
@@ -2835,13 +2921,20 @@ function renderTerminal() {
       ${titleBlock}
       <button class="icon-button" data-action="menu" aria-label="${t("Mais opções")}" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
     </header>
-    <div class="terminal-output" id="terminal-output" role="log" aria-label="${t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
+    ${renderOffline()}
+    <div class="terminal-output" id="terminal-output" data-session="${escapeHtml(state.activeSession)}" role="log" aria-label="${t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
+    <div class="pick-bar" id="pick-bar" hidden>
+      <span>${t("Tela parada enquanto você seleciona")}</span>
+      <button class="button compact subtle" data-action="pick-stop">${t("Cancelar")}</button>
+      <button class="button compact primary" data-action="pick-copy">${t("Copiar")}</button>
+    </div>
     <button class="jump-bottom" id="jump-bottom" data-action="jump-bottom" aria-label="${t("Ir para o final")}" ${state.scrolledAway ? "" : "hidden"}>${icon("arrow-down", "icon-sm")}</button>
     ${state.error ? `<p class="notice" style="margin:0 16px 8px">${escapeHtml(state.error)}</p>` : ""}
     ${readOnly() ? `<div class="term-dock"><p class="empty-note" style="margin:0;padding:4px">${t("Só leitura: esta aba foi compartilhada com você.")}</p></div>` : `<div class="term-dock">
       <div class="key-strip">
         <button class="key-button tinted" data-open-sheet="snippets" aria-label="${t("Comandos rápidos")}">Snippets</button>
         ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="${t("Enviar {0}", keyLabel[key] ?? key)}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`).join("")}
+        ${[["PgUp", t("Página acima")], ["PgDn", t("Página abaixo")]].map(([key, label]) => `<button class="key-button" data-page-key data-key="${key}" aria-label="${label}" ${state.term.altActive ? "" : "hidden"}>${key}</button>`).join("")}
       </div>
       <div class="attach-strip" id="attach-strip" hidden></div>
       <form class="composer" id="terminal-form">
@@ -2870,10 +2963,11 @@ function renderNewAgent() {
       <h1>${t("Agentes")}</h1>
       ${renderHostPill()}
     </header>
+    ${renderOffline()}
     <form class="agent-form" id="agent-form">
       ${state.error ? `<p class="notice">${escapeHtml(state.error)}</p>` : ""}
       <label>${t("Projeto")}<select class="field" id="agent-workspace" required>${workspaceOptions}</select></label>
-      <label>${t("Provedor")}<select class="field" id="agent-provider">${providerOptions}</select></label>
+      <label>${t("Provedor")}<span class="field-mark"><span id="agent-provider-mark">${agentMark(state.agentProvider)}</span><select class="field" id="agent-provider">${providerOptions}</select></span></label>
       ${canPerms ? `<label>${t("Permissões no servidor")}<div class="seg full" role="group" aria-label="${t("Modo de permissões")}">${permOpt(false, t("Pedir permissão"))}${permOpt(true, t("Pular permissões"))}</div></label>` : ""}
       <label>${t("O que você quer fazer? (opcional)")}<textarea class="field prompt-field" id="agent-prompt" placeholder="${t("Descreva a tarefa, ou deixe em branco para só abrir o agente…")}"></textarea></label>
       <button class="button primary large wide" type="submit" ${starting || !connected() ? "disabled" : ""}>${icon("plus", "icon-sm")} ${starting ? t("Iniciando…") : t("Iniciar agente")}</button>
@@ -2894,11 +2988,11 @@ function renderWideShell() {
       const wsId = String(ws.id);
       const isCurWs = activeWs && String(activeWs.id) === wsId;
       const sessions = (ws.sessions ?? []).map((s) => {
-        const st = statusInfo(state.statuses.get(s.id) ?? s.status);
+        const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
         const cur = s.id === state.activeSession;
         return `<div class="ds-sess-row${cur ? " active" : ""}">
           <button style="flex:1;min-width:0;display:flex;align-items:center;gap:7px;text-align:left" data-session="${escapeHtml(s.id)}">
-            ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? s.status) === "running")}
+            ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? statusOf(s)) === "running")}
             <span class="ds-sess-label">${escapeHtml(s.title)}</span>
           </button>
           ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar {0}", escapeHtml(s.title))}">${icon("x", "icon-xs")}</button>` : ""}
@@ -2917,7 +3011,7 @@ function renderWideShell() {
 
   const tabs = wsSessions.map((s) => {
     const cur = s.id === state.activeSession && state.widePanel === "terminal";
-    const st = statusInfo(state.statuses.get(s.id) ?? s.status);
+    const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
     return `<div class="ds-tab${cur ? " active" : ""}">
       <button style="display:inline-flex;align-items:center;gap:7px;min-width:0;flex:1" data-session="${escapeHtml(s.id)}">
         <span class="dot ${st.tone === "muted" ? "" : st.tone}"></span>
@@ -2981,6 +3075,7 @@ function renderWideShell() {
         <button class="ds-ws-act" data-open-sheet="palette" title="${t("Paleta (Alt+K)")}" aria-label="${t("Paleta rápida")}">${icon("zap", "icon-xs")}</button>
         <button class="ds-ws-act" data-action="refresh" title="${t("Atualizar")}" aria-label="${t("Atualizar")}">${icon("refresh", "icon-xs")}</button>
       </header>
+    ${renderOffline()}
       ${state.error ? `<p class="notice" style="margin:10px 14px 0" role="alert">${escapeHtml(state.error)}</p>` : ""}
       <div class="ds-body">${mainBody}</div>
     </section>
@@ -3073,11 +3168,11 @@ function renderSheet() {
       <div class="sheet-head"><h3>${escapeHtml(owner.name)}</h3>${readOnly() ? "" : `<button class="text-button accent" data-start-terminal="${escapeHtml(owner.id)}" style="min-height:36px">${t("+ Nova aba")}</button>`}</div>
       <div class="list-group">
         ${owner.sessions.map((s) => {
-          const st = statusInfo(state.statuses.get(s.id) ?? s.status);
+          const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
           const cur = s.id === state.activeSession;
           return `<button class="sheet-row" data-session="${escapeHtml(s.id)}">
             <span style="display:flex;align-items:center;gap:12px;min-width:0;flex:1">
-              ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? s.status) === "running")}
+              ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? statusOf(s)) === "running")}
               <span class="session-copy"><strong class="mono">${escapeHtml(s.title)}</strong><small>${escapeHtml(st.label)}</small></span>
             </span>
             ${cur ? `<span style="color:var(--accent)">${icon("check", "icon-sm")}</span>` : ""}
@@ -3236,6 +3331,10 @@ function render() {
   if (state.locked && state.lockConfig) {
     app.innerHTML = renderLockScreen();
     bindLockEvents();
+    return;
+  }
+  if (pickingOutput() || picking.timer) {
+    picking.render = true;
     return;
   }
   const useWide = wideShell();
@@ -3682,6 +3781,17 @@ function bindEvents() {
       output.scrollTop = output.scrollHeight;
       updateJumpButton(output);
     });
+  });
+  $('[data-action="pick-stop"]')?.addEventListener("click", stopPicking);
+  $('[data-action="pick-copy"]')?.addEventListener("click", async () => {
+    const { text } = picking;
+    stopPicking();
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(t("Texto copiado"));
+    } catch {
+      setError(t("Não foi possível copiar para a área de transferência."));
+    }
   });
   $("#terminal-output")?.addEventListener("scroll", (event) => {
     updateJumpButton(event.currentTarget);
@@ -4131,6 +4241,7 @@ function bindEvents() {
     render();
   };
   $('[data-action="approvals-later"]')?.addEventListener("click", laterOrOpen(true));
+  $('[data-action="reconnect-now"]')?.addEventListener("click", reconnectSoon);
   $('[data-action="approvals-open"]')?.addEventListener("click", laterOrOpen(false));
   // Ver a aba de um pedido recolhe a folha, que cobriria o terminal.
   app.querySelectorAll("#approvals [data-session]").forEach((button) => {
@@ -4186,6 +4297,7 @@ function bindEvents() {
   });
   $("#agent-provider")?.addEventListener("change", (event) => {
     state.agentProvider = event.target.value;
+    $("#agent-provider-mark").innerHTML = agentMark(state.agentProvider);
   });
   $("#agent-form")?.addEventListener("submit", (event) => {
     event.preventDefault();

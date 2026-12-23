@@ -19,6 +19,8 @@ pub enum Command {
     ReopenClosed,
     OpenAgentPicker,
     ToggleAgentInbox,
+    /// Vai para o próximo agente que precisa de você ou que terminou.
+    NextWaitingAgent,
     OpenQueue,
     OpenWorktrees,
     LaunchAgent(AgentKind),
@@ -77,6 +79,7 @@ pub enum Command {
     OpenSettings,
     /// Reabre o guia do primeiro uso.
     OpenFirstRun,
+    OpenWhatsNew,
     SelectTheme(String),
     /// Escolhe uma imagem e cria um tema com as cores dela.
     ThemeFromImage,
@@ -93,6 +96,7 @@ pub enum Command {
     ToggleProcesses,
     ToggleGit,
     OpenGitArea,
+    OpenOrchestrator,
     RenameTab,
     HistorySearch,
     AgentConversations,
@@ -382,6 +386,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "inbox caixa atencao agentes aguardando entrada esperando pendentes sessoes ir para aba",
+    },
+    StaticCommand {
+        command: Command::NextWaitingAgent,
+        title: "Próximo agente que espera você",
+        category: "Agents",
+        shortcut: Some("Ctrl+Shift+J"),
+        keywords: "proximo seguinte agente aguardando terminou pular ir para aba next jump waiting",
     },
     StaticCommand {
         command: Command::CompactAgentContext,
@@ -693,6 +704,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "tema theme imagem image foto photo wallpaper papel de parede cores colors paleta palette gerar generate",
     },
     StaticCommand {
+        command: Command::OpenWhatsNew,
+        title: "Novidades do Orbit",
+        category: "Settings",
+        shortcut: None,
+        keywords: "novidades novo nova recursos versao atualizacao whats new news features changelog release",
+    },
+    StaticCommand {
         command: Command::OpenFirstRun,
         title: "Primeiro uso: guia de configuração",
         category: "Settings",
@@ -796,6 +814,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Git",
         shortcut: Some("Ctrl+Shift+G"),
         keywords: "git status diff alteracoes mudancas changes branch ramo repositorio scm revisar revisao review aprovar descartar agente",
+    },
+    StaticCommand {
+        command: Command::OpenOrchestrator,
+        title: "Abrir Orquestrador",
+        category: "Agents",
+        shortcut: None,
+        keywords: "orquestrador orchestrator tarefa task planejar plan dividir etapas execucoes runs paralelo advisor",
     },
     StaticCommand {
         command: Command::OpenGitArea,

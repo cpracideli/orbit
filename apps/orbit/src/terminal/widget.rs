@@ -18,9 +18,10 @@ use orbit_core::{
     BlockId, BlockStatus, LinkDetector, SessionId, TerminalCursorStyle, WorkspaceLinkContext,
 };
 use orbit_term::{
-    block_visual_span, encode_mouse_wheel_alt_scroll, encode_mouse_wheel_report, point_to_viewport,
-    sticky_header_block, AnsiColor, CellFlags, CursorShape, GridSize, NamedColor, Rgb, Scroll,
-    SelectionType, Side, TermMode, TerminalHyperlink,
+    block_visual_span, encode_mouse_button_report, encode_mouse_wheel_alt_scroll,
+    encode_mouse_wheel_report, point_to_viewport, sticky_header_block, AnsiColor, CellFlags,
+    CursorShape, GridSize, MouseAction, NamedColor, Rgb, Scroll, SelectionType, Side, TermMode,
+    TerminalHyperlink,
 };
 
 use super::glyph_font;
@@ -39,10 +40,34 @@ fn wheel_steps(lines: i32) -> i32 {
     steps.max(1) * lines.signum()
 }
 
+/// Pausa entre dois passos da rolagem de quem arrasta a seleção para fora do terminal.
+const DRAG_SCROLL_TICK: Duration = Duration::from_millis(50);
+/// Linhas por passo, no máximo (200 por segundo).
+const DRAG_SCROLL_MAX: i32 = 10;
+
+/// Linhas a rolar por passo com o mouse em `y` durante uma seleção: positivo sobe, negativo
+/// desce, zero dentro do texto. Quanto mais longe da borda, mais rápido.
+fn drag_scroll_lines(y: f32, top: f32, bottom: f32, cell_height: f32) -> i32 {
+    let speed = |past: f32| (1 + (past / cell_height) as i32).min(DRAG_SCROLL_MAX);
+    if y < top {
+        speed(top - y)
+    } else if y > bottom {
+        -speed(y - bottom)
+    } else {
+        0
+    }
+}
+
 /// Events emitted by [`TerminalWidget`] back to [`crate::app::OrbitApp`].
 #[derive(Debug, Clone)]
 pub enum TerminalEvent {
     Input(Vec<u8>),
+    /// Relato de mouse para o programa que o pediu. Não é digitação: não limpa avisos nem vai
+    /// para os outros painéis. `held` diz que o botão continua apertado.
+    Mouse {
+        bytes: Vec<u8>,
+        held: bool,
+    },
     Copy,
     Paste,
     ToggleBlockExpanded(BlockId),
@@ -64,6 +89,13 @@ pub enum TerminalEvent {
         ty: SelectionType,
     },
     SelectionUpdate {
+        col: usize,
+        row: usize,
+        side: Side,
+    },
+    /// Selection dragged past an edge: scroll `lines` (positive up) and extend it.
+    SelectionScroll {
+        lines: i32,
         col: usize,
         row: usize,
         side: Side,
@@ -96,6 +128,12 @@ pub enum TerminalEvent {
 struct WidgetState {
     dragging: bool,
     drag_moved: bool,
+    /// Where the pointer is while a selection is being dragged.
+    drag_position: Point,
+    /// When the next step of scrolling past an edge is due.
+    drag_scroll_at: Option<Instant>,
+    /// The program has the left button: last cell reported to it.
+    reported_cell: Option<(usize, usize)>,
     last_click_time: Option<Instant>,
     last_click_cell: Option<(usize, usize)>,
     click_count: u8,
@@ -192,6 +230,45 @@ impl<'a, Message> TerminalWidget<'a, Message> {
         };
 
         (col, row, side)
+    }
+
+    fn drag_scroll_lines(&self, bounds: Rectangle, y: f32) -> i32 {
+        drag_scroll_lines(
+            y,
+            bounds.y + TERMINAL_PADDING,
+            bounds.y + bounds.height - TERMINAL_PADDING,
+            self.appearance.cell_height,
+        )
+    }
+
+    /// Leva a ponta da seleção em andamento até o mouse.
+    fn extend_selection(&self, bounds: Rectangle, pos: Point, shell: &mut Shell<'_, Message>) {
+        let (col, row, side) = self.position_to_cell(bounds, pos);
+        shell.publish((self.on_event)(
+            self.session.session_id,
+            TerminalEvent::SelectionUpdate { col, row, side },
+        ));
+    }
+
+    /// Conta ao programa o que o botão esquerdo fez, se ele pediu o mouse.
+    fn report_mouse(
+        &self,
+        action: MouseAction,
+        (col, row): (usize, usize),
+        alt: bool,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let mode = self.session.emulator().mode();
+        let seq = encode_mouse_button_report(action, col, row, alt, mode);
+        if !seq.is_empty() {
+            shell.publish((self.on_event)(
+                self.session.session_id,
+                TerminalEvent::Mouse {
+                    bytes: seq,
+                    held: action != MouseAction::Release,
+                },
+            ));
+        }
     }
 
     fn set_hover(
@@ -344,8 +421,35 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         match event {
             Event::Window(window::Event::Unfocused) => {
                 state.dragging = false;
+                if let Some(cell) = state.reported_cell.take() {
+                    self.report_mouse(MouseAction::Release, cell, false, shell);
+                }
                 state.modifiers = keyboard::Modifiers::empty();
                 self.set_hover(state, None, None, shell);
+                event::Status::Ignored
+            }
+            Event::Window(window::Event::RedrawRequested(now)) if state.dragging => {
+                let lines = self.drag_scroll_lines(bounds, state.drag_position.y);
+                if lines == 0 {
+                    state.drag_scroll_at = None;
+                } else if let Some(at) = state.drag_scroll_at {
+                    let mut next = at;
+                    if now >= at {
+                        let (col, row, side) = self.position_to_cell(bounds, state.drag_position);
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::SelectionScroll {
+                                lines,
+                                col,
+                                row,
+                                side,
+                            },
+                        ));
+                        next = now + DRAG_SCROLL_TICK;
+                        state.drag_scroll_at = Some(next);
+                    }
+                    shell.request_redraw(window::RedrawRequest::At(next));
+                }
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
@@ -412,6 +516,27 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                         return event::Status::Captured;
                     }
 
+                    // O programa pediu o mouse (agente em tela cheia, vim, htop): ele recebe o
+                    // clique e o arrasto, porque só ele sabe rolar o próprio texto enquanto
+                    // seleciona. Com Shift, a seleção é a do Orbit.
+                    if !state.modifiers.shift()
+                        && self
+                            .session
+                            .emulator()
+                            .mode()
+                            .intersects(TermMode::MOUSE_MODE)
+                    {
+                        state.reported_cell = Some((col, row));
+                        shell.publish((self.on_event)(session_id, TerminalEvent::SelectionClear));
+                        self.report_mouse(
+                            MouseAction::Press,
+                            (col, row),
+                            state.modifiers.alt(),
+                            shell,
+                        );
+                        return event::Status::Captured;
+                    }
+
                     // Shift+click: peek at a web link under the cursor. The click
                     // still starts a selection below, so plain text keeps working.
                     if state.modifiers.shift()
@@ -454,6 +579,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     state.last_click_cell = Some((col, row));
                     state.dragging = true;
                     state.drag_moved = state.click_count > 1;
+                    state.drag_position = pos;
+                    state.drag_scroll_at = None;
 
                     let ty = match state.click_count {
                         2 => SelectionType::Semantic,
@@ -470,12 +597,27 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
-                let (col, row, side) = self.position_to_cell(bounds, position);
                 state.drag_moved = true;
-                shell.publish((self.on_event)(
-                    session_id,
-                    TerminalEvent::SelectionUpdate { col, row, side },
-                ));
+                state.drag_position = position;
+                self.extend_selection(bounds, position, shell);
+                if self.drag_scroll_lines(bounds, position.y) == 0 {
+                    state.drag_scroll_at = None;
+                } else if state.drag_scroll_at.is_none() {
+                    let at = Instant::now() + DRAG_SCROLL_TICK;
+                    state.drag_scroll_at = Some(at);
+                    shell.request_redraw(window::RedrawRequest::At(at));
+                }
+                event::Status::Captured
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position })
+                if state.reported_cell.is_some() =>
+            {
+                let (col, row, _) = self.position_to_cell(bounds, position);
+                if state.reported_cell != Some((col, row)) {
+                    state.reported_cell = Some((col, row));
+                    let alt = state.modifiers.alt();
+                    self.report_mouse(MouseAction::Drag, (col, row), alt, shell);
+                }
                 event::Status::Captured
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -514,12 +656,21 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if self.drop_target && !state.dragging =>
+                if self.drop_target && !state.dragging && state.reported_cell.is_none() =>
             {
                 if cursor.position_over(bounds).is_some() {
                     shell.publish((self.on_event)(session_id, TerminalEvent::DropHere));
                 }
                 event::Status::Ignored
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if state.reported_cell.is_some() =>
+            {
+                if let Some(cell) = state.reported_cell.take() {
+                    let alt = state.modifiers.alt();
+                    self.report_mouse(MouseAction::Release, cell, alt, shell);
+                }
+                event::Status::Captured
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
                 state.dragging = false;
@@ -569,7 +720,15 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
 
                 if lines != 0 {
                     let mode = self.session.emulator().mode();
-                    if mode.intersects(TermMode::MOUSE_MODE) && !state.modifiers.shift() {
+                    if state.dragging {
+                        // Rolar no meio de uma seleção aumenta a seleção.
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::Scroll(Scroll::Delta(lines)),
+                        ));
+                        state.drag_moved = true;
+                        self.extend_selection(bounds, state.drag_position, shell);
+                    } else if mode.intersects(TermMode::MOUSE_MODE) && !state.modifiers.shift() {
                         // O programa pediu o mouse (TUI em tela cheia, como o Claude): a roda vai
                         // como evento de mouse e ele rola o proprio conteudo. Antes virava seta
                         // para cima/baixo, que no Claude navega o historico de mensagens.
@@ -579,7 +738,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                         let steps = wheel_steps(lines);
                         let seq = encode_mouse_wheel_report(steps, col, row, mode);
                         if !seq.is_empty() {
-                            shell.publish((self.on_event)(session_id, TerminalEvent::Input(seq)));
+                            shell.publish((self.on_event)(
+                                session_id,
+                                TerminalEvent::Mouse {
+                                    bytes: seq,
+                                    held: state.reported_cell.is_some(),
+                                },
+                            ));
                         }
                     } else if mode.contains(TermMode::ALT_SCREEN)
                         && mode.contains(TermMode::ALTERNATE_SCROLL)
@@ -939,9 +1104,10 @@ fn draw_terminal(
     let cell_w = appearance.cell_width;
     let cell_h = appearance.cell_height;
     // The sticky command header covers the top row; its text must not bleed through the strip.
-    let sticky_covers_top = blocks_mode
-        && appearance.sticky_command_header
-        && sticky_strip(session, &row_layout, &appearance, size.width).is_some();
+    let sticky_row = (blocks_mode && appearance.sticky_command_header)
+        .then(|| sticky_strip(session, &row_layout, &appearance, size.width))
+        .flatten()
+        .map(|_| first_whole_row(&row_layout));
 
     // Draw Warp-style block backgrounds, dividers, and colored left gutters behind terminal text.
     if blocks_mode {
@@ -1025,7 +1191,8 @@ fn draw_terminal(
         let row = vp.line;
         if row_layout.is_hidden_row(row)
             || row_layout.disclosure_block_for_row(row).is_some()
-            || (sticky_covers_top && row == 0)
+            || sticky_row.is_some_and(|top| row <= top)
+            || TERMINAL_PADDING + row_layout.row_y(row) < 0.0
         {
             continue;
         }
@@ -1768,6 +1935,8 @@ fn visible_blocks<'a>(
     let emu = session.emulator();
     let (vp_top, vp_bot) = emu.viewport_abs_line_range();
     let cursor_abs = emu.cursor_abs_line();
+    // Rows pushed above the canvas by the gaps are gone, along with what sits on them.
+    let canvas_top = TERMINAL_PADDING + row_layout.row_y(first_whole_row(row_layout));
     session
         .blocks()
         .blocks()
@@ -1786,11 +1955,14 @@ fn visible_blocks<'a>(
             let y_top = TERMINAL_PADDING + row_layout.row_y(vis_start);
             let y_bottom = (TERMINAL_PADDING + row_layout.line_end_y(vp_top + vis_end as i64))
                 .max(y_top + row_layout.cell_height);
+            if y_bottom <= canvas_top {
+                return None;
+            }
             Some(VisibleBlock {
                 block,
-                y_top,
+                y_top: y_top.max(canvas_top),
                 y_bottom,
-                header_visible: start_abs >= vp_top,
+                header_visible: start_abs >= vp_top && y_top >= canvas_top,
             })
         })
         .collect()
@@ -2362,6 +2534,13 @@ fn draw_block_overlay(
     }
 }
 
+/// First viewport row that is drawn whole, below the top edge of the canvas.
+fn first_whole_row(row_layout: &BlockRowLayout) -> usize {
+    (0..row_layout.row_ys.len())
+        .find(|row| TERMINAL_PADDING + row_layout.row_y(*row) >= 0.0)
+        .unwrap_or(0)
+}
+
 /// Widget-local strip of the sticky command header: the top row, full width.
 fn sticky_strip<'a>(
     session: &'a TerminalSession,
@@ -2370,18 +2549,21 @@ fn sticky_strip<'a>(
     width: f32,
 ) -> Option<(&'a orbit_core::CommandBlock, Rectangle)> {
     let emu = session.emulator();
-    if emu.is_alt_screen() || row_layout.is_hidden_row(0) {
+    // The gaps between blocks push the first rows above the canvas: the strip goes over the
+    // first one that is still whole.
+    let top = first_whole_row(row_layout);
+    if emu.is_alt_screen() || row_layout.is_hidden_row(top) {
         return None;
     }
     let (viewport_top, _) = emu.viewport_abs_line_range();
     let block = sticky_header_block(
         session.blocks().blocks(),
-        viewport_top,
+        viewport_top + top as i64,
         emu.cursor_abs_line(),
     )?;
     let rect = Rectangle {
         x: 0.0,
-        y: TERMINAL_PADDING + row_layout.row_y(0),
+        y: TERMINAL_PADDING + row_layout.row_y(top),
         width,
         height: appearance.cell_height,
     };
@@ -2899,6 +3081,15 @@ mod tests {
     use crate::terminal::{cell_metrics_for_font_size, FONT_SIZE};
 
     #[test]
+    fn dragging_past_an_edge_scrolls_faster_the_farther_it_goes() {
+        let lines = |y| drag_scroll_lines(y, 100.0, 500.0, 20.0);
+        assert_eq!([lines(100.0), lines(300.0), lines(500.0)], [0, 0, 0]);
+        assert_eq!([lines(99.0), lines(79.0), lines(50.0)], [1, 2, 3]);
+        assert_eq!([lines(501.0), lines(545.0)], [-1, -3]);
+        assert_eq!([lines(-900.0), lines(3000.0)], [10, -10]);
+    }
+
+    #[test]
     fn wheel_steps_are_one_per_notch_and_keep_direction() {
         assert_eq!(wheel_steps(3), 1);
         assert_eq!(wheel_steps(-6), -2);
@@ -3294,6 +3485,18 @@ mod tests {
         assert_eq!(block.command, "seq 120");
         assert_eq!(strip.height, appearance.cell_height);
         assert_eq!(strip.width, 800.0);
+
+        // Short commands after it: their gaps push the first rows above the canvas, and the
+        // strip stays inside it.
+        for _ in 0..2 {
+            session.feed(b"true\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+        }
+        let layout = BlockRowLayout::for_session(&session, &appearance);
+        assert!(TERMINAL_PADDING + layout.row_y(0) < 0.0);
+        let (block, strip) =
+            sticky_strip(&session, &layout, &appearance, 800.0).expect("pinned header");
+        assert_eq!(block.command, "seq 120");
+        assert!(strip.y >= 0.0 && strip.y < appearance.cell_height + TERMINAL_PADDING);
 
         // Back at the top of the scrollback the real header is on screen.
         session.scroll_display(Scroll::Top);

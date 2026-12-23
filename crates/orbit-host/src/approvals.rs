@@ -31,7 +31,7 @@ const SETTLE: Duration = Duration::from_millis(600);
 #[derive(Debug, Default)]
 pub struct Approvals {
     list: Vec<PendingAsk>,
-    /// Última vez que um pedido entrou ou saiu.
+    /// Última vez que os pedidos mudaram de lugar na tela: um entrou, saiu ou abriu.
     changed: Option<Instant>,
     /// Ultima resposta de cada agente, para o aviso de que ele terminou.
     last_words: HashMap<SessionId, String>,
@@ -41,6 +41,11 @@ impl Approvals {
     pub fn add(&mut self, pending: PendingAsk) {
         self.list.retain(|p| p.id != pending.id);
         self.list.push(pending);
+        self.changed = Some(Instant::now());
+    }
+
+    /// The cards moved on the screen without a request coming or going.
+    pub fn moved(&mut self) {
         self.changed = Some(Instant::now());
     }
 

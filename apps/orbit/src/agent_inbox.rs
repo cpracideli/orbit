@@ -4,14 +4,13 @@
 
 use chrono::{DateTime, Utc};
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, scrollable, text, Column,
-};
+use iced::widget::{button, column, container, horizontal_rule, row, scrollable, text, Column};
 use iced::{Alignment, Color, Element, Length};
 use orbit_core::agent_hooks::{self, AskKind, Decision};
-use orbit_core::{AgentStatus, CredentialPromptKind, SessionId, WaitReason};
+use orbit_core::{CredentialPromptKind, SessionId, WaitReason};
 use orbit_host::approvals::{AskId, PendingAsk};
 
+use crate::agent_look::AgentLook;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
@@ -20,9 +19,11 @@ use crate::theme::{self, ThemeTokens};
 pub struct InboxEntry {
     pub session_id: SessionId,
     pub title: String,
+    /// Agente da aba; `None` num terminal comum que pede senha ou confirmacao.
+    pub agent: Option<orbit_core::AgentKind>,
     /// Nome do workspace quando nao e o ativo.
     pub workspace: Option<String>,
-    pub status: AgentStatus,
+    pub look: AgentLook,
     pub waiting_since: Option<DateTime<Utc>>,
     /// Pedido de senha/confirmacao parado no terminal da sessao.
     pub prompt: Option<CredentialPromptKind>,
@@ -35,7 +36,7 @@ pub struct InboxEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxAsk {
     pub id: AskId,
-    /// "quer rodar um comando: npm test".
+    /// "quer rodar um comando: npm test", ou só a pergunta.
     pub text: String,
     /// Uma pergunta se responde no cartao ou na aba, nao com sim ou nao.
     pub yes_or_no: bool,
@@ -49,7 +50,11 @@ impl From<&PendingAsk> for InboxAsk {
         let ask = &pending.ask;
         Self {
             id: pending.id,
-            text: format!("{}: {}", agent_hooks::wants(ask), ask.summary),
+            text: match ask.kind {
+                AskKind::Tool => format!("{}: {}", agent_hooks::wants(ask), ask.summary),
+                // A linha de cima já diz que é uma pergunta ou um plano.
+                AskKind::Question | AskKind::Plan => ask.summary.clone(),
+            },
             yes_or_no: ask.kind != AskKind::Question,
             partial: !ask.summary_is_all(),
         }
@@ -66,19 +71,13 @@ pub enum Msg {
     Noop,
 }
 
-/// Aguardando primeiro (a espera mais longa no topo), depois rodando, ociosos e encerrados.
+/// Quem precisa de você primeiro (a espera mais longa no topo), depois quem terminou, rodando,
+/// ociosos e encerrados.
 pub fn sort_entries(entries: &mut [InboxEntry]) {
-    fn rank(status: AgentStatus) -> u8 {
-        match status {
-            AgentStatus::WaitingInput => 0,
-            AgentStatus::Running => 1,
-            AgentStatus::Idle => 2,
-            AgentStatus::Exited => 3,
-        }
-    }
     entries.sort_by(|a, b| {
-        rank(a.status)
-            .cmp(&rank(b.status))
+        a.look
+            .rank()
+            .cmp(&b.look.rank())
             .then_with(|| match (a.waiting_since, b.waiting_since) {
                 (Some(x), Some(y)) => x.cmp(&y),
                 (Some(_), None) => std::cmp::Ordering::Less,
@@ -89,10 +88,49 @@ pub fn sort_entries(entries: &mut [InboxEntry]) {
 }
 
 pub fn waiting_count(entries: &[InboxEntry]) -> usize {
-    entries
+    entries.iter().filter(|e| e.look.needs_you()).count()
+}
+
+/// O próximo da lista depois de `current`, dando a volta: quem precisa de uma resposta e, depois,
+/// quem terminou e ainda não foi visto. `None` quando não há outro além do que está à vista.
+pub fn next_waiting(entries: &[InboxEntry], current: Option<SessionId>) -> Option<SessionId> {
+    let waiting: Vec<SessionId> = entries
         .iter()
-        .filter(|e| e.status == AgentStatus::WaitingInput)
-        .count()
+        .filter(|e| {
+            matches!(
+                e.look,
+                AgentLook::NeedsYou | AgentLook::Finished { seen: false }
+            )
+        })
+        .map(|e| e.session_id)
+        .collect();
+    let at = waiting.iter().position(|id| Some(*id) == current);
+    let next = at.map_or(0, |at| at + 1) % waiting.len().max(1);
+    waiting.get(next).copied().filter(|id| Some(*id) != current)
+}
+
+/// "2 aguardando você · 1 terminou", ou que ninguém espera.
+fn summary(entries: &[InboxEntry]) -> String {
+    let finished = entries
+        .iter()
+        .filter(|e| matches!(e.look, AgentLook::Finished { .. }))
+        .count();
+    let waiting = match waiting_count(entries) {
+        0 if finished == 0 => return tr("Nenhum agente aguardando").to_string(),
+        0 => None,
+        1 => Some(tr("1 aguardando você").to_string()),
+        n => Some(trf("{count} aguardando você", &[("count", &n)])),
+    };
+    let finished = match finished {
+        0 => None,
+        1 => Some(tr("1 terminou").to_string()),
+        n => Some(trf("{count} terminaram", &[("count", &n)])),
+    };
+    [waiting, finished]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// O que o agente disse que espera (`None` quando ele nao disse).
@@ -136,8 +174,8 @@ pub fn status_label(entry: &InboxEntry, now: DateTime<Utc>) -> String {
             waited_label(entry.waiting_since, now)
         );
     }
-    match (entry.status, entry.waiting_since) {
-        (AgentStatus::WaitingInput, Some(since)) => {
+    match (entry.look, entry.waiting_since) {
+        (AgentLook::NeedsYou, Some(since)) => {
             let secs = now.signed_duration_since(since).num_seconds().max(0);
             match secs {
                 0..=59 => tr("aguardando agora").to_string(),
@@ -145,15 +183,7 @@ pub fn status_label(entry: &InboxEntry, now: DateTime<Utc>) -> String {
                 _ => trf("aguardando há {n} h", &[("n", &(secs / 3_600))]),
             }
         }
-        (status, _) => tr(status.label()).to_lowercase(),
-    }
-}
-
-fn status_color(status: AgentStatus, tokens: ThemeTokens) -> Color {
-    match status {
-        AgentStatus::WaitingInput => tokens.warning,
-        AgentStatus::Running => tokens.accent,
-        AgentStatus::Idle | AgentStatus::Exited => tokens.text_muted,
+        (look, _) => look.label().to_lowercase(),
     }
 }
 
@@ -163,28 +193,27 @@ pub fn view<'a>(
     now: DateTime<Utc>,
     tokens: ThemeTokens,
 ) -> Element<'a, Msg> {
-    let waiting = waiting_count(&entries);
-    let subtitle = match waiting {
-        0 => tr("Nenhum agente aguardando").to_string(),
-        1 => tr("1 aguardando entrada").to_string(),
-        n => trf("{count} aguardando entrada", &[("count", &n)]),
-    };
+    let subtitle = summary(&entries);
     let header = row![
         icons::icon(Icon::Agent, 14.0, tokens.text_secondary),
-        text(tr("Agentes"))
-            .size(13)
-            .font(tokens.font_semibold())
-            .color(tokens.text_primary),
-        text(subtitle)
-            .size(12)
-            .font(tokens.font_regular())
-            .color(tokens.text_muted),
-        horizontal_space(),
+        column![
+            text(tr("Agentes"))
+                .size(13)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            text(subtitle)
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted),
+        ]
+        .spacing(1)
+        .width(Length::Fill),
         button(
             text(tr("Fila"))
                 .size(12)
                 .font(tokens.font_medium())
-                .color(tokens.text_secondary),
+                .color(tokens.text_secondary)
+                .wrapping(Wrapping::None),
         )
         .padding([3, 10])
         .style(theme::secondary_button)
@@ -206,10 +235,10 @@ pub fn view<'a>(
         );
     }
     for entry in &entries {
-        let color = status_color(entry.status, tokens);
+        let color = entry.look.color(&tokens);
         let mut title = row![text(entry.title.clone())
             .size(13)
-            .font(if entry.status == AgentStatus::WaitingInput {
+            .font(if entry.look.needs_you() {
                 tokens.font_medium()
             } else {
                 tokens.font_regular()
@@ -229,15 +258,19 @@ pub fn view<'a>(
         }
         let line = row![
             dot(color),
+            icons::icon(
+                entry.agent.map_or(Icon::Terminal, icons::agent_icon),
+                14.0,
+                tokens.text_secondary,
+            ),
             column![
                 title,
                 text(status_label(entry, now))
                     .size(11)
                     .font(tokens.font_regular())
-                    .color(if entry.status == AgentStatus::WaitingInput {
-                        tokens.warning
-                    } else {
-                        tokens.text_muted
+                    .color(match entry.look {
+                        AgentLook::NeedsYou | AgentLook::Finished { seen: false } => color,
+                        _ => tokens.text_muted,
                     }),
             ]
             .spacing(1),
@@ -305,7 +338,7 @@ fn view_ask<'a>(session: SessionId, ask: &InboxAsk, tokens: ThemeTokens) -> Elem
             top: 0.0,
             right: 8.0,
             bottom: 8.0,
-            left: 25.0,
+            left: 49.0,
         })
         .width(Length::Fill)
         .into()
@@ -326,13 +359,14 @@ mod tests {
     use chrono::Duration;
     use uuid::Uuid;
 
-    fn entry(status: AgentStatus, since: Option<i64>) -> InboxEntry {
+    fn entry(look: AgentLook, since: Option<i64>) -> InboxEntry {
         let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
         InboxEntry {
             session_id: Uuid::new_v4(),
-            title: format!("{status:?}"),
+            title: format!("{look:?}"),
+            agent: None,
             workspace: None,
-            status,
+            look,
             waiting_since: since.map(|s| t0 + Duration::seconds(s)),
             prompt: None,
             reason: WaitReason::Quiet,
@@ -343,25 +377,48 @@ mod tests {
     #[test]
     fn waiting_agents_come_first_oldest_on_top() {
         let mut list = vec![
-            entry(AgentStatus::Running, None),
-            entry(AgentStatus::WaitingInput, Some(50)),
-            entry(AgentStatus::Exited, None),
-            entry(AgentStatus::WaitingInput, Some(10)),
-            entry(AgentStatus::Idle, None),
+            entry(AgentLook::Running, None),
+            entry(AgentLook::Finished { seen: false }, Some(5)),
+            entry(AgentLook::NeedsYou, Some(50)),
+            entry(AgentLook::Exited, None),
+            entry(AgentLook::NeedsYou, Some(10)),
+            entry(AgentLook::Idle, None),
         ];
+        assert_eq!(summary(&list), "2 aguardando você · 1 terminou");
         sort_entries(&mut list);
-        let order: Vec<_> = list.iter().map(|e| (e.status, e.waiting_since)).collect();
-        assert_eq!(order[0].0, AgentStatus::WaitingInput);
+        let order: Vec<_> = list.iter().map(|e| (e.look, e.waiting_since)).collect();
+        assert_eq!(order[0].0, AgentLook::NeedsYou);
         assert!(order[0].1 < order[1].1);
-        assert_eq!(order[2].0, AgentStatus::Running);
-        assert_eq!(order[3].0, AgentStatus::Idle);
-        assert_eq!(order[4].0, AgentStatus::Exited);
+        assert_eq!(order[2].0, AgentLook::Finished { seen: false });
+        assert_eq!(order[3].0, AgentLook::Running);
+        assert_eq!(order[4].0, AgentLook::Idle);
+        assert_eq!(order[5].0, AgentLook::Exited);
         assert_eq!(waiting_count(&list), 2);
     }
 
     #[test]
+    fn the_shortcut_goes_around_who_needs_you_and_then_who_finished() {
+        let list = vec![
+            entry(AgentLook::NeedsYou, Some(10)),
+            entry(AgentLook::NeedsYou, Some(50)),
+            entry(AgentLook::Finished { seen: false }, Some(5)),
+            entry(AgentLook::Running, None),
+        ];
+        let id = |at: usize| Some(list[at].session_id);
+        assert_eq!(next_waiting(&list, None), id(0));
+        assert_eq!(next_waiting(&list, id(3)), id(0));
+        assert_eq!(next_waiting(&list, id(0)), id(1));
+        assert_eq!(next_waiting(&list, id(1)), id(2));
+        assert_eq!(next_waiting(&list, id(2)), id(0));
+        assert_eq!(next_waiting(&list[2..], id(3)), id(2));
+        assert_eq!(next_waiting(&list[3..], None), None);
+        assert_eq!(next_waiting(&list[1..2], id(1)), None);
+        assert_eq!(next_waiting(&[], None), None);
+    }
+
+    #[test]
     fn labels_say_how_long_an_agent_waits() {
-        let e = entry(AgentStatus::WaitingInput, Some(0));
+        let e = entry(AgentLook::NeedsYou, Some(0));
         let since = e.waiting_since.unwrap();
         assert_eq!(
             status_label(&e, since + Duration::seconds(20)),
@@ -376,14 +433,14 @@ mod tests {
             "aguardando há 2 h"
         );
         assert_eq!(
-            status_label(&entry(AgentStatus::Running, None), since),
+            status_label(&entry(AgentLook::Running, None), since),
             "rodando"
         );
     }
 
     #[test]
     fn labels_say_what_the_agent_told() {
-        let mut e = entry(AgentStatus::WaitingInput, Some(0));
+        let mut e = entry(AgentLook::NeedsYou, Some(0));
         let since = e.waiting_since.unwrap();
         e.reason = WaitReason::Permission;
         assert_eq!(status_label(&e, since), "pede permissão");
@@ -396,7 +453,7 @@ mod tests {
 
     #[test]
     fn credential_prompts_say_what_is_asked() {
-        let mut e = entry(AgentStatus::WaitingInput, Some(0));
+        let mut e = entry(AgentLook::NeedsYou, Some(0));
         e.prompt = Some(CredentialPromptKind::Password);
         let since = e.waiting_since.unwrap();
         assert_eq!(

@@ -70,6 +70,29 @@ pub enum Text {
     },
 }
 
+/// Orbit patch: where text with this alignment is drawn. The position of a
+/// [`Text`] is its anchor, which is only the top left corner when it is aligned
+/// to the top and to the left.
+pub fn aligned(
+    bounds: Rectangle,
+    horizontal: alignment::Horizontal,
+    vertical: alignment::Vertical,
+) -> Rectangle {
+    let x = match horizontal {
+        alignment::Horizontal::Left => bounds.x,
+        alignment::Horizontal::Center => bounds.x - bounds.width / 2.0,
+        alignment::Horizontal::Right => bounds.x - bounds.width,
+    };
+
+    let y = match vertical {
+        alignment::Vertical::Top => bounds.y,
+        alignment::Vertical::Center => bounds.y - bounds.height / 2.0,
+        alignment::Vertical::Bottom => bounds.y - bounds.height,
+    };
+
+    Rectangle { x, y, ..bounds }
+}
+
 impl Text {
     /// Returns the visible bounds of the [`Text`].
     pub fn visible_bounds(&self) -> Option<Rectangle> {
@@ -81,11 +104,16 @@ impl Text {
                 transformation,
                 ..
             } => (
-                Rectangle::new(*position, paragraph.min_bounds)
-                    .intersection(clip_bounds)
-                    .map(|bounds| bounds * *transformation),
-                Some(paragraph.horizontal_alignment),
-                Some(paragraph.vertical_alignment),
+                // Orbit patch: moved to where it is drawn before it is cut.
+                aligned(
+                    Rectangle::new(*position, paragraph.min_bounds),
+                    paragraph.horizontal_alignment,
+                    paragraph.vertical_alignment,
+                )
+                .intersection(clip_bounds)
+                .map(|bounds| bounds * *transformation),
+                None,
+                None,
             ),
             Text::Editor {
                 editor,

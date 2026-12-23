@@ -527,6 +527,7 @@ mod tests {
                 title: "vim".into(),
                 kind: RemoteSessionKind::Shell,
                 status: RemoteAgentStatus::Idle,
+                finished: false,
             }],
         }];
         tabs.sync_sessions("srv", &workspaces);

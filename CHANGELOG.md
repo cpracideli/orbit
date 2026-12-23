@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.86.0] - 2026-12-23
+
+### Added
+- **Menu no Explorador**: novo arquivo ou pasta, abrir no editor externo ou no sistema, mencionar no pedido ao agente e mover para a lixeira.
+- **Arquivo mudado fora do Orbit**: com alterações não salvas, o Orbit avisa e deixa ver a versão do disco, escolher uma das duas ou juntar as duas.
+- **Abas de agente com o assunto da conversa**, também no celular, e atalho para o próximo agente que espera você (`Ctrl+Shift+J`). Quem terminou aparece separado de quem precisa de você.
+- **Novidades** depois de atualizar, também pela paleta.
+- Ícones oficiais do Claude, Codex, Gemini CLI e Antigravity; página própria de Notificações nas configurações.
+- Selecionar e copiar mais do que cabe na tela do terminal, e mouse repassado ao programa que o pede.
+- Celular: aviso quando a conexão cai, com a hora dos dados na tela.
+
+### Changed
+- Cartões de pedido recolhidos numa linha.
+- Binários menores.
+
+### Fixed
+- Editor: desfazer e refazer, rolagem, foco do teclado e avisos fora do texto.
+- Botões da janela e busca sempre na tela, mesmo com muitas abas.
+- Sem placa de vídeo: texto inteiro e números de linha certos.
+- Windows: número da linha do cursor legível.
+- Configurações: cada página abre no começo e a busca acha todas as opções.
+
 ## [0.85.0] - 2026-12-23
 
 Para as novidades do celular, atualize também o relay (`orbit-relay`), porque é ele que entrega o app. Quem usa o Orbit Server segue "Atualizar um servidor já instalado", em [docs/SERVER.md](docs/SERVER.md).
