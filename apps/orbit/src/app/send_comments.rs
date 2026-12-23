@@ -132,7 +132,7 @@ impl OrbitApp {
     }
 
     /// Cola o texto no agente e aperta Enter um instante depois, no compasso do celular.
-    fn submit_to_agent(&mut self, sid: SessionId, text: &str) -> Task<Message> {
+    pub(super) fn submit_to_agent(&mut self, sid: SessionId, text: &str) -> Task<Message> {
         let mode = self
             .terminals
             .get(&sid)

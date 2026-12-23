@@ -76,6 +76,19 @@ fn card_options(ask: &agent_hooks::Ask) -> Option<&[agent_hooks::AskOption]> {
     }
 }
 
+/// Tempo para o diálogo seguinte aparecer depois de uma tecla.
+const AFTER_KEY: chrono::Duration = chrono::Duration::seconds(1);
+
+/// A pessoa teclou no agente depois do pedido e a pergunta não está mais na tela dele.
+fn answered_on_screen(
+    since: DateTime<Utc>,
+    input: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    asks_choice: bool,
+) -> bool {
+    !asks_choice && input.is_some_and(|at| at > since && now.signed_duration_since(at) >= AFTER_KEY)
+}
+
 impl OrbitApp {
     /// Acrescenta os hooks aos argumentos de uma aba do Claude e diz que variável ela precisa
     /// no ambiente. Sem hooks (opção desligada, Claude antigo), tudo fica como estava.
@@ -139,6 +152,29 @@ impl OrbitApp {
         }))
     }
 
+    /// Tira os pedidos já respondidos no terminal. O Claude Code nem sempre fecha a conexão do
+    /// pedido nessa hora, e sem isso o cartão continua oferecendo Permitir depois do comando.
+    pub(super) fn settle_answered_asks(&self) {
+        let Some(server) = &self.approvals.server else {
+            return;
+        };
+        let now = Utc::now();
+        for pending in self.approvals.pending.iter() {
+            let input = self
+                .agent_trackers
+                .get(&pending.session)
+                .and_then(|t| t.last_input_at());
+            if answered_on_screen(
+                pending.since,
+                input,
+                now,
+                self.agent_asks_choice(pending.session),
+            ) {
+                server.skip(pending.id);
+            }
+        }
+    }
+
     /// Aparelhos conectados que podem ver e responder pedidos: convidados não podem.
     fn owner_devices(&self) -> Vec<String> {
         self.remote
@@ -162,6 +198,7 @@ impl OrbitApp {
             HookEvent::Finished { session, message } => {
                 self.agent_trackers.get_mut(&session)?.on_finished(now);
                 self.request_finished(session, true);
+                self.queue_finished(session);
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, WaitReason::Finished, message.as_deref());
                 self.approvals.pending.finished(session, message);
@@ -402,6 +439,20 @@ mod tests {
             Some(agent_hooks::Signal::Ask(ask)) => *ask,
             other => panic!("esperava um pedido, veio {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_request_answered_in_the_terminal_leaves_the_cards() {
+        let since = Utc::now();
+        let at = |s: i64| since + chrono::Duration::seconds(s);
+        assert!(!answered_on_screen(since, None, at(60), false), "sem tecla");
+        assert!(
+            !answered_on_screen(since, Some(at(-1)), at(60), false),
+            "a tecla é a do pedido que a pessoa mandou antes"
+        );
+        assert!(!answered_on_screen(since, Some(at(5)), at(60), true));
+        assert!(!answered_on_screen(since, Some(at(5)), at(5), false));
+        assert!(answered_on_screen(since, Some(at(5)), at(6), false));
     }
 
     #[test]

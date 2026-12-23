@@ -540,6 +540,9 @@ pub struct AgentStateMachine {
     guided: bool,
     /// Desde quando a tela muda sem parar com o agente parado (so no modo guiado).
     busy_since: Option<DateTime<Utc>>,
+    /// Letras digitadas que ainda nao foram enviadas (por alto: so conta teclas).
+    typed: usize,
+    last_input_at: Option<DateTime<Utc>>,
 }
 
 /// Sem avisos do agente por este tempo e com a tela parada, ele nao esta mais trabalhando
@@ -548,6 +551,9 @@ const GUIDED_SILENCE_MS: i64 = 10_000;
 /// Tela mudando sem parar por este tempo: o agente voltou a trabalhar por conta propria (uma
 /// tarefa em segundo plano terminou, por exemplo).
 const GUIDED_BUSY_MS: i64 = 3_000;
+/// Tempo parado, depois de uma tecla e depois de a tela mudar, para o agente contar como livre.
+const FREE_AFTER_INPUT_MS: i64 = 3_000;
+const FREE_AFTER_OUTPUT_MS: i64 = 1_500;
 /// Intervalo maximo entre duas mudancas de tela para contar como "sem parar".
 const GUIDED_BUSY_GAP_MS: i64 = 1_000;
 
@@ -580,6 +586,8 @@ impl AgentStateMachine {
             wait_reason: WaitReason::Quiet,
             guided: false,
             busy_since: None,
+            typed: 0,
+            last_input_at: None,
         }
     }
 
@@ -618,6 +626,42 @@ impl AgentStateMachine {
         } else {
             WaitReason::Quiet
         }
+    }
+
+    /// Parado e sem nada pendente ha um instante: da para mandar um pedido novo sem se misturar
+    /// ao que a pessoa digita nem ao que o agente desenha.
+    ///
+    /// Com texto digitado e nao enviado, [`Self::has_draft`] diz o que falta.
+    pub fn is_free(&self, now: DateTime<Utc>) -> bool {
+        let quiet = |at: Option<DateTime<Utc>>, ms: i64| {
+            at.is_none_or(|at| now.signed_duration_since(at).num_milliseconds() >= ms)
+        };
+        matches!(self.status, AgentStatus::Idle | AgentStatus::WaitingInput)
+            && !self.asking()
+            && self.typed == 0
+            && quiet(self.last_input_at, FREE_AFTER_INPUT_MS)
+            && quiet(self.last_output_at, FREE_AFTER_OUTPUT_MS)
+    }
+
+    /// Ha algo escrito no campo do agente, esperando Enter.
+    pub fn has_draft(&self) -> bool {
+        self.typed > 0
+    }
+
+    /// O campo do agente esta vazio na tela: a contagem de letras se perdeu num atalho que apaga
+    /// palavras ou a linha.
+    pub fn forget_draft(&mut self) {
+        self.typed = 0;
+    }
+
+    /// Ultima tecla que a pessoa mandou para o agente (setas e mouse nao contam).
+    pub fn last_input_at(&self) -> Option<DateTime<Utc>> {
+        self.last_input_at
+    }
+
+    /// O proprio agente avisa quando comeca e quando termina.
+    pub fn is_guided(&self) -> bool {
+        self.guided
     }
 
     fn asking(&self) -> bool {
@@ -732,11 +776,35 @@ impl AgentStateMachine {
     /// (scroll) e relatorios de foco fazem o agente ecoar ou redesenhar a tela; essa saida
     /// nao e trabalho. Um Enter (`\r`/`\n`) e um envio de verdade e encerra a janela.
     pub fn on_pty_write(&mut self, bytes: &[u8], now: DateTime<Utc>) {
+        self.note_typing(bytes, now);
         if bytes.iter().any(|b| matches!(b, b'\r' | b'\n')) {
             self.quiet_until = None;
         } else {
             self.quiet_until = Some(now + Duration::milliseconds(ECHO_QUIET_MS));
         }
+    }
+
+    /// Guarda se ficou texto sem enviar. Mouse, foco e setas (sequencias de escape) nao contam.
+    fn note_typing(&mut self, bytes: &[u8], now: DateTime<Utc>) {
+        let pasted = bytes.starts_with(b"\x1b[200~");
+        match bytes {
+            // Enter envia; Ctrl+C e Ctrl+U apagam.
+            [.., b'\r'] | [0x03] | [0x15] => self.typed = 0,
+            [0x7f] | [0x08] => self.typed = self.typed.saturating_sub(1),
+            // Esc sozinho fecha um diálogo; as outras sequências são setas, mouse e foco.
+            [0x1b] => {}
+            [0x1b, ..] if !pasted => return,
+            // Com um pedido na tela, as letras respondem a ele e não ficam no campo.
+            _ if self.asking() => {}
+            // Uma letra com acento sao varios bytes; os de continuacao nao contam.
+            _ => {
+                self.typed += bytes
+                    .iter()
+                    .filter(|b| **b >= 0x20 && **b & 0xc0 != 0x80)
+                    .count()
+            }
+        }
+        self.last_input_at = Some(now);
     }
 
     /// Record that the terminal was resized; the redraw that follows is not agent work.
@@ -1405,6 +1473,45 @@ mod tests {
         assert!(sm.wait_is_new() && sm.has_pending_notification());
         sm.on_focus();
         assert_eq!(sm.status(), AgentStatus::Idle);
+    }
+
+    #[test]
+    fn a_free_agent_is_stopped_with_nothing_half_typed() {
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let at = |s: i64| t0 + Duration::seconds(s);
+        let mut sm = guided(t0);
+        assert!(!sm.is_free(at(60)), "trabalhando");
+        sm.on_finished(at(60));
+        assert!(sm.is_free(at(62)));
+        // Comecou a escrever: nada pode entrar no meio.
+        sm.on_pty_write(b"o", at(63));
+        assert!(!sm.is_free(at(90)));
+        // Setas e mouse nao contam como texto, mas tambem nao enviam.
+        sm.on_pty_write(b"\x1b[A", at(91));
+        assert!(!sm.is_free(at(99)));
+        sm.on_pty_write(&[0x15], at(100));
+        assert!(!sm.is_free(at(101)));
+        assert!(sm.is_free(at(104)));
+        // Escreveu e apagou.
+        sm.on_pty_write("é".as_bytes(), at(105));
+        assert!(sm.has_draft());
+        sm.on_pty_write(&[0x7f], at(105));
+        assert!(!sm.has_draft());
+        sm.on_pty_write(b"\x1b[200~colado\x1b[201~", at(105));
+        assert!(!sm.is_free(at(120)));
+        sm.on_pty_write(b"\r", at(121));
+        assert!(sm.is_free(at(125)));
+        sm.on_ask(WaitReason::Permission, at(126));
+        assert!(!sm.is_free(at(200)));
+        // A tecla que responde ao pedido nao vira texto no campo; Esc conta como resposta.
+        sm.on_pty_write(b"1", at(201));
+        assert!(!sm.has_draft());
+        sm.on_pty_write(b"\x1b[B", at(202));
+        assert_eq!(sm.last_input_at(), Some(at(201)));
+        sm.on_pty_write(b"\x1b", at(203));
+        assert_eq!(sm.last_input_at(), Some(at(203)));
+        sm.on_exit();
+        assert!(!sm.is_free(at(300)));
     }
 
     #[test]

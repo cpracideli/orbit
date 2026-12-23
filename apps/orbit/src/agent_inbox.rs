@@ -4,7 +4,9 @@
 
 use chrono::{DateTime, Utc};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, horizontal_rule, row, scrollable, text, Column};
+use iced::widget::{
+    button, column, container, horizontal_rule, horizontal_space, row, scrollable, text, Column,
+};
 use iced::{Alignment, Color, Element, Length};
 use orbit_core::agent_hooks::{self, AskKind, Decision};
 use orbit_core::{AgentStatus, CredentialPromptKind, SessionId, WaitReason};
@@ -54,6 +56,8 @@ impl From<&PendingAsk> for InboxAsk {
 pub enum Msg {
     Jump(SessionId),
     Decide(AskId, Decision),
+    /// Abre a fila de pedidos.
+    Queue,
     Close,
     Noop,
 }
@@ -171,6 +175,16 @@ pub fn view<'a>(
             .size(12)
             .font(tokens.font_regular())
             .color(tokens.text_muted),
+        horizontal_space(),
+        button(
+            text(tr("Fila"))
+                .size(12)
+                .font(tokens.font_medium())
+                .color(tokens.text_secondary),
+        )
+        .padding([3, 10])
+        .style(theme::secondary_button)
+        .on_press(Msg::Queue),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
