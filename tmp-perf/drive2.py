@@ -66,7 +66,7 @@ u.GetWindowRect(hwnd, r); print("rect", list(r), "fg", u.GetForegroundWindow())
 u.SetCursorPos((r[0]+r[2])//2, r[3]-60); time.sleep(.1); u.mouse_event(2,0,0,0,0); u.mouse_event(4,0,0,0,0)
 u.SetCursorPos(1, r[3] + 40)
 W, H = r[2]-r[0], r[3]-r[1]
-X, Y = (r[0] + int(W*.28), r[1] + int(H*.12)) if orbit else (r[0]+12, r[1]+40)
+X, Y = (r[0] + 104, r[1] + int(H*.12)) if orbit else (r[0]+12, r[1]+40)
 W, H = r[2]-20-X, r[3]-(34 if orbit else 10)-Y
 sdc = u.GetDC(None); mdc = g.CreateCompatibleDC(sdc)
 class BI(ctypes.Structure):
