@@ -378,7 +378,8 @@ impl LibraryPanel {
             }
             Msg::Create => {
                 let (Some((place, name, description)), false) = (self.ready(), self.busy) else {
-                    return nothing;
+                    // Enter no nome leva à descrição, que é o que falta.
+                    return (Outcome::None, text_input::focus(description_id()));
                 };
                 self.busy = true;
                 self.notice = None;
@@ -952,6 +953,10 @@ fn search_id() -> text_input::Id {
 
 fn name_id() -> text_input::Id {
     text_input::Id::new("orbit-library-name")
+}
+
+fn description_id() -> text_input::Id {
+    text_input::Id::new("orbit-library-description")
 }
 
 #[cfg(test)]
