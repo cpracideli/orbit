@@ -1,0 +1,15 @@
+name: tmp-win-perf
+on:
+  push:
+    branches: ["tmp/win-terminal-perf*"]
+jobs:
+  skia:
+    runs-on: ${{ matrix.os }}
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, windows-latest]}}
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --lib --manifest-path vendor/iced_tiny_skia/Cargo.toml
+        if: matrix.os == 'ubuntu-latest'
+      - run: cargo test --lib --manifest-path vendor/iced_graphics/Cargo.toml damage
+        if: matrix.os == 'ubuntu-latest'
+      - run: cargo run --release --manifest-path tmp-perf/skiabench/Cargo.toml
