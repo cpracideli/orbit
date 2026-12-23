@@ -3,8 +3,21 @@ on:
   push:
     branches: ["tmp/win-terminal-perf*"]
 jobs:
-  fontes:
+  drive:
     runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {n: conhost, t: conhost, k: A, v: "1"}
+          - {n: orbit, t: orbit.exe, k: A, v: "1"}
+          - {n: tinyskia, t: orbit.exe, k: ICED_BACKEND, v: tiny-skia}
     steps:
-      - uses: actions/checkout@v4
-      - run: cargo run --release --manifest-path tmp-perf/fontbench/Cargo.toml
+      - uses: actions/checkout@v5
+      - shell: bash
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          [ "${{ matrix.t }}" = conhost ] || gh release download v0.84.0 -p orbit-windows-x86_64.exe -O orbit.exe
+          export ${{ matrix.k }}=${{ matrix.v }} PYTHONIOENCODING=utf8
+          timeout 200 python tmp-perf/drive2.py ${{ matrix.t }} out
