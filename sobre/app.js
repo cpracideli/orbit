@@ -1741,7 +1741,7 @@ function renderPairing() {
         <button class="button primary large wide" id="scan-start" ${state.busy ? "disabled" : ""}>${icon("scan")} ${state.scanning ? t("Parar câmera") : t("Escanear código")}</button>
         <button class="button large wide" id="photo-scan" ${state.busy ? "disabled" : ""}>${icon("scan")} ${t("Tirar foto do QR")}</button>
         <input id="photo-input" type="file" accept="image/*" capture="environment" hidden>
-        ${state.pasteOpen ? "" : '<button class="text-button" id="paste-toggle">Colar link de pareamento</button>'}
+        ${state.pasteOpen ? "" : `<button class="text-button" id="paste-toggle">${t("Colar link de pareamento")}</button>`}
       </div>
       ${paste}
       ${saved ? `<div class="saved-list"><p class="label">${t("Dispositivos pareados")}</p><div class="list-group">${saved}</div></div>` : ""}
@@ -2344,7 +2344,7 @@ function renderProjectFiles(projectName) {
     body = entries.map((entry) => `<button class="tree-row" ${entry.is_dir ? `data-open-dir="${escapeHtml(entry.path)}"` : `data-open-file="${escapeHtml(entry.path)}"`}>
       ${icon(entry.is_dir ? "folder" : "file", "icon-sm")}
       <span class="tree-name">${escapeHtml(entry.name)}</span>
-      ${entry.git_status ? '<span class="dot warn" aria-label="Modificado"></span>' : ""}
+      ${entry.git_status ? '<span class="dot warn" aria-label="${t("Modificado")}"></span>' : ""}
       ${entry.is_dir ? "" : `<span class="tree-size">${escapeHtml(formatBytes(entry.size))}</span>`}
     </button>`).join("");
   }

@@ -55,6 +55,7 @@ export const EN = {
   "Segredo do QR (ps)": "QR secret (ps)",
   "Parear dispositivo": "Pair device",
   "Cole aqui o link de pareamento…": "Paste the pairing link here…",
+  "Colar link de pareamento": "Paste pairing link",
   "Link de pareamento": "Pairing link",
   "https://relay.exemplo.com": "https://relay.example.com",
   "A URL do QR precisa incluir o segredo ps.": "The QR's URL must include the ps secret.",
@@ -385,6 +386,7 @@ export const EN = {
   "Exibindo os primeiros 256 KB de {0}.": "Showing the first 256 KB of {0}.",
   "Pasta vazia ou desktop ainda sem suporte a arquivos remotos.": "Empty folder, or the desktop does not support remote files yet.",
   "Mostrando os primeiros 300 itens.": "Showing the first 300 items.",
+  "Modificado": "Modified",
   "Atualizar pasta": "Refresh folder",
 
   // Ajustes
