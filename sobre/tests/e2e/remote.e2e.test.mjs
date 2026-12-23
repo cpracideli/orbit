@@ -649,7 +649,7 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
 });
 
 /** Saves the phone's identity and pairs it with the mock computer. */
-async function pairPhone(page, baseUrl, connect = "Conectar") {
+async function pairPhone(page, baseUrl, connect = "Conectar", ready = '[data-project="workspace-1"]') {
   await page.goto(baseUrl);
   await page.evaluate(async (savedIdentity) => {
     const database = await new Promise((resolveDb, rejectDb) => {
@@ -668,7 +668,7 @@ async function pairPhone(page, baseUrl, connect = "Conectar") {
   }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
   await page.goto(`${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`);
   await page.getByRole("button", { name: connect, exact: true }).click();
-  await page.locator('[data-project="workspace-1"]').waitFor();
+  await page.locator(ready).waitFor();
 }
 
 test("phone gives the computer its own push subscription and a tapped notice opens the session", { timeout: 60000 }, async () => {
@@ -1134,6 +1134,62 @@ test("wide screen PWA shows sidebar, tabs and an interactive xterm for a server 
     await page.locator('.ds-tab [data-close-session="session-3"]').click();
     const close = await relay.waitForMessage("close_session");
     assert.equal(close.session_id, "session-3");
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("wide screen puts picked, dropped and pasted files in the terminal's prompt", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["server", "resize", "uploads"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "idle" }];
+  relay.holdUploads = true;
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(baseUrl);
+    await pairPhone(page, baseUrl, "Conectar", '[data-layout="wide"]');
+    await page.locator('.ds-sess-row [data-session="session-1"]').click();
+    await page.locator("#xterm-host .xterm").waitFor();
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "\u001b[1mClaude Code\u001b[0m\r\n\r\n> " });
+
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Anexar foto ou arquivo" }).click();
+    await (await chooser).setFiles([{ name: "log.txt", mimeType: "text/plain", buffer: Buffer.from("erro 42") }]);
+    // The strip shows the file while it goes; nothing is typed yet.
+    await page.locator("#attach-strip .attach").getByText("log.txt").waitFor();
+    await relay.waitForMessage("upload_chunk");
+    assert.equal(relay.received.some((message) => message.type === "input_with_files"), false);
+    if (shots) await page.screenshot({ path: join(shots, "larga-anexo.png") });
+    relay.releaseUploads();
+    const picked = await relay.waitForMessage("input_with_files");
+    assert.equal(picked.text, "");
+    assert.equal(relay.files.get(picked.uploads[0]).bytes.toString(), "erro 42");
+    await page.locator("#attach-strip").waitFor({ state: "hidden" });
+
+    for (const kind of ["drop", "paste"]) {
+      relay.received = [];
+      await page.evaluate((name) => {
+        const data = new DataTransfer();
+        data.items.add(new File([name], `${name}.txt`, { type: "text/plain" }));
+        const options = { bubbles: true, cancelable: true };
+        document.querySelector("#xterm-host textarea").dispatchEvent(name === "drop"
+          ? new DragEvent("drop", { ...options, dataTransfer: data })
+          : new ClipboardEvent("paste", { ...options, clipboardData: data }));
+      }, kind);
+      const sent = await relay.waitForMessage("input_with_files");
+      assert.equal(relay.files.get(sent.uploads[0]).bytes.toString(), kind);
+    }
+    // The person sends it: no Enter goes with the files.
+    assert.equal(relay.received.some((message) => message.type === "input" && message.data.includes("\r")), false);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
