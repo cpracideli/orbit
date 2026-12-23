@@ -325,7 +325,7 @@ impl EditorDocument {
             out.push_str(&line);
             count += 1;
         }
-        if self.trailing_newline && (count > 1 || !out.is_empty()) && !out.ends_with('\n') {
+        if self.trailing_newline && (count > 1 || !out.is_empty()) {
             out.push_str(sep);
         }
         out
@@ -339,7 +339,6 @@ impl EditorDocument {
         let mut rest = other;
         let mut count = 0usize;
         let mut first_empty = true;
-        let mut last_empty = true;
         for (idx, line) in self.content.lines().enumerate() {
             let line: &str = &line;
             if idx > 0 {
@@ -355,12 +354,10 @@ impl EditorDocument {
             if idx == 0 {
                 first_empty = line.is_empty();
             }
-            last_empty = line.is_empty();
             count += 1;
         }
         let out_empty = count == 0 || (count == 1 && first_empty);
-        let ends_with_newline = count > 1 && last_empty;
-        if self.trailing_newline && (count > 1 || !out_empty) && !ends_with_newline {
+        if self.trailing_newline && (count > 1 || !out_empty) {
             match rest.strip_prefix(sep) {
                 Some(after) => rest = after,
                 None => return false,
@@ -1602,6 +1599,22 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    #[test]
+    fn blank_lines_at_the_end_survive_open_and_save() {
+        for raw in [
+            "a\n",
+            "a\n\n",
+            "a\n\n\n",
+            "a\r\n\r\n",
+            "\na\n",
+            "a",
+            "a\n b",
+        ] {
+            let doc = EditorDocument::from_raw(PathBuf::from("t.txt"), raw);
+            assert_eq!(doc.serialize_text(), raw);
+        }
     }
 
     #[test]
