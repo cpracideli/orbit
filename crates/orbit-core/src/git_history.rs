@@ -1146,8 +1146,25 @@ pub fn finish_in_progress(root: &Path, op: InProgress, abort: bool) -> Result<()
     }
 }
 
-/// Resolve um conflito ficando com um dos lados inteiro e preparando o arquivo.
+/// Resolve um conflito ficando com um dos lados inteiro e preparando o arquivo. Quando o lado
+/// escolhido apagou o arquivo, a escolha e apagar.
 pub fn resolve_with_side(root: &Path, path: &str, ours: bool) -> Result<(), GitError> {
+    let stage = if ours { "2" } else { "3" };
+    let output = run_checked(root, &["ls-files", "--unmerged", "-z", "--", path])?;
+    // Cada registro: `<modo> <hash> <estagio>\t<caminho>`.
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let mut stages = listing
+        .split('\0')
+        .filter_map(|r| r.split_once('\t')?.0.rsplit(' ').next())
+        .peekable();
+    if stages.peek().is_none() {
+        return Err(GitError::Failed(
+            tr("O arquivo mudou; atualize e tente de novo").into(),
+        ));
+    }
+    if !stages.any(|s| s == stage) {
+        return run_checked(root, &["rm", "--quiet", "--force", "--", path]).map(|_| ());
+    }
     let side = if ours { "--ours" } else { "--theirs" };
     run_checked(root, &["checkout", side, "--", path])?;
     run_checked(root, &["add", "--", path]).map(|_| ())
@@ -1629,5 +1646,40 @@ mod tests {
         finish_in_progress(&dir, InProgress::Merge, true).unwrap();
         assert_eq!(in_progress(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_a_file_deleted_on_one_side() {
+        for ours in [true, false] {
+            let dir =
+                std::env::temp_dir().join(format!("orbit-side-{ours}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            if run_checked(&dir, &["init", "-q"]).is_err() {
+                return; // sem git no ambiente
+            }
+            let git = |args: &[&str]| run_checked(&dir, args).unwrap();
+            git(&["config", "user.name", "t"]);
+            git(&["config", "user.email", "t@x"]);
+            std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+            git(&["add", "a.txt"]);
+            git(&["commit", "-q", "-m", "init"]);
+            git(&["switch", "-q", "-c", "outra"]);
+            std::fs::write(dir.join("a.txt"), "a\nb\n").unwrap();
+            git(&["commit", "-q", "-am", "muda"]);
+            git(&["switch", "-q", "-"]);
+            git(&["rm", "-q", "a.txt"]);
+            git(&["commit", "-q", "-m", "apaga"]);
+            assert!(merge(&dir, "outra").is_err());
+
+            resolve_with_side(&dir, "a.txt", ours).unwrap();
+            // A minha versao apagou o arquivo; a deles o manteve com a mudanca.
+            assert_eq!(dir.join("a.txt").exists(), !ours);
+            let status = crate::git::read_status(&dir).unwrap();
+            assert_eq!(status.conflicted().count(), 0);
+            // Ja resolvido: nao mexe de novo.
+            assert!(resolve_with_side(&dir, "a.txt", ours).is_err());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
