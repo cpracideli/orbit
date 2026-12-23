@@ -97,6 +97,11 @@ jobs:
           key: release
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
+      # So aqui o ConPTY roda de verdade: o fim do shell e o encerramento da sessao dependem
+      # dele. O pacote e pequeno e compila em segundos.
+      - name: Test the Windows terminal session
+        run: cargo test --package orbit-pty
+
       - name: Build release binary
         run: cargo build --release --package orbit --features browser
 
