@@ -50,6 +50,11 @@ pub enum HookEvent {
         /// Primeira linha da última mensagem do agente.
         message: Option<String>,
     },
+    /// O agente parou por um erro, com a mensagem dele.
+    Failed {
+        session: SessionId,
+        message: Option<String>,
+    },
 }
 
 pub type OnEvent = Arc<dyn Fn(HookEvent) + Send + Sync>;
@@ -206,6 +211,7 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
         Some(Signal::Ask(ask)) => return wait_for_decision(stream, shared, session, *ask),
         Some(Signal::Prompt(text)) => HookEvent::Prompt { session, text },
         Some(Signal::Finished(message)) => HookEvent::Finished { session, message },
+        Some(Signal::Failed(message)) => HookEvent::Failed { session, message },
         None => return write(stream, 200, &agent_hooks::no_decision()),
     };
     // Avisa antes de responder: o próximo evento desta aba só vem depois da resposta, então a

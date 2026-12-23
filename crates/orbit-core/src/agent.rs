@@ -726,6 +726,15 @@ impl AgentStateMachine {
         self.start_waiting(WaitReason::Finished, now);
     }
 
+    /// O agente parou por um erro: espera a pessoa, sem ter terminado.
+    pub fn on_failed(&mut self, now: DateTime<Utc>) {
+        if self.status == AgentStatus::Exited {
+            return;
+        }
+        self.guided = true;
+        self.start_waiting(WaitReason::Quiet, now);
+    }
+
     /// Saida com o agente guiado por avisos: um redesenho nao muda o estado; so tela mudando
     /// sem parar tira o agente da espera, e nunca de um pedido em aberto.
     fn on_guided_output(&mut self, now: DateTime<Utc>) {
@@ -1512,6 +1521,18 @@ mod tests {
         assert_eq!(sm.last_input_at(), Some(at(203)));
         sm.on_exit();
         assert!(!sm.is_free(at(300)));
+    }
+
+    #[test]
+    fn an_error_leaves_the_agent_waiting_but_not_finished() {
+        let t0 = Utc::now();
+        let mut sm = guided(t0);
+        sm.on_failed(t0);
+        assert_eq!(sm.status(), AgentStatus::WaitingInput);
+        assert_eq!(sm.wait_reason(), WaitReason::Quiet);
+        // Volta sozinho depois do limite de uso.
+        sm.on_prompt(t0 + Duration::hours(1));
+        assert_eq!(sm.status(), AgentStatus::Running);
     }
 
     #[test]

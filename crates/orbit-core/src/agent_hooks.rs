@@ -24,7 +24,12 @@ pub const TOKEN_ENV: &str = "ORBIT_HOOK_TOKEN";
 
 /// Eventos pedidos ao Claude Code. Todos existem em qualquer versão que tenha hooks `http`;
 /// um nome que ele não conhece abre um aviso que trava a abertura.
-pub const EVENTS: [&str; 3] = ["UserPromptSubmit", "PermissionRequest", "Stop"];
+pub const EVENTS: [&str; 4] = [
+    "UserPromptSubmit",
+    "PermissionRequest",
+    "Stop",
+    "StopFailure",
+];
 
 /// Primeira versão do Claude Code em que o Orbit usa os hooks. As anteriores continuam com o
 /// estado lido pela tela.
@@ -106,6 +111,8 @@ pub enum Signal {
     Ask(Box<Ask>),
     /// O agente terminou de responder, com a última mensagem dele.
     Finished(Option<String>),
+    /// O agente parou por um erro, como o limite de uso. Vem no lugar de `Finished`.
+    Failed(Option<String>),
 }
 
 /// Lê o corpo de um hook. `None` para um evento que o Orbit não usa.
@@ -122,14 +129,18 @@ pub fn parse(body: &Value) -> Option<Signal> {
             let input = body.get("tool_input").cloned().unwrap_or(Value::Null);
             Some(Signal::Ask(Box::new(ask(tool, input))))
         }
-        "Stop" => Some(Signal::Finished(
-            body.get("last_assistant_message")
-                .and_then(Value::as_str)
-                .map(first_line)
-                .filter(|line| !line.is_empty()),
-        )),
+        "Stop" => Some(Signal::Finished(last_message(body))),
+        "StopFailure" => Some(Signal::Failed(last_message(body))),
         _ => None,
     }
+}
+
+/// Primeira linha da última mensagem do agente; num erro, o texto dele.
+fn last_message(body: &Value) -> Option<String> {
+    body.get("last_assistant_message")
+        .and_then(Value::as_str)
+        .map(first_line)
+        .filter(|line| !line.is_empty())
 }
 
 fn ask(tool: &str, input: Value) -> Ask {

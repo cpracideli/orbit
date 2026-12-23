@@ -191,6 +191,7 @@ impl OrbitApp {
         match event {
             HookEvent::Prompt { session, .. } => {
                 self.agent_trackers.get_mut(&session)?.on_prompt(now);
+                self.queue.stops.resumed(session);
                 self.remote.expect_notice(session);
                 self.agent_status_changed(session);
                 None
@@ -202,6 +203,14 @@ impl OrbitApp {
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, WaitReason::Finished, message.as_deref());
                 self.approvals.pending.finished(session, message);
+                None
+            }
+            HookEvent::Failed { session, message } => {
+                self.agent_trackers.get_mut(&session)?.on_failed(now);
+                self.request_finished(session, true);
+                self.queue_failed(session, message.as_deref());
+                self.agent_status_changed(session);
+                self.notify_agent_wait(session, WaitReason::Quiet, message.as_deref());
                 None
             }
             HookEvent::Asked { id, session, ask } => {

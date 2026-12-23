@@ -53,6 +53,7 @@ pub mod theme_editor;
 pub mod theme_from_image;
 pub mod theme_import;
 pub mod ui_language;
+pub mod usage_stop;
 pub mod worktree_close;
 pub mod worktree_setup;
 

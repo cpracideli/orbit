@@ -13,6 +13,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 use orbit_core::agent_queue::{AgentQueue, Pause, QueueTask, TaskId, TaskState};
 use orbit_core::{SessionId, WorkspaceId};
 
+use crate::costs_panel::clock;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
@@ -49,6 +50,8 @@ pub enum Hold {
     Asking,
     /// Há texto digitado no campo dele.
     Draft,
+    /// Parado no limite de uso da conta até este horário.
+    UsageLimit(DateTime<Utc>),
 }
 
 #[derive(Debug, Clone)]
@@ -172,6 +175,7 @@ pub fn waiting_reason(
     queue: &AgentQueue,
     workspace: WorkspaceId,
     agents: &[AgentRow],
+    now: DateTime<Utc>,
 ) -> Option<String> {
     let waits = |t: &&QueueTask| t.workspace == workspace && t.state == TaskState::Waiting;
     queue.tasks().iter().find(waits)?;
@@ -198,12 +202,25 @@ pub fn waiting_reason(
             &[("name", &a.title)],
         ));
     }
-    first(Hold::Draft).map(|a| {
-        trf(
+    if let Some(a) = first(Hold::Draft) {
+        return Some(trf(
             "{name} tem um texto digitado e não enviado. Envie ou apague para a fila seguir.",
             &[("name", &a.title)],
-        )
-    })
+        ));
+    }
+    // Um agente trabalhando ainda pode pegar o próximo antes de o limite voltar.
+    let resets: Option<Vec<DateTime<Utc>>> = agents
+        .iter()
+        .map(|a| match a.hold {
+            Some(Hold::UsageLimit(reset)) => Some(reset),
+            _ => None,
+        })
+        .collect();
+    let time = clock(resets?.into_iter().min()?, now);
+    Some(trf(
+        "Limite de uso atingido. A fila continua sozinha depois das {time}.",
+        &[("time", &time)],
+    ))
 }
 
 pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
@@ -304,7 +321,7 @@ pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
     );
 
     let mut body = column![header, editor, actions].spacing(10);
-    if let Some(reason) = waiting_reason(queue, workspace, &agents) {
+    if let Some(reason) = waiting_reason(queue, workspace, &agents, now) {
         let mut line = row![
             icons::icon(Icon::Alert, 13.0, tokens.warning),
             small(reason)
@@ -346,6 +363,12 @@ pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
         TaskState::Waiting => 1,
         TaskState::Done { .. } => 2,
     };
+    let limit_of = |session: SessionId| {
+        agents.iter().find_map(|a| match a.hold {
+            Some(Hold::UsageLimit(reset)) if a.session == session => Some(clock(reset, now)),
+            _ => None,
+        })
+    };
     let mut list = Column::new().spacing(2);
     if here.is_empty() {
         list = list.push(
@@ -378,7 +401,7 @@ pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
                 task,
                 (i > 0, i < last),
                 form.editing == Some(task.id),
-                &title_of,
+                (&title_of, &limit_of),
                 now,
                 tokens,
             ));
@@ -410,11 +433,14 @@ pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
         .into()
 }
 
+/// Um texto sobre uma aba, se ela ainda existe.
+type OfSession<'a> = dyn Fn(SessionId) -> Option<String> + 'a;
+
 fn view_task<'a>(
     task: &QueueTask,
     (can_up, can_down): (bool, bool),
     editing: bool,
-    title_of: &dyn Fn(SessionId) -> Option<String>,
+    (title_of, limit_of): (&OfSession<'_>, &OfSession<'_>),
     now: DateTime<Utc>,
     tokens: ThemeTokens,
 ) -> Element<'a, Msg> {
@@ -427,13 +453,22 @@ fn view_task<'a>(
         TaskState::Running { session, since } => (
             Icon::Agent,
             tokens.accent,
-            trf(
-                "{name}, há {time}",
-                &[
-                    ("name", &title_of(session).unwrap_or_else(closed)),
-                    ("time", &elapsed(since, now)),
-                ],
-            ),
+            match limit_of(session) {
+                Some(time) => trf(
+                    "{name}, no limite de uso até {time}",
+                    &[
+                        ("name", &title_of(session).unwrap_or_else(closed)),
+                        ("time", &time),
+                    ],
+                ),
+                None => trf(
+                    "{name}, há {time}",
+                    &[
+                        ("name", &title_of(session).unwrap_or_else(closed)),
+                        ("time", &elapsed(since, now)),
+                    ],
+                ),
+            },
             Some(session),
         ),
         TaskState::Waiting => (
@@ -550,7 +585,8 @@ mod tests {
     fn screen_says_what_the_queue_waits_for() {
         let ws = WorkspaceId::from_u128(9);
         let mut q = AgentQueue::default();
-        let why = |q: &AgentQueue, agents: &[AgentRow]| waiting_reason(q, ws, agents);
+        let now = Utc::now();
+        let why = |q: &AgentQueue, agents: &[AgentRow]| waiting_reason(q, ws, agents, now);
         assert_eq!(why(&q, &[]), None);
         q.add(ws, "um", None);
         assert!(why(&q, &[]).unwrap().contains("Abra um agente"));
@@ -569,12 +605,24 @@ mod tests {
         assert!(why(&q, &[agent(3, Some(Hold::Asking))])
             .unwrap()
             .contains("resposta sua"));
+        // No limite, só explica quando não sobra ninguém trabalhando.
+        let limit = Some(Hold::UsageLimit(now + chrono::Duration::minutes(5)));
+        assert!(why(&q, &[agent(1, limit), agent(2, limit)])
+            .unwrap()
+            .contains("Limite de uso"));
+        assert_eq!(
+            why(&q, &[agent(1, limit), agent(2, Some(Hold::Working))]),
+            None
+        );
         q.set_pause(Some(Pause::Interrupted));
         assert!(why(&q, &[agent(1, None)])
             .unwrap()
             .contains("parou no meio"));
         // Outro projeto não tem nada esperando.
-        assert_eq!(waiting_reason(&q, WorkspaceId::from_u128(8), &[]), None);
+        assert_eq!(
+            waiting_reason(&q, WorkspaceId::from_u128(8), &[], now),
+            None
+        );
     }
 
     #[test]

@@ -29,6 +29,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Não foi possível guardar a fila: {err}", "Could not save the queue: {err}"),
     ("Pedido na fila de {name}. A fila está pausada.", "Request queued for {name}. The queue is paused."),
     ("Pedido na fila de {name}. Sai quando o agente estiver livre.", "Request queued for {name}. It goes out when the agent is free."),
+    ("{name} chegou ao limite de uso. A fila continua quando ele voltar.", "{name} reached the usage limit. The queue goes on when it resets."),
+    ("O limite de uso voltou, mas {name} não continuou o pedido.", "The usage limit reset, but {name} did not go on with the request."),
+    ("Limite de uso atingido. A fila continua sozinha depois das {time}.", "Usage limit reached. The queue goes on by itself after {time}."),
+    ("{name}, no limite de uso até {time}", "{name}, at the usage limit until {time}"),
+    ("{n} na fila até {time}", "{n} queued until {time}"),
     ("{n} na fila, pausada", "{n} queued, paused"),
     ("{n} na fila", "{n} queued"),
 ];

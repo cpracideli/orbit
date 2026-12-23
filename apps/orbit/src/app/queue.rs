@@ -2,6 +2,7 @@
 //! quando um agente fica livre e acompanha até ele terminar.
 
 use orbit_core::agent_queue::{AgentQueue, Pause, TaskState};
+use orbit_core::usage_stop::{self, UsageStops};
 
 use crate::queue_panel::{self, AgentRow, Hold, QueueForm, Scene};
 
@@ -10,6 +11,9 @@ use super::*;
 /// Um agente que não avisa quando termina precisa de ao menos este tempo num pedido para a tela
 /// parada valer como fim.
 const MIN_TASK_TIME: chrono::Duration = chrono::Duration::seconds(5);
+
+/// Uso, em porcento, a partir do qual uma janela é a que parou o agente.
+const FULL_WINDOW: f64 = 99.5;
 
 /// Depois deste tempo sem tecla, a tela já mostra o que ficou no campo do agente.
 const DRAFT_CHECK: chrono::Duration = chrono::Duration::seconds(2);
@@ -33,6 +37,8 @@ fn prompt_is_empty(screen: &str) -> bool {
 pub(crate) struct QueueState {
     pub list: AgentQueue,
     pub form: QueueForm,
+    /// Agentes parados no limite de uso.
+    pub stops: UsageStops,
 }
 
 impl OrbitApp {
@@ -157,6 +163,56 @@ impl OrbitApp {
     /// O agente avisou que terminou.
     pub(super) fn queue_finished(&mut self, session: SessionId) {
         self.queue.list.finish(session, Utc::now());
+        if self.is_claude(session) {
+            self.queue.stops.worked(session);
+        }
+    }
+
+    /// O agente parou por um erro. No limite de uso ele volta sozinho, então o pedido continua
+    /// com ele; nos outros casos a fila pausa em seguida, como numa interrupção.
+    pub(super) fn queue_failed(&mut self, session: SessionId, message: Option<&str>) {
+        let Some(scope) = message.and_then(usage_stop::limit_scope) else {
+            return;
+        };
+        self.queue.stops.stopped(session, scope, Utc::now());
+        let waits =
+            self.queue.list.waiting_count() > 0 || self.queue.list.running_on(session).is_some();
+        if waits && self.queue.list.pause().is_none() {
+            self.block_notice = Some(trf(
+                "{name} chegou ao limite de uso. A fila continua quando ele voltar.",
+                &[("name", &self.session_tab_title(session))],
+            ));
+        }
+    }
+
+    fn is_claude(&self, session: SessionId) -> bool {
+        self.session_active_agent(session) == Some(AgentKind::Claude)
+    }
+
+    /// Completa as paradas com o horário que a conta informou: a janela cheia que volta por
+    /// último.
+    fn find_limit_reset(&mut self) {
+        if !self.queue.stops.wants_reset() {
+            return;
+        }
+        let (five_hour, week) =
+            crate::costs_panel::live_windows(&self.usage_history, AgentKind::Claude, Utc::now());
+        let reset = [five_hour, week]
+            .into_iter()
+            .flatten()
+            .filter(|w| w.used_percent >= FULL_WINDOW)
+            .filter_map(|w| w.resets_at)
+            .max();
+        if let Some(reset) = reset {
+            self.queue.stops.set_reset(reset);
+        }
+    }
+
+    /// Quando volta o limite de uso que segura esta aba.
+    fn usage_hold(&self, session: SessionId) -> Option<DateTime<Utc>> {
+        self.is_claude(session)
+            .then(|| self.queue.stops.holding(session, Utc::now()))
+            .flatten()
     }
 
     /// Há pedido rodando ou algum agente aberto que pode receber o próximo.
@@ -175,6 +231,7 @@ impl OrbitApp {
 
     /// Fecha o que terminou e manda o próximo para quem está livre.
     pub(super) fn run_queue(&mut self) -> Task<Message> {
+        self.find_limit_reset();
         self.settle_queue();
         if self.queue.list.pause().is_some() || self.queue.list.waiting_count() == 0 {
             return Task::none();
@@ -250,6 +307,10 @@ impl OrbitApp {
             if now.signed_duration_since(since) < MIN_TASK_TIME || !tracker.is_free(now) {
                 continue;
             }
+            // Parado no limite de uso: ele mesmo continua quando voltar.
+            if self.usage_hold(session).is_some() {
+                continue;
+            }
             // `/clear` e `/compact` terminam sem aviso.
             if tracker.is_guided() && !command {
                 // Parou sem dizer que terminou: Esc, limite de uso ou erro.
@@ -279,8 +340,14 @@ impl OrbitApp {
 
     fn interrupt_queue(&mut self, session: SessionId) {
         let name = self.session_tab_title(session);
+        let after_limit = self.queue.stops.is_stopped(session);
         if self.queue.list.interrupt(session).is_some() {
-            self.block_notice = Some(if self.queue.list.pause() == Some(Pause::Interrupted) {
+            self.block_notice = Some(if after_limit {
+                trf(
+                    "O limite de uso voltou, mas {name} não continuou o pedido.",
+                    &[("name", &name)],
+                )
+            } else if self.queue.list.pause() == Some(Pause::Interrupted) {
                 trf(
                     "{name} parou no meio de um pedido. A fila está pausada.",
                     &[("name", &name)],
@@ -304,6 +371,10 @@ impl OrbitApp {
         }
         if tracker.has_draft() {
             return Some(Hold::Draft);
+        }
+        // Um texto novo cancelaria a espera do próprio agente.
+        if let Some(reset) = self.usage_hold(session) {
+            return Some(Hold::UsageLimit(reset));
         }
         if !tracker.is_free(Utc::now())
             || !self.host.contains(session)
@@ -331,7 +402,10 @@ impl OrbitApp {
                     .queue
                     .list
                     .running_on(s.id)
-                    .map(|_| Hold::Working)
+                    .map(|_| match self.usage_hold(s.id) {
+                        Some(reset) => Hold::UsageLimit(reset),
+                        None => Hold::Working,
+                    })
                     .or_else(|| self.agent_hold(s.id)),
             })
             .collect();
@@ -348,12 +422,27 @@ impl OrbitApp {
         .map(Message::Queue)
     }
 
+    /// Volta do limite de uso, quando ele segura todos os agentes abertos.
+    fn queue_limit_reset(&self) -> Option<DateTime<Utc>> {
+        let mut resets = self
+            .agent_trackers
+            .iter()
+            .filter(|(_, t)| !t.status().is_exited())
+            .map(|(sid, _)| self.usage_hold(*sid))
+            .peekable();
+        resets.peek()?;
+        resets.collect::<Option<Vec<_>>>()?.into_iter().min()
+    }
+
     /// `2 na fila`, para a barra de status; `None` com a fila vazia.
     pub(super) fn queue_label(&self) -> Option<String> {
         let n = self.queue.list.waiting_count();
         (n > 0).then(|| {
             if self.queue.list.pause().is_some() {
                 trf("{n} na fila, pausada", &[("n", &n)])
+            } else if let Some(reset) = self.queue_limit_reset() {
+                let time = crate::costs_panel::clock(reset, Utc::now());
+                trf("{n} na fila até {time}", &[("n", &n), ("time", &time)])
             } else {
                 trf("{n} na fila", &[("n", &n)])
             }

@@ -19362,6 +19362,7 @@ impl OrbitApp {
             self.agent_trackers.remove(&sid);
             self.unwatch_requests(sid);
             self.notifier.forget(sid);
+            self.queue.stops.forget(sid);
             self.bell_marks.remove(&sid);
             self.api_publish_closed(sid);
             for ws in &mut self.workspaces {

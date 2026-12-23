@@ -166,7 +166,7 @@ pub fn until(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 }
 
 /// Horário local de `at`; com dia e mês quando não é hoje.
-fn clock(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub fn clock(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let local = at.with_timezone(&Local);
     if local.date_naive() == now.with_timezone(&Local).date_naive() {
         local.format("%H:%M").to_string()

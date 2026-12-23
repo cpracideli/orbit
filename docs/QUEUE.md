@@ -26,10 +26,28 @@ A tela da fila diz qual é o motivo.
 
 ## Quando a fila pausa sozinha
 
-- **Um agente parou no meio de um pedido**, por Esc, erro ou limite de uso. O que vinha depois
+- **Um agente parou no meio de um pedido**, por Esc ou erro. O que vinha depois
   podia depender desse pedido, então a fila espera você olhar e clicar em **Retomar**.
 - **O Orbit foi reaberto.** Os pedidos que não saíram ficam guardados em `agent_queue.json`, na
   pasta de configuração, e voltam pausados. O que já tinha saído está na conversa do agente.
+
+## Limite de uso
+
+Quando o Claude Code chega ao limite de uso da assinatura, a fila espera e continua sozinha:
+
+1. O pedido que estava rodando fica com o mesmo agente. O próprio Claude Code continua o trabalho
+   alguns minutos depois que o limite volta.
+2. Os outros agentes do Claude Code não recebem pedidos novos até lá, porque o limite é da conta.
+   Codex, Gemini e Antigravity seguem normalmente.
+3. Quando ele termina, sai o próximo pedido.
+
+A tela e a barra de status mostram o horário da volta. Deixe o Orbit aberto e o computador
+ligado.
+
+A espera é do Claude Code, da versão 2.1.234 em diante. Esc no agente cancela, e **Continue
+automatically at usage limit** em `/config` desliga. Se o limite volta e o agente não continua em
+10 minutos, a fila pausa e avisa. Num limite que só volta em mais de um dia, como pode ser o da
+semana, o Claude Code pergunta o que fazer, e a fila espera a sua resposta.
 
 ## Bom saber
 

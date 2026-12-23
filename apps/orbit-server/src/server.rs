@@ -1106,6 +1106,10 @@ impl RuntimeCore {
                 self.approvals.finished(session, message);
                 None
             }
+            HookEvent::Failed { session, .. } => {
+                self.trackers.get_mut(&session)?.on_failed(now);
+                None
+            }
             HookEvent::Asked { id, session, ask } => {
                 let Some(tracker) = self.trackers.get_mut(&session) else {
                     if let Some(server) = &self.hooks {
