@@ -5,7 +5,7 @@ f = claude / 'skills/revisar-tela/SKILL.md'; ok('cria a skill do usuario', f.exi
 before = editar.read_bytes(); panel('editar'); click(918, 333, 2); click(700, 600); combo(END); typed('mais'); combo(SAVE, 1); after = editar.read_bytes(); shot('05-editada')
 ok('editar so acrescenta: CRLF e campo desconhecido ficam', b'mais' in after and after.replace(b'mais', b'').rstrip() == before.rstrip() and b'\n' not in after.replace(b'\r\n', b''), after)
 typed(' sem salvar'); panel('editar'); click(981, 333); shot('06-pergunta-usuario'); click(291, 431, 1.5); shot('07-recusa'); ok('nao apaga o que tem alteracao sem salvar', editar.exists() and editar.read_bytes() == after)
-panel('apagar'); click(851, 283); click(981, 283); shot('08-pergunta-pasta'); ok('perguntar nao apaga', apagar.exists()); click(291, 385, 2.5); shot('09-apagada')
+panel('apagar'); shot('07b-busca'); click(851, 283); shot('07c-arquivos'); click(981, 283); shot('08-pergunta-pasta'); ok('perguntar nao apaga', apagar.exists()); click(291, 385, 2.5); shot('09-apagada')
 ok('pasta sai do projeto', not apagar.parent.exists()); ok('pasta inteira na lixeira', in_trash('apagar'), 'lixeira')
 panel('juncao'); click(981, 343); shot('10-pergunta-atalho'); click(291, 449, 2); shot('11-atalho-apagado'); ok('atalho sai', not os.path.lexists(claude / 'skills/juncao')); ok('original fica', real.exists())
 panel(); click(MCP, 119); shot('12-mcp'); click(963, 283); shot('13-mcp-pergunta')
