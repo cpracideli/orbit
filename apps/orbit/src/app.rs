@@ -11,6 +11,7 @@ mod api;
 mod approvals;
 mod bell;
 mod closed_tabs;
+mod conversations;
 mod detached;
 mod env_settings;
 mod first_run;
@@ -83,6 +84,7 @@ use crate::close_guard::{self, CloseChoice};
 use crate::command_correction;
 use crate::composer::{self, ComposerState};
 use crate::composer_vim::{self, VimMode};
+use crate::conversation_search;
 use crate::costs_panel::{self, CostsPanel};
 use crate::density::DensityMetrics;
 use crate::docker_panel::{self, DockerPanel};
@@ -990,6 +992,9 @@ pub enum Message {
     /// Area de Git em tela cheia (menu lateral).
     GitView(git_view::Msg),
     History(history_search::Msg),
+    /// Busca de conversas antigas dos agentes.
+    Conversations(conversation_search::Msg),
+    ConversationsOpen,
     BlockFilter(block_filter::Msg),
     Global(global_search::Msg),
     BlockAi(block_ai::Msg),
@@ -1130,6 +1135,9 @@ pub struct OrbitApp {
     git: GitPanel,
     git_view: git_view::GitView,
     history: history_search::HistorySearch,
+    conversations: conversation_search::ConversationSearch,
+    /// Última versão guardada da conversa do Antigravity de cada aba: id, título e tokens.
+    seen_conversations: HashMap<SessionId, (String, String, u64)>,
     /// Saved command history per workspace, for the gray prompt suggestion.
     saved_history: suggestions::SavedHistory,
     /// Filtro de linhas da saída de um bloco (ver `block_filter`).
@@ -1602,6 +1610,7 @@ impl OrbitApp {
                                     agent_kind: psess.agent_kind,
                                     agent_options: psess.agent_options.clone(),
                                     custom_agent: psess.custom_agent.clone(),
+                                    conversation: psess.conversation.clone(),
                                     cwd: sess_cwd.clone(),
                                     blocks: restored_blocks.clone(),
                                     active_block_id: None,
@@ -1720,6 +1729,8 @@ impl OrbitApp {
             git: GitPanel::default(),
             git_view: git_view::GitView::default(),
             history: history_search::HistorySearch::default(),
+            conversations: conversation_search::ConversationSearch::default(),
+            seen_conversations: HashMap::new(),
             saved_history: HashMap::new(),
             block_filter: block_filter::BlockFilter::default(),
             global: global_search::GlobalSearch::default(),
@@ -2091,6 +2102,8 @@ impl OrbitApp {
             event::listen_with(listen_git_view_dialog_events)
         } else if self.history.is_open() {
             event::listen_with(listen_history_events)
+        } else if self.conversations.is_open() {
+            event::listen_with(listen_conversation_events)
         } else if self.block_filter.is_open() {
             event::listen_with(listen_block_filter_events)
         } else if self.global.is_open() {
@@ -3582,6 +3595,7 @@ impl OrbitApp {
                     reader,
                     usage,
                     status,
+                    conversation,
                 } in results
                 {
                     if self.session_ref(sid).is_none() {
@@ -3593,10 +3607,12 @@ impl OrbitApp {
                     if let Some(usage) = &usage {
                         self.warn_agent_context(sid, usage);
                     }
+                    let seen = status.clone();
                     if tracks_cost {
                         let update = self.cost_update(sid, usage.as_ref(), status);
                         history_changed |= self.usage_history.apply(&update, now);
                     }
+                    self.note_conversation(sid, conversation, seen.as_ref());
                     if let Some(usage) = usage {
                         self.agent_usage.insert(sid, usage);
                     }
@@ -4794,6 +4810,8 @@ impl OrbitApp {
                 history_search::Outcome::Closed => self.sync_terminal_focus(),
                 history_search::Outcome::None => {}
             },
+            Message::Conversations(msg) => return self.handle_conversations(msg),
+            Message::ConversationsOpen => return self.open_conversations(),
             Message::BlockFilter(msg) => match self.block_filter.update(msg) {
                 block_filter::Outcome::Copy(text) => {
                     self.block_notice = Some(tr("Linhas filtradas copiadas").to_string());
@@ -6137,6 +6155,34 @@ impl OrbitApp {
                         bottom: 24.0,
                         left: 24.0,
                     });
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.conversations.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Conversations(conversation_search::Msg::Close));
+            let card = self
+                .conversations
+                .view(self.active_tokens)
+                .map(Message::Conversations);
+            let overlay = container(
+                mouse_area(card).on_press(Message::Conversations(conversation_search::Msg::Noop)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .padding(Padding {
+                top: 68.0,
+                right: 24.0,
+                bottom: 24.0,
+                left: 24.0,
+            });
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -8347,6 +8393,10 @@ impl OrbitApp {
             project,
             billing,
             status,
+            conversation: self
+                .session_ref(sid)
+                .and_then(|s| s.conversation.clone())
+                .filter(|_| agent == AgentKind::Claude),
             tokens: transcript.map(|u| u.totals),
             model: transcript.and_then(|u| u.model.clone()),
             estimated_usd,
@@ -8361,7 +8411,7 @@ impl OrbitApp {
                 matches!(
                     s.agent_kind,
                     Some(AgentKind::Claude | AgentKind::Codex | AgentKind::Agy)
-                )
+                ) || (s.agent_kind == Some(AgentKind::Gemini) && s.conversation.is_none())
             })
     }
 
@@ -8373,6 +8423,7 @@ impl OrbitApp {
         }
         let claude_dir = agent_resume::claude_config_dir();
         let codex_home = codex_usage::codex_home();
+        let gemini_dir = orbit_core::agent_conversations::gemini_dir();
         let config_dir = self.storage.config_dir().to_path_buf();
         let mut sessions: Vec<(SessionId, AgentKind, PathBuf, DateTime<Utc>)> = self
             .workspaces
@@ -8384,7 +8435,8 @@ impl OrbitApp {
                     AgentKind::Claude => claude_dir.is_some(),
                     AgentKind::Codex => codex_home.is_some(),
                     AgentKind::Agy => true,
-                    AgentKind::Gemini => false,
+                    // Só até descobrir a conversa da aba; o Gemini não tem consumo lido aqui.
+                    AgentKind::Gemini => gemini_dir.is_some() && s.conversation.is_none(),
                 };
                 let launched = self
                     .agent_launched_at
@@ -8405,6 +8457,13 @@ impl OrbitApp {
         // Abas mais antigas escolhem o rollout primeiro.
         sessions.sort_by_key(|(_, _, _, launched)| *launched);
         let mut claimed: HashSet<PathBuf> = HashSet::new();
+        let mut claimed_gemini: HashSet<String> = self
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.sessions)
+            .filter(|s| s.agent_kind == Some(AgentKind::Gemini))
+            .filter_map(|s| s.conversation.clone())
+            .collect();
         let jobs: Vec<UsageJob> = sessions
             .into_iter()
             .map(|(sid, kind, cwd, launched_at)| {
@@ -8414,6 +8473,7 @@ impl OrbitApp {
                         UsageReader::Codex(CodexUsageReader::default())
                     }
                     None if kind == AgentKind::Agy => UsageReader::Status,
+                    None if kind == AgentKind::Gemini => UsageReader::Gemini,
                     None => UsageReader::Claude(ClaudeUsageReader::default()),
                 };
                 if let UsageReader::Codex(codex) = &reader {
@@ -8429,6 +8489,7 @@ impl OrbitApp {
                     cwd,
                     launched_at,
                     status_path,
+                    conversation: self.session_ref(sid).and_then(|s| s.conversation.clone()),
                 }
             })
             .collect();
@@ -8441,15 +8502,27 @@ impl OrbitApp {
                         .into_iter()
                         .map(|mut job| {
                             let usage = match &mut job.reader {
-                                UsageReader::Claude(reader) => claude_dir
-                                    .as_deref()
-                                    .and_then(|dir| reader.poll(dir, job.sid)),
+                                UsageReader::Claude(reader) => {
+                                    claude_dir.as_deref().and_then(|dir| {
+                                        let id = job.conversation.as_deref();
+                                        let id = id.and_then(|id| id.parse().ok());
+                                        reader.poll(dir, id.unwrap_or(job.sid))
+                                    })
+                                }
                                 UsageReader::Codex(reader) => {
                                     codex_home.as_deref().and_then(|home| {
+                                        // Conversa retomada: o rollout dela já existia.
+                                        if reader.path().is_none() {
+                                            if let Some(id) = &job.conversation {
+                                                *reader =
+                                                    CodexUsageReader::for_conversation(home, id);
+                                                claimed.insert(reader.path()?.to_path_buf());
+                                            }
+                                        }
                                         reader.poll(home, &job.cwd, job.launched_at, &mut claimed)
                                     })
                                 }
-                                UsageReader::Status => None,
+                                UsageReader::Status | UsageReader::Gemini => None,
                             };
                             let status = job
                                 .status_path
@@ -8462,11 +8535,31 @@ impl OrbitApp {
                                 }
                                 _ => usage,
                             };
+                            let conversation = match &job.reader {
+                                UsageReader::Claude(_) | UsageReader::Status => {
+                                    status.as_ref().and_then(|s| s.session_id.clone())
+                                }
+                                UsageReader::Codex(reader) => reader
+                                    .path()
+                                    .and_then(orbit_core::agent_conversations::codex_file_id),
+                                UsageReader::Gemini => gemini_dir.as_deref().and_then(|dir| {
+                                    orbit_core::agent_conversations::find_gemini_started(
+                                        dir,
+                                        &job.cwd,
+                                        job.launched_at,
+                                        &claimed_gemini,
+                                    )
+                                }),
+                            };
+                            if let (UsageReader::Gemini, Some(id)) = (&job.reader, &conversation) {
+                                claimed_gemini.insert(id.clone());
+                            }
                             UsageResult {
                                 sid: job.sid,
                                 reader: job.reader,
                                 usage,
                                 status,
+                                conversation,
                             }
                         })
                         .collect();
@@ -8518,6 +8611,7 @@ impl OrbitApp {
         let Some(dir) = agent_resume::claude_config_dir() else {
             return Task::none();
         };
+        let conversation = self.claude_conversation_id(sid);
         let Some(mut reader) = self.agent_flow.as_mut().and_then(|p| p.reader.take()) else {
             return Task::none();
         };
@@ -8525,7 +8619,7 @@ impl OrbitApp {
             async move {
                 let (tx, rx) = iced::futures::channel::oneshot::channel();
                 std::thread::spawn(move || {
-                    let found = reader.poll(&dir, sid).is_some();
+                    let found = reader.poll(&dir, conversation).is_some();
                     let _ = tx.send((reader, found));
                 });
                 rx.await.unwrap_or_default()
@@ -8922,6 +9016,10 @@ impl OrbitApp {
 
     /// Le, numa thread, as linhas novas do transcript da aba do grafo aberto.
     fn poll_agent_run(&mut self) -> Task<Message> {
+        let Some(sid) = self.agent_run.as_ref().map(|p| p.sid) else {
+            return Task::none();
+        };
+        let conversation = self.claude_conversation_id(sid);
         let Some(panel) = self.agent_run.as_mut() else {
             return Task::none();
         };
@@ -8931,12 +9029,11 @@ impl OrbitApp {
         let Some(mut reader) = panel.reader.take() else {
             return Task::none();
         };
-        let sid = panel.sid;
         Task::perform(
             async move {
                 let (tx, rx) = iced::futures::channel::oneshot::channel();
                 std::thread::spawn(move || {
-                    let found = reader.poll(&dir, sid).is_some();
+                    let found = reader.poll(&dir, conversation).is_some();
                     let _ = tx.send((reader, found));
                 });
                 rx.await.unwrap_or_default()
@@ -15110,6 +15207,17 @@ impl OrbitApp {
             horizontal_space(),
             button(
                 row![
+                    icons::icon(Icon::Search, 12.0, tokens.text_secondary),
+                    ui_text(tr("Conversas antigas"), tokens).size(11),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 10])
+            .style(theme::secondary_button)
+            .on_press(Message::ConversationsOpen),
+            button(
+                row![
                     icons::icon(Icon::Refresh, 12.0, tokens.text_secondary),
                     ui_text(tr("Reescanear"), tokens).size(11),
                 ]
@@ -15984,6 +16092,9 @@ impl OrbitApp {
                     task = self.git.open(cwd).map(Message::Git);
                 }
             }
+            Command::AgentConversations => {
+                task = self.open_conversations();
+            }
             Command::HistorySearch => {
                 task = self.open_history_search();
             }
@@ -16251,6 +16362,7 @@ impl OrbitApp {
             || self.costs.open
             || self.agent_run.is_some()
             || self.history.is_open()
+            || self.conversations.is_open()
             || self.block_filter.is_open()
             || self.global.is_open()
             || self.docker.is_open()
@@ -17865,6 +17977,7 @@ impl OrbitApp {
                             agent_kind: session.agent_kind,
                             agent_options: session.agent_options.clone(),
                             custom_agent: session.custom_agent.clone(),
+                            conversation: session.conversation.clone(),
                             cwd: session.cwd.clone(),
                             display_mode,
                             blocks,
@@ -20370,10 +20483,14 @@ impl OrbitApp {
             self.active_vault_context(None, 2000)
         };
         let current_path = std::env::var("PATH").ok();
+        let conversation = self
+            .session_ref(session_id)
+            .and_then(|s| s.conversation.clone());
         let spec = orbit_host::builtin_agent_spec(orbit_host::BuiltinAgentLaunch {
             session_id,
             kind,
             mode,
+            conversation: conversation.as_deref(),
             binary_path,
             cwd,
             options: self.session_ref(session_id).map(|s| &s.agent_options),
@@ -24505,6 +24622,17 @@ fn listen_history_events(
     history_search::key_msg(&event, status, toggle).map(Message::History)
 }
 
+fn listen_conversation_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    conversation_search::key_msg(&event, status).map(Message::Conversations)
+}
+
 fn listen_global_events(
     event: Event,
     status: event::Status,
@@ -25978,6 +26106,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::FilterBlockOutput
         | Command::FindInFile
         | Command::HistorySearch
+        | Command::AgentConversations
         | Command::GlobalSearch => Icon::Search,
         Command::SaveFile | Command::SaveScrollback => Icon::Save,
         Command::OpenFileDialog => Icon::FolderOpen,
@@ -26157,6 +26286,8 @@ pub enum UsageReader {
     Codex(CodexUsageReader),
     /// Antigravity: sem log lido pelo Orbit; tokens e contexto vêm da linha de status.
     Status,
+    /// Gemini: sem consumo; só procura a conversa que a aba começou.
+    Gemini,
 }
 
 struct UsageJob {
@@ -26166,6 +26297,8 @@ struct UsageJob {
     launched_at: DateTime<Utc>,
     /// JSON da linha de status do Orbit (abas do Claude e do Antigravity).
     status_path: Option<PathBuf>,
+    /// Conversa da CLI na aba, quando não é a de id igual ao dela.
+    conversation: Option<String>,
 }
 
 /// Leitura de uma aba: tokens do log da CLI e, no Claude, a linha de status mais recente.
@@ -26175,6 +26308,8 @@ pub struct UsageResult {
     reader: UsageReader,
     usage: Option<SessionUsage>,
     status: Option<StatusSnapshot>,
+    /// Conversa da CLI que está na aba.
+    conversation: Option<String>,
 }
 
 /// Variável de ambiente como a aba do agente vê: o perfil ativo do Orbit vence o sistema.

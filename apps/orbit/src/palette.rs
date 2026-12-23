@@ -93,6 +93,7 @@ pub enum Command {
     OpenGitArea,
     RenameTab,
     HistorySearch,
+    AgentConversations,
     GlobalSearch,
     ToggleDocker,
     AgentOptions,
@@ -327,6 +328,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "modelo model esforco effort reasoning raciocinio agente agent sonnet opus haiku gpt gemini",
+    },
+    StaticCommand {
+        command: Command::AgentConversations,
+        title: "Conversas antigas dos agentes",
+        category: "Agents",
+        shortcut: None,
+        keywords: "conversas conversa antiga old anterior historico retomar continuar resume session sessao claude codex gemini antigravity agy",
     },
     StaticCommand {
         command: Command::ToggleAgentInbox,

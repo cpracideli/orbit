@@ -219,6 +219,10 @@ pub struct StatusSnapshot {
     /// sessão).
     pub cost_usd: Option<f64>,
     pub limits: RateLimits,
+    /// Título da conversa, que só o Antigravity informa.
+    pub conversation_title: Option<String>,
+    /// Pasta em que a CLI abriu.
+    pub cwd: Option<String>,
     /// Tokens somados da conversa (`context_window.total_*`). O Orbit só usa no Antigravity,
     /// que não tem um transcript que o Orbit leia.
     pub tokens: Option<TokenUsage>,
@@ -246,6 +250,10 @@ impl StatusSnapshot {
 struct RawStatus {
     #[serde(default)]
     session_id: Option<String>,
+    #[serde(default)]
+    conversation_title: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
     #[serde(default)]
     model: Option<RawModel>,
     #[serde(default)]
@@ -483,6 +491,8 @@ pub fn parse_status_at(json: &str, now: DateTime<Utc>) -> Option<StatusSnapshot>
     );
     Some(StatusSnapshot {
         session_id: raw.session_id.filter(|s| !s.is_empty()),
+        conversation_title: raw.conversation_title.filter(|s| !s.trim().is_empty()),
+        cwd: raw.cwd.filter(|s| !s.is_empty()),
         model: model.filter(|s| !s.is_empty()),
         model_name: model_name.filter(|s| !s.is_empty()),
         cost_usd: raw
@@ -1159,7 +1169,10 @@ pub struct SessionUpdate {
     pub billing: Billing,
     /// Linha de status mais recente da aba.
     pub status: Option<StatusSnapshot>,
-    /// Tokens do transcript da aba (id da sessão = id da aba).
+    /// Conversa do transcript lido, quando não é a de id igual ao da aba (depois de um `/clear`
+    /// ou de retomar uma conversa antiga).
+    pub conversation: Option<String>,
+    /// Tokens do transcript da aba.
     pub tokens: Option<TokenUsage>,
     /// Modelo mais recente do transcript.
     pub model: Option<String>,
@@ -1252,12 +1265,18 @@ impl UsageHistory {
                 }
             }
         }
-        // Transcript da aba: tokens e estimativa ficam no registro de id = aba.
-        let tab_id = update.tab.to_string();
+        // Transcript da aba: tokens e estimativa ficam no registro da conversa, que em geral tem
+        // o id da aba.
+        let tab_id = update
+            .conversation
+            .clone()
+            .unwrap_or_else(|| update.tab.to_string());
         let has_transcript = update.tokens.is_some_and(|t| t.total() > 0);
         if has_transcript {
             let record = self.record_mut(&tab_id, update.tab, now);
             record.agent = agent;
+            // Conversa retomada em outra aba: o custo dela passa a contar na aba nova.
+            record.tab = update.tab;
             let tokens = update.tokens.unwrap_or_default();
             if record.tokens != tokens || record.estimated_usd != update.estimated_usd {
                 record.tokens = tokens;
@@ -1289,6 +1308,7 @@ impl UsageHistory {
             if cost.is_some() || status_tokens.is_some() {
                 let record = self.record_mut(&id, update.tab, now);
                 record.agent = agent;
+                record.tab = update.tab;
                 let before_cost = record.reported_usd;
                 if let Some(cost) = cost {
                     record.observe_reported(cost);
@@ -1446,6 +1466,35 @@ pub fn format_usd(value: f64, comma: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_resumed_in_another_tab_brings_its_cost() {
+        let (old, new) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = UsageHistory::default();
+        let update = |tab, usd| SessionUpdate {
+            tab,
+            conversation: Some("conversa".into()),
+            tokens: Some(TokenUsage {
+                input: 10,
+                ..TokenUsage::default()
+            }),
+            status: Some(StatusSnapshot {
+                session_id: Some("conversa".into()),
+                cost_usd: Some(usd),
+                ..StatusSnapshot::default()
+            }),
+            ..SessionUpdate::default()
+        };
+        history.apply(&update(old, 1.0), Utc::now());
+        history.apply(&update(new, 1.5), Utc::now());
+        assert_eq!(
+            history.records.len(),
+            1,
+            "o transcript e o custo são da mesma conversa"
+        );
+        assert_eq!(history.tab_cost(old), None);
+        assert_eq!(history.tab_cost(new), Some((1.5, CostSource::ClaudeCode)));
+    }
 
     fn tokens(input: u64, output: u64, read: u64, write: u64) -> TokenUsage {
         TokenUsage {
