@@ -5,6 +5,18 @@ on:
 permissions: {contents: read, actions: read}
 concurrency: {group: tmp-fone, cancel-in-progress: true}
 jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - run: . fone/alvo.sh; echo "REF=$REF" >> $GITHUB_ENV
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.REF }}", path: pr}
+      - run: |
+          sudo mkdir -p /home/node/orbit-night/shots; sudo chmod -R 777 /home/node
+          cd pr/crates/orbit-relay/web/tests/e2e; npm ci --silent; npx playwright install --with-deps chromium >/dev/null 2>&1
+          node --test remote.e2e.test.mjs 2>&1 | grep -E '^(not )?ok|^# (pass|fail)|error:|message' 
   fone:
     runs-on: ubuntu-24.04
     timeout-minutes: 14
@@ -12,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         host: [desktop, server]
-        parte: ["3"]
+        parte: ["1", "2", "3"]
         engine: [chromium, webkit]
         sand: [""]
     steps:
