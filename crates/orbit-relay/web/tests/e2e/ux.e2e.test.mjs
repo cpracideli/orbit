@@ -405,7 +405,7 @@ test("ux", { timeout: 170000 }, async () => {
   await page.goto(baseUrl); await pairPhone(page, baseUrl); await shot("inicio");
   relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "running", title: "Corrigir o login" });
   await step("projeto", () => page.locator('[data-project="workspace-1"]').click());
-  relay.peer.close(); await relay.close(); await page.waitForTimeout(2600); await shot("projeto-sem-conexao");
+  await context.setOffline(true); relay.peer.close(); await page.waitForTimeout(2600); await shot("projeto-sem-conexao");
   await step("terminal-sem-conexao", () => page.locator('[data-session="session-1"]').first().click());
   await step("inicio-sem-conexao", async () => { await page.locator('.term-head .icon-button').first().click(); await page.locator('[data-screen="home"]').first().click(); });
   await browser.close();
