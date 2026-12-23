@@ -1104,9 +1104,10 @@ fn draw_terminal(
     let cell_w = appearance.cell_width;
     let cell_h = appearance.cell_height;
     // The sticky command header covers the top row; its text must not bleed through the strip.
-    let sticky_covers_top = blocks_mode
-        && appearance.sticky_command_header
-        && sticky_strip(session, &row_layout, &appearance, size.width).is_some();
+    let sticky_row = (blocks_mode && appearance.sticky_command_header)
+        .then(|| sticky_strip(session, &row_layout, &appearance, size.width))
+        .flatten()
+        .map(|_| first_whole_row(&row_layout));
 
     // Draw Warp-style block backgrounds, dividers, and colored left gutters behind terminal text.
     if blocks_mode {
@@ -1190,7 +1191,8 @@ fn draw_terminal(
         let row = vp.line;
         if row_layout.is_hidden_row(row)
             || row_layout.disclosure_block_for_row(row).is_some()
-            || (sticky_covers_top && row == 0)
+            || sticky_row.is_some_and(|top| row <= top)
+            || TERMINAL_PADDING + row_layout.row_y(row) < 0.0
         {
             continue;
         }
@@ -1933,6 +1935,8 @@ fn visible_blocks<'a>(
     let emu = session.emulator();
     let (vp_top, vp_bot) = emu.viewport_abs_line_range();
     let cursor_abs = emu.cursor_abs_line();
+    // Rows pushed above the canvas by the gaps are gone, along with what sits on them.
+    let canvas_top = TERMINAL_PADDING + row_layout.row_y(first_whole_row(row_layout));
     session
         .blocks()
         .blocks()
@@ -1951,11 +1955,14 @@ fn visible_blocks<'a>(
             let y_top = TERMINAL_PADDING + row_layout.row_y(vis_start);
             let y_bottom = (TERMINAL_PADDING + row_layout.line_end_y(vp_top + vis_end as i64))
                 .max(y_top + row_layout.cell_height);
+            if y_bottom <= canvas_top {
+                return None;
+            }
             Some(VisibleBlock {
                 block,
-                y_top,
+                y_top: y_top.max(canvas_top),
                 y_bottom,
-                header_visible: start_abs >= vp_top,
+                header_visible: start_abs >= vp_top && y_top >= canvas_top,
             })
         })
         .collect()
@@ -2527,6 +2534,13 @@ fn draw_block_overlay(
     }
 }
 
+/// First viewport row that is drawn whole, below the top edge of the canvas.
+fn first_whole_row(row_layout: &BlockRowLayout) -> usize {
+    (0..row_layout.row_ys.len())
+        .find(|row| TERMINAL_PADDING + row_layout.row_y(*row) >= 0.0)
+        .unwrap_or(0)
+}
+
 /// Widget-local strip of the sticky command header: the top row, full width.
 fn sticky_strip<'a>(
     session: &'a TerminalSession,
@@ -2535,18 +2549,21 @@ fn sticky_strip<'a>(
     width: f32,
 ) -> Option<(&'a orbit_core::CommandBlock, Rectangle)> {
     let emu = session.emulator();
-    if emu.is_alt_screen() || row_layout.is_hidden_row(0) {
+    // The gaps between blocks push the first rows above the canvas: the strip goes over the
+    // first one that is still whole.
+    let top = first_whole_row(row_layout);
+    if emu.is_alt_screen() || row_layout.is_hidden_row(top) {
         return None;
     }
     let (viewport_top, _) = emu.viewport_abs_line_range();
     let block = sticky_header_block(
         session.blocks().blocks(),
-        viewport_top,
+        viewport_top + top as i64,
         emu.cursor_abs_line(),
     )?;
     let rect = Rectangle {
         x: 0.0,
-        y: TERMINAL_PADDING + row_layout.row_y(0),
+        y: TERMINAL_PADDING + row_layout.row_y(top),
         width,
         height: appearance.cell_height,
     };
@@ -3468,6 +3485,18 @@ mod tests {
         assert_eq!(block.command, "seq 120");
         assert_eq!(strip.height, appearance.cell_height);
         assert_eq!(strip.width, 800.0);
+
+        // Short commands after it: their gaps push the first rows above the canvas, and the
+        // strip stays inside it.
+        for _ in 0..2 {
+            session.feed(b"true\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+        }
+        let layout = BlockRowLayout::for_session(&session, &appearance);
+        assert!(TERMINAL_PADDING + layout.row_y(0) < 0.0);
+        let (block, strip) =
+            sticky_strip(&session, &layout, &appearance, 800.0).expect("pinned header");
+        assert_eq!(block.command, "seq 120");
+        assert!(strip.y >= 0.0 && strip.y < appearance.cell_height + TERMINAL_PADDING);
 
         // Back at the top of the scrollback the real header is on screen.
         session.scroll_display(Scroll::Top);
