@@ -5,6 +5,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("git não encontrado no PATH", "git not found on PATH"),
     ("Esta pasta não está em um repositório git", "This folder is not in a git repository"),
     ("git falhou", "git failed"),
+    ("A worktree mudou desde que você abriu esta tela. Confira de novo antes de concluir.", "The worktree changed since you opened this screen. Check it again before finishing."),
+    ("{path} tem arquivos sem commit.", "{path} has uncommitted files."),
     ("git commit falhou", "git commit failed"),
     ("Escreva uma mensagem de commit", "Write a commit message"),
     ("Escreva o nome da branch", "Write the branch name"),

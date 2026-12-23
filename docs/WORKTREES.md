@@ -43,3 +43,36 @@ command = "npm ci"
   um repositório baixado não consegue rodar nada por aqui.
 - As subtarefas do orquestrador usam worktrees próprias, sem interface, e ainda não passam por
   este preparo.
+
+# Do commit ao fim da worktree
+
+A tela **Worktrees do projeto** mostra em que pé está cada worktree. Abra pela paleta ou pelo
+botão **Ver PRs e testes** no painel Git, aba Branches.
+
+Cada linha traz os commits que ainda não estão na branch principal, os arquivos sem commit, a aba
+aberta nela, o PR e o resultado dos testes. Com a tela aberta, ela se atualiza a cada 30 segundos.
+
+- **Pedir commit** e **Pedir correção** mandam o pedido ao agente daquela worktree. Ele entra na
+  [fila](QUEUE.md) e sai quando o agente estiver livre. A correção leva o número do PR e os nomes
+  dos testes que falharam.
+- **Criar PR** envia a branch e cria o PR com o título e o texto que você revisar. Arquivos sem
+  commit ficam fora, e a tela avisa.
+- **Concluir** tira a pasta, fecha as abas abertas nela e, quando nada se perde, tira também a
+  branch local. Fica em destaque quando o PR já foi mesclado.
+
+O merge continua no GitHub: clique no nome do PR para abrir.
+
+## O que o Concluir nunca faz sem avisar
+
+- Com arquivos sem commit, o botão vira **Descartar e remover** e diz quantos são.
+- A branch só sai se os commits dela já estão na branch principal, ou se o PR dela foi mesclado
+  exatamente nesse commit (vale para squash). Senão ela fica, e a tela diz por quê.
+- `main`, `master`, `develop` e a branch no GitHub nunca saem por aqui.
+- Se a worktree mudar enquanto a tela está aberta, o Orbit para e mostra de novo.
+- Arquivos ignorados pelo git, como o `.env` copiado, saem junto com a pasta.
+
+## GitHub CLI
+
+O PR e os testes vêm do [GitHub CLI](https://cli.github.com) (`gh`), com a conta que você já
+conectou nele. Sem ele, **Criar PR** envia a branch e abre a página do GitHub já preenchida, e
+**Concluir** funciona igual. Em outros serviços, o botão é **Enviar branch**.

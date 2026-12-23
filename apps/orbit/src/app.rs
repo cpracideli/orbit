@@ -24,6 +24,7 @@ mod spend;
 mod suggestions;
 mod vertical_tabs;
 mod worktree_settings;
+mod worktrees;
 
 use chrono::{DateTime, Utc};
 use iced::event::{self, Event};
@@ -697,6 +698,8 @@ pub enum Message {
     /// Fila de pedidos para os agentes.
     Queue(crate::queue_panel::Msg),
     QueueOpen,
+    /// Worktrees do projeto: PR, testes e limpeza.
+    Worktrees(crate::worktrees_panel::Msg),
     /// Resposta a um pedido do agente (permissao, pergunta ou plano).
     DecideAsk(
         orbit_host::approvals::AskId,
@@ -1287,6 +1290,7 @@ pub struct OrbitApp {
     agent_picker_open: bool,
     agent_inbox_open: bool,
     queue: queue::QueueState,
+    worktrees: crate::worktrees_panel::WorktreesPanel,
     agent_picker_selected: usize,
     /// Abrir o agente do iniciador numa worktree própria.
     agent_picker_isolate: bool,
@@ -1836,6 +1840,7 @@ impl OrbitApp {
             agent_picker_open: false,
             agent_inbox_open: false,
             queue: queue::QueueState::default(),
+            worktrees: crate::worktrees_panel::WorktreesPanel::default(),
             agent_picker_selected: initial_agent_sel,
             agent_picker_isolate: false,
             worktree_project: Default::default(),
@@ -2119,6 +2124,8 @@ impl OrbitApp {
             event::listen_with(listen_global_events)
         } else if self.docker.is_open() {
             event::listen_with(listen_docker_events)
+        } else if self.worktrees.is_open() {
+            event::listen_with(listen_worktrees_events)
         } else if self.queue.form.open {
             event::listen_with(listen_queue_events)
         } else if self.agent_options.is_open() {
@@ -2184,6 +2191,12 @@ impl OrbitApp {
         if self.tab_switcher.is_active() && !self.tab_switcher.is_visible() {
             subs.push(
                 iced::time::every(StdDuration::from_millis(30)).map(|_| Message::TabSwitcherTick),
+            );
+        }
+        if self.worktrees.is_open() {
+            subs.push(
+                iced::time::every(StdDuration::from_secs(30))
+                    .map(|_| Message::Worktrees(crate::worktrees_panel::Msg::Tick)),
             );
         }
         if self.needs_agent_tick() {
@@ -3674,6 +3687,7 @@ impl OrbitApp {
                 return Task::batch(remote_tasks);
             }
             Message::ToggleAgentInbox => self.toggle_agent_inbox(),
+            Message::Worktrees(msg) => return self.handle_worktrees(msg),
             Message::QueueOpen => return self.open_queue(),
             Message::Queue(msg) => return self.handle_queue(msg),
             Message::AgentInbox(agent_inbox::Msg::Jump(session_id)) => {
@@ -4919,6 +4933,7 @@ impl OrbitApp {
                 }
                 return self.git_view.update(msg).map(Message::GitView);
             }
+            Message::Git(git_panel::Msg::Worktrees) => return self.open_worktrees(),
             Message::Git(git_panel::Msg::OpenTerminal(path)) => {
                 self.git.close();
                 self.open_new_tab_in_dir(SessionKind::Shell, path);
@@ -6312,6 +6327,30 @@ impl OrbitApp {
                     left: 24.0,
                 });
 
+            stack![base, backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else if self.worktrees.is_open() {
+            let backdrop = mouse_area(
+                container(horizontal_space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::palette_backdrop),
+            )
+            .on_press(Message::Worktrees(crate::worktrees_panel::Msg::Close));
+            let card = mouse_area(self.view_worktrees())
+                .on_press(Message::Worktrees(crate::worktrees_panel::Msg::Noop));
+            let overlay = container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding(Padding {
+                    top: 68.0,
+                    right: 24.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                });
             stack![base, backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -15894,6 +15933,7 @@ impl OrbitApp {
             Command::OpenAgentPicker => self.open_agent_picker(),
             Command::ToggleAgentInbox => self.toggle_agent_inbox(),
             Command::OpenQueue => task = self.open_queue(),
+            Command::OpenWorktrees => task = self.open_worktrees(),
             Command::LaunchAgent(kind) => self.launch_agent(kind),
             Command::ConnectSsh(name) => self.connect_ssh(&name),
             Command::LaunchCustomAgent(id) => self.launch_custom_agent(&id),
@@ -16412,6 +16452,7 @@ impl OrbitApp {
             || self.history.is_open()
             || self.conversations.is_open()
             || self.queue.form.open
+            || self.worktrees.is_open()
             || self.block_filter.is_open()
             || self.global.is_open()
             || self.docker.is_open()
@@ -24817,6 +24858,26 @@ fn listen_queue_events(
     }
 }
 
+fn listen_worktrees_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::Worktrees(crate::worktrees_panel::Msg::Close)),
+        _ => None,
+    }
+}
+
 fn listen_agent_inbox_events(
     event: Event,
     _status: event::Status,
@@ -26166,6 +26227,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::ShowAgentRun | Command::ToggleAgentFlow => Icon::GitFork,
         Command::ToggleAgentInbox => Icon::Bell,
         Command::OpenQueue => Icon::Rows,
+        Command::OpenWorktrees => Icon::GitFork,
         Command::RescanAgents => Icon::Refresh,
         Command::ClearTerminal => Icon::Clear,
         Command::SendInterrupt => Icon::Interrupt,

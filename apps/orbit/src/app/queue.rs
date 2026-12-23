@@ -131,6 +131,29 @@ impl OrbitApp {
         Task::none()
     }
 
+    /// Põe um pedido na fila de um agente e devolve o aviso para a pessoa.
+    pub(super) fn queue_request(
+        &mut self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        text: &str,
+    ) -> String {
+        self.queue.list.add(workspace, text, Some(session));
+        self.save_queue();
+        let name = self.session_tab_title(session);
+        if self.queue.list.pause().is_some() {
+            trf(
+                "Pedido na fila de {name}. A fila está pausada.",
+                &[("name", &name)],
+            )
+        } else {
+            trf(
+                "Pedido na fila de {name}. Sai quando o agente estiver livre.",
+                &[("name", &name)],
+            )
+        }
+    }
+
     /// O agente avisou que terminou.
     pub(super) fn queue_finished(&mut self, session: SessionId) {
         self.queue.list.finish(session, Utc::now());

@@ -23,6 +23,7 @@ pub mod git_extras;
 pub mod git_files;
 pub mod git_history;
 pub mod git_rebase;
+pub mod github_cli;
 pub mod i18n;
 pub mod launch_configs;
 pub mod link_peek;
@@ -50,6 +51,7 @@ pub mod theme_editor;
 pub mod theme_from_image;
 pub mod theme_import;
 pub mod ui_language;
+pub mod worktree_close;
 pub mod worktree_setup;
 
 pub use agent::{

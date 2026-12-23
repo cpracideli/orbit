@@ -27,6 +27,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{name} parou no meio de um pedido. A fila está pausada.", "{name} stopped halfway through a request. The queue is paused."),
     ("{name} parou no meio de um pedido da fila.", "{name} stopped halfway through a queued request."),
     ("Não foi possível guardar a fila: {err}", "Could not save the queue: {err}"),
+    ("Pedido na fila de {name}. A fila está pausada.", "Request queued for {name}. The queue is paused."),
+    ("Pedido na fila de {name}. Sai quando o agente estiver livre.", "Request queued for {name}. It goes out when the agent is free."),
     ("{n} na fila, pausada", "{n} queued, paused"),
     ("{n} na fila", "{n} queued"),
 ];

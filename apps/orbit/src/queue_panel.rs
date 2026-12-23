@@ -124,7 +124,7 @@ fn key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Msg>
     text_editor::Binding::from_key_press(press)
 }
 
-fn editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+pub fn editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
     let t = theme::tokens_from_theme(theme);
     text_editor::Style {
         background: Background::Color(t.bg_input),

@@ -33,6 +33,7 @@ mod en_queue;
 mod en_settings;
 mod en_usage;
 mod en_worktree;
+mod en_worktrees;
 
 /// Catálogos em inglês, um por área da interface: (português, inglês).
 const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
@@ -52,6 +53,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_usage::ENTRIES,
     en_diff_comments::ENTRIES,
     en_worktree::ENTRIES,
+    en_worktrees::ENTRIES,
     en_queue::ENTRIES,
 ];
 
