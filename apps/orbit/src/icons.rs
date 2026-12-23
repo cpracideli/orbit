@@ -84,8 +84,8 @@ pub enum Icon {
     Cloud,
 }
 
-/// Marca oficial de um agente, nunca tingida pelo estado dele (o estado vai num ponto ao lado).
-/// Origem e regras em `assets/brands/README.md`.
+/// Marca oficial de um agente. As regras de cada uma estão em `assets/brands/README.md`: elas não
+/// são tingidas, e o estado do agente vai num ponto ao lado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Brand {
     /// Fagulha do Claude, em clay.
@@ -149,8 +149,11 @@ impl Brand {
                     let png = base64::Engine::decode(
                         &base64::engine::general_purpose::STANDARD,
                         ANTIGRAVITY_LOGO_PNG,
-                    );
-                    png_handle(&png.ok()?)
+                    )
+                    .ok()?;
+                    let image = image::load_from_memory(&png).ok()?.to_rgba8();
+                    let (width, height) = image.dimensions();
+                    Some(Handle::from_rgba(width, height, image.into_raw()))
                 });
                 if let Some(image) = image {
                     frame.draw_image(area, image);
@@ -262,7 +265,8 @@ fn png_handle(png: &[u8]) -> Option<Handle> {
     Some(Handle::from_rgba(width, height, image.into_raw()))
 }
 
-/// Mark used for a known agent CLI in tabs and pane headers: the official one ([`Brand`]).
+/// Mark used for a known agent CLI in tabs and pane headers: the provider mark when there is
+/// one ([`Brand`]), a generic shape otherwise.
 pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
     match kind {
         orbit_core::AgentKind::Claude => Icon::AgentClaude,
@@ -1637,7 +1641,7 @@ mod tests {
     }
 
     #[test]
-    fn official_marks_are_whole() {
+    fn every_agent_has_its_whole_official_mark() {
         let blossom = parse_logo_path(svg_path(OPENAI_BLOSSOM));
         assert!(blossom.len() > 50, "{}", blossom.len());
         assert!(blossom.iter().all(|command| match *command {
@@ -1646,14 +1650,13 @@ mod tests {
             LogoCommand::Close => true,
         }));
         assert!(png_handle(GEMINI_CLI_32).is_some() && png_handle(GEMINI_CLI_64).is_some());
-        for (kind, brand) in [
-            (orbit_core::AgentKind::Claude, Brand::Claude),
-            (orbit_core::AgentKind::Codex, Brand::OpenAi),
-            (orbit_core::AgentKind::Gemini, Brand::GeminiCli),
-            (orbit_core::AgentKind::Agy, Brand::Antigravity),
-        ] {
-            assert_eq!(Brand::of(agent_icon(kind)), Some(brand));
-        }
+        let spark = parse_logo_path(svg_path(CLAUDE_SPARK));
+        assert!(spark.len() > 20, "{}", spark.len());
+        let brand = |kind| Brand::of(agent_icon(kind));
+        assert_eq!(brand(orbit_core::AgentKind::Claude), Some(Brand::Claude));
+        assert_eq!(brand(orbit_core::AgentKind::Codex), Some(Brand::OpenAi));
+        assert_eq!(brand(orbit_core::AgentKind::Gemini), Some(Brand::GeminiCli));
+        assert_eq!(brand(orbit_core::AgentKind::Agy), Some(Brand::Antigravity));
     }
 
     /// Dentro do quadro de 24 por 24, com a margem do arquivo oficial.

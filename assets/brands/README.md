@@ -15,6 +15,10 @@ Conferido em 23 de dezembro de 2026.
 
 ## Ao usar
 
+- **OpenAI:** só para falar de um produto da OpenAI, em preto ou branco, com espaço livre em
+  volta. Nada de tingir com a cor do estado do agente, cortar ou juntar a outro desenho. Usar o
+  logo é aceitar as regras da página acima.
+- **Gemini CLI:** o ícone inteiro, com as cores dele. O kit pede para não alterar.
 - **Claude:** a Anthropic pede autorização prévia para o uso das marcas dela e não permite
   alterar cor, fonte ou proporção, nem sugerir endosso. O arquivo aqui é o oficial, inteiro,
   só para identificar o Claude Code.
@@ -24,10 +28,6 @@ Conferido em 23 de dezembro de 2026.
   para 96 px e embutido em base64 em `apps/orbit/src/icons.rs` e
   `crates/orbit-relay/web/ui.js`; o `antigravity-arch.svg` desta pasta é o `favicon.svg` oficial,
   guardado como fonte vetorial da mesma marca.
-- **OpenAI:** só para falar de um produto da OpenAI, em preto ou branco, com espaço livre em
-  volta. Nada de tingir com a cor do estado do agente, cortar ou juntar a outro desenho. Usar o
-  logo é aceitar as regras da página acima.
-- **Gemini CLI:** o ícone inteiro, com as cores dele. O kit pede para não alterar.
 - Nada de tingir com a cor do estado do agente, cortar ou juntar a outro desenho. O estado
   (aguardando, terminou) aparece num ponto ao lado, nunca na cor da marca.
 - Ao trocar um arquivo, ajuste os três lugares: esta pasta, `Brand` (`apps/orbit/src/icons.rs`)
