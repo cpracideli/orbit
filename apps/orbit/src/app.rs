@@ -8,6 +8,7 @@ use std::time::Duration as StdDuration;
 use std::time::Instant;
 
 mod api;
+mod approvals;
 mod bell;
 mod closed_tabs;
 mod detached;
@@ -675,6 +676,11 @@ pub enum Message {
     OpenAgentPicker,
     ToggleAgentInbox,
     AgentInbox(agent_inbox::Msg),
+    /// Resposta a um pedido do agente (permissao, pergunta ou plano).
+    DecideAsk(
+        orbit_host::approvals::AskId,
+        orbit_core::agent_hooks::Decision,
+    ),
     ToggleOrchestratorMenu,
     OrchestratorProviderSelected(String),
     OrchestratorSetMode(OrchestratorMode),
@@ -1239,6 +1245,7 @@ pub struct OrbitApp {
     custom_agent_paths: Vec<(orbit_core::custom_agents::CustomAgent, Option<PathBuf>)>,
     agents_form: agents_settings::AgentsForm,
     agent_trackers: HashMap<SessionId, AgentStateMachine>,
+    approvals: approvals::ApprovalState,
     notifier: crate::notify::Notifier,
     agent_picker_open: bool,
     agent_inbox_open: bool,
@@ -1780,6 +1787,7 @@ impl OrbitApp {
             custom_agent_paths: Vec::new(),
             agents_form: agents_settings::AgentsForm::default(),
             agent_trackers: HashMap::new(),
+            approvals: approvals::ApprovalState::default(),
             notifier: crate::notify::Notifier::default(),
             agent_picker_open: false,
             agent_inbox_open: false,
@@ -3359,7 +3367,7 @@ impl OrbitApp {
                 let (workspaces, trackers) = (&self.workspaces, &self.agent_trackers);
                 let snapshot = || {
                     crate::remote::workspace_summaries(workspaces, |id| {
-                        trackers.get(&id).map(AgentStateMachine::status)
+                        trackers.get(&id).map(RemoteAgentStatus::from)
                     })
                 };
                 let old_url = self.config.remote.relay_url.clone();
@@ -3570,15 +3578,12 @@ impl OrbitApp {
             Message::AgentStatusTick => {
                 self.tick_agent_statuses();
                 self.flush_pending_agent_input();
-                let mut remote_tasks = Vec::new();
+                let mut remote_tasks = vec![self.drain_agent_hooks()];
                 let statuses: Vec<(String, RemoteAgentStatus)> = self
                     .agent_trackers
                     .iter()
                     .map(|(session_id, tracker)| {
-                        (
-                            session_id.to_string(),
-                            RemoteAgentStatus::from(tracker.status()),
-                        )
+                        (session_id.to_string(), RemoteAgentStatus::from(tracker))
                     })
                     .collect();
                 for (session_id, status) in statuses {
@@ -3597,9 +3602,7 @@ impl OrbitApp {
                         );
                     }
                 }
-                if !remote_tasks.is_empty() {
-                    return Task::batch(remote_tasks);
-                }
+                return Task::batch(remote_tasks);
             }
             Message::ToggleAgentInbox => self.toggle_agent_inbox(),
             Message::AgentInbox(agent_inbox::Msg::Jump(session_id)) => {
@@ -3611,6 +3614,10 @@ impl OrbitApp {
                 self.sync_terminal_focus();
             }
             Message::AgentInbox(agent_inbox::Msg::Noop) => {}
+            Message::AgentInbox(agent_inbox::Msg::Decide(id, decision))
+            | Message::DecideAsk(id, decision) => {
+                self.decide_ask(id, &decision);
+            }
             Message::FocusAgentNotification(session_id) => {
                 self.focus_session_anywhere(session_id);
             }
@@ -5078,7 +5085,7 @@ impl OrbitApp {
                 return self.drain_all_ptys();
             }
             Message::PollPty => {
-                return self.drain_all_ptys();
+                return Task::batch([self.drain_all_ptys(), self.drain_agent_hooks()]);
             }
         }
 
@@ -9248,6 +9255,14 @@ impl OrbitApp {
                     status,
                     waiting_since,
                     prompt: prompt.map(|p| p.kind),
+                    reason: tracker
+                        .map(AgentStateMachine::wait_reason)
+                        .unwrap_or_default(),
+                    ask: self
+                        .approvals
+                        .pending
+                        .first_of(session.id)
+                        .map(agent_inbox::InboxAsk::from),
                 });
             }
         }
@@ -15258,6 +15273,8 @@ impl OrbitApp {
         if pending.is_empty() {
             return None;
         }
+        // Quem so anda com uma resposta vem antes de quem terminou.
+        pending.sort_by_key(|(sid, ..)| self.approvals.pending.first_of(*sid).is_none());
 
         // Cartoes flutuantes no canto, como avisos de sistema: fundo elevado, sombra e
         // um ponto de estado, em vez de uma faixa amarela ocupando a largura toda.
@@ -15266,17 +15283,30 @@ impl OrbitApp {
         let extra = pending.len().saturating_sub(visible_limit);
 
         for (session_id, title, ws_label) in pending.into_iter().take(visible_limit) {
+            if let Some(ask) = self.approvals.pending.first_of(session_id) {
+                stack_col = stack_col.push(self.view_ask_card(ask, title, ws_label));
+                continue;
+            }
             let dot_color = if self.pulse_phase {
                 tokens.warning
             } else {
                 Color::from_rgba(tokens.warning.r, tokens.warning.g, tokens.warning.b, 0.45)
             };
-            let detail = match ws_label {
-                Some(ws_name) => trf(
+            let told = self
+                .agent_trackers
+                .get(&session_id)
+                .and_then(|tracker| agent_inbox::wait_text(tracker.wait_reason()));
+            let detail = match (told, ws_label) {
+                (Some(what), Some(ws_name)) => trf(
+                    "{what} em {workspace}",
+                    &[("what", &what), ("workspace", &ws_name)],
+                ),
+                (Some(what), None) => what.to_string(),
+                (None, Some(ws_name)) => trf(
                     "Aguardando sua resposta em {workspace}",
                     &[("workspace", &ws_name)],
                 ),
-                None => tr("Aguardando sua resposta").to_string(),
+                (None, None) => tr("Aguardando sua resposta").to_string(),
             };
             let agent_icon = self
                 .session_active_agent(session_id)
@@ -20216,8 +20246,12 @@ impl OrbitApp {
         let mut tracker = AgentStateMachine::new(kind, now);
 
         let mut status_line_args = Vec::new();
+        let mut session_env = orbit_core::env_profiles::session_env();
         if kind == AgentKind::Claude {
-            status_line_args.extend(self.claude_status_line_args(session_id, &cwd));
+            let args = self.claude_status_line_args(session_id, &cwd);
+            let (args, hook_env) = self.claude_hook_launch(session_id, &binary_path, args);
+            status_line_args.extend(args);
+            session_env.extend(hook_env);
             let billing = agent_costs::detect_billing(claude_env_lookup);
             self.session_billing.insert(session_id, billing);
         }
@@ -20243,7 +20277,7 @@ impl OrbitApp {
             status_line_args,
             vaults: &vaults,
             vault_context: vault_context.as_deref(),
-            session_env: orbit_core::env_profiles::session_env(),
+            session_env,
             current_path: current_path.as_deref(),
             size: (size.cols, size.rows),
         })
@@ -26076,8 +26110,16 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             self.app
                 .agent_trackers
                 .get(&id)
-                .map(AgentStateMachine::status)
+                .map(RemoteAgentStatus::from)
         })
+    }
+
+    fn pending_approvals(&self) -> Vec<RemoteMessage> {
+        self.app.pending_ask_messages()
+    }
+
+    fn decide_approval(&mut self, id: &str, decision: &orbit_core::agent_hooks::Decision) -> bool {
+        id.parse().is_ok_and(|id| self.app.decide_ask(id, decision))
     }
 
     fn session_running(&self, id: SessionId) -> bool {

@@ -6,10 +6,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use orbit_api::hooks::{Answered, HookEvent, HookServer};
 use orbit_core::agent::{detect_agents, DetectedAgent};
+use orbit_core::agent_hooks::{self, Decision};
 use orbit_core::agent_options::{AgentRunOptions, ClaudeDefaults};
 use orbit_core::agent_resume::LaunchMode;
 use orbit_core::remote::{
@@ -17,6 +20,7 @@ use orbit_core::remote::{
     RemoteSessionKind, RemoteSessionSummary, RemoteWorkspaceSummary,
 };
 use orbit_core::{AgentKind, SessionId, SessionKind, WorkspaceId};
+use orbit_host::approvals::{self, Approvals, PendingAsk};
 use orbit_host::remote::{
     dispatch_or_passthrough, DispatchOutcome, HostBackend, RemoteProtocolState,
 };
@@ -97,6 +101,10 @@ struct RuntimeCore {
     session_counter: usize,
     dirty: bool,
     started_at: Instant,
+    /// Pedidos do Claude Code: quem escuta, o que chegou e o que ainda espera resposta.
+    hooks: Option<HookServer>,
+    hook_events: Arc<Mutex<Vec<HookEvent>>>,
+    approvals: Approvals,
 }
 
 impl RuntimeCore {
@@ -126,6 +134,9 @@ impl RuntimeCore {
             session_counter: 0,
             dirty: false,
             started_at: Instant::now(),
+            hooks: None,
+            hook_events: Arc::default(),
+            approvals: Approvals::default(),
         };
         core.restore_workspaces_and_sessions();
         Ok(core)
@@ -302,6 +313,10 @@ impl RuntimeCore {
         let opts = AgentRunOptions::default();
         let current_path = std::env::var("PATH").ok();
         let vaults = self.vaults_for_workspace(workspace_id);
+        let (hook_args, hook_env) = match kind {
+            AgentKind::Claude => self.hook_launch(session_id, &binary_path),
+            _ => Default::default(),
+        };
         let mut spec = builtin_agent_spec(BuiltinAgentLaunch {
             session_id,
             kind,
@@ -310,10 +325,10 @@ impl RuntimeCore {
             cwd: cwd.clone(),
             options: Some(&opts),
             claude_defaults: &claude_defaults,
-            status_line_args: Vec::new(),
+            status_line_args: hook_args,
             vaults: &vaults,
             vault_context: None,
-            session_env: Vec::new(),
+            session_env: hook_env,
             current_path: current_path.as_deref(),
             size,
         });
@@ -596,7 +611,7 @@ impl RuntimeCore {
         for sid in sids {
             if let Some(tracker) = self.trackers.get_mut(&sid) {
                 let _ = tracker.tick(now);
-                let status = RemoteAgentStatus::from(tracker.status());
+                let status = RemoteAgentStatus::from(&*tracker);
                 let sid_str = sid.to_string();
                 outbound.extend(
                     self.proto
@@ -619,6 +634,7 @@ impl RuntimeCore {
                 }
             }
         }
+        outbound.extend(self.drain_hooks());
         (outbound, pushes)
     }
 }
@@ -838,8 +854,145 @@ impl HostBackend for ServerBackend<'_> {
             .collect()
     }
 
+    fn pending_approvals(&self) -> Vec<RemoteMessage> {
+        self.core
+            .approvals
+            .iter()
+            .map(|p| approvals::request_message(p, &self.core.session_title(p.session)))
+            .collect()
+    }
+
+    fn decide_approval(&mut self, id: &str, decision: &Decision) -> bool {
+        self.core.decide_ask(id, decision)
+    }
+
     fn access_log(&self, limit: usize) -> Vec<String> {
         self.core.access_log.tail(limit)
+    }
+}
+
+/// Pedidos do Claude Code (permissoes, perguntas e planos) respondidos pelos aparelhos.
+impl RuntimeCore {
+    /// Argumentos e ambiente que fazem uma sessao do Claude avisar o servidor. Vazios quando a
+    /// versao instalada nao serve.
+    fn hook_launch(
+        &mut self,
+        session_id: SessionId,
+        binary: &Path,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        if !agent_hooks::claude_supports_hooks(&self.state_dir, binary) {
+            return Default::default();
+        }
+        if self.hooks.is_none() {
+            let events = Arc::clone(&self.hook_events);
+            match HookServer::start(Arc::new(move |event| {
+                if let Ok(mut events) = events.lock() {
+                    events.push(event);
+                }
+            })) {
+                Ok(server) => self.hooks = Some(server),
+                Err(err) => warn!(%err, "sem ouvinte para os pedidos do Claude"),
+            }
+        }
+        match &self.hooks {
+            Some(server) => (
+                agent_hooks::with_hooks(Vec::new(), server.port(), session_id),
+                vec![(
+                    agent_hooks::TOKEN_ENV.to_string(),
+                    server.token().to_string(),
+                )],
+            ),
+            None => Default::default(),
+        }
+    }
+
+    fn drain_hooks(&mut self) -> Vec<(String, RemoteMessage)> {
+        let events = match self.hook_events.lock() {
+            Ok(mut events) => std::mem::take(&mut *events),
+            Err(_) => return Vec::new(),
+        };
+        let messages: Vec<RemoteMessage> = events
+            .into_iter()
+            .filter_map(|event| self.apply_hook_event(event))
+            .collect();
+        self.proto
+            .connected_devices()
+            .iter()
+            .flat_map(|device| messages.iter().map(|m| (device.clone(), m.clone())))
+            .collect()
+    }
+
+    fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
+        let now = Utc::now();
+        match event {
+            HookEvent::Prompt { session } => {
+                self.trackers.get_mut(&session)?.on_prompt(now);
+                None
+            }
+            HookEvent::Finished { session, .. } => {
+                self.trackers.get_mut(&session)?.on_finished(now);
+                None
+            }
+            HookEvent::Asked { id, session, ask } => {
+                let Some(tracker) = self.trackers.get_mut(&session) else {
+                    if let Some(server) = &self.hooks {
+                        server.skip(id);
+                    }
+                    return None;
+                };
+                tracker.on_ask(approvals::wait_reason(&ask), now);
+                let pending = PendingAsk {
+                    id,
+                    session,
+                    ask,
+                    since: now,
+                };
+                let message = approvals::request_message(&pending, &self.session_title(session));
+                self.approvals.add(pending);
+                Some(message)
+            }
+            HookEvent::Settled { id } => {
+                let session = self.approvals.remove(id)?.session;
+                if self.approvals.first_of(session).is_none() {
+                    if let Some(tracker) = self.trackers.get_mut(&session) {
+                        tracker.on_ask_resolved(now);
+                    }
+                }
+                Some(RemoteMessage::ApprovalResolved { id: id.to_string() })
+            }
+        }
+    }
+
+    fn session_title(&self, id: SessionId) -> String {
+        self.workspaces
+            .iter()
+            .flat_map(|w| &w.sessions)
+            .find(|s| s.id == id)
+            .map(|s| s.title.clone())
+            .unwrap_or_default()
+    }
+
+    fn decide_ask(&self, id: &str, decision: &Decision) -> bool {
+        let Ok(id) = id.parse() else { return false };
+        let sent = self
+            .hooks
+            .as_ref()
+            .is_some_and(|server| server.answer(id, decision) == Answered::Sent);
+        if let (true, Some(pending)) = (sent, self.approvals.get(id)) {
+            let answer = match decision {
+                Decision::Allow => "allow",
+                Decision::Deny(_) => "deny",
+                Decision::Answer(_) => "answer",
+            };
+            self.access_log.record(
+                "approval",
+                &format!(
+                    "session={} tool={} decision={answer}",
+                    pending.session, pending.ask.tool
+                ),
+            );
+        }
+        sent
     }
 }
 

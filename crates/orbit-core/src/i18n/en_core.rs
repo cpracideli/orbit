@@ -148,4 +148,16 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("tag <real/> vazia", "empty <real/> tag"),
     ("tag <integer/> vazia", "empty <integer/> tag"),
     ("Branch inválida: {name}", "Invalid branch: {name}"),
+    // Pedidos dos agentes
+    ("O agente fez uma pergunta", "The agent asked a question"),
+    ("Aprovar o plano e começar", "Approve the plan and start"),
+    ("fez uma pergunta", "asked a question"),
+    ("quer aprovação do plano", "wants the plan approved"),
+    ("quer rodar um comando", "wants to run a command"),
+    ("quer criar ou trocar um arquivo", "wants to create or replace a file"),
+    ("quer editar um arquivo", "wants to edit a file"),
+    ("quer abrir um endereço", "wants to open an address"),
+    ("quer pesquisar na web", "wants to search the web"),
+    ("quer usar {tool}", "wants to use {tool}"),
+    ("A pessoa negou este pedido no Orbit.", "The user denied this request in Orbit."),
 ];

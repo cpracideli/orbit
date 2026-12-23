@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agent_costs;
+pub mod agent_hooks;
 pub mod agent_options;
 pub mod agent_resume;
 pub mod agent_trace;
@@ -50,7 +51,7 @@ pub mod ui_language;
 pub use agent::{
     detect_agents, detect_agents_from_env, detect_agents_in_dirs, fallback_agent_dirs,
     is_meaningful_agent_output, nvm_bin_dirs, parse_windows_pathext, path_with_agent_dir,
-    split_path_entries, AgentKind, AgentStateMachine, AgentStatus, DetectedAgent,
+    split_path_entries, AgentKind, AgentStateMachine, AgentStatus, DetectedAgent, WaitReason,
     DEFAULT_WAITING_INPUT_MS,
 };
 pub use background::{

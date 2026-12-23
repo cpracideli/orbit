@@ -490,6 +490,29 @@ impl AgentStatus {
     }
 }
 
+/// Por que o agente esta parado esperando voce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaitReason {
+    /// A tela parou de mudar; o Orbit nao sabe mais do que isso.
+    #[default]
+    Quiet,
+    /// Pede permissao para usar uma ferramenta.
+    Permission,
+    /// Fez uma pergunta.
+    Question,
+    /// Quer aprovacao do plano.
+    Plan,
+    /// Terminou de responder.
+    Finished,
+}
+
+impl WaitReason {
+    /// O agente nao anda enquanto voce nao responder.
+    pub fn is_ask(self) -> bool {
+        matches!(self, Self::Permission | Self::Question | Self::Plan)
+    }
+}
+
 /// Deterministic state machine inferring [`AgentStatus`] from PTY output activity,
 /// elapsed silence, user focus/input, and process exit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -512,7 +535,21 @@ pub struct AgentStateMachine {
     /// Ate quando a saida e so eco ou redesenho (tecla, scroll, foco, resize) e nao
     /// significa que o agente voltou a trabalhar.
     quiet_until: Option<DateTime<Utc>>,
+    wait_reason: WaitReason,
+    /// O agente avisa por hooks o que esta fazendo: a tela so desempata.
+    guided: bool,
+    /// Desde quando a tela muda sem parar com o agente parado (so no modo guiado).
+    busy_since: Option<DateTime<Utc>>,
 }
+
+/// Sem avisos do agente por este tempo e com a tela parada, ele nao esta mais trabalhando
+/// (interrompido com Esc, por exemplo, que nao gera aviso).
+const GUIDED_SILENCE_MS: i64 = 10_000;
+/// Tela mudando sem parar por este tempo: o agente voltou a trabalhar por conta propria (uma
+/// tarefa em segundo plano terminou, por exemplo).
+const GUIDED_BUSY_MS: i64 = 3_000;
+/// Intervalo maximo entre duas mudancas de tela para contar como "sem parar".
+const GUIDED_BUSY_GAP_MS: i64 = 1_000;
 
 impl AgentStateMachine {
     pub fn new(kind: AgentKind, started_at: DateTime<Utc>) -> Self {
@@ -540,6 +577,9 @@ impl AgentStateMachine {
             wait_announced: false,
             wait_is_new: false,
             quiet_until: None,
+            wait_reason: WaitReason::Quiet,
+            guided: false,
+            busy_since: None,
         }
     }
 
@@ -571,6 +611,97 @@ impl AgentStateMachine {
         }
     }
 
+    /// Motivo da espera atual (`Quiet` quando nao ha espera ou nao se sabe).
+    pub fn wait_reason(&self) -> WaitReason {
+        if self.status == AgentStatus::WaitingInput {
+            self.wait_reason
+        } else {
+            WaitReason::Quiet
+        }
+    }
+
+    fn asking(&self) -> bool {
+        self.wait_reason().is_ask()
+    }
+
+    fn start_working(&mut self, now: DateTime<Utc>) {
+        self.status = AgentStatus::Running;
+        self.last_output_at = Some(now);
+        self.has_unacknowledged_output = true;
+        self.pending_notification = false;
+        self.notification_at = None;
+        self.waiting_since = None;
+        self.wait_reason = WaitReason::Quiet;
+        self.busy_since = None;
+    }
+
+    fn start_waiting(&mut self, reason: WaitReason, now: DateTime<Utc>) {
+        self.status = AgentStatus::WaitingInput;
+        self.has_unacknowledged_output = false;
+        self.pending_notification = true;
+        self.notification_at = Some(now);
+        self.waiting_since = Some(now);
+        self.wait_announced = true;
+        self.wait_is_new = true;
+        self.wait_reason = reason;
+        self.busy_since = None;
+    }
+
+    /// O agente avisou que recebeu um pedido e comecou a trabalhar.
+    pub fn on_prompt(&mut self, now: DateTime<Utc>) {
+        if self.status == AgentStatus::Exited {
+            return;
+        }
+        self.guided = true;
+        self.wait_announced = false;
+        self.start_working(now);
+    }
+
+    /// O agente avisou que so continua com uma resposta sua.
+    pub fn on_ask(&mut self, reason: WaitReason, now: DateTime<Utc>) {
+        if self.status == AgentStatus::Exited {
+            return;
+        }
+        self.guided = true;
+        self.start_waiting(reason, now);
+    }
+
+    /// O pedido foi respondido (aqui, no celular ou no terminal) e o agente segue.
+    pub fn on_ask_resolved(&mut self, now: DateTime<Utc>) {
+        if self.asking() {
+            self.start_working(now);
+        }
+    }
+
+    /// O agente avisou que terminou de responder.
+    pub fn on_finished(&mut self, now: DateTime<Utc>) {
+        if self.status == AgentStatus::Exited {
+            return;
+        }
+        self.guided = true;
+        self.start_waiting(WaitReason::Finished, now);
+    }
+
+    /// Saida com o agente guiado por avisos: um redesenho nao muda o estado; so tela mudando
+    /// sem parar tira o agente da espera, e nunca de um pedido em aberto.
+    fn on_guided_output(&mut self, now: DateTime<Utc>) {
+        let gap = self
+            .last_output_at
+            .map(|last| now.signed_duration_since(last));
+        self.last_output_at = Some(now);
+        if self.status == AgentStatus::Running || self.asking() {
+            return;
+        }
+        let since = match self.busy_since {
+            Some(since) if gap.is_some_and(|g| g.num_milliseconds() <= GUIDED_BUSY_GAP_MS) => since,
+            _ => now,
+        };
+        self.busy_since = Some(since);
+        if now.signed_duration_since(since).num_milliseconds() >= GUIDED_BUSY_MS {
+            self.start_working(now);
+        }
+    }
+
     /// Record raw PTY output emitted by the agent process.
     ///
     /// Meaningful output transitions the session to [`AgentStatus::Running`] and
@@ -583,6 +714,10 @@ impl AgentStateMachine {
             return;
         }
         if self.quiet_until.is_some_and(|until| now < until) {
+            return;
+        }
+        if self.guided {
+            self.on_guided_output(now);
             return;
         }
 
@@ -623,9 +758,16 @@ impl AgentStateMachine {
         };
 
         let elapsed = now.signed_duration_since(last_output);
-        if elapsed < self.waiting_threshold {
+        let threshold = if self.guided {
+            self.waiting_threshold
+                .max(Duration::milliseconds(GUIDED_SILENCE_MS))
+        } else {
+            self.waiting_threshold
+        };
+        if elapsed < threshold {
             return false;
         }
+        self.wait_reason = WaitReason::Quiet;
 
         if self.has_unacknowledged_output {
             let fresh = !self.wait_announced;
@@ -658,6 +800,13 @@ impl AgentStateMachine {
         }
         self.pending_notification = false;
         self.notification_at = None;
+        // Com avisos do agente, digitar nao quer dizer que ele parou (mensagem na fila) nem que
+        // o pedido foi respondido (setas no dialogo). A espera que vier depois sem aviso dele e
+        // de quem interrompeu, que ja esta olhando.
+        if self.guided && (self.status == AgentStatus::Running || self.asking()) {
+            self.wait_announced = true;
+            return;
+        }
         self.has_unacknowledged_output = false;
         self.status = AgentStatus::Idle;
         self.wait_announced = false;
@@ -675,7 +824,8 @@ impl AgentStateMachine {
         }
         self.pending_notification = false;
         self.notification_at = None;
-        if self.status == AgentStatus::WaitingInput {
+        // Olhar um pedido de permissao nao o responde: ele continua esperando.
+        if self.status == AgentStatus::WaitingInput && !self.asking() {
             self.status = AgentStatus::Idle;
             self.has_unacknowledged_output = false;
         }
@@ -1211,5 +1361,99 @@ mod tests {
         sm.on_pty_write(b"a", t0);
         sm.on_output(b"late", t0 + Duration::milliseconds(ECHO_QUIET_MS + 1));
         assert_eq!(sm.status(), AgentStatus::Running);
+    }
+
+    /// Sessao guiada por avisos, com a primeira tarefa em andamento.
+    fn guided(t0: DateTime<Utc>) -> AgentStateMachine {
+        let mut sm = AgentStateMachine::new(AgentKind::Claude, t0);
+        sm.on_prompt(t0);
+        sm
+    }
+
+    #[test]
+    fn a_guided_agent_says_why_it_waits() {
+        let t0 = Utc::now();
+        let mut sm = guided(t0);
+        assert_eq!(sm.status(), AgentStatus::Running);
+        // Silencio curto (uma ferramenta demorada) nao vira espera.
+        assert!(!sm.tick(t0 + Duration::seconds(5)));
+        assert_eq!(sm.status(), AgentStatus::Running);
+
+        let t1 = t0 + Duration::seconds(6);
+        sm.on_ask(WaitReason::Permission, t1);
+        assert_eq!(sm.status(), AgentStatus::WaitingInput);
+        assert_eq!(sm.wait_reason(), WaitReason::Permission);
+        assert_eq!(sm.waiting_since(), Some(t1));
+        assert!(sm.has_pending_notification() && sm.wait_is_new());
+
+        // Olhar, mexer no dialogo e redesenhar a tela nao respondem ao pedido.
+        sm.on_focus();
+        sm.on_user_input();
+        for i in 0..10 {
+            sm.on_output(b"redesenho", t1 + Duration::milliseconds(500 * i));
+        }
+        assert_eq!(sm.wait_reason(), WaitReason::Permission);
+        assert!(!sm.has_pending_notification());
+
+        let t2 = t1 + Duration::seconds(8);
+        sm.on_ask_resolved(t2);
+        assert_eq!(sm.status(), AgentStatus::Running);
+        assert_eq!(sm.wait_reason(), WaitReason::Quiet);
+
+        sm.on_finished(t2 + Duration::seconds(3));
+        assert_eq!(sm.wait_reason(), WaitReason::Finished);
+        assert!(sm.wait_is_new() && sm.has_pending_notification());
+        sm.on_focus();
+        assert_eq!(sm.status(), AgentStatus::Idle);
+    }
+
+    #[test]
+    fn typing_ahead_does_not_stop_a_guided_agent() {
+        let t0 = Utc::now();
+        let mut sm = guided(t0);
+        sm.on_user_input();
+        assert_eq!(sm.status(), AgentStatus::Running);
+        // Interrompido com Esc: nao ha aviso, e o silencio longo resolve sem incomodar.
+        assert!(!sm.tick(t0 + Duration::seconds(11)));
+        assert_eq!(sm.status(), AgentStatus::WaitingInput);
+        assert!(!sm.wait_is_new() && !sm.has_pending_notification());
+    }
+
+    #[test]
+    fn a_guided_agent_that_goes_silent_on_its_own_is_announced() {
+        let t0 = Utc::now();
+        let mut sm = guided(t0);
+        assert!(sm.tick(t0 + Duration::seconds(11)));
+        assert!(sm.wait_is_new());
+        assert_eq!(sm.wait_reason(), WaitReason::Quiet);
+    }
+
+    #[test]
+    fn only_a_screen_that_keeps_changing_wakes_a_finished_agent() {
+        let t0 = Utc::now();
+        let mut sm = guided(t0);
+        sm.on_finished(t0);
+        // Um redesenho a cada poucos segundos nao e trabalho.
+        for i in 1..6 {
+            sm.on_output(b"exemplo novo", t0 + Duration::seconds(4 * i));
+        }
+        assert_eq!(sm.status(), AgentStatus::WaitingInput);
+        // O indicador de trabalho mexe o tempo todo.
+        let t1 = t0 + Duration::seconds(40);
+        for i in 0..=30 {
+            sm.on_output(b"pensando", t1 + Duration::milliseconds(100 * i));
+        }
+        assert_eq!(sm.status(), AgentStatus::Running);
+    }
+
+    #[test]
+    fn hooks_after_the_exit_do_not_revive_the_agent() {
+        let t0 = Utc::now();
+        let mut sm = guided(t0);
+        sm.on_exit();
+        sm.on_prompt(t0);
+        sm.on_ask(WaitReason::Question, t0);
+        sm.on_finished(t0);
+        assert_eq!(sm.status(), AgentStatus::Exited);
     }
 }

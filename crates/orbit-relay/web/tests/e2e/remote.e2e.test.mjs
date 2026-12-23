@@ -420,6 +420,33 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     assert.equal(decision.id, "approval-1");
     assert.equal(decision.approve, true);
 
+    // Uma pergunta: adiar recolhe a folha, e tocar numa opção já responde.
+    relay.sendRemote({
+      type: "approval_request",
+      id: "approval-2",
+      session_id: "session-1",
+      summary: "remote fez uma pergunta: Qual banco?",
+      ask: {
+        kind: "question",
+        tab: "remote",
+        wants: "fez uma pergunta",
+        subject: "Qual banco?",
+        questions: [{ question: "Qual banco?", options: [{ label: "SQLite" }, { label: "Postgres" }] }],
+      },
+    });
+    await page.getByText("Qual banco?").waitFor();
+    await page.locator('[data-action="approvals-later"]').click();
+    await page.getByText("1 pedido esperando você").click();
+    await page.getByRole("button", { name: "Postgres" }).click();
+    const answer = await relay.waitForMessage("approval_decision", (message) => message.id === "approval-2");
+    assert.deepEqual(answer.answers, ["Postgres"]);
+
+    // Respondido no computador: some daqui também.
+    relay.sendRemote({ type: "approval_request", id: "approval-3", session_id: "session-1", summary: "Outro pedido" });
+    await page.getByText("Outro pedido").waitFor();
+    relay.sendRemote({ type: "approval_resolved", id: "approval-3" });
+    await page.getByText("Outro pedido").waitFor({ state: "detached" });
+
     assert.ok(relay.received.some((message) => message.type === "hello"));
     assert.ok(relay.received.some((message) => message.type === "list_workspaces"));
     assert.ok(relay.received.some((message) => message.type === "subscribe"));

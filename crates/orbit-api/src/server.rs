@@ -220,7 +220,7 @@ fn write_error(stream: &TcpStream, status: u16, err: &ApiError) -> io::Result<()
 }
 
 /// Recusa navegador, `Host` estranho e código errado, nesta ordem.
-fn authorize(request: &Request, port: u16, token: &str) -> Result<(), (u16, ApiError)> {
+pub(crate) fn authorize(request: &Request, port: u16, token: &str) -> Result<(), (u16, ApiError)> {
     let from_browser = request.header("origin").is_some()
         || request
             .headers

@@ -8,13 +8,16 @@ use std::collections::{BTreeSet, HashMap};
 
 use base64::Engine as _;
 use chrono::DateTime;
+use orbit_core::agent_hooks::Decision;
 use orbit_core::orchestrator_history::OrchestratorRunRecord;
 use orbit_core::remote::{
     capabilities, error_codes, validate_remote_size, CreditWindow, RemoteAgentStatus,
     RemoteMessage, RemoteOrchestratorRun, RemoteSessionKind, RemoteSessionSummary,
     RemoteWorkspaceSummary, SequencedChunk, PROTOCOL_VERSION,
 };
-use orbit_core::{AgentKind, AgentStatus, SessionId, Workspace, WorkspaceId};
+use orbit_core::{AgentKind, SessionId, Workspace, WorkspaceId};
+
+use crate::approvals;
 
 /// Tamanho maximo de entrada de teclado enviada por um aparelho remoto (64 KiB).
 pub const MAX_REMOTE_INPUT_BYTES: usize = 64 * 1024;
@@ -82,9 +85,9 @@ pub fn orchestrator_runs_message(records: &[OrchestratorRunRecord], limit: usize
 }
 
 /// Retrato dos workspaces e sessoes para `ListWorkspaces`.
-pub fn workspace_summaries(
+pub fn workspace_summaries<S: Into<RemoteAgentStatus>>(
     workspaces: &[Workspace],
-    status_of: impl Fn(SessionId) -> Option<AgentStatus>,
+    status_of: impl Fn(SessionId) -> Option<S>,
 ) -> Vec<RemoteWorkspaceSummary> {
     workspaces
         .iter()
@@ -100,7 +103,7 @@ pub fn workspace_summaries(
                     title: s.title.clone(),
                     kind: RemoteSessionKind::from(s.kind),
                     status: status_of(s.id)
-                        .map(RemoteAgentStatus::from)
+                        .map(S::into)
                         .unwrap_or(RemoteAgentStatus::Idle),
                 })
                 .collect(),
@@ -109,10 +112,10 @@ pub fn workspace_summaries(
 }
 
 /// Lista que um convidado ve: so a aba compartilhada, sem o caminho da pasta.
-pub fn guest_workspace_summaries(
+pub fn guest_workspace_summaries<S: Into<RemoteAgentStatus>>(
     workspaces: &[Workspace],
     session_id: &str,
-    status_of: impl Fn(SessionId) -> Option<AgentStatus>,
+    status_of: impl Fn(SessionId) -> Option<S>,
 ) -> Vec<RemoteWorkspaceSummary> {
     filter_guest_workspaces(workspace_summaries(workspaces, status_of), session_id)
 }
@@ -403,6 +406,15 @@ pub trait HostBackend {
     fn orchestrator_runs(&self, _limit: usize) -> RemoteMessage {
         RemoteMessage::OrchestratorRuns { runs: Vec::new() }
     }
+    /// Pedidos dos agentes que esperam resposta, prontos para mandar a um aparelho.
+    fn pending_approvals(&self) -> Vec<RemoteMessage> {
+        Vec::new()
+    }
+    /// Entrega a decisao de um aparelho ao agente. `false` quando o pedido ja nao existe ou a
+    /// resposta nao serve para ele.
+    fn decide_approval(&mut self, _id: &str, _decision: &Decision) -> bool {
+        false
+    }
     /// Registros recentes de acesso (`AccessLog`, v2).
     fn access_log(&self, _limit: usize) -> Vec<String> {
         Vec::new()
@@ -492,12 +504,18 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
         RemoteMessage::Ping { nonce } => {
             DispatchOutcome::Handled(vec![(device_id.to_string(), RemoteMessage::Pong { nonce })])
         }
-        RemoteMessage::ListWorkspaces => DispatchOutcome::Handled(vec![(
-            device_id.to_string(),
-            RemoteMessage::Workspaces {
+        RemoteMessage::ListWorkspaces => {
+            // Um aparelho que acabou de conectar tambem ve os pedidos que ja esperavam.
+            let list = RemoteMessage::Workspaces {
                 workspaces: backend.workspaces(),
-            },
-        )]),
+            };
+            DispatchOutcome::Handled(
+                std::iter::once(list)
+                    .chain(backend.pending_approvals())
+                    .map(|message| (device_id.to_string(), message))
+                    .collect(),
+            )
+        }
         RemoteMessage::ListOrchestratorRuns { limit } => {
             let reply = backend.orchestrator_runs(orchestrator_runs_limit(limit));
             DispatchOutcome::Handled(vec![(device_id.to_string(), reply)])
@@ -850,13 +868,25 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                 RemoteMessage::AccessLogResult { entries },
             )])
         }
-        RemoteMessage::ApprovalDecision { id, .. } => DispatchOutcome::Handled(vec![(
-            device_id.to_string(),
-            RemoteMessage::Error {
-                code: error_codes::APPROVAL_NOT_FOUND.to_string(),
-                message: format!("No pending approval exists for {id}."),
-            },
-        )]),
+        RemoteMessage::ApprovalDecision {
+            id,
+            approve,
+            reason,
+            answers,
+        } => {
+            let decision = approvals::decision(approve, reason, answers);
+            if backend.decide_approval(&id, &decision) {
+                // `ApprovalResolved` sai para todos quando o agente recebe a resposta.
+                return DispatchOutcome::Handled(Vec::new());
+            }
+            DispatchOutcome::Handled(vec![(
+                device_id.to_string(),
+                RemoteMessage::Error {
+                    code: error_codes::APPROVAL_NOT_FOUND.to_string(),
+                    message: format!("No pending approval exists for {id}."),
+                },
+            )])
+        }
         other => DispatchOutcome::Unhandled(other),
     }
 }
@@ -887,6 +917,9 @@ mod tests {
         started_agents: Vec<(WorkspaceId, AgentKind, String)>,
         started_shells: Vec<WorkspaceId>,
         agents: Vec<AgentKind>,
+        /// Pedido em aberto e o que responderam a ele.
+        ask: Option<&'static str>,
+        decided: Vec<Decision>,
     }
 
     impl FakeBackend {
@@ -898,6 +931,8 @@ mod tests {
                 started_agents: Vec::new(),
                 started_shells: Vec::new(),
                 agents: vec![AgentKind::Claude, AgentKind::Codex],
+                ask: None,
+                decided: Vec::new(),
             }
         }
     }
@@ -923,6 +958,27 @@ mod tests {
 
         fn session_running(&self, id: SessionId) -> bool {
             id == self.sess_id
+        }
+
+        fn pending_approvals(&self) -> Vec<RemoteMessage> {
+            self.ask
+                .iter()
+                .map(|id| RemoteMessage::ApprovalRequest {
+                    id: id.to_string(),
+                    session_id: self.sess_id.to_string(),
+                    summary: "loja quer rodar um comando: npm test".to_string(),
+                    ask: None,
+                })
+                .collect()
+        }
+
+        fn decide_approval(&mut self, id: &str, decision: &Decision) -> bool {
+            if self.ask != Some(id) {
+                return false;
+            }
+            self.ask = None;
+            self.decided.push(decision.clone());
+            true
         }
 
         fn snapshot(&self, _id: SessionId) -> (String, (u16, u16)) {
@@ -1007,6 +1063,60 @@ mod tests {
         assert!(matches!(
             out.as_slice(),
             [(_, RemoteMessage::Error { code, .. })] if code == error_codes::SESSION_NOT_FOUND
+        ));
+    }
+
+    #[test]
+    fn owners_see_and_answer_pending_approvals_and_guests_do_not() {
+        let mut backend = FakeBackend::new();
+        backend.ask = Some("ask-1");
+        let session = backend.sess_id.to_string();
+        let mut proto = RemoteProtocolState::new();
+        let answer = |id: &str| RemoteMessage::ApprovalDecision {
+            id: id.to_string(),
+            approve: false,
+            reason: Some("use pnpm".to_string()),
+            answers: Vec::new(),
+        };
+
+        // Convidado: nem ve o pedido nem responde.
+        let list = RemoteMessage::ListWorkspaces;
+        let guest = dispatch(&mut backend, &mut proto, "g", Some(&session), list.clone());
+        assert!(matches!(
+            guest.as_slice(),
+            [(_, RemoteMessage::Workspaces { .. })]
+        ));
+        let denied = dispatch(
+            &mut backend,
+            &mut proto,
+            "g",
+            Some(&session),
+            answer("ask-1"),
+        );
+        assert!(matches!(
+            denied.as_slice(),
+            [(_, RemoteMessage::Error { code, .. })] if code == error_codes::READ_ONLY
+        ));
+        assert!(backend.decided.is_empty());
+
+        let owner = dispatch(&mut backend, &mut proto, "d", None, list);
+        assert!(matches!(
+            owner.as_slice(),
+            [
+                (_, RemoteMessage::Workspaces { .. }),
+                (_, RemoteMessage::ApprovalRequest { id, .. })
+            ] if id == "ask-1"
+        ));
+        assert!(dispatch(&mut backend, &mut proto, "d", None, answer("ask-1")).is_empty());
+        assert_eq!(
+            backend.decided,
+            vec![Decision::Deny(Some("use pnpm".to_string()))]
+        );
+        // Responder de novo, ou a um pedido que ja saiu, diz que ele nao existe mais.
+        let late = dispatch(&mut backend, &mut proto, "d", None, answer("ask-1"));
+        assert!(matches!(
+            late.as_slice(),
+            [(_, RemoteMessage::Error { code, .. })] if code == error_codes::APPROVAL_NOT_FOUND
         ));
     }
 

@@ -796,6 +796,7 @@ pub fn status_item(
 pub enum SettingsMsg {
     Billing(BillingPick),
     ReadStatusLine(bool),
+    FollowAgent(bool),
     Open,
 }
 
@@ -810,6 +811,11 @@ pub fn update_settings(settings: &mut UsageSettings, msg: SettingsMsg) -> bool {
         SettingsMsg::ReadStatusLine(on) => {
             let changed = settings.read_status_line != on;
             settings.read_status_line = on;
+            changed
+        }
+        SettingsMsg::FollowAgent(on) => {
+            let changed = settings.follow_agent != on;
+            settings.follow_agent = on;
             changed
         }
         SettingsMsg::Open => false,
@@ -877,6 +883,17 @@ pub fn view_settings<'a>(
             .align_y(Alignment::Center),
             note(tr(
                 "Abas novas do Claude e do Antigravity abrem com uma linha de status do Orbit que lê o custo e os limites, os mesmos do /usage. Se você já tem uma linha de status, ela continua aparecendo. Desligado, o custo do Claude é estimado pelos tokens e o Antigravity fica sem uso."
+            )),
+            row![
+                name(tr("Pedidos do Claude Code")),
+                iced::widget::toggler(settings.follow_agent)
+                    .size(18)
+                    .on_toggle(SettingsMsg::FollowAgent),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            note(tr(
+                "Abas novas do Claude avisam o Orbit quando pedem permissão, fazem uma pergunta ou terminam. O pedido aparece num cartão e no celular, com botões para responder. Funciona com o Claude Code 2.1.80 ou mais novo."
             )),
         ]
         .spacing(8),

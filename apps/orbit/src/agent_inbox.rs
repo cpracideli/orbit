@@ -6,7 +6,9 @@ use chrono::{DateTime, Utc};
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, horizontal_rule, row, scrollable, text, Column};
 use iced::{Alignment, Color, Element, Length};
-use orbit_core::{AgentStatus, CredentialPromptKind, SessionId};
+use orbit_core::agent_hooks::{self, AskKind, Decision};
+use orbit_core::{AgentStatus, CredentialPromptKind, SessionId, WaitReason};
+use orbit_host::approvals::{AskId, PendingAsk};
 
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
@@ -22,11 +24,36 @@ pub struct InboxEntry {
     pub waiting_since: Option<DateTime<Utc>>,
     /// Pedido de senha/confirmacao parado no terminal da sessao.
     pub prompt: Option<CredentialPromptKind>,
+    /// Por que o agente espera, quando ele mesmo avisou.
+    pub reason: WaitReason,
+    /// Pedido do agente que da para responder daqui.
+    pub ask: Option<InboxAsk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxAsk {
+    pub id: AskId,
+    /// "quer rodar um comando: npm test".
+    pub text: String,
+    /// Uma pergunta se responde no cartao ou na aba, nao com sim ou nao.
+    pub yes_or_no: bool,
+}
+
+impl From<&PendingAsk> for InboxAsk {
+    fn from(pending: &PendingAsk) -> Self {
+        let ask = &pending.ask;
+        Self {
+            id: pending.id,
+            text: format!("{}: {}", agent_hooks::wants(ask), ask.summary),
+            yes_or_no: ask.kind != AskKind::Question,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
     Jump(SessionId),
+    Decide(AskId, Decision),
     Close,
     Noop,
 }
@@ -60,21 +87,45 @@ pub fn waiting_count(entries: &[InboxEntry]) -> usize {
         .count()
 }
 
+/// O que o agente disse que espera (`None` quando ele nao disse).
+pub fn wait_text(reason: WaitReason) -> Option<&'static str> {
+    match reason {
+        WaitReason::Quiet => None,
+        WaitReason::Permission => Some(tr("Pede permissão")),
+        WaitReason::Question => Some(tr("Fez uma pergunta")),
+        WaitReason::Plan => Some(tr("Quer aprovação do plano")),
+        WaitReason::Finished => Some(tr("Terminou")),
+    }
+}
+
+/// " há 3 min"; vazio no primeiro minuto.
+fn waited_label(since: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    let secs = since
+        .map(|since| now.signed_duration_since(since).num_seconds().max(0))
+        .unwrap_or(0);
+    match secs {
+        0..=59 => String::new(),
+        60..=3_599 => trf(" há {n} min", &[("n", &(secs / 60))]),
+        _ => trf(" há {n} h", &[("n", &(secs / 3_600))]),
+    }
+}
+
 /// Rotulo de estado da linha: "aguardando há 3 min", "rodando", "aguardando você · senha"...
 pub fn status_label(entry: &InboxEntry, now: DateTime<Utc>) -> String {
     if let Some(kind) = entry.prompt {
-        let secs = entry
-            .waiting_since
-            .map(|since| now.signed_duration_since(since).num_seconds().max(0))
-            .unwrap_or(0);
-        let waited = match secs {
-            0..=59 => String::new(),
-            60..=3_599 => trf(" há {n} min", &[("n", &(secs / 60))]),
-            _ => trf(" há {n} h", &[("n", &(secs / 3_600))]),
-        };
         return trf(
             "aguardando você{waited} · {kind}",
-            &[("waited", &waited), ("kind", &tr(kind.label()))],
+            &[
+                ("waited", &waited_label(entry.waiting_since, now)),
+                ("kind", &tr(kind.label())),
+            ],
+        );
+    }
+    if let Some(what) = wait_text(entry.reason) {
+        return format!(
+            "{}{}",
+            what.to_lowercase(),
+            waited_label(entry.waiting_since, now)
         );
     }
     match (entry.status, entry.waiting_since) {
@@ -182,6 +233,9 @@ pub fn view<'a>(
                 .style(theme::palette_row_button(active == Some(entry.session_id)))
                 .on_press(Msg::Jump(entry.session_id)),
         );
+        if let Some(ask) = &entry.ask {
+            list = list.push(view_ask(ask, tokens));
+        }
     }
 
     container(
@@ -199,6 +253,38 @@ pub fn view<'a>(
     .max_height(420.0)
     .style(theme::palette_card)
     .into()
+}
+
+/// O pedido embaixo da linha do agente, com os botoes quando sim ou nao resolve.
+fn view_ask<'a>(ask: &InboxAsk, tokens: ThemeTokens) -> Element<'a, Msg> {
+    let mut body = column![text(ask.text.clone())
+        .size(12)
+        .font(tokens.font_regular())
+        .color(tokens.text_secondary)]
+    .spacing(6);
+    if ask.yes_or_no {
+        let choice = |label: &str, decision| {
+            button(text(label.to_string()).size(11).font(tokens.font_medium()))
+                .padding([4, 10])
+                .on_press(Msg::Decide(ask.id, decision))
+        };
+        body = body.push(
+            row![
+                choice(tr("Permitir"), Decision::Allow).style(theme::primary_button),
+                choice(tr("Negar"), Decision::Deny(None)).style(theme::secondary_button),
+            ]
+            .spacing(6),
+        );
+    }
+    container(body)
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 25.0,
+        })
+        .width(Length::Fill)
+        .into()
 }
 
 fn dot<'a>(color: Color) -> Element<'a, Msg> {
@@ -225,6 +311,8 @@ mod tests {
             status,
             waiting_since: since.map(|s| t0 + Duration::seconds(s)),
             prompt: None,
+            reason: WaitReason::Quiet,
+            ask: None,
         }
     }
 
@@ -266,6 +354,19 @@ mod tests {
         assert_eq!(
             status_label(&entry(AgentStatus::Running, None), since),
             "rodando"
+        );
+    }
+
+    #[test]
+    fn labels_say_what_the_agent_told() {
+        let mut e = entry(AgentStatus::WaitingInput, Some(0));
+        let since = e.waiting_since.unwrap();
+        e.reason = WaitReason::Permission;
+        assert_eq!(status_label(&e, since), "pede permissão");
+        e.reason = WaitReason::Finished;
+        assert_eq!(
+            status_label(&e, since + Duration::seconds(185)),
+            "terminou há 3 min"
         );
     }
 
