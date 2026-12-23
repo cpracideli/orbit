@@ -91,9 +91,11 @@ pub struct EditorDocument {
     dirty: bool,
     /// Tamanho e data do arquivo no disco quando foi lido ou salvo pela última vez.
     disk_stamp: Option<DiskStamp>,
-    /// O arquivo mudou fora do Orbit e a pessoa já foi avisada: o próximo salvar
-    /// substitui a versão do disco.
-    overwrite_armed: bool,
+    /// Versão do disco que a pessoa já viu avisada: o próximo salvar a substitui. Se o arquivo
+    /// mudar de novo, a marca é outra e o aviso volta.
+    overwrite_armed: Option<DiskStamp>,
+    /// O arquivo mudou fora do Orbit enquanto era editado aqui, e a pessoa ainda não escolheu.
+    conflict: Option<Conflict>,
     /// O arquivo foi apagado do disco com a aba aberta.
     missing: bool,
 }
@@ -114,6 +116,24 @@ pub(crate) fn content_with_text(text: &str) -> text_editor::Content {
 struct DiskStamp {
     len: u64,
     modified: Option<std::time::SystemTime>,
+}
+
+/// Aviso de que o arquivo mudou fora do Orbit com edições não salvas aqui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Conflict {
+    stamp: DiskStamp,
+    note: ConflictNote,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConflictNote {
+    New,
+    /// Tentou salvar: o próximo salvar substitui a versão do disco.
+    SaveAgain,
+    /// As duas versões mudaram as mesmas linhas.
+    SameLines,
+    /// O `git` não está instalado ou falhou.
+    NoMerge,
 }
 
 impl DiskStamp {
@@ -226,7 +246,8 @@ impl EditorDocument {
             virtual_title: None,
             dirty: false,
             disk_stamp: None,
-            overwrite_armed: false,
+            overwrite_armed: None,
+            conflict: None,
             missing: false,
         };
         doc.saved_text = doc.serialize_text();
@@ -267,13 +288,20 @@ impl EditorDocument {
             self.language_label = label;
         }
         self.disk_stamp = DiskStamp::read(&path);
-        self.overwrite_armed = false;
+        self.overwrite_armed = None;
+        self.conflict = None;
         self.path = path;
         self.virtual_title = None;
         self.saved_text = serialized;
         self.dirty = false;
         self.status_notice = None;
         Ok(())
+    }
+
+    /// O arquivo mudou de nome ou de pasta; o texto e o que falta salvar continuam aqui.
+    pub fn renamed_to(&mut self, path: PathBuf) {
+        self.color_as(&path);
+        self.path = path;
     }
 
     pub fn file_name(&self) -> String {
@@ -437,10 +465,16 @@ impl EditorDocument {
         if self.is_virtual() {
             return Err(tr("Buffer virtual: use Salvar como").to_string());
         }
-        if !self.overwrite_armed && self.changed_on_disk() {
+        let now = DiskStamp::read(&self.path);
+        if (self.overwrite_armed.is_none() || self.overwrite_armed != now) && self.changed_on_disk()
+        {
             // Um agente, o Git ou outro editor gravou o arquivo depois que ele foi aberto:
             // salvar agora apagaria essas mudanças sem aviso. O segundo salvar confirma.
-            self.overwrite_armed = true;
+            self.overwrite_armed = now;
+            self.conflict = now.map(|stamp| Conflict {
+                stamp,
+                note: ConflictNote::SaveAgain,
+            });
             let message = trf(
                 "{name} mudou fora do Orbit depois de aberto. Salve de novo para substituir a versão do disco.",
                 &[("name", &self.file_name())],
@@ -449,6 +483,12 @@ impl EditorDocument {
             return Err(message);
         }
         let serialized = self.serialize_text();
+        if self.missing {
+            // A pasta pode ter sido apagada junto; sem ela, o texto não teria onde ficar.
+            if let Some(parent) = self.path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
         fs::write(&self.path, serialized.as_bytes()).map_err(|err| {
             trf(
                 "Erro ao salvar {path}: {err}",
@@ -458,7 +498,8 @@ impl EditorDocument {
         self.saved_text = serialized;
         self.dirty = false;
         self.disk_stamp = DiskStamp::read(&self.path);
-        self.overwrite_armed = false;
+        self.overwrite_armed = None;
+        self.conflict = None;
         self.missing = false;
         // The status bar already shows a "Salvo" state badge; keep notices for other messages.
         self.status_notice = None;
@@ -485,6 +526,127 @@ impl EditorDocument {
             Ok(bytes) => bytes != self.saved_text.as_bytes(),
             Err(_) => false,
         }
+    }
+
+    /// Confere se o arquivo com edições não salvas mudou no disco. `true` quando o aviso é novo.
+    pub fn check_conflict(&mut self) -> bool {
+        let Some(known) = self.disk_stamp.filter(|_| self.is_dirty()) else {
+            self.conflict = None;
+            return false;
+        };
+        self.missing = matches!(self.path.try_exists(), Ok(false));
+        let Some(now) = DiskStamp::read(&self.path) else {
+            return false;
+        };
+        if now == known {
+            self.conflict = None;
+            return false;
+        }
+        if self.overwrite_armed == Some(now) || self.conflict.is_some_and(|c| c.stamp == now) {
+            return false;
+        }
+        let Ok(disk) = Self::from_file(self.path.clone()) else {
+            // Binário, grande demais ou ilegível agora: quem salvar ainda recebe o aviso.
+            return false;
+        };
+        if disk.saved_text == self.saved_text {
+            self.disk_stamp = Some(now);
+            self.conflict = None;
+            return false;
+        }
+        if self.text_equals(&disk.saved_text) {
+            // Quem mudou o arquivo escreveu o mesmo que está aqui.
+            self.saved_text = disk.saved_text;
+            self.disk_stamp = Some(now);
+            self.dirty = false;
+            self.conflict = None;
+            return false;
+        }
+        self.conflict = Some(Conflict {
+            stamp: now,
+            note: ConflictNote::New,
+        });
+        true
+    }
+
+    /// O que dizer embaixo do aviso de arquivo mudado; `None` sem aviso.
+    pub fn conflict_note(&self) -> Option<&'static str> {
+        Some(match self.conflict?.note {
+            ConflictNote::New => tr("Nada foi perdido. Escolha com qual versão continuar."),
+            ConflictNote::SaveAgain => tr("Salve de novo para substituir a versão do disco."),
+            ConflictNote::SameLines => {
+                tr("As duas versões mudaram as mesmas linhas. Escolha uma delas.")
+            }
+            ConflictNote::NoMerge => {
+                tr("Não foi possível juntar as duas agora. Escolha uma delas.")
+            }
+        })
+    }
+
+    /// Continua com o texto daqui: salvar substitui a versão do disco que foi avisada.
+    pub fn keep_mine(&mut self) {
+        if let Some(conflict) = self.conflict.take() {
+            self.overwrite_armed = Some(conflict.stamp);
+            self.status_notice = None;
+        }
+    }
+
+    /// Troca o texto pelo do disco. `Ctrl+Z` traz o daqui de volta.
+    pub fn use_disk(&mut self, line_height_px: f32) {
+        if let Ok(disk) = Self::from_file(self.path.clone()) {
+            let text = disk.buffer_text();
+            self.adopt_disk(disk, &text, line_height_px);
+        }
+    }
+
+    /// Junta as mudanças daqui com as do disco, quando são em linhas diferentes.
+    pub fn merge_disk(&mut self, line_height_px: f32) {
+        let Ok(disk) = Self::from_file(self.path.clone()) else {
+            return;
+        };
+        let base = Self::from_raw(PathBuf::new(), &self.saved_text).buffer_text();
+        match crate::disk_merge::merge(&base, &self.buffer_text(), &disk.buffer_text()) {
+            Ok(Some(text)) => {
+                self.adopt_disk(disk, &text, line_height_px);
+                self.status_notice =
+                    Some(tr("As duas versões foram juntadas. Confira e salve.").to_string());
+            }
+            failed => {
+                let note = if failed.is_ok() {
+                    ConflictNote::SameLines
+                } else {
+                    ConflictNote::NoMerge
+                };
+                if let Some(conflict) = self.conflict.as_mut() {
+                    conflict.note = note;
+                }
+            }
+        }
+    }
+
+    /// `disk` passa a ser a versão salva, com `text` no editor, num passo que dá para desfazer.
+    fn adopt_disk(&mut self, disk: Self, text: &str, line_height_px: f32) {
+        let mine = self.buffer_text();
+        let cursor = self.cursor_position();
+        let viewport_y = self.viewport_y;
+        self.line_ending = disk.line_ending;
+        self.trailing_newline = disk.trailing_newline;
+        self.saved_text = disk.saved_text;
+        self.disk_stamp = disk.disk_stamp;
+        self.overwrite_armed = None;
+        self.conflict = None;
+        self.status_notice = None;
+        self.history.record_whole(&mine, text);
+        self.set_buffer(text, cursor, line_height_px);
+        self.highlight_line = None;
+        self.viewport_y = viewport_y;
+    }
+
+    /// Cores e linguagem de `path`, para um texto que não é um arquivo.
+    pub fn color_as(&mut self, path: &Path) {
+        let (token, label) = detect_syntax(path);
+        self.syntax_token = token.to_string();
+        self.language_label = label;
     }
 
     /// O arquivo da aba não está mais no disco; salvar cria de novo.
@@ -515,7 +677,8 @@ impl EditorDocument {
             return false;
         };
         self.disk_stamp = fresh.disk_stamp;
-        self.overwrite_armed = false;
+        self.overwrite_armed = None;
+        self.conflict = None;
         if fresh.saved_text == self.saved_text {
             return false;
         }
@@ -1985,6 +2148,71 @@ mod tests {
         assert!(!doc.is_dirty() && !doc.undo());
         assert!(doc.redo() && doc.is_dirty());
         assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
+    }
+
+    #[test]
+    fn a_file_changed_elsewhere_while_edited_warns_and_loses_nothing() {
+        use super::EditorDocument;
+        use iced::widget::text_editor::{Action, Edit, Motion};
+        let dir = std::env::temp_dir().join(format!("orbit-conflito-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        let open = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            let mut doc = EditorDocument::from_file(path.clone()).unwrap();
+            doc.perform(Action::Edit(Edit::Insert('X')));
+            doc
+        };
+
+        // Mudanças em linhas diferentes se juntam; salvar já não pergunta nada.
+        let mut doc = open("um\ndois\ntres\nquatro\n");
+        assert!(!doc.check_conflict());
+        std::fs::write(&path, "um\ndois\ntres\nquatro\ncinco\n").unwrap();
+        assert!(doc.check_conflict());
+        assert!(!doc.check_conflict(), "o aviso só é novo uma vez");
+        doc.merge_disk(18.0);
+        assert!(doc.conflict_note().is_none() && doc.is_dirty());
+        assert_eq!(doc.serialize_text(), "Xum\ndois\ntres\nquatro\ncinco\n");
+        doc.save().unwrap();
+
+        // Na mesma linha, não junta e diz por quê. Usar a do disco dá para desfazer.
+        let mut doc = open("um\ndois\n");
+        std::fs::write(&path, "outro\ndois\n").unwrap();
+        assert!(doc.check_conflict());
+        doc.merge_disk(18.0);
+        assert!(doc.conflict_note().is_some());
+        assert_eq!(doc.serialize_text(), "Xum\ndois\n");
+        doc.use_disk(18.0);
+        assert_eq!(doc.serialize_text(), "outro\ndois\n");
+        assert!(!doc.is_dirty() && doc.conflict_note().is_none());
+        assert!(doc.undo() && doc.is_dirty());
+        assert_eq!(doc.serialize_text(), "Xum\ndois\n");
+
+        // Ficar com a minha vale para a versão avisada; se o arquivo muda de novo, avisa.
+        let mut doc = open("um\n");
+        std::fs::write(&path, "agente\n").unwrap();
+        assert!(doc.check_conflict());
+        doc.keep_mine();
+        assert!(!doc.check_conflict());
+        std::fs::write(&path, "agente de novo\n").unwrap();
+        assert!(doc.check_conflict());
+        assert!(doc.save().is_err(), "a versão nova ainda não foi avisada");
+        doc.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Xum\n");
+
+        // O agente escreveu o mesmo que está aqui: nada a escolher.
+        let mut doc = open("um\n");
+        std::fs::write(&path, "Xum\n").unwrap();
+        assert!(!doc.check_conflict() && !doc.is_dirty());
+
+        // A pasta foi apagada: salvar cria de novo.
+        doc.perform(Action::Move(Motion::DocumentEnd));
+        doc.perform(Action::Edit(Edit::Insert('!')));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!doc.check_conflict() && doc.is_missing());
+        doc.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Xum!\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

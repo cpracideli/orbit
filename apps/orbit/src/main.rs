@@ -23,6 +23,7 @@ mod code_highlight;
 mod command_correction;
 mod composer;
 mod composer_vim;
+mod context_area;
 mod conversation_search;
 mod costs_panel;
 #[cfg(windows)]
@@ -31,6 +32,7 @@ mod deep_link;
 mod density;
 mod diagnostics;
 mod diff_comments;
+mod disk_merge;
 mod docker_panel;
 mod drop_paths;
 mod editor;

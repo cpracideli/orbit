@@ -14,8 +14,10 @@ mod bell;
 mod closed_tabs;
 mod conversations;
 mod detached;
+mod disk_conflict;
 mod editor_place;
 mod env_settings;
+mod explorer_menu;
 mod first_run;
 mod floating;
 mod launch_configs;
@@ -103,7 +105,7 @@ use crate::editor::{
     editor_content_height, extract_path_link_at_col, pick_open_file, resolve_path_link,
     scan_workspace_files, EditorDocument, FileFinder, LineNumberGutter, WorkspaceFileEntry,
 };
-use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome};
+use crate::explorer::{FileExplorer, GitFileStatus, InlineActionOutcome, InlinePlace};
 use crate::external_editor::{self, ExternalEditor};
 use crate::git_blame;
 use crate::git_panel::{self, GitPanel};
@@ -135,7 +137,7 @@ use crate::settings_ui;
 use crate::shortcuts::{match_shortcut, AppShortcut};
 use crate::snippet_runner;
 use crate::tab_switcher::{MruOrder, TabSwitcher};
-use crate::tabs::{resolve_tab_title, FileId, TabId, TabManager, TerminalTab, ToolTabKind};
+use crate::tabs::{FileId, TabId, TabManager, TerminalTab, ToolTabKind};
 use crate::terminal::{
     bracketed_paste_submit, build_fix_prompt, cell_metrics_for_font_size, BlockAction,
     QuickSelectStep, TerminalAppearance, TerminalEvent, TerminalSession, TerminalWidget,
@@ -812,6 +814,7 @@ pub enum Message {
     GlyphFontFound,
     /// Confere se o arquivo da aba ativa mudou fora do Orbit (agente, Git, outro editor).
     EditorDiskTick,
+    DiskConflict(disk_conflict::Msg),
     /// Clique no vazio abaixo do texto do editor.
     EditorPressBelow(FileId),
     /// Branch da pasta do workspace, lida do disco de tempos em tempos.
@@ -1039,7 +1042,7 @@ pub enum Message {
     TabRenameChanged(String),
     TabRenameConfirm,
     TabRenameCancel,
-    ExplorerDelete(PathBuf),
+    ExplorerMenu(explorer_menu::Msg),
     ExplorerOpenTerminalAt(PathBuf),
     ExplorerOpenInExternalEditor(PathBuf),
 
@@ -1351,6 +1354,7 @@ pub struct OrbitApp {
     first_run_open: bool,
     whats_new: whats_new::WhatsNew,
     pending_dirty_close: Option<DirtyCloseAction>,
+    explorer_menu: explorer_menu::ExplorerMenu,
     pending_link_open: Option<PendingLinkOpen>,
     /// Colar aguardando confirmação (texto com várias linhas ou caracteres de controle).
     pending_paste: Option<PendingPaste<SessionId>>,
@@ -1954,6 +1958,7 @@ impl OrbitApp {
             first_run_open: first_run,
             whats_new: whats_new::WhatsNew::at_start(first_run, news_seen),
             pending_dirty_close: None,
+            explorer_menu: Default::default(),
             pending_link_open: None,
             pending_paste: None,
             lsp: HashMap::new(),
@@ -2283,6 +2288,8 @@ impl OrbitApp {
             event::listen_with(listen_close_guard_events)
         } else if self.pending_dirty_close.is_some() {
             event::listen_with(listen_dirty_close_events)
+        } else if self.explorer_menu.is_open() {
+            event::listen_with(explorer_menu::listen_explorer_menu_events)
         } else if self.pending_link_open.is_some() {
             event::listen_with(listen_link_confirm_events)
         } else if self.pending_paste.is_some() {
@@ -2375,7 +2382,7 @@ impl OrbitApp {
             // `git checkout` no terminal, num agente ou em outro programa.
             iced::time::every(StdDuration::from_secs(2)).map(|_| Message::WorkspaceBranchTick),
         ];
-        if self.active_file_id().is_some() {
+        if self.active_file_id().is_some() || self.editors.values().any(EditorDocument::is_dirty) {
             subs.push(
                 iced::time::every(StdDuration::from_millis(1500)).map(|_| Message::EditorDiskTick),
             );
@@ -3492,18 +3499,8 @@ impl OrbitApp {
             Message::WorkspaceBranch(id, branch) => {
                 self.workspace_git_branches.insert(id, branch);
             }
-            Message::EditorDiskTick => {
-                let lh = self.editor_line_height();
-                if let Some(id) = self.active_file_id() {
-                    let reloaded = self
-                        .editors
-                        .get_mut(&id)
-                        .is_some_and(|doc| doc.reload_if_changed_on_disk(lh));
-                    if reloaded && self.lsp_files.contains_key(&id) {
-                        self.lsp_pending.insert(id);
-                    }
-                }
-            }
+            Message::EditorDiskTick => self.check_editors_on_disk(),
+            Message::DiskConflict(msg) => return self.handle_disk_conflict(msg),
             Message::ThemeWatchTick => {
                 if self.theme_watcher.poll() {
                     self.reload_themes_from_disk();
@@ -4530,7 +4527,12 @@ impl OrbitApp {
             Message::ExplorerStartRename(path) => {
                 self.explorer.start_rename(path);
                 self.sync_terminal_focus();
-                return text_input::focus(self.explorer.inline_input_id());
+                // O cursor fica antes da extensão, que quase nunca muda.
+                let id = self.explorer.inline_input_id();
+                return Task::batch([
+                    text_input::focus(id.clone()),
+                    text_input::move_cursor_to(id, self.explorer.inline_stem_len()),
+                ]);
             }
             Message::ExplorerInlineInputChanged(value) => {
                 self.explorer.set_inline_input(value);
@@ -4545,13 +4547,7 @@ impl OrbitApp {
                     return self.open_file_in_active_workspace(path, None, None);
                 }
                 Ok(InlineActionOutcome::Renamed { old_path, new_path }) => {
-                    for doc in self.editors.values_mut() {
-                        if doc.path == old_path {
-                            doc.path = new_path.clone();
-                        } else if let Ok(rel) = doc.path.strip_prefix(&old_path) {
-                            doc.path = new_path.join(rel);
-                        }
-                    }
+                    self.follow_renamed_files(&old_path, &new_path);
                     self.sync_terminal_focus();
                     self.persist_state();
                 }
@@ -4562,11 +4558,7 @@ impl OrbitApp {
                     self.explorer.set_error(err);
                 }
             },
-            Message::ExplorerDelete(path) => {
-                if let Err(err) = self.explorer.delete_to_trash(&path) {
-                    self.explorer.set_error(err);
-                }
-            }
+            Message::ExplorerMenu(msg) => return self.handle_explorer_menu(msg),
             Message::ExplorerOpenInExternalEditor(path) => {
                 match ExternalEditor::first_installed() {
                     Some(editor) => self.open_in_external_editor(editor, &path, None),
@@ -6075,6 +6067,13 @@ impl OrbitApp {
                     bottom: 24.0,
                     left: 24.0,
                 });
+            return stack![behind(base), backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
+        if let Some([backdrop, overlay]) = self.view_explorer_menu() {
             return stack![behind(base), backdrop, overlay]
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -7962,7 +7961,10 @@ impl OrbitApp {
 
         let mut panel_col = column![header].spacing(8).height(Length::Fill);
 
-        if let Some(action) = self.explorer.inline_action() {
+        let rows = self.explorer.visible_rows();
+        // Renomear fica no lugar da linha, e um item novo logo abaixo da pasta dele. Sem a
+        // linha à vista, o campo fica no topo.
+        let mut inline_row = self.explorer.inline_action().map(|action| {
             let input = text_input(action.placeholder(), self.explorer.inline_input())
                 .id(self.explorer.inline_input_id())
                 .on_input(Message::ExplorerInlineInputChanged)
@@ -7973,7 +7975,7 @@ impl OrbitApp {
                 .style(theme::command_input_style);
 
             // Inline row: no card, just the input and two text buttons.
-            let inline_row = row![
+            row![
                 input,
                 button(text("OK").size(12).font(tokens.font_medium()))
                     .padding([4, 6])
@@ -7985,9 +7987,15 @@ impl OrbitApp {
                     .on_press(Message::ExplorerInlineCancel),
             ]
             .spacing(2)
-            .align_y(Alignment::Center);
-
-            panel_col = panel_col.push(inline_row);
+            .align_y(Alignment::Center)
+        });
+        if !rows
+            .iter()
+            .any(|row| self.explorer.inline_place(&row.entry.path).is_some())
+        {
+            if let Some(inline_row) = inline_row.take() {
+                panel_col = panel_col.push(inline_row);
+            }
         }
 
         if let Some(err) = self.explorer.error() {
@@ -7998,7 +8006,6 @@ impl OrbitApp {
             );
         }
 
-        let rows = self.explorer.visible_rows();
         let mut tree_col = column![].spacing(0).width(Length::Fill);
 
         if rows.is_empty() {
@@ -8088,7 +8095,8 @@ impl OrbitApp {
                 }
 
                 let row_path = item.entry.path.clone();
-                let on_click = if item.entry.is_dir {
+                let is_dir = item.entry.is_dir;
+                let on_click = if is_dir {
                     Message::ExplorerToggleDir(item.entry.path)
                 } else {
                     Message::ExplorerOpenFile(item.entry.path)
@@ -8105,9 +8113,23 @@ impl OrbitApp {
                 // Entrada/saída da linha: permite arrastar o arquivo até um terminal.
                 let row_btn = mouse_area(row_btn)
                     .on_enter(Message::ExplorerRowHover(row_path.clone(), true))
-                    .on_exit(Message::ExplorerRowHover(row_path, false));
+                    .on_exit(Message::ExplorerRowHover(row_path.clone(), false))
+                    .on_right_press(Message::ExplorerMenu(explorer_menu::Msg::Target(
+                        row_path.clone(),
+                        is_dir,
+                    )));
 
-                tree_col = tree_col.push(row_btn);
+                match self.explorer.inline_place(&row_path) {
+                    Some(place) => {
+                        if place == InlinePlace::Below {
+                            tree_col = tree_col.push(row_btn);
+                        }
+                        if let Some(inline_row) = inline_row.take() {
+                            tree_col = tree_col.push(inline_row);
+                        }
+                    }
+                    None => tree_col = tree_col.push(row_btn),
+                }
             }
         }
 
@@ -8120,8 +8142,8 @@ impl OrbitApp {
             .style(theme::subtle_scrollbar),
         );
 
-        // No context-menu infrastructure exists, so the selected-item actions stay in a
-        // discreet footer, only visible while the panel is hovered.
+        // The most used actions of the right-click menu also stay in a discreet footer, only
+        // visible while the panel is hovered.
         if let (true, Some(sel)) = (hovered, selected_path) {
             let terminal_target = if self.explorer.selected_is_dir() {
                 sel.clone()
@@ -8139,7 +8161,10 @@ impl OrbitApp {
                 ),
                 horizontal_space(),
                 action(Icon::Edit, Message::ExplorerStartRename(sel.clone())),
-                action(Icon::Trash, Message::ExplorerDelete(sel)),
+                action(
+                    Icon::Trash,
+                    Message::ExplorerMenu(explorer_menu::Msg::AskDelete(sel))
+                ),
             ]
             .spacing(2)
             .align_y(Alignment::Center);
@@ -8147,15 +8172,14 @@ impl OrbitApp {
             panel_col = panel_col.push(action_bar);
         }
 
-        mouse_area(
-            container(panel_col.padding([12, 8]))
-                .width(Length::Fixed(244.0))
-                .height(Length::Fill)
-                .style(theme::sidebar_container),
-        )
-        .on_enter(Message::ExplorerHover(true))
-        .on_exit(Message::ExplorerHover(false))
-        .into()
+        let panel = container(panel_col.padding([12, 8]))
+            .width(Length::Fixed(244.0))
+            .height(Length::Fill)
+            .style(theme::sidebar_container);
+        mouse_area(self.explorer_with_menu(panel.into()))
+            .on_enter(Message::ExplorerHover(true))
+            .on_exit(Message::ExplorerHover(false))
+            .into()
     }
 
     fn view_status_bar(&self) -> Element<'_, Message> {
@@ -11780,7 +11804,9 @@ impl OrbitApp {
                 .padding(bar_padding)
                 .width(Length::Fill)
                 .style(theme::topbar_container)];
-            if let Some(notice) = doc.status_notice.as_deref() {
+            if let Some(strip) = self.view_disk_conflict_strip(doc) {
+                header = header.push(strip);
+            } else if let Some(notice) = doc.status_notice.as_deref() {
                 header = header.push(editor_strip(
                     row![ui_text(notice, tokens).size(12).width(Length::Fill)],
                     tokens,
@@ -16932,6 +16958,7 @@ impl OrbitApp {
             || (self.notes.is_open() && self.notes.is_editing())
             || self.pending_close.is_some()
             || self.pending_dirty_close.is_some()
+            || self.explorer_menu.is_open()
             || self.pending_link_open.is_some()
             || self.pending_paste.is_some()
             || self.first_run_open
@@ -20755,8 +20782,16 @@ impl OrbitApp {
         }
         let osc = self.session_titles.get(&session_id).map(String::as_str);
         let shell = self.session_shells.get(&session_id).map(String::as_str);
-        let cwd = self.session_ref(session_id).map(|s| s.cwd.as_path());
-        crate::tabs::tab_title_parts(osc, shell, cwd, fallback)
+        let session = self.session_ref(session_id);
+        let cwd = session.map(|s| s.cwd.as_path());
+        let command = self
+            .terminals
+            .get(&session_id)
+            .and_then(|term| crate::tabs::last_command_name(term.blocks().blocks(), cwd));
+        let project = session
+            .and_then(|s| self.workspaces.iter().find(|w| w.id == s.workspace_id))
+            .map(|w| w.cwd.as_path());
+        crate::tabs::shell_tab_parts(osc, shell, cwd, command, project, fallback)
     }
 
     /// Nome de uma aba de agente: o assunto da conversa (`agent_topic.rs`) ou, sem ele, o nome
@@ -20780,15 +20815,7 @@ impl OrbitApp {
     }
 
     fn session_display_title(&self, session_id: SessionId, fallback: &str) -> String {
-        if let Some(session) = self.session_ref(session_id) {
-            if session.kind == SessionKind::Agent {
-                return self.agent_display_title(session);
-            }
-        }
-        let osc = self.session_titles.get(&session_id).map(String::as_str);
-        let shell = self.session_shells.get(&session_id).map(String::as_str);
-        let cwd = self.session_ref(session_id).map(|s| s.cwd.as_path());
-        resolve_tab_title(osc, shell, cwd, fallback)
+        crate::tabs::join_tab_parts(self.session_display_parts(session_id, fallback))
     }
 
     fn open_agent_picker(&mut self) {
@@ -22072,8 +22099,11 @@ impl OrbitApp {
                 Message::VirtualSavePicked(id, p)
             });
         }
-        let result = match self.active_editor_mut() {
-            Some(doc) => doc.save(),
+        let (result, recreated) = match self.active_editor_mut() {
+            Some(doc) => {
+                let missing = doc.is_missing();
+                (doc.save(), missing)
+            }
             None => return Task::none(),
         };
         match result {
@@ -22085,7 +22115,10 @@ impl OrbitApp {
                         self.lsp_pending.insert(id);
                     }
                 }
-                if self.explorer.is_open() {
+                if recreated {
+                    // O arquivo, e talvez a pasta dele, voltou para o disco.
+                    self.explorer.refresh();
+                } else if self.explorer.is_open() {
                     self.explorer.refresh_git_status();
                 }
             }
