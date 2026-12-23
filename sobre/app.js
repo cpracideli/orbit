@@ -2344,7 +2344,7 @@ function renderProjectFiles(projectName) {
     body = entries.map((entry) => `<button class="tree-row" ${entry.is_dir ? `data-open-dir="${escapeHtml(entry.path)}"` : `data-open-file="${escapeHtml(entry.path)}"`}>
       ${icon(entry.is_dir ? "folder" : "file", "icon-sm")}
       <span class="tree-name">${escapeHtml(entry.name)}</span>
-      ${entry.git_status ? '<span class="dot warn" aria-label="${t("Modificado")}"></span>' : ""}
+      ${entry.git_status ? `<span class="dot warn" aria-label="${t("Modificado")}"></span>` : ""}
       ${entry.is_dir ? "" : `<span class="tree-size">${escapeHtml(formatBytes(entry.size))}</span>`}
     </button>`).join("");
   }

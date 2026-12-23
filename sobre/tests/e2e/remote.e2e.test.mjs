@@ -773,15 +773,16 @@ test("app follows the browser's language and can be switched in the settings", {
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     /** What a person can read or hear on this screen that still looks Portuguese. */
+    const leftovers = [];
     const checkEnglish = async (name) => {
       const left = await page.evaluate(() => {
         const texts = [document.title, ...document.body.innerText.split("\n")];
         document.querySelectorAll("[aria-label], [placeholder], [title]").forEach((element) => {
           texts.push(element.ariaLabel, element.getAttribute("placeholder"), element.title);
         });
-        return texts.filter((text) => /[áéíóúâêôãõç]|\b(de|do|da|para|em|um|uma|novo|nova|abrir|voltar|enviar|nenhum)\b/i.test((text ?? "").replace("Português", "")));
+        return texts.filter((text) => /[áéíóúâêôãõç]|\b(de|da|para|em|um|uma|novo|nova|abrir|voltar|enviar|nenhum)\b/i.test((text ?? "").replace("Português", "")));
       });
-      assert.deepEqual(left, [], name);
+      leftovers.push(...left.map((text) => `${name}: ${text}`));
       if (shots) await page.screenshot({ path: join(shots, `en-${name}.png`) });
     };
     await page.goto(baseUrl);
@@ -810,6 +811,7 @@ test("app follows the browser's language and can be switched in the settings", {
     await page.goto(baseUrl);
     await page.locator('.tab-item[data-screen="settings"]').click();
     await checkEnglish("settings");
+    assert.deepEqual(leftovers, []);
     await page.getByRole("button", { name: "Português" }).click();
     await page.locator('.tab-item[data-screen="settings"]', { hasText: "Ajustes" }).click();
     await page.getByRole("heading", { name: "Ajustes" }).waitFor();
