@@ -10,7 +10,7 @@ use orbit_core::agent_hooks::{Ask, AskKind, Decision};
 use orbit_core::request_undo::{self as store, UndoRepo};
 
 /// Ausência que merece um resumo. Trocar de janela por menos que isso não mostra nada.
-const AWAY_AFTER: chrono::Duration = chrono::Duration::seconds(15 * 60);
+const AWAY_AFTER: chrono::Duration = chrono::Duration::seconds(20);
 /// O gasto é lido de tempos em tempos: a leitura que chega logo depois da volta ainda é de antes.
 const COST_LAG: chrono::Duration = chrono::Duration::seconds(10);
 /// Distância entre o aviso de que o agente terminou e a foto dos arquivos daquele pedido.
