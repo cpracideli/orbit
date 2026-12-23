@@ -11,8 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {steps: pr, run: 51258765031}
-          - {steps: preparo, run: 51258716121}
+          - {steps: limite, run: 51259618067}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
