@@ -203,6 +203,22 @@ impl OrbitApp {
         self.agent_inbox_open = false;
         self.settings_open = false;
         self.remote_tabs.active = None;
+        // Ela é uma só para todos os projetos: a que ficou aberta em outro sai de lá.
+        let active = self.active_workspace;
+        for (_, tabs) in self
+            .workspace_tabs
+            .iter_mut()
+            .filter(|(w, _)| **w != active)
+        {
+            let old = tabs
+                .tabs()
+                .iter()
+                .find(|t| t.tool_kind() == Some(ToolTabKind::AgentMap))
+                .map(|t| t.id);
+            if let Some(old) = old {
+                tabs.close_tab(old);
+            }
+        }
         self.open_tool_tab(ToolTabKind::AgentMap);
         // Os botões de resposta acabaram de aparecer: um clique que já vinha não vale.
         self.approvals.pending.moved();
@@ -641,13 +657,17 @@ impl OrbitApp {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        if matches!(Section::of(look), Section::Finished) {
+        if Section::of(look) == Section::Finished {
             header = header.push(flow_icon_button(
                 Icon::Close,
                 tr("Marcar como visto"),
                 Message::DismissAgentNotification(sid),
                 tokens,
             ));
+        }
+        // Parado, o cartão é uma linha só.
+        if Section::of(look) == Section::Free && look != AgentLook::Exited {
+            header = header.push(map_button(tr("Novo pedido"), Msg::Write(sid), tokens));
         }
         header = header.push(flow_icon_button(
             Icon::ExternalLink,
@@ -690,11 +710,14 @@ impl OrbitApp {
                     .detail_of(sid, NoticeKind::Finished)
                     .map(plain_answer)
                     .filter(|a| !a.is_empty());
-                body = body.push_maybe(answer.map(|a| line(a).width(Length::Fill)));
-                body = body.push(row![
-                    horizontal_space(),
-                    map_button(tr("Novo pedido"), Msg::Write(sid), tokens),
-                ]);
+                body = body.push(
+                    row![
+                        line(answer.unwrap_or_default()).width(Length::Fill),
+                        map_button(tr("Novo pedido"), Msg::Write(sid), tokens),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::End),
+                );
             }
             Section::Working => {
                 let steps = self.agent_map.work.get(&sid).map_or(&[][..], |w| &w.steps);
@@ -705,12 +728,6 @@ impl OrbitApp {
                 if !steps.is_empty() {
                     body = body.push(lines);
                 }
-            }
-            Section::Free if look != AgentLook::Exited => {
-                body = body.push(row![
-                    horizontal_space(),
-                    map_button(tr("Novo pedido"), Msg::Write(sid), tokens),
-                ]);
             }
             Section::Free => {}
         }

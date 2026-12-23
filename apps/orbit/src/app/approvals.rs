@@ -588,14 +588,20 @@ impl OrbitApp {
                 .align_y(Alignment::Center),
             );
         } else if let Some(options) = card_options(ask) {
-            for option in options {
-                body = body.push(
-                    button(label(option.label.clone()))
-                        .padding([6, 12])
-                        .width(Length::Fill)
-                        .style(theme::secondary_button)
-                        .on_press(decide(Decision::Answer(vec![option.label.clone()]))),
-                );
+            // Num cartão largo, duas por linha.
+            let columns = if line_chars > CARD_LINE_CHARS { 2 } else { 1 };
+            for options in options.chunks(columns) {
+                let mut line = row![].spacing(8);
+                for option in options {
+                    line = line.push(
+                        button(label(option.label.clone()))
+                            .padding([6, 12])
+                            .width(Length::Fill)
+                            .style(theme::secondary_button)
+                            .on_press(decide(Decision::Answer(vec![option.label.clone()]))),
+                    );
+                }
+                body = body.push(line);
             }
         } else {
             body = body.push(row![horizontal_space(), open(tr("Responder na aba"))]);
