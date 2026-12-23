@@ -1265,6 +1265,67 @@ test("without a connection the screens say so and go live again when it is back"
   }
 });
 
+test("new output waits while the person selects text in the terminal", { timeout: 60000 }, async () => {
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  const relay = new MockRelay();
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, permissions: ["clipboard-read", "clipboard-write"] });
+    const page = await context.newPage();
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+    const output = page.locator("#terminal-output");
+    await output.waitFor();
+    let seq = 0;
+    const print = (data) => relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: ++seq, data });
+    const lines = Array.from({ length: 120 }, (_, i) => `linha ${i + 1} fim`);
+    print(lines.join("\r\n") + "\r\n");
+    await output.getByText("linha 120 fim").waitFor();
+    assert.equal(await page.locator('[data-key="PgUp"]').isVisible(), false);
+
+    // Quase tudo, muito mais do que cabe na tela.
+    const select = () => page.evaluate(() => {
+      const node = document.querySelector("#terminal-output .block-out, #terminal-output pre").firstChild;
+      const range = document.createRange();
+      range.setStart(node, node.data.indexOf("linha 5 "));
+      range.setEnd(node, node.data.indexOf("linha 110 ") + "linha 110 fim".length);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+    });
+    await select();
+    const bar = page.locator("#pick-bar");
+    await bar.waitFor();
+    print("chegou depois\r\n");
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "running" });
+    await page.waitForTimeout(600);
+    assert.doesNotMatch(await output.textContent(), /chegou depois/);
+    assert.match(await page.evaluate(() => String(window.getSelection())), /^linha 5 fim[\s\S]*linha 110 fim$/);
+    if (shots) await page.screenshot({ path: join(shots, "selecao-no-terminal.png") });
+    await bar.getByRole("button", { name: "Copiar" }).click();
+    await output.getByText("chegou depois").waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.deepEqual(copied.split("\n"), lines.slice(4, 110));
+    assert.equal(await bar.isVisible(), false);
+
+    // Um toque fora desiste da seleção e faz o que o botão diz.
+    await select();
+    await bar.waitFor();
+    await page.locator('[data-action="menu"]').click();
+    await page.getByRole("menuitem", { name: "Copiar saída visível" }).waitFor();
+    await page.keyboard.press("Escape");
+
+    // Agente em tela cheia: ele rola a própria conversa com PgUp e PgDn.
+    print("\u001b[?1049h\u001b[Hagente em tela cheia");
+    await page.locator('[data-key="PgUp"]').waitFor({ state: "attached" });
+    await page.waitForFunction(() => !document.querySelector('[data-key="PgUp"]').hidden);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
 test("a computer without the queue shows no queue", { timeout: 60000 }, async () => {
   const relay = new MockRelay();
   relay.capabilities = ["uploads"];

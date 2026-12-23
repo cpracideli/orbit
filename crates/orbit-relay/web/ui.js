@@ -152,6 +152,8 @@ export const KEY_SEQUENCES = {
   "Não": "n\r",
   "↑": "\x1b[A",
   "↓": "\x1b[B",
+  PgUp: "\x1b[5~",
+  PgDn: "\x1b[6~",
 };
 
 const PROMPT = /^(\S{0,40}?[$#%>❯])\s+(\S.*)$/;

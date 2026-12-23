@@ -596,7 +596,9 @@
     .lock-screen p { margin: 0; font-size: 14px; color: var(--fg-2); }
     .lock-form { width: 100%; display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
 
-    .jump-bottom[hidden] { display: none; }
+    .jump-bottom[hidden], .pick-bar[hidden], .key-button[hidden] { display: none; }
+    .pick-bar { flex: none; margin: 0 12px 8px; padding: 8px 8px 8px 14px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line-2); display: flex; align-items: center; gap: 8px; color: var(--fg-2); font-size: 12.5px; }
+    .pick-bar span { min-width: 0; flex: 1; }
     .jump-bottom { position: absolute; right: 16px; bottom: calc(var(--safe-bottom) + 114px); z-index: 6; width: 40px; height: 40px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line-2); color: var(--fg); box-shadow: var(--shadow-toast); display: grid; place-items: center; }
 
     .term-dock { flex: none; padding: 8px 12px calc(var(--safe-bottom) + 10px); border-top: 1px solid var(--line); background: var(--chrome); backdrop-filter: blur(18px); }

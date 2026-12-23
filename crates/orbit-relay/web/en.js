@@ -169,6 +169,11 @@ export const EN = {
 
   // Terminal
   "Seta para cima": "Up arrow",
+  "Página acima": "Page up",
+  "Página abaixo": "Page down",
+  "Tela parada enquanto você seleciona": "Screen on hold while you select",
+  "Copiar": "Copy",
+  "Texto copiado": "Text copied",
   "Seta para baixo": "Down arrow",
   "Interromper (Ctrl C)": "Interrupt (Ctrl C)",
   "Responder sim (y)": "Answer yes (y)",

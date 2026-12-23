@@ -1300,6 +1300,8 @@ pub struct OrbitApp {
     keep_awake: crate::keep_awake::KeepAwake,
     /// Fase atual do cursor piscante (`true` = metade visivel do ciclo).
     cursor_blink_visible: bool,
+    /// Terminal cujo programa está com o botão do mouse apertado (selecionando, por exemplo).
+    mouse_held: Option<SessionId>,
     browser: BrowserState,
     native_browser: NativeBrowser,
     ssh_form: ssh_settings::SshForm,
@@ -1902,6 +1904,7 @@ impl OrbitApp {
             azure: crate::azure_panel::AzurePanel::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             cursor_blink_visible: true,
+            mouse_held: None,
             browser: BrowserState::new(),
             native_browser: NativeBrowser::new(),
             ssh_form: ssh_settings::SshForm::default(),
@@ -19785,6 +19788,15 @@ impl OrbitApp {
                     self.write_to_pty(target, &bytes);
                 }
             }
+            TerminalEvent::Mouse { bytes, held } => {
+                self.mouse_held = held.then_some(session_id);
+                // O que o programa redesenha por causa do mouse não é trabalho do agente.
+                if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+                    tracker.on_pty_write(&bytes, Utc::now());
+                }
+                // Sem conexão com o programa, o próximo texto digitado já mostra o erro.
+                let _ = self.transport_for(session_id).write(session_id, &bytes);
+            }
             TerminalEvent::Copy => {
                 if let Some(text) = self
                     .terminals
@@ -19846,6 +19858,17 @@ impl OrbitApp {
             }
             TerminalEvent::SelectionUpdate { col, row, side } => {
                 if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.update_selection(col, row, side);
+                }
+            }
+            TerminalEvent::SelectionScroll {
+                lines,
+                col,
+                row,
+                side,
+            } => {
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.scroll_display(orbit_term::Scroll::Delta(lines));
                     term.update_selection(col, row, side);
                 }
             }
@@ -20287,6 +20310,14 @@ impl OrbitApp {
         let mut tasks: Vec<Task<Message>> = Vec::new();
         let mut state_dirty = false;
         let active_session = self.active_session_id();
+
+        // Com o botão apertado na borda, o programa rola sozinho, sem novo evento de mouse.
+        if let Some(tracker) = self
+            .mouse_held
+            .and_then(|held| self.agent_trackers.get_mut(&held))
+        {
+            tracker.on_mouse_held(Utc::now());
+        }
 
         for (session_id, events) in drained {
             let mut raw_bytes = Vec::new();
