@@ -10,8 +10,7 @@ struct Lab {
 impl Lab {
     fn new(name: &str) -> Self {
         let base = std::env::temp_dir().join(format!("orbit-lib-{name}-{}", uuid::Uuid::new_v4()));
-        let (home, project) = (base.join("casa"), base.join("casa/loja"));
-        fs::create_dir_all(project.join(".git")).unwrap();
+        fs::create_dir_all(base.join("casa/loja/.git")).unwrap();
         let base = dunce::canonicalize(base).unwrap();
         Self {
             home: base.join("casa"),
