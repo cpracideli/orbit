@@ -1,0 +1,11 @@
+section('novidades'); o.front(); o.shot('0-novidades'); o.key('Escape', 1.5); o.shot('1-fechada')
+ok('novidades vistas', until(lambda: json.loads((cfg / 'state.json').read_text(encoding='utf8')).get('news_seen') == 1, 8))
+section('icones e cartoes'); T = {}
+for a in ('codex', 'gemini'): T[a] = call('start_agent', group='Loja', agent=a, focus=False)
+print(ascii(T)[:400])
+start('pergunte um'); start('pergunte dois'); start('atualize o relatorio')
+ok('pedidos chegaram', until(lambda: sum(x.get('agent_waits_for') == 'permission' for x in agents()) == 2, 25), agents()); time.sleep(4)
+call('focus', terminal=shell); time.sleep(1); o.front(); o.shot('2-cartoes')
+o.click(1100, 376); o.shot('3-clique'); o.cmd('ToggleAgentInbox'); o.shot('4-lista'); o.key('Escape')
+o.cmd('OpenAgentPicker'); o.shot('5-novo-agente'); o.key('Escape')
+section('notificacoes'); o.cmd('OpenSettings'); time.sleep(.5); o.click(270, 265); o.shot('6-notificacoes'); o.key('Escape')
