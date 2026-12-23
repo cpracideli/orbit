@@ -11,7 +11,18 @@ Open it from the palette (`Ctrl+K`, "Past agent conversations") or with **Past c
 - `Enter` resumes. If the conversation is already open, Orbit goes to its tab. Otherwise a new tab opens in the folder of the conversation, inside the project that holds that folder, or in the current project when none does.
 - A conversation whose folder was deleted is listed, but does not resume: the CLI would have nowhere to run.
 
-Everything is read from local files and only when you open the search. Nothing is sent anywhere, and Orbit never changes or deletes a conversation.
+Everything is read from local files and only when you open the search, here or on your phone. Orbit never changes or deletes a conversation.
+
+If the agent of an open tab has exited, resuming its conversation starts the agent again in that tab.
+
+## On the phone
+
+A project on the phone app has **Continue a past conversation**, and so do the **Agents** screen and the sidebar of the wide layout. It works with the computer and with an Orbit Server.
+
+- The list starts with the project and moves to all folders when the project has none. Titles, requests, folders and branches match as you type; the text of the conversations is read on the computer, for up to 8 seconds, and only the passage found goes to the phone.
+- Tap a conversation to see its last request, folder and branch, then **Continue conversation**. The tab opens on the computer without changing the project on its screen, and the phone goes to it. A conversation that is already open goes to its tab.
+- On an Orbit Server you also choose whether the agent asks for permission. The list has the conversations of the server's user, in the folders of its projects and of `allowed_roots`.
+- The list goes through the encrypted channel, so the relay can't read it. Guests of a shared tab get none of it.
 
 ## Where they come from
 
@@ -35,4 +46,5 @@ On the next start, or with `Ctrl+Shift+T`, Orbit resumes that conversation if it
 - Antigravity does not document the format of its conversations, so only the ones that passed through a tab in Orbit are listed, and their text is not searched.
 - Codex and Gemini do not say which conversation is on screen. Orbit takes the one created in that folder after the tab started, so a new conversation started inside the same tab (`/new` in Codex) may not be the one that comes back.
 - The file formats belong to each CLI and may change between versions. What Orbit does not recognize is left out of the list.
-- Tabs of an Orbit Server resume Claude Code only, and the search lists this computer's conversations, not the server's.
+- After an Orbit Server restarts, its tabs come back to their conversation with Claude Code, and with the other agents only when the tab was opened from a past conversation. The search on the computer lists this computer's conversations, not the server's.
+- Orbit does not know when a conversation is open in a terminal outside it. Continuing it there and here at the same time mixes the two.

@@ -120,6 +120,7 @@ class MockRelay {
     this.orchestratorRuns = null;
     this.capabilities = null;
     this.sessions = null;
+    this.agentOptions = null;
     this.files = new Map();
     this.queue = null;
     this.git = null;
@@ -276,6 +277,7 @@ class MockRelay {
         this.sendRemote({ type: "git_status_result", workspace_id: remote.workspace_id, is_repo: true, branch: "main", staged: [], unstaged: [], untracked: [], conflicted: [], ...this.git.status });
       }
       if (this.library) this.serveLibrary(remote);
+      if (this.conversations) this.serveConversations(remote);
       if (this.git && remote.type === "list_worktrees") {
         this.sendRemote({ type: "worktrees_result", workspace_id: remote.workspace_id, base: "main", worktrees: this.git.worktrees });
       }
@@ -298,6 +300,9 @@ class MockRelay {
           }],
         });
       }
+      if (remote.type === "list_agent_options") {
+        this.sendRemote({ type: "agent_options", workspace_id: remote.workspace_id, ...this.agentOptions });
+      }
       if (remote.type === "start_terminal") {
         this.sendRemote({
           type: "workspaces",
@@ -316,6 +321,32 @@ class MockRelay {
       if (remote.type === "list_orchestrator_runs" && this.orchestratorRuns) {
         this.sendRemote({ type: "orchestrator_runs", runs: this.orchestratorRuns });
       }
+    }
+  }
+
+  /** Like the desktop: the text is searched there, and a conversation opens a new tab. */
+  serveConversations(remote) {
+    const reply = (type, fields) => this.sendRemote({ type, workspace_id: remote.workspace_id, ...fields });
+    if (remote.type === "list_conversations") {
+      const word = (remote.query ?? "").toLowerCase();
+      const items = this.conversations
+        .filter((item) => (remote.everywhere || item.path === "/workspace/orbit") && `${item.title} ${item.text}`.toLowerCase().includes(word))
+        .map(({ text, ...item }) => (word && !item.title.toLowerCase().includes(word) ? { ...item, snippet: text } : item));
+      reply("conversations", { query: remote.query, everywhere: remote.everywhere, items });
+    }
+    if (remote.type === "resume_conversation") {
+      const item = this.conversations.find(({ id }) => id === remote.id);
+      if (item.refuse) return reply("conversation_refused", { id: remote.id, code: item.refuse });
+      this.sendRemote({
+        type: "workspaces",
+        workspaces: [{
+          id: "workspace-1",
+          name: "orbit",
+          path: "/workspace/orbit",
+          sessions: [{ id: "session-4", title: item.title, kind: "agent", status: "idle" }],
+        }],
+      });
+      this.sendRemote({ type: "session_started", session_id: "session-4" });
     }
   }
 
@@ -1331,6 +1362,111 @@ test("phone edits a skill without writing over the computer and deletes it once"
   }
 });
 
+test("phone finds a past conversation by its text and continues it once", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["conversations"];
+  const updated = Math.floor(Date.now() / 1000) - 7200;
+  relay.conversations = [
+    { id: "c1", agent: "claude", title: "Arrume o checkout", last_prompt: "Rode os testes", text: "o fuso do Pix estava errado", path: "/workspace/orbit", branch: "main", updated },
+    { id: "c2", agent: "codex", title: "Suba o deploy", text: "", path: "/workspace/orbit", updated, refuse: "agent" },
+    { id: "c3", agent: "claude", title: "Troque a cor", text: "", path: "/workspace/site", updated },
+  ];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator("[data-past]").click();
+    const titles = () => page.locator(".conv-row strong").allTextContents();
+    await page.getByText("Suba o deploy").waitFor();
+    assert.deepEqual(await titles(), ["Arrume o checkout", "Suba o deploy"]);
+    await page.locator('[data-conv="everywhere"]').click();
+    await page.getByText("Troque a cor").waitFor();
+    await page.locator('[data-conv="project"]').click();
+
+    // The field stays the same one under the keyboard, and one pause asks the computer once.
+    const search = await page.locator("#conversation-search").elementHandle();
+    await search.type("fuso");
+    await page.getByText("o fuso do Pix estava errado").waitFor();
+    assert.deepEqual(await titles(), ["Arrume o checkout"]);
+    assert.equal(await search.evaluate((field) => field.isConnected && field === document.activeElement), true);
+    assert.deepEqual(relay.received.filter(({ query }) => query).map(({ query }) => query), ["fuso"]);
+
+    await search.fill("deploy");
+    await page.locator(".conv-row", { hasText: "Suba o deploy" }).click();
+    await page.waitForTimeout(700);
+    await page.locator('[data-conv="resume"]').click();
+    await page.getByText("não está instalado").waitFor();
+    await page.locator('[data-conv="back"]').click();
+    assert.equal(await page.locator("#conversation-search").inputValue(), "deploy");
+    await page.locator("#conversation-search").fill("");
+
+    await page.locator(".conv-row", { hasText: "Arrume o checkout" }).click();
+    await page.getByText("Rode os testes").waitFor();
+    assert.equal(relay.received.filter(({ type, id }) => type === "resume_conversation" && id === "c1").length, 0);
+    await page.waitForTimeout(700);
+    await page.locator('[data-conv="resume"]').evaluate((button) => { button.click(); button.click(); });
+    await page.locator('#terminal-output[data-session="session-4"]').waitFor();
+    assert.deepEqual(
+      relay.received.filter(({ type, id }) => type === "resume_conversation" && id === "c1"),
+      [{ type: "resume_conversation", workspace_id: "workspace-1", id: "c1" }],
+    );
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone opens an agent with a model in its own worktree", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["agent_options"];
+  relay.agentOptions = {
+    agents: [{ agent: "claude", models: ["sonnet", "opus"], default_model: "sonnet" }, { agent: "codex", models: ["gpt-5"] }],
+    worktree: true,
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('.tab-item[data-screen="new-agent"]').click();
+    await page.locator("#agent-model").waitFor();
+    assert.deepEqual(await page.locator("#agent-provider option").allTextContents(), ["Claude", "Codex"]);
+    await page.locator("#agent-prompt").fill("Arrume o frete");
+    await page.locator("#agent-model").selectOption("opus");
+    // The other agent has its own models; coming back finds the choice and the text.
+    await page.locator("#agent-provider").selectOption("codex");
+    assert.deepEqual(await page.locator("#agent-model option").allTextContents(), ["Padrão do agente", "gpt-5"]);
+    await page.locator("#agent-provider").selectOption("claude");
+    assert.equal(await page.locator("#agent-model").inputValue(), "opus");
+    await page.locator('[data-agent-isolate="1"]').click();
+    assert.equal(await page.locator("#agent-prompt").inputValue(), "Arrume o frete");
+    await page.locator('#agent-form [type="submit"]').click();
+    assert.deepEqual(await relay.waitForMessage("start_agent"), {
+      type: "start_agent", workspace_id: "workspace-1", prompt: "Arrume o frete", provider: "claude", model: "opus", isolate: true,
+    });
+    await page.getByText("Criando a worktree…").waitFor();
+    relay.sendRemote({ type: "error", code: "worktree_failed", message: "sem commits" });
+    await page.getByText("o agente não abriu: sem commits").waitFor();
+    assert.equal(await page.locator("#agent-prompt").inputValue(), "Arrume o frete");
+    assert.equal(relay.received.filter(({ type }) => type === "list_agent_options").length, 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
 test("a computer without the library shows no skills tab", { timeout: 60000 }, async () => {
   const relay = new MockRelay();
   const baseUrl = await relay.listen();
@@ -1341,6 +1477,7 @@ test("a computer without the library shows no skills tab", { timeout: 60000 }, a
     await page.locator('[data-project="workspace-1"]').click();
     await page.locator('[data-project-tab="notes"]').waitFor();
     assert.equal(await page.locator('[data-project-tab="library"]').count(), 0);
+    assert.equal(await page.locator("[data-past]").count(), 0);
   } finally {
     await browser.close();
     await relay.close();

@@ -75,7 +75,7 @@ jobs:
         run: node --test crates/orbit-relay/web/tests/uploads.test.mjs
 
       - name: Test the queue of the phone app
-        run: node --test crates/orbit-relay/web/tests/queue.test.mjs crates/orbit-relay/web/tests/review.test.mjs crates/orbit-relay/web/tests/worktrees.test.mjs crates/orbit-relay/web/tests/library.test.mjs
+        run: node --test crates/orbit-relay/web/tests/queue.test.mjs crates/orbit-relay/web/tests/review.test.mjs crates/orbit-relay/web/tests/worktrees.test.mjs crates/orbit-relay/web/tests/library.test.mjs crates/orbit-relay/web/tests/conversations.test.mjs crates/orbit-relay/web/tests/agent-options.test.mjs
 
       - name: Check the phone app's English
         run: node --test crates/orbit-relay/web/tests/i18n.test.mjs
