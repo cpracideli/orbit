@@ -1,1 +1,1 @@
-[["state"]]
+[["move",391,201],["look","mouse-no-agente"],["click",1523,209],["look","permitiu"],["state"],["click",508,250],["look","so-um-projeto"],["click",508,250],["look","todos"],["size",900,900],["look","estreita"],["size",1600,1000],["run","ToggleAgentInbox"],["look","caixa"],["run","ToggleAgentInbox"],["click",1540,186],["look","campo"],["state"]]

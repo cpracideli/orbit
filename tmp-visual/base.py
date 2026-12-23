@@ -6,7 +6,7 @@ home = pathlib.Path('/tmp/casa'); shutil.rmtree(home, ignore_errors=True); (home
 loja = project(home / 'loja'); api = project(home / 'pagamentos-api'); site = project(home / 'site-institucional')
 key = 'fake-key-for-local-mock'
 (home / '.claude.json').write_text(json.dumps({'hasCompletedOnboarding': True, 'hasSeenAutoDefaultNudge': True, 'theme': 'dark' if TEMA == 'dark' else 'light', 'customApiKeyResponses': {'approved': [key[-20:]], 'rejected': []}, 'projects': {str(p): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True} for p in (loja, api, site)}}))
-os.environ['LAB'] = str(loja)
+os.environ['LAB'] = str(loja); os.environ['LABSITE'] = str(site)
 mock = subprocess.Popen([sys.executable, '-I', 'mock_api.py', '8899'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 notas = vault(home / 'Notas')
 CONF = 'api_access = "full"\nlanguage = "pt"\nglobal_hotkey = false\n' + os.environ.get('EXTRA', '')

@@ -58,7 +58,7 @@ class H(BaseHTTPRequestHandler):
             blocks=[('text',json.dumps({'subtasks':[{'id':'1','title':'Ler o projeto','prompt':'Leia o README','tier':'light','reason':'leitura','depends_on':[],'changes_code':False},{'id':'2','title':'Criar arquivo','prompt':'EDITAR arquivo','tier':'standard','reason':'codigo','depends_on':['1'],'changes_code':True}]}))]
         elif body.get('tools') and 'DEMORA' in json.dumps(msgs):
             lab=os.environ.get('LAB','/tmp')
-            blocks=[('wait',''),('text','Pronto.')] if has_result else [('text','Vou ler antes de mudar.'),('tool','Read',{'file_path':lab+'/README.md'}),('tool','Read',{'file_path':lab+'/src/main.rs'}),('tool','Bash',{'command':'ls src','description':'Lista'})]
+            blocks=[('wait',''),('text','Pronto.')] if has_result else [('text','Vou ler antes de mudar.'),('tool','Read',{'file_path':os.environ.get('LABSITE',lab)+'/README.md'}),('tool','Read',{'file_path':os.environ.get('LABSITE',lab)+'/src/main.rs'}),('tool','Bash',{'command':'ls src','description':'Lista'})]
         elif body.get('tools') and not has_result and 'LEIA' in texts:
             blocks=[('text','Vou ler os arquivos principais primeiro.'),('tool','Read',{'file_path':os.environ.get('LAB','/tmp')+'/README.md'}),('tool','Read',{'file_path':os.environ.get('LAB','/tmp')+'/src/main.rs'})]
         else:

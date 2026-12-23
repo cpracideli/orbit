@@ -3,10 +3,10 @@ config(); o = App(env=env).start(); sh(f'xdotool windowsize {o.win} {W} {H}', ch
 if TEMA == 'light': print(o.run('SelectTheme("orbit-light")'))
 o.run('OpenAgentMap'); o.look('vazia')
 o.call('create_group', path=str(loja), name='Loja'); o.call('create_group', path=str(api), name='Pagamentos API'); o.call('create_group', path=str(site), name='Site')
-a = o.agent('Loja', 'RUN: confere os totais por cliente'); b = o.agent('Loja', 'ASK: escolher o banco'); c = o.agent('Pagamentos API', 'Resumo do projeto'); d = o.agent('Site', 'DEMORA: página inicial nova'); e = o.agent('Pagamentos API', 'Revisar o webhook')
+a = o.agent('Loja', 'RUN: confere os totais por cliente'); o.until(lambda: o.waits(a) == 'permission', 40); b = o.agent('Loja', 'ASK: escolher o banco'); c = o.agent('Pagamentos API', 'Resumo do projeto'); d = o.agent('Site', 'DEMORA: página inicial nova'); e = o.agent('Pagamentos API', 'Revisar o webhook')
 print('pedidos', o.until(lambda: o.waits(a) == 'permission' and o.waits(b) == 'answer', 60)); time.sleep(6)
 o.call('focus', group='Loja'); o.run('OpenAgentMap'); o.look('orbita', 3)
-o.run('ToggleSidebar'); o.look('sem-lateral', 2)
+o.run('ToggleSidebar'); o.look('com-lateral', 2); o.run('ToggleSidebar')
 print(json.dumps(o.call('list_agents'), ensure_ascii=False)[:2500])
 for i, step in enumerate(json.loads(os.environ.get('PASSOS') or open('PASSOS').read())):
     kind, *args = step
