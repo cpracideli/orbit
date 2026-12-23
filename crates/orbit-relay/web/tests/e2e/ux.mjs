@@ -409,7 +409,7 @@ try {
       await page.locator('[data-screen="usage"]').first().click();
       const asked = relay.received.findLast((m) => /usage/.test(m.type)); console.log("pedido de uso", JSON.stringify(asked));
       const now = new Date().toISOString(); const p = (name, five, week) => ({ name, five_hour_pct: five, seven_day_pct: week, observed_at: now, sessions: 3, tokens: 120000, week_cents: 420 });
-      relay.sendRemote({ type: "usage_summary", today_cents: 120, week_cents: 860, month_cents: 3100, providers: [p("Claude Code", 40, 22), p("Codex", 12, 9), p("Gemini CLI", 5, 3), p("Antigravity", 1, 1)], recent: [{ agent: "Codex", project: "Loja", model: "gpt", tokens: 5000, cost_cents: 20, updated_at: now }, { agent: "Gemini CLI", project: "API", tokens: 900, cost_cents: 2, updated_at: now }] });
+      relay.sendRemote({ type: "agent_usage_result", today_cents: 120, week_cents: 860, month_cents: 3100, providers: [p("Claude Code", 40, 22), p("Codex", 12, 9), p("Gemini CLI", 5, 3), p("Antigravity", 1, 1)], recent: [{ agent: "Codex", project: "Loja", model: "gpt", tokens: 5000, cost_cents: 20, updated_at: now }, { agent: "Gemini CLI", project: "API", tokens: 900, cost_cents: 2, updated_at: now }] });
       await page.waitForTimeout(500);
     });
     if (scheme === "dark") {
