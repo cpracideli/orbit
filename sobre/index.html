@@ -294,7 +294,8 @@
     button.diff-ln { align-self: stretch; border: 0; background: none; font: inherit; }
     .code-scroll:has(.can-comment) { container-type: inline-size; }
     .diff-note { position: sticky; left: 0; display: block; width: calc(100cqw - 24px); margin: 4px 12px 8px; padding: 10px 12px; border: 1px solid var(--line-2); border-left: 2px solid var(--accent); border-radius: 8px; background: var(--raised); color: var(--fg); font: 400 14px/1.45 var(--font-ui); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .review-bar { position: sticky; bottom: calc(var(--review-bottom, 12px) + var(--safe-bottom)); z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 10px 10px 10px 15px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); font-size: 14px; }
+    .review-bar { position: sticky; bottom: calc(var(--nav-h) + var(--safe-bottom) + 10px); z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 10px 10px 10px 15px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); font-size: 14px; }
+    .ds-panel-scroll .review-bar { bottom: 12px; }
     .review-line { display: flex; flex-direction: column; gap: 4px; }
     .review-line small { color: var(--fg-3); font-size: 12.5px; overflow-wrap: anywhere; }
     .review-line code { padding: 8px 10px; border-radius: 8px; background: var(--raised); font: 400 12.5px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20dvh; overflow: auto; }

@@ -273,7 +273,7 @@ class MockRelay {
       }
       if (this.queue) this.serveQueue(remote);
       if (this.git && remote.type === "git_status") {
-        this.sendRemote({ type: "git_status_result", workspace_id: remote.workspace_id, is_repo: true, branch: "main", ...this.git.status });
+        this.sendRemote({ type: "git_status_result", workspace_id: remote.workspace_id, is_repo: true, branch: "main", staged: [], unstaged: [], untracked: [], conflicted: [], ...this.git.status });
       }
       if (this.git && remote.type === "git_diff") {
         this.sendRemote({ type: "git_diff_result", workspace_id: remote.workspace_id, path: remote.path, side: remote.side, additions: 1, deletions: 1, lines: this.git.lines });
