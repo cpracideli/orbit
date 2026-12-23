@@ -18,6 +18,7 @@ use crate::crypto::{
     compute_pairing_proof, decode_key_b64, derive_identity_id, encode_key_b64, DeviceIdentity,
     E2eeSession, EphemeralKeypair, PeerRole,
 };
+use crate::link::{self, Liveness, WsStream};
 use crate::wire::{
     parse_pairing_url, to_ws_endpoint, DeviceToRelay, PushSubscription, RelayEnvelope,
     RelayToDevice,
@@ -107,7 +108,7 @@ impl DeviceHandle {
         };
 
         let ws_url = to_ws_endpoint(relay_url.as_ref(), "/ws/device")?;
-        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await?;
+        let mut ws = link::open(&ws_url).await?;
 
         send_device_msg(
             &mut ws,
@@ -224,7 +225,7 @@ impl DeviceHandle {
 
         let device_eph = EphemeralKeypair::generate();
         let ws_url = to_ws_endpoint(relay_url.as_ref(), "/ws/device")?;
-        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await?;
+        let mut ws = link::open(&ws_url).await?;
 
         send_device_msg(
             &mut ws,
@@ -353,13 +354,9 @@ impl DeviceHandle {
     }
 }
 
-type WsStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 async fn send_device_msg(ws: &mut WsStream, msg: &DeviceToRelay) -> Result<(), ClientError> {
     let text = serde_json::to_string(msg)?;
-    ws.send(WsMessage::Text(text.into())).await?;
-    Ok(())
+    link::send(ws, WsMessage::Text(text.into())).await
 }
 
 async fn recv_device_msg(
@@ -434,6 +431,8 @@ async fn device_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<DeviceCommand>,
     event_tx: mpsc::UnboundedSender<DeviceEvent>,
 ) {
+    let mut liveness = Liveness::new();
+
     loop {
         tokio::select! {
             cmd = cmd_rx.recv() => {
@@ -454,7 +453,11 @@ async fn device_loop(
                             }
                             Err(e) => Err(ClientError::Crypto(e)),
                         };
+                        let stuck = matches!(res, Err(ClientError::Timeout));
                         let _ = reply.send(res);
+                        if stuck {
+                            break;
+                        }
                     }
                     DeviceCommand::RegisterPush { subscription, reply } => {
                         let res = send_device_msg(&mut ws, &DeviceToRelay::RegisterPush { subscription }).await;
@@ -471,7 +474,14 @@ async fn device_loop(
                     }
                 }
             }
+            () = liveness.tick() => {
+                if liveness.check(&mut ws).await.is_err() {
+                    let _ = event_tx.send(DeviceEvent::Error("relay stopped answering".to_string()));
+                    break;
+                }
+            }
             ws_item = ws.next() => {
+                liveness.heard();
                 match ws_item {
                     Some(Ok(WsMessage::Text(txt))) => {
                         let msg: RelayToDevice = match serde_json::from_str(&txt) {
@@ -521,7 +531,7 @@ async fn device_loop(
                         }
                     }
                     Some(Ok(WsMessage::Ping(payload))) => {
-                        if ws.send(WsMessage::Pong(payload)).await.is_err() {
+                        if link::send(&mut ws, WsMessage::Pong(payload)).await.is_err() {
                             break;
                         }
                     }
