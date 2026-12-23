@@ -115,7 +115,7 @@ pub fn view<'a>(
             settings_ui::hairline(),
             settings_ui::settings_row(
                 tr("Marcas"),
-                tr("O logo da OpenAI (no Codex) e o ícone do Gemini CLI, do Google, são marcas dos seus donos. O Orbit não é feito nem endossado por eles."),
+                tr("As marcas do Claude (Anthropic), do Codex (OpenAI), do Gemini CLI e do Antigravity (Google) são dos seus donos. O Orbit não é feito nem endossado por eles."),
                 link_button(tr("Origem e regras"), BRANDS_URL, tokens),
                 narrow,
                 density,
