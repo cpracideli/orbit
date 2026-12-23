@@ -643,6 +643,8 @@ pub enum Message {
     ConfigWatchTick,
     /// O aviso de mudança em `config.toml` e `themes/` está pronto para ser ligado.
     ConfigWatchReady(mpsc::UnboundedSender<()>),
+    /// Terminou a busca da fonte de um símbolo que estava em branco no terminal.
+    GlyphFontFound,
     /// Confere se o arquivo da aba ativa mudou fora do Orbit (agente, Git, outro editor).
     EditorDiskTick,
     /// Sincroniza texto com o LSP (debounce) e atualiza diagnosticos.
@@ -2092,7 +2094,15 @@ impl OrbitApp {
         // Sem relógio: cada mensagem redesenha a janela inteira, então só avisa quando muda.
         let config_watch_sub = Subscription::run(config_watch_stream);
 
-        let mut subs = vec![pty_sub, event_sub, theme_watch_sub, config_watch_sub];
+        let glyph_font_sub = Subscription::run(glyph_font_stream);
+
+        let mut subs = vec![
+            pty_sub,
+            event_sub,
+            theme_watch_sub,
+            config_watch_sub,
+            glyph_font_sub,
+        ];
         if self.active_file_id().is_some() {
             subs.push(
                 iced::time::every(StdDuration::from_millis(1500)).map(|_| Message::EditorDiskTick),
@@ -3220,6 +3230,7 @@ impl OrbitApp {
                     self.reload_config_from_disk();
                 }
             }
+            Message::GlyphFontFound => self.mark_all_terminals_dirty(),
             Message::ConfigWatchReady(tx) => {
                 // Confere uma vez o que mudou antes de o aviso estar ligado.
                 let _ = tx.unbounded_send(());
@@ -25642,6 +25653,17 @@ fn pty_wakeup_stream() -> impl Stream<Item = Message> {
         while rx.next().await.is_some() {
             while rx.try_recv().is_ok() {}
             let _ = output.send(Message::PollPty).await;
+        }
+    })
+}
+
+fn glyph_font_stream() -> impl Stream<Item = Message> {
+    iced::stream::channel(4, |mut output| async move {
+        let (tx, mut rx) = mpsc::unbounded::<()>();
+        crate::terminal::glyph_font::set_waker(tx);
+        while rx.next().await.is_some() {
+            while rx.try_recv().is_ok() {}
+            let _ = output.send(Message::GlyphFontFound).await;
         }
     })
 }

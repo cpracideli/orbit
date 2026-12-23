@@ -23,6 +23,7 @@ use orbit_term::{
     SelectionType, Side, TermMode, TerminalHyperlink,
 };
 
+use super::glyph_font;
 use super::input::{map_iced_key, KeyAction};
 use super::perf;
 use super::{TerminalAppearance, TerminalSession, TERMINAL_LEFT_PADDING, TERMINAL_PADDING};
@@ -1180,17 +1181,21 @@ fn draw_terminal(
                 }
                 let x = TERMINAL_LEFT_PADDING + col as f32 * cell_w;
                 let y = TERMINAL_PADDING + row_layout.row_y(row);
-                frame.fill_text(CanvasText {
-                    content: glyph,
-                    position: Point::new(x, y),
-                    color: rgb_to_color(fg),
-                    size: Pixels(appearance.font_size),
-                    line_height: LineHeight::Absolute(Pixels(cell_h)),
-                    font: appearance.font_for_style(bold, italic),
-                    horizontal_alignment: alignment::Horizontal::Left,
-                    vertical_alignment: alignment::Vertical::Top,
-                    shaping: Shaping::Advanced,
-                });
+                let font = appearance.font_for_style(bold, italic);
+                // Sem fonte ainda: a célula fica vazia até a busca em segundo plano responder.
+                if let Some((font, shaping)) = glyph_font::for_glyph(&glyph, font) {
+                    frame.fill_text(CanvasText {
+                        content: glyph,
+                        position: Point::new(x, y),
+                        color: rgb_to_color(fg),
+                        size: Pixels(appearance.font_size),
+                        line_height: LineHeight::Absolute(Pixels(cell_h)),
+                        font,
+                        horizontal_alignment: alignment::Horizontal::Left,
+                        vertical_alignment: alignment::Vertical::Top,
+                        shaping,
+                    });
+                }
             }
         } else if let Some(run) = text_run
             .as_mut()
@@ -1341,21 +1346,24 @@ fn draw_terminal(
                 CursorShape::Block => {
                     frame.fill_rectangle(Point::new(x, y), Size::new(cell_w, cell_h), cursor_color);
                     if let Some((ch, bold, italic)) = cursor_cell_char {
-                        if ch != ' ' {
+                        let glyph = ch.to_string();
+                        let font = appearance.font_for_style(bold, italic);
+                        let style = if ch.is_ascii() {
+                            Some((font, Shaping::Basic))
+                        } else {
+                            glyph_font::for_glyph(&glyph, font)
+                        };
+                        if let Some((font, shaping)) = style.filter(|_| ch != ' ') {
                             frame.fill_text(CanvasText {
-                                content: ch.to_string(),
+                                content: glyph,
                                 position: Point::new(x, y),
                                 color: default_bg_color,
                                 size: Pixels(appearance.font_size),
                                 line_height: LineHeight::Absolute(Pixels(cell_h)),
-                                font: appearance.font_for_style(bold, italic),
+                                font,
                                 horizontal_alignment: alignment::Horizontal::Left,
                                 vertical_alignment: alignment::Vertical::Top,
-                                shaping: if ch.is_ascii() {
-                                    Shaping::Basic
-                                } else {
-                                    Shaping::Advanced
-                                },
+                                shaping,
                             });
                         }
                     }
