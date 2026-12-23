@@ -272,6 +272,8 @@ outros lugares o pedido some.
   recolhe a folha num aviso, e o agente continua esperando.
 - Um aparelho que conecta depois recebe os pedidos que ainda esperam.
 - Quem entrou por link de compartilhamento não vê nem responde pedidos.
+- Aprovar um plano por aqui volta o Claude ao modo em que ele pergunta antes de editar. O
+  modo automático se escolhe no terminal.
 - Permitir vale para aquele pedido. Regras permanentes ("não perguntar de novo") só no
   terminal.
 

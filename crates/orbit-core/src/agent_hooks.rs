@@ -84,7 +84,8 @@ pub struct Ask {
     /// O pedido por extenso (comando inteiro, trecho que muda, plano). Pode ser vazio.
     pub detail: String,
     pub questions: Vec<AskQuestion>,
-    /// Entrada original, devolvida junto com as respostas de uma pergunta.
+    /// Entrada original, devolvida junto com as respostas de uma pergunta ou a aprovação do
+    /// plano: o Claude ignora um "permitir" sem ela nas ferramentas que falam com a pessoa.
     input: Value,
 }
 
@@ -267,6 +268,9 @@ pub fn decision_reply(ask: &Ask, decision: &Decision) -> Value {
         // Uma pergunta só se resolve com resposta: "permitir" sem ela deixaria o agente
         // seguir como se ninguém tivesse respondido.
         Decision::Allow if ask.kind == AskKind::Question => return no_decision(),
+        Decision::Allow if ask.kind == AskKind::Plan => {
+            json!({ "behavior": "allow", "updatedInput": ask.input })
+        }
         Decision::Allow => json!({ "behavior": "allow" }),
         Decision::Deny(reason) => {
             let message = reason
@@ -695,6 +699,19 @@ mod tests {
         assert!(plain["hookSpecificOutput"]["decision"]["message"]
             .as_str()
             .is_some_and(|m| !m.is_empty()));
+    }
+
+    #[test]
+    fn approving_a_plan_sends_the_plan_back() {
+        let input = json!({"plan": "# Plano\n1. Testar", "planFilePath": "/tmp/plano.md"});
+        let ask = permission("ExitPlanMode", input.clone());
+        assert_eq!(ask.kind, AskKind::Plan);
+        assert_eq!(ask.detail, "# Plano\n1. Testar");
+        let reply = decision_reply(&ask, &Decision::Allow);
+        assert_eq!(
+            reply["hookSpecificOutput"]["decision"],
+            json!({"behavior": "allow", "updatedInput": input})
+        );
     }
 
     #[test]
