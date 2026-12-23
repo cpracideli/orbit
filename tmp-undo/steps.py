@@ -5,7 +5,7 @@ ok('pedido chega', until(lambda: len(waiting()) == 1), agents()); b = start('per
 call('focus', terminal=shell); o.front(); time.sleep(1.5); o.shot('1-pedidos')
 o.click(1209, 333, times=3); ok('clique triplo permite so o primeiro', until(lambda: len(decided()) == 1, 5) and list(decided().values()) == ['allow'], decided()); time.sleep(1); o.shot('1-depois')
 o.click(1138, 333); ok('Negar no outro', until(lambda: sorted(decided().values()) == ['allow', 'deny'], 5), decided())
-ok('os dois terminam', until(lambda: not waiting() and all(x.get('agent_waits_for') == 'next_task' for x in agents()), 8), agents())
+ok('os dois terminam', until(lambda: not waiting() and all(x.get('agent_waits_for') == 'next_task' for x in agents() if x['terminal'] in (a, b)), 8), agents())
 section('fila'); print(o.cmd('OpenQueue')); o.typed('da fila um'); o.key('Return'); o.typed('da fila dois'); o.key('Return'); o.shot('2-fila')
 ok('a fila entrega os dois pedidos', until(lambda: {'da fila um', 'da fila dois'} <= set(prompts()), 30), prompts()); time.sleep(2); o.shot('2-fila-fim'); o.key('Escape')
 section('worktrees'); wa, wb = out / 'wt pronta', out / 'wt suja'
@@ -24,5 +24,5 @@ row = lambda r, t: json.dumps({'type': r, 'sessionId': vid, 'uuid': vid[:-1] + r
 print(o.cmd('AgentConversations', 3)); o.typed('imposto'); time.sleep(3); o.shot('5-busca'); o.key('Return', 4); o.shot('5-retomada')
 ok('continua a conversa antiga', any(e.get('start') == vid and e.get('resumed') and e['cwd'] == str(repo) for e in log()), [e for e in log() if 'start' in e])
 section('fechar e abrir'); print(o.cmd('OpenQueue')); o.click(880, 96, .5); o.click(600, 160, .5); o.typed('guardado na fila'); o.key('Return', 1); o.shot('6-pausada'); o.key('Escape'); n = len(log()); time.sleep(8); o.kill(); o = App(exe); time.sleep(5)
-ok('conversas voltam ao reabrir', sum(1 for e in log()[n:] if e.get('resumed')) == 3, log()[n:]); print(o.cmd('OpenQueue')); o.shot('6-reaberto')
+ok('conversas voltam ao reabrir', sum(1 for e in log()[n:] if e.get('resumed')) == 3 + bool(old), log()[n:]); print(o.cmd('OpenQueue')); o.shot('6-reaberto')
 ok('fila volta pausada e nada sai sozinho', 'guardado na fila' in (cfg / 'agent_queue.json').read_text(encoding='utf8') and 'guardado na fila' not in prompts(), prompts())

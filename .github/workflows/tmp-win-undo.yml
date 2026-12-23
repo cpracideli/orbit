@@ -26,5 +26,5 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: {ref: duet/revisao-final}
-      - run: npm ci && npx playwright install --with-deps chromium && npm test
+      - run: sudo mkdir -p /home/node/orbit-night/shots && sudo chmod -R 777 /home/node && npm ci && npx playwright install --with-deps chromium && npm test
         working-directory: crates/orbit-relay/web/tests/e2e
