@@ -29,6 +29,7 @@ import {
   cleanDesktopName,
   computeTerminalSize,
   connectionLabel,
+  desktopOnlyAreas,
   extractPairingUrl,
   flattenSessions,
   formatBytes,
@@ -855,6 +856,12 @@ function handleRemoteMessage(message) {
     case "hello":
       state.hostVersion = Number(message.version) || 1;
       state.hostCapabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
+      if (!desktopOnlyAreas(state.hostCapabilities)) {
+        // Vindo de um computador com uma dessas telas aberta.
+        if (state.projectTab === "graph") state.projectTab = "sessions";
+        if (state.widePanel === "graph") state.widePanel = "terminal";
+        if (state.screen === "usage" || state.screen === "graph") state.screen = "home";
+      }
       if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
         state.desktop.name = message.device_name;
       }
@@ -2040,7 +2047,7 @@ function renderProject() {
       <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
       <span></span>
     </header>
-    ${!readOnly() && workspace ? `<div class="activity-bar" role="group" aria-label="Área do projeto">${tabBtn("sessions", "Sessões")}${tabBtn("files", "Arquivos")}${tabBtn("git", "Git")}${tabBtn("graph", "Grafo")}${tabBtn("notes", "Notas")}</div>` : ""}
+    ${!readOnly() && workspace ? `<div class="activity-bar" role="group" aria-label="Área do projeto">${tabBtn("sessions", "Sessões")}${tabBtn("files", "Arquivos")}${tabBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? tabBtn("graph", "Grafo") : ""}${tabBtn("notes", "Notas")}</div>` : ""}
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${content}
   </main>
@@ -2087,7 +2094,7 @@ function renderHome() {
     ${state.error ? `<p class="notice" role="alert">${escapeHtml(state.error)}</p>` : ""}
     ${attention}
     ${renderSessionsSection(rows)}
-    ${readOnly() ? "" : renderOrchestratorSection()}
+    ${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : renderOrchestratorSection()}
   </main>
   ${renderNav("home")}`;
 }
@@ -2200,6 +2207,7 @@ function readOnly() {
 function syncOrchestratorPolling() {
   const wanted = (state.screen === "home" || state.screen === "graph")
     && !readOnly()
+    && desktopOnlyAreas(state.hostCapabilities)
     && connected()
     && document.visibilityState !== "hidden";
   if (wanted && !orchestratorPoll.timer) {
@@ -2455,7 +2463,7 @@ function renderWideShell() {
       </div>
       <div class="ds-foot">
         <button data-screen="new-agent" title="Agentes">${icon("bot", "icon-xs")} Agentes</button>
-        <button data-screen="usage" title="Uso e cotas">${icon("chart", "icon-xs")} Uso</button>
+        ${desktopOnlyAreas(state.hostCapabilities) ? `<button data-screen="usage" title="Uso e cotas">${icon("chart", "icon-xs")} Uso</button>` : ""}
         <button data-screen="settings" title="Ajustes">${icon("sliders", "icon-xs")} Ajustes</button>
       </div>
     </aside>
@@ -2465,7 +2473,7 @@ function renderWideShell() {
           ${tabs}
           ${activeWs ? `<button class="ds-ws-act" data-start-terminal="${escapeHtml(String(activeWs.id))}" title="Novo terminal (Alt+T)" aria-label="Novo terminal">${icon("plus", "icon-xs")}</button>` : ""}
         </div>
-        ${activeWs ? `<div class="seg" role="group" aria-label="Painel">${panelBtn("terminal", "Terminal")}${panelBtn("files", "Arquivos")}${panelBtn("git", "Git")}${panelBtn("graph", "Grafo")}${panelBtn("notes", "Notas")}</div>` : ""}
+        ${activeWs ? `<div class="seg" role="group" aria-label="Painel">${panelBtn("terminal", "Terminal")}${panelBtn("files", "Arquivos")}${panelBtn("git", "Git")}${desktopOnlyAreas(state.hostCapabilities) ? panelBtn("graph", "Grafo") : ""}${panelBtn("notes", "Notas")}</div>` : ""}
         <button class="ds-ws-act" data-open-sheet="palette" title="Paleta (Alt+K)" aria-label="Paleta rápida">${icon("zap", "icon-xs")}</button>
         <button class="ds-ws-act" data-action="refresh" title="Atualizar" aria-label="Atualizar">${icon("refresh", "icon-xs")}</button>
       </header>
@@ -2495,7 +2503,7 @@ function renderNav(active) {
   const hasAttention = state.approvals.size > 0 || flattenSessions(state.workspaces, state.statuses, state.activity).some((r) => r.info.attention);
   const item = (screen, name, label, dot = false) => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot"></span>' : ""}</button>`;
   return `<nav class="tab-bar" aria-label="Navegação principal"><div>
-    ${item("home", "home", "Início", hasAttention)}${readOnly() ? "" : item("new-agent", "bot", "Agentes")}${readOnly() ? "" : item("usage", "chart", "Uso")}${item("settings", "sliders", "Ajustes")}
+    ${item("home", "home", "Início", hasAttention)}${readOnly() ? "" : item("new-agent", "bot", "Agentes")}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", "Uso")}${item("settings", "sliders", "Ajustes")}
   </div></nav>`;
 }
 
