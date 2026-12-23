@@ -1233,6 +1233,9 @@ fn draw_terminal(
         b: (appearance.tokens.accent.b * 255.0).round() as u8,
     };
 
+    // Lines where a folded output ends right before a prompt: only the prompt shows.
+    let covered_rows: Vec<usize> = row_layout.covered_rows().collect();
+
     let mut bg_run: Option<BgRun> = None;
     let mut text_run: Option<TextRun> = None;
     let mut cursor_cell_char: Option<(char, bool, bool)> = None;
@@ -1269,6 +1272,9 @@ fn draw_terminal(
             continue;
         }
         let col = vp.column.0;
+        if covered_rows.contains(&row) && row_layout.covers(row, col) {
+            continue;
+        }
         let cell = indexed.cell;
         let flags = cell.flags;
 
@@ -2043,13 +2049,12 @@ fn visible_blocks<'a>(
                 return None;
             }
             let y_top = TERMINAL_PADDING + row_layout.row_y(vis_start);
-            let y_bottom = (TERMINAL_PADDING + row_layout.line_end_y(vp_top + vis_end as i64))
+            // The card closes the block, even above a line shared with the next prompt.
+            let y_bottom = row_layout
+                .card_bottom(block.id)
+                .unwrap_or_else(|| row_layout.line_end_y(vp_top + vis_end as i64));
+            let y_bottom = (TERMINAL_PADDING + y_bottom)
                 .max(y_top + row_layout.cell_height)
-                .max(
-                    row_layout
-                        .card_bottom(block.id)
-                        .map_or(0.0, |y| TERMINAL_PADDING + y),
-                )
                 .min(canvas_bottom);
             if y_bottom <= canvas_top || y_top >= canvas_bottom {
                 return None;
@@ -2072,6 +2077,9 @@ struct CollapsedOutput {
     hidden_lines: usize,
     /// The whole output folds into the card of the block, which has its own button for it.
     card: bool,
+    /// The output has no line break at the end, so the next prompt starts at this column of
+    /// `end_line`. That line stays, and a card covers the text before the prompt.
+    prompt_col: Option<usize>,
 }
 
 impl CollapsedOutput {
@@ -2085,13 +2093,17 @@ impl CollapsedOutput {
         }
         let start = block.output_start_line?;
         let end = block.output_end_line?;
+        let prompt_col = session.blocks().open_end(block.id);
+        let lines = (end - start).max(0) as usize;
+        let end = end - i64::from(prompt_col.is_some());
         if session.card_height(block.id, appearance).is_some() {
-            return (end > start).then_some(Self {
+            return (lines > 0).then_some(Self {
                 block_id: block.id,
                 disclosure_line: start,
                 end_line: end,
-                hidden_lines: (end - start) as usize,
+                hidden_lines: lines,
                 card: true,
+                prompt_col,
             });
         }
         if end.saturating_sub(start) < COLLAPSE_OUTPUT_AFTER_LINES + COLLAPSE_MIN_HIDDEN_LINES {
@@ -2104,6 +2116,7 @@ impl CollapsedOutput {
             end_line: end,
             hidden_lines: end.saturating_sub(disclosure_line) as usize,
             card: false,
+            prompt_col: None,
         })
     }
 
@@ -2333,10 +2346,20 @@ impl BlockRowLayout {
             .blocks()
             .iter()
             .filter_map(|block| {
-                Some(CardSlot {
-                    block_id: block.id,
-                    end_line: block.output_end_line?,
-                    height: session.card_height(block.id, appearance)?,
+                let height = session.card_height(block.id, appearance)?;
+                let end_line = block.output_end_line?;
+                // The card goes above the line that the output shares with the next prompt.
+                Some(match session.blocks().open_end(block.id) {
+                    Some(_) => CardSlot {
+                        block_id: block.id,
+                        end_line: end_line - 1,
+                        height: height + gap_px,
+                    },
+                    None => CardSlot {
+                        block_id: block.id,
+                        end_line,
+                        height,
+                    },
                 })
             })
             .collect::<Vec<_>>();
@@ -2540,6 +2563,22 @@ impl BlockRowLayout {
             .iter()
             .find(|output| !output.card && abs_line == output.disclosure_line)
             .map(|output| output.block_id)
+    }
+
+    /// Rows with text of a folded output before the prompt.
+    fn covered_rows(&self) -> impl Iterator<Item = usize> + '_ {
+        self.collapsed_outputs
+            .iter()
+            .filter(|output| output.card && output.prompt_col.is_some())
+            .filter_map(|output| usize::try_from(output.end_line - self.viewport_top).ok())
+    }
+
+    fn covers(&self, row: usize, col: usize) -> bool {
+        self.collapsed_outputs.iter().any(|output| {
+            output.card
+                && output.end_line - self.viewport_top == row as i64
+                && output.prompt_col.is_some_and(|prompt| col < prompt)
+        })
     }
 
     /// Bottom edge of the card of a block (relative to the grid origin), if it is on screen.
@@ -3595,6 +3634,7 @@ mod tests {
             end_line: 15,
             hidden_lines: 10,
             card: false,
+            prompt_col: None,
         };
         let layout = BlockRowLayout::from_viewport(
             0,
@@ -3656,6 +3696,7 @@ mod tests {
             end_line: 5,
             hidden_lines: 4,
             card: true,
+            prompt_col: None,
         };
 
         // Text above, card, next prompt.
@@ -3679,6 +3720,19 @@ mod tests {
         let cut = layout(0, 20, vec![long], 90, None, 0.0);
         assert_eq!(cut.cards, [(id, 20.0, 100.0)]);
         assert!(layout(0, 20, Vec::new(), 90, None, 0.0).cards.is_empty());
+
+        // No line break at the end: the last line stays for the prompt, below the card.
+        let open = CollapsedOutput {
+            end_line: 4,
+            prompt_col: Some(7),
+            ..folded
+        };
+        let shared = layout(0, 20, vec![open], 4, Some(4), 0.0);
+        assert!((1..4).all(|row| shared.is_hidden_row(row)));
+        assert!(!shared.is_hidden_row(4));
+        assert_eq!((shared.cards[0].1, shared.row_y(4)), (20.0, 120.0));
+        assert_eq!(shared.covered_rows().collect::<Vec<_>>(), [4]);
+        assert!(shared.covers(4, 6) && !shared.covers(4, 7) && !shared.covers(3, 0));
 
         // The command scrolled away: the output shows as text, with the card after it.
         let tail = layout(3, 20, vec![folded], 5, Some(6), 0.0);
@@ -3728,6 +3782,7 @@ mod tests {
             end_line: 15,
             hidden_lines: 10,
             card: false,
+            prompt_col: None,
         };
         let layout = BlockRowLayout::from_viewport(
             0,
