@@ -1,0 +1,1 @@
+(out / 'plan.json').write_text(json.dumps({'summary': 'x', 'subtasks': [{'id': '1', 'title': 'Cria a tela', 'prompt': 'p', 'tier': 'light', 'reason': 'r', 'depends_on': [], 'changes_code': True}]})); env.update(ORBIT_ORCHESTRATOR_FAKE_PLAN=str(out / 'plan.json'), ORBIT_ORCHESTRATOR_FAKE_CMD='cat preparo.txt > visto.txt')

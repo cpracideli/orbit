@@ -1,0 +1,29 @@
+name: tmp windows rodada 4
+on:
+  push:
+    branches: ["tmp/win-rodada4"]
+permissions: {contents: read, actions: read}
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {steps: pr, run: 51258765031}
+          - {steps: preparo, run: 51258716121}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with: {name: orbit-windows-x86_64, path: exe, run-id: "${{ matrix.run }}", github-token: "${{ github.token }}"}
+      - shell: powershell
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - shell: bash
+        env: {PYTHONUTF8: "1", STEPS: "${{ matrix.steps }}.py"}
+        run: |
+          cd tmp-r4; [ -f ${{ matrix.steps }}_pre.py ] && export PRE=${{ matrix.steps }}_pre.py
+          [ ${{ matrix.steps }} = preparo ] && export EXTRA_CONFIG=$'\n[[custom_agents]]\nid = "rev"\nname = "Revisor (Opus)"\ncommand = "cmd"\n\n[worktree_setup."REPO"]\ncommand = "echo pronto > preparo.txt"\n'
+          python screens.py ../exe/orbit.exe ../out; r=$?
+          python -m pip -q install pillow; python shots.py ../out; exit $r
