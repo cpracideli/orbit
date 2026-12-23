@@ -17,6 +17,7 @@ pub use orbit_core::Language;
 use orbit_core::UiLanguage;
 
 mod en_agent_conversations;
+mod en_agent_map;
 mod en_agent_race;
 mod en_agents;
 mod en_approvals;
@@ -46,6 +47,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_panels::ENTRIES,
     en_request_undo::ENTRIES,
     en_agent_conversations::ENTRIES,
+    en_agent_map::ENTRIES,
     en_agent_race::ENTRIES,
     en_agents::ENTRIES,
     en_approvals::ENTRIES,

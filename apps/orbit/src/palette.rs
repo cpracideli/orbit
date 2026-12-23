@@ -19,6 +19,8 @@ pub enum Command {
     ReopenClosed,
     OpenAgentPicker,
     ToggleAgentInbox,
+    /// Órbita: o mapa dos agentes de todos os projetos.
+    OpenAgentMap,
     /// Vai para o próximo agente que precisa de você ou que terminou.
     NextWaitingAgent,
     OpenQueue,
@@ -395,6 +397,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "inbox caixa atencao agentes aguardando entrada esperando pendentes sessoes ir para aba",
+    },
+    StaticCommand {
+        command: Command::OpenAgentMap,
+        title: "Órbita: os agentes de todos os projetos",
+        category: "Agents",
+        shortcut: Some("Ctrl+Shift+Y"),
+        keywords: "orbita mapa agentes todos projetos visao geral painel responder permitir terminou rodando map overview mission control",
     },
     StaticCommand {
         command: Command::NextWaitingAgent,

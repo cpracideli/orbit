@@ -14,6 +14,8 @@ pub enum ToolTabKind {
     Browser,
     Orchestrator,
     Git,
+    /// Órbita: o mapa dos agentes de todos os projetos.
+    AgentMap,
 }
 
 impl ToolTabKind {
@@ -23,6 +25,7 @@ impl ToolTabKind {
             Self::Browser => "Navegador",
             Self::Orchestrator => "Orquestrador",
             Self::Git => "Git",
+            Self::AgentMap => "Órbita",
         }
     }
 }
@@ -1895,6 +1898,7 @@ mod tests {
             ToolTabKind::Notes,
             ToolTabKind::Browser,
             ToolTabKind::Orchestrator,
+            ToolTabKind::AgentMap,
         ] {
             assert!(crate::i18n::has_english(kind.title()), "{:?}", kind.title());
         }
