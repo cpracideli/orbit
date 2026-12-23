@@ -15420,8 +15420,9 @@ impl OrbitApp {
                 .font(FONT_REGULAR)
                 .color(tokens.text_muted),
             ]
-            .spacing(2),
-            horizontal_space(),
+            .spacing(2)
+            // Um caminho comprido quebra a linha aqui, em vez de espremer os botões.
+            .width(Length::Fill),
             button(
                 row![
                     icons::icon(Icon::Search, 12.0, tokens.text_secondary),
