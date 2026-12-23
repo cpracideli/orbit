@@ -5,9 +5,10 @@ export function seed({ w, fs, HOME, P }) {
   claude(OLD, `${HOME}/site`, "Troque a cor do botão de comprar", "O cálculo do frete usava o CEP errado, e troquei a cor."); claude(GONE, `${HOME}/apagada`, "Suba a versão velha", "Pronto"); claude(OUTSIDE, "/tmp/fora-da-raiz", "Conversa de fora da raiz", "ok");
   const codex = (id, cwd, prompt, day) => w(`${HOME}/.codex/sessions/2026/12/${day}/rollout-2026-12-${day}T10-00-00-${id}.jsonl`, [{ type: "session_meta", payload: { id, cwd, source: "cli" } }, { type: "event_msg", payload: { type: "user_message", message: prompt } }].map((x) => JSON.stringify(x)).join("\n") + "\n");
   for (let i = 0; i < 250; i++) codex(`0a1b2c3d-9999-4222-8333-${String(i).padStart(12, "0")}`, `${HOME}/muitas`, `Pedido número ${i} ${"com um texto comprido ".repeat(8)}`, "10");
+  for (const f of fs.readdirSync(`${HOME}/.codex/sessions/2026/12/10`)) fs.utimesSync(`${HOME}/.codex/sessions/2026/12/10/${f}`, 1765000000, 1765000000);
   codex(CODEX, P, "Publique o deploy da loja", "20");
   w(`${HOME}/.gemini/tmp/loja/.project_root`, `${P}\n`); w(`${HOME}/.gemini/tmp/loja/chats/session-2026-12-20T10-00-abcdef12.jsonl`, `${JSON.stringify({ sessionId: GEM, projectHash: "x", startTime: "2026-12-20T10:00:00Z", kind: "main" })}\n${JSON.stringify({ id: "1", type: "user", content: "Revise o README" })}\n`);
-  w(`${HOME}/bin/codex`, `#!/bin/sh\n[ "$1" = --version ] && { echo codex-cli 0.99.0; exit 0; }\necho "codex-de-teste $*"\nexec cat\n`); fs.chmodSync(`${HOME}/bin/codex`, 0o755);
+  w(`${HOME}/bin/codex`, `#!/bin/sh\n[ "$1" = --version ] && { echo codex-cli 0.99.0; exit 0; }\necho "codex-de-teste $*" | tee -a /tmp/codex.log\nexec cat\n`); fs.chmodSync(`${HOME}/bin/codex`, 0o755);
 }
 
 export async function conversas({ page, step, ok, tap, until, wait, text, term, type, shot, goHome, goProject, fs, HOME, P, host, engine, api, sh, OUT }) {
@@ -46,13 +47,13 @@ export async function conversas({ page, step, ok, tap, until, wait, text, term, 
     const before = await rows(); await open(); ok("conversas: marcada como aberta", /aberta/.test(await list()), await list()); await pick("Arrume o checkout"); await shot("conversas-ja-aberta"); await resume(); ok("conversas: vai para a mesma aba", await session() === first); ok("conversas: sem aba nova", await rows() === before);
     // The agent leaves and comes back.
     await tap(".session-row:not(:has-text('Shell'))", 1500); await type("/exit"); await wait(4000); ok("conversas: o agente saiu", !/--resume/.test(procs()), procs());
-    await open(); ok("conversas: parada não é aberta", !/aberta/.test(await list()), await list()); await pick("Arrume o checkout"); await resume(); ok("conversas: o agente volta", await until(/E o frete tambem/, 20000, term)); ok("conversas: na mesma aba", await session() === first && await rows() === before, [await session(), await rows(), before]);
+    await open(); ok("conversas: parada não é aberta", !/aberta/.test(await list()), await list()); await pick("Arrume o checkout"); await resume(); ok("conversas: o agente volta", await until(/E o frete tambem/, 20000, term)); const back = await session(); const now = await rows(); ok("conversas: na mesma aba", back === first && now === before, [back, now, before]);
   });
   await step("conversas: outros agentes", async () => {
     const id = "0a1b2c3d-2222-4222-8333-444455556666"; await open(); await pick("Publique o deploy"); if (host === "server") { await tap('[data-conv="permissions"][data-skip="1"]'); await shot("conversas-permissoes"); } await resume(); ok("conversas: codex resume", await until(new RegExp(`codex-de-teste resume ${id}${host === "server" ? " .*--full-auto" : ""}`), 8000, async () => (await term()).replace(/\n/g, ""))); await shot("conversas-codex"); const s = await session();
     await open(); await pick("Publique o deploy"); await resume(); ok("conversas: codex vai para a mesma aba", await session() === s);
     await open(); await pick("Revise o README"); await resume(); ok("conversas: diz que o agente não está instalado", await until(/não está instalado/)); await shot("conversas-recusa");
-    if (host === "server") { globalThis.server.kill(); await wait(2500); globalThis.server = globalThis.startServer(); await wait(3500); const p = procs(); ok("conversas: o servidor reinicia e volta às duas", new RegExp(`resume ${id}`).test(p) && new RegExp(`--resume ${first}`).test(p), p); await wait(6000); ok("conversas: o celular reconecta", await until(/Loja/)); }
+    if (host === "server") { globalThis.server.kill(); await wait(2500); globalThis.server = globalThis.startServer(); await wait(3500); const p = procs(); ok("conversas: o servidor reinicia e volta às duas", (fs.readFileSync("/tmp/codex.log", "utf8").match(new RegExp(`resume ${id}`, "g")) ?? []).length === 2 && new RegExp(`--resume ${first}`).test(p), p); await wait(6000); ok("conversas: o celular reconecta", await until(/Loja/)); }
   });
   await step("conversas: tela larga", async () => {
     const size = page.viewportSize(); await page.setViewportSize({ width: 1180, height: 780 }); await wait(900); await tap(".ds-ws-row [data-past]", 1500); await shot("conversas-larga"); ok("conversas: folha na tela larga", /Arrume o checkout/.test(await list()), await text()); await pick("Arrume o checkout"); await resume(); ok("conversas: abre na tela larga", await page.locator("#xterm-host").count() === 1); await wait(1500); await shot("conversas-larga-aba"); await page.setViewportSize(size); await wait(600);
