@@ -13,7 +13,7 @@ ENTER, END, SAVE, MCP = 'Return', 'ctrl+End', 'ctrl+s', 619
 def combo(k, wait=.6): o.key(k, pause=wait)
 def click(x, y, wait=1): o.click(x, y, pause=wait)
 def typed(t): o.type(t, .8)
-def shot(n): time.sleep(.6); o.shot(n)
+def shot(n): time.sleep(1.5); o.shot(n)
 def panel(q=''): o.key('Escape', 'Escape', 'Escape'); time.sleep(1); o.cmd('OpenLibrary'); time.sleep(2.5); q and typed(q)
 in_trash = lambda n: (HOME / f'.local/share/Trash/files/{n}/scripts/a.py').exists()
 exec(open('passos.py').read())
