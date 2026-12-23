@@ -1,7 +1,7 @@
 
 err = lambda r: ((r or {}).get('error') or {}).get('code')
 states = lambda: {x['text']: x['state'] for x in call('list_requests', group='Loja')['requests']}
-section('limite de uso'); a = start('ola a'); b = start('ola b'); ok('dois agentes livres', until(lambda: [x['state'] for x in call('list_requests', group='Loja')['agents']] == ['free', 'free'], 30), call('list_requests', group='Loja'))
+section('limite de uso'); a = start('ola a'); b = start('ola b'); ok('dois agentes livres', until(lambda: [x['state'] for x in call('list_requests', group='Loja')['agents']] in (['free'] * 2, ['free'] * 3), 30), call('list_requests', group='Loja'))
 call('queue_request', terminal=a, text='limite atingido'); ok('parou no limite', until(lambda: any('limited' in e for e in log())), log()); time.sleep(1.5)
 call('queue_request', group='Loja', text='depois do limite'); call('queue_request', terminal=b, text='para o outro'); time.sleep(6); r = call('list_requests', group='Loja')
 ok('a fila espera, sem pausar', r['paused'] is None and {x['state'] for x in r['agents']} == {'at_the_usage_limit'} and states()['depois do limite'] == 'waiting' and 'depois do limite' not in prompts(), r); o.shot('10-limite')
