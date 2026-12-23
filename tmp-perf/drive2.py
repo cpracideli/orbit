@@ -108,6 +108,26 @@ def run(cmd, secs):
             n = time.perf_counter(); v.append(n - last); last = n; a = b
     return v[1:]
 
+if "uso" in sys.argv:
+    VKC, VKT, VKTAB = 0x11, 0x54, 9
+    def combo(vk):
+        u.keybd_event(VKC, 0, 0, 0); key(vk); time.sleep(.05); u.keybd_event(VKC, 0, 2, 0)
+    typ('1..3000|%{"linha $_ com algum texto aqui"}'); key(0x0D); time.sleep(4)
+    mark("abrir abas")
+    for _ in range(3): combo(VKT); time.sleep(1.6)
+    shot("abas.jpg")
+    mark("trocar de aba")
+    for _ in range(10): combo(VKTAB); time.sleep(.4)
+    mark("rolar"); combo(VKTAB); time.sleep(.5)
+    u.SetCursorPos((r[0]+r[2])//2, (r[1]+r[3])//2)
+    for i in range(80): u.mouse_event(0x800, 0, 0, 120 if i < 50 else -120, 0); time.sleep(.03)
+    time.sleep(1); u.SetCursorPos(1, r[3] + 40)
+    mark("redimensionar")
+    for i in range(60): u.SetWindowPos(hwnd, None, 0, 0, 1000 - i * 5, 700 - i * 2, 0x40); time.sleep(.03)
+    time.sleep(1.5)
+    mark("parado"); time.sleep(5)
+    print(open(log).read()); p.kill(); sys.exit()
+
 if "teclas" in sys.argv:
     mark("teclas"); T0 = time.time()
     for i in range(26):

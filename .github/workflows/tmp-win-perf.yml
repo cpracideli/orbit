@@ -4,46 +4,16 @@ on:
     branches: ["tmp/win-terminal-perf*"]
 permissions: {contents: read, actions: read}
 jobs:
-  build-windows:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with: {key: release, save-if: false}
-      - run: cargo build --release --package orbit --features browser
-      - uses: actions/upload-artifact@v6
-        with: {name: exe, path: target/release/orbit.exe}
   antes:
     runs-on: windows-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
-      matrix: {t: [conhost, exe/orbit.exe]}
+      matrix: {t: [exe/orbit.exe]}
     steps:
       - uses: actions/checkout@v5
       - shell: bash
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           mkdir exe; gh release download v0.84.0 -p orbit-windows-x86_64.exe -O exe/orbit.exe
-          PYTHONIOENCODING=utf8 timeout 240 python tmp-perf/drive2.py ${{ matrix.t }} out big
-  depois:
-    needs: build-windows
-    runs-on: windows-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {n: normal, k: A, v: "1", b: ""}
-          - {n: grande, k: A, v: "1", b: big}
-          - {n: wgpu, k: ICED_BACKEND, v: wgpu, b: ""}
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v7
-        with: {name: exe, path: exe}
-      - shell: bash
-        run: |
-          export ${{ matrix.k }}=${{ matrix.v }} PYTHONIOENCODING=utf8
-          timeout 240 python tmp-perf/drive2.py exe/orbit.exe out ${{ matrix.b }}
+          PYTHONIOENCODING=utf8 timeout 240 python tmp-perf/drive2.py ${{ matrix.t }} out uso
