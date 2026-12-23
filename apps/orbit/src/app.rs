@@ -17844,7 +17844,8 @@ impl OrbitApp {
             .cloned()
             .or_else(|| self.session_ref(sid).map(|s| s.title.clone()))
             .unwrap_or_default();
-        self.remote
+        let request = self
+            .remote
             .update(
                 crate::remote::RemoteMsg::RequestShare {
                     session_id: sid.to_string(),
@@ -17852,8 +17853,10 @@ impl OrbitApp {
                 },
                 Vec::new,
             )
-            .map(Message::Remote)
-            .chain(self.take_share_ready_task())
+            .map(Message::Remote);
+        // `Task::chain` do iced 0.13 joga fora a primeira tarefa quando a segunda é vazia, e o
+        // link nunca era pedido.
+        Task::batch([request, self.take_share_ready_task()])
     }
 
     fn take_share_ready_task(&mut self) -> Task<Message> {
