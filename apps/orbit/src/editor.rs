@@ -109,6 +109,16 @@ pub struct EditorDocument {
     overwrite_armed: bool,
 }
 
+/// Buffer do editor com todas as linhas de `text`. O `with_text` do iced ignora a ultima
+/// linha quando ela e vazia, e o arquivo perderia uma linha em branco a cada vez que abre.
+fn content_with_text(text: &str) -> text_editor::Content {
+    if text.ends_with('\n') {
+        text_editor::Content::with_text(&format!("{text}\n"))
+    } else {
+        text_editor::Content::with_text(text)
+    }
+}
+
 /// Marca do arquivo no disco para perceber mudanças feitas fora do Orbit (agentes, Git,
 /// outro editor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +207,7 @@ impl EditorDocument {
         };
         let stripped = normalized.strip_suffix('\n').unwrap_or(&normalized);
 
-        let content = text_editor::Content::with_text(stripped);
+        let content = content_with_text(stripped);
         let (syntax_token, language_label) = detect_syntax(&path);
 
         let mut doc = Self {
@@ -682,7 +692,7 @@ impl EditorDocument {
         cursor: (usize, usize),
         line_height_px: f32,
     ) -> scrollable::AbsoluteOffset {
-        self.content = text_editor::Content::with_text(text);
+        self.content = content_with_text(text);
         self.dirty = !self.text_equals(&self.saved_text);
         let (line, col) = clamp_cursor(text, cursor);
         let offset = self.goto_line_and_col(line + 1, Some(col + 1), 0, line_height_px);
@@ -1615,6 +1625,13 @@ mod tests {
             let doc = EditorDocument::from_raw(PathBuf::from("t.txt"), raw);
             assert_eq!(doc.serialize_text(), raw);
         }
+        // Substituir refaz o buffer, e a linha em branco do fim continua la.
+        let mut doc = EditorDocument::from_raw(PathBuf::from("t.txt"), "foo\n\n");
+        doc.open_find();
+        doc.set_find_query("foo".into());
+        doc.set_replace_text("bar".into());
+        assert_eq!(doc.replace_all(18.0), 1);
+        assert_eq!(doc.serialize_text(), "bar\n\n");
     }
 
     #[test]
