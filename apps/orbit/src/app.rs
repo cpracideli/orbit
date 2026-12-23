@@ -7444,7 +7444,8 @@ impl OrbitApp {
                         .spacing(5)
                         .align_y(Alignment::Center);
 
-                        let btn = button(column![top_row, status_row].spacing(3))
+                        let lines = column![top_row, status_row].spacing(3).width(Length::Fill);
+                        let btn = button(lines)
                             .width(Length::Fill)
                             .padding([7, 10])
                             .style(theme::nav_item_button_with_alert(active, is_waiting))
