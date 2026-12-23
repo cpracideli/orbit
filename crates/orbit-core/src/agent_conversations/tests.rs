@@ -257,11 +257,35 @@ fn gemini_reads_jsonl_and_the_old_document() {
     assert!(find_text(old, &terms("entendi"), &|| false).is_some());
     // Sem saber a pasta não dá para retomar, então a conversa não entra.
     assert_eq!(list_gemini(&home.0, &[]).len(), 1);
-    assert!(gemini_exists(&home.0, A));
-    assert!(!gemini_exists(
-        &home.0,
-        "11111111-9999-4333-8444-555555555555"
-    ));
+    let file = find_gemini_file(&home.0, A).unwrap();
+    assert!(find_gemini_file(&home.0, "11111111-9999-4333-8444-555555555555").is_none());
+    let (text, _) = latest_prompt(AgentKind::Gemini, &file).unwrap();
+    assert_eq!(text, "e o frete?");
+}
+
+#[test]
+fn latest_codex_prompt_comes_with_its_time() {
+    let home = Home::new("codex-latest");
+    let user = |at: &str, text: &str| json!({"timestamp":at,"type":"event_msg","payload":{"type":"user_message","message":text}});
+    home.write(
+        &format!("sessions/2026/12/20/rollout-2026-12-20T10-00-00-{A}.jsonl"),
+        &[
+            codex_meta(A, json!("cli")),
+            user("2026-12-20T10:01:00Z", "Primeiro"),
+            user("2026-12-20T10:05:00.500Z", "Segundo"),
+            json!({"timestamp":"2026-12-20T10:06:00Z","type":"event_msg",
+                "payload":{"type":"agent_message","message":"Pronto"}}),
+        ],
+    );
+    let sources = Sources {
+        codex: Some(home.0.clone()),
+        ..Sources::default()
+    };
+    let file = conversation_file(&sources, AgentKind::Codex, A).unwrap();
+    let (text, at) = latest_prompt(AgentKind::Codex, &file).unwrap();
+    assert_eq!(text, "Segundo");
+    assert_eq!(at.to_rfc3339(), "2026-12-20T10:05:00.500+00:00");
+    assert!(conversation_file(&sources, AgentKind::Claude, A).is_none());
 }
 
 #[test]

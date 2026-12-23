@@ -94,6 +94,7 @@ pub enum Command {
     RenameTab,
     HistorySearch,
     AgentConversations,
+    UndoRequest,
     GlobalSearch,
     ToggleDocker,
     AgentOptions,
@@ -335,6 +336,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: None,
         keywords: "conversas conversa antiga old anterior historico retomar continuar resume session sessao claude codex gemini antigravity agy",
+    },
+    StaticCommand {
+        command: Command::UndoRequest,
+        title: "Desfazer um pedido do agente",
+        category: "Agents",
+        shortcut: None,
+        keywords: "desfazer undo reverter revert rewind restaurar restore voltar pedido request prompt arquivos files claude codex gemini",
     },
     StaticCommand {
         command: Command::ToggleAgentInbox,

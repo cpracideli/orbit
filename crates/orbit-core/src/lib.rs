@@ -38,6 +38,7 @@ pub mod os_theme;
 pub mod project_tasks;
 pub mod quick_select;
 pub mod remote;
+pub mod request_undo;
 pub mod secrets;
 pub mod snippets;
 pub mod spend_alert;

@@ -184,6 +184,9 @@ pub struct AppConfig {
     /// Save each shell tab's screen and history on exit and show it again on reopen.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub restore_scrollback: bool,
+    /// Guarda os arquivos do repositório antes de cada pedido a um agente, para poder desfazer.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub request_undo: bool,
     /// Agentes CLI cadastrados em Configurações > Agentes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_agents: Vec<crate::custom_agents::CustomAgent>,
@@ -553,6 +556,7 @@ impl Default for AppConfig {
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            request_undo: true,
             worktree_setup: Default::default(),
             orchestrator_advisor: None,
             keybindings: Default::default(),
@@ -1913,6 +1917,7 @@ host = "-oProxyCommand=x"
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            request_undo: true,
             worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 7,
@@ -2018,6 +2023,7 @@ host = "-oProxyCommand=x"
             ssh_hosts: Vec::new(),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            request_undo: true,
             worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 0,

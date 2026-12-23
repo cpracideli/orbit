@@ -93,7 +93,12 @@ impl OrbitApp {
         if self.approvals.server.is_none() {
             let events = Arc::clone(&self.approvals.events);
             let wake = self.make_pty_waker();
+            let requests = self.request_undo.link();
             self.approvals.server = HookServer::start(Arc::new(move |event| {
+                // O Claude só segue depois da resposta: dá tempo de guardar os arquivos.
+                if let HookEvent::Prompt { session, text } = &event {
+                    requests.begin_and_wait(*session, text);
+                }
                 if let Ok(mut events) = events.lock() {
                     events.push(event);
                 }
@@ -148,7 +153,7 @@ impl OrbitApp {
     fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
         let now = Utc::now();
         match event {
-            HookEvent::Prompt { session } => {
+            HookEvent::Prompt { session, .. } => {
                 self.agent_trackers.get_mut(&session)?.on_prompt(now);
                 self.remote.expect_notice(session);
                 self.agent_status_changed(session);
@@ -156,6 +161,7 @@ impl OrbitApp {
             }
             HookEvent::Finished { session, message } => {
                 self.agent_trackers.get_mut(&session)?.on_finished(now);
+                self.request_finished(session, true);
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, WaitReason::Finished, message.as_deref());
                 self.approvals.pending.finished(session, message);

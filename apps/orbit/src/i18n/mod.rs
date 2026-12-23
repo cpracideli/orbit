@@ -29,6 +29,7 @@ mod en_messages;
 mod en_misc;
 mod en_notices;
 mod en_panels;
+mod en_request_undo;
 mod en_settings;
 mod en_usage;
 mod en_worktree;
@@ -38,6 +39,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_settings::ENTRIES,
     en_chrome::ENTRIES,
     en_panels::ENTRIES,
+    en_request_undo::ENTRIES,
     en_agent_conversations::ENTRIES,
     en_agents::ENTRIES,
     en_approvals::ENTRIES,
