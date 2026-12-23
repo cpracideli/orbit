@@ -956,19 +956,30 @@ mod tests {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let mut saw_exited = false;
-        while std::time::Instant::now() < deadline {
-            if session
-                .drain_events()
-                .iter()
-                .any(|ev| matches!(ev, PtyEvent::Exited))
-            {
-                saw_exited = true;
-                break;
+        let mut output = Vec::new();
+        let mut answered = false;
+        while std::time::Instant::now() < deadline && !saw_exited {
+            for ev in session.drain_events() {
+                match ev {
+                    PtyEvent::Output(bytes, _) => output.extend(bytes),
+                    PtyEvent::Exited => saw_exited = true,
+                    _ => {}
+                }
+            }
+            // O ConPTY pergunta onde esta o cursor antes de iniciar o shell, e espera a
+            // resposta que o terminal do Orbit da.
+            if !answered && output.windows(4).any(|w| w == b"\x1b[6n") {
+                answered = true;
+                session.write_bytes(b"\x1b[1;1R").expect("answer cursor");
             }
             thread::sleep(std::time::Duration::from_millis(25));
         }
 
-        assert!(saw_exited, "expected PtyEvent::Exited after shell exit");
+        assert!(
+            saw_exited,
+            "expected PtyEvent::Exited after shell exit, output: {:?}",
+            String::from_utf8_lossy(&output)
+        );
         while !session.is_reader_finished() && std::time::Instant::now() < deadline {
             thread::sleep(std::time::Duration::from_millis(20));
         }
