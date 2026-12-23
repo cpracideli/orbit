@@ -28,6 +28,16 @@ pub(super) struct ApprovalState {
     pub(super) pending: Approvals,
 }
 
+/// Caminho comprido fica com o fim, que é onde está o nome do arquivo.
+fn keep_end(path: &str, max: usize) -> String {
+    let len = path.chars().count();
+    if len <= max {
+        return path.to_string();
+    }
+    let tail: String = path.chars().skip(len + 1 - max).collect();
+    format!("…{tail}")
+}
+
 /// Trecho do pedido que cabe no cartão.
 fn card_excerpt(ask: &agent_hooks::Ask) -> String {
     let source = if ask.detail.is_empty() {
@@ -43,6 +53,12 @@ fn card_excerpt(ask: &agent_hooks::Ask) -> String {
         shown.push('…');
     }
     shown
+}
+
+/// O arquivo de uma edição: o trecho mostra o que muda, e esta linha, onde.
+fn card_subject(ask: &agent_hooks::Ask) -> Option<&str> {
+    let repeated = ask.detail.is_empty() || ask.detail.starts_with(&ask.summary);
+    (ask.kind == AskKind::Tool && !repeated).then_some(ask.summary.as_str())
 }
 
 /// Opções que o cartão mostra como botões: só quando uma escolha responde ao pedido inteiro.
@@ -285,7 +301,17 @@ impl OrbitApp {
                 .on_press(Message::FocusAgentNotification(pending.session))
         };
         let decide = |decision| Message::DecideAsk(pending.id, decision);
-        let mut body = column![header, excerpt].spacing(10);
+        let mut body = column![header].spacing(10);
+        if let Some(subject) = card_subject(ask) {
+            body = body.push(
+                text(keep_end(subject, 56))
+                    .size(theme::type_scale::META)
+                    .font(crate::terminal::FONT_REGULAR)
+                    .color(tokens.text_secondary)
+                    .wrapping(Wrapping::None),
+            );
+        }
+        body = body.push(excerpt);
         if ask.kind != AskKind::Question {
             let allow = if ask.kind == AskKind::Plan {
                 tr("Aprovar")
@@ -354,6 +380,20 @@ mod tests {
         assert_eq!(shown, "1\n2\n3\n4\n5\n6…");
         let wide = card_excerpt(&ask("Bash", json!({"command": "x".repeat(1_000)})));
         assert_eq!(wide.chars().count(), MAX_CARD_CHARS + 1);
+    }
+
+    #[test]
+    fn an_edit_says_which_file_and_a_command_is_not_repeated() {
+        let edit = ask("Write", json!({"file_path": "/tmp/a.txt", "content": "oi"}));
+        assert_eq!(card_subject(&edit), Some("/tmp/a.txt"));
+        assert_eq!(card_excerpt(&edit), "+ oi");
+        assert_eq!(
+            card_subject(&ask("Bash", json!({"command": "ls\npwd"}))),
+            None
+        );
+        assert_eq!(card_subject(&ask("WebSearch", json!({"query": "x"}))), None);
+        assert_eq!(keep_end("curto", 10), "curto");
+        assert_eq!(keep_end("/um/caminho/longo/arquivo.rs", 11), "…arquivo.rs");
     }
 
     #[test]

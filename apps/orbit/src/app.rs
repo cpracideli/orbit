@@ -15259,6 +15259,8 @@ impl OrbitApp {
         if pending.is_empty() {
             return None;
         }
+        // Quem so anda com uma resposta vem antes de quem terminou.
+        pending.sort_by_key(|(sid, ..)| self.approvals.pending.first_of(*sid).is_none());
 
         // Cartoes flutuantes no canto, como avisos de sistema: fundo elevado, sombra e
         // um ponto de estado, em vez de uma faixa amarela ocupando a largura toda.
