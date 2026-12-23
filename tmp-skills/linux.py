@@ -9,7 +9,7 @@ editar = wb(claude / 'skills/editar/SKILL.md', h('editar', 'Do usuário, com CRL
 wb(repo / '.mcp.json', json.dumps({'mcpServers': {'banco': {'command': 'npx', 'args': ['x', '--token', SECRET], 'env': {'CHAVE': SECRET}}}}))
 CFG.mkdir(parents=True, exist_ok=True); (CFG / 'config.toml').write_text('api_access = "full"\nlanguage = "pt"\nglobal_hotkey = false\n')
 o = Orbit().start(); time.sleep(1.5); o.call('create_group', path=str(repo), name='Loja'); o.call('focus', group='Loja'); time.sleep(1.5)
-ENTER, END, SAVE, MCP = 'Return', 'ctrl+End', 'ctrl+s', 598
+ENTER, END, SAVE, MCP = 'Return', 'ctrl+End', 'ctrl+s', 619
 def combo(k, wait=.6): o.key(k, pause=wait)
 def click(x, y, wait=1): o.click(x, y, pause=wait)
 def typed(t): o.type(t, .8)
