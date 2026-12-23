@@ -56,8 +56,7 @@ iced_graphics = { path = "vendor/iced_graphics" }
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
 iced_wgpu = { path = "vendor/iced_wgpu" }
 
-# Binarios de release menores: sem tabela de simbolos e com LTO thin
-# (mais barato que o completo). Os nomes de funcoes saem dos backtraces de panic.
+# Binarios de release menores: sem tabela de simbolos
+# Os nomes de funcoes saem dos backtraces de panic.
 [profile.release]
 strip = "symbols"
-lto = "thin"
