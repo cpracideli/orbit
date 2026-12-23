@@ -259,6 +259,42 @@ memória).
 Fixos no código: 5 tentativas por código, ping a cada 30s, timeout de 60s sem
 resposta, handshake de 15s, até 1024 códigos pendentes no relay.
 
+## Pedidos dos agentes
+
+Quando o Claude Code pede permissão para usar uma ferramenta, faz uma pergunta com
+opções ou quer aprovação de um plano, o pedido aparece em quatro lugares ao mesmo
+tempo: no diálogo do terminal, num cartão no canto do Orbit, na lista de agentes da
+barra de status e nos aparelhos pareados. Vale a primeira resposta, de onde vier; nos
+outros lugares o pedido some.
+
+- No celular, a folha **Precisa de você** mostra a aba, o comando inteiro, o trecho que
+  muda ou o plano, com **Permitir** e **Negar**, ou as opções da pergunta. **Depois**
+  recolhe a folha num aviso, e o agente continua esperando.
+- Um aparelho que conecta depois recebe os pedidos que ainda esperam.
+- Quem entrou por link de compartilhamento não vê nem responde pedidos.
+- Permitir vale para aquele pedido. Regras permanentes ("não perguntar de novo") só no
+  terminal.
+
+**Como funciona.** O Orbit abre a aba do Claude com três hooks do tipo `http`
+(`UserPromptSubmit`, `PermissionRequest` e `Stop`) no `--settings`, sem mudar os
+arquivos de configuração do Claude, e escuta numa porta sorteada de `127.0.0.1`. O
+código de acesso vai pelo ambiente da aba e só serve para avisar: quem o tem não
+consegue responder a um pedido. Os hooks que você já usa continuam valendo. No
+protocolo, o computador manda `approval_request` e `approval_resolved`, e o aparelho
+responde com `approval_decision`, dentro do canal cifrado.
+
+**Limites.**
+
+- Só para abas do Claude Code abertas pelo Orbit, da versão 2.1.80 em diante. Codex,
+  Gemini e Antigravity continuam com o aviso de que esperam você, sem o conteúdo do
+  pedido.
+- Perguntas pelo celular aceitam as opções oferecidas; para escrever outra resposta,
+  abra a aba.
+- Uma organização pode bloquear hooks nas configurações gerenciadas do Claude. Nesse
+  caso o Orbit volta a adivinhar o estado pela tela.
+- Para desligar: Configurações > Agentes > Custos e uso > **Pedidos do Claude Code**
+  (`follow_agent = false` em `[usage]`, no `config.toml`). Vale para abas novas.
+
 ## Notificações push (Web Push / VAPID)
 
 O PWA instalado pode receber um aviso no celular quando um agente remoto passa

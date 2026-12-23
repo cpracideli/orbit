@@ -18,6 +18,14 @@ import {
   relayHttpBase,
   sameKey,
 } from "./push.js";
+import {
+  answersFrom,
+  answersInOneTap,
+  questionsOf,
+  renderApproval,
+  togglePick,
+  waitingLabel,
+} from "./approvals.js";
 import { TerminalScreen } from "./term.js";
 import {
   GRAPH,
@@ -82,6 +90,10 @@ const state = {
   decoder: new TextDecoder("utf-8", { fatal: true }),
   renderQueued: false,
   approvals: new Map(),
+  /** Escolhas marcadas em cada pergunta ainda não respondida. */
+  approvalPicks: new Map(),
+  /** "Depois": os pedidos continuam, recolhidos num aviso pequeno. */
+  approvalsLater: false,
   statuses: new Map(),
   screen: "pairing",
   error: "",
@@ -666,7 +678,7 @@ async function switchDesktop(desktop) {
   state.projectId = null;
   clearStarting();
   state.statuses.clear();
-  state.approvals.clear();
+  clearApprovals();
   state.orchestratorRuns = [];
   state.orchestratorLoaded = false;
   state.activeSession = null;
@@ -853,6 +865,8 @@ function activateSocket(socket) {
 function handleRemoteMessage(message) {
   switch (message.type) {
     case "hello":
+      // Conexão nova: o computador manda de novo os pedidos que ainda valem.
+      clearApprovals();
       state.hostVersion = Number(message.version) || 1;
       state.hostCapabilities = Array.isArray(message.capabilities) ? message.capabilities : [];
       if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
@@ -883,7 +897,12 @@ function handleRemoteMessage(message) {
       consumeOutput(message);
       break;
     case "approval_request":
+      if (!state.approvals.has(message.id)) state.approvalsLater = false;
       state.approvals.set(message.id, message);
+      render();
+      break;
+    case "approval_resolved":
+      forgetApproval(message.id);
       render();
       break;
     case "session_started":
@@ -896,6 +915,10 @@ function handleRemoteMessage(message) {
       if (state.sheet === "access-log") render();
       break;
     case "error":
+      if (message.code === "approval_not_found") {
+        showToast("Esse pedido já foi respondido");
+        break;
+      }
       state.error = `${message.code}: ${message.message}`;
       clearStarting();
       state.dirLoading = false;
@@ -2690,14 +2713,9 @@ function renderSheet() {
 }
 
 function renderApprovals() {
-  return `<div class="approval-sheet"><div class="sheet-grabber"></div><p class="label">Precisa de você</p>${Array.from(state.approvals.values()).map((approval) => `
-    <article class="approval-item" data-approval="${escapeHtml(approval.id)}">
-      <p>${escapeHtml(approval.summary)}</p>
-      <div class="decision-actions">
-        <button class="button approve" data-approve="${escapeHtml(approval.id)}">${icon("check", "icon-sm")} Aprovar</button>
-        <button class="button subtle" data-reject="${escapeHtml(approval.id)}">${icon("x", "icon-sm")} Rejeitar</button>
-      </div>
-    </article>`).join("")}</div>`;
+  return `<div class="approval-sheet"><div class="sheet-grabber"></div>
+    <div class="sheet-head"><p class="label">Precisa de você</p><button class="text-button" data-action="approvals-later">Depois</button></div>
+    ${Array.from(state.approvals.values()).map((approval) => renderApproval(approval, state.approvalPicks.get(approval.id), { escapeHtml, icon })).join("")}</div>`;
 }
 
 function render() {
@@ -2728,9 +2746,15 @@ function render() {
     content = renderHome();
   }
   const sheetOverlay = state.screen !== "pairing" ? renderSheet() : "";
-  const approvalOverlay = state.screen !== "pairing" && state.approvals.size
-    ? `<div class="approval-overlay" role="dialog" aria-modal="true" aria-label="Aprovação pendente">${renderApprovals()}</div>`
-    : "";
+  // Já estava aberta: sem repetir a animação nem perder a rolagem a cada novidade.
+  const openAsks = $("#approvals .approval-sheet");
+  const asksScroll = openAsks?.scrollTop ?? 0;
+  let approvalOverlay = "";
+  if (state.screen !== "pairing" && state.approvals.size) {
+    approvalOverlay = state.approvalsLater
+      ? `<button class="approval-pill" data-action="approvals-open">${escapeHtml(waitingLabel(state.approvals.size))}</button>`
+      : `<div id="approvals" class="approval-overlay${openAsks ? " still" : ""}" role="dialog" aria-modal="true" aria-label="Pedidos dos agentes">${renderApprovals()}</div>`;
+  }
   const graphScroll = $("#graph-scroll")?.scrollLeft ?? 0;
   const prevTermOut = $("#terminal-output");
   const prevTermScroll = prevTermOut ? { top: prevTermOut.scrollTop, away: state.scrolledAway } : null;
@@ -2767,6 +2791,7 @@ function render() {
   if (noteNewBodyDraft) state.noteNewBody = noteNewBodyDraft.value;
 
   app.innerHTML = content + sheetOverlay + approvalOverlay;
+  if (asksScroll && !state.approvalsLater) $("#approvals .approval-sheet")?.scrollTo(0, asksScroll);
   bindEvents();
 
   const restoreInput = (selector, draft) => {
@@ -3599,6 +3624,30 @@ function bindEvents() {
   app.querySelectorAll('[data-action="refresh"]').forEach((button) => {
     button.addEventListener("click", () => sendApp({ type: "list_workspaces" }));
   });
+  const laterOrOpen = (later) => () => {
+    state.approvalsLater = later;
+    render();
+  };
+  $('[data-action="approvals-later"]')?.addEventListener("click", laterOrOpen(true));
+  $('[data-action="approvals-open"]')?.addEventListener("click", laterOrOpen(false));
+  // Ver a aba de um pedido recolhe a folha, que cobriria o terminal.
+  app.querySelectorAll("#approvals [data-session]").forEach((button) => {
+    button.addEventListener("click", laterOrOpen(true));
+  });
+  app.querySelectorAll("[data-ask-pick]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const { askPick: id, question, option } = button.dataset;
+      const questions = questionsOf(state.approvals.get(id));
+      const label = questions[question]?.options?.[option]?.label;
+      if (!label) return;
+      state.approvalPicks.set(id, togglePick(questions, state.approvalPicks.get(id), Number(question), label));
+      if (answersInOneTap(questions)) answerApproval(id);
+      else render();
+    });
+  });
+  app.querySelectorAll("[data-ask-answer]").forEach((button) => {
+    button.addEventListener("click", () => answerApproval(button.dataset.askAnswer));
+  });
   app.querySelectorAll("[data-approve]").forEach((button) => {
     button.addEventListener("click", () => decideApproval(button.dataset.approve, true));
   });
@@ -3729,10 +3778,26 @@ async function resumeAfterUnlock() {
   }
 }
 
-function decideApproval(id, approve) {
-  sendApp({ type: "approval_decision", id, approve });
-  state.approvals.delete(id);
+function decideApproval(id, approve, answers) {
+  sendApp({ type: "approval_decision", id, approve, ...(answers ? { answers } : {}) });
+  forgetApproval(id);
   render();
+}
+
+function answerApproval(id) {
+  const questions = questionsOf(state.approvals.get(id));
+  decideApproval(id, true, answersFrom(questions, state.approvalPicks.get(id)));
+}
+
+function forgetApproval(id) {
+  state.approvals.delete(id);
+  state.approvalPicks.delete(id);
+}
+
+function clearApprovals() {
+  state.approvals.clear();
+  state.approvalPicks.clear();
+  state.approvalsLater = false;
 }
 
 async function start() {

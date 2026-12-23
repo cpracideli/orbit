@@ -320,6 +320,22 @@
     .approval-item { padding: 6px 0 14px; }
     .approval-item p { margin: 0 0 14px; font-size: 15px; line-height: 1.5; }
     .decision-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .decision-actions.single { grid-template-columns: 1fr; }
+    .approval-item + .approval-item { border-top: 1px solid var(--line); padding-top: 16px; }
+    .approval-item .ask-head { margin-bottom: 10px; }
+    .approval-item .ask-subject { margin-bottom: 8px; font: 500 13px var(--font-mono); overflow-wrap: anywhere; }
+    .ask-detail { margin: 0 0 14px; padding: 11px 13px; max-height: 38dvh; overflow: auto; border-radius: 12px; background: var(--raised); font: 400 13px/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .ask-detail.prose { font-family: inherit; font-size: 14px; }
+    .ask-question { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+    .ask-question p { margin: 0; font-weight: 600; }
+    .ask-hint { color: var(--fg-3); font-size: 12.5px; }
+    .ask-option { width: 100%; min-height: 48px; padding: 10px 14px; border: 1px solid var(--line-2); border-radius: 12px; text-align: left; }
+    .ask-option strong { display: block; font-size: 14.5px; font-weight: 550; }
+    .ask-option small { display: block; margin-top: 2px; color: var(--fg-3); font-size: 12.5px; line-height: 1.4; }
+    .ask-option.picked { border-color: var(--accent); background: var(--raised); }
+    .ask-open { width: 100%; min-height: 44px; margin-top: 6px; color: var(--fg-3); font-size: 13.5px; }
+    .approval-overlay.still, .approval-overlay.still .approval-sheet { animation: none; }
+    .approval-pill { position: fixed; z-index: 24; top: calc(var(--safe-top) + 58px); left: 50%; transform: translateX(-50%); min-height: 40px; padding: 8px 16px; border-radius: 999px; background: var(--warn); color: #1a1300; font-size: 13.5px; font-weight: 600; box-shadow: var(--shadow-sheet); white-space: nowrap; }
     .sheet-stack { display: flex; flex-direction: column; gap: 12px; }
     .sheet-row { width: 100%; min-height: 52px; padding: 10px 15px; display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; position: relative; }
     .sheet-row + .sheet-row::before { content: ""; position: absolute; left: 15px; right: 0; top: 0; height: 1px; background: var(--line); }

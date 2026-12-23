@@ -4,7 +4,7 @@ const STATUS = {
   idle: { label: "Ocioso", tone: "muted", attention: false },
   running: { label: "Rodando", tone: "accent", attention: false },
   awaiting_input: { label: "Precisa de você", tone: "warn", attention: true },
-  awaiting_approval: { label: "Aguardando", tone: "warn", attention: true },
+  awaiting_approval: { label: "Pede permissão", tone: "warn", attention: true },
   done: { label: "Concluído", tone: "ok", attention: false },
   error: { label: "Erro", tone: "err", attention: false },
 };

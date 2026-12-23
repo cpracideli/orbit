@@ -1,8 +1,9 @@
-const CACHE = "orbit-remote-shell-v18";
+const CACHE = "orbit-remote-shell-v19";
 const SHELL = [
   "./",
   "./index.html",
   "./app.js",
+  "./approvals.js",
   "./crypto.js",
   "./push.js",
   "./ui.js",
