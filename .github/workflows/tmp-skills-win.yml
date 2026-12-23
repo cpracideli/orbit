@@ -20,5 +20,5 @@ jobs:
       - shell: bash
         env: {PYTHONUTF8: "1"}
         run: |
-          cd tmp-skills; python win.py ../exe/orbit.exe ../out; r=$?
+          cd tmp-skills; r=0; python win.py ../exe/orbit.exe ../out || r=$?
           python -m pip -q install pillow; python shots_win.py ../out; exit $r
