@@ -444,6 +444,10 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     });
     await page.getByText("Executar uma ação de teste?").waitFor();
     assert.match(await page.locator("#terminal-output").textContent(), /remote\$ ready/);
+    // Um toque logo que o pedido aparece não conta: o dedo podia estar indo para outra coisa.
+    await page.locator('[data-approve="approval-1"]').click();
+    assert.ok(!relay.received.some((message) => message.type === "approval_decision"));
+    await page.waitForTimeout(700);
     await page.locator('[data-approve="approval-1"]').click();
     const decision = await relay.waitForMessage("approval_decision");
     assert.equal(decision.id, "approval-1");
@@ -466,6 +470,7 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     await page.getByText("Qual banco?").waitFor();
     await page.locator('[data-action="approvals-later"]').click();
     await page.getByText("1 pedido esperando você").click();
+    await page.waitForTimeout(700);
     await page.getByRole("button", { name: "Postgres" }).click();
     const answer = await relay.waitForMessage("approval_decision", (message) => message.id === "approval-2");
     assert.deepEqual(answer.answers, ["Postgres"]);
@@ -476,7 +481,8 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     relay.sendRemote({ type: "approval_resolved", id: "approval-3" });
     await page.getByText("Outro pedido").waitFor({ state: "detached" });
 
-    assert.ok(relay.received.some((message) => message.type === "hello"));
+    // O computador só manda pedidos a quem avisa que os mostra por inteiro.
+    assert.ok(relay.received.some((message) => message.type === "hello" && message.capabilities?.includes("approvals")));
     assert.ok(relay.received.some((message) => message.type === "list_workspaces"));
     assert.ok(relay.received.some((message) => message.type === "subscribe"));
 

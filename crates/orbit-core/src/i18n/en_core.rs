@@ -190,6 +190,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("você mudou as mesmas linhas: fica como está", "you changed the same lines: left as is"),
     ("não está mais guardado: fica como está", "no longer saved: left as is"),
     ("Escolha de 2 a 5 agentes e escreva a tarefa", "Choose 2 to 5 agents and write the task"),
+    ("fora da área protegida do Claude", "outside Claude's sandbox"),
     ("a worktree ficou em {path}", "the worktree was left at {path}"),
     ("{path} está em uso por outro programa", "{path} is in use by another program"),
 ];

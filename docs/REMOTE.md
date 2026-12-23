@@ -275,6 +275,13 @@ outros lugares o pedido some.
 - No celular, a folha **Precisa de você** mostra a aba, o comando inteiro, o trecho que
   muda ou o plano, com **Permitir** e **Negar**, ou as opções da pergunta. **Depois**
   recolhe a folha num aviso, e o agente continua esperando.
+- Quando o pedido não cabe na tela (mais de 6 mil letras), ela mostra o começo e manda ver o
+  resto na aba, sem **Permitir**. Na lista de agentes do computador, um comando de várias
+  linhas ou uma edição também se permite só depois de abrir.
+- Um clique ou toque logo depois de a lista mudar não conta: o botão pode ser o de outro
+  pedido.
+- Um app do celular antigo, servido por um relay ainda não atualizado, não recebe pedidos: ele
+  só mostraria a primeira linha do comando. O aviso de que o agente espera continua chegando.
 - Um aparelho que conecta depois recebe os pedidos que ainda esperam.
 - Quem entrou por link de compartilhamento não vê nem responde pedidos.
 - Aprovar um plano por aqui volta o Claude ao modo em que ele pergunta antes de editar. O

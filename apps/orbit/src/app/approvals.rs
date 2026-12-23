@@ -17,8 +17,12 @@ use super::*;
 
 /// Opções de uma pergunta que viram botões no cartão; com mais do que isso, abre a aba.
 const MAX_CARD_OPTIONS: usize = 4;
-const MAX_CARD_LINES: usize = 6;
-const MAX_CARD_CHARS: usize = 400;
+/// Altura do pedido no cartão; o que passa disso aparece rolando.
+const CARD_TEXT_HEIGHT: f32 = 150.0;
+/// Linhas que cabem em [`CARD_TEXT_HEIGHT`] e letras de cada uma, por baixo: serve só para
+/// avisar que há mais.
+const CARD_LINES: usize = 8;
+const CARD_LINE_CHARS: usize = 38;
 
 #[derive(Default)]
 pub(super) struct ApprovalState {
@@ -29,34 +33,24 @@ pub(super) struct ApprovalState {
     pub(super) pending: Approvals,
 }
 
-/// Caminho comprido fica com o fim, que é onde está o nome do arquivo.
-fn keep_end(path: &str, max: usize) -> String {
-    let len = path.chars().count();
-    if len <= max {
-        return path.to_string();
-    }
-    let tail: String = path.chars().skip(len + 1 - max).collect();
-    format!("…{tail}")
-}
-
-/// Trecho do pedido que cabe no cartão.
-fn card_excerpt(ask: &agent_hooks::Ask) -> String {
-    let source = if ask.detail.is_empty() {
+/// O pedido por extenso, como o cartão o mostra.
+fn card_text(ask: &agent_hooks::Ask) -> &str {
+    if ask.detail.is_empty() {
         &ask.summary
     } else {
         &ask.detail
-    };
-    let mut lines: Vec<&str> = source.lines().take(MAX_CARD_LINES + 1).collect();
-    let more = lines.len() > MAX_CARD_LINES || source.chars().count() > MAX_CARD_CHARS;
-    lines.truncate(MAX_CARD_LINES);
-    let mut shown: String = lines.join("\n").chars().take(MAX_CARD_CHARS).collect();
-    if more {
-        shown.push('…');
     }
-    shown
 }
 
-/// O arquivo de uma edição: o trecho mostra o que muda, e esta linha, onde.
+/// O texto passa da altura do cartão, e o fim dele só aparece rolando.
+fn needs_scroll(text: &str) -> bool {
+    text.lines()
+        .map(|line| line.chars().count().div_ceil(CARD_LINE_CHARS).max(1))
+        .sum::<usize>()
+        > CARD_LINES
+}
+
+/// O arquivo de uma edição ou o endereço de uma página: o trecho mostra o que muda, e esta linha, onde.
 fn card_subject(ask: &agent_hooks::Ask) -> Option<&str> {
     let repeated = ask.detail.is_empty() || ask.detail.starts_with(&ask.summary);
     (ask.kind == AskKind::Tool && !repeated).then_some(ask.summary.as_str())
@@ -142,7 +136,7 @@ impl OrbitApp {
         for event in events {
             messages.extend(self.apply_hook_event(event));
         }
-        let devices = self.owner_devices();
+        let devices = self.approval_devices();
         Task::batch(messages.iter().flat_map(|message| {
             devices.iter().map(|device| {
                 self.remote
@@ -175,12 +169,12 @@ impl OrbitApp {
         }
     }
 
-    /// Aparelhos conectados que podem ver e responder pedidos: convidados não podem.
-    fn owner_devices(&self) -> Vec<String> {
+    /// Aparelhos conectados que podem ver e responder pedidos: convidados não podem, nem um app
+    /// do celular antigo, que não mostra o pedido inteiro.
+    fn approval_devices(&self) -> Vec<String> {
         self.remote
             .proto
-            .connected_devices()
-            .iter()
+            .approval_devices()
             .filter(|device| self.remote.guest_grant(device).is_none())
             .cloned()
             .collect()
@@ -287,6 +281,14 @@ impl OrbitApp {
         ))
     }
 
+    /// Clique num botão de resposta. Logo depois de a lista mudar, o botão pode ser o de outro
+    /// pedido: esse clique não conta.
+    pub(super) fn click_decision(&mut self, id: AskId, decision: &Decision) {
+        if self.approvals.pending.settled(Instant::now()) {
+            self.decide_ask(id, decision);
+        }
+    }
+
     /// Entrega a resposta ao agente. O pedido some da tela quando o ouvinte confirma.
     pub(super) fn decide_ask(&mut self, id: AskId, decision: &Decision) -> bool {
         self.approvals
@@ -353,17 +355,27 @@ impl OrbitApp {
         .spacing(10)
         .align_y(Alignment::Center);
 
-        let excerpt = text(card_excerpt(ask))
+        let shown = card_text(ask);
+        let excerpt = text(shown)
             .size(theme::type_scale::META)
-            .color(tokens.text_primary);
-        let excerpt: Element<'a, Message> = if ask.kind == AskKind::Tool {
-            container(excerpt.font(crate::terminal::FONT_REGULAR))
-                .padding([8, 10])
+            .color(tokens.text_primary)
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Length::Fill);
+        let scroll = |text| {
+            scrollable(container(text).padding([8, 10]))
                 .width(Length::Fill)
+                .style(theme::subtle_scrollbar)
+        };
+        let excerpt: Element<'a, Message> = if ask.kind == AskKind::Tool {
+            container(scroll(excerpt.font(crate::terminal::FONT_REGULAR)))
+                .width(Length::Fill)
+                .max_height(CARD_TEXT_HEIGHT)
                 .style(theme::settings_section_card)
                 .into()
         } else {
-            excerpt.font(tokens.font_regular()).into()
+            container(scroll(excerpt.font(tokens.font_regular())))
+                .max_height(CARD_TEXT_HEIGHT)
+                .into()
         };
 
         let open = |name: &str| {
@@ -376,15 +388,37 @@ impl OrbitApp {
         let mut body = column![header].spacing(10);
         if let Some(subject) = card_subject(ask) {
             body = body.push(
-                text(keep_end(subject, 56))
+                text(subject)
                     .size(theme::type_scale::META)
                     .font(crate::terminal::FONT_REGULAR)
                     .color(tokens.text_secondary)
-                    .wrapping(Wrapping::None),
+                    .wrapping(Wrapping::WordOrGlyph),
             );
         }
         body = body.push(excerpt);
-        if ask.kind != AskKind::Question {
+        let hint = if ask.cut {
+            Some(tr(
+                "O pedido é maior do que cabe aqui. Veja inteiro na aba.",
+            ))
+        } else {
+            needs_scroll(shown).then(|| tr("Role para ver o pedido inteiro."))
+        };
+        body = body.push_maybe(hint.map(|hint| label(hint.to_string()).color(tokens.warning)));
+        if ask.cut && ask.kind != AskKind::Question {
+            // Ninguém permite o que não viu.
+            body = body.push(
+                row![
+                    button(label(tr("Negar").to_string()))
+                        .padding([5, 12])
+                        .style(theme::secondary_button)
+                        .on_press(decide(Decision::Deny(None))),
+                    horizontal_space(),
+                    open(tr("Responder na aba")),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        } else if ask.kind != AskKind::Question {
             let allow = if ask.kind == AskKind::Plan {
                 tr("Aprovar")
             } else {
@@ -456,30 +490,28 @@ mod tests {
     }
 
     #[test]
-    fn the_card_shows_only_the_start_of_a_long_request() {
-        assert_eq!(
-            card_excerpt(&ask("Bash", json!({"command": "npm test"}))),
-            "npm test"
-        );
-        let long = (1..=20).map(|n| n.to_string()).collect::<Vec<_>>();
-        let shown = card_excerpt(&ask("Bash", json!({"command": long.join("\n")})));
-        assert_eq!(shown, "1\n2\n3\n4\n5\n6…");
-        let wide = card_excerpt(&ask("Bash", json!({"command": "x".repeat(1_000)})));
-        assert_eq!(wide.chars().count(), MAX_CARD_CHARS + 1);
+    fn the_card_has_the_whole_request_and_says_when_it_scrolls() {
+        let short = ask("Bash", json!({"command": "npm test"}));
+        assert_eq!(card_text(&short), "npm test");
+        assert!(!needs_scroll(card_text(&short)));
+        // A última linha é a que importa, e ela está lá.
+        let lines = (1..=20).map(|n| n.to_string()).collect::<Vec<_>>();
+        let long = ask("Bash", json!({"command": lines.join("\n")}));
+        assert!(card_text(&long).ends_with("\n20") && !long.cut);
+        assert!(needs_scroll(card_text(&long)));
+        assert!(needs_scroll(&"x".repeat(1_000)));
     }
 
     #[test]
     fn an_edit_says_which_file_and_a_command_is_not_repeated() {
         let edit = ask("Write", json!({"file_path": "/tmp/a.txt", "content": "oi"}));
         assert_eq!(card_subject(&edit), Some("/tmp/a.txt"));
-        assert_eq!(card_excerpt(&edit), "+ oi");
+        assert_eq!(card_text(&edit), "+ oi");
         assert_eq!(
             card_subject(&ask("Bash", json!({"command": "ls\npwd"}))),
             None
         );
         assert_eq!(card_subject(&ask("WebSearch", json!({"query": "x"}))), None);
-        assert_eq!(keep_end("curto", 10), "curto");
-        assert_eq!(keep_end("/um/caminho/longo/arquivo.rs", 11), "…arquivo.rs");
     }
 
     #[test]
