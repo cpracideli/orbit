@@ -28,6 +28,6 @@ jobs:
           npm i -g --silent @anthropic-ai/claude-code; claude --version
           chmod +x exe/*; for f in exe/orbit?*; do [ -f "$f" ] && mv "$f" exe/orbit; done; ls -la exe; cd tmp-visual
           export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg TEMA=${{ matrix.tema }}
-          timeout -k 3 420 xvfb-run -a -s "-screen 0 $([ ${{ matrix.script }} = dia.py ] && echo 1600x1000 || echo 1280x800)x24" python3 ${{ matrix.script }} 2>&1 | tee /tmp/run.txt || true
+          timeout -k 3 420 xvfb-run -a -s "-screen 0 1600x1000x24" python3 ${{ matrix.script }} 2>&1 | tee /tmp/run.txt || true
           cd /tmp/out; tail -20 orbit.log; mkdir -p small; mogrify -path small -quality 80 -format jpg *.png
           for f in small/*.jpg; do echo "@@BEGIN $(basename $f)"; base64 -w 3000 $f; echo "@@END"; done
