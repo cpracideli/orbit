@@ -362,7 +362,8 @@ mod tests {
         ];
         tracker.feed_at(&mut emu, redraw(&rows).as_bytes(), at(1));
         assert_eq!(
-            seen(&emu, &tracker)[1..],
+            // The first `dir` is gone from the screen, and lets go of the grid.
+            seen(&emu, &tracker),
             [block("cargo test", &["ok"]), block("dir", &["a", "b"])]
         );
         assert_eq!(
