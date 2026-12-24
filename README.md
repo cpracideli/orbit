@@ -296,6 +296,7 @@ Pair your phone or another computer with a QR code or link and keep working away
 
 - **Notifications that say why**: your phone tells you which agent stopped and what it needs. The text is end-to-end encrypted, goes straight from your computer, and tapping it opens the tab.
 - **Your agents' queue on your phone**: see what is running and what comes next, add a request, pause and resume. On an Orbit Server the queue keeps going with your computer off.
+- **Chat with your agents on your phone**: agent tabs open the conversation as messages, with what the agent did summed up in one line and the permission request right below. The terminal is one tap away. Works with Claude Code, Codex and Gemini. See [docs/REMOTE.md](docs/REMOTE.md).
 - **A terminal that fits your phone**: opening a tab on your phone resizes it to the phone's columns and rows, and it goes back to the computer's size when you leave or use it there again. See [docs/REMOTE.md](docs/REMOTE.md).
 - **Review from your phone**: tap a line of a diff to comment on it, see the checks of each pull request and ask the agent for a fix.
 - **Show it instead of describing it**: attach photos and files from your phone or browser to any agent or terminal. Claude Code receives photos as images.
