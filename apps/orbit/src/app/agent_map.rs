@@ -139,7 +139,7 @@ impl Section {
 }
 
 /// A resposta do agente em texto corrido: sem as marcas do Markdown, que aqui seriam ruído.
-fn plain_answer(answer: &str) -> String {
+pub(super) fn plain_answer(answer: &str, limit: usize) -> String {
     let mut out = String::new();
     let mut code = false;
     for line in answer.lines() {
@@ -162,12 +162,12 @@ fn plain_answer(answer: &str) -> String {
             out.push(' ');
         }
         out.push_str(&line);
-        if out.chars().count() > ANSWER_CHARS {
+        if out.chars().count() > limit {
             break;
         }
     }
-    if out.chars().count() > ANSWER_CHARS {
-        let cut: String = out.chars().take(ANSWER_CHARS - 1).collect();
+    if out.chars().count() > limit {
+        let cut: String = out.chars().take(limit - 1).collect();
         return format!("{}…", cut.trim_end());
     }
     out
@@ -205,11 +205,11 @@ impl OrbitApp {
         self.remote_tabs.active.is_none() && self.tool_tab_active(ToolTabKind::AgentMap)
     }
 
-    /// Abre a aba da Órbita, ou a traz para a frente.
-    pub(super) fn open_agent_map(&mut self) -> Task<Message> {
+    /// Abre uma aba que fala de todos os projetos. Ela é uma só: a que ficou aberta em outro sai
+    /// de lá.
+    pub(super) fn open_shared_tool_tab(&mut self, kind: ToolTabKind) {
         self.agent_inbox_open = false;
         self.remote_tabs.active = None;
-        // Ela é uma só para todos os projetos: a que ficou aberta em outro sai de lá.
         let active = self.active_workspace;
         for (_, tabs) in self
             .workspace_tabs
@@ -219,13 +219,18 @@ impl OrbitApp {
             let old = tabs
                 .tabs()
                 .iter()
-                .find(|t| t.tool_kind() == Some(ToolTabKind::AgentMap))
+                .find(|t| t.tool_kind() == Some(kind))
                 .map(|t| t.id);
             if let Some(old) = old {
                 tabs.close_tab(old);
             }
         }
-        self.open_tool_tab(ToolTabKind::AgentMap);
+        self.open_tool_tab(kind);
+    }
+
+    /// Abre a aba da Órbita, ou a traz para a frente.
+    pub(super) fn open_agent_map(&mut self) -> Task<Message> {
+        self.open_shared_tool_tab(ToolTabKind::AgentMap);
         // Os botões de resposta acabaram de aparecer: um clique que já vinha não vale.
         self.approvals.pending.moved();
         self.sync_terminal_focus();
@@ -598,7 +603,7 @@ impl OrbitApp {
     }
 
     /// Gasto da aba, só para quem paga por uso: na assinatura o valor não é cobrado.
-    fn map_cost(&self, sid: SessionId) -> Option<f64> {
+    pub(super) fn map_cost(&self, sid: SessionId) -> Option<f64> {
         let agent = self.session_ref(sid)?.agent_kind?;
         let billing = self
             .session_billing
@@ -730,7 +735,7 @@ impl OrbitApp {
                     .approvals
                     .pending
                     .detail_of(sid, NoticeKind::Finished)
-                    .map(plain_answer)
+                    .map(|answer| plain_answer(answer, ANSWER_CHARS))
                     .filter(|a| !a.is_empty());
                 body = body.push(
                     row![
@@ -915,11 +920,11 @@ mod tests {
     fn an_answer_loses_its_markdown_and_its_code() {
         let answer = "## Pronto\n\n- **O total** soma por `cliente`.\n\n```rust\nfn x() {}\n```\nFalta o CI.";
         assert_eq!(
-            plain_answer(answer),
+            plain_answer(answer, ANSWER_CHARS),
             "Pronto O total soma por cliente. Falta o CI."
         );
-        assert_eq!(plain_answer(""), "");
-        let long = plain_answer(&"palavra ".repeat(200));
+        assert_eq!(plain_answer("", ANSWER_CHARS), "");
+        let long = plain_answer(&"palavra ".repeat(200), ANSWER_CHARS);
         assert!(long.chars().count() <= ANSWER_CHARS && long.ends_with('…'));
     }
 

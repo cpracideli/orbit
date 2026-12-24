@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.88.0] - 2026-12-23
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- **Órbita**: uma aba com os agentes de todos os projetos abertos, em um mapa e em cartões para responder pedidos, ver o que cada um faz e mandar um novo pedido (`Ctrl+Shift+Y`). Detalhes em [docs/AGENT-MAP.md](docs/AGENT-MAP.md).
+- **Conversas antigas no celular**: procurar e continuar conversas do Claude Code, Codex, Gemini e Antigravity, no computador ou no Orbit Server.
+- **Modelo e worktree no celular**: escolher o modelo ao abrir um agente e, no computador, abrir em uma worktree própria.
+
 ## [0.87.0] - 2026-12-23
 
 Para as novidades do celular, atualize também o relay (`orbit-relay`).

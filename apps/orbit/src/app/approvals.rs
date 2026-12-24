@@ -107,7 +107,7 @@ fn line_text(ask: &agent_hooks::Ask) -> String {
 }
 
 /// Opções que o cartão mostra como botões: só quando uma escolha responde ao pedido inteiro.
-fn card_options(ask: &agent_hooks::Ask) -> Option<&[agent_hooks::AskOption]> {
+pub(super) fn card_options(ask: &agent_hooks::Ask) -> Option<&[agent_hooks::AskOption]> {
     match ask.questions.as_slice() {
         [one]
             if !one.multi_select
@@ -247,6 +247,7 @@ impl OrbitApp {
                 self.queue_finished(session);
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, WaitReason::Finished, message.as_deref());
+                self.note_done(session, message.as_deref(), false);
                 self.approvals.pending.finished(session, message);
                 None
             }
@@ -256,6 +257,7 @@ impl OrbitApp {
                 self.queue_failed(session, message.as_deref());
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, WaitReason::Quiet, message.as_deref());
+                self.note_done(session, message.as_deref(), true);
                 None
             }
             HookEvent::Asked { id, session, ask } => {

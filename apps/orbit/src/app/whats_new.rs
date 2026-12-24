@@ -8,7 +8,7 @@ use super::*;
 use iced::widget::{column, row};
 
 /// Edição atual da lista. Vai para o `state.json` quando a pessoa fecha a tela.
-pub(super) const EDITION: u32 = 2;
+pub(super) const EDITION: u32 = 3;
 /// Itens de uma vez: mais do que isso ninguém lê.
 const LIMIT: usize = 6;
 const CARD_WIDTH: f32 = 560.0;
@@ -22,6 +22,13 @@ struct Item {
 }
 
 const ITEMS: &[Item] = &[
+    Item {
+        edition: 3,
+        icon: Icon::History,
+        title: "Enquanto você estava fora",
+        text: "Quem espera você, o que terminou e o gasto, quando você volta depois de 15 minutos.",
+        command: Command::OpenAwaySummary,
+    },
     Item {
         edition: 2,
         icon: Icon::Orbit,
