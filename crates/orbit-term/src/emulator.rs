@@ -723,6 +723,24 @@ impl TerminalEmulator {
         false
     }
 
+    /// Text of the row `abs_line`, and whether the line goes on in the next one.
+    pub(crate) fn row_text(&self, abs_line: i64) -> Option<(String, bool)> {
+        let grid = self.term.grid();
+        let row = &grid[self.abs_line_to_grid_line(abs_line)?];
+        let spacers = CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER;
+        let last = Column(grid.columns().checked_sub(1)?);
+        let wrapped = row[last].flags.contains(CellFlags::WRAPLINE);
+        let mut text: String = row[..]
+            .iter()
+            .filter(|cell| !cell.flags.intersects(spacers))
+            .map(|cell| cell.c)
+            .collect();
+        if !wrapped {
+            text.truncate(text.trim_end().len());
+        }
+        Some((text, wrapped))
+    }
+
     /// Extract clean text from `[start_abs, end_abs_exclusive)` in the terminal grid/scrollback,
     /// joining soft-wrapped rows (`CellFlags::WRAPLINE`).
     ///

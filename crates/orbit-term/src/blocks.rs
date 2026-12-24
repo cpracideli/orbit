@@ -9,6 +9,8 @@ use alacritty_terminal::grid::Dimensions;
 use crate::emulator::{TermEvent, TerminalEmulator};
 use crate::reflow::GridPos;
 
+mod realign;
+
 const MAX_TRACKED_BLOCKS: usize = 500;
 
 /// Result of feeding raw PTY bytes through [`BlockTracker`] and [`TerminalEmulator`] together.
@@ -41,6 +43,7 @@ pub struct BlockTracker {
     open_ends: HashMap<BlockId, usize>,
     /// Blocks whose last line was drawn over by the prompt after a resize.
     overwritten: HashSet<BlockId>,
+    realign: realign::Realign,
 }
 
 /// Progress reported by the running command through `OSC 9 ; 4`.
@@ -74,6 +77,7 @@ impl BlockTracker {
             progress: None,
             open_ends: HashMap::new(),
             overwritten: HashSet::new(),
+            realign: realign::Realign::default(),
         }
     }
 
@@ -199,6 +203,7 @@ impl BlockTracker {
             emulator.clear_archive();
         }
         result.blocks_changed |= cleared;
+        result.blocks_changed |= self.realign(emulator, now);
         result
     }
 
@@ -272,6 +277,17 @@ impl BlockTracker {
         rows: u16,
         extra: &[GridPos],
     ) -> Option<Vec<Option<GridPos>>> {
+        self.resize_at(emulator, cols, rows, extra, Utc::now())
+    }
+
+    fn resize_at(
+        &mut self,
+        emulator: &mut TerminalEmulator,
+        cols: u16,
+        rows: u16,
+        extra: &[GridPos],
+        now: DateTime<Utc>,
+    ) -> Option<Vec<Option<GridPos>>> {
         let mut points = extra.to_vec();
         // Coluna do prompt que começa logo depois de uma saída sem quebra no fim; zero nos outros.
         let mut shared = None;
@@ -301,6 +317,7 @@ impl BlockTracker {
         points.extend(self.pending_command_start);
 
         let placed = emulator.resize_keeping(cols, rows, &points)?;
+        self.note_resize(now);
         let (extra, anchors) = placed.split_at(extra.len());
         let mut anchors = anchors.iter().copied();
         // Uma resposta por ponto pedido, na mesma ordem; `lost` quando o texto saiu da grade.
@@ -439,6 +456,7 @@ impl BlockTracker {
                     finished = true;
                 }
                 self.pending_prompt_start_line = Some(emulator.cursor_abs_line());
+                self.note_prompt_start(emulator);
                 self.pending_command_start = None;
                 self.pending_command_text = None;
                 (changed, finished, None)
@@ -449,6 +467,7 @@ impl BlockTracker {
                 }
                 self.pending_command_start =
                     Some((emulator.cursor_abs_line(), emulator.cursor_column()));
+                self.note_prompt(emulator);
                 (false, false, None)
             }
             Osc133Event::CommandLine(cmd) => {
@@ -516,6 +535,7 @@ impl BlockTracker {
                 block.output_start_col = cur_col;
 
                 self.push_block(block);
+                self.note_command(emulator);
                 (true, finished, None)
             }
             Osc133Event::CommandFinished {
