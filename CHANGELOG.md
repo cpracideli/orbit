@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Editar a imagem de fundo no `config.toml` com o Orbit aberto passa a valer na hora, sem reiniciar (correção de @GabrielMachado20160609).
+
 ## [0.91.0] - 2026-12-24
 
 Para as novidades do celular, atualize também o relay (`orbit-relay`).
