@@ -119,6 +119,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Skills and agents**: one screen with the skills, subagents, commands and instructions that Claude Code, Codex, Gemini and Antigravity read from your project and home folder, to create, edit and trash them, also from your phone. MCP servers and hooks are view only. See [docs/LIBRARY.md](docs/LIBRARY.md).
 - **Ready-to-run worktrees**: a new worktree gets your local files (`.env` and friends) and runs the setup command you choose for the project. One screen shows the pull request and checks of each worktree and cleans it up, and Orbit tells you when the checks finish. See [docs/WORKTREES.md](docs/WORKTREES.md).
 - **Spend warning**: set an amount in dollars and Orbit warns before an agent tab goes over it. See [docs/COSTS.md](docs/COSTS.md).
+- **While you were away**: coming back after a while, one screen shows the agents waiting for you, what finished and what it cost. See [docs/AWAY-SUMMARY.md](docs/AWAY-SUMMARY.md).
 - **Live run flow** (`Ctrl+Shift+L`) for Claude tabs: the request, its tools, subagents and reply as a tree you can zoom, filter and open step by step, read live from the local transcript.
 - **Timeline view** of the same run, so the slow step stands out.
 - **Model orchestrator**: AUTO mode splits a task into subtasks that run up to three at a time in isolated worktrees, with an optional advisor that reviews the plan.
@@ -148,6 +149,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 
 - Full VT/ANSI emulation, truecolor, Kitty keyboard protocol and interactive TUIs such as `vim`, `htop` and agent CLIs.
 - Shell integration for **Bash, Zsh, fish and PowerShell** turns each command into a block with folder, duration and exit code.
+- **Output cards**: test runs (`cargo test`, pytest, Jest, Vitest) and JSON answers show up as a card below the command. Open the failing line, run only what failed or send the failures to the agent named on the button. See [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
 - Block actions: copy command or output, rerun, filter the output live, bookmark, and "fix with agent" on failures.
 - Quick Select (`Ctrl+Shift+Space`) to copy hashes, paths, URLs and IDs from the screen with two keystrokes.
 - Safety guards: paste confirmation, close confirmation for running commands, and secrets hidden on screen and in copies.

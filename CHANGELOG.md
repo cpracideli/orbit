@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-23
+
+### Added
+- **Cartões na saída**: testes (`cargo test`, pytest, Jest e Vitest) aparecem com quantos passaram e falharam, o arquivo de cada falha, e botões para mandar as falhas ao agente ou rodar só o que falhou; respostas JSON viram tabela. Detalhes em [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
+- **Enquanto você estava fora**: um resumo na volta com quem espera você, o que terminou e o gasto. Detalhes em [docs/AWAY-SUMMARY.md](docs/AWAY-SUMMARY.md).
+
 ## [0.88.0] - 2026-12-23
 
 Para as novidades do celular, atualize também o relay (`orbit-relay`).
