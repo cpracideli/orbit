@@ -172,6 +172,7 @@ fn main() -> iced::Result {
                 app.flush_remote_tabs(),
                 app.sync_window_alpha(),
                 app.prune_orphans(),
+                app.apply_released_sizes(),
             ]);
             app.sync_embedded_browser();
             app.track_tab_mru();
