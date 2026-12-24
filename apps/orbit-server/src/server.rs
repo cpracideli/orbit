@@ -1331,6 +1331,7 @@ pub async fn run_server(
     });
 
     info!(
+        version = env!("CARGO_PKG_VERSION"),
         server_name = %core.config.server_name,
         relay_url = %core.config.relay_url,
         desktop_id = %core.identity.id(),
@@ -1340,7 +1341,8 @@ pub async fn run_server(
     core.access_log.record(
         "start",
         &format!(
-            "server={} desktop_id={}",
+            "version={} server={} desktop_id={}",
+            env!("CARGO_PKG_VERSION"),
             core.config.server_name,
             core.identity.id()
         ),
