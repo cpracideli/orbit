@@ -605,12 +605,28 @@ impl RuntimeCore {
         self.dirty = true;
     }
 
+    /// Um aparelho saiu: a sessao volta ao tamanho do que ainda a mostra. Sem nenhum, fica como
+    /// esta, porque aqui nao ha tela propria.
+    fn apply_released_sizes(&mut self, outbound: &mut Vec<(String, RemoteMessage)>) {
+        for (session_id, size) in self.proto.sizes.take_changed() {
+            let id = session_id.parse().ok().filter(|id| self.host.contains(*id));
+            let (Some(id), Some((cols, rows))) = (id, size) else {
+                continue;
+            };
+            match (ServerBackend { core: self }).resize(id, cols, rows) {
+                Ok(()) => outbound.extend(self.proto.notify_resize("", &session_id, (cols, rows))),
+                Err(err) => warn!(%err, "falha ao devolver o tamanho da sessao"),
+            }
+        }
+    }
+
     fn drain_ptys(&mut self) -> (Vec<(String, RemoteMessage)>, Vec<PushReason>) {
         let now = Utc::now();
         self.flush_due_input(Instant::now());
         let mut ended_shells = Vec::new();
         let mut outbound = Vec::new();
         let mut pushes = Vec::new();
+        self.apply_released_sizes(&mut outbound);
         for (sid, events) in self.host.drain() {
             let sid_str = sid.to_string();
             for event in events {
@@ -720,6 +736,7 @@ impl HostBackend for ServerBackend<'_> {
             capabilities::SERVER.to_string(),
             capabilities::PUSH.to_string(),
             capabilities::RESIZE.to_string(),
+            capabilities::RELEASE_SIZE.to_string(),
             capabilities::OPEN_SHELL.to_string(),
             capabilities::CLOSE_SESSION.to_string(),
             capabilities::CREATE_WORKSPACE.to_string(),
@@ -1331,6 +1348,7 @@ pub async fn run_server(
     });
 
     info!(
+        version = env!("CARGO_PKG_VERSION"),
         server_name = %core.config.server_name,
         relay_url = %core.config.relay_url,
         desktop_id = %core.identity.id(),
@@ -1340,7 +1358,8 @@ pub async fn run_server(
     core.access_log.record(
         "start",
         &format!(
-            "server={} desktop_id={}",
+            "version={} server={} desktop_id={}",
+            env!("CARGO_PKG_VERSION"),
             core.config.server_name,
             core.identity.id()
         ),

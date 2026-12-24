@@ -50,6 +50,8 @@ pub mod capabilities {
     pub const SERVER: &str = "server";
     /// Host accepts [`super::RemoteMessage::Resize`] from clients.
     pub const RESIZE: &str = "resize";
+    /// Host gives a session its own size back on [`super::RemoteMessage::ReleaseSize`].
+    pub const RELEASE_SIZE: &str = "release_size";
     /// Host accepts [`super::RemoteMessage::OpenShell`].
     pub const OPEN_SHELL: &str = "open_shell";
     /// Host accepts [`super::RemoteMessage::CloseSession`].
@@ -722,6 +724,9 @@ pub enum RemoteMessage {
         cols: u16,
         rows: u16,
     },
+    /// The device that sent [`RemoteMessage::Resize`] no longer shows the session (capability
+    /// `release_size`): it goes back to the size of the host, or of another device showing it.
+    ReleaseSize { session_id: String },
     /// Request opening a new shell session in a workspace with an optional initial size (v2).
     OpenShell {
         workspace_id: String,
@@ -3007,6 +3012,9 @@ mod tests {
                 session_id: "sess-1".to_string(),
                 cols: 120,
                 rows: 40,
+            },
+            RemoteMessage::ReleaseSize {
+                session_id: "sess-1".to_string(),
             },
             RemoteMessage::OpenShell {
                 workspace_id: "ws-1".to_string(),

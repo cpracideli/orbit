@@ -1580,6 +1580,146 @@ test("new output waits while the person selects text in the terminal", { timeout
   }
 });
 
+test("the phone fits the terminal to its screen and gives the size back", { timeout: 60000 }, async () => {
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  const relay = new MockRelay();
+  relay.capabilities = ["resize", "release_size"];
+  relay.sessions = [
+    { id: "session-1", title: "Claude Code", kind: "agent", status: "awaiting_input" },
+    { id: "session-2", title: "Shell 2", kind: "shell", status: "idle" },
+  ];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    const sent = (from) => relay.received.slice(from).filter((m) => ["resize", "subscribe", "release_size", "input"].includes(m.type)).map((m) => m.type);
+    const settle = () => page.waitForTimeout(500);
+
+    // O tamanho vai antes, para a tela já chegar na largura do celular.
+    let mark = relay.received.length;
+    await page.locator('[data-session="session-1"]').click();
+    await relay.waitForMessage("subscribe", (m) => m.session_id === "session-1");
+    assert.deepEqual(sent(mark), ["resize", "subscribe"]);
+    const size = relay.received.find((m) => m.type === "resize");
+    assert.equal(size.session_id, "session-1");
+    assert.ok(size.cols >= 35 && size.cols <= 60, `${size.cols} colunas`);
+    assert.ok(size.rows >= 20 && size.rows <= 60, `${size.rows} linhas`);
+
+    let seq = 0;
+    const print = (data) => relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: ++seq, data });
+    const report = ({ cols, rows }) => `\u001b[8;${rows};${cols}t`;
+    const ruler = "0123456789".repeat(10).slice(0, size.cols);
+    const screen = [
+      ruler, "", "> Corrige o teste que falha no parser", "", "● Read(parser.rs)", "● Bash(cargo test)", "  1 falha: trailing_space", "",
+      "● O teste esperava a linha sem espaço", "  no fim. Ajustei o parser.rs para", "  aparar o texto antes de comparar.", "",
+      "Bash: git push origin fix/parser", "Do you want to proceed?", "❯ 1. Yes", "  2. Yes, and don't ask again", "  3. No",
+    ];
+    print(report(size) + screen.join("\r\n"));
+    const output = page.locator("#terminal-output");
+    await output.getByText("Do you want to proceed?").waitFor();
+    // Uma linha com todas as colunas cabe numa linha só, e nada passa da tela.
+    const layout = await page.evaluate((text) => {
+      const node = document.querySelector("#terminal-output .block-out, #terminal-output .block-cmd").firstChild;
+      const range = document.createRange();
+      range.setStart(node, node.data.indexOf(text));
+      range.setEnd(node, node.data.indexOf(text) + text.length);
+      return { lines: range.getClientRects().length, wide: document.documentElement.scrollWidth, view: window.innerWidth };
+    }, ruler);
+    assert.equal(layout.lines, 1);
+    assert.ok(layout.wide <= layout.view);
+
+    // As teclas que respondem a um agente aparecem todas, sem rolar.
+    for (const key of ["Esc", "Tab", "←", "↑", "↓", "→", "Enter"]) {
+      const box = await page.locator(`[data-key="${key}"]`).boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, key);
+      assert.ok(box.width >= 40 && box.height >= 40, key);
+    }
+    if (shots) await page.screenshot({ path: join(shots, "pr1-terminal-ajustado-390x844.png") });
+
+    // O teclado do celular tira linhas por um momento: nada muda.
+    mark = relay.received.length;
+    await page.setViewportSize({ width: 390, height: 500 });
+    await settle();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle();
+    assert.deepEqual(sent(mark), []);
+
+    // Alguém usou a aba no computador; ela volta ao tamanho do celular quando ele é usado.
+    print(report({ cols: 115, rows: 36 }));
+    await settle();
+    assert.deepEqual(sent(mark), []);
+    await page.locator('[data-key="Enter"]').click();
+    await relay.waitForMessage("input", (m) => m.data === "\r");
+    assert.deepEqual(sent(mark), ["resize", "subscribe", "input"]);
+    // O que ainda vinha da tela antiga não se mistura com a nova.
+    print("sobra da tela antiga");
+    seq = 0;
+    print(`${report(size)}tela nova`);
+    await output.getByText("tela nova").waitFor();
+    assert.doesNotMatch(await output.textContent(), /sobra|proceed/);
+
+    // De lado: outra largura.
+    mark = relay.received.length;
+    await page.setViewportSize({ width: 844, height: 390 });
+    await settle();
+    assert.deepEqual(sent(mark), ["resize", "subscribe"]);
+    assert.ok(relay.received.findLast((m) => m.type === "resize").cols > size.cols * 1.8);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle();
+
+    // Sair do terminal devolve o tamanho, uma vez só.
+    mark = relay.received.length;
+    await page.locator(".term-head [data-screen]").click();
+    await relay.waitForMessage("release_size", (m) => m.session_id === "session-1");
+    await page.locator('[data-session="session-2"]').click();
+    await settle();
+    assert.deepEqual(sent(mark), ["release_size", "resize", "subscribe"]);
+
+    // Guardar o celular também; quando ele volta, a tela dele também volta.
+    mark = relay.received.length;
+    const visibility = (value) => page.evaluate((to) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => to });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+    await visibility("hidden");
+    await visibility("visible");
+    await settle();
+    assert.deepEqual(sent(mark), ["release_size", "resize", "subscribe"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("an older computer, without resize, keeps its size", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue"];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+    await relay.waitForMessage("subscribe", (m) => m.session_id === "session-1");
+    await page.locator('[data-key="Enter"]').click();
+    await page.locator(".term-head [data-screen]").click();
+    await page.waitForTimeout(400);
+    assert.ok(!relay.received.some((m) => m.type === "resize" || m.type === "release_size"));
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
 test("a computer without the queue shows no queue", { timeout: 60000 }, async () => {
   const relay = new MockRelay();
   relay.capabilities = ["uploads"];

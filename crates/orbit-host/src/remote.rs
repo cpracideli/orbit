@@ -20,6 +20,7 @@ use orbit_core::{AgentKind, SessionId, Workspace, WorkspaceId};
 
 use crate::approvals;
 
+use crate::sizes::SizeClaims;
 use crate::uploads::{Chunk, Uploads};
 
 /// Tamanho maximo de entrada de teclado enviada por um aparelho remoto (64 KiB).
@@ -179,6 +180,8 @@ pub fn terminal_output(session_id: &str, seq: u64, data: String, is_base64: bool
 pub struct RemoteProtocolState {
     output_windows: HashMap<(String, String), CreditWindow>,
     output_sizes: HashMap<(String, String), (u16, u16)>,
+    /// Aparelhos que ajustaram uma sessao a tela deles. O host aplica `take_changed`.
+    pub sizes: SizeClaims,
     reported_agent_status: HashMap<String, AgentReport>,
     connected: BTreeSet<String>,
     /// Aparelhos cujo app mostra os pedidos dos agentes por inteiro (`capabilities::APPROVALS`).
@@ -205,6 +208,7 @@ impl RemoteProtocolState {
         self.connected.remove(device_id);
         self.shows_approvals.remove(device_id);
         self.queue_seen.remove(device_id);
+        self.sizes.release_device(device_id);
         self.output_windows
             .retain(|(subscribed_device, _), _| subscribed_device != device_id);
         self.output_sizes
@@ -215,6 +219,7 @@ impl RemoteProtocolState {
         self.connected.clear();
         self.shows_approvals.clear();
         self.queue_seen.clear();
+        self.sizes.release_all();
         self.output_windows.clear();
         self.output_sizes.clear();
     }
@@ -348,6 +353,7 @@ impl RemoteProtocolState {
     }
 
     /// Notifica outros assinantes de `session_id` sobre mudanca de tamanho (CSI 8 ; rows ; cols t).
+    /// `origin_device` ja sabe, porque foi ele que pediu; vazio avisa todos.
     pub fn notify_resize(
         &mut self,
         origin_device: &str,
@@ -379,6 +385,7 @@ impl RemoteProtocolState {
         self.output_windows.retain(|(_, sid), _| sid != session_id);
         self.output_sizes.retain(|(_, sid), _| sid != session_id);
         self.reported_agent_status.remove(session_id);
+        self.sizes.forget(session_id);
     }
 
     /// Gera mensagens `AgentStatus` apenas quando o status ou o nome muda, filtrando aparelhos por `may_see`.
@@ -1019,11 +1026,14 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                 )]);
             };
             match backend.resize(id, cols, rows) {
-                Ok(()) => DispatchOutcome::Handled(proto.notify_resize(
-                    device_id,
-                    &session_id,
-                    (cols, rows),
-                )),
+                Ok(()) => {
+                    proto.sizes.claim(&session_id, device_id, (cols, rows));
+                    DispatchOutcome::Handled(proto.notify_resize(
+                        device_id,
+                        &session_id,
+                        (cols, rows),
+                    ))
+                }
                 Err(message) => DispatchOutcome::Handled(vec![(
                     device_id.to_string(),
                     RemoteMessage::Error {
@@ -1032,6 +1042,10 @@ pub fn dispatch_or_passthrough<B: HostBackend>(
                     },
                 )]),
             }
+        }
+        RemoteMessage::ReleaseSize { session_id } => {
+            proto.sizes.release(&session_id, device_id);
+            DispatchOutcome::Handled(Vec::new())
         }
         RemoteMessage::OpenShell {
             workspace_id,
@@ -2240,6 +2254,35 @@ mod tests {
         assert_eq!(srv.resized, vec![(srv.sess_id, 132, 42)]);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].0, "dev-2");
+
+        // dev-2 fits it to its screen, then dev-1 asks for its size again.
+        let resize = |cols, rows| RemoteMessage::Resize {
+            session_id: sid.clone(),
+            cols,
+            rows,
+        };
+        dispatch(&mut srv, &mut proto, "dev-2", None, resize(46, 38));
+        let out = dispatch(&mut srv, &mut proto, "dev-1", None, resize(132, 42));
+        assert_eq!(srv.resized.last(), Some(&(srv.sess_id, 132, 42)));
+        assert!(matches!(out.as_slice(), [(device, _)] if device == "dev-2"));
+
+        // dev-1 leaves: the size of dev-2 is due. A guest can neither resize nor release.
+        let release = RemoteMessage::ReleaseSize {
+            session_id: sid.clone(),
+        };
+        for message in [resize(60, 20), release.clone()] {
+            let out = dispatch(&mut srv, &mut proto, "dev-2", Some(&sid), message);
+            assert!(matches!(
+                out.as_slice(),
+                [(_, RemoteMessage::Error { code, .. })] if code == error_codes::READ_ONLY
+            ));
+        }
+        assert!(proto.sizes.take_changed().is_empty());
+        assert!(dispatch(&mut srv, &mut proto, "dev-1", None, release).is_empty());
+        assert_eq!(proto.sizes.take_changed(), [(sid.clone(), Some((46, 38)))]);
+        proto.device_disconnected("dev-2");
+        assert_eq!(proto.sizes.take_changed(), [(sid.clone(), None)]);
+        proto.device_connected("dev-2".into());
 
         // Out-of-range resize fails.
         let out = dispatch(

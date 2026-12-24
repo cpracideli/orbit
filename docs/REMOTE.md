@@ -441,6 +441,26 @@ chave continua no fragmento (`#`), que nunca vai ao relay.
 - Só existe uma oferta de pareamento por vez: pedir um link cancela um QR
   aberto, e o contrário também.
 
+### Tamanho do terminal no celular
+
+Um terminal tem um tamanho só, no computador. Ao abrir uma aba, o celular pede o que cabe na tela
+dele, e o agente ou o shell redesenha naquela largura.
+
+- **Volta ao tamanho do computador** quando você sai da aba no celular, troca de aba, guarda o
+  aparelho ou perde a conexão, e também quando você usa a aba no computador: digitar, clicar, rolar,
+  trocar para ela ou voltar à janela do Orbit.
+- **Com vários aparelhos**, vale o último que abriu ou usou a aba. Quando ele sai, volta o tamanho do
+  aparelho anterior.
+- **O teclado do celular** cobre linhas, mas não muda o tamanho. Girar o aparelho ou mudar a fonte muda.
+- **Convidados** de um link de compartilhamento veem a aba no tamanho em que ela está.
+- No Orbit Server não há janela própria: sem outro aparelho na aba, ela fica no último tamanho.
+
+No protocolo, o host anuncia as capabilities `resize` e `release_size`. O aparelho manda `resize`
+(20 a 500 colunas, 5 a 200 linhas) antes de `subscribe`, para a tela já chegar na largura certa, e
+`release_size` ao sair. Quem mais acompanha a aba recebe o tamanho novo na própria saída
+(`CSI 8 ; linhas ; colunas t`). Um host sem `resize` continua como antes, com a tela na largura do
+computador.
+
 ### Fotos e arquivos pelo celular
 
 O clipe ao lado do campo de mensagem, na aba de um terminal ou agente, abre a câmera, a galeria

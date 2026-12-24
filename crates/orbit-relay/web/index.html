@@ -688,6 +688,7 @@
     .key-strip { display: flex; gap: 6px; margin-bottom: 8px; overflow-x: auto; scrollbar-width: none; }
     .key-strip::-webkit-scrollbar { display: none; }
     .key-button { min-width: 44px; height: 36px; flex: none; padding: 0 11px; border-radius: 9px; background: var(--surface); color: var(--fg-2); font: 500 12.5px var(--font-mono); display: inline-flex; align-items: center; justify-content: center; gap: 4px; transition: transform 90ms, background 100ms; }
+    .key-button.main { flex: 1 0 calc((100% - 36px) / 7); min-width: 0; padding: 0; height: 40px; }
     .key-button:active { background: var(--raised); color: var(--fg); }
     .key-button.tinted { background: var(--accent-soft); color: var(--accent); font-family: var(--font-ui); font-weight: 600; }
 
