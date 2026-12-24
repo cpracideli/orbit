@@ -31,6 +31,20 @@ agentes de IA (Claude Code, Codex, Antigravity, Gemini) ligados 24 horas e acess
 A máquina Always Free (2 OCPU, 12 GB RAM) pode rodar o `orbit-server` ao lado do Coolify
 (onde o `orbit-relay` já roda sem nenhuma alteração).
 
+O script [`packaging/install-server.sh`](../packaging/install-server.sh) automatiza os
+passos 1, 2, 3 (config de exemplo, sem sobrescrever um existente) e 5 (instala a unidade,
+sem iniciar o serviço): detecta `arm64`/`x86_64`, baixa o binário da release, confere
+`SHA256SUMS` e a assinatura `SHA256SUMS.asc` com [`release-key.asc`](release-key.asc) e
+para se algo não conferir. Pode rodar duas vezes sem quebrar.
+
+```bash
+sudo bash packaging/install-server.sh          # release mais recente
+sudo bash packaging/install-server.sh 0.89.0   # ou uma versão específica
+```
+
+Depois dele, siga o passo 4 (login dos agentes) e inicie o serviço como no passo 5.
+Os passos manuais abaixo fazem a mesma coisa, um por um.
+
 ### 1. Criar o usuário `orbit` (fora do grupo `docker`)
 
 ```bash
