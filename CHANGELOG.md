@@ -17,6 +17,7 @@ Para as novidades do celular, atualize também o relay (`orbit-relay`).
 
 ### Fixed
 - Celular: tocar na saída do terminal não abre a aba de novo.
+- Editar a imagem de fundo no `config.toml` com o Orbit aberto passa a valer na hora, sem reiniciar (correção de @GabrielMachado20160609).
 
 ## [0.91.0] - 2026-12-24
 
