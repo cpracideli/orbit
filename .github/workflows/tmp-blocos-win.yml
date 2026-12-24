@@ -1,0 +1,21 @@
+name: tmp blocos win
+on: {push: {branches: ["tmp/blocos-win"]}}
+permissions: {contents: read, actions: read}
+concurrency: {group: blocos-win, cancel-in-progress: true}
+jobs:
+  medir:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy: {fail-fast: false, matrix: {tela: ["normal", "big"], dupla: [1, 2]}}
+    steps:
+      - uses: actions/checkout@v5
+      - shell: bash
+        run: echo "run=$(cat tmp-perf/RUN)" >> $GITHUB_ENV
+      - uses: actions/download-artifact@v7
+        with: {name: orbit-windows-x86_64, path: novo, run-id: "${{ env.run }}", github-token: "${{ github.token }}"}
+      - shell: bash
+        env: {GH_TOKEN: "${{ github.token }}", PYTHONIOENCODING: utf8}
+        run: |
+          mkdir velho; gh release download v0.88.0 -R cpracideli/orbit -p orbit-windows-x86_64.exe -O velho/orbit.exe
+          find novo -name '*.exe' | head; mv $(find novo -name '*.exe' | head -1) novo/orbit.exe 2>/dev/null || true
+          for x in velho novo novo velho; do n=$((n+1)); echo "@@@ $x"; timeout 260 python tmp-perf/bench.py $x/orbit.exe out$n ${{ matrix.tela }} 2>&1 || echo FALHOU; done
