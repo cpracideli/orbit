@@ -16,6 +16,8 @@ pub enum ToolTabKind {
     Git,
     /// Órbita: o mapa dos agentes de todos os projetos.
     AgentMap,
+    /// Resumo de enquanto você estava fora.
+    Away,
 }
 
 impl ToolTabKind {
@@ -26,6 +28,7 @@ impl ToolTabKind {
             Self::Orchestrator => "Orquestrador",
             Self::Git => "Git",
             Self::AgentMap => "Órbita",
+            Self::Away => "Resumo",
         }
     }
 }
@@ -1899,6 +1902,7 @@ mod tests {
             ToolTabKind::Browser,
             ToolTabKind::Orchestrator,
             ToolTabKind::AgentMap,
+            ToolTabKind::Away,
         ] {
             assert!(crate::i18n::has_english(kind.title()), "{:?}", kind.title());
         }
