@@ -136,6 +136,7 @@ for i in range(12):
 time.sleep(1.5); shot("cartoes.jpg")
 mark("digitar com blocos"); lat("com 24 blocos", latency(25)); time.sleep(1)
 mark("rolar")
+typ("x"); key(8); time.sleep(.5)
 u.SetCursorPos((r[0]+r[2])//2, (r[1]+r[3])//2); time.sleep(.6)
 def wheel():
     for i in range(140): u.mouse_event(0x800, 0, 0, 120 if i // 20 % 2 == 0 else -120, 0); time.sleep(.03)
@@ -146,7 +147,7 @@ def resize():
     for i in range(80):
         k = i if i < 40 else 80 - i
         u.SetWindowPos(hwnd, None, 0, 0, r[2]-r[0] - k * 8, r[3]-r[1] - k * 4, 0x40); time.sleep(.03)
-t = meanwhile(resize); v, d = watch(1.5, 20); t.join(); fluid("redimensionar", v, d); shot("redimensionar.jpg"); time.sleep(1); lat("depois de redimensionar", latency(12)); time.sleep(1)
+t = meanwhile(resize); v, d = watch(1.5, 20); t.join(); fluid("redimensionar", v, d); time.sleep(1); lat("depois de redimensionar", latency(12)); typ("echo aqui"); time.sleep(.5); shot("redimensionar.jpg"); key(0x0D); time.sleep(1)
 mark("teste enorme com cartao"); v, d = go(".\\cargo test --lib", 1.5); add("9 mil testes: segundos", round(d, 2)); fluid("9 mil testes", v, d); time.sleep(1.5); shot("enorme.jpg")
 mark("digitar depois do enorme"); lat("depois de 9 mil testes", latency(25)); time.sleep(1)
 mark("teste grande demais"); v, d = go(".\\cargo test --all", 1.5); add("40 mil testes: segundos", round(d, 2)); fluid("40 mil testes", v, d); time.sleep(1)
