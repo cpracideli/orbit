@@ -67,7 +67,9 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 fetch_repo_file() {
     # $1 = caminho no repo, $2 = destino
-    if [[ -f "$SCRIPT_DIR/../$1" ]]; then
+    # So confia em arquivos locais quando o script esta em packaging/ (um
+    # clone); solto em /tmp, ../ poderia conter arquivos de outro usuario.
+    if [[ "${SCRIPT_DIR##*/}" == "packaging" && -f "$SCRIPT_DIR/../$1" ]]; then
         cp "$SCRIPT_DIR/../$1" "$2"
     else
         download "$RAW_BASE/$1" "$2" || die "nao consegui baixar $1 de $RAW_BASE."
@@ -107,10 +109,14 @@ if id -nG "$SERVICE_USER" | tr ' ' '\n' | grep -qx docker; then
     die "o usuario $SERVICE_USER esta no grupo docker; tire-o do grupo (gpasswd -d $SERVICE_USER docker) e rode de novo."
 fi
 
-mkdir -p "$CONFIG_DIR" "$PROJECTS_DIR"
-chown "$SERVICE_USER:$SERVICE_USER" "$PROJECTS_DIR"
+mkdir -p "$CONFIG_DIR"
+# /home/orbit pertence ao usuario orbit: cria a pasta como ele, sem chown como
+# root (um link simbolico ali faria o root entregar o alvo ao orbit).
+runuser -u "$SERVICE_USER" -- mkdir -p "$PROJECTS_DIR" \
+    || die "o usuario $SERVICE_USER nao conseguiu criar $PROJECTS_DIR; confira o dono da pasta."
 
-if [[ -f "$BIN_PATH" ]]; then
+# So guarda o anterior se o binario mudou: rodar de novo nao apaga o rollback.
+if [[ -f "$BIN_PATH" ]] && ! cmp -s "$BIN_PATH" "$TMP_DIR/$ASSET"; then
     cp -p "$BIN_PATH" "$BIN_PATH.anterior"
     echo "Binario anterior guardado em $BIN_PATH.anterior."
 fi
