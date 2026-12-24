@@ -3,7 +3,7 @@
 //!
 //! Só o fim do arquivo é lido, porque um transcript cresce sem limite.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -132,6 +132,7 @@ fn read(agent: AgentKind, path: &Path) -> (Vec<RemoteChatItem>, bool) {
     let Some((raw, cut)) = tail(path) else {
         return (Vec::new(), false);
     };
+    let mut gemini = GeminiLog::default();
     // A primeira linha de um pedaço vem pela metade. A última também pode vir, com a CLI
     // escrevendo: ela não se lê e aparece na próxima vez.
     for line in raw.split(|b| *b == b'\n').skip(usize::from(cut)) {
@@ -141,9 +142,12 @@ fn read(agent: AgentKind, path: &Path) -> (Vec<RemoteChatItem>, bool) {
         match agent {
             AgentKind::Claude => chat.claude(&line),
             AgentKind::Codex => chat.codex(&line),
-            AgentKind::Gemini => chat.gemini(&line),
+            AgentKind::Gemini => gemini.read(line),
             AgentKind::Agy => {}
         }
+    }
+    for line in gemini.lines.values() {
+        chat.gemini(line);
     }
     (chat.items, cut)
 }
@@ -165,8 +169,53 @@ struct Chat {
     /// Quantos itens havia depois de cada linha do Claude Code. Quando a pessoa volta a um ponto
     /// da conversa, o pedido novo aponta para a linha dele e o que veio depois não vale mais.
     after: HashMap<String, usize>,
-    /// Item de cada mensagem do Gemini, que regrava a mesma enquanto escreve.
-    messages: HashMap<String, usize>,
+}
+
+/// Mensagens do Gemini na ordem em que valem. O arquivo é um diário: a mesma mensagem é
+/// regravada enquanto ele escreve, e voltar a um ponto da conversa tira as que vieram depois.
+#[derive(Default)]
+struct GeminiLog {
+    /// Pela ordem de chegada.
+    lines: BTreeMap<usize, Value>,
+    places: HashMap<String, usize>,
+    next: usize,
+}
+
+impl GeminiLog {
+    fn read(&mut self, mut line: Value) {
+        if let Some(id) = text_field(&line, "$rewindTo") {
+            // Um ponto que não está aqui é anterior ao pedaço lido: nada do que veio depois vale.
+            let from = self.places.get(id).copied().unwrap_or(0);
+            self.lines.split_off(&from);
+            self.places.retain(|_, at| *at < from);
+        } else if let Some(Value::Array(all)) = line.pointer_mut("/$set/messages").map(Value::take)
+        {
+            self.lines.clear();
+            self.places.clear();
+            all.into_iter().for_each(|message| self.message(message));
+        } else if let Some(gone) = line.pointer("/$patch/removeIds").and_then(Value::as_array) {
+            for id in gone.iter().filter_map(Value::as_str) {
+                if let Some(at) = self.places.remove(id) {
+                    self.lines.remove(&at);
+                }
+            }
+        } else {
+            self.message(line);
+        }
+    }
+
+    fn message(&mut self, line: Value) {
+        if !matches!(text_field(&line, "type"), Some("user" | "gemini")) {
+            return;
+        }
+        let mut at = self.next;
+        if let Some(id) = text_field(&line, "id") {
+            // Regravada: vale a versão nova, no lugar da antiga.
+            at = *self.places.entry(id.to_string()).or_insert(at);
+        }
+        self.next += usize::from(at == self.next);
+        self.lines.insert(at, line);
+    }
 }
 
 impl Chat {
@@ -235,7 +284,7 @@ impl Chat {
                         && text_field(a, "commandMode").is_none_or(|mode| mode == "prompt")
                 });
                 let text = sent.and_then(|a| content_text(a.get("prompt")?));
-                if let Some(text) = text.filter(|text| as_prompt(text).is_some()) {
+                if let Some(text) = text.filter(|text| written(text)) {
                     self.user(&text);
                 }
             }
@@ -263,6 +312,8 @@ impl Chat {
         let back_to = text_field(line, "parentUuid").and_then(|uuid| self.after.get(uuid));
         if let Some(&count) = back_to {
             self.items.truncate(count);
+            // O resultado de uma ação que saiu não pode marcar a que entrar no lugar dela.
+            self.actions.retain(|_, (item, _)| *item < count);
         }
         self.user(&text);
     }
@@ -284,7 +335,7 @@ impl Chat {
 
     fn codex(&mut self, line: &Value) {
         if let Some(text) = codex_event_text(line, "user_message", "usermessage") {
-            if as_prompt(&text).is_some() {
+            if written(&text) {
                 self.user(&text);
             }
             return;
@@ -326,17 +377,10 @@ impl Chat {
         if !matches!(kind, Some("user" | "gemini")) {
             return;
         }
-        if let Some(id) = text_field(line, "id") {
-            // Regravada: vale a versão nova, no lugar da antiga.
-            if let Some(&at) = self.messages.get(id) {
-                self.items.truncate(at);
-            }
-            self.messages.insert(id.to_string(), self.items.len());
-        }
         let content = line.get("displayContent").or_else(|| line.get("content"));
         let text = content.and_then(content_text).unwrap_or_default();
         if kind == Some("user") {
-            if as_prompt(&text).is_some() {
+            if written(&text) {
                 self.user(&text);
             }
             return;
@@ -367,7 +411,17 @@ fn typed(text: &str) -> Option<String> {
             None => command,
         });
     }
-    as_prompt(text).map(|_| text.to_string())
+    written(text).then(|| text.to_string())
+}
+
+/// Se foi a pessoa que escreveu. Um pedido pode começar por um caminho (`/tmp/foto.png`), que não
+/// é um comando com `/`.
+fn written(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let path = first
+        .strip_prefix('/')
+        .is_some_and(|rest| rest.contains('/'));
+    path || as_prompt(text).is_some()
 }
 
 fn clip(text: &str, max: usize) -> (String, bool) {
@@ -637,6 +691,70 @@ mod tests {
                 did(&[("edit", "a.rs", true)])
             ]
         );
+    }
+
+    #[test]
+    fn gemini_rewrites_and_goes_back_without_losing_the_rest() {
+        let lab = Lab::new();
+        let file = "gemini/tmp/p/chats/session-2026-12-24T10-00-11111111.jsonl";
+        let mut lines = vec![
+            json!({"sessionId": ID, "kind": "main"}),
+            json!({"id": "1", "type": "user", "content": "um"}),
+            json!({"id": "2", "type": "gemini", "content": "resp"}),
+            json!({"id": "3", "type": "user", "content": "dois"}),
+            json!({"id": "2", "type": "gemini", "content": "resposta um"}),
+        ];
+        lab.write(file, &lines);
+        assert_eq!(
+            lab.items(AgentKind::Gemini),
+            [user("um"), agent("resposta um"), user("dois")]
+        );
+        lines.push(json!({"$rewindTo": "3"}));
+        lines.push(json!({"id": "4", "type": "user", "content": "outro caminho"}));
+        lab.write(file, &lines);
+        assert_eq!(
+            lab.items(AgentKind::Gemini),
+            [user("um"), agent("resposta um"), user("outro caminho")]
+        );
+        lines.push(json!({"$patch": {"removeIds": ["2"]}}));
+        lab.write(file, &lines);
+        assert_eq!(
+            lab.items(AgentKind::Gemini),
+            [user("um"), user("outro caminho")]
+        );
+        lines.push(
+            json!({"$set": {"messages": [{"id": "9", "type": "user", "content": "resumo"}]}}),
+        );
+        lab.write(file, &lines);
+        assert_eq!(lab.items(AgentKind::Gemini), [user("resumo")]);
+    }
+
+    #[test]
+    fn a_message_may_start_with_a_path() {
+        let lab = Lab::new();
+        lab.claude(&[
+            said("a", "", "/tmp/foto.png o que é isto?"),
+            said("b", "a", "/compact"),
+        ]);
+        assert_eq!(
+            lab.items(AgentKind::Claude),
+            [user("/tmp/foto.png o que é isto?")]
+        );
+    }
+
+    #[test]
+    fn a_late_failure_does_not_mark_the_action_that_took_the_place() {
+        let lab = Lab::new();
+        let run = |id: &str, command: &str| json!([{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]);
+        lab.claude(&[
+            said("a", "", "um"),
+            replied("b", run("t1", "ls")),
+            said("c", "a", "outro caminho"),
+            replied("d", run("t2", "pwd")),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "x"}]}}),
+        ]);
+        let items = lab.items(AgentKind::Claude);
+        assert_eq!(items.last(), Some(&did(&[("run", "pwd", false)])));
     }
 
     #[test]
