@@ -342,10 +342,12 @@ impl TerminalSession {
         emulator.set_cell_metrics(appearance.cell_width, appearance.cell_height);
         emulator.set_palette(appearance.palette());
         emulator.set_kitty_keyboard(appearance.kitty_keyboard);
+        let mut blocks = BlockTracker::new();
+        blocks.set_redraws_on_resize(cfg!(windows));
         Self {
             session_id,
             emulator,
-            blocks: BlockTracker::new(),
+            blocks,
             expanded_blocks: HashSet::new(),
             focused_block: None,
             search: None,

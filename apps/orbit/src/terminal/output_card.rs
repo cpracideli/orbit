@@ -823,16 +823,22 @@ fn title(report: &TestReport) -> String {
 fn summary(report: &TestReport) -> String {
     let mut parts = Vec::new();
     if report.failed > 0 || report.files_not_run > 0 {
-        parts.push(trf("{count} passaram", &[("count", &report.passed)]));
+        parts.push(match report.passed {
+            1 => tr("1 passou").into(),
+            n => trf("{count} passaram", &[("count", &n)]),
+        });
     }
     if report.skipped > 0 {
-        parts.push(trf("{count} ignorados", &[("count", &report.skipped)]));
+        parts.push(match report.skipped {
+            1 => tr("1 ignorado").into(),
+            n => trf("{count} ignorados", &[("count", &n)]),
+        });
     }
     if report.failed > 0 && report.files_not_run > 0 {
-        parts.push(trf(
-            "{count} arquivos não rodaram",
-            &[("count", &report.files_not_run)],
-        ));
+        parts.push(match report.files_not_run {
+            1 => tr("1 arquivo não rodou").into(),
+            n => trf("{count} arquivos não rodaram", &[("count", &n)]),
+        });
     }
     parts.join(" · ")
 }

@@ -383,6 +383,26 @@ impl<'a, Message> TerminalWidget<'a, Message> {
         (next != layout.overscroll).then_some(next)
     }
 
+    /// How far the grid scrolls for the view to move `lines` rows: the folded ones do not show, and
+    /// the wheel would seem stuck while it goes through them.
+    fn lines_past_folds(&self, lines: i32) -> i32 {
+        if !self.effective_blocks_mode() {
+            return lines;
+        }
+        let emu = self.session.emulator();
+        let (top, end) = emu.viewport_abs_line_range();
+        let last = (emu.history_size() + usize::from(emu.size().rows)) as i64 - 1;
+        let folds: Vec<CollapsedOutput> = self
+            .session
+            .blocks()
+            .blocks()
+            .iter()
+            .filter(|block| !self.session.is_block_expanded(block.id))
+            .filter_map(|block| CollapsedOutput::for_block(self.session, &self.appearance, block))
+            .collect();
+        past_folds(lines, (top, end), last, &folds)
+    }
+
     fn maybe_publish_resize(
         &self,
         state: &mut WidgetState,
@@ -812,6 +832,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                             TerminalEvent::Overscroll(pixels),
                         ));
                     } else {
+                        let lines = self.lines_past_folds(lines);
                         shell.publish((self.on_event)(
                             session_id,
                             TerminalEvent::Scroll(Scroll::Delta(lines)),
@@ -2130,6 +2151,34 @@ impl CollapsedOutput {
     fn folds(&self, abs_line: i64) -> bool {
         abs_line >= self.disclosure_line && abs_line < self.end_line
     }
+}
+
+/// Rows that the grid scrolls (up when positive) so that the last row of the viewport `[top, end)`
+/// goes past `lines` rows that show. An output folds only while its first line is on screen.
+fn past_folds(lines: i32, (top, end): (i64, i64), last: i64, folds: &[CollapsedOutput]) -> i32 {
+    let rows = end - top;
+    let mut at = end - 1;
+    for _ in 0..lines.unsigned_abs() {
+        if lines > 0 {
+            at -= 1;
+            if let Some(fold) = folds
+                .iter()
+                .find(|fold| fold.hides(at) && fold.disclosure_line >= top)
+            {
+                at = fold.disclosure_line - i64::from(fold.card);
+            }
+        } else if at < last {
+            at += 1;
+            if let Some(fold) = folds
+                .iter()
+                .find(|fold| fold.hides(at) && fold.disclosure_line > at - rows)
+            {
+                // Longer than the screen, it opens when its first line goes out.
+                at = fold.end_line.min(fold.disclosure_line + rows).min(last);
+            }
+        }
+    }
+    (end - 1 - at) as i32
 }
 
 /// Bloco recolhido (nao expandido) cuja saida esconde `abs_line`, se houver.
@@ -3760,6 +3809,36 @@ mod tests {
         let tail = layout(3, 20, vec![folded], 5, Some(6), 0.0);
         assert!((0..20).all(|row| !tail.is_hidden_row(row)));
         assert_eq!(tail.cards, [(id, 40.0, 100.0)]);
+    }
+
+    #[test]
+    fn the_wheel_goes_past_what_is_folded() {
+        let fold = |start, end, card| CollapsedOutput {
+            block_id: BlockId::new_v4(),
+            disclosure_line: start,
+            end_line: end,
+            hidden_lines: 0,
+            card,
+            prompt_col: None,
+        };
+        let view = |bottom: i64| (bottom - 29, bottom + 1);
+        // Lines 90 to 110 are under a card, and the prompt is in 110.
+        let folds = [fold(90, 110, true)];
+        assert_eq!(past_folds(3, view(110), 110, &folds), 23);
+        assert_eq!(past_folds(-3, view(87), 110, &folds), -23);
+        // Away from it, one row is one row.
+        assert_eq!(past_folds(3, view(80), 110, &folds), 3);
+        assert_eq!(past_folds(-3, view(80), 110, &folds), -3);
+        assert_eq!(past_folds(-3, view(110), 110, &folds), 0);
+        // The line with "show more" stays on screen.
+        let folds = [fold(90, 110, false)];
+        assert_eq!(past_folds(1, view(110), 110, &folds), 20);
+        assert_eq!(past_folds(-1, view(90), 110, &folds), -20);
+        // Longer than the screen: going down opens it at its second line, and there it scrolls.
+        let folds = [fold(90, 300, true)];
+        assert_eq!(past_folds(-1, view(89), 300, &folds), -31);
+        assert_eq!(past_folds(-3, view(120), 300, &folds), -3);
+        assert_eq!(past_folds(3, view(200), 300, &folds), 3);
     }
 
     #[test]

@@ -21,6 +21,10 @@ In the same function, regions that pile up on each other, or more than eight of
 them, become a single one, so a scrolling terminal does not draw the same pixels
 many times.
 
+In the same file, `list` skips what is equal at the start and at the end of the
+two lists. One more letter in the prompt of the terminal used to redraw
+everything drawn after the text of the grid, such as the output cards.
+
 In `src/text.rs`, `aligned` is new and `visible_bounds` uses it: text anchored at
 its middle or right is moved to where it is drawn before it is cut to its clip.
 
