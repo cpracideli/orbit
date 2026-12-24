@@ -27,6 +27,7 @@ for i, step in enumerate(json.loads(os.environ.get('PASSOS') or open('PASSOS').r
     elif kind == 'wheel':
         for _ in range(abs(a[0])): o.click(800, 500, 4 if a[0] > 0 else 5, .05)
         time.sleep(.5)
+    elif kind == 'mexe': o.move(700, 640); o.move(705, 645); time.sleep(3)
     elif kind == 'move': o.move(*a)
     elif kind == 'key': o.key(*a)
     elif kind == 'wait': time.sleep(a[0])
