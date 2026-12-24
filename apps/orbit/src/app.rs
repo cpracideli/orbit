@@ -1428,6 +1428,10 @@ pub struct OrbitApp {
     pending_agent_input: HashMap<SessionId, (Vec<u8>, Instant)>,
     /// Keeps the phone's Enter apart from the text before it (see orbit_host::remote_input).
     remote_input: orbit_host::remote_input::RemoteInputPacer<SessionId>,
+    /// Tabs at the size of a phone's screen, with the grid this window wants back for them.
+    phone_fitted: HashMap<SessionId, GridSize>,
+    /// Terminal with the keyboard focus, to notice when the user comes back to one.
+    focused_terminal: Option<SessionId>,
     /// Consumo de tokens por sessao de agente, lido dos logs locais da CLI.
     agent_usage: HashMap<SessionId, SessionUsage>,
     usage_readers: HashMap<SessionId, UsageReader>,
@@ -2027,6 +2031,8 @@ impl OrbitApp {
             session_status: HashMap::new(),
             pending_agent_input: HashMap::new(),
             remote_input: Default::default(),
+            phone_fitted: HashMap::new(),
+            focused_terminal: None,
             agent_usage: HashMap::new(),
             usage_readers: HashMap::new(),
             spend,
@@ -20093,6 +20099,7 @@ impl OrbitApp {
             self.session_shells.remove(&sid);
             self.session_display_modes.remove(&sid);
             self.session_inner_bounds.remove(&sid);
+            self.phone_fitted.remove(&sid);
             self.agent_trackers.remove(&sid);
             self.unwatch_requests(sid);
             self.notifier.forget(sid);
@@ -20241,6 +20248,9 @@ impl OrbitApp {
             self.explorer_drag = None;
             self.block_notice = Some(tr(REMOTE_LOCAL_ONLY_NOTICE).to_string());
             return Task::none();
+        }
+        if uses_terminal(&event) {
+            self.take_size_back(session_id);
         }
         match event {
             TerminalEvent::Input(bytes) => {
@@ -20462,6 +20472,12 @@ impl OrbitApp {
         for (&sid, term) in &mut self.terminals {
             term.set_focused(Some(sid) == focused_session);
         }
+        if focused_session != self.focused_terminal {
+            self.focused_terminal = focused_session;
+            if let Some(sid) = focused_session {
+                self.take_size_back(sid);
+            }
+        }
         self.clear_seen_bells();
     }
 
@@ -20593,7 +20609,49 @@ impl OrbitApp {
         )
     }
 
+    /// The window has room for this grid. A tab fitted to a phone only gets it later.
     fn resize_session(&mut self, session_id: SessionId, cols: u16, rows: u16) {
+        match self.phone_fitted.get_mut(&session_id) {
+            Some(own) => *own = GridSize::new(cols, rows),
+            None => self.apply_session_size(session_id, cols, rows),
+        }
+    }
+
+    /// The user is on this tab again: it leaves the size of the phone.
+    fn take_size_back(&mut self, session_id: SessionId) {
+        if self.phone_fitted.contains_key(&session_id) {
+            self.remote.proto.sizes.take_back(&session_id.to_string());
+        }
+        self.remote_tabs.take_size_back(session_id);
+    }
+
+    /// Gives the tabs that phones left their size back. Cheap: runs after every message.
+    pub fn apply_released_sizes(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for (key, claimed) in self.remote.proto.sizes.take_changed() {
+            let Ok(sid) = key.parse::<SessionId>() else {
+                continue;
+            };
+            let size = match claimed {
+                Some((cols, rows)) => Some(GridSize::new(cols, rows)),
+                None => self.phone_fitted.remove(&sid),
+            };
+            let Some(size) = size.filter(|_| self.terminals.contains_key(&sid)) else {
+                continue;
+            };
+            self.apply_session_size(sid, size.cols, size.rows);
+            for (device_id, message) in
+                self.remote
+                    .proto
+                    .notify_resize("", &key, (size.cols, size.rows))
+            {
+                tasks.push(self.send_remote_message(device_id, message));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn apply_session_size(&mut self, session_id: SessionId, cols: u16, rows: u16) {
         let changed = self
             .terminals
             .get_mut(&session_id)
@@ -27587,6 +27645,18 @@ fn config_reload_notice(
     }
 }
 
+/// Typing, clicking, selecting or scrolling: the user is on this terminal, at the computer.
+fn uses_terminal(event: &TerminalEvent) -> bool {
+    matches!(
+        event,
+        TerminalEvent::Input(_)
+            | TerminalEvent::Mouse { held: true, .. }
+            | TerminalEvent::Paste
+            | TerminalEvent::Scroll(_)
+            | TerminalEvent::SelectionStart { .. }
+    )
+}
+
 struct DesktopHostBackend<'a> {
     app: &'a mut OrbitApp,
     pending_tasks: Vec<Task<Message>>,
@@ -27620,6 +27690,8 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::CONVERSATIONS.to_string(),
             orbit_core::remote::capabilities::AGENT_OPTIONS.to_string(),
             orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
+            orbit_core::remote::capabilities::RESIZE.to_string(),
+            orbit_core::remote::capabilities::RELEASE_SIZE.to_string(),
         ]
     }
 
@@ -27695,6 +27767,19 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
                     (GridSize::DEFAULT.cols, GridSize::DEFAULT.rows),
                 )
             })
+    }
+
+    /// The dispatcher already checked the limits and that the tab is a local one.
+    fn resize(&mut self, id: SessionId, cols: u16, rows: u16) -> Result<(), String> {
+        let own = self
+            .app
+            .terminals
+            .get(&id)
+            .map(|term| term.size())
+            .ok_or("The requested session is not running.")?;
+        self.app.phone_fitted.entry(id).or_insert(own);
+        self.app.apply_session_size(id, cols, rows);
+        Ok(())
     }
 
     fn write(&mut self, id: SessionId, bytes: &[u8]) {

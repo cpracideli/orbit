@@ -31,6 +31,7 @@ import {
   waitingLabel,
 } from "./approvals.js";
 import { AgentChoices, renderAgentChoices, startFailure } from "./agent-options.js";
+import { announcedSize, gridFor, nextFit, sameSize } from "./fit.js";
 import { TerminalScreen, outputDecoder } from "./term.js";
 import {
   GRAPH,
@@ -208,6 +209,12 @@ const state = {
   usageData: null,
   usageLoading: false,
   hostCapabilities: [],
+  /** Tabs opened in this connection, and whether a new screen of the current one is to come. */
+  subscribed: new Set(),
+  awaitingScreen: false,
+  /** Terminal size that fits this phone, and the tab the computer has at this screen's size. */
+  phoneFit: null,
+  sizedSession: null,
   hostVersion: 1,
   wideMode: typeof window !== "undefined" ? isWideViewport(window.innerWidth) : false,
   widePanel: "terminal",
@@ -468,6 +475,7 @@ function setError(message) {
 
 function setScreen(screen) {
   if (screen !== "pairing") stopScan();
+  if (screen !== "terminal") releaseSize();
   state.screen = screen;
   state.menuOpen = false;
   state.sheet = null;
@@ -712,6 +720,8 @@ async function connectPairing(pairing) {
     activateSocket(ws);
     state.hostCapabilities = [];
     state.hostVersion = 1;
+    state.subscribed.clear();
+    state.sizedSession = null;
     setScreen("home");
     sendApp(HELLO);
     sendApp({ type: "list_workspaces" });
@@ -765,6 +775,8 @@ async function reconnectDesktop(desktop, { background = false } = {}) {
     state.revoked = false;
     state.hostCapabilities = [];
     state.hostVersion = 1;
+    state.subscribed.clear();
+    state.sizedSession = null;
     dbPut({ key: "last-desktop", value: desktop.id }).catch(() => {});
     if (state.screen === "pairing" || (state.screen === "settings" && !background)) setScreen("home");
     sendApp(HELLO);
@@ -1534,6 +1546,11 @@ function refreshConversations() {
 
 function consumeOutput(message) {
   if (message.session_id !== state.activeSession) return;
+  if (state.awaitingScreen) {
+    // Subscribed again in the same connection: what was on its way belongs to the old screen.
+    if (message.seq !== 1) return;
+    state.awaitingScreen = false;
+  }
   if (!Number.isSafeInteger(message.seq) || message.seq <= state.lastAck) return;
   if (message.seq > state.lastAck + state.receiveWindow) {
     state.error = t("O desktop enviou saída fora da janela de crédito.");
@@ -1553,7 +1570,7 @@ function consumeOutput(message) {
   let consumed = false;
   while (state.outputBuffer.has(state.lastAck + 1)) {
     const next = state.lastAck + 1;
-    appendTerminal(state.outputBuffer.get(next));
+    appendTerminal(state.outputBuffer.get(next), next === 1);
     state.outputBuffer.delete(next);
     state.lastAck = next;
     consumed = true;
@@ -1564,9 +1581,10 @@ function consumeOutput(message) {
 // Output goes through a terminal emulator at the desktop's size, so redraws, cursor
 // moves and spacing come out as the desktop shows them. Chunks are decoded in order
 // with a streaming decoder, because a character can be split between two chunks.
-function appendTerminal(data) {
+function appendTerminal(data, first) {
   const text = typeof data === "string" ? data : state.decoder.decode(data, { stream: true });
   state.term.feed(text);
+  if (!first) followHostSize(announcedSize(text));
   writeXterm(state.activeSession, text);
   queueTerminalRender();
 }
@@ -1616,28 +1634,122 @@ function writeXterm(sessionId, text) {
   if (xtermCtrl.term && xtermCtrl.sessionId === sessionId) xtermCtrl.term.write(text);
 }
 
+// The terminal has one size, on the computer. This screen asks for its own when it opens a tab or
+// is used, and gives it back when it leaves; the last one to use the tab decides.
+
+function canResize() {
+  return connected() && !readOnly() && hasCapability(state.hostCapabilities, "resize");
+}
+
+/** Space the blocks view leaves at the left of the text (`.block` in index.html). */
+const BLOCK_INSET = 14;
+
+/** Whether the phone layout is showing a terminal it can fit to the screen. */
+function fitsPhone() {
+  return state.screen === "terminal" && state.activeSession && !wideShell() && canResize();
+}
+
+function measurePhone() {
+  const output = $("#terminal-output");
+  if (!output) return null;
+  const probe = document.createElement("span");
+  probe.textContent = "0".repeat(50);
+  probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre";
+  output.append(probe);
+  const { width } = probe.getBoundingClientRect();
+  const style = getComputedStyle(output);
+  const cellHeight = parseFloat(style.lineHeight);
+  probe.remove();
+  const inset = state.termView === "screen" ? 0 : BLOCK_INSET;
+  return gridFor({
+    width: output.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - inset,
+    height: output.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+    cellWidth: width / 50,
+    cellHeight,
+  });
+}
+
+function sendSize(size) {
+  state.sizedSession = state.activeSession;
+  sendApp({ type: "resize", session_id: state.activeSession, cols: size.cols, rows: size.rows });
+}
+
+/** Asks for a new screen of the tab: the computer rewraps the old lines, this app does not. */
+function refreshScreen() {
+  state.awaitingScreen = true;
+  state.lastAck = 0;
+  state.outputBuffer.clear();
+  resetTerminal();
+  sendApp({ type: "subscribe", session_id: state.activeSession, window: 32 });
+}
+
+/** Fits the terminal to the phone, if it is not already. */
+function fitPhone() {
+  if (!fitsPhone()) return;
+  const fit = nextFit(state.phoneFit, measurePhone());
+  if (!fit) return;
+  state.phoneFit = fit;
+  if (state.sizedSession === state.activeSession && sameSize(fit, state.term)) return;
+  sendSize(fit);
+  refreshScreen();
+}
+
+let phoneFitTimer = null;
+
+function schedulePhoneFit() {
+  clearTimeout(phoneFitTimer);
+  phoneFitTimer = setTimeout(fitPhone, 200);
+}
+
+/** Someone else changed the size of the tab. It stays so until this screen is used again. */
+function followHostSize(size) {
+  if (!size || !xtermCtrl.term || sameSize(size, xtermCtrl.term)) return;
+  xtermCtrl.lastSize = null;
+  xtermCtrl.term.resize(size.cols, size.rows);
+}
+
+/** This screen is being used: it takes the size of the tab back. */
+function claimSize() {
+  if (!canResize()) return;
+  if (fitsPhone()) fitPhone();
+  else if (xtermCtrl.term && !xtermCtrl.lastSize) fitXterm();
+}
+
+/** This screen no longer shows the tab. */
+function releaseSize() {
+  const session = state.sizedSession;
+  state.sizedSession = null;
+  xtermCtrl.lastSize = null;
+  if (session && connected() && hasCapability(state.hostCapabilities, "release_size")) {
+    sendApp({ type: "release_size", session_id: session });
+  }
+}
+
 function sendXtermResize(cols, rows) {
-  if (!state.activeSession || !connected() || readOnly()) return;
-  if (!hasCapability(state.hostCapabilities, "resize")) return;
+  if (!state.activeSession || !canResize()) return;
   const clamped = clampRemoteSize(cols, rows);
   if (xtermCtrl.lastSize && xtermCtrl.lastSize.cols === clamped.cols && xtermCtrl.lastSize.rows === clamped.rows) {
     return;
   }
   xtermCtrl.lastSize = clamped;
-  sendApp({ type: "resize", session_id: state.activeSession, cols: clamped.cols, rows: clamped.rows });
+  sendSize(clamped);
+}
+
+function fitXterm() {
+  if (!xtermCtrl.term || !xtermCtrl.fit || !xtermCtrl.el?.isConnected) return;
+  try {
+    xtermCtrl.fit.fit();
+    sendXtermResize(xtermCtrl.term.cols, xtermCtrl.term.rows);
+  } catch {
+    // Ignore layout races when hidden.
+  }
 }
 
 function scheduleXtermFit() {
   if (xtermCtrl.resizeTimer) clearTimeout(xtermCtrl.resizeTimer);
   xtermCtrl.resizeTimer = setTimeout(() => {
     xtermCtrl.resizeTimer = null;
-    if (!xtermCtrl.term || !xtermCtrl.fit || !xtermCtrl.el?.isConnected) return;
-    try {
-      xtermCtrl.fit.fit();
-      sendXtermResize(xtermCtrl.term.cols, xtermCtrl.term.rows);
-    } catch {
-      // Ignore layout races when hidden.
-    }
+    fitXterm();
   }, 100);
 }
 
@@ -1666,6 +1778,10 @@ function mountXtermIntoHost() {
   const container = document.createElement("div");
   container.style.width = "100%";
   container.style.height = "100%";
+  // Not in `onData`: xterm.js also answers questions of the program there, with nobody typing.
+  for (const use of ["keydown", "pointerdown", "wheel"]) {
+    container.addEventListener(use, claimSize, { capture: true, passive: true });
+  }
   host.appendChild(container);
   xtermCtrl.el = container;
   loadXtermModules().then(({ Terminal, FitAddon }) => {
@@ -1793,6 +1909,7 @@ function sendInput(sessionId, text) {
 function sendTerminalText(text) {
   const sessionId = state.activeSession;
   if (!sessionId || !text) return;
+  claimSize();
   // Text and Enter go as separate writes: TUIs in raw mode (e.g. Claude Code)
   // treat a single chunk ending in "\n" as a paste and never submit it, and
   // Enter is "\r" there, not "\n".
@@ -1932,6 +2049,7 @@ function submitWithFiles(text, { held = false } = {}) {
     return false;
   }
   submitPending = null;
+  claimSize();
   const session = state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === sessionId);
   const long = text.length > 15000;
   if (long) sendApp({ type: "input", session_id: sessionId, data: text });
@@ -1967,7 +2085,11 @@ function subscribe(sessionId) {
   state.returnScreen = state.screen === "project" ? "project" : "home";
   const owner = sessionProject(state.workspaces, sessionId);
   if (owner) selectProject(owner.id);
+  // The same tab again in this connection: output of the previous subscription may still come.
+  state.awaitingScreen = state.subscribed.has(sessionId);
+  state.subscribed.add(sessionId);
   if (state.activeSession !== sessionId) {
+    releaseSize();
     disposeXterm();
     xtermCtrl.sessionId = sessionId;
   } else {
@@ -1983,6 +2105,11 @@ function subscribe(sessionId) {
   state.activity.set(sessionId, Date.now());
   dismissNotices(sessionId);
   setScreen("terminal");
+  // First the size, so that the screen already comes with lines of the right width.
+  if (fitsPhone()) {
+    state.phoneFit = nextFit(state.phoneFit, measurePhone());
+    if (state.phoneFit) sendSize(state.phoneFit);
+  }
   sendApp({ type: "subscribe", session_id: sessionId, window: 32 });
 }
 
@@ -3050,20 +3177,24 @@ function renderTerminal() {
   const owner = sessionProject(state.workspaces, state.activeSession);
   const status = statusInfo(state.statuses.get(state.activeSession) ?? statusOf(current));
   const running = sessionIsRunning();
-  const keys = [
-    ["Ctrl C", "^C"],
-    ["Tab", "Tab"],
+  // The ones that answer an agent fill the row; the others come by swiping it.
+  const mainKeys = [
     ["Esc", "Esc"],
+    ["Tab", "Tab"],
+    ["←", "arrow-left"],
     ["↑", "arrow-up"],
     ["↓", "arrow-down"],
-    ["Enter", "↵"],
-    ["Shift Tab", "⇧Tab"],
-    ["←", "arrow-left"],
     ["→", "arrow-right"],
+    ["Enter", "↵"],
+  ];
+  const moreKeys = [
+    ["Ctrl C", "^C"],
+    ["Shift Tab", "⇧Tab"],
     ["Sim", "y↵"],
     ["Não", "n↵"],
   ];
   const keyLabel = { "↑": t("Seta para cima"), "↓": t("Seta para baixo"), "←": t("Seta para a esquerda"), "→": t("Seta para a direita"), "Shift Tab": t("Shift Tab (muda o modo do agente)"), "Ctrl C": t("Interromper (Ctrl C)"), Enter: "Enter", Sim: t("Responder sim (y)"), "Não": t("Responder não (n)") };
+  const keyButton = ([key, glyph], kind = "") => `<button class="key-button ${kind}" data-key="${key}" aria-label="${t("Enviar {0}", keyLabel[key] ?? key)}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`;
   const subtitle = owner && owner.sessions.length > 1
     ? t("{0} · {1} abas", owner.name, owner.sessions.length)
     : status.label;
@@ -3089,8 +3220,9 @@ function renderTerminal() {
     ${state.error ? `<p class="notice" style="margin:0 16px 8px">${escapeHtml(state.error)}</p>` : ""}
     ${readOnly() ? `<div class="term-dock"><p class="empty-note" style="margin:0;padding:4px">${t("Só leitura: esta aba foi compartilhada com você.")}</p></div>` : `<div class="term-dock">
       <div class="key-strip">
+        ${mainKeys.map((key) => keyButton(key, "main")).join("")}
+        ${moreKeys.map((key) => keyButton(key)).join("")}
         <button class="key-button tinted" data-open-sheet="snippets" aria-label="${t("Comandos rápidos")}">Snippets</button>
-        ${keys.map(([key, glyph]) => `<button class="key-button" data-key="${key}" aria-label="${t("Enviar {0}", keyLabel[key] ?? key)}">${glyph.startsWith("arrow") ? icon(glyph, "icon-sm") : glyph}</button>`).join("")}
         ${[["PgUp", t("Página acima")], ["PgDn", t("Página abaixo")]].map(([key, label]) => `<button class="key-button" data-page-key data-key="${key}" aria-label="${label}" ${state.term.altActive ? "" : "hidden"}>${key}</button>`).join("")}
       </div>
       <div class="attach-strip" id="attach-strip" hidden></div>
@@ -3957,12 +4089,14 @@ function bindEvents() {
     button.addEventListener("click", () => {
       saveTermView(button.dataset.termView);
       render();
+      schedulePhoneFit();
     });
   });
   app.querySelectorAll("[data-font-delta]").forEach((button) => {
     button.addEventListener("click", () => {
       saveTermFontSize(state.termFontSize + Number(button.dataset.fontDelta));
       render();
+      schedulePhoneFit();
     });
   });
   app.querySelectorAll("[data-language-set]").forEach((button) => {
@@ -4498,6 +4632,7 @@ function bindEvents() {
   });
   app.querySelectorAll("[data-key]").forEach((button) => {
     button.addEventListener("click", () => {
+      claimSize();
       sendApp({ type: "input", session_id: state.activeSession, data: KEY_SEQUENCES[button.dataset.key] });
     });
   });
@@ -4950,6 +5085,9 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     probeConnection();
     checkSwUpdate();
+    if (state.screen === "terminal" || wideShell()) claimSize();
+  } else {
+    releaseSize();
   }
 });
 window.addEventListener("online", () => {
@@ -4964,8 +5102,12 @@ window.addEventListener("resize", () => {
     render();
   } else if (nextWide) {
     scheduleXtermFit();
+  } else {
+    schedulePhoneFit();
   }
 });
+// Measured with the fallback font, if the terminal opened before its own font arrived.
+document.fonts?.addEventListener?.("loadingdone", schedulePhoneFit);
 // Non-conflicting browser shortcuts for wide-screen mode (Alt+T / Alt+W / Alt+[ / Alt+] / Alt+K).
 // Capture phase: xterm.js stops propagation of keys it handles.
 window.addEventListener("keydown", (event) => {

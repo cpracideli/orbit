@@ -10,6 +10,7 @@ pub mod notices;
 pub mod queue;
 pub mod remote;
 pub mod remote_input;
+pub mod sizes;
 pub mod spec;
 pub mod uploads;
 

@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
 ### Added
+- **Terminal do tamanho do celular**: ao abrir uma aba no celular, o terminal passa a ter as colunas e linhas da tela dele, e volta ao tamanho do computador quando você sai ou volta a usar a aba no computador. Detalhes em [docs/REMOTE.md](docs/REMOTE.md#tamanho-do-terminal-no-celular).
 - O log de início do `orbit-server` e o registro `start` do log de acesso mostram a versão do servidor.
+
+### Changed
+- Celular: Esc, Tab, as setas e Enter ficam sempre à vista acima do campo de mensagem; as outras teclas vêm ao deslizar a fileira.
 
 ## [0.90.0] - 2026-12-24
 
