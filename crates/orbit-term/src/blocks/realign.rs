@@ -377,7 +377,7 @@ mod tests {
         // Another command lands in the right place, and an old redraw moves nothing.
         tracker.feed_at(
             &mut emu,
-            b"ver\x1b]133;C\x07\r\n11\r\n\x1b]133;D;0\x07",
+            b" ver\x1b]133;C\x07\r\n11\r\n\x1b]133;D;0\x07",
             at(9),
         );
         assert_eq!(seen(&emu, &tracker).last(), Some(&block("ver", &["11"])));
