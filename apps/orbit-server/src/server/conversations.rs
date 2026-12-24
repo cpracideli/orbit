@@ -106,6 +106,55 @@ impl RuntimeCore {
         });
     }
 
+    /// Guarda a conversa que o Claude Code diz estar nesta sessao.
+    pub(super) fn note_conversation(&mut self, sid: SessionId, id: String) {
+        let found = (id != sid.to_string()).then_some(id);
+        let session = self
+            .workspaces
+            .iter_mut()
+            .flat_map(|w| &mut w.sessions)
+            .find(|s| s.id == sid && s.agent_kind == Some(AgentKind::Claude));
+        if let Some(session) = session.filter(|s| s.conversation != found) {
+            session.conversation = found;
+            self.dirty = true;
+        }
+    }
+
+    /// A conversa da sessao, para a visao Conversa do celular.
+    pub(super) fn read_chat(
+        &self,
+        handle: DesktopHandle,
+        device_id: String,
+        session_id: String,
+        revision: Option<String>,
+    ) {
+        let sources = Sources::detect(&self.state_dir, Vec::new());
+        let conversation = session_id
+            .parse::<SessionId>()
+            .ok()
+            .and_then(|sid| {
+                self.workspaces
+                    .iter()
+                    .flat_map(|w| &w.sessions)
+                    .find(|s| s.id == sid)
+            })
+            .and_then(ServerSession::cli_conversation);
+        tokio::spawn(async move {
+            let reply = tokio::task::spawn_blocking(move || {
+                agent_conversations::chat::for_phone(
+                    &sources,
+                    session_id,
+                    conversation,
+                    revision.as_deref(),
+                )
+            })
+            .await;
+            if let Ok(reply) = reply {
+                let _ = handle.send(&device_id, reply).await;
+            }
+        });
+    }
+
     /// Procura a conversa nos arquivos; [`Self::drain_resumes`] abre a sessao.
     pub(super) fn find_conversation(
         &self,
@@ -311,6 +360,33 @@ mod tests {
             panic!("esperava recusa: {replies:?}");
         };
         code
+    }
+
+    #[test]
+    fn the_conversation_follows_what_claude_says_is_in_the_session() {
+        let base = temp_dir("follow");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (script, _) = fake_agent(&base);
+        let mut core = boot(&base, &project);
+        core.detected_agents = vec![DetectedAgent::new(AgentKind::Claude, Some(script))];
+        core.proto.device_connected("celular".to_string());
+        let sid = started(&asked(&mut core, Some(talk(AgentKind::Claude, &project))));
+        let known = |core: &RuntimeCore| {
+            let mut sessions = core.workspaces.iter().flat_map(|w| &w.sessions);
+            sessions.find(|s| s.id == sid).unwrap().cli_conversation()
+        };
+        // `/clear` abriu outra conversa na mesma sessao, e `/resume` voltou para a dela.
+        for id in ["99999999-2222-4333-8444-555555555555", &sid.to_string()] {
+            core.dirty = false;
+            core.apply_hook_event(HookEvent::Conversation {
+                session: sid,
+                id: id.to_string(),
+            });
+            assert_eq!(known(&core), Some((AgentKind::Claude, id.to_string())));
+            assert!(core.dirty);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

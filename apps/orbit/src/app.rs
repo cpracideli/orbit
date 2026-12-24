@@ -18381,6 +18381,10 @@ impl OrbitApp {
                 query,
                 everywhere,
             } => self.conversations_for_phone(device_id, workspace_id, query, everywhere),
+            RemoteMessage::ReadChat {
+                session_id,
+                revision,
+            } => self.chat_for_phone(device_id, session_id, revision),
             RemoteMessage::ResumeConversation {
                 workspace_id, id, ..
             } => self.find_for_phone(device_id, workspace_id, id),
@@ -27689,6 +27693,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::LIBRARY.to_string(),
             orbit_core::remote::capabilities::CONVERSATIONS.to_string(),
             orbit_core::remote::capabilities::AGENT_OPTIONS.to_string(),
+            orbit_core::remote::capabilities::CHAT.to_string(),
             orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
             orbit_core::remote::capabilities::RESIZE.to_string(),
             orbit_core::remote::capabilities::RELEASE_SIZE.to_string(),

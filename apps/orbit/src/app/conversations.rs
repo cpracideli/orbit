@@ -226,6 +226,29 @@ impl OrbitApp {
         })
     }
 
+    /// A conversa da aba, para a visão Conversa do celular.
+    pub(super) fn chat_for_phone(
+        &self,
+        device_id: String,
+        session_id: String,
+        revision: Option<String>,
+    ) -> Task<Message> {
+        let sources = Sources::detect(self.storage.config_dir(), Vec::new());
+        let conversation = session_id
+            .parse()
+            .ok()
+            .and_then(|sid| self.session_ref(sid))
+            .and_then(|s| Some((s.agent_kind?, self.session_conversation(s)?)));
+        self.run_remote_background(device_id, move || {
+            vec![agent_conversations::chat::for_phone(
+                &sources,
+                session_id,
+                conversation,
+                revision.as_deref(),
+            )]
+        })
+    }
+
     /// Lista ou busca as conversas para um celular.
     pub(super) fn conversations_for_phone(
         &self,

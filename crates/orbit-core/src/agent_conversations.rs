@@ -28,6 +28,8 @@ use sha2::{Digest, Sha256};
 use crate::agent::AgentKind;
 use crate::text_fold::{fold, fold_char};
 
+pub mod chat;
+
 /// Conversas mais recentes lidas de cada agente.
 const MAX_PER_AGENT: usize = 400;
 /// Linhas do começo do arquivo lidas à procura da pasta e do primeiro pedido.
