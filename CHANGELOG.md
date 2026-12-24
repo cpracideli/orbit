@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- O log de início do `orbit-server` e o registro `start` do log de acesso mostram a versão do servidor.
+
 ## [0.90.0] - 2026-12-24
 
 ### Added
