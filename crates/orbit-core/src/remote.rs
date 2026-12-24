@@ -91,6 +91,9 @@ pub mod capabilities {
     /// Host says which models each agent takes and whether it can open one in its own worktree
     /// ([`super::RemoteMessage::ListAgentOptions`]).
     pub const AGENT_OPTIONS: &str = "agent_options";
+    /// Host reads the conversation of an agent tab as messages
+    /// ([`super::RemoteMessage::ReadChat`]).
+    pub const CHAT: &str = "chat";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -512,6 +515,47 @@ pub struct RemoteAsk {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// A message or a group of actions in [`RemoteMessage::Chat`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RemoteChatItem {
+    User {
+        text: String,
+        /// Only the beginning of the text.
+        #[serde(default, skip_serializing_if = "is_false")]
+        cut: bool,
+    },
+    Agent {
+        /// Markdown.
+        text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        cut: bool,
+    },
+    /// What the agent did between two messages.
+    Actions {
+        actions: Vec<RemoteChatAction>,
+        /// How many more there were.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u32,
+    },
+}
+
+/// One use of a tool, in [`RemoteChatItem::Actions`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteChatAction {
+    /// `"read"`, `"edit"`, `"run"`, `"search"`, `"web"`, `"agent"` or `"tool"`.
+    pub what: String,
+    /// File name, command, pattern, address, task or tool, in one line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub failed: bool,
 }
 
 /// A skill, agent, command, instruction file, MCP server or hook in [`RemoteMessage::Library`].
@@ -1072,6 +1116,26 @@ pub enum RemoteMessage {
         /// The host stopped before reading the text of all of them.
         #[serde(default, skip_serializing_if = "is_false")]
         partial: bool,
+    },
+    /// Request the conversation of the agent in a tab ([`capabilities::CHAT`]).
+    ReadChat {
+        session_id: String,
+        /// The one of the last [`RemoteMessage::Chat`]: the same conversation is not sent again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
+    /// Reply to [`RemoteMessage::ReadChat`]. No `revision` when the host does not know which
+    /// conversation is in the tab, or nothing was said in it yet: the client shows the terminal.
+    Chat {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+        /// Oldest first. Absent when nothing changed since the requested revision.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<RemoteChatItem>>,
+        /// There is more before the first item.
+        #[serde(default, skip_serializing_if = "is_false")]
+        earlier: bool,
     },
     /// Continue a conversation in a tab, or go to the tab where it already is. The reply is
     /// [`RemoteMessage::SessionStarted`] or [`RemoteMessage::ConversationRefused`].
@@ -3004,6 +3068,39 @@ mod tests {
             },
             RemoteMessage::StartTerminal {
                 workspace_id: "ws-1".to_string(),
+            },
+            RemoteMessage::ReadChat {
+                session_id: "sess-2".to_string(),
+                revision: Some("abc".to_string()),
+            },
+            RemoteMessage::Chat {
+                session_id: "sess-2".to_string(),
+                revision: Some("abd".to_string()),
+                items: Some(vec![
+                    RemoteChatItem::User {
+                        text: "Corrige o parser".to_string(),
+                        cut: false,
+                    },
+                    RemoteChatItem::Actions {
+                        actions: vec![RemoteChatAction {
+                            what: "run".to_string(),
+                            subject: "cargo test".to_string(),
+                            failed: true,
+                        }],
+                        more: 2,
+                    },
+                    RemoteChatItem::Agent {
+                        text: "Pronto".to_string(),
+                        cut: true,
+                    },
+                ]),
+                earlier: true,
+            },
+            RemoteMessage::Chat {
+                session_id: "sess-2".to_string(),
+                revision: None,
+                items: None,
+                earlier: false,
             },
             RemoteMessage::SessionStarted {
                 session_id: "sess-9".to_string(),

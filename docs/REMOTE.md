@@ -461,6 +461,35 @@ No protocolo, o host anuncia as capabilities `resize` e `release_size`. O aparel
 (`CSI 8 ; linhas ; colunas t`). Um host sem `resize` continua como antes, com a tela na largura do
 computador.
 
+### Conversa com o agente no celular
+
+Numa aba de agente, o celular mostra a conversa como mensagens: o que você pediu, o que o agente
+respondeu e, em uma linha, o que ele fez no meio ("Leu parser.rs · rodou cargo test (falhou)"; toque
+para ver cada passo). O seletor **Conversa | Terminal** troca de visão, e as teclas ficam nas duas.
+
+- **De onde vem:** do histórico que a própria CLI grava no computador (Claude Code, Codex e Gemini),
+  e só o da conversa que está naquela aba. Quando o Orbit não sabe qual é, ou ela ainda está vazia, o
+  celular mostra o terminal, sem o seletor. O Antigravity não publica o formato do histórico dele,
+  então nele é sempre o terminal.
+- **Permissões, perguntas e planos** da aba aparecem acima das teclas, com as respostas que o Orbit
+  sabe dar ([Pedidos dos agentes](#pedidos-dos-agentes)). Não há "sempre permitir": essa regra só se
+  cria no terminal. Os pedidos de outras abas continuam na folha de sempre. Se o agente pede
+  permissão sem avisar o Orbit, a conversa mostra o caminho para o terminal.
+- **O terminal fica no tamanho do computador** enquanto a conversa está na tela.
+- **Limites:** as 60 mensagens mais recentes (até 48 KB), com até 8.000 letras cada. O texto aparece
+  quando a CLI o grava, em geral ao fim de cada resposta, e não letra por letra.
+- **Convidados** de um link de compartilhamento veem só o terminal.
+
+No protocolo, o host anuncia a capability `chat`; sem ela, o celular mostra o terminal, como antes.
+
+| Mensagem | Resposta |
+| --- | --- |
+| `read_chat` (`session_id`, `revision` da última resposta) | `chat`: `revision`, `items` e `earlier`. Sem `revision`, não há conversa a mostrar; sem `items`, nada mudou |
+
+Cada item é `user` ou `agent` (`text`, e `cut` se foi cortado) ou `actions` (`actions` com `what`,
+`subject` e `failed`, e `more` se passaram de 60). O aparelho não manda caminho nem id de conversa:
+quem sabe qual é a da aba é o host.
+
 ### Fotos e arquivos pelo celular
 
 O clipe ao lado do campo de mensagem, na aba de um terminal ou agente, abre a câmera, a galeria

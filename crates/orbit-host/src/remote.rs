@@ -1817,6 +1817,10 @@ mod tests {
                 query: String::new(),
                 everywhere: true,
             },
+            RemoteMessage::ReadChat {
+                session_id: shared.clone(),
+                revision: None,
+            },
             RemoteMessage::ListAgentOptions {
                 workspace_id: backend.ws_id.to_string(),
             },

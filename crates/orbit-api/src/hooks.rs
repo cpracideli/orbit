@@ -15,6 +15,7 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use orbit_core::agent_conversations::valid_id;
 use orbit_core::agent_hooks::{self, Ask, Decision, Signal};
 use orbit_core::SessionId;
 use serde_json::Value;
@@ -32,6 +33,12 @@ const ALIVE_CHECK: Duration = Duration::from_millis(250);
 /// O que o app precisa saber.
 #[derive(Debug, Clone)]
 pub enum HookEvent {
+    /// Conversa do Claude Code na aba. Vem antes de cada um dos outros avisos do agente, porque
+    /// ela muda no meio da aba (`/clear`, `/resume`).
+    Conversation {
+        session: SessionId,
+        id: String,
+    },
     Prompt {
         session: SessionId,
         text: String,
@@ -203,10 +210,15 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
     let Some(session) = session.filter(|_| request.method == "POST") else {
         return refuse(stream, 404, &ApiError::not_found("Unknown path."));
     };
-    let signal = serde_json::from_slice::<Value>(&request.body)
-        .ok()
-        .as_ref()
-        .and_then(agent_hooks::parse);
+    let body = serde_json::from_slice::<Value>(&request.body).ok();
+    let signal = body.as_ref().and_then(agent_hooks::parse);
+    let conversation = body.as_ref().and_then(|b| b.get("session_id")?.as_str());
+    if let (Some(_), Some(id)) = (&signal, conversation.filter(|id| valid_id(id))) {
+        (shared.on_event)(HookEvent::Conversation {
+            session,
+            id: id.to_string(),
+        });
+    }
     let event = match signal {
         Some(Signal::Ask(ask)) => return wait_for_decision(stream, shared, session, *ask),
         Some(Signal::Prompt(text)) => HookEvent::Prompt { session, text },
@@ -301,6 +313,32 @@ mod tests {
     fn bash() -> Value {
         json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash",
                "tool_input": {"command": "npm test"}})
+    }
+
+    #[test]
+    fn the_conversation_in_the_tab_comes_before_what_happened_in_it() {
+        let (server, events) = start();
+        let session = SessionId::new_v4();
+        let conversation = Uuid::new_v4().to_string();
+        let send = |id: &str| {
+            let body =
+                json!({"hook_event_name": "UserPromptSubmit", "prompt": "oi", "session_id": id});
+            post(server.port(), server.token(), session, body);
+        };
+        send(&conversation);
+        assert!(matches!(
+            events.recv_timeout(WAIT).unwrap(),
+            HookEvent::Conversation { session: from, id } if from == session && id == conversation
+        ));
+        assert!(matches!(
+            events.recv_timeout(WAIT).unwrap(),
+            HookEvent::Prompt { .. }
+        ));
+        send("../outra");
+        assert!(matches!(
+            events.recv_timeout(WAIT).unwrap(),
+            HookEvent::Prompt { .. }
+        ));
     }
 
     #[test]

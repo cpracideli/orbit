@@ -119,6 +119,8 @@ class MockRelay {
     this.pushFrames = [];
     this.orchestratorRuns = null;
     this.capabilities = null;
+    /** `{ revision, items }` per tab; a tab without one has no known conversation. */
+    this.chats = {};
     this.sessions = null;
     this.agentOptions = null;
     this.files = new Map();
@@ -252,6 +254,11 @@ class MockRelay {
       this.received.push(remote);
       if (remote.type === "hello" && this.capabilities) {
         this.sendRemote({ type: "hello", version: 2, device_name: "orbit-server", capabilities: this.capabilities });
+      }
+      if (remote.type === "read_chat") {
+        const chat = this.chats[remote.session_id] ?? {};
+        const same = chat.revision && chat.revision === remote.revision;
+        this.sendRemote({ type: "chat", session_id: remote.session_id, ...chat, ...(same ? { items: undefined } : {}) });
       }
       if (remote.type === "open_shell") {
         this.sendRemote({
@@ -984,7 +991,8 @@ test("phone sends a photo to an agent and the message waits for it", { timeout: 
     // A status update redraws the screen and renames the tab: files and text stay.
     relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_input", title: "Corrigir o login" });
     await page.locator(".term-title strong").getByText("Corrigir o login").waitFor();
-    await page.locator("#terminal-input").press("Enter");
+    // On the phone's keyboard Enter is a new line; the button sends.
+    await page.locator(".send-button").click();
     await page.getByText("A mensagem sai quando o envio terminar").waitFor();
     assert.equal(relay.received.filter((message) => message.type === "input_with_files").length, 0);
     assert.equal(await page.locator("#terminal-input").inputValue(), "corrija este erro");
@@ -1698,6 +1706,132 @@ test("the phone fits the terminal to its screen and gives the size back", { time
   }
 });
 
+test("an agent tab opens as a conversation, answers a permission in place and keeps the terminal", { timeout: 60000 }, async () => {
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  const relay = new MockRelay();
+  relay.capabilities = ["resize", "release_size", "chat", "uploads"];
+  relay.sessions = [
+    { id: "session-1", title: "Claude Code", kind: "agent", status: "awaiting_input", finished: true },
+    { id: "session-2", title: "Codex", kind: "agent", status: "idle" },
+    { id: "session-3", title: "Shell", kind: "shell", status: "idle" },
+  ];
+  const talk = [
+    { kind: "user", text: "Corrige o teste que está falhando no parser" },
+    { kind: "actions", actions: [{ what: "read", subject: "parser.rs" }, { what: "run", subject: "cargo test", failed: true }] },
+    { kind: "agent", text: "O teste esperava a linha sem espaço no fim. Ajustei o **parser.rs** para aparar o texto antes de comparar." },
+    { kind: "actions", actions: [{ what: "edit", subject: "parser.rs" }, { what: "run", subject: "cargo test" }] },
+    { kind: "agent", text: "Pronto. Todos os testes passam." },
+  ];
+  relay.chats["session-1"] = { revision: "r1", items: talk };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const shot = (name) => shots && page.screenshot({ path: join(shots, `${name}-390x844.png`) });
+    const count = (type, session) => relay.received.filter((m) => m.type === type && m.session_id === session).length;
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+
+    // A conversa vem primeiro, e a aba fica no tamanho do computador.
+    const chat = page.locator("#terminal-output.chat");
+    await chat.getByText("Pronto. Todos os testes passam.").waitFor();
+    assert.deepEqual(await page.locator(".view-tabs button").allTextContents(), ["Conversa", "Terminal"]);
+    assert.deepEqual(await page.locator(".chat-did").allInnerTexts(), ["Leu parser.rs · rodou cargo test (falhou)", "Editou parser.rs · rodou cargo test"]);
+    assert.equal(count("resize", "session-1"), 0);
+    assert.ok(await fits());
+    for (const key of ["Esc", "Tab", "←", "↑", "↓", "→", "Enter"]) assert.ok(await page.locator(`[data-key="${key}"]`).isVisible(), key);
+    await shot("pr2-conversa");
+    await page.locator(".chat-did").first().click();
+    assert.deepEqual(await page.locator(".chat-steps li").allTextContents(), ["Leu parser.rs", "Rodou cargo test (falhou)"]);
+
+    // O campo cresce com o texto; o balão aparece na hora e não se repete quando o histórico chega.
+    const input = page.locator("#terminal-input");
+    const height = async () => (await input.boundingBox()).height;
+    const short = await height();
+    await input.fill("Agora manda\no branch\npara revisão");
+    assert.ok(await height() > short + 20);
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "running" });
+    await page.locator(".chat-working").waitFor();
+    assert.equal(await input.inputValue(), "Agora manda\no branch\npara revisão");
+    await page.locator(".send-button").click();
+    await relay.waitForMessage("input", (m) => m.session_id === "session-1" && m.data === "\r");
+    await page.locator(".chat-me.pending").waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await height(), short);
+    relay.chats["session-1"] = { revision: "r2", items: [...talk, { kind: "user", text: "Agora manda\no branch\npara revisão" }] };
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "\u001b[8;36;115tsaída do terminal" });
+    await page.locator(".chat-me.pending").waitFor({ state: "detached" });
+    assert.equal(await page.locator(".chat-me").count(), 2);
+    // O que não mudou não vem de novo.
+    assert.equal(relay.received.findLast((m) => m.type === "read_chat").revision, "r1");
+
+    // O pedido desta aba aparece na conversa, sem folha por cima, só com o que dá para responder.
+    const ask = (id, session, summary) => relay.sendRemote({
+      type: "approval_request", id, session_id: session, summary,
+      ask: { kind: "tool", tab: "Claude Code", wants: "quer rodar um comando", subject: summary, detail: summary },
+    });
+    ask("a1", "session-1", "git push origin fix/parser");
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_approval" });
+    const card = page.locator("#chat-ask");
+    await card.getByText("git push origin fix/parser").waitFor();
+    assert.equal(await page.locator("#approvals").count(), 0);
+    assert.deepEqual((await card.locator("button").allInnerTexts()).map((text) => text.trim()), ["Negar", "Permitir"]);
+    assert.ok(await fits());
+    await page.waitForTimeout(700);
+    await shot("pr2-permissao");
+    await card.locator("[data-approve]").click();
+    assert.deepEqual(await relay.waitForMessage("approval_decision"), { type: "approval_decision", id: "a1", approve: true });
+    await card.waitFor({ state: "detached" });
+    // Agente que pede só no terminal: o caminho até ele.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_approval" });
+    await page.getByText("O agente pede uma permissão no terminal.").waitFor();
+    // O de outra aba continua na folha.
+    ask("a2", "session-2", "npm install");
+    await page.locator("#approvals").getByText("npm install").waitFor();
+    relay.sendRemote({ type: "approval_resolved", id: "a2" });
+    await page.locator("#approvals").waitFor({ state: "detached" });
+
+    // Terminal: do tamanho da tela. De volta à conversa, o tamanho é devolvido.
+    await page.locator('.view-tabs [data-chat-view="terminal"]').click();
+    await relay.waitForMessage("resize", (m) => m.session_id === "session-1");
+    assert.equal(await page.locator("#terminal-output.chat").count(), 0);
+    await page.waitForTimeout(100);
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "\u001b[8;40;44tsaída do terminal" });
+    await page.locator("#terminal-output").getByText("saída do terminal").waitFor();
+    await shot("pr2-terminal");
+    assert.equal(count("release_size", "session-1"), 0);
+    await page.locator('.view-tabs [data-chat-view="chat"]').click();
+    await relay.waitForMessage("release_size", (m) => m.session_id === "session-1");
+    await chat.getByText("Pronto. Todos os testes passam.").waitFor();
+
+    // Sem conversa conhecida: o terminal, sem escolha a fazer, até haver uma.
+    await page.locator(".term-head [data-screen]").click();
+    await page.locator('[data-session="session-2"]').click();
+    await relay.waitForMessage("resize", (m) => m.session_id === "session-2");
+    assert.equal(await page.locator(".view-tabs, #terminal-output.chat").count(), 0);
+    relay.chats["session-2"] = { revision: "c1", items: [{ kind: "user", text: "Primeiro pedido" }] };
+    relay.sendRemote({ type: "agent_status", session_id: "session-2", status: "running" });
+    await chat.getByText("Primeiro pedido").waitFor();
+
+    // Um shell não tem conversa.
+    await page.locator(".term-head [data-screen]").click();
+    await page.locator('[data-session="session-3"]').click();
+    await relay.waitForMessage("resize", (m) => m.session_id === "session-3");
+    assert.equal(count("read_chat", "session-3"), 0);
+    assert.equal(await page.locator("input#terminal-input").count(), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
 test("an older computer, without resize, keeps its size", { timeout: 60000 }, async () => {
   const relay = new MockRelay();
   relay.capabilities = ["queue"];
@@ -1713,7 +1847,7 @@ test("an older computer, without resize, keeps its size", { timeout: 60000 }, as
     await page.locator('[data-key="Enter"]').click();
     await page.locator(".term-head [data-screen]").click();
     await page.waitForTimeout(400);
-    assert.ok(!relay.received.some((m) => m.type === "resize" || m.type === "release_size"));
+    assert.ok(!relay.received.some((m) => ["resize", "release_size", "read_chat"].includes(m.type)));
   } finally {
     await browser.close();
     await relay.close();

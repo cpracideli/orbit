@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- **Conversa no celular**: nas abas de agente, o celular abre a conversa como mensagens, com o que o agente fez resumido em uma linha e o pedido de permissão logo abaixo. O terminal fica a um toque. Vale para Claude Code, Codex e Gemini. Detalhes em [docs/REMOTE.md](docs/REMOTE.md#conversa-com-o-agente-no-celular).
+
+### Changed
+- Celular: o campo de mensagem de um agente cresce com o texto, e Enter no teclado do aparelho quebra a linha; o botão envia.
+
 ### Fixed
+- Celular: tocar na saída do terminal não abre a aba de novo.
 - Editar a imagem de fundo no `config.toml` com o Orbit aberto passa a valer na hora, sem reiniciar (correção de @GabrielMachado20160609).
 
 ## [0.91.0] - 2026-12-24

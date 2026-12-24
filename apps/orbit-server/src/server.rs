@@ -750,6 +750,7 @@ impl HostBackend for ServerBackend<'_> {
             capabilities::LIBRARY.to_string(),
             capabilities::CONVERSATIONS.to_string(),
             capabilities::AGENT_OPTIONS.to_string(),
+            capabilities::CHAT.to_string(),
         ]
     }
 
@@ -1200,6 +1201,10 @@ impl RuntimeCore {
     fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
         let now = Utc::now();
         match event {
+            HookEvent::Conversation { session, id } => {
+                self.note_conversation(session, id);
+                None
+            }
             HookEvent::Prompt { session, .. } => {
                 self.trackers.get_mut(&session)?.on_prompt(now);
                 self.queue_resumed(session);
@@ -1662,6 +1667,10 @@ fn dispatch_extension_async(
             query,
             everywhere,
         } => core.list_conversations(handle, device_id, workspace_id, query, everywhere),
+        RemoteMessage::ReadChat {
+            session_id,
+            revision,
+        } => core.read_chat(handle, device_id, session_id, revision),
         RemoteMessage::ResumeConversation {
             workspace_id,
             id,

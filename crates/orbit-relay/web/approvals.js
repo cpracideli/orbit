@@ -50,7 +50,8 @@ export function questionsOf(approval) {
   return Array.isArray(questions) ? questions : [];
 }
 
-function renderQuestions(approval, picks, { escapeHtml, icon }) {
+function renderQuestions(approval, picks, helpers) {
+  const { escapeHtml, icon } = helpers;
   const id = escapeHtml(approval.id);
   const questions = questionsOf(approval);
   const oneTap = answersInOneTap(questions);
@@ -64,7 +65,17 @@ function renderQuestions(approval, picks, { escapeHtml, icon }) {
     return `<div class="ask-question"><p>${escapeHtml(question.question)}</p>${hint}${options}</div>`;
   }).join("");
   const send = oneTap ? "" : `<button class="button approve" data-ask-answer="${id}"${allAnswered(questions, picks) ? "" : " disabled"}>${icon("check", "icon-sm")} ${t("Responder")}</button>`;
-  return `${list}<div class="decision-actions${send ? "" : " single"}"><button class="button subtle" data-session="${escapeHtml(approval.session_id)}">${t("Abrir a aba")}</button>${send}</div>`;
+  return `${list}<div class="decision-actions${send ? "" : " single"}">${openTab(approval, "button subtle", helpers)}${send}</div>`;
+}
+
+/**
+ * Leva à aba do pedido; na conversa dela (`here`), ao terminal. Lá os botões do pedido bastam, e
+ * este só aparece quando a resposta não pode ser dada ali.
+ */
+function openTab(approval, kind, { escapeHtml, here }) {
+  return here
+    ? `<button class="${kind}" data-chat-view="terminal">${t("Ver no terminal")}</button>`
+    : `<button class="${kind}" data-session="${escapeHtml(approval.session_id)}">${t("Abrir a aba")}</button>`;
 }
 
 /** Um pedido. `picks` são as escolhas já marcadas, uma lista por pergunta. */
@@ -74,7 +85,7 @@ export function renderApproval(approval, picks, helpers) {
   const ask = approval.ask;
   // Computador com uma versão antiga: só o resumo.
   const head = ask
-    ? `<p class="ask-head"><strong>${escapeHtml(ask.tab)}</strong> ${escapeHtml(ask.wants)}</p>`
+    ? `<p class="ask-head"><strong>${escapeHtml(helpers.here ? t("O agente") : ask.tab)}</strong> ${escapeHtml(ask.wants)}</p>`
     : `<p>${escapeHtml(approval.summary)}</p>`;
   if (questionsOf(approval).length) {
     return `<article class="approval-item" data-approval="${id}">${head}${renderQuestions(approval, picks ?? [], helpers)}</article>`;
@@ -93,7 +104,7 @@ export function renderApproval(approval, picks, helpers) {
       <p class="ask-hint">${t("O pedido é maior do que cabe aqui. Veja inteiro na aba.")}</p>
       <div class="decision-actions">
         <button class="button subtle" data-reject="${id}">${icon("x", "icon-sm")} ${t("Negar")}</button>
-        <button class="button" data-session="${escapeHtml(approval.session_id)}">${t("Abrir a aba")}</button>
+        ${openTab(approval, "button", helpers)}
       </div>
     </article>`;
   }
@@ -102,7 +113,7 @@ export function renderApproval(approval, picks, helpers) {
         <button class="button subtle" data-reject="${id}">${icon("x", "icon-sm")} ${t("Negar")}</button>
         <button class="button approve" data-approve="${id}">${icon("check", "icon-sm")} ${ask?.kind === "plan" ? t("Aprovar") : t("Permitir")}</button>
       </div>
-      ${ask ? `<button class="ask-open" data-session="${escapeHtml(approval.session_id)}">${t("Abrir a aba")}</button>` : ""}
+      ${ask && !helpers.here ? openTab(approval, "ask-open", helpers) : ""}
     </article>`;
 }
 

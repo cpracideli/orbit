@@ -31,6 +31,7 @@ import {
   waitingLabel,
 } from "./approvals.js";
 import { AgentChoices, renderAgentChoices, startFailure } from "./agent-options.js";
+import { PhoneChat, renderChat, renderViewTabs } from "./chat.js";
 import { announcedSize, gridFor, nextFit, sameSize } from "./fit.js";
 import { TerminalScreen, outputDecoder } from "./term.js";
 import {
@@ -149,6 +150,13 @@ const state = {
     fits: fitsRelayFrame,
   }),
   conversations: new PhoneConversations({
+    send: (message) => {
+      if (!connected()) return false;
+      sendApp(message);
+      return true;
+    },
+  }),
+  chat: new PhoneChat({
     send: (message) => {
       if (!connected()) return false;
       sendApp(message);
@@ -878,6 +886,7 @@ async function switchDesktop(desktop) {
   state.worktrees.clear();
   state.library.clear();
   state.conversations.clear();
+  state.chat.clear();
   state.workspaces = [];
   selectProject(null);
   clearStarting();
@@ -1148,6 +1157,11 @@ function hasConversations() {
   return !readOnly() && hasCapability(state.hostCapabilities, "conversations");
 }
 
+/** The conversation of the agent in a tab, as messages. */
+function hasChat() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "chat");
+}
+
 /** Which models an agent takes and whether it can have a worktree. */
 function hasAgentOptions() {
   return !readOnly() && hasCapability(state.hostCapabilities, "agent_options");
@@ -1194,6 +1208,7 @@ function greetHost() {
   if (hasQueue()) state.queue.resume();
   if (hasLibrary()) state.library.resume();
   if (hasConversations() && state.sheet === "conversations") state.conversations.reconnected();
+  state.chat.reconnected();
   state.agentChoices.refresh();
   // The answer to a save of the previous connection will not come.
   state.noteSaving = false;
@@ -1221,6 +1236,7 @@ function handleRemoteMessage(message) {
       }
       if (!hasConversations() && state.sheet === "conversations") state.sheet = null;
       if (!hasAgentOptions()) state.agentChoices.clear();
+      if (!hasChat()) state.chat.clear();
       if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
         state.desktop.name = message.device_name;
       }
@@ -1251,6 +1267,12 @@ function handleRemoteMessage(message) {
       state.conversations.onList(message);
       if (state.conversations.everywhere === everywhere) refreshConversations();
       else render();
+      break;
+    }
+    case "chat": {
+      const view = shownView();
+      if (state.chat.onChat(message)) chatChanged(view);
+      if (state.chat.again) scheduleChat();
       break;
     }
     case "agent_options":
@@ -1292,6 +1314,7 @@ function handleRemoteMessage(message) {
       state.statuses.set(message.session_id, statusOf(message));
       if (message.title) renameSession(message.session_id, message.title);
       state.activity.set(message.session_id, Date.now());
+      if (message.session_id === state.activeSession) scheduleChat();
       render();
       break;
     case "terminal_output":
@@ -1586,7 +1609,83 @@ function appendTerminal(data, first) {
   state.term.feed(text);
   if (!first) followHostSize(announcedSize(text));
   writeXterm(state.activeSession, text);
-  queueTerminalRender();
+  if (shownView() === "terminal") queueTerminalRender();
+  scheduleChat();
+}
+
+// The phone shows an agent tab as a conversation or as the terminal. The computer reads the
+// conversation, and is asked again when the tab prints something.
+
+const CHAT_PAUSE_MS = 1200;
+/** Agents write some of the history without printing. */
+const CHAT_EVERY_MS = 5000;
+const CHAT_WAIT_MS = 6000;
+
+let chatTimer = null;
+
+/** The agent tab on the screen, if its conversation can be asked for. */
+function chatSession() {
+  if (state.screen !== "terminal" || !state.activeSession || wideShell() || !hasChat()) return null;
+  return activeSession()?.kind === "agent" ? state.activeSession : null;
+}
+
+function activeSession() {
+  return state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === state.activeSession);
+}
+
+function shownView() {
+  return chatSession() && state.chat.session === state.activeSession ? state.chat.view() : "terminal";
+}
+
+/** Before each render: the tab on the screen is the one asked about. */
+function followChat() {
+  const session = chatSession();
+  if (!session) return;
+  if (state.chat.session !== session) state.chat.open(session);
+  if (state.chat.known !== null || state.chat.askedAt || !state.chat.ask()) return;
+  setTimeout(() => {
+    const view = shownView();
+    if (state.chat.session === session && state.chat.giveUp()) chatChanged(view);
+  }, CHAT_WAIT_MS);
+}
+
+function scheduleChat() {
+  if (chatTimer || !chatSession()) return;
+  chatTimer = setTimeout(() => {
+    chatTimer = null;
+    // Behind the terminal it can wait until the person comes back to it.
+    if (state.chat.known && shownView() === "terminal") return;
+    if (chatSession() && state.chat.session === state.activeSession && document.visibilityState !== "hidden") state.chat.ask();
+  }, CHAT_PAUSE_MS);
+}
+
+setInterval(() => {
+  if (state.chat.dropStale(sessionIsRunning())) queueTerminalRender();
+  scheduleChat();
+}, CHAT_EVERY_MS);
+
+/** `before`: the view that was on the screen. */
+function chatChanged(before) {
+  if (!chatSession()) return;
+  const view = shownView();
+  // The tabs appear with the first answer.
+  if (view !== before || !$(".view-tabs")) {
+    state.scrolledAway = false;
+    render();
+    // Only the terminal needs the tab at the size of this screen.
+    if (view === "terminal") fitPhone();
+    else releaseSize();
+  } else if (view === "chat") {
+    queueTerminalRender();
+  }
+}
+
+function pickView(view) {
+  const before = shownView();
+  if (view === before) return;
+  state.chat.pick(view);
+  if (view === "chat") state.chat.ask();
+  chatChanged(before);
 }
 
 const xtermCtrl = {
@@ -1646,7 +1745,7 @@ const BLOCK_INSET = 14;
 
 /** Whether the phone layout is showing a terminal it can fit to the screen. */
 function fitsPhone() {
-  return state.screen === "terminal" && state.activeSession && !wideShell() && canResize();
+  return state.screen === "terminal" && state.activeSession && !wideShell() && canResize() && shownView() === "terminal";
 }
 
 function measurePhone() {
@@ -1822,6 +1921,7 @@ function mountXtermIntoHost() {
 }
 
 function renderTerminalBody() {
+  if (shownView() === "chat") return renderChat(state.chat, { running: sessionIsRunning() }, { escapeHtml, icon });
   const text = state.term.text();
   if (state.termView === "screen") {
     return `<pre class="terminal-raw">${escapeHtml(text)}</pre>`;
@@ -1887,6 +1987,7 @@ function queueTerminalRender() {
     const output = $("#terminal-output");
     if (!output) return;
     for (const key of document.querySelectorAll("[data-page-key]")) key.hidden = !state.term.altActive;
+    if ((output.dataset.view === "chat") !== (shownView() === "chat")) return;
     if (pickingOutput() || picking.timer) {
       picking.output = true;
       return;
@@ -1915,6 +2016,14 @@ function sendTerminalText(text) {
   // Enter is "\r" there, not "\n".
   sendInput(sessionId, text);
   setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), 60);
+  chatSent(text);
+}
+
+function chatSent(text) {
+  if (state.chat.session !== state.activeSession) return;
+  state.chat.sent(text);
+  state.scrolledAway = false;
+  if (shownView() === "chat") queueTerminalRender();
 }
 
 const UPLOAD_TICK_MS = 3000;
@@ -2024,7 +2133,6 @@ function renderAttachments() {
   strip.hidden = !items.length;
   if (shown === strip.hidden) {
     // The terminal got shorter or taller: keep its end in view.
-    $(".term")?.classList.toggle("with-files", !strip.hidden);
     scheduleXtermFit();
     const output = $("#terminal-output");
     if (output && !state.scrolledAway) output.scrollTop = output.scrollHeight;
@@ -2057,6 +2165,7 @@ function submitWithFiles(text, { held = false } = {}) {
   // In a shell, a file alone is only typed: there is no command to run yet.
   if (session?.kind === "agent" || text.trim()) {
     setTimeout(() => sendApp({ type: "input", session_id: sessionId, data: "\r" }), FILES_ENTER_MS);
+    chatSent(text);
   }
   return true;
 }
@@ -2073,7 +2182,7 @@ function submitWhenReady() {
   }
   const input = $("#terminal-input");
   if (!input || uploads.sending(sessionId) || !connected()) return;
-  if (submitWithFiles(text ?? input.value) && text === null) input.value = "";
+  if (submitWithFiles(text ?? input.value) && text === null) emptyMessage(input);
 }
 
 function resetTerminal() {
@@ -3173,8 +3282,9 @@ function sessionIsRunning() {
 }
 
 function renderTerminal() {
-  const current = state.workspaces.flatMap((workspace) => workspace.sessions ?? []).find((item) => item.id === state.activeSession);
+  const current = activeSession();
   const owner = sessionProject(state.workspaces, state.activeSession);
+  const chatting = shownView() === "chat";
   const status = statusInfo(state.statuses.get(state.activeSession) ?? statusOf(current));
   const running = sessionIsRunning();
   // The ones that answer an agent fill the row; the others come by swiping it.
@@ -3203,22 +3313,25 @@ function renderTerminal() {
     <span class="term-title"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small>${escapeHtml(subtitle)}</small></span>
     ${owner && !readOnly() ? icon("chev-down", "icon-xs") : ""}
   </button>`;
+  const jump = `<button class="jump-bottom" id="jump-bottom" data-action="jump-bottom" aria-label="${t("Ir para o final")}" ${state.scrolledAway ? "" : "hidden"}>${icon("arrow-down", "icon-sm")}</button>`;
   return `<div class="term">
     <header class="term-head">
       <button class="icon-button" data-screen="${state.returnScreen}" aria-label="${t("Voltar")}">${icon("back")}</button>
       ${titleBlock}
       <button class="icon-button" data-action="menu" aria-label="${t("Mais opções")}" aria-expanded="${state.menuOpen}">${icon("ellipsis")}</button>
     </header>
+    ${chatSession() && state.chat.known ? renderViewTabs(shownView()) : ""}
     ${renderOffline()}
-    <div class="terminal-output" id="terminal-output" data-session="${escapeHtml(state.activeSession)}" role="log" aria-label="${t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
+    <div class="terminal-output${chatting ? " chat" : ""}" id="terminal-output" data-session="${escapeHtml(state.activeSession)}" data-view="${chatting ? "chat" : "terminal"}" role="log" aria-label="${chatting ? t("Conversa") : t("Saída do terminal")}" style="--term-size:${state.termFontSize}px">${renderTerminalBody()}</div>
     <div class="pick-bar" id="pick-bar" hidden>
       <span>${t("Tela parada enquanto você seleciona")}</span>
       <button class="button compact subtle" data-action="pick-stop">${t("Cancelar")}</button>
       <button class="button compact primary" data-action="pick-copy">${t("Copiar")}</button>
     </div>
-    <button class="jump-bottom" id="jump-bottom" data-action="jump-bottom" aria-label="${t("Ir para o final")}" ${state.scrolledAway ? "" : "hidden"}>${icon("arrow-down", "icon-sm")}</button>
     ${state.error ? `<p class="notice" style="margin:0 16px 8px">${escapeHtml(state.error)}</p>` : ""}
-    ${readOnly() ? `<div class="term-dock"><p class="empty-note" style="margin:0;padding:4px">${t("Só leitura: esta aba foi compartilhada com você.")}</p></div>` : `<div class="term-dock">
+    ${readOnly() ? `<div class="term-dock">${jump}<p class="empty-note" style="margin:0;padding:4px">${t("Só leitura: esta aba foi compartilhada com você.")}</p></div>` : `<div class="term-dock">
+      ${jump}
+      ${chatting ? renderChatAsk(status) : ""}
       <div class="key-strip">
         ${mainKeys.map((key) => keyButton(key, "main")).join("")}
         ${moreKeys.map((key) => keyButton(key)).join("")}
@@ -3226,14 +3339,45 @@ function renderTerminal() {
         ${[["PgUp", t("Página acima")], ["PgDn", t("Página abaixo")]].map(([key, label]) => `<button class="key-button" data-page-key data-key="${key}" aria-label="${label}" ${state.term.altActive ? "" : "hidden"}>${key}</button>`).join("")}
       </div>
       <div class="attach-strip" id="attach-strip" hidden></div>
-      <form class="composer" id="terminal-form">
+      ${current?.kind === "agent" ? `<form class="composer message" id="terminal-form">
+        ${canUpload() ? `<button type="button" class="composer-tool" data-action="attach" aria-label="${t("Anexar foto ou arquivo")}">${icon("clip", "icon-sm")}</button>` : ""}
+        <textarea id="terminal-input" rows="1" placeholder="${t("Mensagem")}" aria-label="${t("Mensagem para o agente")}"></textarea>
+        <button class="send-button" aria-label="${t("Enviar")}">${icon("send", "icon-sm")}</button>
+      </form>` : `<form class="composer" id="terminal-form">
         ${canUpload() ? `<button type="button" class="composer-tool" data-action="attach" aria-label="${t("Anexar foto ou arquivo")}">${icon("clip", "icon-sm")}</button>` : `<span class="prompt-mark" aria-hidden="true">$</span>`}
         <input id="terminal-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="${t("Comando ou mensagem…")}" aria-label="${t("Comando do terminal")}">
         <button type="button" class="composer-tool" data-open-sheet="long-prompt" aria-label="${t("Mensagem longa")}">${icon("expand", "icon-xs")}</button>
         <button class="send-button" aria-label="${t("Enviar")}">${icon("send", "icon-sm")}</button>
-      </form>
+      </form>`}
     </div>`}
   </div>`;
+}
+
+/** The requests of the tab on the screen, which the conversation shows in place. */
+function chatAsks() {
+  return shownView() === "chat" ? Array.from(state.approvals.values()).filter((ask) => ask.session_id === state.activeSession) : [];
+}
+
+function renderChatAsk(status) {
+  const asks = chatAsks();
+  if (asks.length) {
+    return `<div class="chat-ask" id="chat-ask">${asks.map((ask) => renderApproval(ask, state.approvalPicks.get(ask.id), { escapeHtml, icon, here: true })).join("")}</div>`;
+  }
+  // Agents that do not tell the computer what they want.
+  if (status !== statusInfo("awaiting_approval")) return "";
+  return `<div class="chat-ask"><p>${t("O agente pede uma permissão no terminal.")}</p><button class="button wide" data-chat-view="terminal">${t("Ver no terminal")}</button></div>`;
+}
+
+/** An agent's message box grows with the text, up to the height in the style. */
+function growMessage(input = $("#terminal-input")) {
+  if (input?.tagName !== "TEXTAREA") return;
+  input.style.height = "auto";
+  input.style.height = `${input.scrollHeight}px`;
+}
+
+function emptyMessage(input) {
+  input.value = "";
+  growMessage(input);
 }
 
 function renderNewAgent() {
@@ -3401,14 +3545,15 @@ function renderNav(active) {
 
 function renderSheet() {
   if (state.menuOpen) {
+    const chatting = shownView() === "chat";
     const modeOpt = (mode, label) => `<button class="seg-option${state.termView === mode ? " active" : ""}" data-term-view="${mode}" aria-pressed="${state.termView === mode}">${label}</button>`;
     return `<div class="approval-overlay" data-action="menu-close"><div class="approval-sheet" role="menu">
       <div class="sheet-grabber"></div>
-      <div class="sheet-head"><h3>${t("Opções do terminal")}</h3></div>
+      <div class="sheet-head"><h3>${chatting ? t("Opções da conversa") : t("Opções do terminal")}</h3></div>
       <div class="sheet-stack">
-        <div class="seg full" role="group" aria-label="${t("Modo de exibição")}">${modeOpt("blocks", t("Blocos"))}${modeOpt("screen", t("Tela inteira"))}</div>
+        ${chatting ? "" : `<div class="seg full" role="group" aria-label="${t("Modo de exibição")}">${modeOpt("blocks", t("Blocos"))}${modeOpt("screen", t("Tela inteira"))}</div>`}
         <div class="list-group">
-          <div class="sheet-row">
+          ${chatting ? "" : `<div class="sheet-row">
             <div><strong>${t("Tamanho da fonte")}</strong><small class="mono">${state.termFontSize} px</small></div>
             <div style="display:flex;gap:6px">
               <button class="button compact subtle" data-font-delta="-1" aria-label="${t("Diminuir fonte")}">A-</button>
@@ -3416,7 +3561,7 @@ function renderSheet() {
             </div>
           </div>
           <button class="sheet-row" role="menuitem" data-action="copy-output"><strong>${t("Copiar saída visível")}</strong>${icon("copy", "icon-sm")}</button>
-          <button class="sheet-row" role="menuitem" data-action="clear"><strong>${t("Limpar tela")}</strong>${icon("refresh", "icon-sm")}</button>
+          <button class="sheet-row" role="menuitem" data-action="clear"><strong>${t("Limpar tela")}</strong>${icon("refresh", "icon-sm")}</button>`}
           <button class="sheet-row" role="menuitem" data-screen="home"><strong>${t("Voltar ao início")}</strong>${icon("home", "icon-sm")}</button>
         </div>
         ${readOnly() ? "" : `<button class="button danger-soft wide" role="menuitem" data-action="send-interrupt">${t("Interromper processo (Ctrl+C)")}</button>`}
@@ -3617,10 +3762,10 @@ function renderSheet() {
   return "";
 }
 
-function renderApprovals() {
+function renderApprovals(asks) {
   return `<div class="approval-sheet"><div class="sheet-grabber"></div>
     <div class="sheet-head"><p class="label">${t("Precisa de você")}</p><button class="text-button" data-action="approvals-later">${t("Depois")}</button></div>
-    ${Array.from(state.approvals.values()).map((approval) => renderApproval(approval, state.approvalPicks.get(approval.id), { escapeHtml, icon })).join("")}</div>`;
+    ${asks.map((approval) => renderApproval(approval, state.approvalPicks.get(approval.id), { escapeHtml, icon })).join("")}</div>`;
 }
 
 // The keyboard is in the middle of a word (Android) or of a character (Japanese, accents):
@@ -3659,6 +3804,7 @@ function render() {
     composing.render = true;
     return;
   }
+  followChat();
   const useWide = wideShell();
   let content;
   if (state.screen === "pairing") {
@@ -3685,10 +3831,12 @@ function render() {
   const openAsks = $("#approvals .approval-sheet");
   const asksScroll = openAsks?.scrollTop ?? 0;
   let approvalOverlay = "";
-  if (state.screen !== "pairing" && state.approvals.size) {
+  const here = new Set(chatAsks());
+  const asks = Array.from(state.approvals.values()).filter((ask) => !here.has(ask));
+  if (state.screen !== "pairing" && asks.length) {
     approvalOverlay = state.approvalsLater
-      ? `<button class="approval-pill" data-action="approvals-open">${escapeHtml(waitingLabel(state.approvals.size))}</button>`
-      : `<div id="approvals" class="approval-overlay${openAsks ? " still" : ""}" role="dialog" aria-modal="true" aria-label="${t("Pedidos dos agentes")}">${renderApprovals()}</div>`;
+      ? `<button class="approval-pill" data-action="approvals-open">${escapeHtml(waitingLabel(asks.length))}</button>`
+      : `<div id="approvals" class="approval-overlay${openAsks ? " still" : ""}" role="dialog" aria-modal="true" aria-label="${t("Pedidos dos agentes")}">${renderApprovals(asks)}</div>`;
   }
   const graphScroll = $("#graph-scroll")?.scrollLeft ?? 0;
   const prevTermOut = $("#terminal-output");
@@ -3763,6 +3911,7 @@ function render() {
     if (renameDraft.focused) restored.focus();
   }
   restoreInput("#terminal-input", termDraft);
+  growMessage();
   restoreInput("#agent-prompt", agentDraft);
   restoreInput("#long-prompt-text", longDraft);
   restoreInput("#git-commit-msg", gitCommitDraft);
@@ -4132,6 +4281,15 @@ function bindEvents() {
     } catch {
       setError(t("Não foi possível copiar para a área de transferência."));
     }
+  });
+  $("#terminal-output")?.addEventListener("click", (event) => {
+    const more = event.target.closest("[data-chat-more]");
+    if (!more) return;
+    state.chat.toggle(more.dataset.chatMore);
+    const top = event.currentTarget.scrollTop;
+    event.currentTarget.innerHTML = renderTerminalBody();
+    event.currentTarget.scrollTop = top;
+    updateJumpButton(event.currentTarget);
   });
   $("#terminal-output")?.addEventListener("scroll", (event) => {
     updateJumpButton(event.currentTarget);
@@ -4536,7 +4694,7 @@ function bindEvents() {
       render();
     });
   });
-  app.querySelectorAll("[data-session]").forEach((button) => {
+  app.querySelectorAll("[data-session]:not(#terminal-output)").forEach((button) => {
     button.addEventListener("click", () => subscribe(button.dataset.session));
   });
   app.querySelectorAll("[data-screen]").forEach((button) => {
@@ -4614,12 +4772,24 @@ function bindEvents() {
     event.preventDefault();
     const input = $("#terminal-input");
     if (submitWithFiles(input.value)) {
-      input.value = "";
+      emptyMessage(input);
       return;
     }
-    if (!input.value || uploads.of(state.activeSession).length) return;
+    if (!input.value.trim() || uploads.of(state.activeSession).length) return;
     sendTerminalText(input.value);
-    input.value = "";
+    emptyMessage(input);
+  });
+  if ($("#terminal-input")?.tagName === "TEXTAREA") {
+    $("#terminal-input").addEventListener("input", (event) => growMessage(event.currentTarget));
+    $("#terminal-input").addEventListener("keydown", (event) => {
+      // On the on-screen keyboard Enter is a new line, as in any message box there.
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing || matchMedia("(pointer: coarse)").matches) return;
+      event.preventDefault();
+      $("#terminal-form").requestSubmit();
+    });
+  }
+  app.querySelectorAll("[data-chat-view]").forEach((button) => {
+    button.addEventListener("click", () => pickView(button.dataset.chatView));
   });
   app.querySelectorAll('[data-action="attach"]').forEach((button) => {
     button.addEventListener("click", pickFiles);

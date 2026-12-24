@@ -81,7 +81,7 @@ jobs:
         run: node --test crates/orbit-relay/web/tests/i18n.test.mjs
 
       - name: Check browser crypto parity
-        run: node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/notices.test.mjs crates/orbit-relay/web/tests/ui.test.mjs crates/orbit-relay/web/tests/term.test.mjs crates/orbit-relay/web/tests/fit.test.mjs crates/orbit-relay/web/tests/approvals.test.mjs
+        run: node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/notices.test.mjs crates/orbit-relay/web/tests/ui.test.mjs crates/orbit-relay/web/tests/term.test.mjs crates/orbit-relay/web/tests/fit.test.mjs crates/orbit-relay/web/tests/chat.test.mjs crates/orbit-relay/web/tests/approvals.test.mjs
 
   build-windows:
     name: Build Windows (orbit.exe)
