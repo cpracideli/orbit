@@ -24,6 +24,7 @@ mod explorer_menu;
 mod first_run;
 mod floating;
 mod launch_configs;
+mod output_cards;
 mod phone_agent;
 mod pr_notices;
 mod prompt_chips;
@@ -430,6 +431,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Cabeçalho fixo do bloco ao rolar",
             description: "Comando do bloco preso no topo ao rolar a saída.",
             keywords: "sticky cabecalho fixo rolagem scroll bloco comando",
+        },
+        E {
+            section: T,
+            label: "Cartões para testes e JSON",
+            description: "Resultado dos testes e JSON num cartão embaixo do comando.",
+            keywords: "cartao saida teste cargo pytest jest vitest json tabela card output",
         },
         E {
             section: T,
@@ -868,6 +875,8 @@ pub enum Message {
     /// Resumo de enquanto você estava fora.
     Away(away::Msg),
     AgentMap(agent_map::Msg),
+    OutputCards(output_cards::Msg),
+    SetOutputCards(bool),
     /// Fila de pedidos para os agentes.
     Queue(crate::queue_panel::Msg),
     QueueOpen,
@@ -1436,6 +1445,7 @@ pub struct OrbitApp {
     agent_flow: Option<AgentFlowPanel>,
     away: away::AwayState,
     agent_map: agent_map::AgentMapState,
+    output_cards: output_cards::OutputCards,
     /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
     /// Espaço.
     voice_hold: Option<(SessionId, Arc<AtomicBool>)>,
@@ -2028,6 +2038,7 @@ impl OrbitApp {
             agent_flow: None,
             away,
             agent_map: agent_map::AgentMapState::default(),
+            output_cards: output_cards::OutputCards::default(),
             voice_hold: None,
             voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
@@ -3393,6 +3404,13 @@ impl OrbitApp {
                     self.apply_config_live(false);
                 }
             }
+            Message::SetOutputCards(on) => {
+                if self.config.output_cards != on {
+                    self.config.output_cards = on;
+                    self.persist_config();
+                    self.apply_config_live(false);
+                }
+            }
             Message::SetPromptChips(on) => {
                 if self.config.prompt_chips != on {
                     self.config.prompt_chips = on;
@@ -3955,6 +3973,7 @@ impl OrbitApp {
                 self.tick_agent_statuses();
                 self.flush_pending_agent_input();
                 self.settle_answered_asks();
+                self.refresh_card_targets();
                 let mut remote_tasks = vec![
                     self.drain_agent_hooks(),
                     self.run_queue(),
@@ -4004,6 +4023,7 @@ impl OrbitApp {
             Message::AgentInbox(agent_inbox::Msg::Map) => return self.open_agent_map(),
             Message::Away(msg) => return self.handle_away(msg),
             Message::AgentMap(msg) => return self.handle_agent_map(msg),
+            Message::OutputCards(msg) => self.handle_output_cards(msg),
             Message::AgentInbox(agent_inbox::Msg::Noop) => {}
             Message::AgentInbox(agent_inbox::Msg::Decide(id, decision))
             | Message::DecideAsk(id, decision) => {
@@ -15043,6 +15063,22 @@ impl OrbitApp {
             )]),
         ]);
 
+        let output_cards_toggle = toggler(self.config.output_cards)
+            .size(18)
+            .on_toggle(Message::SetOutputCards);
+        let output_cards_block = settings_ui::card(column![
+            settings_ui::section_title(tr("Saída dos comandos"), tokens),
+            settings_ui::hairline(),
+            settings_ui::rows(vec![settings_ui::settings_row(
+                tr("Cartões para testes e JSON"),
+                tr("Mostra o resultado de cargo test, pytest, Jest e Vitest, e respostas em JSON, num cartão embaixo do comando. A saída original continua a um clique."),
+                output_cards_toggle.into(),
+                narrow,
+                density,
+                tokens,
+            )]),
+        ]);
+
         let composer_vim_toggle = toggler(self.config.composer_vim)
             .size(18)
             .on_toggle(Message::SetComposerVim);
@@ -15541,6 +15577,7 @@ impl OrbitApp {
                 cursor_block,
                 paste_block,
                 blocks_scroll_block,
+                output_cards_block,
                 composer_block,
                 corrections_block,
                 prompt_chips_block,
@@ -20198,6 +20235,7 @@ impl OrbitApp {
                     | TerminalEvent::PeekClick { .. }
                     | TerminalEvent::DropHere
                     | TerminalEvent::BlockAction(..)
+                    | TerminalEvent::CardAction(..)
             )
         {
             self.explorer_drag = None;
@@ -20271,6 +20309,14 @@ impl OrbitApp {
             }
             TerminalEvent::BlockAction(block_id, action) => {
                 return self.handle_block_action(session_id, block_id, action);
+            }
+            TerminalEvent::CardAction(block_id, action) => {
+                return self.handle_card_action(session_id, block_id, action);
+            }
+            TerminalEvent::Overscroll(pixels) => {
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.set_overscroll(pixels);
+                }
             }
             TerminalEvent::ToggleBlockExpanded(block_id) => {
                 if let Some(term) = self.terminals.get_mut(&session_id) {
@@ -20913,6 +20959,7 @@ impl OrbitApp {
                 self.refresh_prompt_chips(session_id);
                 self.api_publish_output(session_id);
                 if block_finished {
+                    tasks.push(self.read_finished_outputs(session_id));
                     self.api_publish_finished(session_id, block_before);
                 }
             }

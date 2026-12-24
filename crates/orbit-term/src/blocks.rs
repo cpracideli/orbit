@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, Utc};
 use orbit_core::{BlockId, CommandBlock};
 use orbit_pty::{Osc133Event, Osc133Parser, ProgressState};
@@ -35,6 +37,10 @@ pub struct BlockTracker {
     seq_tail: Vec<u8>,
     /// Current `OSC 9;4` progress report; cleared by state 0, on command finish and new prompt.
     progress: Option<CommandProgress>,
+    /// Column where the output of a finished block stopped without a line break.
+    open_ends: HashMap<BlockId, usize>,
+    /// Blocks whose last line was drawn over by the prompt after a resize.
+    overwritten: HashSet<BlockId>,
 }
 
 /// Progress reported by the running command through `OSC 9 ; 4`.
@@ -66,6 +72,8 @@ impl BlockTracker {
             last_history: None,
             seq_tail: Vec::new(),
             progress: None,
+            open_ends: HashMap::new(),
+            overwritten: HashSet::new(),
         }
     }
 
@@ -85,6 +93,20 @@ impl BlockTracker {
 
     pub fn selected_block(&self) -> Option<&CommandBlock> {
         self.selected_index().and_then(|idx| self.blocks.get(idx))
+    }
+
+    /// Column where the output of a finished block stopped, when it did not end with a line break:
+    /// the next prompt starts right there, in the last line of the output.
+    pub fn open_end(&self, id: BlockId) -> Option<usize> {
+        let col = *self.open_ends.get(&id)?;
+        let at = self.blocks.iter().position(|b| b.id == id)?;
+        let end = self.blocks[at].output_end_line?;
+        // zsh moves to a new line by itself before the prompt.
+        let next = match self.blocks.get(at + 1) {
+            Some(next) => next.prompt_start_line,
+            None => self.pending_prompt_start_line,
+        };
+        next.is_none_or(|prompt| prompt < end).then_some(col)
     }
 
     pub fn block_by_id(&self, id: BlockId) -> Option<&CommandBlock> {
@@ -251,13 +273,31 @@ impl BlockTracker {
         extra: &[GridPos],
     ) -> Option<Vec<Option<GridPos>>> {
         let mut points = extra.to_vec();
+        // Coluna do prompt que começa logo depois de uma saída sem quebra no fim; zero nos outros.
+        let mut shared = None;
+        let prompt_at = |shared: Option<GridPos>, line: i64| match shared {
+            Some((l, col)) if l == line => (line, col),
+            _ => (line, 0),
+        };
         for block in &self.blocks {
-            points.extend(block.prompt_start_line.map(|l| (l, 0)));
+            points.extend(block.prompt_start_line.map(|l| prompt_at(shared, l)));
+            shared = block
+                .output_end_line
+                .zip(self.open_ends.get(&block.id))
+                .map(|(l, col)| (l - 1, *col));
             points.extend(block.command_start_line.map(|l| (l, 0)));
             points.extend(block.output_start_line.map(|l| (l, block.output_start_col)));
-            points.extend(block.output_end_line.map(|l| (l, 0)));
+            // Sem quebra no fim, o que se acompanha é o ponto exato onde a saída parou.
+            points.extend(
+                block
+                    .output_end_line
+                    .map(|l| match self.open_ends.get(&block.id) {
+                        Some(col) => (l - 1, *col),
+                        None => (l, 0),
+                    }),
+            );
         }
-        points.extend(self.pending_prompt_start_line.map(|l| (l, 0)));
+        points.extend(self.pending_prompt_start_line.map(|l| prompt_at(shared, l)));
         points.extend(self.pending_command_start);
 
         let placed = emulator.resize_keeping(cols, rows, &points)?;
@@ -271,6 +311,7 @@ impl BlockTracker {
             lost |= place.is_none();
             place
         };
+        let last = self.blocks.last().map(|b| b.id);
         for block in &mut self.blocks {
             let prompt = follow(block.prompt_start_line);
             let command = follow(block.command_start_line);
@@ -280,7 +321,23 @@ impl BlockTracker {
             block.command_start_line = command.map(|(l, _)| l);
             block.output_start_line = output.map(|(l, _)| l);
             block.output_start_col = output.map_or(0, |(_, c)| c);
-            block.output_end_line = end.map(|(l, _)| l);
+            block.output_end_line = match (end, self.open_ends.get_mut(&block.id)) {
+                // O shell redesenha o prompt no começo da linha, por cima do fim da saída.
+                (Some((l, _)), Some(_)) if Some(block.id) == last => {
+                    self.open_ends.remove(&block.id);
+                    self.overwritten.insert(block.id);
+                    Some(l)
+                }
+                (Some((l, 0)), Some(_)) => {
+                    self.open_ends.remove(&block.id);
+                    Some(l)
+                }
+                (Some((l, c)), Some(col)) => {
+                    *col = c;
+                    Some(l + 1)
+                }
+                (end, _) => end.map(|(l, _)| l),
+            };
         }
         self.pending_prompt_start_line = follow(self.pending_prompt_start_line).map(|(l, _)| l);
         self.pending_command_start = follow(self.pending_command_start.map(|(l, _)| l));
@@ -506,6 +563,7 @@ impl BlockTracker {
             return;
         };
 
+        let finished = block.id;
         let cur_line = emulator.cursor_abs_line();
         let cur_col = emulator.cursor_column();
         let end_line_excl = if cur_col > 0 { cur_line + 1 } else { cur_line };
@@ -531,6 +589,19 @@ impl BlockTracker {
         if let Some(extracted) = extract_block_output_from_grid(emulator, block) {
             block.output = extracted;
         }
+        if cur_col > 0
+            && block
+                .output_start_line
+                .is_some_and(|start| start <= cur_line)
+        {
+            let blocks = &self.blocks;
+            self.open_ends
+                .retain(|id, _| blocks.iter().any(|b| b.id == *id));
+            self.open_ends.insert(finished, cur_col);
+        }
+        let Some(block) = self.blocks.get_mut(idx) else {
+            return;
+        };
         block.finish_at_with_duration(exit_code, now, duration_us);
     }
 
@@ -541,6 +612,9 @@ impl BlockTracker {
         emulator: &TerminalEmulator,
         block: &CommandBlock,
     ) -> String {
+        if self.overwritten.contains(&block.id) {
+            return block.output.clone();
+        }
         extract_block_output_from_grid(emulator, block).unwrap_or_else(|| block.output.clone())
     }
 
@@ -1515,6 +1589,50 @@ mod tests {
             .any(|r| r.1.contains("tela cheia")));
         tracker.feed_at(&mut emu, b"\x1b[?1049l", t0);
         assert_eq!(seen(&emu, &tracker), expected());
+    }
+
+    #[test]
+    fn output_without_a_final_line_break_shares_its_last_line_with_the_prompt() {
+        let mut emu = TerminalEmulator::new(20, 10, 100);
+        let mut tracker = BlockTracker::new();
+        let run = |text: &str| {
+            format!("\x1b]133;A\x07$ \x1b]133;B\x07c\r\n\x1b]133;E;c\x07\x1b]133;C\x07{text}\x1b]133;D;0\x07")
+        };
+        tracker.feed(&mut emu, run("inteira\r\n").as_bytes());
+        tracker.feed(&mut emu, run(&"x".repeat(25)).as_bytes());
+        tracker.feed(&mut emu, b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        let [whole, open] = [0, 1].map(|i| tracker.blocks()[i].id);
+        assert_eq!(tracker.open_end(whole), None);
+        assert_eq!(tracker.open_end(open), Some(5));
+        // `$ c`, two rows of x; the prompt is in the second one.
+        assert_eq!(tracker.blocks()[1].output_end_line, Some(5));
+        assert_eq!(emu.cursor_abs_line(), 4);
+
+        // With a command after it, the line stays shared wherever it goes.
+        tracker.feed(
+            &mut emu,
+            b"d\r\n\x1b]133;E;d\x07\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07",
+        );
+        tracker.resize(&mut emu, 40, 10, &[]);
+        assert_eq!(tracker.open_end(open), Some(25));
+        assert_eq!(tracker.blocks()[1].output_end_line, Some(4));
+
+        tracker.resize(&mut emu, 8, 10, &[]);
+        let next = tracker.blocks()[2].prompt_start_line.unwrap();
+        assert_eq!(tracker.blocks()[1].output_end_line, Some(next + 1));
+        assert_eq!(tracker.open_end(open), Some(1));
+
+        // At the prompt, the shell draws over the end of the output: the saved text counts.
+        let mut emu = TerminalEmulator::new(20, 10, 100);
+        let mut tracker = BlockTracker::new();
+        tracker.feed(&mut emu, run(&"x".repeat(25)).as_bytes());
+        tracker.feed(&mut emu, b"\x1b]133;A\x07$ \x1b]133;B\x07");
+        tracker.resize(&mut emu, 40, 10, &[]);
+        tracker.feed(&mut emu, b"\r$ \x1b[K");
+        let block = &tracker.blocks()[0];
+        assert_eq!(tracker.open_end(block.id), None);
+        assert_eq!(block.output_end_line, Some(1));
+        assert_eq!(tracker.extract_block_output(&emu, block), "x".repeat(25));
     }
 
     #[test]

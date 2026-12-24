@@ -96,6 +96,9 @@ pub struct AppConfig {
     /// Pin the command of the block at the top of the viewport while scrolling its output.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sticky_command_header: bool,
+    /// Show test runs and JSON answers as cards under the command (Settings > Terminal).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub output_cards: bool,
     /// Vim normal/insert modes in the prompt composer (Settings > Terminal). Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub composer_vim: bool,
@@ -534,6 +537,7 @@ impl Default for AppConfig {
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            output_cards: true,
             composer_vim: false,
             command_corrections: false,
             window_opacity: 1.0,
@@ -1813,6 +1817,21 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn output_cards_default_on_and_round_trip() {
+        let old: AppConfig =
+            toml::from_str("theme = \"orbit-dark\"\n").expect("old config without output_cards");
+        assert!(old.output_cards);
+        let text = toml::to_string(&old).expect("serialize default config");
+        assert!(!text.contains("output_cards"), "{text}");
+        let text = toml::to_string(&AppConfig {
+            output_cards: false,
+            ..AppConfig::default()
+        })
+        .expect("serialize output_cards");
+        assert!(text.contains("output_cards = false"), "{text}");
+    }
+
+    #[test]
     fn sticky_command_header_defaults_on_and_round_trips() {
         let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n")
             .expect("old config without sticky_command_header");
@@ -1901,6 +1920,7 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
             sticky_command_header: true,
+            output_cards: true,
             composer_vim: false,
             command_corrections: false,
             window_opacity: 1.0,
@@ -2009,6 +2029,7 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            output_cards: true,
             composer_vim: false,
             command_corrections: false,
             window_opacity: 1.0,

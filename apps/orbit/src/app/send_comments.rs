@@ -55,7 +55,7 @@ impl OrbitApp {
         self.git_view.comments.set_targets(targets);
     }
 
-    fn first_available_agent(&self) -> Option<AgentKind> {
+    pub(super) fn first_available_agent(&self) -> Option<AgentKind> {
         self.detected_agents
             .iter()
             .find(|a| a.is_available())
@@ -171,13 +171,13 @@ impl OrbitApp {
 }
 
 /// Pasta com `.git` (repositório ou worktree) que contém `dir`.
-fn repo_root_of(dir: &Path) -> Option<PathBuf> {
+pub(super) fn repo_root_of(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| d.join(".git").exists())
         .map(Path::to_path_buf)
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(super) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
             (std::fs::canonicalize(a), std::fs::canonicalize(b)),
