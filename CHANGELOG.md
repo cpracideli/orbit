@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-24
+
+### Added
+- **Instalador do Orbit Server para Linux**: `sudo bash packaging/install-server.sh` baixa o binário (`x86_64` ou `arm64`), confere a assinatura e o SHA-256, cria o usuário, a configuração de exemplo e a unidade systemd. Detalhes em [docs/SERVER.md](docs/SERVER.md).
+
+### Fixed
+- No Windows, os cartões do terminal ficam no lugar certo depois de mudar o tamanho da janela.
+
 ## [0.89.0] - 2026-12-23
 
 ### Added
