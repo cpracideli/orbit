@@ -969,8 +969,11 @@ impl TerminalSession {
         } else {
             // Nothing older in the grid: show the rows that gaps and cards pushed out, if any.
             // The wheel does it line by line (`TerminalEvent::Overscroll`).
-            let all = matches!(scroll, Scroll::PageUp | Scroll::Top);
-            self.set_overscroll(if all { f32::MAX } else { 0.0 });
+            match scroll {
+                Scroll::PageUp | Scroll::Top => self.set_overscroll(f32::MAX),
+                Scroll::Delta(lines) if lines > 0 => {}
+                _ => self.set_overscroll(0.0),
+            }
         }
     }
 
@@ -1373,6 +1376,23 @@ mod prompt_click_tests {
 mod search_session_tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn the_wheel_at_the_oldest_line_keeps_what_it_brought_back() {
+        let mut s = session_with_long_block(100);
+        s.scroll_display(Scroll::Top);
+        assert!(s.at_oldest_line());
+        s.set_overscroll(40.0);
+        s.scroll_display(Scroll::Delta(3));
+        assert_eq!(s.overscroll(), 40.0);
+        s.scroll_display(Scroll::PageUp);
+        assert_eq!(s.overscroll(), f32::MAX);
+        s.scroll_display(Scroll::Delta(-3));
+        assert_eq!(s.overscroll(), 0.0);
+        s.set_overscroll(40.0);
+        s.scroll_to_bottom();
+        assert_eq!(s.overscroll(), 0.0);
+    }
 
     fn session_with_long_block(lines: usize) -> TerminalSession {
         let mut s = TerminalSession::new(SessionId::nil(), 100, 30, &TerminalAppearance::default());

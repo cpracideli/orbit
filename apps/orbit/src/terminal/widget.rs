@@ -1590,7 +1590,9 @@ fn draw_terminal(
 
     // Draw terminal cursor.
     if let Some(effective_shape) = cursor_shape {
-        if let Some(vp) = cursor_vp.filter(|vp| !row_layout.is_hidden_row(vp.line)) {
+        if let Some(vp) =
+            cursor_vp.filter(|vp| vp.line < grid_rows && !row_layout.is_hidden_row(vp.line))
+        {
             let x = TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w;
             let y = TERMINAL_PADDING + row_layout.row_y(vp.line);
             let cursor_rgb = palette.resolve_color(AnsiColor::Named(NamedColor::Cursor), colors);
@@ -2223,6 +2225,8 @@ struct CardSlot {
     block_id: BlockId,
     end_line: i64,
     height: f32,
+    /// Extra space below the card, before a prompt that shares the last line of the output.
+    gap: f32,
 }
 
 /// Cards on screen, ready to draw or to look for the button under the mouse.
@@ -2353,12 +2357,14 @@ impl BlockRowLayout {
                     Some(_) => CardSlot {
                         block_id: block.id,
                         end_line: end_line - 1,
-                        height: height + gap_px,
+                        height,
+                        gap: gap_px,
                     },
                     None => CardSlot {
                         block_id: block.id,
                         end_line,
                         height,
+                        gap: 0.0,
                     },
                 })
             })
@@ -2455,7 +2461,7 @@ impl BlockRowLayout {
                 }
                 for card in cards.iter().filter(|card| card.end_line == abs_line) {
                     placed.push((card.block_id, y, card.height));
-                    y += card.height;
+                    y += card.height + card.gap;
                 }
             }
             if row > 0 && gap_boundaries.contains(&abs_line) {
@@ -2476,7 +2482,7 @@ impl BlockRowLayout {
                     .any(|output| output.block_id == card.block_id)
         }) {
             placed.push((card.block_id, y, card.height));
-            y += card.height;
+            y += card.height + card.gap;
         }
 
         let anchor_row = cursor_row.unwrap_or(rows.saturating_sub(1));
@@ -3690,6 +3696,7 @@ mod tests {
             block_id: id,
             end_line,
             height: 100.0,
+            gap: 0.0,
         };
         let layout = |top, rows, folded: Vec<CollapsedOutput>, end, cursor, overscroll| {
             BlockRowLayout::with_cards(
@@ -3762,6 +3769,7 @@ mod tests {
             block_id: id,
             end_line: 5,
             height: 100.0,
+            gap: 0.0,
         };
         let layout = |overscroll| {
             BlockRowLayout::with_cards(
