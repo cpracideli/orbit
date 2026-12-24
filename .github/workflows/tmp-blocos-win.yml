@@ -3,16 +3,31 @@ on: {push: {branches: ["tmp/blocos-win"]}}
 permissions: {contents: read, actions: read}
 concurrency: {group: blocos-win, cancel-in-progress: true}
 jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with: {ref: tmp/blocos-lab}
+      - shell: bash
+        run: sed -i 's/seconds(20)/seconds(15 * 60)/' apps/orbit/src/app/away.rs; git diff --stat; git log -1 --oneline
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: {key: release, save-if: false}
+      - run: cargo build --release --package orbit --features browser
+      - uses: actions/upload-artifact@v6
+        with: {name: exe, path: target/release/orbit.exe, retention-days: 3}
   medir:
+    needs: exe
     runs-on: windows-latest
     timeout-minutes: 25
-    strategy: {fail-fast: false, matrix: {tela: ["normal", "big"], dupla: [1, 2]}}
+    strategy: {fail-fast: false, matrix: {tela: ["normal", "big"]}}
     steps:
       - uses: actions/checkout@v5
       - shell: bash
         run: echo "run=$(cat tmp-perf/RUN)" >> $GITHUB_ENV
       - uses: actions/download-artifact@v7
-        with: {name: orbit-windows-x86_64, path: novo, run-id: "${{ env.run }}", github-token: "${{ github.token }}"}
+        with: {name: exe, path: novo}
       - shell: bash
         env: {GH_TOKEN: "${{ github.token }}", PYTHONIOENCODING: utf8}
         run: |

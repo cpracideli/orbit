@@ -77,7 +77,7 @@ u.GetWindowRect(hwnd, r); print("rect", list(r), "fg", u.GetForegroundWindow())
 u.SetCursorPos((r[0]+r[2])//2, r[3]-60); time.sleep(.1); u.mouse_event(2,0,0,0,0); u.mouse_event(4,0,0,0,0)
 u.SetCursorPos(1, r[3] + 40)
 W, H = r[2]-r[0], r[3]-r[1]
-X, Y = (r[0] + 104, r[1] + int(H*.12)) if orbit else (r[0]+12, r[1]+40)
+X, Y = (r[0] + 104, r[1] + 74) if orbit else (r[0]+12, r[1]+40)
 W, H = r[2]-20-X, r[3]-(34 if orbit else 10)-Y
 sdc = u.GetDC(None); mdc = g.CreateCompatibleDC(sdc)
 class BI(ctypes.Structure):
@@ -132,13 +132,13 @@ mark("saida longa"); v, d = go("cmd /c type longa.txt"); add("60 mil linhas: seg
 typ("cls"); key(0x0D); time.sleep(1)
 mark("blocos")
 for i in range(12):
-    go("curl.exe -s file:///C:/l/p.json", .5, 6); go("cargo test", .5, 6)
+    go("curl.exe -s file:///C:/l/p.json", .5, 6); go(".\\cargo test", .5, 6)
 time.sleep(1.5); shot("cartoes.jpg")
 mark("digitar com blocos"); lat("com 24 blocos", latency(25)); time.sleep(1)
 mark("rolar")
 u.SetCursorPos((r[0]+r[2])//2, (r[1]+r[3])//2); time.sleep(.6)
 def wheel():
-    for i in range(140): u.mouse_event(0x800, 0, 0, 120 if i < 70 else -120, 0); time.sleep(.03)
+    for i in range(140): u.mouse_event(0x800, 0, 0, 120 if i // 20 % 2 == 0 else -120, 0); time.sleep(.03)
 t = meanwhile(wheel); v, d = watch(1.0, 12); t.join(); fluid("rolar 24 blocos", v, d); shot("rolar.jpg")
 u.SetCursorPos(1, r[3] + 40); time.sleep(1)
 mark("redimensionar")
@@ -146,10 +146,10 @@ def resize():
     for i in range(80):
         k = i if i < 40 else 80 - i
         u.SetWindowPos(hwnd, None, 0, 0, r[2]-r[0] - k * 8, r[3]-r[1] - k * 4, 0x40); time.sleep(.03)
-t = meanwhile(resize); v, d = watch(1.5, 20); t.join(); fluid("redimensionar", v, d); shot("redimensionar.jpg"); time.sleep(1)
-mark("teste enorme com cartao"); v, d = go("cargo test --lib", 1.5); add("9 mil testes: segundos", round(d, 2)); fluid("9 mil testes", v, d); time.sleep(1.5); shot("enorme.jpg")
+t = meanwhile(resize); v, d = watch(1.5, 20); t.join(); fluid("redimensionar", v, d); shot("redimensionar.jpg"); time.sleep(1); lat("depois de redimensionar", latency(12)); time.sleep(1)
+mark("teste enorme com cartao"); v, d = go(".\\cargo test --lib", 1.5); add("9 mil testes: segundos", round(d, 2)); fluid("9 mil testes", v, d); time.sleep(1.5); shot("enorme.jpg")
 mark("digitar depois do enorme"); lat("depois de 9 mil testes", latency(25)); time.sleep(1)
-mark("teste grande demais"); v, d = go("cargo test --all", 1.5); add("40 mil testes: segundos", round(d, 2)); fluid("40 mil testes", v, d); time.sleep(1)
+mark("teste grande demais"); v, d = go(".\\cargo test --all", 1.5); add("40 mil testes: segundos", round(d, 2)); fluid("40 mil testes", v, d); time.sleep(1)
 mark("parado"); time.sleep(6)
 import re
 part = None; agg = {}
