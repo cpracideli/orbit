@@ -2805,7 +2805,16 @@ fn draw_block_overlay(
             );
             if bar.x > TERMINAL_LEFT_PADDING + 80.0 {
                 let hovered = hovered_block.and(hovered_action);
-                draw_action_bar(frame, bar, actions, appearance, hovered, block.bookmarked);
+                let card = row_layout.card_bottom(block.id).is_some();
+                draw_action_bar(
+                    frame,
+                    bar,
+                    actions,
+                    appearance,
+                    hovered,
+                    block.bookmarked,
+                    card,
+                );
                 continue;
             }
         }
@@ -3031,6 +3040,8 @@ fn draw_action_bar(
     appearance: TerminalAppearance,
     hovered_action: Option<BlockAction>,
     bookmarked: bool,
+    // The canvas draws text over any shape: above a card, the tooltip would mix with its text.
+    tip_above: bool,
 ) {
     let tokens = &appearance.tokens;
     let panel_bg = rgb_to_color(appearance.palette().default_bg);
@@ -3076,7 +3087,11 @@ fn draw_action_bar(
         let width = label.chars().count() as f32 * font_size * 0.6 + 16.0;
         let height = 24.0;
         let x = (rect.center_x() - width / 2.0).min(bar.x + bar.width - width);
-        let y = bar.y + bar.height + 6.0;
+        let y = if tip_above && bar.y >= height + 6.0 {
+            bar.y - height - 6.0
+        } else {
+            bar.y + bar.height + 6.0
+        };
         let tip = Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 6.0.into());
         frame.fill(&tip, tokens.raised);
         frame.stroke(

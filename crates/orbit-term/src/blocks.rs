@@ -273,8 +273,18 @@ impl BlockTracker {
         extra: &[GridPos],
     ) -> Option<Vec<Option<GridPos>>> {
         let mut points = extra.to_vec();
+        // Coluna do prompt que começa logo depois de uma saída sem quebra no fim; zero nos outros.
+        let mut shared = None;
+        let prompt_at = |shared: Option<GridPos>, line: i64| match shared {
+            Some((l, col)) if l == line => (line, col),
+            _ => (line, 0),
+        };
         for block in &self.blocks {
-            points.extend(block.prompt_start_line.map(|l| (l, 0)));
+            points.extend(block.prompt_start_line.map(|l| prompt_at(shared, l)));
+            shared = block
+                .output_end_line
+                .zip(self.open_ends.get(&block.id))
+                .map(|(l, col)| (l - 1, *col));
             points.extend(block.command_start_line.map(|l| (l, 0)));
             points.extend(block.output_start_line.map(|l| (l, block.output_start_col)));
             // Sem quebra no fim, o que se acompanha é o ponto exato onde a saída parou.
@@ -287,7 +297,7 @@ impl BlockTracker {
                     }),
             );
         }
-        points.extend(self.pending_prompt_start_line.map(|l| (l, 0)));
+        points.extend(self.pending_prompt_start_line.map(|l| prompt_at(shared, l)));
         points.extend(self.pending_command_start);
 
         let placed = emulator.resize_keeping(cols, rows, &points)?;
@@ -1606,6 +1616,11 @@ mod tests {
         tracker.resize(&mut emu, 40, 10, &[]);
         assert_eq!(tracker.open_end(open), Some(25));
         assert_eq!(tracker.blocks()[1].output_end_line, Some(4));
+
+        tracker.resize(&mut emu, 8, 10, &[]);
+        let next = tracker.blocks()[2].prompt_start_line.unwrap();
+        assert_eq!(tracker.blocks()[1].output_end_line, Some(next + 1));
+        assert_eq!(tracker.open_end(open), Some(1));
 
         // At the prompt, the shell draws over the end of the output: the saved text counts.
         let mut emu = TerminalEmulator::new(20, 10, 100);
