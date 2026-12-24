@@ -1,12 +1,21 @@
-//! Orbit Remote (desktop side): persisted settings, connection state machine,
-//! reconnecting relay subscription and minimal message handling.
+//! Orbit Remote (desktop side): the state behind the phone/web companion.
+//!
+//! [`RemoteState`] owns the persisted settings (`remote.json`: desktop
+//! identity, paired devices, per-tab share grants and push preferences),
+//! the connection state machine and the reconnecting relay subscription,
+//! plus the pairing and share-link flows (QR code, countdown, revoke and
+//! rename) driven through [`RemoteMsg`].
+//!
+//! Terminal streaming and agent-status fan-out are delegated to
+//! [`RemoteProtocolState`] from `orbit_host::remote`: this module feeds it
+//! subscriptions, PTY output and status transitions, sends the messages it
+//! produces back through the relay, and turns transitions that need the
+//! user into Web Push wake-ups. The protocol messages themselves (Hello,
+//! Ping, workspace/session listing, terminal subscribe/input, approvals,
+//! StartAgent) are handled on the host side, not here.
 //!
 //! The view lives in [`crate::remote_settings`]; `app.rs` only owns a
 //! [`RemoteState`] field and forwards [`RemoteMsg`] values.
-//!
-//! TODO(Fase B): stream terminals (Subscribe/Ack/TerminalOutput/Input), agent
-//! status, approvals and StartAgent. For now only Hello, Ping and
-//! ListWorkspaces are answered; every other message is logged and ignored.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
