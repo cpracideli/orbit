@@ -308,21 +308,29 @@ responde com `approval_decision`, dentro do canal cifrado.
 **Limites.**
 
 - Só para abas do Claude Code abertas pelo Orbit, da versão 2.1.80 em diante. Codex,
-  Gemini, Antigravity e OpenCode continuam com o aviso de que esperam você, sem o conteúdo
-  do pedido.
+  Gemini e Antigravity continuam com o aviso de que esperam você, sem o conteúdo do pedido.
 - O GitHub Copilot CLI (1.0.51 em diante) avisa quando começa, quando abre um pedido de
   permissão ou uma pergunta e quando termina, mas a resposta é só no terminal da aba. O Orbit
   carrega os avisos com `--plugin-dir`, de uma pasta por aba em `copilot-hooks`, ao lado do
   `config.toml` (no servidor, na pasta de estado), e abre a aba com
   `COPILOT_HOOK_ALLOW_LOCALHOST=1`, que libera hooks `http` para o próprio computador. Com os
   hooks desligados no Copilot, o estado volta a ser lido pela tela.
+- O OpenCode (1.19.6 em diante na linha 1, 2.6.7 em diante na linha 2) avisa o mesmo que o
+  Copilot, e também quando o pedido foi respondido; a resposta é só no terminal da aba. O Orbit
+  carrega um plugin só de leitura, da pasta `opencode-plugin` ao lado do `config.toml` (no
+  servidor, na pasta de estado), pela variável `OPENCODE_CONFIG_CONTENT` da aba, somado ao que
+  você já tiver nela. Na linha 2 a aba abre com `--standalone`, porque o serviço em segundo
+  plano dela é um só para todas as abas. Na linha 1 o plugin só entra depois que o OpenCode
+  instalou as dependências de plugins em `~/.config/opencode`, o que ele faz sozinho na primeira
+  vez que abre; até lá o estado é lido pela tela. Parar o agente com Esc no meio do trabalho não gera
+  aviso: a aba passa a esperar você depois de 10 segundos de silêncio.
 - Perguntas pelo celular aceitam as opções oferecidas; para escrever outra resposta,
   abra a aba.
 - Uma organização pode bloquear hooks nas configurações gerenciadas do Claude. Nesse
   caso o Orbit volta a adivinhar o estado pela tela.
 - Para desligar: Configurações > Agentes > Custos e uso > **Pedidos do Claude Code**
   (`follow_agent = false` em `[usage]`, no `config.toml`). Vale para abas novas, e também para
-  os avisos do Copilot.
+  os avisos do Copilot e do OpenCode.
 
 ## Notificações push (Web Push / VAPID)
 

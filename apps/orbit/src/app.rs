@@ -21593,6 +21593,12 @@ impl OrbitApp {
             status_line_args.extend(args);
             session_env.extend(hook_env);
         }
+        if kind == AgentKind::OpenCode {
+            let (args, hook_env) =
+                self.opencode_hook_launch(session_id, &binary_path, &session_env);
+            status_line_args.extend(args);
+            session_env.extend(hook_env);
+        }
         if kind == AgentKind::Agy {
             status_line_args.extend(self.agy_status_line_args(session_id));
             self.session_billing.insert(session_id, Billing::Unknown);
@@ -21606,7 +21612,13 @@ impl OrbitApp {
         let current_path = std::env::var("PATH").ok();
         let conversation = self
             .session_ref(session_id)
-            .and_then(|s| s.conversation.clone());
+            .and_then(|s| s.conversation.clone())
+            .filter(|id| {
+                let config_dir = self.storage.config_dir();
+                kind != AgentKind::OpenCode
+                    || mode == LaunchMode::New
+                    || orbit_core::opencode_hooks::can_resume(config_dir, &binary_path, id)
+            });
         let spec = orbit_host::builtin_agent_spec(orbit_host::BuiltinAgentLaunch {
             session_id,
             kind,

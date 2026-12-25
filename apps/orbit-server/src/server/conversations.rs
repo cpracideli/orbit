@@ -106,14 +106,19 @@ impl RuntimeCore {
         });
     }
 
-    /// Guarda a conversa que o Claude Code diz estar nesta sessao.
+    /// Guarda a conversa que o agente diz estar nesta sessao.
     pub(super) fn note_conversation(&mut self, sid: SessionId, id: String) {
         let found = (id != sid.to_string()).then_some(id);
         let session = self
             .workspaces
             .iter_mut()
             .flat_map(|w| &mut w.sessions)
-            .find(|s| s.id == sid && s.agent_kind.is_some_and(agent_resume::takes_tab_id));
+            .find(|s| {
+                s.id == sid
+                    && s.agent_kind.is_some_and(|kind| {
+                        agent_resume::takes_tab_id(kind) || kind == AgentKind::OpenCode
+                    })
+            });
         if let Some(session) = session.filter(|s| s.conversation != found) {
             session.conversation = found;
             self.dirty = true;

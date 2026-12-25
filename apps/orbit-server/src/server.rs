@@ -17,11 +17,11 @@ use orbit_core::agent_hooks::{self, Decision};
 use orbit_core::agent_library::Homes;
 use orbit_core::agent_options::{AgentRunOptions, ClaudeDefaults};
 use orbit_core::agent_resume::{self, LaunchMode};
-use orbit_core::copilot_hooks;
 use orbit_core::remote::{
     capabilities, error_codes, validate_allowed_path, RemoteAgentStatus, RemoteMessage,
     RemotePushTarget, RemoteSessionKind, RemoteSessionSummary, RemoteWorkspaceSummary,
 };
+use orbit_core::{copilot_hooks, opencode_hooks};
 use orbit_core::{remote_library, AgentKind, SessionId, SessionKind, WorkspaceId};
 use orbit_host::approvals::{self, Approvals, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
@@ -362,13 +362,18 @@ impl RuntimeCore {
         let (hook_args, hook_env) = match kind {
             AgentKind::Claude => self.hook_launch(session_id, &binary_path),
             AgentKind::Copilot => self.copilot_hook_launch(session_id, &binary_path),
+            AgentKind::OpenCode => self.opencode_hook_launch(session_id, &binary_path),
             _ => Default::default(),
         };
+        let conversation = conversation.filter(|id| {
+            kind != AgentKind::OpenCode
+                || opencode_hooks::can_resume(&self.state_dir, &binary_path, id)
+        });
         let mut spec = builtin_agent_spec(BuiltinAgentLaunch {
             session_id,
             kind,
             mode,
-            // Só a que alguém retomou: o servidor não acompanha a conversa das outras CLIs.
+            // Codex, Gemini e Antigravity: só a que alguém retomou, o servidor não os acompanha.
             conversation: conversation.as_deref(),
             binary_path,
             cwd: cwd.clone(),
@@ -1095,6 +1100,30 @@ impl RuntimeCore {
         }
     }
 
+    /// O mesmo para o OpenCode, por um plugin.
+    fn opencode_hook_launch(
+        &mut self,
+        session_id: SessionId,
+        binary: &Path,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        let state_dir = self.state_dir.clone();
+        let Some(line) = opencode_hooks::supported(&state_dir, binary) else {
+            return Default::default();
+        };
+        let Some(server) = self.hook_server() else {
+            return Default::default();
+        };
+        let user = std::env::var(opencode_hooks::CONFIG_ENV).ok();
+        let (port, token) = (server.port(), server.token());
+        match opencode_hooks::launch(&state_dir, line, port, token, session_id, user.as_deref()) {
+            Ok(launch) => launch,
+            Err(err) => {
+                warn!(%err, "sem os avisos do OpenCode");
+                Default::default()
+            }
+        }
+    }
+
     fn hook_server(&mut self) -> Option<&HookServer> {
         if self.hooks.is_none() {
             let events = Arc::clone(&self.hook_events);
@@ -1273,6 +1302,10 @@ impl RuntimeCore {
             } => {
                 self.trackers.get_mut(&session)?.on_ask(reason, now);
                 self.expect_notice(session);
+                None
+            }
+            HookEvent::Answered { session } => {
+                self.trackers.get_mut(&session)?.on_ask_resolved(now);
                 None
             }
             HookEvent::Asked { id, session, ask } => {
@@ -2237,6 +2270,79 @@ mod tests {
             core.trackers[&sid].status(),
             orbit_core::AgentStatus::Running
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_opencode_tab_tells_its_state_and_comes_back_to_its_conversation() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = temp_dir("opencode");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (script, log) = (base.join("opencode"), base.join("opencode.log"));
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo 'opencode v2.6.7' && exit 0\n\
+                 echo \"$ORBIT_HOOK_URL ${{#ORBIT_HOOK_TOKEN}} $OPENCODE_CONFIG_CONTENT $*\" >> '{}'\n\
+                 sleep 30\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let detected = vec![DetectedAgent::new(AgentKind::OpenCode, Some(script))];
+        let mut core = boot(&base, &project);
+        core.detected_agents = detected;
+        let ws = core.workspaces[0].id;
+        let sid = ServerBackend { core: &mut core }
+            .start_agent(ws, AgentKind::OpenCode, "")
+            .expect("abre o agente");
+        let launched = || std::fs::read_to_string(&log).unwrap_or_default();
+        drain_until(&mut core, "abrir", |_| launched().ends_with('\n'));
+        assert!(launched().contains(&format!("/hook/{sid} ")));
+        assert!(!launched().contains(" 0 {"), "sem o codigo do ouvinte");
+        assert!(launched().contains("/opencode-plugin\""));
+        assert!(launched().trim_end().ends_with("} --standalone"));
+
+        let id = "ses_d5183de6cffe2d6NfX2mKWZQ2p";
+        core.apply_hook_event(HookEvent::Conversation {
+            session: sid,
+            id: id.to_string(),
+        });
+        core.apply_hook_event(HookEvent::Waiting {
+            session: sid,
+            reason: orbit_core::WaitReason::Permission,
+            message: None,
+        });
+        let reason = |core: &RuntimeCore| core.trackers[&sid].wait_reason();
+        assert_eq!(reason(&core), orbit_core::WaitReason::Permission);
+        core.apply_hook_event(HookEvent::Answered { session: sid });
+        assert_eq!(
+            core.trackers[&sid].status(),
+            orbit_core::AgentStatus::Running
+        );
+
+        let kept = &core.workspaces[0].sessions[0];
+        assert_eq!(kept.conversation.as_deref(), Some(id));
+        let (title, cwd) = (kept.title.clone(), kept.cwd.clone());
+        core.spawn_agent_session(
+            ws,
+            SessionId::new_v4(),
+            title,
+            AgentKind::OpenCode,
+            LaunchMode::Restore,
+            Some(id.to_string()),
+            StartOptions::default(),
+            cwd,
+            (80, 24),
+            None,
+        )
+        .expect("reabre");
+        drain_until(&mut core, "reabrir", |_| launched().lines().count() == 2);
+        assert!(launched()
+            .trim_end()
+            .ends_with(&format!("--session {id} --standalone")));
         let _ = std::fs::remove_dir_all(&base);
     }
 

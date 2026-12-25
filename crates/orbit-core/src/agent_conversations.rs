@@ -945,7 +945,8 @@ pub fn exists(sources: &Sources, agent: AgentKind, id: &str) -> bool {
             .copilot
             .as_deref()
             .is_some_and(|dir| find_copilot_file(dir, id).is_some()),
-        // O histórico é um banco SQLite, que o Orbit não lê: a própria CLI diz.
+        // O histórico é um banco SQLite, que o Orbit não lê; quem abre a aba pergunta à
+        // CLI, em [`crate::opencode_hooks::can_resume`].
         AgentKind::OpenCode => true,
     }
 }

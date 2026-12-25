@@ -8,7 +8,8 @@
 //! chegar primeiro.
 //!
 //! O GitHub Copilot CLI manda os mesmos avisos no mesmo formato ([`crate::copilot_hooks`]), mas
-//! os pedidos dele só mudam o estado da aba: quem responde é o terminal.
+//! os pedidos dele só mudam o estado da aba: quem responde é o terminal. O plugin do OpenCode
+//! ([`crate::opencode_hooks`]) também escreve neste formato.
 //!
 //! Aqui só há texto e regra, sem rede: montar as configurações, ler o que chega e escrever a
 //! resposta.
@@ -121,6 +122,8 @@ pub enum Signal {
     Failed(Option<String>),
     /// O agente abriu no terminal um diálogo que só se responde lá, com o texto do aviso.
     Waiting(WaitReason, Option<String>),
+    /// O diálogo de `Waiting` foi respondido no terminal. Só o OpenCode avisa.
+    Answered,
 }
 
 /// Lê o corpo de um hook. `None` para um evento que o Orbit não usa.
@@ -153,6 +156,7 @@ pub fn parse(body: &Value) -> Option<Signal> {
                     .map(|line| clip(&line, MAX_SUMMARY_CHARS)),
             ))
         }
+        "DialogAnswered" => Some(Signal::Answered),
         _ => None,
     }
 }
@@ -496,8 +500,8 @@ pub fn parse_version(output: &str) -> Option<(u32, u32, u32)> {
 /// Uma CLI cujos hooks o Orbit usa a partir de certa versão.
 pub(crate) struct HookCli {
     pub min_version: Version,
-    /// Pacote do npm: escopo e nome.
-    pub package: (&'static str, &'static str),
+    /// Pacotes do npm que instalam a CLI.
+    pub packages: &'static [&'static str],
     /// Pasta em `.local/share` onde o instalador nativo guarda as versões, se é assim.
     pub native: Option<&'static str>,
     pub cache_file: &'static str,
@@ -507,7 +511,7 @@ pub(crate) type Version = (u32, u32, u32);
 
 const CLAUDE: HookCli = HookCli {
     min_version: MIN_CLAUDE_VERSION,
-    package: ("@anthropic-ai", "claude-code"),
+    packages: &["@anthropic-ai/claude-code"],
     native: Some("claude"),
     cache_file: "claude-version.json",
 };
@@ -534,6 +538,22 @@ pub(crate) fn supports_hooks(cli: &HookCli, config_dir: &Path, binary: &Path) ->
     }
 }
 
+/// Versão exata do programa, para uma CLI que muda de jeito conforme ela.
+pub(crate) fn exact_version(cli: &HookCli, config_dir: &Path, binary: &Path) -> Option<Version> {
+    installed_version(cli, binary)
+        .or_else(|| {
+            let raw = std::fs::read(config_dir.join(cli.cache_file)).ok()?;
+            let cache: VersionCache = serde_json::from_slice(&raw).ok()?;
+            (fingerprint(binary)? == (cache.path, cache.modified, cache.size))
+                .then_some(cache.version)
+        })
+        .or_else(|| {
+            let version = ask_version(binary)?;
+            remember_version(cli, config_dir, binary, version);
+            Some(version)
+        })
+}
+
 /// Versão tirada da instalação, sem abrir o programa: o instalador nativo guarda cada versão
 /// num arquivo com o número dela, e o npm deixa um `package.json`.
 fn installed_version(cli: &HookCli, binary: &Path) -> Option<(u32, u32, u32)> {
@@ -545,11 +565,11 @@ fn installed_version(cli: &HookCli, binary: &Path) -> Option<(u32, u32, u32)> {
     {
         return Some(version);
     }
-    let (scope, name) = cli.package;
     let package = |dir: &Path| {
         let raw = std::fs::read(dir.join("package.json")).ok()?;
         let json: Value = serde_json::from_slice(&raw).ok()?;
-        (json.get("name")?.as_str()? == format!("{scope}/{name}"))
+        cli.packages
+            .contains(&json.get("name")?.as_str()?)
             .then(|| parse_version(json.get("version")?.as_str()?))
             .flatten()
     };
@@ -558,7 +578,9 @@ fn installed_version(cli: &HookCli, binary: &Path) -> Option<(u32, u32, u32)> {
     }
     let dir = real.parent()?;
     // npm no Windows: o `.cmd` fica ao lado de `node_modules`.
-    package(&dir.join("node_modules").join(scope).join(name)).or_else(|| {
+    let modules = dir.join("node_modules");
+    let beside = cli.packages.iter().find_map(|p| package(&modules.join(p)));
+    beside.or_else(|| {
         // Instalador nativo no Windows: `.local/bin/claude.exe` é cópia de uma das versões.
         let versions = dir
             .parent()?
@@ -606,7 +628,8 @@ fn ask_version(binary: &Path) -> Option<(u32, u32, u32)> {
     // O Claude começa pelo número; o Copilot diz o nome antes ("GitHub Copilot CLI 1.0.121.").
     String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
-        .find_map(parse_version)
+        // O OpenCode 2 escreve "opencode v2.6.7".
+        .find_map(|word| parse_version(word.trim_start_matches('v')))
 }
 
 /// Última versão perguntada, em [`HookCli::cache_file`].

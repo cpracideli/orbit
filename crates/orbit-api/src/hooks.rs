@@ -1,5 +1,6 @@
 //! Ouvinte local dos hooks do Claude Code ([`orbit_core::agent_hooks`]) e do GitHub Copilot CLI
-//! ([`orbit_core::copilot_hooks`]). O Copilot só avisa: nenhum pedido dele fica esperando aqui.
+//! ([`orbit_core::copilot_hooks`]), e do plugin do OpenCode ([`orbit_core::opencode_hooks`]). Os
+//! dois últimos só avisam: nenhum pedido deles fica esperando aqui.
 //!
 //! Cada aba do Claude aberta pelo Orbit manda para cá quando começa um pedido, pede permissão
 //! e termina. Um pedido de permissão fica com a conexão aberta até alguém responder: aqui, no
@@ -54,6 +55,10 @@ pub enum HookEvent {
         session: SessionId,
         reason: WaitReason,
         message: Option<String>,
+    },
+    /// Esse diálogo foi respondido no terminal.
+    Answered {
+        session: SessionId,
     },
     /// O pedido foi respondido por aqui ou no terminal, ou o agente fechou.
     Settled {
@@ -236,6 +241,7 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
             reason,
             message,
         },
+        Some(Signal::Answered) => HookEvent::Answered { session },
         None => return write(stream, 200, &agent_hooks::no_decision()),
     };
     // Avisa antes de responder: o próximo evento desta aba só vem depois da resposta, então a

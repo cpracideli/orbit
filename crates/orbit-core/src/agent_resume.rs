@@ -13,7 +13,7 @@
 //! - Gemini: `--resume <id>`.
 //! - Antigravity: `--conversation <id>`.
 //! - GitHub Copilot: `--resume <id>` (`--session-id <tab>` starts a new one).
-//! - OpenCode: `--session <id>`.
+//! - OpenCode: `--session <id>`, checked first by [`crate::opencode_hooks::can_resume`].
 
 use std::path::{Path, PathBuf};
 

@@ -28,7 +28,7 @@ pub const MIN_VERSION: Version = (1, 0, 51);
 
 const COPILOT: HookCli = HookCli {
     min_version: MIN_VERSION,
-    package: ("@github", "copilot"),
+    packages: &["@github/copilot"],
     native: None,
     cache_file: "copilot-version.json",
 };

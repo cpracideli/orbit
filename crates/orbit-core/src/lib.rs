@@ -33,6 +33,7 @@ pub mod link_peek;
 pub mod links;
 pub mod lsp;
 pub mod notes;
+pub mod opencode_hooks;
 pub mod orchestrator;
 pub mod orchestrator_advisor;
 pub mod orchestrator_history;

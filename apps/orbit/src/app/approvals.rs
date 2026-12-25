@@ -7,7 +7,7 @@
 
 use orbit_api::hooks::{Answered, HookEvent, HookServer};
 use orbit_core::agent_hooks::{self, AskKind, Decision};
-use orbit_core::{copilot_hooks, WaitReason};
+use orbit_core::{copilot_hooks, opencode_hooks, WaitReason};
 use orbit_host::approvals::{self, Approvals, AskId, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind};
 
@@ -28,7 +28,7 @@ pub(super) const WIDE_LINE_CHARS: usize = 54;
 
 #[derive(Default)]
 pub(super) struct ApprovalState {
-    /// Sobe quando a primeira aba do Claude ou do Copilot abre.
+    /// Sobe quando a primeira aba de um agente com hooks abre.
     server: Option<HookServer>,
     /// Avisos ainda não vistos pela janela.
     events: Arc<Mutex<Vec<HookEvent>>>,
@@ -182,6 +182,39 @@ impl OrbitApp {
         }
     }
 
+    /// O mesmo para o OpenCode, por um plugin. `env` é o ambiente que a aba já vai receber.
+    pub(super) fn opencode_hook_launch(
+        &mut self,
+        session_id: SessionId,
+        binary: &Path,
+        env: &[(String, String)],
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        if !self.config.usage.follow_agent {
+            return Default::default();
+        }
+        let config_dir = self.storage.config_dir().to_path_buf();
+        let Some(line) = opencode_hooks::supported(&config_dir, binary) else {
+            return Default::default();
+        };
+        let Some(server) = self.hook_server() else {
+            return Default::default();
+        };
+        let user = env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == opencode_hooks::CONFIG_ENV)
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var(opencode_hooks::CONFIG_ENV).ok());
+        let (port, token) = (server.port(), server.token());
+        match opencode_hooks::launch(&config_dir, line, port, token, session_id, user.as_deref()) {
+            Ok(launch) => launch,
+            Err(err) => {
+                eprintln!("orbit: opencode plugin: {err}");
+                Default::default()
+            }
+        }
+    }
+
     fn hook_server(&mut self) -> Option<&HookServer> {
         if self.approvals.server.is_none() {
             let events = Arc::clone(&self.approvals.events);
@@ -321,6 +354,11 @@ impl OrbitApp {
                 self.remote.expect_notice(session);
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, reason, message.as_deref());
+                None
+            }
+            HookEvent::Answered { session } => {
+                self.agent_trackers.get_mut(&session)?.on_ask_resolved(now);
+                self.agent_status_changed(session);
                 None
             }
             HookEvent::Asked { id, session, ask } => {
