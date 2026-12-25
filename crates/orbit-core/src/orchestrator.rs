@@ -72,9 +72,12 @@ mod tests {
     fn lists_every_provider_with_availability_in_order() {
         let list = orchestrator_providers(&detected(&[AgentKind::Codex, AgentKind::Agy]));
         let ids: Vec<_> = list.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["claude", "codex", "gemini", "agy"]);
+        assert_eq!(
+            ids,
+            ["claude", "codex", "gemini", "agy", "copilot", "opencode"]
+        );
         let avail: Vec<_> = list.iter().map(|p| p.available).collect();
-        assert_eq!(avail, [false, true, false, true]);
+        assert_eq!(avail, [false, true, false, true, false, false]);
         assert_eq!(list[0].name, "Claude Code");
         assert!(list[1].resolved_path.is_some());
     }
@@ -82,7 +85,7 @@ mod tests {
     #[test]
     fn empty_detection_marks_all_unavailable() {
         let list = orchestrator_providers(&[]);
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), AgentKind::ALL.len());
         assert!(list.iter().all(|p| !p.available));
         assert!(resolve_active_provider(&list, Some("claude")).is_none());
     }

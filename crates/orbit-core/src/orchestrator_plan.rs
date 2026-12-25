@@ -70,12 +70,16 @@ fn choice(model: &str, effort: Option<&str>) -> ModelChoice {
     }
 }
 
+/// The CLI's own choice of model.
+const AUTO_MODEL: &str = "auto";
+
 /// Default model for a provider at a given tier.
 ///
 /// - Claude: haiku / sonnet / opus.
 /// - Codex: gpt-5-mini / gpt-5 / gpt-5 with high reasoning effort.
 /// - Gemini: gemini-flash / gemini-pro / gemini-pro.
 /// - Agy: gemini-omni-1.2-flash with effort low / medium / high.
+/// - Copilot and OpenCode: `auto`.
 pub fn model_for(provider: AgentKind, tier: TaskTier) -> ModelChoice {
     match (provider, tier) {
         (AgentKind::Claude, TaskTier::Light) => choice("haiku", None),
@@ -89,6 +93,8 @@ pub fn model_for(provider: AgentKind, tier: TaskTier) -> ModelChoice {
         (AgentKind::Agy, TaskTier::Light) => choice("gemini-omni-1.2-flash", Some("low")),
         (AgentKind::Agy, TaskTier::Standard) => choice("gemini-omni-1.2-flash", Some("medium")),
         (AgentKind::Agy, TaskTier::Heavy) => choice("gemini-omni-1.2-flash", Some("high")),
+        // `auto` deixa o Copilot escolher; no OpenCode vale o modelo da configuração dele.
+        (AgentKind::Copilot | AgentKind::OpenCode, _) => choice(AUTO_MODEL, None),
     }
 }
 
@@ -126,6 +132,20 @@ pub fn headless_command(
                 args.extend([s("--effort"), e.clone()]);
             }
             args.extend([s("-p"), s(prompt)]);
+        }
+        AgentKind::Copilot => {
+            args.extend([s("-p"), s(prompt), s("--silent")]);
+            args.extend([s("--model"), s(&model.model)]);
+            if let Some(e) = &model.effort {
+                args.extend([s("--reasoning-effort"), e.clone()]);
+            }
+        }
+        AgentKind::OpenCode => {
+            args.push(s("run"));
+            if model.model != AUTO_MODEL {
+                args.extend([s("-m"), s(&model.model)]);
+            }
+            args.push(s(prompt));
         }
     }
     (PathBuf::from(provider.binary()), args)
@@ -365,6 +385,16 @@ mod tests {
         );
         let (_, a) = headless_command(AgentKind::Claude, &choice("opus", Some("high")), "oi");
         assert_eq!(&a[a.len() - 2..], ["--effort", "high"]);
+
+        let auto = model_for(AgentKind::Copilot, TaskTier::Heavy);
+        let (p, a) = headless_command(AgentKind::Copilot, &auto, "oi");
+        assert_eq!(p, PathBuf::from("copilot"));
+        assert_eq!(a, ["-p", "oi", "--silent", "--model", "auto"]);
+        let (p, a) = headless_command(AgentKind::OpenCode, &auto, "oi");
+        assert_eq!(p, PathBuf::from("opencode"));
+        assert_eq!(a, ["run", "oi"]);
+        let (_, a) = headless_command(AgentKind::OpenCode, &choice("a/b", None), "oi");
+        assert_eq!(a, ["run", "-m", "a/b", "oi"]);
 
         let (p, a) = headless_command(AgentKind::Codex, &choice("gpt-5", None), "oi");
         assert_eq!(p, PathBuf::from("codex"));

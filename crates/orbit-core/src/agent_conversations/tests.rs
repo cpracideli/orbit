@@ -384,6 +384,45 @@ fn list_merges_agents_newest_first() {
 }
 
 #[test]
+fn copilot_conversations_come_from_the_session_folders() {
+    let home = Home::new("copilot");
+    let file = home.write(
+        &format!("copilot/session-state/{A}/events.jsonl"),
+        &[
+            json!({"type": "session.start", "data": {"sessionId": A,
+                "context": {"cwd": "/work/loja", "branch": "main"}}}),
+            json!({"type": "user.message", "data": {"content": "arrume o frete"},
+                "timestamp": "2026-12-25T10:00:00.000Z"}),
+            json!({"type": "assistant.message", "data": {"content": "Feito, era o CEP."}}),
+            json!({"type": "user.message", "data": {"content": "agora os testes"},
+                "timestamp": "2026-12-25T10:05:00.000Z"}),
+        ],
+    );
+    // Aberta e fechada sem nenhum pedido.
+    home.write(
+        &format!("copilot/session-state/{B}/events.jsonl"),
+        &[json!({"type": "session.start", "data": {"context": {"cwd": "/work/loja"}}})],
+    );
+    let sources = Sources {
+        copilot: Some(home.0.join("copilot")),
+        ..Sources::default()
+    };
+    let got = list(&sources);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].agent, AgentKind::Copilot);
+    assert_eq!(got[0].id, A);
+    assert_eq!(got[0].cwd, PathBuf::from("/work/loja"));
+    assert_eq!(got[0].title, "arrume o frete");
+    assert_eq!(got[0].last_prompt.as_deref(), Some("agora os testes"));
+    assert_eq!(got[0].branch.as_deref(), Some("main"));
+    assert!(find_text(&got[0], &terms("era o cep"), &|| false).is_some());
+    let (text, _) = latest_prompt(AgentKind::Copilot, &file).unwrap();
+    assert_eq!(text, "agora os testes");
+    assert!(exists(&sources, AgentKind::Copilot, A));
+    assert!(!exists(&sources, AgentKind::Copilot, "../fora"));
+}
+
+#[test]
 fn folder_comparison_respects_names() {
     let home = Home::new("dirs");
     for d in ["loja/src", "loja2"] {

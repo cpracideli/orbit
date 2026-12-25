@@ -34,7 +34,8 @@ enum Job {
 
 struct Tab {
     jobs: Sender<Job>,
-    /// Os pedidos chegam por hook; o Enter não conta.
+    /// Os pedidos chegam por hook; o Enter não conta. No Copilot só se sabe que eles chegam
+    /// depois do primeiro: a pessoa pode ter desligado os hooks dele.
     hooked: bool,
 }
 
@@ -52,7 +53,8 @@ pub(super) struct Link(Tabs);
 impl Link {
     pub(super) fn begin_and_wait(&self, sid: SessionId, text: &str) {
         let (done, ready) = channel();
-        let sent = lock(&self.0).get(&sid).is_some_and(|tab| {
+        let sent = lock(&self.0).get_mut(&sid).is_some_and(|tab| {
+            tab.hooked = true;
             let job = Job::Begin {
                 title: Some(text.to_string()),
                 done: Some(done),
@@ -348,7 +350,7 @@ impl OrbitApp {
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
-                help(tr("Antes de cada pedido a um agente, o Orbit guarda os arquivos do repositório para você poder desfazer só o que aquele pedido mudou. Vale para abas novas do Claude, do Codex, do Gemini e do Antigravity.")),
+                help(tr("Antes de cada pedido a um agente, o Orbit guarda os arquivos do repositório para você poder desfazer só o que aquele pedido mudou. Vale para abas novas de agentes.")),
                 help(tr("As cópias ficam só neste computador, por 7 dias. Arquivos que o git ignora, como o .env, e os maiores que 10 MB ficam de fora.")),
             ]
             .spacing(8),

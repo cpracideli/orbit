@@ -100,7 +100,8 @@ pub struct BuiltinAgentLaunch<'a> {
     /// Modelo e esforco escolhidos para a aba (`None` quando a sessao nao existe mais).
     pub options: Option<&'a AgentRunOptions>,
     pub claude_defaults: &'a ClaudeDefaults,
-    /// Argumentos da linha de status (Claude Code e Antigravity), montados pelo app.
+    /// Argumentos da linha de status (Claude Code e Antigravity) e dos hooks (Claude Code e
+    /// GitHub Copilot), montados pelo app.
     pub status_line_args: Vec<String>,
     /// Cofres de notas ligados ao projeto e o resumo deles para conversa nova.
     pub vaults: &'a [PathBuf],

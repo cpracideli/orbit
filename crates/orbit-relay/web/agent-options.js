@@ -3,10 +3,12 @@
 
 import { t } from "./i18n.js";
 
-const AGENTS = { claude: "Claude", codex: "Codex", gemini: "Gemini", agy: "Antigravity" };
+/** The ones every computer knows, even one too old to say what it has. */
+const OLD_AGENTS = { claude: "Claude", codex: "Codex", gemini: "Gemini", agy: "Antigravity" };
+const AGENTS = { ...OLD_AGENTS, copilot: "Copilot", opencode: "OpenCode" };
 
 /** Before the computer says which agents it has, or when it is an older one. */
-const ANY_AGENT = [["", t("Automático")], ...Object.entries(AGENTS)];
+const ANY_AGENT = [["", t("Automático")], ...Object.entries(OLD_AGENTS)];
 
 const FAILURES = {
   model_unavailable: () => t("O computador não oferece mais esse modelo. Escolha outro."),

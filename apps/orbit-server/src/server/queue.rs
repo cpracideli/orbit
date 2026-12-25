@@ -174,7 +174,7 @@ impl RuntimeCore {
         self.write_input(session, "\r");
     }
 
-    fn agent_screen(&self, session: SessionId) -> String {
+    pub(super) fn agent_screen(&self, session: SessionId) -> String {
         self.emulators
             .get(&session)
             .map(|emulator| emulator.screen_snapshot(0))

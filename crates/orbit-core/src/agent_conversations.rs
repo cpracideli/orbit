@@ -75,6 +75,8 @@ pub struct Sources {
     pub gemini: Option<PathBuf>,
     /// `~/.gemini/antigravity-cli`.
     pub agy: Option<PathBuf>,
+    /// `~/.copilot`.
+    pub copilot: Option<PathBuf>,
     /// Pasta de configuração do Orbit, com as conversas vistas do Antigravity.
     pub orbit: Option<PathBuf>,
     /// Pastas abertas no Orbit, para reconhecer as do Gemini antigo, que grava só o SHA-256.
@@ -89,6 +91,7 @@ impl Sources {
             codex: crate::codex_usage::codex_home(),
             gemini: gemini_dir(),
             agy: crate::agent_costs::agy_config_dir(),
+            copilot: copilot_home(),
             orbit: Some(orbit_config.to_path_buf()),
             folders,
         }
@@ -107,6 +110,14 @@ pub fn gemini_dir() -> Option<PathBuf> {
         return Some(home);
     }
     Some(nested)
+}
+
+/// Pasta do GitHub Copilot CLI: `COPILOT_HOME`, ou `.copilot` na pasta do usuário.
+pub fn copilot_home() -> Option<PathBuf> {
+    std::env::var_os("COPILOT_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().join(".copilot")))
 }
 
 /// O id vai para a linha de comando da CLI: só letras, números, `-` e `_`, sem começar por `-`.
@@ -133,6 +144,9 @@ pub fn list(sources: &Sources) -> Vec<Conversation> {
     }
     if let Some(dir) = &sources.orbit {
         all.extend(list_agy(dir, sources.agy.as_deref()));
+    }
+    if let Some(dir) = &sources.copilot {
+        all.extend(list_copilot(dir));
     }
     all.retain(|c| valid_id(&c.id) && !c.title.is_empty());
     all.sort_by_key(|c| std::cmp::Reverse(c.updated));
@@ -765,7 +779,8 @@ pub fn conversation_file(sources: &Sources, agent: AgentKind, id: &str) -> Optio
     match agent {
         AgentKind::Codex => find_codex_file(sources.codex.as_deref()?, id),
         AgentKind::Gemini => find_gemini_file(sources.gemini.as_deref()?, id),
-        AgentKind::Claude | AgentKind::Agy => None,
+        AgentKind::Copilot => find_copilot_file(sources.copilot.as_deref()?, id),
+        AgentKind::Claude | AgentKind::Agy | AgentKind::OpenCode => None,
     }
 }
 
@@ -774,7 +789,8 @@ pub fn latest_prompt(agent: AgentKind, file: &Path) -> Option<(String, DateTime<
     let (values, prompt): (_, fn(&Value) -> Option<String>) = match agent {
         AgentKind::Codex => (tail_values(file), codex_prompt),
         AgentKind::Gemini => (gemini_values(file, true), gemini_prompt),
-        AgentKind::Claude | AgentKind::Agy => return None,
+        AgentKind::Copilot => (tail_values(file), copilot_prompt),
+        AgentKind::Claude | AgentKind::Agy | AgentKind::OpenCode => return None,
     };
     values.iter().find_map(|line| {
         let at = text_field(line, "timestamp")?.parse().ok()?;
@@ -848,6 +864,60 @@ fn list_agy(orbit_config: &Path, agy: Option<&Path>) -> Vec<Conversation> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// GitHub Copilot
+// ---------------------------------------------------------------------------------------------
+
+/// Registro da conversa `id`: `session-state/<id>/events.jsonl`.
+fn find_copilot_file(home: &Path, id: &str) -> Option<PathBuf> {
+    let file = home.join("session-state").join(id).join("events.jsonl");
+    file.is_file().then_some(file)
+}
+
+fn copilot_prompt(line: &Value) -> Option<String> {
+    if line.get("type").and_then(Value::as_str) != Some("user.message") {
+        return None;
+    }
+    as_prompt(&content_text(line.get("data")?.get("content")?)?)
+}
+
+fn list_copilot(home: &Path) -> Vec<Conversation> {
+    let files = read_dirs(&home.join("session-state"))
+        .into_iter()
+        .map(|dir| dir.join("events.jsonl"));
+    newest(files)
+        .into_iter()
+        .filter_map(|(path, updated)| read_copilot(path, updated))
+        .collect()
+}
+
+fn read_copilot(path: PathBuf, updated: DateTime<Utc>) -> Option<Conversation> {
+    let id = path.parent()?.file_name()?.to_str()?.to_string();
+    let (mut cwd, mut branch, mut first) = (None, None, None);
+    visit_head(&path, |line| {
+        if cwd.is_none() {
+            if let Some(context) = line.get("data").and_then(|d| d.get("context")) {
+                cwd = text_field(context, "cwd").map(PathBuf::from);
+                branch = text_field(context, "branch").map(str::to_string);
+            }
+        }
+        first = copilot_prompt(line);
+        first.is_none()
+    });
+    let last = tail_values(&path).iter().find_map(copilot_prompt);
+    let (title, last_prompt) = display_names(None, first, last)?;
+    Some(Conversation {
+        agent: AgentKind::Copilot,
+        id,
+        cwd: cwd?,
+        title,
+        last_prompt,
+        branch,
+        updated,
+        file: Some(path),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
 // Existe? / busca no texto
 // ---------------------------------------------------------------------------------------------
 
@@ -871,6 +941,13 @@ pub fn exists(sources: &Sources, agent: AgentKind, id: &str) -> bool {
             .as_deref()
             .is_some_and(|dir| find_gemini_file(dir, id).is_some()),
         AgentKind::Agy => sources.agy.as_deref().is_none_or(|dir| agy_exists(dir, id)),
+        AgentKind::Copilot => sources
+            .copilot
+            .as_deref()
+            .is_some_and(|dir| find_copilot_file(dir, id).is_some()),
+        // O histórico é um banco SQLite, que o Orbit não lê; quem abre a aba pergunta à
+        // CLI, em [`crate::opencode_hooks::can_resume`].
+        AgentKind::OpenCode => true,
     }
 }
 
@@ -894,7 +971,13 @@ fn spoken(agent: AgentKind, line: &Value) -> Option<String> {
                 .then(|| content_text(line.get("content")?))
                 .flatten()
         }
-        AgentKind::Agy => None,
+        AgentKind::Copilot => {
+            let kind = line.get("type").and_then(Value::as_str)?;
+            matches!(kind, "user.message" | "assistant.message")
+                .then(|| content_text(line.get("data")?.get("content")?))
+                .flatten()
+        }
+        AgentKind::Agy | AgentKind::OpenCode => None,
     }
 }
 

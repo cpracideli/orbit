@@ -55,12 +55,13 @@ pub fn is_model_name(name: &str) -> bool {
 
 /// Whether the CLI takes a model flag in interactive mode.
 pub fn supports_model(kind: AgentKind) -> bool {
-    !matches!(kind, AgentKind::Agy)
+    // O OpenCode 2 só aceita `-m` em `opencode run`.
+    !matches!(kind, AgentKind::Agy | AgentKind::OpenCode)
 }
 
 /// Whether the CLI takes a reasoning effort flag.
 pub fn supports_effort(kind: AgentKind) -> bool {
-    !matches!(kind, AgentKind::Gemini)
+    !matches!(kind, AgentKind::Gemini | AgentKind::OpenCode)
 }
 
 /// Model names offered for `kind`, from the orchestrator's catalog.
@@ -109,7 +110,7 @@ pub fn option_args(kind: AgentKind, options: &AgentRunOptions) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(model) = options.model {
         let flag = match kind {
-            AgentKind::Claude => "--model",
+            AgentKind::Claude | AgentKind::Copilot => "--model",
             _ => "-m",
         };
         args.extend([flag.to_string(), model]);
@@ -122,6 +123,7 @@ pub fn option_args(kind: AgentKind, options: &AgentRunOptions) -> Vec<String> {
                     format!("model_reasoning_effort=\"{effort}\""),
                 ]);
             }
+            AgentKind::Copilot => args.extend(["--reasoning-effort".to_string(), effort]),
             _ => args.extend(["--effort".to_string(), effort]),
         }
     }
@@ -283,6 +285,11 @@ mod tests {
             option_args(AgentKind::Agy, &opts(Some("x"), Some("low"))),
             ["--effort", "low"]
         );
+        assert_eq!(
+            option_args(AgentKind::Copilot, &opts(Some("auto"), Some("low"))),
+            ["--model", "auto", "--reasoning-effort", "low"]
+        );
+        assert!(option_args(AgentKind::OpenCode, &both).is_empty());
         assert!(option_args(AgentKind::Claude, &AgentRunOptions::default()).is_empty());
     }
 

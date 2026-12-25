@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Para ver os dois agentes novos com nome no celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- GitHub Copilot CLI e OpenCode no iniciador de agentes, na paleta, na fila, no orquestrador, no `orbit-server` e no celular, com ícone neutro.
+- Estado das abas dos dois: trabalhando, pedindo permissão, com pergunta ou terminou. A resposta é no terminal da aba. Vale para o Copilot 1.0.51 em diante e o OpenCode 1.19.6 em diante (linha 1) ou 2.6.7 em diante (linha 2); nas outras versões o estado é lido pela tela. Detalhes em [docs/REMOTE.md](docs/REMOTE.md#pedidos-dos-agentes).
+- As abas dos dois voltam para a conversa em que estavam. As conversas do Copilot também entram na busca de conversas anteriores.
+
+### Changed
+- Configurações > Agentes > Custos e uso: "Pedidos do Claude Code" agora se chama "Pedidos dos agentes", porque também liga e desliga os avisos do Copilot e do OpenCode.
+
+### Known Limitations
+- Copilot e OpenCode ainda não têm cartão para responder pedidos, conversa em mensagens no celular, custo e uso, nem entram em Skills e agentes. As conversas antigas do OpenCode não são listadas.
+- Modelo e esforço podem ser escolhidos no Copilot, mas não no OpenCode, que usa o da configuração dele.
+
 ## [0.95.0] - 2026-12-25
 
 ### Added

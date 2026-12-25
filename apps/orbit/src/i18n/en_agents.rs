@@ -12,7 +12,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Ditado do Claude Code: segure para falar e solte para terminar. A fala vira texto no prompt e o Claude responde em texto. Precisa de login no claude.ai. Ctrl+Shift+M", "Claude Code dictation: hold to talk and release to finish. Your speech becomes prompt text and Claude replies in text. Needs a claude.ai sign-in. Ctrl+Shift+M"),
     ("Conversa de voz do Codex (/voice): ele responde falando. Clique de novo para encerrar. Ctrl+Shift+M", "Codex voice conversation (/voice): it answers out loud. Click again to end. Ctrl+Shift+M"),
     ("Modo de voz do Antigravity (F6): ele responde falando. Clique de novo para encerrar. Ditado: F5. Ctrl+Shift+M", "Antigravity voice mode (F6): it answers out loud. Click again to end. Dictation: F5. Ctrl+Shift+M"),
-    ("Voz funciona em abas do Claude Code, do Codex e do Antigravity. O Gemini CLI não tem voz.", "Voice works in Claude Code, Codex and Antigravity tabs. Gemini CLI has no voice."),
+    ("Voz funciona em abas do Claude Code, do Codex e do Antigravity.", "Voice works in Claude Code, Codex and Antigravity tabs."),
     ("Ditado ligado no Claude. Segure o microfone, Ctrl+Shift+M ou Espaço enquanto fala.", "Dictation is on in Claude. Hold the microphone, Ctrl+Shift+M or Space while you talk."),
     ("Segure o microfone na barra de status, Ctrl+Shift+M ou Espaço enquanto fala.", "Hold the microphone in the status bar, Ctrl+Shift+M or Space while you talk."),
     ("Abra uma aba do Antigravity para usar o ditado.", "Open an Antigravity tab to use dictation."),

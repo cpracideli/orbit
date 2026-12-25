@@ -7,6 +7,10 @@
 //! mostra o diálogo no terminal e espera a resposta do hook ao mesmo tempo, e vale a que
 //! chegar primeiro.
 //!
+//! O GitHub Copilot CLI manda os mesmos avisos no mesmo formato ([`crate::copilot_hooks`]), mas
+//! os pedidos dele só mudam o estado da aba: quem responde é o terminal. O plugin do OpenCode
+//! ([`crate::opencode_hooks`]) também escreve neste formato.
+//!
 //! Aqui só há texto e regra, sem rede: montar as configurações, ler o que chega e escrever a
 //! resposta.
 
@@ -17,6 +21,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::i18n::{tr, trf};
+use crate::WaitReason;
 
 /// Variável com o código que o ouvinte local exige. Vai no ambiente, e não na linha de
 /// comando, porque os argumentos de um processo aparecem para outras contas do computador.
@@ -115,6 +120,10 @@ pub enum Signal {
     Finished(Option<String>),
     /// O agente parou por um erro, como o limite de uso. Vem no lugar de `Finished`.
     Failed(Option<String>),
+    /// O agente abriu no terminal um diálogo que só se responde lá, com o texto do aviso.
+    Waiting(WaitReason, Option<String>),
+    /// O diálogo de `Waiting` foi respondido no terminal. Só o OpenCode avisa.
+    Answered,
 }
 
 /// Lê o corpo de um hook. `None` para um evento que o Orbit não usa.
@@ -133,8 +142,30 @@ pub fn parse(body: &Value) -> Option<Signal> {
         }
         "Stop" => Some(Signal::Finished(last_message(body))),
         "StopFailure" => Some(Signal::Failed(last_message(body))),
+        "Notification" => {
+            let reason = match body.get("notification_type")?.as_str()? {
+                "permission_prompt" => WaitReason::Permission,
+                "elicitation_dialog" => WaitReason::Question,
+                _ => return None,
+            };
+            let message = body.get("message").and_then(Value::as_str).map(first_line);
+            Some(Signal::Waiting(
+                reason,
+                message
+                    .filter(|line| !line.is_empty())
+                    .map(|line| clip(&line, MAX_SUMMARY_CHARS)),
+            ))
+        }
+        "DialogAnswered" => Some(Signal::Answered),
         _ => None,
     }
+}
+
+/// Conversa de onde veio o aviso. O Copilot escreve `sessionId` só no `Notification`.
+pub fn conversation(body: &Value) -> Option<&str> {
+    body.get("session_id")
+        .or_else(|| body.get("sessionId"))?
+        .as_str()
 }
 
 /// Primeira linha da última mensagem do agente; num erro, o texto dele.
@@ -466,31 +497,66 @@ pub fn parse_version(output: &str) -> Option<(u32, u32, u32)> {
     Some((next()?, next()?, next().unwrap_or(0)))
 }
 
-pub fn version_supported(version: (u32, u32, u32)) -> bool {
-    version >= MIN_CLAUDE_VERSION
+/// Uma CLI cujos hooks o Orbit usa a partir de certa versão.
+pub(crate) struct HookCli {
+    pub min_version: Version,
+    /// Pacotes do npm que instalam a CLI.
+    pub packages: &'static [&'static str],
+    /// Pasta em `.local/share` onde o instalador nativo guarda as versões, se é assim.
+    pub native: Option<&'static str>,
+    pub cache_file: &'static str,
 }
+
+pub(crate) type Version = (u32, u32, u32);
+
+const CLAUDE: HookCli = HookCli {
+    min_version: MIN_CLAUDE_VERSION,
+    packages: &["@anthropic-ai/claude-code"],
+    native: Some("claude"),
+    cache_file: "claude-version.json",
+};
 
 /// `true` quando o Claude Code em `binary` aceita os hooks do Orbit. Quase sempre a versão sai
 /// do nome ou da pasta do programa; se não sair, pergunta uma vez a ele e guarda a resposta.
 pub fn claude_supports_hooks(config_dir: &Path, binary: &Path) -> bool {
-    if let Some(version) = installed_version(binary) {
-        return version_supported(version);
+    supports_hooks(&CLAUDE, config_dir, binary)
+}
+
+pub(crate) fn supports_hooks(cli: &HookCli, config_dir: &Path, binary: &Path) -> bool {
+    if let Some(version) = installed_version(cli, binary) {
+        return version >= cli.min_version;
     }
-    if let Some(known) = cached_support(config_dir, binary) {
+    if let Some(known) = cached_support(cli, config_dir, binary) {
         return known;
     }
     match ask_version(binary) {
         Some(version) => {
-            remember_version(config_dir, binary, version);
-            version_supported(version)
+            remember_version(cli, config_dir, binary, version);
+            version >= cli.min_version
         }
         None => false,
     }
 }
 
+/// Versão exata do programa, para uma CLI que muda de jeito conforme ela.
+pub(crate) fn exact_version(cli: &HookCli, config_dir: &Path, binary: &Path) -> Option<Version> {
+    installed_version(cli, binary)
+        .or_else(|| {
+            let raw = std::fs::read(config_dir.join(cli.cache_file)).ok()?;
+            let cache: VersionCache = serde_json::from_slice(&raw).ok()?;
+            (fingerprint(binary)? == (cache.path, cache.modified, cache.size))
+                .then_some(cache.version)
+        })
+        .or_else(|| {
+            let version = ask_version(binary)?;
+            remember_version(cli, config_dir, binary, version);
+            Some(version)
+        })
+}
+
 /// Versão tirada da instalação, sem abrir o programa: o instalador nativo guarda cada versão
 /// num arquivo com o número dela, e o npm deixa um `package.json`.
-pub fn installed_version(binary: &Path) -> Option<(u32, u32, u32)> {
+fn installed_version(cli: &HookCli, binary: &Path) -> Option<(u32, u32, u32)> {
     let real = dunce::canonicalize(binary).ok()?;
     if let Some(version) = real
         .file_name()
@@ -502,7 +568,8 @@ pub fn installed_version(binary: &Path) -> Option<(u32, u32, u32)> {
     let package = |dir: &Path| {
         let raw = std::fs::read(dir.join("package.json")).ok()?;
         let json: Value = serde_json::from_slice(&raw).ok()?;
-        (json.get("name")?.as_str()? == "@anthropic-ai/claude-code")
+        cli.packages
+            .contains(&json.get("name")?.as_str()?)
             .then(|| parse_version(json.get("version")?.as_str()?))
             .flatten()
     };
@@ -510,15 +577,16 @@ pub fn installed_version(binary: &Path) -> Option<(u32, u32, u32)> {
         return Some(version);
     }
     let dir = real.parent()?;
-    // npm no Windows: `claude.cmd` fica ao lado de `node_modules`.
-    package(
-        &dir.join("node_modules")
-            .join("@anthropic-ai")
-            .join("claude-code"),
-    )
-    .or_else(|| {
+    // npm no Windows: o `.cmd` fica ao lado de `node_modules`.
+    let modules = dir.join("node_modules");
+    let beside = cli.packages.iter().find_map(|p| package(&modules.join(p)));
+    beside.or_else(|| {
         // Instalador nativo no Windows: `.local/bin/claude.exe` é cópia de uma das versões.
-        let versions = dir.parent()?.join("share").join("claude").join("versions");
+        let versions = dir
+            .parent()?
+            .join("share")
+            .join(cli.native?)
+            .join("versions");
         std::fs::read_dir(versions)
             .ok()?
             .flatten()
@@ -527,7 +595,7 @@ pub fn installed_version(binary: &Path) -> Option<(u32, u32, u32)> {
     })
 }
 
-/// Resposta de `claude --version`, com prazo curto: isto acontece ao abrir a aba.
+/// Resposta de `--version`, com prazo curto: isto acontece ao abrir a aba.
 fn ask_version(binary: &Path) -> Option<(u32, u32, u32)> {
     let mut command = std::process::Command::new(binary);
     command
@@ -557,10 +625,14 @@ fn ask_version(binary: &Path) -> Option<(u32, u32, u32)> {
         }
     }
     let output = child.wait_with_output().ok()?;
-    parse_version(&String::from_utf8_lossy(&output.stdout))
+    // O Claude começa pelo número; o Copilot diz o nome antes ("GitHub Copilot CLI 1.0.121.").
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        // O OpenCode 2 escreve "opencode v2.6.7".
+        .find_map(|word| parse_version(word.trim_start_matches('v')))
 }
 
-/// Última versão perguntada, em `claude-version.json`.
+/// Última versão perguntada, em [`HookCli::cache_file`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct VersionCache {
     path: String,
@@ -568,8 +640,6 @@ struct VersionCache {
     size: u64,
     version: (u32, u32, u32),
 }
-
-pub const VERSION_CACHE_FILE: &str = "claude-version.json";
 
 /// Identidade do executável: caminho real, data e tamanho.
 fn fingerprint(binary: &Path) -> Option<(String, u64, u64)> {
@@ -586,20 +656,20 @@ fn fingerprint(binary: &Path) -> Option<(String, u64, u64)> {
 
 /// O que já se sabe deste programa. Uma versão que serve continua servindo depois de
 /// atualizada; uma antiga é perguntada de novo quando o arquivo muda.
-fn cached_support(config_dir: &Path, binary: &Path) -> Option<bool> {
-    let raw = std::fs::read(config_dir.join(VERSION_CACHE_FILE)).ok()?;
+fn cached_support(cli: &HookCli, config_dir: &Path, binary: &Path) -> Option<bool> {
+    let raw = std::fs::read(config_dir.join(cli.cache_file)).ok()?;
     let cache: VersionCache = serde_json::from_slice(&raw).ok()?;
     let (path, modified, size) = fingerprint(binary)?;
     if cache.path != path {
         return None;
     }
-    if version_supported(cache.version) {
+    if cache.version >= cli.min_version {
         return Some(true);
     }
     (cache.modified == modified && cache.size == size).then_some(false)
 }
 
-fn remember_version(config_dir: &Path, binary: &Path, version: (u32, u32, u32)) {
+fn remember_version(cli: &HookCli, config_dir: &Path, binary: &Path, version: (u32, u32, u32)) {
     let Some((path, modified, size)) = fingerprint(binary) else {
         return;
     };
@@ -610,7 +680,7 @@ fn remember_version(config_dir: &Path, binary: &Path, version: (u32, u32, u32)) 
         version,
     };
     if let Ok(bytes) = serde_json::to_vec(&cache) {
-        let _ = crate::atomic_write_private(&config_dir.join(VERSION_CACHE_FILE), &bytes);
+        let _ = crate::atomic_write_private(&config_dir.join(cli.cache_file), &bytes);
     }
 }
 
@@ -873,10 +943,10 @@ mod tests {
         assert_eq!(parse_version("2.2.0-beta.1"), Some((2, 2, 0)));
         assert_eq!(parse_version("erro"), None);
         assert_eq!(parse_version(""), None);
-        assert!(version_supported((2, 1, 356)));
-        assert!(version_supported((3, 0, 0)));
-        assert!(!version_supported((2, 1, 79)));
-        assert!(!version_supported((1, 9, 999)));
+        assert!((2, 1, 356) >= MIN_CLAUDE_VERSION);
+        assert!((3, 0, 0) >= MIN_CLAUDE_VERSION);
+        assert!((2, 1, 79) < MIN_CLAUDE_VERSION);
+        assert!((1, 9, 999) < MIN_CLAUDE_VERSION);
     }
 
     fn temp_dir() -> std::path::PathBuf {
@@ -894,7 +964,7 @@ mod tests {
         std::fs::write(versions.join("2.1.356"), "x").unwrap();
         std::fs::write(versions.join("2.1.90"), "x").unwrap();
         assert_eq!(
-            installed_version(&versions.join("2.1.90")),
+            installed_version(&CLAUDE, &versions.join("2.1.90")),
             Some((2, 1, 90))
         );
         // Cópia em `bin`, como no Windows: vale a mais nova.
@@ -902,7 +972,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("claude.exe"), "x").unwrap();
         assert_eq!(
-            installed_version(&bin.join("claude.exe")),
+            installed_version(&CLAUDE, &bin.join("claude.exe")),
             Some((2, 1, 356))
         );
         // npm: o `package.json` do pacote, ao lado do atalho ou acima do programa.
@@ -919,12 +989,15 @@ mod tests {
         .unwrap();
         std::fs::write(npm.join("claude.cmd"), "x").unwrap();
         std::fs::write(package.join("bin").join("claude"), "x").unwrap();
-        assert_eq!(installed_version(&npm.join("claude.cmd")), Some((2, 1, 70)));
         assert_eq!(
-            installed_version(&package.join("bin").join("claude")),
+            installed_version(&CLAUDE, &npm.join("claude.cmd")),
             Some((2, 1, 70))
         );
-        assert_eq!(installed_version(&dir.join("nada")), None);
+        assert_eq!(
+            installed_version(&CLAUDE, &package.join("bin").join("claude")),
+            Some((2, 1, 70))
+        );
+        assert_eq!(installed_version(&CLAUDE, &dir.join("nada")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -933,14 +1006,14 @@ mod tests {
         let dir = temp_dir();
         let binary = dir.join("claude");
         std::fs::write(&binary, "um").unwrap();
-        assert_eq!(cached_support(&dir, &binary), None);
-        remember_version(&dir, &binary, (2, 1, 10));
-        assert_eq!(cached_support(&dir, &binary), Some(false));
+        assert_eq!(cached_support(&CLAUDE, &dir, &binary), None);
+        remember_version(&CLAUDE, &dir, &binary, (2, 1, 10));
+        assert_eq!(cached_support(&CLAUDE, &dir, &binary), Some(false));
         std::fs::write(&binary, "outro tamanho").unwrap();
-        assert_eq!(cached_support(&dir, &binary), None);
-        remember_version(&dir, &binary, (2, 1, 356));
+        assert_eq!(cached_support(&CLAUDE, &dir, &binary), None);
+        remember_version(&CLAUDE, &dir, &binary, (2, 1, 356));
         std::fs::write(&binary, "mais uma atualização").unwrap();
-        assert_eq!(cached_support(&dir, &binary), Some(true));
+        assert_eq!(cached_support(&CLAUDE, &dir, &binary), Some(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -953,7 +1026,7 @@ mod tests {
         std::fs::write(&binary, "#!/bin/sh\necho '2.1.200 (Claude Code)'\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(claude_supports_hooks(&dir, &binary));
-        assert!(dir.join(VERSION_CACHE_FILE).is_file());
+        assert!(dir.join(CLAUDE.cache_file).is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -554,9 +554,9 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
-            label: "Pedidos do Claude Code",
+            label: "Pedidos dos agentes",
             description: "Permissões, perguntas e planos num cartão e no celular.",
-            keywords: "permissao permissoes aprovar aprovacao pergunta plano cartao claude hooks",
+            keywords: "permissao permissoes aprovar aprovacao pergunta plano cartao claude copilot opencode hooks",
         },
         E {
             section: G,
@@ -8849,7 +8849,9 @@ impl OrbitApp {
             return;
         };
         let command = match self.session_ref(sid).and_then(|s| s.agent_kind) {
-            Some(AgentKind::Claude | AgentKind::Codex) => "/compact",
+            Some(
+                AgentKind::Claude | AgentKind::Codex | AgentKind::Copilot | AgentKind::OpenCode,
+            ) => "/compact",
             Some(AgentKind::Gemini) => "/compress",
             Some(AgentKind::Agy) => {
                 self.block_notice = Some(
@@ -9124,6 +9126,8 @@ impl OrbitApp {
                     AgentKind::Agy => true,
                     // Só até descobrir a conversa da aba; o Gemini não tem consumo lido aqui.
                     AgentKind::Gemini => gemini_dir.is_some() && s.conversation.is_none(),
+                    // O Orbit ainda não lê o consumo destes.
+                    AgentKind::Copilot | AgentKind::OpenCode => false,
                 };
                 let launched = self
                     .agent_launched_at
@@ -9462,10 +9466,8 @@ impl OrbitApp {
     }
 
     fn voice_unavailable_notice(&mut self) {
-        self.block_notice = Some(
-            tr("Voz funciona em abas do Claude Code, do Codex e do Antigravity. O Gemini CLI não tem voz.")
-                .to_string(),
-        );
+        self.block_notice =
+            Some(tr("Voz funciona em abas do Claude Code, do Codex e do Antigravity.").to_string());
     }
 
     /// Liga o ditado do Claude digitando `/voice hold`, no máximo uma vez a cada 3 s.
@@ -21584,6 +21586,17 @@ impl OrbitApp {
             let billing = agent_costs::detect_billing(claude_env_lookup);
             self.session_billing.insert(session_id, billing);
         }
+        if kind == AgentKind::Copilot {
+            let (args, hook_env) = self.copilot_hook_launch(session_id, &binary_path);
+            status_line_args.extend(args);
+            session_env.extend(hook_env);
+        }
+        if kind == AgentKind::OpenCode {
+            let (args, hook_env) =
+                self.opencode_hook_launch(session_id, &binary_path, &session_env);
+            status_line_args.extend(args);
+            session_env.extend(hook_env);
+        }
         if kind == AgentKind::Agy {
             status_line_args.extend(self.agy_status_line_args(session_id));
             self.session_billing.insert(session_id, Billing::Unknown);
@@ -21597,7 +21610,13 @@ impl OrbitApp {
         let current_path = std::env::var("PATH").ok();
         let conversation = self
             .session_ref(session_id)
-            .and_then(|s| s.conversation.clone());
+            .and_then(|s| s.conversation.clone())
+            .filter(|id| {
+                let config_dir = self.storage.config_dir();
+                kind != AgentKind::OpenCode
+                    || mode == LaunchMode::New
+                    || orbit_core::opencode_hooks::can_resume(config_dir, &binary_path, id)
+            });
         let spec = orbit_host::builtin_agent_spec(orbit_host::BuiltinAgentLaunch {
             session_id,
             kind,
