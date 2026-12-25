@@ -140,7 +140,7 @@
     draw([p, open, s0, s1, s2]) {
       const g = this.g, w = this.w, h = this.h, small = innerWidth < 760;
       g.clearRect(0, 0, w, h);
-      const cx = w / 2, cy = h / 2, R = Math.min(w * (small ? .4 : .46), h * .46);
+      const cx = w / 2, cy = h / 2, R = Math.min(w * (small ? .4 : .46), h * (small ? .39 : .46));
       const tilt = mix(.28, 1.32, open), roll = mix(-.42, -.18, open);
       const names = ["Claude Code", "Codex", "Gemini", "Antigravity"];
       const ks = [.46, .64, .82, 1], ang = [5.5, 2.5, 4.3, .75], sp = [1.5, 1.1, .85, .66];

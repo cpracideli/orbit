@@ -73,7 +73,7 @@ p { text-wrap: pretty; }
 .kbtn-narrow { display: none; }
 
 /* ---------- abertura ---------- */
-.hero { position: relative; background: var(--sky); padding-top: clamp(6.5rem, 13vh, 9rem); overflow: clip; }
+.hero { position: relative; background: var(--sky); padding-bottom: clamp(2.5rem, 5vw, 4rem); padding-top: clamp(6.5rem, 13vh, 9rem); overflow: clip; }
 .hero::after { content: ""; position: absolute; inset: auto 0 0; height: clamp(5rem, 16vw, 15rem); background: var(--day); }
 .hero-text { position: relative; z-index: 3; display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(17rem, 1fr); gap: 1.5rem clamp(2rem, 5vw, 5rem); align-items: end; }
 .hero-side p { font-size: 1.125rem; line-height: 1.5; max-width: 34ch; }
@@ -147,7 +147,11 @@ html:not(.js) .tablist { display: none; }
 .phones .clip + .clip { margin-top: clamp(2rem, 6vw, 5.5rem); }
 .phones .clip-frame { aspect-ratio: 1 / 2; border-radius: clamp(20px, 2.6vw, 34px); border: clamp(4px, .5vw, 7px) solid #1b1f2b; box-shadow: 0 0 0 1px #343a4c; }
 .phones figcaption { color: var(--night-2); }
-.phones .clip-toggle { bottom: 5.8rem; }
+/* no celular o botão fica fora da tela, para não cobrir o Permitir */
+.phones .clip { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .9rem .8rem; align-items: start; }
+.phones .clip-frame { grid-column: 1 / -1; }
+.phones figcaption { margin: 0; }
+.phones .clip-toggle { position: static; grid-area: 2 / 2; background: #1b1f2b; }
 
 /* ---------- baixar ---------- */
 .get { position: relative; padding-top: clamp(7rem, 13vw, 12rem); padding-bottom: clamp(4rem, 7vw, 6rem); margin-top: clamp(2rem, 5vw, 5rem); }
@@ -156,7 +160,7 @@ html:not(.js) .tablist { display: none; }
 .dawn video { opacity: 0; }
 .dawn.is-live video { opacity: 1; }
 .get-head p { font-size: 1.25rem; margin-top: 1rem; color: #d9deea; }
-.get-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5rem clamp(2rem, 6vw, 6rem); margin-top: clamp(15rem, 33vw, 31rem); }
+.get-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem clamp(2rem, 6vw, 6rem); margin-top: clamp(15rem, 33vw, 31rem); }
 .os h3 { font-size: 1.75rem; font-stretch: 112%; letter-spacing: -.02em; }
 .os h3 small { font-size: 1rem; font-weight: 400; font-stretch: 100%; letter-spacing: 0; color: var(--night-2); margin-left: .25rem; }
 .os ul { margin-top: 1.2rem; }
@@ -206,6 +210,7 @@ html:not(.js) .tablist { display: none; }
 /* ---------- telas menores ---------- */
 @media (max-width: 62rem) {
   .hero-text { grid-template-columns: 1fr; }
+  .kbtn kbd { display: none; }
   .hero-side p { max-width: 52ch; }
   .flow-grid, .more, .faq-grid { grid-template-columns: 1fr; }
   .flow-text p { max-width: 60ch; }
@@ -229,10 +234,9 @@ html:not(.js) .tablist { display: none; }
   .agents-steps article p { font-size: 1.0625rem; }
   .brands { padding: 5rem 0 4.5rem; }
   .more dl { grid-template-columns: 1fr; gap: 1.2rem; }
-  .get-grid { grid-template-columns: 1fr; margin-top: 15rem; gap: 3.5rem; }
+  .get-grid { grid-template-columns: minmax(0, 1fr); margin-top: 15rem; gap: 3.5rem; }
   .dawn { aspect-ratio: auto; height: 37rem; }
   .dawn img, .dawn video { object-position: 72% 50%; }
-  .phones .clip-toggle { bottom: 3.6rem; right: .4rem; }
   .phones figcaption { font-size: .9063rem; }
 }
 
