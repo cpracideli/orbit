@@ -21,6 +21,16 @@ test("every phrase of the app has an English version", async () => {
   assert.deepEqual(Object.keys(EN).filter((phrase) => !used.has(phrase)), []);
 });
 
+test("en.js declares each phrase once", async () => {
+  // A duplicate key is silently overwritten when the object is built, so
+  // EN alone cannot reveal it: read the keys from the source text.
+  const source = await readFile(new URL("en.js", web), "utf8");
+  const keys = [...source.matchAll(/^\s*("(?:[^"\\]|\\.)*")\s*:/gm)].map(([, key]) => JSON.parse(key));
+  assert.ok(keys.length > 300);
+  assert.equal(keys.length, Object.keys(EN).length);
+  assert.deepEqual(keys.filter((key, index) => keys.indexOf(key) !== index), []);
+});
+
 test("translations keep the values and are safe inside attributes", () => {
   for (const [phrase, english] of Object.entries(EN)) {
     assert.deepEqual(holes(english), holes(phrase), phrase);
