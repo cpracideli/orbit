@@ -32,6 +32,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      # Rapido e sem dependencias: roda antes de instalar qualquer coisa.
+      - name: Lint Dockerfiles with hadolint
+        uses: hadolint/hadolint-action@v3.5.0
+        with:
+          recursive: true
+          failure-threshold: info
+
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
