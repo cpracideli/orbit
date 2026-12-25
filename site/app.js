@@ -115,10 +115,9 @@
           }
         });
       };
-      // atrás da janela: tudo menos o retângulo dela
+      // nada é desenhado por cima da janela do app
       g.save(); g.beginPath(); g.rect(0, 0, this.w, this.h); g.roundRect(b.x, b.y, b.w, b.h, 12); g.clip("evenodd");
-      half(false); g.restore();
-      half(true);
+      half(false); half(true); g.restore();
     }
   }
 
@@ -153,6 +152,7 @@
         g.strokeStyle = i ? "rgb(10 12 18 / .22)" : rgb(blend(INK, WAIT, DONE), .22 + .6 * (s1 + s2));
         arc(g, cx, cy, r, tilt, roll, front ? 0 : Math.PI, front ? Math.PI : TAU);
       });
+      const labels = [];
       const balls = (front) => ks.forEach((k, i) => {
         const q = point(R * k, ang[i] + p * sp[i], tilt, roll);
         if ((q.z >= 0) !== front) return;
@@ -160,14 +160,17 @@
         const r = R * .05 * mix(.92, 1.1, (q.z + 1) / 2) * (1 + focus * .35);
         if (focus > .01) { g.fillStyle = rgb(WAIT, .2 * focus); g.beginPath(); g.arc(x, y, r * 2.1, 0, TAU); g.fill(); }
         ball(g, x, y, r, cols[i], cols[i].map((c) => c * .42));
-        g.font = `600 ${small ? 13 : 16}px Archivo, sans-serif`; g.textAlign = "center"; g.fillStyle = rgb(INK);
-        const tw = g.measureText(names[i]).width / 2;
-        g.fillText(names[i], clamp(x, tw + 6, w - tw - 6), y + r * (1 + focus * .9) + (small ? 17 : 22));
-        g.textAlign = "start";
+        labels.push([names[i], x, y + r * (1 + focus * .9) + (small ? 17 : 22)]);
       });
       rings(false); balls(false);
       ball(g, cx, cy, planet, WHITE, INK);
       rings(true); balls(true);
+      g.font = `600 ${small ? 13 : 16}px Archivo, sans-serif`; g.textAlign = "center"; g.lineJoin = "round"; g.lineWidth = 4; g.strokeStyle = "#f0f2f8";
+      for (const [name, x, y] of labels) {
+        const tw = g.measureText(name).width / 2, lx = clamp(x, tw + 6, w - tw - 6);
+        g.strokeText(name, lx, y); g.fillStyle = rgb(INK); g.fillText(name, lx, y);
+      }
+      g.textAlign = "start";
     }
   }
 

@@ -97,17 +97,17 @@ p { text-wrap: pretty; }
 html:not(.js) .clip-toggle { display: none; }
 
 /* ---------- agentes ---------- */
-.agents { padding-top: clamp(4rem, 9vw, 8rem); }
+.agents { padding-top: clamp(2rem, 4vw, 3.5rem); }
 .agents-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(2rem, 6vw, 6rem); }
 .agents-stage { position: sticky; top: 0; height: 100vh; height: 100svh; display: grid; place-items: center; align-self: start; }
 .agents-stage canvas { width: 100%; height: min(100%, 44rem); }
-.agents-steps h2 { padding-top: 24vh; }
+.agents-steps h2 { padding-top: 16vh; }
 .agents-steps article { padding-top: clamp(5rem, 24vh, 14rem); }
 .agents-steps article p { margin-top: .6rem; color: var(--ink-2); max-width: 44ch; font-size: 1.125rem; }
 .agents-steps h3 { display: flex; align-items: center; gap: .7rem; font-size: 1.6rem; letter-spacing: -.02em; }
 .dot { width: .8rem; height: .8rem; border-radius: 50%; flex: none; }
 .dot-run { background: var(--run); } .dot-wait { background: var(--wait); } .dot-done { background: var(--done); }
-.brands { display: flex; flex-wrap: wrap; gap: .8rem 1.6rem; padding: clamp(4rem, 16vh, 9rem) 0 26vh; }
+.brands { display: flex; flex-wrap: wrap; gap: .8rem 1.6rem; padding: clamp(3rem, 8vh, 5rem) 0 12vh; }
 .brands li { display: flex; align-items: center; gap: .55rem; font-weight: 500; }
 
 /* ---------- fluxo ---------- */
@@ -138,7 +138,7 @@ html:not(.js) .tablist { display: none; }
 /* o horizonte: a borda da noite é a curva do planeta, com a linha fina da atmosfera */
 .night::before { content: ""; position: absolute; z-index: -1; left: 50%; top: 0; width: 230vw; height: 24vw; transform: translateX(-50%); background: var(--day); border-radius: 0 0 50% 50% / 0 0 100% 100%; clip-path: inset(0 0 0 0); height: clamp(3.2rem, 9vw, 9rem); box-shadow: none; }
 .night::after { content: ""; position: absolute; z-index: -2; left: 50%; top: 0; width: 230vw; height: clamp(3.2rem, 9vw, 9rem); transform: translateX(-50%); border-radius: 0 0 50% 50% / 0 0 100% 100%; box-shadow: 0 2px 10px #dfe6ff, 0 8px 34px var(--sky), 0 18px 90px rgb(74 98 240 / .55); }
-.phone-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: clamp(2.5rem, 6vw, 6rem); align-items: center; }
+.phone-grid { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: clamp(2.5rem, 6vw, 6rem); align-items: center; }
 .lead { font-size: 1.25rem; line-height: 1.5; color: #d9deea; margin-top: 1.3rem; max-width: 40ch; }
 .facts { margin: 2.4rem 0 2rem; display: grid; gap: 1.4rem; }
 .facts dt { font-weight: 600; }
@@ -160,7 +160,7 @@ html:not(.js) .tablist { display: none; }
 .dawn video { opacity: 0; }
 .dawn.is-live video { opacity: 1; }
 .get-head p { font-size: 1.25rem; margin-top: 1rem; color: #d9deea; }
-.get-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem clamp(2rem, 6vw, 6rem); margin-top: clamp(15rem, 33vw, 31rem); }
+.get-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem clamp(2rem, 6vw, 6rem); margin-top: clamp(7rem, 14vw, 13rem); }
 .os h3 { font-size: 1.75rem; font-stretch: 112%; letter-spacing: -.02em; }
 .os h3 small { font-size: 1rem; font-weight: 400; font-stretch: 100%; letter-spacing: 0; color: var(--night-2); margin-left: .25rem; }
 .os ul { margin-top: 1.2rem; }
@@ -227,18 +227,23 @@ html:not(.js) .tablist { display: none; }
   .kbtn { padding: .6rem .5rem; }
   .clip-frame { aspect-ratio: 1 / 1.08; }
   .clip-frame img, .clip-frame video { object-position: var(--fx, 0%) 0; }
-  .agents-grid { display: block; }
-  .agents-stage { height: 44vh; height: 44svh; z-index: 1; margin-inline: calc(var(--gut) * -1); background: linear-gradient(var(--day) 88%, transparent); }
+  .agents-grid { display: flex; flex-direction: column; }
+  .agents-steps { display: contents; }
+  .agents-steps h2 { order: -1; }
+  .agents-stage { align-self: stretch; height: 44vh; height: 44svh; z-index: 1; margin-inline: calc(var(--gut) * -1); background: linear-gradient(var(--day) 88%, transparent); }
   .agents-stage canvas { height: 100%; }
-  .agents-steps h2 { padding-top: 1.5rem; }
+  .agents-steps h2 { padding-top: 1rem; }
   .agents-steps article { padding-top: 22vh; }
   .agents-steps article p { font-size: 1.0625rem; }
-  .brands { padding: 5rem 0 4.5rem; }
+  .brands { padding: 3rem 0; }
   .more dl { grid-template-columns: 1fr; gap: 1.2rem; }
-  .get-grid { grid-template-columns: minmax(0, 1fr); margin-top: 15rem; gap: 3.5rem; }
+  .get-grid { grid-template-columns: minmax(0, 1fr); margin-top: 7rem; gap: 3.5rem; }
   .dawn { aspect-ratio: auto; height: 37rem; }
   .dawn img, .dawn video { object-position: 72% 50%; }
-  .phones figcaption { font-size: .9063rem; }
+  .phones { grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 21rem; margin-inline: auto; gap: 2.5rem; }
+  .phones .clip + .clip { margin-top: 0; }
+  .tablist { gap: .9rem; }
+  .tablist button { font-size: .9375rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
