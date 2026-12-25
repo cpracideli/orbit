@@ -109,7 +109,6 @@ html:not(.js) .clip-toggle { display: none; }
 .dot-run { background: var(--run); } .dot-wait { background: var(--wait); } .dot-done { background: var(--done); }
 .brands { display: flex; flex-wrap: wrap; gap: .8rem 1.6rem; padding: clamp(4rem, 16vh, 9rem) 0 26vh; }
 .brands li { display: flex; align-items: center; gap: .55rem; font-weight: 500; }
-.map { padding-bottom: clamp(5rem, 10vw, 9rem); }
 
 /* ---------- fluxo ---------- */
 .flow { background: var(--day-2); padding-block: clamp(4.5rem, 9vw, 8rem); }

@@ -59,7 +59,14 @@
     </div>
   </div>
   <div class="wrap hero-window" data-hero-window>
-    <!--CLIP:hero-->
+    <figure class="clip" data-clip="teste corrigido no Orbit" style="--fx: 55%">
+      <div class="clip-frame">
+        <img src="media/hero.jpg" alt="O teste falha, a correção é feita no editor e o Orbit roda de novo só o que falhou." width="1600" height="1000" fetchpriority="high" decoding="async">
+        <video muted loop playsinline preload="none" data-src="media/hero.mp4" width="1600" height="1000" aria-label="O teste falha, a correção é feita no editor e o Orbit roda de novo só o que falhou." tabindex="-1"></video>
+        <button class="clip-toggle" type="button" aria-label="Pausar vídeo: teste corrigido no Orbit"><svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg></button>
+      </div>
+      <figcaption>O teste falha, a correção é feita no editor e o Orbit roda de novo só o que falhou.</figcaption>
+    </figure>
   </div>
 </section>
 
@@ -88,9 +95,6 @@
       </ul>
     </div>
   </div>
-  <div class="wrap map">
-    <!--CLIP:mapa-->
-  </div>
 </section>
 
 <section class="flow">
@@ -99,7 +103,10 @@
       <h2>Acompanhe cada passo</h2>
       <p>O fluxo ao vivo mostra o que o Claude Code fez com o seu pedido: arquivos lidos, comandos, subagentes e a resposta. Clique num passo para ver a entrada e a saída, ou troque para a linha do tempo e ache a parte lenta.</p>
     </div>
-    <!--CLIP:fluxo-->
+    <figure class="clip" style="--fx: 70%">
+      <div class="clip-frame"><img src="media/fluxo.jpg" alt="Fluxo de um pedido ao Claude Code: o pedido, um grupo de nove ferramentas, um subagente e a resposta, ligados da esquerda para a direita" width="1440" height="900" loading="lazy" decoding="async"></div>
+      <figcaption>Um pedido em andamento, com a interface em inglês.</figcaption>
+    </figure>
   </div>
 </section>
 
@@ -116,23 +123,58 @@
       </div>
       <div class="panel" role="tabpanel" id="p-blocos" aria-labelledby="t-blocos">
         <p>Cada comando vira um bloco com pasta, duração e código de saída. Copie, repita, filtre a saída ou entregue o erro a um agente. Testes e JSON aparecem como cartões. Funciona com Bash, Zsh, fish e PowerShell.</p>
-        <!--CLIP:blocos-->
+        <figure class="clip" data-clip="blocos de comando">
+      <div class="clip-frame">
+        <img src="media/blocos.jpg" alt="Três comandos: o histórico do Git, um JSON que vira tabela e os testes, com a falha em destaque." width="1600" height="1000" loading="lazy" decoding="async">
+        <video muted loop playsinline preload="none" data-src="media/blocos.mp4" width="1600" height="1000" aria-label="Três comandos: o histórico do Git, um JSON que vira tabela e os testes, com a falha em destaque." tabindex="-1"></video>
+        <button class="clip-toggle" type="button" aria-label="Pausar vídeo: blocos de comando"><svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg></button>
+      </div>
+      <figcaption>Três comandos: o histórico do Git, um JSON que vira tabela e os testes, com a falha em destaque.</figcaption>
+    </figure>
       </div>
       <div class="panel" role="tabpanel" id="p-git" aria-labelledby="t-git">
         <p>Grafo de branches, staging por arquivo, trecho ou linha, rebase interativo, blame e um editor de conflitos em três colunas. Comente uma linha do diff e mande o comentário direto para o agente.</p>
-        <!--CLIP:git-->
+        <figure class="clip" data-clip="área do Git" style="--fx: 43%">
+      <div class="clip-frame">
+        <img src="media/git.jpg" alt="Do diff de um commit antigo às alterações locais, com um arquivo preparado para o próximo commit." width="1600" height="1000" loading="lazy" decoding="async">
+        <video muted loop playsinline preload="none" data-src="media/git.mp4" width="1600" height="1000" aria-label="Do diff de um commit antigo às alterações locais, com um arquivo preparado para o próximo commit." tabindex="-1"></video>
+        <button class="clip-toggle" type="button" aria-label="Pausar vídeo: área do Git"><svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg></button>
+      </div>
+      <figcaption>Do diff de um commit antigo às alterações locais, com um arquivo preparado para o próximo commit.</figcaption>
+    </figure>
       </div>
       <div class="panel" role="tabpanel" id="p-editor" aria-labelledby="t-editor">
         <p>Editor com destaque de sintaxe, busca, diagnósticos LSP e prévia de Markdown, JSON, CSV, imagens e PDF. Se um agente mudar o arquivo no disco, o Orbit avisa antes de você salvar por cima.</p>
-        <!--CLIP:editor-->
+        <figure class="clip" data-clip="editor" style="--fx: 55%">
+      <div class="clip-frame">
+        <img src="media/editor.jpg" alt="Abrir um arquivo pelo nome, buscar uma palavra e ver a prévia do README." width="1600" height="1000" loading="lazy" decoding="async">
+        <video muted loop playsinline preload="none" data-src="media/editor.mp4" width="1600" height="1000" aria-label="Abrir um arquivo pelo nome, buscar uma palavra e ver a prévia do README." tabindex="-1"></video>
+        <button class="clip-toggle" type="button" aria-label="Pausar vídeo: editor"><svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg></button>
+      </div>
+      <figcaption>Abrir um arquivo pelo nome, buscar uma palavra e ver a prévia do README.</figcaption>
+    </figure>
       </div>
       <div class="panel" role="tabpanel" id="p-paleta" aria-labelledby="t-paleta">
         <p><kbd>Ctrl</kbd> <kbd>K</kbd> acha comandos, arquivos, temas, agentes e tarefas do projeto. <button class="link js-only" type="button" data-palette>Experimente nesta página</button></p>
-        <!--CLIP:paleta-->
+        <figure class="clip" data-clip="paleta de comandos" style="--fx: 45%">
+      <div class="clip-frame">
+        <img src="media/paleta.jpg" alt="A mesma caixa busca comandos e, com @, arquivos do projeto." width="1600" height="1000" loading="lazy" decoding="async">
+        <video muted loop playsinline preload="none" data-src="media/paleta.mp4" width="1600" height="1000" aria-label="A mesma caixa busca comandos e, com @, arquivos do projeto." tabindex="-1"></video>
+        <button class="clip-toggle" type="button" aria-label="Pausar vídeo: paleta de comandos"><svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg></button>
+      </div>
+      <figcaption>A mesma caixa busca comandos e, com @, arquivos do projeto.</figcaption>
+    </figure>
       </div>
       <div class="panel" role="tabpanel" id="p-temas" aria-labelledby="t-temas">
         <p>Seis temas com contraste AA. Passe o mouse e veja a prévia na janela inteira, ou crie um tema a partir de uma imagem. A interface fala português e inglês.</p>
-        <!--CLIP:temas-->
+        <figure class="clip" data-clip="prévia de temas" style="--fx: 45%">
+      <div class="clip-frame">
+        <img src="media/temas.jpg" alt="O mouse passa pelos temas e a janela inteira muda. Esc volta ao que estava." width="1600" height="1000" loading="lazy" decoding="async">
+        <video muted loop playsinline preload="none" data-src="media/temas.mp4" width="1600" height="1000" aria-label="O mouse passa pelos temas e a janela inteira muda. Esc volta ao que estava." tabindex="-1"></video>
+        <button class="clip-toggle" type="button" aria-label="Pausar vídeo: prévia de temas"><svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg></button>
+      </div>
+      <figcaption>O mouse passa pelos temas e a janela inteira muda. Esc volta ao que estava.</figcaption>
+    </figure>
       </div>
     </div>
 
@@ -166,8 +208,22 @@
       <a class="link" href="https://github.com/cpracideli/orbit/blob/main/docs/REMOTE.md">Como instalar o acesso pelo celular</a>
     </div>
     <div class="phones">
-      <!--CLIP:celular-permissao-->
-      <!--CLIP:celular-conversa-->
+      <figure class="clip" data-clip="permissão pelo celular">
+      <div class="clip-frame">
+        <img src="media/celular-permissao.jpg" alt="O Claude Code pede permissão e a resposta sai do celular." width="600" height="1200" loading="lazy" decoding="async">
+        <video muted loop playsinline preload="none" data-src="media/celular-permissao.mp4" width="600" height="1200" aria-label="O Claude Code pede permissão e a resposta sai do celular." tabindex="-1"></video>
+        <button class="clip-toggle" type="button" aria-label="Pausar vídeo: permissão pelo celular"><svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg></button>
+      </div>
+      <figcaption>O Claude Code pede permissão e a resposta sai do celular.</figcaption>
+    </figure>
+      <figure class="clip" data-clip="conversa pelo celular">
+      <div class="clip-frame">
+        <img src="media/celular-conversa.jpg" alt="A resposta do agente, e o próximo pedido." width="600" height="1200" loading="lazy" decoding="async">
+        <video muted loop playsinline preload="none" data-src="media/celular-conversa.mp4" width="600" height="1200" aria-label="A resposta do agente, e o próximo pedido." tabindex="-1"></video>
+        <button class="clip-toggle" type="button" aria-label="Pausar vídeo: conversa pelo celular"><svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg></button>
+      </div>
+      <figcaption>A resposta do agente, e o próximo pedido.</figcaption>
+    </figure>
     </div>
   </div>
 </section>
