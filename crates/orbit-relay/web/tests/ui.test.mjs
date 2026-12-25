@@ -440,6 +440,70 @@ test("usage formatters and note markdown renderer escape HTML and render wikilin
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /<pre class="note-pre">let a = 1;<\/pre>/);
+
+  const rich = renderNoteMarkdown([
+    "1. Primeiro passo com [Orbit](https://github.com/cpracideli/orbit?tab=1&x=2)",
+    "2. Segundo com https://example.com/docs. e <https://example.com/a?x=1&y=2>",
+    "3. Perigoso [xss](javascript:alert(1)) e [data](data:text/html,hi) e `[code](https://example.com)`",
+    "",
+    "| Arquivo | Status | Linhas |",
+    "| --- | :---: | ---: |",
+    "| `chat.js` | **OK** | 12 |",
+    "| <img onerror=x> | [PR](https://example.com/pr/1) | 4 |",
+  ].join("\n"));
+  assert.match(rich, /<ol class="note-list"><li>Primeiro passo com <a class="note-link" href="https:\/\/github\.com\/cpracideli\/orbit\?tab=1&amp;x=2" target="_blank" rel="noopener noreferrer">Orbit<\/a><\/li>/);
+  assert.match(rich, /<li>Segundo com <a class="note-link" href="https:\/\/example\.com\/docs" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/docs<\/a>\. e &lt;<a class="note-link" href="https:\/\/example\.com\/a\?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/a\?x=1&amp;y=2<\/a>&gt;<\/li>/);
+  assert.doesNotMatch(rich, /href="javascript:|href="data:|<img/);
+  assert.match(rich, /Perigoso \[xss\]\(javascript:alert\(1\)\) e \[data\]\(data:text\/html,hi\)/);
+  assert.match(rich, /<code class="note-code">\[code\]\(https:\/\/example\.com\)<\/code>/);
+  assert.match(rich, /<div class="note-table-wrap"><table class="note-table"><thead><tr><th>Arquivo<\/th><th class="align-center">Status<\/th><th class="align-right">Linhas<\/th><\/tr><\/thead>/);
+  assert.match(rich, /<td class="align-center"><strong>OK<\/strong><\/td><td class="align-right">12<\/td>/);
+  assert.match(rich, /&lt;img onerror=x&gt;/);
+
+  // `$` replacement patterns in inline code and URLs must stay literal and never corrupt HTML.
+  assert.equal(renderNoteMarkdown("`echo $$`"), '<p class="note-p"><code class="note-code">echo $$</code></p>');
+  assert.equal(renderNoteMarkdown("`grep 'foo$'`"), '<p class="note-p"><code class="note-code">grep &#39;foo$&#39;</code></p>');
+  const dollarsCode = renderNoteMarkdown("`a $$ b $& c $' d $\" e`");
+  assert.equal(dollarsCode, '<p class="note-p"><code class="note-code">a $$ b $&amp; c $&#39; d $&quot; e</code></p>');
+  assert.doesNotMatch(dollarsCode, /\u0000/);
+
+  const trickyLink = renderNoteMarkdown("**x** [[n]] https://a.com/?q=$`z");
+  assert.equal(
+    trickyLink,
+    '<p class="note-p"><strong>x</strong> <span class="note-wiki">n</span> <a class="note-link" href="https://a.com/?q=$`z" target="_blank" rel="noopener noreferrer">https://a.com/?q=$`z</a></p>',
+  );
+  const mdLinkDollars = renderNoteMarkdown("**x** [ir](https://a.com/?a=$$&b=$&&e=$`z)");
+  assert.equal(
+    mdLinkDollars,
+    '<p class="note-p"><strong>x</strong> <a class="note-link" href="https://a.com/?a=$$&amp;b=$&amp;&amp;e=$`z" target="_blank" rel="noopener noreferrer">ir</a></p>',
+  );
+  const quotedDollarLinks = renderNoteMarkdown("antes https://a.com/?c=$' e https://a.com/?d=$\" e [ok](https://a.com/?c=$')");
+  assert.doesNotMatch(quotedDollarLinks, /\u0000|href="[^"]*(?:<strong>|&quot;|&#39;)/);
+  assert.match(quotedDollarLinks, /href="https:\/\/a\.com\/\?c=\$"/);
+  assert.match(quotedDollarLinks, /href="https:\/\/a\.com\/\?d=\$"/);
+  const autoLinkDollars = renderNoteMarkdown("antes https://a.com/?a=$$&b=$& depois");
+  assert.equal(
+    autoLinkDollars,
+    '<p class="note-p">antes <a class="note-link" href="https://a.com/?a=$$&amp;b=$&amp;" target="_blank" rel="noopener noreferrer">https://a.com/?a=$$&amp;b=$&amp;</a> depois</p>',
+  );
+
+  // Oversized label/URL are not turned into markdown links and pathological unclosed inputs stay fast (linear).
+  assert.doesNotMatch(renderNoteMarkdown(`[${"a".repeat(600)}](https://example.com)`), /<a [^>]*>a{10}/);
+  assert.doesNotMatch(renderNoteMarkdown(`[ok](https://example.com/${"a".repeat(2100)})`), /<a /);
+  assert.doesNotMatch(renderNoteMarkdown(`https://example.com/${"a".repeat(2100)}`), /<a /);
+  const startMs = Date.now();
+  for (const bad of [
+    `[a](${"a".repeat(20000)}`,
+    `${"[a](".repeat(5000)})`,
+    `${"[".repeat(20000)}`,
+    `${"[[a|".repeat(5000)}`,
+    `https://example.com/${"a".repeat(20000)}`,
+    `\`${"a".repeat(20000)}`,
+    `**${"a".repeat(20000)}`,
+  ]) {
+    renderNoteMarkdown(bad);
+  }
+  assert.ok(Date.now() - startMs < 250, "pathological inputs should render in linear time");
 });
 
 test("wide layout starts at 900px and capabilities gate v2 controls", () => {

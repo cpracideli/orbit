@@ -113,15 +113,19 @@ export class PhoneChat {
     this.pending.push({ text, shown: message.trim(), after: anchor(this.items, this.items.findLastIndex(isUser)), at: now });
   }
 
-  /** Takes out of the pending ones those the history has now. Attached files add text to them. */
+  /** Takes out of the pending ones those the history has now, and the ones sent before them: they
+   *  arrive in order. Attached files add text to them. */
   settle() {
     const taken = new Set();
-    this.pending = this.pending.filter(({ text, after }) => {
+    let arrived = -1;
+    this.pending.forEach(({ text, after }, index) => {
       const start = this.items.findLastIndex((item, at) => isUser(item) && anchor(this.items, at) === after);
       const found = this.items.findIndex((item, at) => at > start && !taken.has(at) && isUser(item) && flat(item.text).includes(text));
-      if (found >= 0) taken.add(found);
-      return found < 0;
+      if (found < 0) return;
+      taken.add(found);
+      arrived = index;
     });
+    this.pending = this.pending.slice(arrived + 1);
   }
 
   /** The agent is free and these never came to the history. Returns whether any is gone. */

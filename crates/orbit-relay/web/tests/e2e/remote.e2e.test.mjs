@@ -1832,6 +1832,83 @@ test("an agent tab opens as a conversation, answers a permission in place and ke
   }
 });
 
+test("agent chat renders ordered lists, scrollable tables, safe links, and clears pending after /clear", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["resize", "release_size", "chat", "uploads"];
+  relay.sessions = [
+    { id: "session-1", title: "Claude Code", kind: "agent", status: "awaiting_input", finished: true },
+  ];
+  const richReply = [
+    "Resumo das mudanças:",
+    "1. Ajustei [chat.js](https://github.com/cpracideli/orbit/pull/283) e https://example.com/docs.",
+    "2. Link bloqueado: [nao-abre](javascript:alert(1))",
+    "",
+    "| Arquivo | Descricao detalhada da mudanca | Testes | Status |",
+    "| --- | --- | :---: | ---: |",
+    "| `crates/orbit-relay/web/ui.js` | Renderizacao segura de listas numeradas, links e tabelas | 155 | **OK** |",
+    "| `crates/orbit-relay/web/chat.js` | Descarta pendentes anteriores apos `/clear` | 6 | **OK** |",
+  ].join("\n");
+  relay.chats["session-1"] = {
+    revision: "r1",
+    items: [
+      { kind: "user", text: "Resuma as mudanças em tabela" },
+      { kind: "agent", text: richReply },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+
+    const chat = page.locator("#terminal-output.chat");
+    await chat.locator("ol.note-list").waitFor();
+    assert.equal(await chat.locator("ol.note-list li").count(), 2);
+    const links = chat.locator("a.note-link");
+    assert.equal(await links.count(), 2);
+    assert.equal(await links.nth(0).getAttribute("href"), "https://github.com/cpracideli/orbit/pull/283");
+    assert.match(await links.nth(0).getAttribute("rel"), /noopener/);
+    assert.equal(await chat.locator('a[href^="javascript:"]').count(), 0);
+    assert.equal(await chat.locator(".note-table-wrap table.note-table tbody tr").count(), 2);
+    assert.ok(await fits(), "390x844 must not overflow horizontally");
+
+    // Em 320x568 a tabela larga rola no próprio container sem estourar a tela.
+    await page.setViewportSize({ width: 320, height: 568 });
+    assert.ok(await fits(), "320x568 must not overflow horizontally");
+    const tableScrolls = await chat.locator(".note-table-wrap").evaluate((el) => el.scrollWidth > el.clientWidth);
+    assert.ok(tableScrolls, "wide table should scroll inside .note-table-wrap at 320px");
+
+    // Depois de `/clear` seguido de outra mensagem, nenhum balão fica pendente.
+    const input = page.locator("#terminal-input");
+    await input.fill("/clear");
+    await page.locator(".send-button").click();
+    await relay.waitForMessage("input", (m) => m.session_id === "session-1" && m.data === "\r");
+    await page.locator(".chat-me.pending").waitFor();
+
+    await input.fill("Nova conversa limpa");
+    await page.locator(".send-button").click();
+    await relay.waitForMessage("input", (m) => m.session_id === "session-1" && m.data === "Nova conversa limpa");
+    await page.waitForFunction(() => document.querySelectorAll(".chat-me.pending").length === 2);
+
+    relay.chats["session-1"] = { revision: "r2", items: [{ kind: "user", text: "Nova conversa limpa" }] };
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "\r\n" });
+    await page.waitForFunction(() => document.querySelectorAll(".chat-me.pending").length === 0);
+    assert.equal(await page.locator(".chat-me").count(), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
 test("an older computer, without resize, keeps its size", { timeout: 60000 }, async () => {
   const relay = new MockRelay();
   relay.capabilities = ["queue"];

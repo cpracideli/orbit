@@ -583,27 +583,214 @@ export function formatCompactCount(value = 0) {
   return String(Math.round(n));
 }
 
-function inlineMd(escaped) {
-  return escaped
-    .replace(/`([^`]+)`/g, '<code class="note-code">$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target, alias) => `<span class="note-wiki">${alias || target}</span>`);
+const MAX_LINK_LABEL = 512;
+const MAX_LINK_URL = 2048;
+const HTML_STOP_ENTITY = /^&(?:lt|gt|quot|#39);/;
+
+function safeHttpHref(escapedUrl) {
+  if (!escapedUrl || escapedUrl.length > MAX_LINK_URL) return null;
+  const raw = String(escapedUrl).replace(/&amp;/g, "&");
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return escHtml(parsed.href);
+  } catch {
+    return null;
+  }
 }
 
-// Minimal, XSS-safe Markdown renderer for vault notes on mobile.
+function replaceMarkdownLinks(text, hold) {
+  let out = "";
+  let pos = 0;
+  while (pos < text.length) {
+    const open = text.indexOf("[", pos);
+    if (open < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    if (text[open + 1] === "[") {
+      out += text.slice(pos, open + 2);
+      pos = open + 2;
+      continue;
+    }
+    const close = text.indexOf("]", open + 1);
+    if (close < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    const labelLen = close - open - 1;
+    if (labelLen === 0 || labelLen > MAX_LINK_LABEL || text[close + 1] !== "(") {
+      out += text.slice(pos, open + 1);
+      pos = open + 1;
+      continue;
+    }
+    const label = text.slice(open + 1, close);
+    const innerOpen = label.indexOf("[");
+    if (innerOpen >= 0) {
+      out += text.slice(pos, open + 1 + innerOpen);
+      pos = open + 1 + innerOpen;
+      continue;
+    }
+    const urlStart = close + 2;
+    if (text.indexOf(")", urlStart) < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    let end = urlStart;
+    let depth = 0;
+    let closed = false;
+    let invalid = false;
+    while (end < text.length && end - urlStart <= MAX_LINK_URL) {
+      const ch = text[end];
+      if (ch === "\u0000" || /\s/.test(ch)) {
+        invalid = true;
+        break;
+      }
+      if (ch === "&" && HTML_STOP_ENTITY.test(text.slice(end, end + 6))) {
+        invalid = true;
+        break;
+      }
+      if (ch === "(") {
+        depth += 1;
+        if (depth > 8) {
+          invalid = true;
+          break;
+        }
+      } else if (ch === ")") {
+        if (depth === 0) {
+          closed = true;
+          break;
+        }
+        depth -= 1;
+      }
+      end += 1;
+    }
+    const rawUrl = closed && !invalid && end > urlStart ? text.slice(urlStart, end) : "";
+    const href = rawUrl ? safeHttpHref(rawUrl) : null;
+    if (!href) {
+      out += text.slice(pos, open + 1);
+      pos = open + 1;
+      continue;
+    }
+    const renderedLabel = label
+      .replace(/\*\*([^*]+)\*\*/g, (_m, inner) => `<strong>${inner}</strong>`)
+      .replace(/\[\[([^\]|\[]{1,200})(?:\|([^\]\[]{1,200}))?\]\]/g, (_w, target, alias) => `<span class="note-wiki">${alias || target}</span>`);
+    out += text.slice(pos, open);
+    out += hold(`<a class="note-link" href="${href}" target="_blank" rel="noopener noreferrer">${renderedLabel}</a>`);
+    pos = end + 1;
+  }
+  return out;
+}
+
+function splitTableRow(line) {
+  const trimmed = line.trim();
+  const inner = trimmed.replace(/^\|/, "").replace(/(^|[^\\])\|$/, "$1");
+  const cells = [];
+  let cur = "";
+  let inCode = false;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === "\\" && !inCode && inner[i + 1] === "|") {
+      cur += "|";
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      inCode = !inCode;
+      cur += ch;
+      continue;
+    }
+    if (ch === "|" && !inCode) {
+      cells.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseTableAlignments(line) {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|") || !/^[\s|:-]+$/.test(trimmed)) return null;
+  const cells = splitTableRow(trimmed);
+  if (!cells.length || !cells.every((cell) => /^:?-+:?$/.test(cell))) return null;
+  return cells.map((cell) => {
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) return "center";
+    if (right) return "right";
+    return "left";
+  });
+}
+
+function inlineMd(escaped) {
+  const tokens = [];
+  const hold = (html) => {
+    const id = `\u0000${tokens.length}\u0000`;
+    tokens.push(html);
+    return id;
+  };
+  let text = escaped
+    .replace(/\u0000/g, "")
+    .replace(/`([^`]+)`/g, (_m, code) => hold(`<code class="note-code">${code}</code>`));
+  text = replaceMarkdownLinks(text, hold);
+  text = text.replace(/\bhttps?:\/\/[^\s<>"'\u0000]+/g, (rawUrl) => {
+    let url = rawUrl;
+    let tail = "";
+    const entityStop = url.search(/&(?:lt|gt|quot|#39);/);
+    if (entityStop >= 0) {
+      tail = url.slice(entityStop);
+      url = url.slice(0, entityStop);
+    }
+    if (url.length > MAX_LINK_URL) return rawUrl;
+    while (url.length > 0 && /[.,;:!?)]$/.test(url)) {
+      const last = url[url.length - 1];
+      if (last === ";" && /&amp;$/.test(url)) break;
+      if (last === ")") {
+        const opens = (url.match(/\(/g) || []).length;
+        const closes = (url.match(/\)/g) || []).length;
+        if (closes <= opens) break;
+      }
+      tail = last + tail;
+      url = url.slice(0, -1);
+    }
+    const href = safeHttpHref(url);
+    if (!href) return rawUrl;
+    return `${hold(`<a class="note-link" href="${href}" target="_blank" rel="noopener noreferrer">${url}</a>`)}${tail}`;
+  });
+  text = text
+    .replace(/\*\*([^*]+)\*\*/g, (_m, inner) => `<strong>${inner}</strong>`)
+    .replace(/\[\[([^\]|\[]{1,200})(?:\|([^\]\[]{1,200}))?\]\]/g, (_m, target, alias) => `<span class="note-wiki">${alias || target}</span>`);
+  for (let i = tokens.length - 1; i >= 0; i -= 1) {
+    text = text.replaceAll(`\u0000${i}\u0000`, () => tokens[i]);
+  }
+  return text;
+}
+
+// Minimal, XSS-safe Markdown renderer for vault notes and agent messages on mobile.
 export function renderNoteMarkdown(markdown = "") {
   const lines = String(markdown).replace(/\r\n?/g, "\n").split("\n");
   const out = [];
   let inCode = false;
   let codeBuf = [];
-  let inList = false;
+  let listTag = null;
   const closeList = () => {
-    if (inList) {
-      out.push("</ul>");
-      inList = false;
+    if (listTag) {
+      out.push(`</${listTag}>`);
+      listTag = null;
     }
   };
-  for (const raw of lines) {
+  const openList = (tag, start = 1) => {
+    if (listTag === tag) return;
+    closeList();
+    const startAttr = tag === "ol" && start > 1 ? ` start="${start}"` : "";
+    out.push(`<${tag} class="note-list"${startAttr}>`);
+    listTag = tag;
+  };
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
     if (raw.trim().startsWith("```")) {
       closeList();
       if (inCode) {
@@ -624,6 +811,30 @@ export function renderNoteMarkdown(markdown = "") {
       closeList();
       continue;
     }
+    if (trimmed.includes("|") && i + 1 < lines.length) {
+      const aligns = parseTableAlignments(lines[i + 1]);
+      if (aligns) {
+        const headers = splitTableRow(trimmed);
+        if (headers.length === aligns.length) {
+          closeList();
+          const alignClass = (idx) => (aligns[idx] === "left" ? "" : ` class="align-${aligns[idx]}"`);
+          const thead = `<thead><tr>${headers.map((cell, idx) => `<th${alignClass(idx)}>${inlineMd(escHtml(cell))}</th>`).join("")}</tr></thead>`;
+          const bodyRows = [];
+          i += 1;
+          while (i + 1 < lines.length) {
+            const nextTrimmed = lines[i + 1].trim();
+            if (!nextTrimmed || nextTrimmed.startsWith("```") || !nextTrimmed.includes("|")) break;
+            i += 1;
+            const cells = splitTableRow(nextTrimmed);
+            const row = headers.map((_h, idx) => `<td${alignClass(idx)}>${inlineMd(escHtml(cells[idx] ?? ""))}</td>`).join("");
+            bodyRows.push(`<tr>${row}</tr>`);
+          }
+          const tbody = bodyRows.length ? `<tbody>${bodyRows.join("")}</tbody>` : "";
+          out.push(`<div class="note-table-wrap"><table class="note-table">${thead}${tbody}</table></div>`);
+          continue;
+        }
+      }
+    }
     const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
     if (heading) {
       closeList();
@@ -633,15 +844,21 @@ export function renderNoteMarkdown(markdown = "") {
     }
     const task = trimmed.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
     if (task) {
-      if (!inList) { out.push('<ul class="note-list">'); inList = true; }
+      openList("ul");
       const checked = task[1].toLowerCase() === "x";
       out.push(`<li class="note-task${checked ? " done" : ""}"><span class="note-chk">${checked ? "✓" : "○"}</span><span>${inlineMd(escHtml(task[2]))}</span></li>`);
       continue;
     }
     const bullet = trimmed.match(/^[-*]\s+(.+)$/);
     if (bullet) {
-      if (!inList) { out.push('<ul class="note-list">'); inList = true; }
+      openList("ul");
       out.push(`<li>${inlineMd(escHtml(bullet[1]))}</li>`);
+      continue;
+    }
+    const ordered = trimmed.match(/^(\d+)[.)]\s+(.+)$/);
+    if (ordered) {
+      openList("ol", Number(ordered[1]));
+      out.push(`<li>${inlineMd(escHtml(ordered[2]))}</li>`);
       continue;
     }
     closeList();
