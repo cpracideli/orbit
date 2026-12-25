@@ -87,6 +87,24 @@ sudo chown root:orbit /etc/orbit-server/config.toml
 sudo chmod 0640 /etc/orbit-server/config.toml
 ```
 
+Antes de iniciar o serviço, valide o arquivo sem subir o servidor (não abre socket, não
+conecta no relay e não cria pasta nenhuma):
+
+```bash
+sudo -u orbit orbit-server check-config --config /etc/orbit-server/config.toml
+# sem --config, vale $ORBIT_SERVER_CONFIG ou ~/.config/orbit-server/config.toml
+```
+
+Ele reaproveita o mesmo parser e a mesma validação do `run` e ainda confere o que só dá
+para pegar antes de subir: chave desconhecida ou com typo (ex.: `allowed_root`, que o
+servidor ignoraria em silêncio), cada `allowed_roots` existindo como diretório de caminho
+absoluto e os caminhos de `[[workspace]]`/`vaults`. Todos os problemas aparecem de uma
+vez, cada um dizendo o que corrigir, sem ecoar valores do arquivo (a `relay_url` do resumo
+vai sem userinfo, query ou fragmento). Código de saída: `0` válido (avisos, como
+`allowed_roots` vazio ou workspace ainda inexistente, não reprovam), `1` inválido e `2`
+erro de uso — dá para usar em script de instalação. Ele não testa se o relay responde nem
+confere o diretório de estado/chaves; isso continua sendo papel do `run`/`status`.
+
 ### 4. Login dos agentes como usuário `orbit`
 
 Os agentes rodam como o usuário `orbit`, sem tela (login via link/conta ou API):
@@ -184,7 +202,31 @@ sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-serv
 
 # Ver log de acessos
 sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server log --lines 50
+
+# Seguir o log de acessos ao vivo (Ctrl-C para sair)
+sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server log --lines 50 --follow
+
+# Validar o config.toml sem iniciar nem reiniciar o servidor (exit 0/1/2)
+sudo -u orbit orbit-server check-config --config /etc/orbit-server/config.toml
 ```
+
+`orbit-server --help` lista os comandos e `orbit-server <comando> --help`
+(ou `orbit-server help <comando>`) mostra o uso e as opções de um comando
+— inclusive `status`, `check-config` e `log` — sem executá-lo, saindo com
+código 0. Comando desconhecido é erro de uso (código 2), como argumento
+desconhecido de `status`, `check-config` e `log`.
+
+O `orbit-server log` mostra as últimas linhas do log de acessos
+(`access.log`, padrão 50, máximo 500; `--lines 0` mostra nenhuma). Com
+`--follow` (ou `-f`), depois dessas linhas ele segue imprimindo as novas
+conforme acontecem — pareamento, conexão, abertura de sessão — pelo socket
+de controle, sem precisar saber onde fica o diretório de estado. Ctrl-C sai
+limpo; se o servidor parar, o comando termina depois da última linha.
+Rotação ou truncamento do `access.log` durante o acompanhamento são
+tratados (a leitura recomeça no arquivo novo). Argumento desconhecido ou
+`--lines` sem número é erro de uso (exit 2). Este é o log de **acessos**;
+as mensagens do próprio serviço (conexão com o relay, avisos) ficam no
+journal do systemd: `sudo journalctl -u orbit-server -f`.
 
 Para scripts, `orbit-server status --json` emite um único objeto JSON
 (`schema_version: 1`) com os mesmos dados do status em texto — `server_name`,
