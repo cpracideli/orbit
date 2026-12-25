@@ -46,7 +46,7 @@ toml = "0.8"
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 trash = "5"
 uuid = { version = "1", features = ["v4", "serde"] }
-vte = "0.13"
+vte = "0.15"
 
 # Small fixes to iced 0.13, mostly for PCs without a GPU (remote desktop,
 # virtual machines). `vendor/README.md` lists each change; drop this when
