@@ -370,7 +370,8 @@ impl OrbitApp {
             return;
         };
         let cwd = session.cwd.clone();
-        let stored = (kind != AgentKind::Claude || id != sid.to_string()).then(|| id.clone());
+        let stored =
+            (!agent_resume::takes_tab_id(kind) || id != sid.to_string()).then(|| id.clone());
         if session.conversation != stored {
             session.conversation = stored;
             if kind == AgentKind::Claude {

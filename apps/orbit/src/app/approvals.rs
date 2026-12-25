@@ -1,4 +1,4 @@
-//! Pedidos do Claude Code respondidos daqui: permissões, perguntas e planos aparecem num
+//! Avisos dos agentes por hooks e pedidos do Claude Code respondidos daqui: permissões, perguntas e planos aparecem num
 //! cartão no canto, na lista de agentes e no celular, com os botões para responder.
 //!
 //! Os avisos chegam pelos hooks do Claude ([`orbit_api::hooks`]) e entram na janela pela mesma
@@ -7,7 +7,7 @@
 
 use orbit_api::hooks::{Answered, HookEvent, HookServer};
 use orbit_core::agent_hooks::{self, AskKind, Decision};
-use orbit_core::WaitReason;
+use orbit_core::{copilot_hooks, WaitReason};
 use orbit_host::approvals::{self, Approvals, AskId, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind};
 
@@ -28,7 +28,7 @@ pub(super) const WIDE_LINE_CHARS: usize = 54;
 
 #[derive(Default)]
 pub(super) struct ApprovalState {
-    /// Sobe quando a primeira aba do Claude abre.
+    /// Sobe quando a primeira aba do Claude ou do Copilot abre.
     server: Option<HookServer>,
     /// Avisos ainda não vistos pela janela.
     events: Arc<Mutex<Vec<HookEvent>>>,
@@ -147,12 +147,48 @@ impl OrbitApp {
         {
             return (args, Vec::new());
         }
+        match self.hook_server() {
+            Some(server) => (
+                agent_hooks::with_hooks(args, server.port(), session_id),
+                vec![(
+                    agent_hooks::TOKEN_ENV.to_string(),
+                    server.token().to_string(),
+                )],
+            ),
+            None => (args, Vec::new()),
+        }
+    }
+
+    /// Argumentos e ambiente que fazem uma aba do Copilot avisar o que está fazendo. Vazios
+    /// quando não dá; aí o estado continua lido pela tela.
+    pub(super) fn copilot_hook_launch(
+        &mut self,
+        session_id: SessionId,
+        binary: &Path,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        let config_dir = self.storage.config_dir().to_path_buf();
+        if !self.config.usage.follow_agent || !copilot_hooks::supported(&config_dir, binary) {
+            return Default::default();
+        }
+        let Some(server) = self.hook_server() else {
+            return Default::default();
+        };
+        match copilot_hooks::launch_args(&config_dir, server.port(), session_id) {
+            Ok(args) => (args, copilot_hooks::launch_env(server.token())),
+            Err(err) => {
+                eprintln!("orbit: copilot hooks: {err}");
+                Default::default()
+            }
+        }
+    }
+
+    fn hook_server(&mut self) -> Option<&HookServer> {
         if self.approvals.server.is_none() {
             let events = Arc::clone(&self.approvals.events);
             let wake = self.make_pty_waker();
             let requests = self.request_undo.link();
             self.approvals.server = HookServer::start(Arc::new(move |event| {
-                // O Claude só segue depois da resposta: dá tempo de guardar os arquivos.
+                // O agente só segue depois da resposta: dá tempo de guardar os arquivos.
                 if let HookEvent::Prompt { session, text } = &event {
                     requests.begin_and_wait(*session, text);
                 }
@@ -164,16 +200,7 @@ impl OrbitApp {
             .map_err(|err| eprintln!("orbit: agent hooks: {err}"))
             .ok();
         }
-        match &self.approvals.server {
-            Some(server) => (
-                agent_hooks::with_hooks(args, server.port(), session_id),
-                vec![(
-                    agent_hooks::TOKEN_ENV.to_string(),
-                    server.token().to_string(),
-                )],
-            ),
-            None => (args, Vec::new()),
-        }
+        self.approvals.server.as_ref()
     }
 
     /// Trata os avisos que chegaram e repassa os pedidos aos aparelhos conectados.
@@ -198,11 +225,12 @@ impl OrbitApp {
 
     /// Tira os pedidos já respondidos no terminal. O Claude Code nem sempre fecha a conexão do
     /// pedido nessa hora, e sem isso o cartão continua oferecendo Permitir depois do comando.
-    pub(super) fn settle_answered_asks(&self) {
+    pub(super) fn settle_answered_asks(&mut self) {
+        let now = Utc::now();
+        self.settle_terminal_asks(now);
         let Some(server) = &self.approvals.server else {
             return;
         };
-        let now = Utc::now();
         for pending in self.approvals.pending.iter() {
             let input = self
                 .agent_trackers
@@ -216,6 +244,26 @@ impl OrbitApp {
             ) {
                 server.skip(pending.id);
             }
+        }
+    }
+
+    /// O mesmo para os diálogos que só o terminal responde: ninguém avisa que foram respondidos.
+    fn settle_terminal_asks(&mut self, now: DateTime<Utc>) {
+        let answered: Vec<SessionId> = self
+            .agent_trackers
+            .iter()
+            .filter(|(sid, tracker)| {
+                tracker.typed_after_ask(now)
+                    && self.approvals.pending.first_of(**sid).is_none()
+                    && !self.agent_asks_choice(**sid)
+            })
+            .map(|(sid, _)| *sid)
+            .collect();
+        for session in answered {
+            if let Some(tracker) = self.agent_trackers.get_mut(&session) {
+                tracker.on_ask_resolved(now);
+            }
+            self.agent_status_changed(session);
         }
     }
 
@@ -262,6 +310,17 @@ impl OrbitApp {
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, WaitReason::Quiet, message.as_deref());
                 self.note_done(session, message.as_deref(), true);
+                None
+            }
+            HookEvent::Waiting {
+                session,
+                reason,
+                message,
+            } => {
+                self.agent_trackers.get_mut(&session)?.on_ask(reason, now);
+                self.remote.expect_notice(session);
+                self.agent_status_changed(session);
+                self.notify_agent_wait(session, reason, message.as_deref());
                 None
             }
             HookEvent::Asked { id, session, ask } => {

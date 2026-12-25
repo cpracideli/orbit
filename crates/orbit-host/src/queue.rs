@@ -66,7 +66,7 @@ pub struct Agent<'a> {
 impl Agent<'_> {
     /// O que impede o agente de receber um pedido agora.
     pub fn hold(&self, now: DateTime<Utc>) -> Option<Hold> {
-        if self.asking {
+        if self.asking || self.tracker.wait_reason().is_ask() {
             return Some(Hold::Asking);
         }
         if self.tracker.has_draft() {

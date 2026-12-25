@@ -21588,6 +21588,11 @@ impl OrbitApp {
             let billing = agent_costs::detect_billing(claude_env_lookup);
             self.session_billing.insert(session_id, billing);
         }
+        if kind == AgentKind::Copilot {
+            let (args, hook_env) = self.copilot_hook_launch(session_id, &binary_path);
+            status_line_args.extend(args);
+            session_env.extend(hook_env);
+        }
         if kind == AgentKind::Agy {
             status_line_args.extend(self.agy_status_line_args(session_id));
             self.session_billing.insert(session_id, Billing::Unknown);

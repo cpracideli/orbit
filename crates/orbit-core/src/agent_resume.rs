@@ -81,7 +81,7 @@ fn launch_args_in(
 }
 
 /// Whether a new conversation can be given the tab's UUID (`--session-id`).
-fn takes_tab_id(kind: AgentKind) -> bool {
+pub fn takes_tab_id(kind: AgentKind) -> bool {
     matches!(kind, AgentKind::Claude | AgentKind::Copilot)
 }
 

@@ -10,13 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use orbit_api::hooks::{Answered, HookEvent, HookServer};
 use orbit_core::agent::{detect_agents, is_meaningful_agent_output, DetectedAgent};
 use orbit_core::agent_hooks::{self, Decision};
 use orbit_core::agent_library::Homes;
 use orbit_core::agent_options::{AgentRunOptions, ClaudeDefaults};
-use orbit_core::agent_resume::LaunchMode;
+use orbit_core::agent_resume::{self, LaunchMode};
+use orbit_core::copilot_hooks;
 use orbit_core::remote::{
     capabilities, error_codes, validate_allowed_path, RemoteAgentStatus, RemoteMessage,
     RemotePushTarget, RemoteSessionKind, RemoteSessionSummary, RemoteWorkspaceSummary,
@@ -24,6 +25,7 @@ use orbit_core::remote::{
 use orbit_core::{remote_library, AgentKind, SessionId, SessionKind, WorkspaceId};
 use orbit_host::approvals::{self, Approvals, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
+use orbit_host::queue::screen_asks_choice;
 use orbit_host::remote::{
     dispatch_or_passthrough, AgentReport, DispatchOutcome, HostBackend, RemoteProtocolState,
     StartOptions,
@@ -359,6 +361,7 @@ impl RuntimeCore {
         let vaults = self.vaults_for_workspace(workspace_id);
         let (hook_args, hook_env) = match kind {
             AgentKind::Claude => self.hook_launch(session_id, &binary_path),
+            AgentKind::Copilot => self.copilot_hook_launch(session_id, &binary_path),
             _ => Default::default(),
         };
         let mut spec = builtin_agent_spec(BuiltinAgentLaunch {
@@ -688,6 +691,7 @@ impl RuntimeCore {
         // Tick dos trackers de agentes para detectar WaitingInput e enviar push/AgentStatus.
         let sids: Vec<SessionId> = self.trackers.keys().copied().collect();
         for sid in sids {
+            self.settle_terminal_ask(sid, now);
             if let Some(tracker) = self.trackers.get_mut(&sid) {
                 let _ = tracker.tick(now);
                 let report = AgentReport::from(&*tracker);
@@ -1057,18 +1061,7 @@ impl RuntimeCore {
         if !agent_hooks::claude_supports_hooks(&self.state_dir, binary) {
             return Default::default();
         }
-        if self.hooks.is_none() {
-            let events = Arc::clone(&self.hook_events);
-            match HookServer::start(Arc::new(move |event| {
-                if let Ok(mut events) = events.lock() {
-                    events.push(event);
-                }
-            })) {
-                Ok(server) => self.hooks = Some(server),
-                Err(err) => warn!(%err, "sem ouvinte para os pedidos do Claude"),
-            }
-        }
-        match &self.hooks {
+        match self.hook_server() {
             Some(server) => (
                 agent_hooks::with_hooks(Vec::new(), server.port(), session_id),
                 vec![(
@@ -1077,6 +1070,59 @@ impl RuntimeCore {
                 )],
             ),
             None => Default::default(),
+        }
+    }
+
+    /// O mesmo para o Copilot, que so avisa o estado: os pedidos dele se respondem no terminal.
+    fn copilot_hook_launch(
+        &mut self,
+        session_id: SessionId,
+        binary: &Path,
+    ) -> (Vec<String>, Vec<(String, String)>) {
+        let state_dir = self.state_dir.clone();
+        if !copilot_hooks::supported(&state_dir, binary) {
+            return Default::default();
+        }
+        let Some(server) = self.hook_server() else {
+            return Default::default();
+        };
+        match copilot_hooks::launch_args(&state_dir, server.port(), session_id) {
+            Ok(args) => (args, copilot_hooks::launch_env(server.token())),
+            Err(err) => {
+                warn!(%err, "sem os avisos do Copilot");
+                Default::default()
+            }
+        }
+    }
+
+    fn hook_server(&mut self) -> Option<&HookServer> {
+        if self.hooks.is_none() {
+            let events = Arc::clone(&self.hook_events);
+            match HookServer::start(Arc::new(move |event| {
+                if let Ok(mut events) = events.lock() {
+                    events.push(event);
+                }
+            })) {
+                Ok(server) => self.hooks = Some(server),
+                Err(err) => warn!(%err, "sem ouvinte para os avisos dos agentes"),
+            }
+        }
+        self.hooks.as_ref()
+    }
+
+    /// Um dialogo que so o terminal responde: ninguem avisa que foi respondido, entao vale a
+    /// tecla seguida de uma tela que nao pergunta mais nada.
+    fn settle_terminal_ask(&mut self, session: SessionId, now: DateTime<Utc>) {
+        let answered = self
+            .trackers
+            .get(&session)
+            .is_some_and(|t| t.typed_after_ask(now))
+            && self.approvals.first_of(session).is_none()
+            && !screen_asks_choice(&self.agent_screen(session));
+        if answered {
+            if let Some(tracker) = self.trackers.get_mut(&session) {
+                tracker.on_ask_resolved(now);
+            }
         }
     }
 
@@ -1220,6 +1266,13 @@ impl RuntimeCore {
             HookEvent::Failed { session, message } => {
                 self.trackers.get_mut(&session)?.on_failed(now);
                 self.queue_failed(session, message.as_deref());
+                None
+            }
+            HookEvent::Waiting {
+                session, reason, ..
+            } => {
+                self.trackers.get_mut(&session)?.on_ask(reason, now);
+                self.expect_notice(session);
                 None
             }
             HookEvent::Asked { id, session, ask } => {
@@ -2131,6 +2184,60 @@ mod tests {
 
     pub(super) fn hex(text: &str) -> String {
         text.bytes().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn a_copilot_dialog_waits_for_the_terminal_and_settles_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = temp_dir("copilot");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (script, log) = (base.join("copilot"), base.join("copilot.log"));
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo 'GitHub Copilot CLI 1.0.121.' && exit 0\n\
+                 stty raw -echo\nprintf 'Permitir?\\r\\n\\342\\235\\257 1. Yes'\n\
+                 echo \"$COPILOT_HOOK_ALLOW_LOCALHOST ${{#ORBIT_HOOK_TOKEN}} $*\" > '{}'\n\
+                 dd bs=1 count=1 >/dev/null 2>&1\nprintf '\\033[2J\\033[Hfeito'\nsleep 30\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut core = boot(&base, &project);
+        core.detected_agents = vec![DetectedAgent::new(AgentKind::Copilot, Some(script))];
+        let ws = core.workspaces[0].id;
+        let sid = ServerBackend { core: &mut core }
+            .start_agent(ws, AgentKind::Copilot, "")
+            .expect("abre o agente");
+        let launched = || std::fs::read_to_string(&log).unwrap_or_default();
+        drain_until(&mut core, "abrir", |core| {
+            launched().ends_with('\n') && screen_asks_choice(&core.agent_screen(sid))
+        });
+        let plugin = base.join("state/copilot-hooks").join(sid.to_string());
+        assert!(launched().starts_with("1 "));
+        assert!(!launched().starts_with("1 0 "), "sem o codigo do ouvinte");
+        assert!(launched().contains(&format!("--plugin-dir {}", plugin.display())));
+        assert!(plugin.join("hooks.json").is_file());
+
+        core.apply_hook_event(HookEvent::Waiting {
+            session: sid,
+            reason: orbit_core::WaitReason::Permission,
+            message: None,
+        });
+        let asking = |core: &RuntimeCore| {
+            core.trackers[&sid].wait_reason() == orbit_core::WaitReason::Permission
+        };
+        core.drain_ptys();
+        assert!(asking(&core));
+        core.write_input(sid, "1");
+        drain_until(&mut core, "responder no terminal", |core| !asking(core));
+        assert_eq!(
+            core.trackers[&sid].status(),
+            orbit_core::AgentStatus::Running
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

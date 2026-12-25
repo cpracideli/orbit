@@ -34,7 +34,8 @@ enum Job {
 
 struct Tab {
     jobs: Sender<Job>,
-    /// Os pedidos chegam por hook; o Enter não conta.
+    /// Os pedidos chegam por hook; o Enter não conta. No Copilot só se sabe que eles chegam
+    /// depois do primeiro: a pessoa pode ter desligado os hooks dele.
     hooked: bool,
 }
 
@@ -52,7 +53,8 @@ pub(super) struct Link(Tabs);
 impl Link {
     pub(super) fn begin_and_wait(&self, sid: SessionId, text: &str) {
         let (done, ready) = channel();
-        let sent = lock(&self.0).get(&sid).is_some_and(|tab| {
+        let sent = lock(&self.0).get_mut(&sid).is_some_and(|tab| {
+            tab.hooked = true;
             let job = Job::Begin {
                 title: Some(text.to_string()),
                 done: Some(done),

@@ -565,6 +565,8 @@ const GUIDED_SILENCE_MS: i64 = 10_000;
 /// Tela mudando sem parar por este tempo: o agente voltou a trabalhar por conta propria (uma
 /// tarefa em segundo plano terminou, por exemplo).
 const GUIDED_BUSY_MS: i64 = 3_000;
+/// Tempo para o dialogo seguinte aparecer depois da tecla que respondeu ao anterior.
+const AFTER_ANSWER_MS: i64 = 1_000;
 /// Tempo parado, depois de uma tecla e depois de a tela mudar, para o agente contar como livre.
 const FREE_AFTER_INPUT_MS: i64 = 3_000;
 const FREE_AFTER_OUTPUT_MS: i64 = 1_500;
@@ -735,6 +737,19 @@ impl AgentStateMachine {
         if self.asking() {
             self.start_working(now);
         }
+    }
+
+    /// A pessoa teclou no agente depois do pedido, ha tempo de o dialogo seguinte ter aparecido.
+    /// Se a tela nao pergunta mais nada, o pedido foi respondido.
+    pub fn typed_after_ask(&self, now: DateTime<Utc>) -> bool {
+        self.asking()
+            && self
+                .waiting_since
+                .zip(self.last_input_at)
+                .is_some_and(|(since, typed)| {
+                    typed > since
+                        && now.signed_duration_since(typed).num_milliseconds() >= AFTER_ANSWER_MS
+                })
     }
 
     /// O agente avisou que terminou de responder.
@@ -1536,6 +1551,25 @@ mod tests {
         assert!(sm.wait_is_new() && sm.has_pending_notification());
         sm.on_focus();
         assert_eq!(sm.status(), AgentStatus::Idle);
+    }
+
+    #[test]
+    fn an_ask_answered_in_the_terminal_waits_for_the_next_dialog() {
+        let t0 = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let at = |s: i64| t0 + Duration::seconds(s);
+        let mut sm = guided(t0);
+        sm.on_pty_write(b"x", at(1));
+        sm.on_ask(WaitReason::Permission, at(2));
+        assert!(!sm.typed_after_ask(at(60)), "a tecla foi antes do pedido");
+        sm.on_pty_write(b"\r", at(61));
+        assert!(!sm.typed_after_ask(at(61)));
+        assert!(sm.typed_after_ask(at(62)));
+        // Outro pedido em seguida comeca de novo.
+        sm.on_ask(WaitReason::Permission, at(63));
+        assert!(!sm.typed_after_ask(at(70)));
+        sm.on_finished(at(71));
+        sm.on_pty_write(b"\r", at(72));
+        assert!(!sm.typed_after_ask(at(80)));
     }
 
     #[test]

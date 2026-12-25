@@ -113,7 +113,7 @@ impl RuntimeCore {
             .workspaces
             .iter_mut()
             .flat_map(|w| &mut w.sessions)
-            .find(|s| s.id == sid && s.agent_kind == Some(AgentKind::Claude));
+            .find(|s| s.id == sid && s.agent_kind.is_some_and(agent_resume::takes_tab_id));
         if let Some(session) = session.filter(|s| s.conversation != found) {
             session.conversation = found;
             self.dirty = true;

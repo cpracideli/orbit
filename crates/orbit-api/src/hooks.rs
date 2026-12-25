@@ -1,4 +1,5 @@
-//! Ouvinte local dos hooks do Claude Code ([`orbit_core::agent_hooks`]).
+//! Ouvinte local dos hooks do Claude Code ([`orbit_core::agent_hooks`]) e do GitHub Copilot CLI
+//! ([`orbit_core::copilot_hooks`]). O Copilot só avisa: nenhum pedido dele fica esperando aqui.
 //!
 //! Cada aba do Claude aberta pelo Orbit manda para cá quando começa um pedido, pede permissão
 //! e termina. Um pedido de permissão fica com a conexão aberta até alguém responder: aqui, no
@@ -17,7 +18,7 @@ use std::time::Duration;
 
 use orbit_core::agent_conversations::valid_id;
 use orbit_core::agent_hooks::{self, Ask, Decision, Signal};
-use orbit_core::SessionId;
+use orbit_core::{SessionId, WaitReason};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -33,7 +34,7 @@ const ALIVE_CHECK: Duration = Duration::from_millis(250);
 /// O que o app precisa saber.
 #[derive(Debug, Clone)]
 pub enum HookEvent {
-    /// Conversa do Claude Code na aba. Vem antes de cada um dos outros avisos do agente, porque
+    /// Conversa do agente na aba. Vem antes de cada um dos outros avisos do agente, porque
     /// ela muda no meio da aba (`/clear`, `/resume`).
     Conversation {
         session: SessionId,
@@ -47,6 +48,12 @@ pub enum HookEvent {
         id: Uuid,
         session: SessionId,
         ask: Arc<Ask>,
+    },
+    /// O agente espera uma resposta que só o terminal pode dar.
+    Waiting {
+        session: SessionId,
+        reason: WaitReason,
+        message: Option<String>,
     },
     /// O pedido foi respondido por aqui ou no terminal, ou o agente fechou.
     Settled {
@@ -212,7 +219,7 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
     };
     let body = serde_json::from_slice::<Value>(&request.body).ok();
     let signal = body.as_ref().and_then(agent_hooks::parse);
-    let conversation = body.as_ref().and_then(|b| b.get("session_id")?.as_str());
+    let conversation = body.as_ref().and_then(agent_hooks::conversation);
     if let (Some(_), Some(id)) = (&signal, conversation.filter(|id| valid_id(id))) {
         (shared.on_event)(HookEvent::Conversation {
             session,
@@ -224,6 +231,11 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
         Some(Signal::Prompt(text)) => HookEvent::Prompt { session, text },
         Some(Signal::Finished(message)) => HookEvent::Finished { session, message },
         Some(Signal::Failed(message)) => HookEvent::Failed { session, message },
+        Some(Signal::Waiting(reason, message)) => HookEvent::Waiting {
+            session,
+            reason,
+            message,
+        },
         None => return write(stream, 200, &agent_hooks::no_decision()),
     };
     // Avisa antes de responder: o próximo evento desta aba só vem depois da resposta, então a
@@ -426,6 +438,28 @@ mod tests {
             (200, json!({}))
         );
         assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_copilot_dialog_is_reported_without_holding_the_connection() {
+        let (server, events) = start();
+        let session = SessionId::new_v4();
+        let conversation = Uuid::new_v4().to_string();
+        let body = json!({"hook_event_name": "Notification", "sessionId": conversation,
+                          "notification_type": "permission_prompt", "message": "Run command: ls"});
+        assert_eq!(
+            post(server.port(), server.token(), session, body),
+            (200, json!({}))
+        );
+        assert!(matches!(
+            events.recv_timeout(WAIT).unwrap(),
+            HookEvent::Conversation { id, .. } if id == conversation
+        ));
+        assert!(matches!(
+            events.recv_timeout(WAIT).unwrap(),
+            HookEvent::Waiting { session: from, reason: WaitReason::Permission, message }
+                if from == session && message.as_deref() == Some("Run command: ls")
+        ));
     }
 
     #[test]
