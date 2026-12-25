@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.95.0] - 2026-12-25
+
+### Added
+- `orbit-server check-config`: valida o arquivo de configuração sem iniciar o servidor.
+- `orbit-server log --follow` (ou `-f`): continua imprimindo as linhas novas do log.
+- `--help` próprio para cada comando do `orbit-server`. Detalhes em [docs/SERVER.md](docs/SERVER.md).
+
+### Changed
+- Dependências atualizadas (vte 0.15, tokio 1.55, tokio-tungstenite 0.30 e correções menores).
+
 ## [0.94.0] - 2026-12-25
 
 ### Added
