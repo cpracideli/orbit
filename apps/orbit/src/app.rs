@@ -554,9 +554,9 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
-            label: "Pedidos do Claude Code",
+            label: "Pedidos dos agentes",
             description: "Permissões, perguntas e planos num cartão e no celular.",
-            keywords: "permissao permissoes aprovar aprovacao pergunta plano cartao claude hooks",
+            keywords: "permissao permissoes aprovar aprovacao pergunta plano cartao claude copilot opencode hooks",
         },
         E {
             section: G,
@@ -9467,7 +9467,7 @@ impl OrbitApp {
 
     fn voice_unavailable_notice(&mut self) {
         self.block_notice = Some(
-            tr("Voz funciona em abas do Claude Code, do Codex e do Antigravity. O Gemini CLI não tem voz.")
+            tr("Voz funciona em abas do Claude Code, do Codex e do Antigravity.")
                 .to_string(),
         );
     }

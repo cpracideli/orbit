@@ -12,7 +12,7 @@ Open it with **Undo request** in the status bar of an agent tab, or from the pal
 | Codex | None for files |
 | Gemini | `/restore`, off by default |
 
-Orbit covers every change in the folder, whoever or whatever made it, and works the same way for Claude Code, Codex, Gemini and Antigravity. To rewind the conversation too, use the agent's own command.
+Orbit covers every change in the folder, whoever or whatever made it, and works the same way for Claude Code, Codex, Gemini, Antigravity, GitHub Copilot and OpenCode. To rewind the conversation too, use the agent's own command.
 
 ## What it does to your files
 
@@ -42,6 +42,6 @@ Turn it off, or delete everything saved, in Settings > Agents > Undo requests (`
 
 ## How a request is delimited
 
-Claude Code tells Orbit through a hook before it starts, and waits up to 3 seconds for the copy. For the other agents the request starts when you press Enter in the tab and ends when the screen goes quiet; the text comes from the conversation file of Codex and Gemini. An Enter that only answers the agent stays in the same request.
+Claude Code tells Orbit through a hook before it starts, and waits up to 3 seconds for the copy. GitHub Copilot and OpenCode also tell Orbit when a request starts, in the versions listed in [REMOTE.md](REMOTE.md#pedidos-dos-agentes). For the other agents the request starts when you press Enter in the tab and ends when the screen goes quiet; the text comes from the conversation file of Codex and Gemini. An Enter that only answers the agent stays in the same request.
 
 If Orbit closes in the middle of a request, the list runs up to when the tab opens again and nothing comes ticked.

@@ -74,7 +74,7 @@ Quando o Claude Code chega ao limite de uso da assinatura, a fila espera e conti
 1. O pedido que estava rodando fica com o mesmo agente. O próprio Claude Code continua o trabalho
    alguns minutos depois que o limite volta.
 2. Os outros agentes do Claude Code não recebem pedidos novos até lá, porque o limite é da conta.
-   Codex, Gemini e Antigravity seguem normalmente.
+   Os agentes das outras CLIs seguem normalmente.
 3. Quando ele termina, sai o próximo pedido.
 
 A tela e a barra de status mostram o horário da volta, quando a conta o informa. Deixe o Orbit aberto e o computador

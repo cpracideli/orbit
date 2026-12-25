@@ -96,7 +96,7 @@ ShortDescription: Terminal workspace with command blocks, AI agent control and r
 Description: |-
   Orbit is a native, open-source terminal workspace written in Rust. Each command becomes a
   block with its output, exit code and duration. It runs and tracks local AI coding agents
-  (Claude Code, Codex, Gemini), includes a code editor, a Git area, a file explorer, notes and a
+  (Claude Code, Codex, Gemini, Copilot, OpenCode), includes a code editor, a Git area, a file explorer, notes and a
   built-in browser, and can pair a phone for remote access through an optional, self-hosted,
   end-to-end encrypted relay. Orbit collects no telemetry.
 Tags:

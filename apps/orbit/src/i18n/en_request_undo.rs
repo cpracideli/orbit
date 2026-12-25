@@ -8,7 +8,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Guardar antes de cada pedido", "Save before each request"),
     ("Apagar o que está guardado", "Delete what is saved"),
     ("Apaguei os arquivos guardados dos pedidos", "Deleted the files saved from requests"),
-    ("Antes de cada pedido a um agente, o Orbit guarda os arquivos do repositório para você poder desfazer só o que aquele pedido mudou. Vale para abas novas do Claude, do Codex, do Gemini e do Antigravity.", "Before each request to an agent, Orbit saves the files of the repository so you can undo just what that request changed. Applies to new Claude, Codex, Gemini and Antigravity tabs."),
+    ("Antes de cada pedido a um agente, o Orbit guarda os arquivos do repositório para você poder desfazer só o que aquele pedido mudou. Vale para abas novas de agentes.", "Before each request to an agent, Orbit saves the files of the repository so you can undo just what that request changed. Applies to new agent tabs."),
     ("As cópias ficam só neste computador, por 7 dias. Arquivos que o git ignora, como o .env, e os maiores que 10 MB ficam de fora.", "The copies stay on this computer only, for 7 days. Files that git ignores, such as .env, and files over 10 MB are left out."),
     ("Abra um projeto para desfazer um pedido", "Open a project to undo a request"),
     ("Esta pasta não é um repositório git, e o Orbit só guarda os pedidos feitos em um.", "This folder is not a git repository, and Orbit only saves requests made in one."),

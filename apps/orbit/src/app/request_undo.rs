@@ -350,7 +350,7 @@ impl OrbitApp {
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
-                help(tr("Antes de cada pedido a um agente, o Orbit guarda os arquivos do repositório para você poder desfazer só o que aquele pedido mudou. Vale para abas novas do Claude, do Codex, do Gemini e do Antigravity.")),
+                help(tr("Antes de cada pedido a um agente, o Orbit guarda os arquivos do repositório para você poder desfazer só o que aquele pedido mudou. Vale para abas novas de agentes.")),
                 help(tr("As cópias ficam só neste computador, por 7 dias. Arquivos que o git ignora, como o .env, e os maiores que 10 MB ficam de fora.")),
             ]
             .spacing(8),
