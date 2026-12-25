@@ -17,8 +17,9 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#8fa3ff">
+<meta name="theme-color" content="#05070b">
 <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="media/universe.jpg" as="image">
 <link rel="stylesheet" href="style.css">
 <script>document.documentElement.classList.add("js")</script>
 <script type="application/ld+json">
@@ -46,20 +47,64 @@
 
 <main id="content" tabindex="-1">
 
-<section class="hero" data-hero>
-  <canvas class="hero-orbit" aria-hidden="true"></canvas>
-  <div class="wrap hero-text">
-    <h1>One terminal for all your AI agents</h1>
-    <div class="hero-side">
-      <p>Claude Code, Codex, Gemini and Antigravity in tabs, next to your terminal, editor and Git. Orbit tells you which one needs you.</p>
-      <div class="actions">
-        <a class="btn" href="#download" data-os-link>Download Orbit</a>
-        <a class="link" href="#download" data-os-other>Windows and Linux, free</a>
+<section class="journey" data-journey aria-label="Orbit, from far away to up close">
+  <div class="stage">
+    <canvas aria-hidden="true"></canvas>
+    <div class="tags" aria-hidden="true">
+      <span class="tag"><b>Claude Code</b><i></i></span>
+      <span class="tag"><b>Codex</b><i></i></span>
+      <span class="tag"><b>Gemini</b><i></i></span>
+      <span class="tag"><b>Antigravity</b><i></i></span>
+    </div>
+
+    <div class="stop stop-hero" data-stop="0 .15" data-at="0">
+      <div class="wrap">
+        <h1>One terminal for all your AI agents</h1>
+        <p>Claude Code, Codex, Gemini and Antigravity in tabs, next to your terminal, editor and Git. Orbit tells you which one needs you.</p>
+        <div class="actions">
+          <a class="btn" href="#download" data-os-link>Download Orbit</a>
+          <a class="link" href="#download" data-os-other>Windows and Linux, free</a>
+        </div>
       </div>
     </div>
-  </div>
-  <div class="wrap hero-window" data-hero-window>
-    <figure class="clip" data-clip="fixing a test in Orbit" style="--fx: 55%">
+
+    <div class="stop stop-galaxy" data-stop=".2 .345" data-at=".27">
+      <div class="wrap">
+        <h2>A lot is going on out there</h2>
+        <p>Tests running in one place, a refactor in another, a question waiting somewhere in between. Orbit keeps every session in one window.</p>
+      </div>
+    </div>
+
+    <div class="stop stop-system" id="agents" data-stop=".455 .58" data-at=".51">
+      <div class="wrap">
+        <h2>Your agents, in one orbit</h2>
+        <p>Each agent gets its own tab, named after the conversation. It can also get its own Git worktree, so agents don’t touch each other’s files.</p>
+        <ul class="brands" aria-label="Agents Orbit can launch">
+        <li><img src="brands/claude-spark.svg" alt="" width="22" height="22" loading="lazy">Claude Code</li>
+        <li><img src="brands/openai-blossom.svg" alt="" width="22" height="22" loading="lazy">Codex</li>
+        <li><img src="brands/gemini-cli-64.png" alt="" width="22" height="22" loading="lazy">Gemini CLI</li>
+        <li><img src="brands/antigravity-arch.svg" alt="" width="22" height="22" loading="lazy">Antigravity</li>
+      </ul>
+      </div>
+    </div>
+
+    <div class="stop stop-needs" data-stop=".625 .72" data-at=".68">
+      <div class="wrap">
+        <h2>Know who needs you</h2>
+        <p>When Claude Code asks for permission, asks a question or wants a plan approved, the whole request shows up on a card. You answer right there. <span class="keys"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>J</kbd></span> jumps to the next agent waiting.</p>
+      </div>
+    </div>
+
+    <div class="stop stop-done" data-stop=".755 .84" data-at=".795">
+      <div class="wrap">
+        <h2>And who is finished</h2>
+        <p>Finished agents are listed apart from the ones waiting for you. Read the reply, send the next request, or undo the last one and put the files back as they were.</p>
+      </div>
+    </div>
+
+    <div class="stop stop-window" data-stop=".9 2" data-at="1" data-window>
+      <div class="wrap">
+        <figure class="clip" data-clip="fixing a test in Orbit" style="--fx: 55%">
       <div class="clip-frame">
         <img src="media/hero.jpg" alt="A test fails, the fix is made in the editor, and Orbit reruns only what failed." width="1600" height="1000" fetchpriority="high" decoding="async">
         <video muted loop playsinline preload="none" data-src="media/hero.mp4" width="1600" height="1000" aria-label="A test fails, the fix is made in the editor, and Orbit reruns only what failed." tabindex="-1"></video>
@@ -67,32 +112,7 @@
       </div>
       <figcaption>A test fails, the fix is made in the editor, and Orbit reruns only what failed.</figcaption>
     </figure>
-  </div>
-</section>
-
-<section class="agents" id="agents" data-agents>
-  <div class="wrap agents-grid">
-    <div class="agents-stage" aria-hidden="true"><canvas></canvas></div>
-    <div class="agents-steps">
-      <h2>Know who needs you</h2>
-      <article data-step="0">
-        <h3><i class="dot dot-run"></i>Working</h3>
-        <p>Each agent gets its own tab, named after the conversation. It can also get its own Git worktree, so agents don’t touch each other’s files.</p>
-      </article>
-      <article data-step="1">
-        <h3><i class="dot dot-wait"></i>Needs you</h3>
-        <p>When Claude Code asks for permission, asks a question or wants a plan approved, the whole request shows up on a card. You answer right there. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>J</kbd> jumps to the next agent waiting.</p>
-      </article>
-      <article data-step="2">
-        <h3><i class="dot dot-done"></i>Finished</h3>
-        <p>Finished agents are listed apart from the ones waiting for you. Read the reply, send the next request, or undo the last one and put the files back as they were.</p>
-      </article>
-      <ul class="brands" aria-label="Agents Orbit can launch">
-        <li><img src="brands/claude-spark.svg" alt="" width="22" height="22" loading="lazy">Claude Code</li>
-        <li><img src="brands/openai-blossom.svg" alt="" width="22" height="22" loading="lazy">Codex</li>
-        <li><img src="brands/gemini-cli-64.png" alt="" width="22" height="22" loading="lazy">Gemini CLI</li>
-        <li><img src="brands/antigravity-arch.svg" alt="" width="22" height="22" loading="lazy">Antigravity</li>
-      </ul>
+      </div>
     </div>
   </div>
 </section>
@@ -187,7 +207,7 @@
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/COSTS.md">Costs and limits</a></dt><dd>Claude and Antigravity usage, with a warning before a tab goes over the amount you set.</dd></div>
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/CONVERSATIONS.md">Past conversations</a></dt><dd>Search your conversations with all four agents and resume one in a tab.</dd></div>
         <div><dt>Obsidian notes</dt><dd>Your vault next to the code, with wikilinks and shell blocks you can run from the note.</dd></div>
-        <div><dt>Global search</dt><dd>Files, notes and past commands with <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F</kbd>.</dd></div>
+        <div><dt>Global search</dt><dd>Files, notes and past commands with <span class="keys"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F</kbd></span>.</dd></div>
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/API.md">Local API and MCP</a></dt><dd>Off by default. Turn it on and Claude can open terminals and run commands in Orbit.</dd></div>
       </dl>
     </div>
@@ -298,6 +318,7 @@
   <p aria-live="polite"></p>
 </dialog>
 
+<script src="cosmos.js" defer></script>
 <script src="app.js" defer></script>
 </body>
 </html>

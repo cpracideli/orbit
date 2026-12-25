@@ -5,179 +5,86 @@
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
-  const mix = (a, b, t) => a + (b - a) * t;
 
-  /* ---------- órbitas ----------
-     Círculos em 3D projetados na tela. A posição vem só do scroll (com uma
-     suavização curta), então nada se mexe enquanto a pessoa lê. */
-  const TAU = Math.PI * 2;
-  const point = (r, a, tilt, roll) => {
-    const x = r * Math.cos(a), y = r * Math.sin(a) * Math.sin(tilt), z = Math.sin(a);
-    const c = Math.cos(roll), s = Math.sin(roll);
-    return { x: x * c - y * s, y: x * s + y * c, z };
-  };
-  const rgb = (c, a = 1) => `rgb(${c[0] | 0} ${c[1] | 0} ${c[2] | 0} / ${a})`;
-
-  // Uma esfera com lado de dia e lado de noite. A luz vem de cima, à esquerda.
-  const ball = (g, x, y, r, light, dark) => {
-    g.fillStyle = rgb(light);
-    g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
-    g.save();
-    g.translate(x, y); g.rotate(Math.PI * .25);
-    g.fillStyle = rgb(dark);
-    g.beginPath(); g.arc(0, 0, r + .25, -Math.PI / 2, Math.PI / 2);
-    g.ellipse(0, 0, r * .38, r + .25, 0, Math.PI / 2, -Math.PI / 2, false);
-    g.fill(); g.restore();
-  };
-  const arc = (g, cx, cy, r, tilt, roll, from, to) => {
-    g.beginPath();
-    g.ellipse(cx, cy, r, Math.max(.01, r * Math.sin(tilt)), roll, from, to);
-    g.stroke();
-  };
-
-  const scenes = [];
-  class Scene {
-    constructor(canvas, host) {
-      this.canvas = canvas; this.host = host; this.g = canvas.getContext("2d");
-      this.now = null; this.seen = false; this.size();
-      new ResizeObserver(() => { this.size(); this.dirty = true; wake(); }).observe(canvas);
-      new IntersectionObserver(([e]) => { this.seen = e.isIntersecting; this.dirty = true; if (this.seen) wake(); }, { rootMargin: "80px" }).observe(canvas);
-      scenes.push(this);
-    }
-    size() {
-      const b = this.canvas.getBoundingClientRect();
-      const d = Math.min(devicePixelRatio || 1, b.width > 1000 ? 1.75 : 2);
-      this.w = b.width; this.h = b.height;
-      const W = Math.round(b.width * d), H = Math.round(b.height * d);
-      if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H; }
-      this.g.setTransform(d, 0, 0, d, 0, 0);
-      this.layout?.();
-    }
-    frame() { // devolve true enquanto ainda há movimento a suavizar
-      if (!this.seen || !this.w) return false;
-      const goal = this.goal();
-      if (!this.now || calm.matches) this.now = goal.slice();
-      let moving = false;
-      this.now = this.now.map((v, i) => {
-        const d = goal[i] - v;
-        if (Math.abs(d) < .0006) return goal[i];
-        moving = true; return v + d * .14;
-      });
-      if (moving || this.dirty) { this.dirty = false; this.draw(this.now); }
-      return moving;
-    }
-  }
-
-  let raf = 0;
-  const loop = () => { raf = 0; let on = false; for (const s of scenes) on = s.frame() || on; if (on) wake(); };
-  const wake = () => { raf ||= requestAnimationFrame(loop); };
-  addEventListener("scroll", wake, { passive: true });
-  calm.addEventListener("change", () => { scenes.forEach((s) => { s.dirty = true; }); wake(); });
-
-  const INK = [10, 12, 18], WHITE = [255, 255, 255], SKY = [143, 163, 255];
-  const RUN = [74, 98, 240], WAIT = [226, 146, 0], DONE = [21, 146, 90];
-
-  /* Abertura: os quatro agentes em volta da janela, passando por trás e pela frente. */
-  class Hero extends Scene {
-    layout() {
-      const c = this.canvas.getBoundingClientRect(), f = $("[data-hero-window] .clip-frame").getBoundingClientRect();
-      this.box = { x: f.left - c.left, y: f.top - c.top, w: f.width, h: f.height };
-      this.start ??= performance.now();
-    }
-    goal() {
-      const r = this.canvas.getBoundingClientRect();
-      const p = clamp(-r.top / Math.max(1, r.height));
-      return [calm.matches ? .25 : p * 1.9, calm.matches ? .3 : p];
-    }
-    draw([turn, p]) {
-      const g = this.g, b = this.box, small = this.w < 760;
-      g.clearRect(0, 0, this.w, this.h);
-      const cx = b.x + b.w / 2, cy = b.y + b.h * (small ? .45 : .44);
-      const tilt = mix(.2, .5, p), roll = mix(-.2, -.1, p);
-      const base = b.w / 2;
-      const rings = small ? [1.12, 1.3, 1.5, 1.72] : [1.05, 1.16, 1.29, 1.44];
-      const ang = [3.62, 5.3, 2.75, .34], speed = [1.35, 1.1, .9, .74];
-      const names = ["Claude Code", "Codex", "Gemini", "Antigravity"];
-      const half = (front) => {
-        rings.forEach((k, i) => {
-          const r = base * k;
-          g.lineWidth = 1.5; g.strokeStyle = rgb(WHITE, front ? .92 : .8);
-          arc(g, cx, cy, r, tilt, roll, front ? 0 : Math.PI, front ? Math.PI : TAU);
-          const a = ang[i] + turn * speed[i], q = point(r, a, tilt, roll);
-          if ((q.z >= 0) !== front) return;
-          const size = (small ? 7 : 11) * mix(.82, 1.18, (q.z + 1) / 2);
-          const x = cx + q.x, y = cy + q.y;
-          ball(g, x, y, size, WHITE, INK);
-          const over = x > b.x - 130 && x < b.x + b.w + 10 && y > b.y - 14 && y < b.y + b.h;
-          if (!small && !over && x < this.w - 130 && x > 20) {
-            g.font = "600 15px Archivo, sans-serif"; g.fillStyle = rgb(INK);
-            g.fillText(names[i], x + size + 8, y + 5);
-          }
-        });
-      };
-      // nada é desenhado por cima da janela do app
-      g.save(); g.beginPath(); g.rect(0, 0, this.w, this.h); g.roundRect(b.x, b.y, b.w, b.h, 12); g.clip("evenodd");
-      half(false); half(true); g.restore();
-    }
-  }
-
-  /* Agentes: o mesmo sistema visto de cima. As cores são os estados do app. */
-  class Agents extends Scene {
-    layout() { this.steps ??= $$("[data-step]", this.host); }
-    goal() {
-      const vh = innerHeight, small = this.w && innerWidth < 760;
-      const line = vh * (small ? .74 : .55);
-      const tops = this.steps.map((s) => s.getBoundingClientRect());
-      let step = 0;
-      tops.forEach((t, i) => { if (t.top + t.height * .55 < line + 60) step = i; });
-      const first = tops[0].top, last = tops[2].bottom;
-      const p = clamp((line - first) / (last - first), -.6, 1.3);
-      const open = clamp((vh * 1.15 - first) / (vh * .75));
-      return calm.matches ? [.4, 1, step === 0 ? 1 : 0, step === 1 ? 1 : 0, step === 2 ? 1 : 0]
-        : [p, open, +(step === 0), +(step === 1), +(step === 2)];
-    }
-    draw([p, open, s0, s1, s2]) {
-      const g = this.g, w = this.w, h = this.h, small = innerWidth < 760;
-      g.clearRect(0, 0, w, h);
-      const cx = w / 2, cy = h / 2, R = Math.min(w * (small ? .4 : .46), h * (small ? .39 : .46));
-      const tilt = mix(.28, 1.32, open), roll = mix(-.42, -.18, open);
-      const names = ["Claude Code", "Codex", "Gemini", "Antigravity"];
-      const ks = [.46, .64, .82, 1], ang = [5.5, 2.5, 4.3, .75], sp = [1.5, 1.1, .85, .66];
-      const blend = (a, b, c) => [0, 1, 2].map((i) => a[i] * s0 + b[i] * s1 + c[i] * s2);
-      const cols = [blend(RUN, WAIT, DONE), blend(RUN, RUN, RUN), blend(RUN, DONE, DONE), blend(RUN, RUN, WAIT)];
-      const planet = R * .2;
-      const rings = (front) => ks.forEach((k, i) => {
-        const r = R * k;
-        g.lineWidth = i ? 1.5 : 1.5 + s1 * 1.2 + s2 * .6;
-        g.strokeStyle = i ? "rgb(10 12 18 / .22)" : rgb(blend(INK, WAIT, DONE), .22 + .6 * (s1 + s2));
-        arc(g, cx, cy, r, tilt, roll, front ? 0 : Math.PI, front ? Math.PI : TAU);
-      });
-      const labels = [];
-      const balls = (front) => ks.forEach((k, i) => {
-        const q = point(R * k, ang[i] + p * sp[i], tilt, roll);
-        if ((q.z >= 0) !== front) return;
-        const x = cx + q.x, y = cy + q.y, focus = i === 0 ? s1 : i === 3 ? s2 * .0 : 0;
-        const r = R * .05 * mix(.92, 1.1, (q.z + 1) / 2) * (1 + focus * .35);
-        if (focus > .01) { g.fillStyle = rgb(WAIT, .2 * focus); g.beginPath(); g.arc(x, y, r * 2.1, 0, TAU); g.fill(); }
-        ball(g, x, y, r, cols[i], cols[i].map((c) => c * .42));
-        labels.push([names[i], x, y + r * (1 + focus * .9) + (small ? 17 : 22)]);
-      });
-      rings(false); balls(false);
-      ball(g, cx, cy, planet, WHITE, INK);
-      rings(true); balls(true);
-      g.font = `600 ${small ? 13 : 16}px Archivo, sans-serif`; g.textAlign = "center"; g.lineJoin = "round"; g.lineWidth = 4; g.strokeStyle = "#f0f2f8";
-      for (const [name, x, y] of labels) {
-        const tw = g.measureText(name).width / 2, lx = clamp(x, tw + 6, w - tw - 6);
-        g.strokeText(name, lx, y); g.fillStyle = rgb(INK); g.fillText(name, lx, y);
+  /* ---------- journey ----------
+     The scroll drives the camera in cosmos.js. Without WebGL2, or with reduced
+     motion, the same stops are plain sections over still frames of the scene. */
+  const journey = $("[data-journey]"), header = $(".top");
+  const RUN = [.3, .45, 1], WAIT = [1, .5, .08], DONE = [.15, .8, .45];
+  const STATUS = [["Working", "run"], ["Needs you", "wait"], ["Finished", "done"]];
+  const STEPS = [[0, 0, 0, 0], [1, 0, 2, 0], [0, 2, 2, 2]]; // status of each agent at each stop
+  let trip = null;
+  const startTrip = () => {
+    const canvas = $("canvas", journey), stage = $(".stage", journey), tags = $$(".tag", journey);
+    const stops = $$("[data-stop]", journey).map((el) => { const [a, b] = el.dataset.stop.split(" ").map(Number); return { el, a, b, at: +el.dataset.at }; });
+    let scene = null, now = null, raf = 0, seen = true, last = 0, slow = 0, count = 0, shown = 0;
+    const alert = [0, 0, 0, 0];
+    const room = () => journey.offsetHeight - stage.offsetHeight;
+    const progress = () => clamp(-journey.getBoundingClientRect().top / Math.max(1, room()));
+    const paint = (p) => {
+      for (const s of stops) {
+        const fade = .035, v = Math.min(s.a <= 0 ? 1 : clamp((p - s.a) / fade), clamp((s.b - p) / fade));
+        const rise = p < s.at ? 1 - v : v - 1;
+        s.el.style.setProperty("--o", v.toFixed(3)); s.el.style.setProperty("--y", rise.toFixed(3));
+        s.el.classList.toggle("is-on", v > .5);
       }
-      g.textAlign = "start";
-    }
-  }
-
-  const heroCanvas = $(".hero-orbit"), agentsCanvas = $(".agents-stage canvas");
-  if (heroCanvas) new Hero(heroCanvas, $("[data-hero]"));
-  if (agentsCanvas) new Agents(agentsCanvas, $("[data-agents]"));
-  document.fonts?.ready.then(() => { scenes.forEach((s) => { s.size(); s.dirty = true; }); wake(); });
+      const step = p < .6 ? 0 : p < .735 ? 1 : 2;
+      tags.forEach((t, i) => {
+        const [name, kind] = STATUS[STEPS[step][i]];
+        if (t.dataset.kind !== kind) { t.dataset.kind = kind; t.lastElementChild.textContent = name; }
+      });
+      return step;
+    };
+    const frame = (t) => {
+      raf = 0; if (!seen || document.hidden) return;
+      raf = requestAnimationFrame(frame);
+      const goal = progress(), dt = Math.min(100, t - last);
+      now ??= goal;
+      const idle = Math.abs(goal - now) < .00005;
+      if (idle && dt < 30) return; // standing still: half the frames are enough
+      last = t;
+      now = idle ? goal : now + (goal - now) * (1 - Math.exp(-dt / 110));
+      const step = paint(now);
+      if (!scene) return;
+      const states = STEPS[step].map((s, i) => {
+        alert[i] += ((s === 1 ? 1 : 0) - alert[i]) * (1 - Math.exp(-dt / 220));
+        return { alert: alert[i] * (.82 + .18 * Math.sin(t / 420)), color: [RUN, WAIT, DONE][s] };
+      });
+      scene.draw(now, t / 1000, states);
+      if (!shown++) canvas.classList.add("is-ready");
+      const w = stage.clientWidth, h = canvas.clientHeight, open = clamp((now - .44) / .03) * clamp((.86 - now) / .03);
+      scene.labels.forEach((l, i) => {
+        const x = l.x * w, y = l.far ? (l.y - l.r) * h - tags[i].offsetHeight - 10 : (l.y + l.r) * h + (i === 0 ? 12 + alert[0] * l.r * h * .6 : 12), half = tags[i].offsetWidth / 2, inside = x > half + 8 && x < w - half - 8 && y < h - 50;
+        tags[i].style.opacity = inside ? l.on * open : 0;
+        tags[i].style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translateX(-50%)`;
+      });
+      // too slow for this machine: draw fewer pixels
+      if (shown > 5) { slow += dt; if (++count === 12) { if (slow / 12 > 42 && scene.quality > .15) { scene.quality *= .62; scene.resize(); } slow = count = 0; } }
+    };
+    const wake = () => { raf ||= requestAnimationFrame(frame); };
+    const boot = () => { scene = window.OrbitCosmos?.(canvas) || null; scene?.resize(); };
+    const nav = () => header.classList.toggle("is-away", journey.getBoundingClientRect().bottom < innerHeight * .9);
+    const off = new AbortController(), on = { signal: off.signal, passive: true };
+    addEventListener("scroll", nav, on);
+    document.addEventListener("visibilitychange", wake, on);
+    canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); scene = null; canvas.classList.remove("is-ready"); shown = 0; }, { signal: off.signal });
+    canvas.addEventListener("webglcontextrestored", boot, on);
+    // keyboard focus brings its stop into view
+    journey.addEventListener("focusin", (e) => { const s = stops.find((x) => x.el.contains(e.target)); if (s && !s.el.classList.contains("is-on")) trip.to(s.at); }, on);
+    const ro = new ResizeObserver(() => scene?.resize()); ro.observe(canvas);
+    const io = new IntersectionObserver(([e]) => { seen = e.isIntersecting; if (seen) wake(); }); io.observe(journey);
+    journey.classList.add("is-live"); header.classList.add("is-fixed"); nav(); paint(progress()); wake();
+    const later = window.requestIdleCallback || ((f) => setTimeout(f, 60));
+    later(() => { if (!off.signal.aborted && !scene) boot(); }, { timeout: 600 });
+    return {
+      to: (at) => scrollTo({ top: journey.offsetTop + room() * at, behavior: calm.matches ? "auto" : "smooth" }),
+      stop: (el) => stops.find((s) => s.el === el),
+      end: () => { off.abort(); ro.disconnect(); io.disconnect(); cancelAnimationFrame(raf); raf = 0; seen = false; journey.classList.remove("is-live"); header.classList.remove("is-fixed", "is-away"); },
+    };
+  };
+  const canFly = (() => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; } })();
+  const plan = () => { if (calm.matches) { trip?.end(); trip = null; } else if (canFly && !trip) trip = startTrip(); journey.classList.toggle("is-still", !trip); };
+  if (journey) { plan(); calm.addEventListener("change", plan); }
 
   /* ---------- clipes ----------
      Só baixam perto da tela, só tocam visíveis. Com movimento reduzido fica o
@@ -239,7 +146,10 @@
      Funcionam também quando a página é servida com <base> (a prévia). */
   const go = (hash) => {
     const el = document.getElementById(hash.slice(1)); if (!el) return;
-    el.scrollIntoView({ behavior: calm.matches ? "auto" : "smooth" });
+    const stop = trip?.stop(el);
+    if (stop) trip.to(stop.at);
+    else if (hash === "#top") scrollTo({ top: 0, behavior: calm.matches ? "auto" : "smooth" });
+    else el.scrollIntoView({ behavior: calm.matches ? "auto" : "smooth" });
     if (!el.hasAttribute("tabindex")) el.tabIndex = -1;
     el.focus({ preventScroll: true });
     try { history.replaceState(null, "", location.pathname + location.search + hash); } catch { /* sem histórico */ }
