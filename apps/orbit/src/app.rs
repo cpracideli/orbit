@@ -9466,10 +9466,8 @@ impl OrbitApp {
     }
 
     fn voice_unavailable_notice(&mut self) {
-        self.block_notice = Some(
-            tr("Voz funciona em abas do Claude Code, do Codex e do Antigravity.")
-                .to_string(),
-        );
+        self.block_notice =
+            Some(tr("Voz funciona em abas do Claude Code, do Codex e do Antigravity.").to_string());
     }
 
     /// Liga o ditado do Claude digitando `/voice hold`, no máximo uma vez a cada 3 s.
