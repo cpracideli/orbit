@@ -2,291 +2,246 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Orbit — o terminal nativo para trabalhar com agentes de IA</title>
-<meta name="description" content="Orbit é um terminal desktop nativo em Rust para Claude Code, Codex, Gemini e Antigravity: blocos de comando, splits, editor, Git, paleta Ctrl+K e acesso pelo celular. Sem Electron, sem telemetria. Grátis e open source (MIT) para Windows e Linux.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Orbit: um terminal para todos os seus agentes de IA</title>
+<meta name="description" content="Orbit é um terminal nativo, feito em Rust, para trabalhar com Claude Code, Codex, Gemini e Antigravity. Mostra qual agente precisa de você e traz editor, Git e notas na mesma janela. Grátis e de código aberto, para Windows e Linux.">
 <link rel="canonical" href="https://cpracideli.github.io/orbit/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
+<meta property="og:locale" content="pt_BR">
 <meta property="og:site_name" content="Orbit">
-<meta property="og:title" content="Orbit — o terminal nativo para trabalhar com agentes de IA">
-<meta property="og:description" content="Blocos de comando, agentes em abas, editor, Git e o celular como controle remoto. Rust nativo, sem Electron, sem telemetria.">
+<meta property="og:title" content="Orbit: um terminal para todos os seus agentes de IA">
+<meta property="og:description" content="Mostra qual agente precisa de você, no computador e no celular. Nativo, grátis e de código aberto, para Windows e Linux.">
 <meta property="og:url" content="https://cpracideli.github.io/orbit/">
-<meta property="og:image" content="https://raw.githubusercontent.com/cpracideli/orbit/main/docs/images/readme/workspace.png">
+<meta property="og:image" content="https://cpracideli.github.io/orbit/media/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Orbit — o terminal nativo para agentes de IA">
-<meta name="twitter:description" content="Claude Code, Codex, Gemini e Antigravity em abas, com blocos de comando e acesso pelo celular.">
-<meta name="twitter:image" content="https://raw.githubusercontent.com/cpracideli/orbit/main/docs/images/readme/workspace.png">
-<meta name="theme-color" content="#0b0c11">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<meta name="theme-color" content="#8fa3ff">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<script>document.documentElement.classList.add("js")</script>
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"SoftwareApplication","name":"Orbit","operatingSystem":"Windows, Linux","applicationCategory":"DeveloperApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/licenses/MIT","url":"https://cpracideli.github.io/orbit/","downloadUrl":"https://github.com/cpracideli/orbit/releases/latest"}
 </script>
 </head>
 <body>
-<div class="bg" aria-hidden="true"><div class="bg-orbit"></div><div class="bg-glow"></div></div>
+<a class="skip" href="#conteudo">Ir para o conteúdo</a>
 
-<header class="nav">
-  <a class="brand" href="#topo"><img src="favicon.svg" alt="" width="30" height="30"><span>Orbit</span></a>
-  <nav class="nav-links" aria-label="Seções">
-    <a href="#agentes">Agentes</a><a href="#prints">Prints</a><a href="#recursos">Recursos</a><a href="#celular">Celular</a><a href="#baixar">Baixar</a><a href="#faq">FAQ</a>
+<header class="top" id="topo">
+  <a class="brand" href="#topo" aria-label="Orbit, início">
+    <svg viewBox="0 0 100 100" width="30" height="30" aria-hidden="true"><path fill="currentColor" d="M 85.35 2.17 C 80.14 2.83 74.96 4.57 68.34 7.93 L 64.92 9.67 L 63.46 9.18 C 50.35 4.67 35.06 7.29 23.79 15.96 C 10.18 26.46 4.32 43.40 8.34 60.55 L 8.85 62.71 L 7.32 65.23 C -0.62 78.40 -2.09 89.06 3.28 94.43 C 12.03 103.20 34.86 94.71 59.59 73.52 L 62.32 71.15 L 63.32 71.39 C 68.48 72.64 72.93 68.24 72.03 62.79 L 71.88 61.91 L 74.24 59.38 C 96.25 35.74 105.43 13.48 96.58 5.21 C 94.06 2.85 89.59 1.64 85.35 2.17 Z M 90.86 8.30 C 100.08 11.76 89.69 35.10 69.51 56.21 L 67.87 57.93 L 66.89 57.60 C 61.99 56.04 56.99 60.74 58.09 65.88 L 58.34 67.13 L 56.66 68.59 C 36.29 86.43 13.73 96.46 7.36 90.55 C 4.90 88.28 5.21 82.81 8.16 75.84 C 9.16 73.48 11.27 69.43 11.48 69.43 C 11.56 69.43 12.17 70.39 12.85 71.56 C 15.74 76.58 21.04 82.38 25.27 85.16 C 25.94 85.59 29.08 84.10 35.29 80.41 C 37.81 78.91 37.75 78.98 36.68 78.50 C 34.36 77.46 30.47 74.38 28.40 71.93 C 15.57 56.93 18.93 32.11 35.10 22.42 C 51.19 12.79 71.66 20.61 77.64 38.67 C 77.91 39.53 78.18 40.35 78.24 40.51 C 78.44 41.11 83.30 33.89 86.02 28.96 L 86.74 27.66 L 85.55 25.90 C 82.42 21.21 77.64 16.58 72.91 13.65 C 71.17 12.56 71.11 12.68 74.20 11.31 C 81.52 8.09 87.46 7.01 90.86 8.30 Z M 32.23 34.38 L 29.79 36.84 L 36.39 43.34 C 40.00 46.91 42.97 49.92 42.97 50.02 C 42.97 50.12 40.02 53.14 36.43 56.74 L 29.88 63.28 L 32.29 65.68 L 34.67 68.07 L 43.71 59.02 L 52.73 50.00 L 43.69 40.96 L 34.67 31.93 L 32.23 34.38 Z M 91.31 43.32 C 88.77 47.27 82.32 55.41 79.08 58.79 C 78.36 59.57 78.05 60.10 77.64 61.33 C 74.41 71.09 66.68 78.42 57.01 80.84 C 55.21 81.29 55.10 81.35 52.25 83.50 C 49.20 85.78 43.34 89.73 41.25 90.92 C 39.79 91.76 39.79 91.80 41.07 92.09 C 45.31 93.01 51.89 93.22 55.96 92.60 C 75.10 89.63 89.55 75.29 92.52 56.33 C 93.11 52.58 92.89 42.62 92.21 42.21 C 92.13 42.15 91.74 42.66 91.31 43.32 Z"/></svg>
+    <span>Orbit</span>
+  </a>
+  <nav class="top-links" aria-label="Seções">
+    <a href="#agentes">Agentes</a>
+    <a href="#janela">Recursos</a>
+    <a href="#celular">Celular</a>
+    <a href="#perguntas">Perguntas</a>
+    <a href="https://github.com/cpracideli/orbit">GitHub</a>
   </nav>
-  <div class="nav-cta">
-    <button class="kbd-btn" id="openPalette" type="button" aria-label="Abrir a paleta de comandos de demonstração">Ctrl K</button>
-    <a class="btn btn-ghost" href="https://github.com/cpracideli/orbit" target="_blank" rel="noopener">GitHub</a>
-    <a class="btn btn-primary" href="#baixar">Baixar grátis</a>
-  </div>
+  <button class="kbtn js-only" type="button" data-palette aria-haspopup="dialog"><span class="kbtn-wide">Buscar <kbd>Ctrl K</kbd></span><span class="kbtn-narrow">Menu</span></button>
+  <a class="btn btn-small" href="#baixar">Baixar</a>
 </header>
 
-<main id="topo">
-  <!-- HERO -->
-  <section class="hero">
-    <p class="eyebrow reveal"><span class="dot"></span> Windows e Linux · Open source (MIT) · Sem telemetria</p>
-    <h1 class="reveal">O terminal nativo para<br>trabalhar com <span class="grad">agentes de IA</span>.</h1>
-    <p class="sub reveal">Claude Code, Codex, Gemini e Antigravity em abas, cada comando virando um bloco que você copia, repete ou entrega para um agente corrigir. Editor, Git e busca global na mesma janela — em Rust puro, sem Electron.</p>
-    <div class="hero-cta reveal">
-      <a class="btn btn-primary btn-lg" href="https://github.com/cpracideli/orbit/releases/latest" target="_blank" rel="noopener">Baixar a versão mais recente</a>
-      <button class="btn btn-ghost btn-lg" id="tryPalette" type="button">Testar o Ctrl+K aqui</button>
-    </div>
-    <p class="hero-note reveal">Aperte <kbd>Ctrl</kbd>+<kbd>K</kbd> nesta página. É assim que tudo começa no Orbit.</p>
+<main id="conteudo" tabindex="-1">
 
-    <div class="providers reveal" aria-label="Agentes suportados">
-      <span class="providers-label">Roda os agentes que você já usa</span>
-      <div class="providers-row">
-        <span class="provider"><img src="brands/claude-spark.svg" alt="" width="22" height="22">Claude Code</span>
-        <span class="provider"><img class="invert" src="brands/openai-blossom.svg" alt="" width="22" height="22">Codex</span>
-        <span class="provider"><img data-shot="gemini" alt="" width="22" height="22">Gemini CLI</span>
-        <span class="provider"><img src="brands/antigravity-arch.svg" alt="" width="22" height="22">Antigravity</span>
+<section class="hero" data-hero>
+  <canvas class="hero-orbit" aria-hidden="true"></canvas>
+  <div class="wrap hero-text">
+    <h1>Um terminal para todos os seus agentes de IA</h1>
+    <div class="hero-side">
+      <p>Claude Code, Codex, Gemini e Antigravity em abas, ao lado do seu terminal, editor e Git. O Orbit avisa qual deles precisa de você.</p>
+      <div class="actions">
+        <a class="btn" href="#baixar" data-os-link>Baixar o Orbit</a>
+        <a class="link" href="#baixar" data-os-other>Windows e Linux, grátis</a>
       </div>
     </div>
+  </div>
+  <div class="wrap hero-window" data-hero-window>
+    <!--CLIP:hero-->
+  </div>
+</section>
 
-    <!-- Mockup do app -->
-    <div class="window reveal" role="img" aria-label="Ilustração da janela do Orbit: explorador de arquivos, aba do Claude Code e terminal com blocos de comando">
-      <div class="window-bar">
-        <img src="favicon.svg" alt="" width="18" height="18">
-        <span class="tab active">reports-api <em>bash</em></span>
-        <span class="tab"><img src="brands/claude-spark.svg" alt="" width="13" height="13"> claude</span>
-        <span class="tab">main.rs</span>
-        <span class="window-search">Buscar ou executar <kbd>Ctrl K</kbd></span>
-        <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-      </div>
-      <div class="window-body">
-        <aside class="side" aria-hidden="true">
-          <p class="side-title">reports-api</p>
-          <p class="side-item open">src</p>
-          <p class="side-item file">csv.rs <span class="st ok"></span></p>
-          <p class="side-item file">main.rs <span class="st warn"></span></p>
-          <p class="side-item file">report.rs</p>
-          <p class="side-item">tests</p>
-          <p class="side-item file">Cargo.toml</p>
-          <div class="side-agent">
-            <img src="brands/claude-spark.svg" alt="" width="16" height="16">
-            <div><strong>claude</strong><small>aguardando você</small></div>
-            <span class="pulse"></span>
-          </div>
-        </aside>
-        <div class="term" aria-hidden="true">
-          <div class="block">
-            <p class="cmd"><span class="path">reports-api</span> <span class="branch">feature/csv-export</span> <span class="prompt">$</span> git log --oneline -3 <span class="meta">73ms</span></p>
-            <p class="out"><span class="hash">b235c11</span> (HEAD -&gt; feature/csv-export) Document how to run</p>
-            <p class="out"><span class="hash">cf570b3</span> Add report tests</p>
-          </div>
-          <div class="block">
-            <p class="cmd"><span class="path">reports-api</span> <span class="branch">feature/csv-export</span> <span class="prompt">$</span> cargo test csv <span class="meta ok">exit 0 · 1.2s</span></p>
-            <p class="out">running 2 tests</p>
-            <p class="out">test csv_has_a_header ... <span class="ok">ok</span></p>
-            <p class="out">test total_adds_every_row ... <span class="ok">ok</span></p>
-          </div>
-          <div class="block fail">
-            <p class="cmd"><span class="path">reports-api</span> <span class="branch">feature/csv-export</span> <span class="prompt">$</span> ls exports/ <span class="meta bad">exit 2 · 4ms</span></p>
-            <p class="out">ls: cannot access 'exports/': No such file or directory</p>
-            <p class="block-actions"><span>copiar</span><span>repetir</span><span class="fix">corrigir com agente</span></p>
-          </div>
-          <p class="cmd typing"><span class="path">reports-api</span> <span class="branch">feature/csv-export</span> <span class="prompt">$</span> <span id="typed"></span><span class="cursor"></span></p>
-        </div>
-      </div>
-      <div class="window-status" aria-hidden="true">
-        <span>feature/csv-export</span><span class="status-right"><i class="dot warn"></i> 1 agente aguardando · Ctrl+Shift+J para ir até ele</span>
-      </div>
-    </div>
-  </section>
-
-  <!-- AGENTES -->
-  <section id="agentes" class="section">
-    <p class="eyebrow reveal">Agentes em plena vista</p>
-    <h2 class="reveal">Quatro agentes. Uma janela.<br>Você sempre sabe quem precisa de você.</h2>
-    <div class="cards">
-      <article class="card reveal">
-        <h3>Quem está esperando?</h3>
-        <p>Abas nomeadas pela conversa, agentes terminados separados dos que aguardam, e <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>J</kbd> pula direto para o próximo que precisa de você. Pedidos de permissão, perguntas e planos viram cartões — no desktop e no celular.</p>
+<section class="agents" id="agentes" data-agents>
+  <div class="wrap agents-grid">
+    <div class="agents-stage" aria-hidden="true"><canvas></canvas></div>
+    <div class="agents-steps">
+      <h2>Saiba quem precisa de você</h2>
+      <article data-step="0">
+        <h3><i class="dot dot-run"></i>Trabalhando</h3>
+        <p>Cada agente tem a sua aba, com o nome da conversa. Se quiser, também tem a sua worktree do Git, para um não mexer nos arquivos do outro.</p>
       </article>
-      <article class="card reveal">
-        <h3>Veja cada passo</h3>
-        <p>O fluxo ao vivo de uma execução do Claude vira um grafo navegável: pedido, ferramentas, subagentes e resposta, com duração de cada etapa. A linha do tempo mostra onde o tempo foi.</p>
+      <article data-step="1">
+        <h3><i class="dot dot-wait"></i>Precisa de você</h3>
+        <p>Quando o Claude Code pede permissão, faz uma pergunta ou quer aprovar um plano, o pedido inteiro aparece num cartão. Você responde ali mesmo. <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>J</kbd> pula para o próximo agente que espera.</p>
       </article>
-      <article class="card reveal">
-        <h3>Fila, desfazer e corrida</h3>
-        <p>Escreva os próximos pedidos e cada agente livre pega o seguinte. Desfaça um pedido inteiro, arquivos incluídos. Ou mande a mesma tarefa para até 5 agentes em worktrees isoladas e fique com o melhor resultado.</p>
+      <article data-step="2">
+        <h3><i class="dot dot-done"></i>Terminou</h3>
+        <p>Quem terminou fica separado de quem espera. Leia a resposta, mande o próximo pedido ou desfaça o último, com os arquivos de volta ao que eram.</p>
       </article>
-      <article class="card reveal">
-        <h3>Orquestrador de modelos</h3>
-        <p>No modo AUTO, a tarefa é dividida em subtarefas que rodam até três por vez em worktrees isoladas, com um conselheiro opcional revisando o plano. Custos e cotas aparecem na barra de status.</p>
-      </article>
-    </div>
-  </section>
-
-  <!-- PRINTS -->
-  <section id="prints" class="section">
-    <p class="eyebrow reveal">Prints reais, sem maquiagem</p>
-    <h2 class="reveal">É assim que ele é de verdade.</h2>
-    <div class="gallery reveal">
-      <div class="gallery-tabs" role="tablist" aria-label="Prints do Orbit">
-        <button role="tab" aria-selected="true" data-print="workspace">Workspace</button>
-        <button role="tab" aria-selected="false" data-print="agent-flow">Fluxo do agente</button>
-        <button role="tab" aria-selected="false" data-print="command-palette">Ctrl+K</button>
-        <button role="tab" aria-selected="false" data-print="git-area">Área Git</button>
-        <button role="tab" aria-selected="false" data-print="theme-preview">Temas</button>
-        <button role="tab" aria-selected="false" data-print="settings">Configurações</button>
-      </div>
-      <figure class="gallery-frame">
-        <img id="galleryImg" alt="Orbit com explorador de arquivos, um agente Claude Code e um terminal lado a lado, cada comando como bloco com duração e código de saída">
-        <figcaption id="galleryCap">Explorador, agente e terminal lado a lado — cada comando é um bloco com pasta, duração e código de saída.</figcaption>
-      </figure>
-    </div>
-  </section>
-
-  <!-- RECURSOS -->
-  <section id="recursos" class="section">
-    <p class="eyebrow reveal">Uma janela para o projeto inteiro</p>
-    <h2 class="reveal">Terminal, editor, Git e notas.<br>Sem trocar de aplicativo.</h2>
-    <div class="cards cards-3">
-      <article class="card reveal"><h3>Blocos, não parede de texto</h3><p>Integração com Bash, Zsh, fish e PowerShell: cada comando vira bloco para copiar, repetir, filtrar, favoritar ou entregar a um agente quando falha. Testes e JSON viram cartões de resultado.</p></article>
-      <article class="card reveal"><h3>Git de verdade</h3><p>Grafo de branches colorido, staging por arquivo, hunk ou linha, rebase interativo arrastando commits, blame, histórico e editor de conflitos em três colunas. Comentários no diff vão direto para o agente.</p></article>
-      <article class="card reveal"><h3>Editor ao lado</h3><p>Destaque de sintaxe, buscar e substituir, diagnósticos LSP, previews de Markdown, JSON, CSV, SVG, imagem e PDF — e proteção contra sobrescrever o que um agente mudou no disco.</p></article>
-      <article class="card reveal"><h3>Notas do Obsidian</h3><p>Seu vault dentro do Orbit, com wikilinks, backlinks e blocos de shell que rodam da própria nota.</p></article>
-      <article class="card reveal"><h3>Busca em tudo</h3><p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> procura em arquivos, notas e blocos de comando antigos. <kbd>Ctrl</kbd>+<kbd>R</kbd> no histórico, <kbd>Ctrl</kbd>+<kbd>P</kbd> para abrir arquivo.</p></article>
-      <article class="card reveal"><h3>Do seu jeito</h3><p>Seis temas com contraste WCAG AA, editor de temas, tema a partir de uma imagem, cores de acento, densidade, opacidade e interface em português ou inglês, trocando ao vivo.</p></article>
-    </div>
-    <div class="strip reveal">
-      <div><strong>Nativo e rápido</strong><span>100% Rust com Iced 0.13. Sem Electron, sem Tauri.</span></div>
-      <div><strong>Privado por padrão</strong><span>Tudo roda na sua máquina. Sem telemetria, sem analytics, sem crash reports.</span></div>
-      <div><strong>Atualiza sozinho</strong><span>Download conferido por SHA-256 e assinatura GPG antes de instalar.</span></div>
-    </div>
-  </section>
-
-  <!-- CELULAR -->
-  <section id="celular" class="section split">
-    <div class="split-text">
-      <p class="eyebrow reveal">Orbit Remote + Orbit Server</p>
-      <h2 class="reveal">Seu celular vira o controle remoto dos seus agentes.</h2>
-      <p class="lead reveal">Pareie por QR code e acompanhe sessões, responda e aprove agentes, revise diffs, edite notas e receba push dizendo qual agente parou e do que ele precisa. Tudo com criptografia de ponta a ponta — e o relay é você quem hospeda.</p>
-      <ul class="checks reveal">
-        <li>Conversa com o agente como mensagens, terminal a um toque</li>
-        <li>Fila de pedidos no bolso: adicionar, pausar, retomar</li>
-        <li><code>orbit-server</code> mantém terminais e agentes vivos 24/7 num Linux, sem porta aberta</li>
-        <li>Compartilhe uma aba por link, só leitura, por até 8 horas</li>
+      <ul class="brands" aria-label="Agentes que o Orbit abre">
+        <li><img src="brands/claude-spark.svg" alt="" width="22" height="22" loading="lazy">Claude Code</li>
+        <li><img src="brands/openai-blossom.svg" alt="" width="22" height="22" loading="lazy">Codex</li>
+        <li><img src="brands/gemini-cli-64.png" alt="" width="22" height="22" loading="lazy">Gemini CLI</li>
+        <li><img src="brands/antigravity-arch.svg" alt="" width="22" height="22" loading="lazy">Antigravity</li>
       </ul>
     </div>
-    <div class="phone reveal" role="img" aria-label="Ilustração do Orbit no celular mostrando agentes aguardando resposta">
-      <div class="phone-notch"></div>
-      <p class="phone-title">Orbit</p>
-      <div class="phone-card warn">
-        <img src="brands/claude-spark.svg" alt="" width="20" height="20">
-        <div><strong>claude · reports-api</strong><small>Pediu permissão para rodar cargo test</small></div>
-      </div>
-      <div class="phone-actions"><span class="approve">Aprovar</span><span>Ver terminal</span></div>
-      <div class="phone-card">
-        <img class="invert" src="brands/openai-blossom.svg" alt="" width="20" height="20">
-        <div><strong>codex · site</strong><small>Terminou · 3 arquivos alterados</small></div>
-      </div>
-      <div class="phone-card">
-        <img data-shot="gemini" alt="" width="20" height="20">
-        <div><strong>gemini · docs</strong><small>Na fila · próximo pedido</small></div>
-      </div>
-      <p class="phone-foot">Criptografia de ponta a ponta</p>
-    </div>
-  </section>
-
-  <!-- BAIXAR -->
-  <section id="baixar" class="section">
-    <p class="eyebrow reveal">Download</p>
-    <h2 class="reveal">Grátis, open source,<br>pronto em um minuto.</h2>
-    <div class="downloads">
-      <article class="card download reveal">
-        <h3>Windows <span>x64</span></h3>
-        <p>Instalador sem precisar de administrador, ou o <code>.exe</code> portátil de arquivo único. Atualiza de dentro do app.</p>
-        <div class="download-links">
-          <a class="btn btn-primary" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64-setup.exe">Instalador</a>
-          <a class="btn btn-ghost" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64.exe">Portátil</a>
-        </div>
-        <p class="fine">Sem assinatura de código ainda: no SmartScreen, escolha <em>Mais informações &gt; Executar assim mesmo</em>.</p>
-      </article>
-      <article class="card download reveal">
-        <h3>Linux <span>x86_64</span></h3>
-        <p>Escolha o formato da sua distribuição. AppImage e binário atualizam de dentro do app.</p>
-        <div class="download-links">
-          <a class="btn btn-primary" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.AppImage">AppImage</a>
-          <a class="btn btn-ghost" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.deb">.deb</a>
-          <a class="btn btn-ghost" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.rpm">.rpm</a>
-          <a class="btn btn-ghost" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64">Binário</a>
-        </div>
-        <div class="code"><code>chmod +x orbit-linux-x86_64.AppImage &amp;&amp; ./orbit-linux-x86_64.AppImage</code><button class="copy" type="button">copiar</button></div>
-        <p class="fine">macOS ainda não tem build pronta. Dá para compilar do código-fonte.</p>
-      </article>
-    </div>
-    <ol class="steps reveal">
-      <li><strong>Abra uma pasta</strong> na tela inicial, ou comece num terminal com <kbd>Ctrl</kbd>+<kbd>T</kbd>.</li>
-      <li><strong>Comece um agente</strong> com <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> — o Orbit encontra <code>claude</code>, <code>codex</code>, <code>gemini</code> e <code>agy</code> na sua máquina.</li>
-      <li><strong>Aperte <kbd>Ctrl</kbd>+<kbd>K</kbd></strong> para todo o resto: comandos, arquivos, temas, agentes e tarefas do projeto.</li>
-    </ol>
-  </section>
-
-  <!-- FAQ -->
-  <section id="faq" class="section narrow">
-    <p class="eyebrow reveal">Perguntas frequentes</p>
-    <h2 class="reveal">Antes de baixar</h2>
-    <details class="reveal"><summary>O Orbit é grátis mesmo?</summary><p>Sim. É open source sob a licença MIT, sem conta, sem telemetria e sem analytics. Os agentes de IA são os que você já usa, com as suas próprias contas e chaves.</p></details>
-    <details class="reveal"><summary>Preciso ter os agentes instalados?</summary><p>Para usar as abas de agente, sim: o Orbit encontra e roda os CLIs que já estão na sua máquina (<code>claude</code>, <code>codex</code>, <code>gemini</code>, <code>agy</code>). Como terminal, editor e cliente Git, ele funciona sozinho.</p></details>
-    <details class="reveal"><summary>Meus dados saem da máquina?</summary><p>Não por padrão. Tudo roda localmente. O acesso pelo celular é opcional, com criptografia de ponta a ponta, e o relay você mesmo hospeda — ele nunca vê o texto puro.</p></details>
-    <details class="reveal"><summary>Tem para macOS?</summary><p>Ainda não há build pronta para macOS. Windows e Linux têm instaladores na página de releases, e o código-fonte compila com Cargo.</p></details>
-    <details class="reveal"><summary>Como acompanho as novidades?</summary><p>Pelas <a href="https://github.com/cpracideli/orbit/releases" target="_blank" rel="noopener">releases no GitHub</a> — ou de dentro do próprio app, que avisa e atualiza conferindo a assinatura.</p></details>
-  </section>
-
-  <section class="cta-final reveal">
-    <img src="favicon.svg" alt="" width="64" height="64">
-    <h2>Coloque seus agentes em órbita.</h2>
-    <p>Baixe, abra uma pasta e aperte Ctrl+K.</p>
-    <div class="hero-cta">
-      <a class="btn btn-primary btn-lg" href="https://github.com/cpracideli/orbit/releases/latest" target="_blank" rel="noopener">Baixar o Orbit</a>
-      <a class="btn btn-ghost btn-lg" href="https://github.com/cpracideli/orbit" target="_blank" rel="noopener">Ver no GitHub</a>
-    </div>
-  </section>
-</main>
-
-<footer>
-  <div class="foot-brand"><img src="favicon.svg" alt="" width="24" height="24"><span>Orbit</span></div>
-  <nav aria-label="Links do rodapé">
-    <a href="https://github.com/cpracideli/orbit" target="_blank" rel="noopener">GitHub</a>
-    <a href="https://github.com/cpracideli/orbit/releases" target="_blank" rel="noopener">Releases</a>
-    <a href="https://github.com/cpracideli/orbit/blob/main/PRIVACY.md" target="_blank" rel="noopener">Privacidade</a>
-    <a href="https://github.com/cpracideli/orbit/blob/main/LICENSE" target="_blank" rel="noopener">Licença MIT</a>
-  </nav>
-  <p class="fine">Claude, Codex, Gemini e Antigravity são marcas dos seus respectivos donos. O Orbit não é feito, patrocinado nem endossado por essas empresas — os ícones aparecem só para identificar qual agente está em cada aba.</p>
-</footer>
-
-<!-- Paleta Ctrl+K de demonstração -->
-<div class="palette-backdrop" id="paletteBackdrop" hidden>
-  <div class="palette" role="dialog" aria-modal="true" aria-label="Paleta de comandos de demonstração">
-    <input id="paletteInput" type="text" placeholder="Buscar ou executar..." autocomplete="off" aria-label="Buscar comando">
-    <ul id="paletteList"></ul>
-    <p class="palette-foot">↑↓ navegar · Enter abrir · Esc fechar — no app, são centenas de comandos</p>
   </div>
+  <div class="wrap map">
+    <!--CLIP:mapa-->
+  </div>
+</section>
+
+<section class="flow">
+  <div class="wrap flow-grid">
+    <div class="flow-text">
+      <h2>Acompanhe cada passo</h2>
+      <p>O fluxo ao vivo mostra o que o Claude Code fez com o seu pedido: arquivos lidos, comandos, subagentes e a resposta. Clique num passo para ver a entrada e a saída, ou troque para a linha do tempo e ache a parte lenta.</p>
+    </div>
+    <!--CLIP:fluxo-->
+  </div>
+</section>
+
+<section class="window" id="janela">
+  <div class="wrap">
+    <h2>O projeto inteiro numa janela só</h2>
+    <div class="tabs" data-tabs>
+      <div class="tablist" role="tablist" aria-label="Recursos do Orbit">
+        <button role="tab" id="t-blocos" aria-controls="p-blocos" aria-selected="true">Terminal</button>
+        <button role="tab" id="t-git" aria-controls="p-git" aria-selected="false" tabindex="-1">Git</button>
+        <button role="tab" id="t-editor" aria-controls="p-editor" aria-selected="false" tabindex="-1">Editor</button>
+        <button role="tab" id="t-paleta" aria-controls="p-paleta" aria-selected="false" tabindex="-1">Comandos</button>
+        <button role="tab" id="t-temas" aria-controls="p-temas" aria-selected="false" tabindex="-1">Temas</button>
+      </div>
+      <div class="panel" role="tabpanel" id="p-blocos" aria-labelledby="t-blocos">
+        <p>Cada comando vira um bloco com pasta, duração e código de saída. Copie, repita, filtre a saída ou entregue o erro a um agente. Testes e JSON aparecem como cartões. Funciona com Bash, Zsh, fish e PowerShell.</p>
+        <!--CLIP:blocos-->
+      </div>
+      <div class="panel" role="tabpanel" id="p-git" aria-labelledby="t-git">
+        <p>Grafo de branches, staging por arquivo, trecho ou linha, rebase interativo, blame e um editor de conflitos em três colunas. Comente uma linha do diff e mande o comentário direto para o agente.</p>
+        <!--CLIP:git-->
+      </div>
+      <div class="panel" role="tabpanel" id="p-editor" aria-labelledby="t-editor">
+        <p>Editor com destaque de sintaxe, busca, diagnósticos LSP e prévia de Markdown, JSON, CSV, imagens e PDF. Se um agente mudar o arquivo no disco, o Orbit avisa antes de você salvar por cima.</p>
+        <!--CLIP:editor-->
+      </div>
+      <div class="panel" role="tabpanel" id="p-paleta" aria-labelledby="t-paleta">
+        <p><kbd>Ctrl</kbd> <kbd>K</kbd> acha comandos, arquivos, temas, agentes e tarefas do projeto. <button class="link js-only" type="button" data-palette>Experimente nesta página</button></p>
+        <!--CLIP:paleta-->
+      </div>
+      <div class="panel" role="tabpanel" id="p-temas" aria-labelledby="t-temas">
+        <p>Seis temas com contraste AA. Passe o mouse e veja a prévia na janela inteira, ou crie um tema a partir de uma imagem. A interface fala português e inglês.</p>
+        <!--CLIP:temas-->
+      </div>
+    </div>
+
+    <div class="more">
+      <h3>E quando o trabalho cresce</h3>
+      <dl>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/QUEUE.md">Fila de pedidos</a></dt><dd>Escreva o que vem depois. Cada agente livre pega o próximo.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/SAME-TASK.md">Mesma tarefa, vários agentes</a></dt><dd>Mande um pedido para 2 a 5 agentes, compare e fique com um resultado.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/UNDO.md">Desfazer um pedido</a></dt><dd>Volta os arquivos de antes do pedido, sem mexer no histórico do Git.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/COSTS.md">Custos e limites</a></dt><dd>Uso do Claude e do Antigravity, com aviso antes de passar do valor que você definir.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/CONVERSATIONS.md">Conversas antigas</a></dt><dd>Busque o que já conversou com os quatro agentes e continue numa aba.</dd></div>
+        <div><dt>Notas do Obsidian</dt><dd>Seu vault ao lado do código, com wikilinks e blocos de shell que rodam da nota.</dd></div>
+        <div><dt>Busca em tudo</dt><dd>Arquivos, notas e comandos antigos com <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F</kbd>.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/API.md">API local e MCP</a></dt><dd>Desligada de fábrica. Ligue e o Claude pode abrir terminais e rodar comandos no Orbit.</dd></div>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<div class="night">
+<section class="phone" id="celular">
+  <div class="wrap phone-grid">
+    <div class="phone-text">
+      <h2>Saia da mesa. Eles continuam.</h2>
+      <p class="lead">O Orbit no celular mostra qual agente parou e o que ele quer. Leia o comando ou o trecho que muda, toque em Permitir e siga o seu dia.</p>
+      <dl class="facts">
+        <div><dt>Pareie com um QR code</dt><dd>Abre no navegador, no Android e no iPhone. Dá para instalar na tela inicial e receber avisos.</dd></div>
+        <div><dt>Criptografia de ponta a ponta</dt><dd>As mensagens passam por um relay que você mesmo hospeda. Ele não consegue ler o conteúdo.</dd></div>
+        <div><dt>Computador desligado, agentes ligados</dt><dd>O <a href="https://github.com/cpracideli/orbit/blob/main/docs/SERVER.md">orbit-server</a> mantém terminais e agentes rodando numa máquina Linux, sem porta aberta.</dd></div>
+      </dl>
+      <a class="link" href="https://github.com/cpracideli/orbit/blob/main/docs/REMOTE.md">Como instalar o acesso pelo celular</a>
+    </div>
+    <div class="phones">
+      <!--CLIP:celular-permissao-->
+      <!--CLIP:celular-conversa-->
+    </div>
+  </div>
+</section>
+
+<section class="get" id="baixar">
+  <div class="dawn" data-dawn aria-hidden="true">
+    <img src="media/amanhecer.jpg" alt="" width="1600" height="900" loading="lazy" decoding="async">
+    <video muted playsinline preload="none" data-src="media/amanhecer.mp4" width="1600" height="900" tabindex="-1"></video>
+  </div>
+  <div class="wrap">
+    <div class="get-head">
+      <h2>Baixe o Orbit</h2>
+      <p>Grátis e de código aberto (MIT). Sem conta, sem telemetria.</p>
+    </div>
+    <div class="get-grid">
+      <div class="os" data-os="windows">
+        <h3>Windows <small>x64</small></h3>
+        <ul>
+          <li><a class="btn btn-light" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64-setup.exe">Baixar o instalador</a><span>Não pede administrador</span></li>
+          <li><a class="link" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64.exe">Versão portátil</a><span>Um arquivo .exe só</span></li>
+        </ul>
+        <p class="note">O instalador ainda não tem assinatura de código. Se o SmartScreen aparecer, escolha Mais informações e depois Executar assim mesmo.</p>
+      </div>
+      <div class="os" data-os="linux">
+        <h3>Linux <small>x86_64</small></h3>
+        <ul>
+          <li><a class="btn btn-light" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.AppImage">Baixar o AppImage</a><span>Qualquer distribuição</span></li>
+          <li><a class="link" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.deb">Pacote .deb</a><span>Debian e Ubuntu</span></li>
+          <li><a class="link" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64.rpm">Pacote .rpm</a><span>Fedora</span></li>
+          <li><a class="link" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64">Binário</a><span>Sem empacotamento</span></li>
+        </ul>
+        <div class="cmd"><code>chmod +x orbit-linux-x86_64.AppImage &amp;&amp; ./orbit-linux-x86_64.AppImage</code><button class="js-only" type="button" data-copy>Copiar</button></div>
+      </div>
+    </div>
+    <p class="get-foot">Cada versão traz <code>SHA256SUMS</code> e assinatura GPG. <a class="link" href="https://github.com/cpracideli/orbit/releases">Todas as versões e notas</a></p>
+  </div>
+</section>
 </div>
 
-<script src="shots.js"></script>
-<script src="app.js"></script>
+<section class="faq" id="perguntas">
+  <div class="wrap faq-grid">
+    <h2>Perguntas</h2>
+    <div>
+      <details><summary>Preciso ter os agentes instalados?</summary><p>Para as abas de agente, sim. O Orbit encontra e abre os programas que já estão na sua máquina (<code>claude</code>, <code>codex</code>, <code>gemini</code> e <code>agy</code>), com as suas contas. Como terminal, editor e cliente Git ele funciona sem nenhum agente.</p></details>
+      <details><summary>Quanto custa?</summary><p>Nada. O Orbit é de código aberto, sob a licença MIT, e não pede cadastro. O que você paga aos provedores dos agentes continua entre você e eles.</p></details>
+      <details><summary>Meus dados saem do computador?</summary><p>O Orbit não coleta telemetria nem relatórios de erro. Por conta própria, ele só consulta o GitHub: se há versão nova e, nos projetos que estão lá, os checks dos seus pull requests, pelo <code>gh</code> que você instalou. Os dois podem ser desligados. Os agentes conversam com os serviços deles, como sempre. O acesso pelo celular é opcional e criptografado de ponta a ponta. Os detalhes estão na <a href="https://github.com/cpracideli/orbit/blob/main/PRIVACY.md">política de privacidade</a>.</p></details>
+      <details><summary>Tem para macOS?</summary><p>Ainda não há versão pronta para macOS.</p></details>
+      <details><summary>Como ele se atualiza?</summary><p>No Windows, no AppImage e no binário do Linux, de dentro do próprio app. Antes de instalar, o Orbit confere o SHA-256 e a assinatura GPG. Quem usa .deb ou .rpm atualiza pelo pacote.</p></details>
+      <details><summary>É feito em Electron?</summary><p>Não. É 100% Rust, com interface nativa em Iced. O <a href="https://github.com/cpracideli/orbit">código está no GitHub</a>.</p></details>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <nav aria-label="Rodapé">
+      <a href="https://github.com/cpracideli/orbit">GitHub</a>
+      <a href="https://github.com/cpracideli/orbit/releases">Versões</a>
+      <a href="https://github.com/cpracideli/orbit/blob/main/docs/README.md">Documentação</a>
+      <a href="https://github.com/cpracideli/orbit/issues">Relatar um problema</a>
+      <a href="https://github.com/cpracideli/orbit/blob/main/PRIVACY.md">Privacidade</a>
+      <a href="https://github.com/cpracideli/orbit/blob/main/LICENSE">Licença MIT</a>
+    </nav>
+    <p>Claude, Codex, Gemini e Antigravity são marcas dos seus donos e aparecem aqui só para identificar cada agente. O Orbit não é feito, patrocinado nem endossado por essas empresas.</p>
+  </div>
+</footer>
+
+<dialog class="palette" id="palette" aria-label="Buscar nesta página">
+  <input type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="Buscar seção ou link" placeholder="Buscar ou ir para…" autocomplete="off" spellcheck="false">
+  <ul role="listbox" id="palette-list" aria-label="Resultados"></ul>
+  <p aria-live="polite"></p>
+</dialog>
+
+<script src="app.js" defer></script>
 </body>
 </html>
