@@ -7,7 +7,7 @@
 //! - `orbit-server revoke <device_id> [--socket PATH]`
 //! - `orbit-server status [--json] [--socket PATH]`
 //! - `orbit-server check-config [--config PATH]`
-//! - `orbit-server log [--lines N] [--socket PATH]`
+//! - `orbit-server log [--lines N] [--follow] [--socket PATH]`
 
 use std::path::PathBuf;
 
@@ -16,8 +16,8 @@ use orbit_server::config::{
     parse_check_config_args, ServerConfig,
 };
 use orbit_server::control::{
-    parse_status_args, render_unicode_qr, sanitize_relay_url, send_control, status_error_json,
-    ControlRequest, ControlResponse, StatusReport,
+    follow_log, parse_log_args, parse_status_args, render_unicode_qr, sanitize_relay_url,
+    send_control, status_error_json, ControlRequest, ControlResponse, StatusReport,
 };
 use orbit_server::server::{run_server, wait_for_shutdown_signal, RunOptions};
 use tokio::sync::oneshot;
@@ -34,7 +34,7 @@ USO:
   orbit-server revoke <device_id> [--socket PATH]
   orbit-server status [--json] [--socket PATH]
   orbit-server check-config [--config PATH]
-  orbit-server log [--lines N] [--socket PATH]
+  orbit-server log [--lines N] [--follow] [--socket PATH]
   orbit-server --version | --help
 
 VARIAVEIS:
@@ -59,13 +59,6 @@ fn resolve_socket_path(args: &[String], default: impl FnOnce() -> PathBuf) -> Pa
     flag_value(args, "--socket")
         .map(PathBuf::from)
         .unwrap_or_else(default)
-}
-
-/// Linhas do `log`: `--lines N` valido; ausente ou invalido cai em 50.
-fn log_lines(args: &[String]) -> usize {
-    flag_value(args, "--lines")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(50)
 }
 
 fn unknown_command_error(cmd: &str) -> String {
@@ -312,17 +305,38 @@ async fn main() {
             }
         }
         "log" => {
-            let lines = log_lines(&args);
-            match send_control(&socket_path, ControlRequest::Log { lines }).await {
-                Ok(ControlResponse::Log { lines }) => {
-                    for line in lines {
-                        println!("{line}");
-                    }
-                    Ok(())
+            // Erro de uso sai com codigo 2, como no check-config.
+            let log_args = match parse_log_args(&args[1..]) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    eprintln!("orbit-server: {e}");
+                    std::process::exit(2);
                 }
-                Ok(ControlResponse::Error { message }) => Err(message),
-                Ok(other) => Err(format!("Resposta inesperada: {other:?}")),
-                Err(e) => Err(e),
+            };
+            let socket = log_args.socket_path.as_deref().unwrap_or(&socket_path);
+            if log_args.follow {
+                // Ctrl-C sai limpo (codigo 0) dentro do follow_log.
+                follow_log(socket, log_args.lines).await
+            } else {
+                match send_control(
+                    socket,
+                    ControlRequest::Log {
+                        lines: log_args.lines,
+                        follow: false,
+                    },
+                )
+                .await
+                {
+                    Ok(ControlResponse::Log { lines }) => {
+                        for line in lines {
+                            println!("{line}");
+                        }
+                        Ok(())
+                    }
+                    Ok(ControlResponse::Error { message }) => Err(message),
+                    Ok(other) => Err(format!("Resposta inesperada: {other:?}")),
+                    Err(e) => Err(e),
+                }
             }
         }
         other => Err(unknown_command_error(other)),
@@ -389,10 +403,10 @@ mod tests {
     fn socket_value_can_be_another_flag() {
         // Comportamento atual (sem correcao): o token seguinte e o valor,
         // mesmo sendo outra flag.
-        let args = args(&["log", "--socket", "--lines", "10"]);
+        let args = args(&["status", "--socket", "--json"]);
         assert_eq!(
             resolve_socket_path(&args, default_socket),
-            PathBuf::from("--lines")
+            PathBuf::from("--json")
         );
     }
 
@@ -409,32 +423,6 @@ mod tests {
             resolve_socket_path(&args, default_socket),
             PathBuf::from("/tmp/primeiro.sock")
         );
-    }
-
-    #[test]
-    fn lines_valid_value_is_used() {
-        let args = args(&["log", "--lines", "10"]);
-        assert_eq!(log_lines(&args), 10);
-    }
-
-    #[test]
-    fn lines_absent_defaults_to_50() {
-        let args = args(&["log"]);
-        assert_eq!(log_lines(&args), 50);
-    }
-
-    #[test]
-    fn lines_without_value_defaults_to_50() {
-        let args = args(&["log", "--lines"]);
-        assert_eq!(log_lines(&args), 50);
-    }
-
-    #[test]
-    fn lines_invalid_value_defaults_to_50() {
-        // Comportamento atual (sem correcao): valor nao numerico (ou
-        // negativo) nao avisa erro, so cai em 50.
-        assert_eq!(log_lines(&args(&["log", "--lines", "abc"])), 50);
-        assert_eq!(log_lines(&args(&["log", "--lines", "-5"])), 50);
     }
 
     #[test]

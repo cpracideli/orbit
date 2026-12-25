@@ -4,7 +4,7 @@
 //! - log de acessos em `access.log` (sem nunca registrar conteudo do terminal).
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -165,6 +165,117 @@ impl AccessLog {
     }
 }
 
+/// Leitura incremental do `access.log` para o `log --follow`: guarda o
+/// deslocamento ja lido e so devolve linhas novas a cada `poll`, sem reler
+/// o arquivo inteiro. Rotacao (arquivo substituido, outro inode) e
+/// truncamento (arquivo menor que o deslocamento, ex.: copytruncate)
+/// recomecam do inicio do arquivo novo; arquivo ausente (janela entre
+/// renomear e recriar) espera a recriacao. Linha ainda sem `\n` final fica
+/// guardada ate completar, para nao sair partida nem duplicada.
+#[derive(Debug)]
+pub struct AccessLogTail {
+    path: PathBuf,
+    offset: u64,
+    /// `(dev, inode)` do arquivo aberto na ultima leitura (Unix).
+    file_id: Option<(u64, u64)>,
+    partial: Vec<u8>,
+}
+
+fn file_id(meta: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+/// Linhas completas de `bytes` (sem linhas vazias, como em `AccessLog::tail`)
+/// e o resto ainda sem `\n`, que fica para a proxima leitura.
+fn split_complete_lines(bytes: &[u8]) -> (Vec<String>, Vec<u8>) {
+    let Some(last_newline) = bytes.iter().rposition(|b| *b == b'\n') else {
+        return (Vec::new(), bytes.to_vec());
+    };
+    let (complete, rest) = bytes.split_at(last_newline + 1);
+    let lines = String::from_utf8_lossy(complete)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    (lines, rest.to_vec())
+}
+
+impl AccessLogTail {
+    /// Abre o acompanhamento: devolve as ultimas `initial_lines` linhas
+    /// completas e posiciona a leitura no fim do arquivo. Arquivo ausente
+    /// devolve vazio e o `poll` passa a entregar quando ele for criado.
+    pub fn open(path: &Path, initial_lines: usize) -> (Vec<String>, Self) {
+        let mut tail = Self {
+            path: path.to_path_buf(),
+            offset: 0,
+            file_id: None,
+            partial: Vec::new(),
+        };
+        let Ok(mut file) = fs::File::open(path) else {
+            return (Vec::new(), tail);
+        };
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() {
+            return (Vec::new(), tail);
+        }
+        tail.file_id = file.metadata().ok().as_ref().and_then(file_id);
+        tail.offset = bytes.len() as u64;
+        let (lines, partial) = split_complete_lines(&bytes);
+        tail.partial = partial;
+        let start = lines.len().saturating_sub(initial_lines);
+        (lines[start..].to_vec(), tail)
+    }
+
+    /// Linhas novas desde a ultima leitura (vazio se nada mudou, se o
+    /// arquivo sumiu ou se a leitura falhou; a proxima chamada tenta de
+    /// novo a partir do mesmo ponto).
+    pub fn poll(&mut self) -> Vec<String> {
+        let Ok(mut file) = fs::File::open(&self.path) else {
+            // Rotacao em andamento ou log apagado: recomeca quando voltar.
+            self.offset = 0;
+            self.file_id = None;
+            self.partial.clear();
+            return Vec::new();
+        };
+        let Ok(meta) = file.metadata() else {
+            return Vec::new();
+        };
+        let id = file_id(&meta);
+        let rotated = matches!((self.file_id, id), (Some(old), Some(new)) if old != new);
+        let truncated = meta.len() < self.offset;
+        if rotated || truncated {
+            self.offset = 0;
+            self.partial.clear();
+        }
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return Vec::new();
+        }
+        let mut bytes = Vec::new();
+        if file.read_to_end(&mut bytes).is_err() {
+            return Vec::new();
+        }
+        self.file_id = id;
+        self.offset += bytes.len() as u64;
+        if bytes.is_empty() {
+            return Vec::new();
+        }
+        let mut buffered = std::mem::take(&mut self.partial);
+        buffered.extend_from_slice(&bytes);
+        let (lines, partial) = split_complete_lines(&buffered);
+        self.partial = partial;
+        lines
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +311,113 @@ mod tests {
         assert_eq!(last2.len(), 2);
         assert!(last2[0].contains("connect device=dev-1"));
         assert!(last2[1].contains("open_shell ws=orbit session=s1"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn tail_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("orbit-srv-tail-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn append(path: &Path, text: &str) {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn tail_open_returns_last_lines_and_poll_only_new_ones() {
+        let dir = tail_dir("incremental");
+        let path = dir.join("access.log");
+        fs::write(&path, "um\ndois\ntres\n").unwrap();
+
+        let (initial, mut tail) = AccessLogTail::open(&path, 2);
+        assert_eq!(initial, ["dois", "tres"]);
+        assert!(tail.poll().is_empty());
+
+        append(&path, "quatro\n");
+        assert_eq!(tail.poll(), ["quatro"]);
+        assert!(tail.poll().is_empty());
+
+        // Linha ainda sem \n nao sai partida; completa na proxima leitura.
+        append(&path, "cin");
+        assert!(tail.poll().is_empty());
+        append(&path, "co\nseis\n");
+        assert_eq!(tail.poll(), ["cinco", "seis"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_open_with_zero_lines_starts_at_the_end() {
+        let dir = tail_dir("zero");
+        let path = dir.join("access.log");
+        fs::write(&path, "antiga\n").unwrap();
+
+        let (initial, mut tail) = AccessLogTail::open(&path, 0);
+        assert!(initial.is_empty());
+        append(&path, "nova\n");
+        assert_eq!(tail.poll(), ["nova"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_survives_truncation() {
+        let dir = tail_dir("truncate");
+        let path = dir.join("access.log");
+        fs::write(&path, "linha bem longa um\nlinha bem longa dois\n").unwrap();
+        let (_, mut tail) = AccessLogTail::open(&path, 50);
+
+        // copytruncate: mesmo arquivo, conteudo menor que o deslocamento.
+        fs::write(&path, "depois\n").unwrap();
+        assert_eq!(tail.poll(), ["depois"]);
+        append(&path, "seguinte\n");
+        assert_eq!(tail.poll(), ["seguinte"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_survives_rotation_and_missing_file() {
+        let dir = tail_dir("rotate");
+        let path = dir.join("access.log");
+        fs::write(&path, "antes da rotacao\n").unwrap();
+        let (_, mut tail) = AccessLogTail::open(&path, 50);
+
+        // Rotacao: renomeia e recria; so as linhas do arquivo novo saem,
+        // mesmo ele sendo maior que o deslocamento antigo.
+        fs::rename(&path, dir.join("access.log.1")).unwrap();
+        fs::write(&path, "arquivo novo um\narquivo novo dois\n").unwrap();
+        assert_eq!(tail.poll(), ["arquivo novo um", "arquivo novo dois"]);
+
+        // Janela sem arquivo: poll vazio, e a recriacao e lida do inicio.
+        fs::remove_file(&path).unwrap();
+        assert!(tail.poll().is_empty());
+        fs::write(&path, "recriado\n").unwrap();
+        assert_eq!(tail.poll(), ["recriado"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_open_missing_file_waits_for_creation() {
+        let dir = tail_dir("missing");
+        let path = dir.join("access.log");
+
+        let (initial, mut tail) = AccessLogTail::open(&path, 50);
+        assert!(initial.is_empty());
+        assert!(tail.poll().is_empty());
+
+        fs::write(&path, "primeira\n").unwrap();
+        assert_eq!(tail.poll(), ["primeira"]);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

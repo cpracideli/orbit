@@ -1312,6 +1312,12 @@ pub async fn run_server(
     #[cfg(unix)]
     let (ctrl_tx, mut ctrl_rx) =
         mpsc::unbounded_channel::<(ControlRequest, oneshot::Sender<ControlResponse>)>();
+    // Encerra os `log --follow` abertos no desligamento (as tarefas de
+    // conexao sao destacadas; abortar o ouvinte nao as alcanca).
+    #[cfg(unix)]
+    let (ctrl_stop_tx, ctrl_stop_rx) = tokio::sync::watch::channel(false);
+    #[cfg(unix)]
+    let access_log_path = core.access_log.path().to_path_buf();
 
     #[cfg(unix)]
     let control_task = tokio::spawn(async move {
@@ -1320,11 +1326,32 @@ pub async fn run_server(
                 break;
             };
             let tx = ctrl_tx.clone();
+            let stop_rx = ctrl_stop_rx.clone();
+            let log_path = access_log_path.clone();
             tokio::spawn(async move {
                 let (reader, mut writer) = stream.into_split();
                 let mut line = String::new();
                 let mut br = BufReader::new(reader);
                 if br.read_line(&mut line).await.is_err() || line.trim().is_empty() {
+                    return;
+                }
+                // `log --follow` nao passa pelo laco principal: a tarefa da
+                // conexao segue o access.log e transmite as linhas novas,
+                // sem bloquear os demais comandos de controle.
+                if let Ok(ControlRequest::Log {
+                    lines,
+                    follow: true,
+                }) = serde_json::from_str::<ControlRequest>(&line)
+                {
+                    crate::control::serve_log_follow(
+                        br.into_inner(),
+                        writer,
+                        &log_path,
+                        lines,
+                        crate::control::LOG_FOLLOW_POLL,
+                        stop_rx,
+                    )
+                    .await;
                     return;
                 }
                 let resp = match serde_json::from_str::<ControlRequest>(&line) {
@@ -1467,6 +1494,7 @@ pub async fn run_server(
     core.access_log.record("stop", "graceful_shutdown");
     #[cfg(unix)]
     {
+        let _ = ctrl_stop_tx.send(true);
         control_task.abort();
         let _ = std::fs::remove_file(&opts.socket_path);
     }
@@ -1575,8 +1603,12 @@ async fn handle_control_request(
             queue_waiting: core.queue.list.waiting_count(),
             queue_pause: core.queue.list.pause().map(|p| p.code().to_string()),
         },
-        ControlRequest::Log { lines } => ControlResponse::Log {
-            lines: core.access_log.tail(lines.clamp(1, 500)),
+        // `follow: true` e atendido na tarefa da conexao (serve_log_follow);
+        // aqui so chega a resposta unica.
+        ControlRequest::Log { lines, follow: _ } => ControlResponse::Log {
+            lines: core
+                .access_log
+                .tail(lines.min(crate::control::LOG_MAX_LINES)),
         },
     }
 }

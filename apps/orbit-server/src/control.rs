@@ -4,12 +4,16 @@
 //! execucao por este socket local (somente o mesmo usuario). Nenhuma porta TCP e aberta.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use orbit_remote_client::PairedDevice;
 use qrcode::{Color as QrColor, EcLevel, QrCode};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::watch;
+
+use crate::security::AccessLogTail;
 
 /// Requisicao enviada pelo CLI local para o daemon `orbit-server run`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,9 +21,20 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 pub enum ControlRequest {
     Pair,
     Devices,
-    Revoke { device_id: String },
+    Revoke {
+        device_id: String,
+    },
     Status,
-    Log { lines: usize },
+    Log {
+        lines: usize,
+        /// `log --follow`: depois das ultimas `lines`, o servidor mantem a
+        /// conexao aberta e envia uma resposta `Log` por lote de linhas
+        /// novas do `access.log`, ate o cliente desconectar ou o servidor
+        /// parar. Ausente (cliente antigo) vale `false`, resposta unica;
+        /// servidor antigo ignora o campo e responde uma vez so.
+        #[serde(default)]
+        follow: bool,
+    },
 }
 
 /// Resposta devolvida pelo daemon `orbit-server run` ao CLI local.
@@ -209,6 +224,59 @@ pub fn parse_status_args(args: &[String]) -> Result<StatusArgs, String> {
     Ok(parsed)
 }
 
+/// Linhas iniciais padrao do `log` (o servidor limita a 500).
+pub const LOG_DEFAULT_LINES: usize = 50;
+/// Teto de linhas iniciais do `log`, aplicado pelo servidor.
+pub const LOG_MAX_LINES: usize = 500;
+
+const LOG_USAGE: &str = "Uso: orbit-server log [--lines N] [--follow] [--socket PATH]";
+
+/// Argumentos aceitos depois de `orbit-server log`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogArgs {
+    pub lines: usize,
+    pub follow: bool,
+    pub socket_path: Option<PathBuf>,
+}
+
+/// Le os argumentos depois de `log`: `--lines N`, `--follow`/`-f` e
+/// `--socket PATH`, em qualquer ordem. Argumento desconhecido, `--lines`
+/// sem valor ou nao numerico e erro de uso (antes `--lines` invalido caia
+/// em 50 em silencio e um typo em `--follow` nao seguia nada).
+/// `--lines 0 --follow` mostra so as linhas novas.
+pub fn parse_log_args(args: &[String]) -> Result<LogArgs, String> {
+    let mut parsed = LogArgs {
+        lines: LOG_DEFAULT_LINES,
+        follow: false,
+        socket_path: None,
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--follow" | "-f" => parsed.follow = true,
+            "--lines" => {
+                let value = iter.next().ok_or_else(|| LOG_USAGE.to_string())?;
+                parsed.lines = value.parse::<usize>().map_err(|_| {
+                    format!("--lines espera um numero inteiro: {value}. {LOG_USAGE}")
+                })?;
+            }
+            "--socket" => {
+                let value = iter
+                    .next()
+                    .filter(|v| !v.starts_with("--"))
+                    .ok_or_else(|| LOG_USAGE.to_string())?;
+                parsed.socket_path = Some(PathBuf::from(value));
+            }
+            other => {
+                return Err(format!(
+                    "Argumento desconhecido para log: {other}. {LOG_USAGE}"
+                ));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
 /// Renderiza uma URL em QR code compacto de blocos Unicode (`▀`, `▄`, `█`, ` `) usando a crate
 /// `qrcode` ja presente no `Cargo.lock`.
 pub fn render_unicode_qr(text: &str) -> Result<String, String> {
@@ -287,6 +355,150 @@ pub async fn send_control(
     _req: ControlRequest,
 ) -> Result<ControlResponse, String> {
     Err("orbit-server e suportado apenas em Linux/Unix.".to_string())
+}
+
+/// Intervalo de leitura do `access.log` no `log --follow` (lado servidor).
+pub const LOG_FOLLOW_POLL: Duration = Duration::from_millis(250);
+
+/// Extrai as linhas de uma resposta do fluxo do `log --follow`. Resposta
+/// inesperada nao e despejada (poderia carregar codigo de pareamento).
+fn log_lines_from_response(line: &str) -> Result<Vec<String>, String> {
+    match serde_json::from_str::<ControlResponse>(line)
+        .map_err(|e| format!("Resposta invalida do servidor: {e}"))?
+    {
+        ControlResponse::Log { lines } => Ok(lines),
+        ControlResponse::Error { message } => Err(message),
+        _ => Err("Resposta inesperada do servidor.".to_string()),
+    }
+}
+
+/// `log --follow` (lado cliente): pede as ultimas `lines` linhas e imprime
+/// as novas conforme chegam pelo socket de controle, ate Ctrl-C (saida
+/// limpa, codigo 0), o servidor parar (conexao fechada depois da primeira
+/// resposta) ou o stdout fechar (ex.: `| head`). A metade de escrita fica
+/// aberta: e o fechamento dela que avisa o servidor que o cliente saiu.
+#[cfg(unix)]
+pub async fn follow_log(socket_path: &Path, lines: usize) -> Result<(), String> {
+    use std::io::Write as _;
+    use tokio::net::UnixStream;
+
+    let stream = UnixStream::connect(socket_path).await.map_err(|e| {
+        format!(
+            "Nao foi possivel conectar em {} ({e}). O `orbit-server run` esta rodando?",
+            socket_path.display()
+        )
+    })?;
+    let (reader, mut writer) = stream.into_split();
+    let mut request = serde_json::to_string(&ControlRequest::Log {
+        lines,
+        follow: true,
+    })
+    .map_err(|e| e.to_string())?;
+    request.push('\n');
+    writer
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|e| format!("Falha ao enviar comando: {e}"))?;
+
+    let mut br = BufReader::new(reader);
+    let mut received_any = false;
+    loop {
+        let mut buf = String::new();
+        let read = tokio::select! {
+            _ = tokio::signal::ctrl_c() => return Ok(()),
+            read = br.read_line(&mut buf) => read,
+        };
+        let read = read.map_err(|e| format!("Falha ao ler resposta do servidor: {e}"))?;
+        if read == 0 {
+            // Servidor parou (ou e antigo e respondeu uma vez so): fim limpo
+            // depois da primeira resposta; sem nenhuma, e erro.
+            return if received_any {
+                Ok(())
+            } else {
+                Err("Servidor encerrou a conexao sem responder.".to_string())
+            };
+        }
+        if buf.trim().is_empty() {
+            continue;
+        }
+        received_any = true;
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        for line in log_lines_from_response(&buf)? {
+            match writeln!(out, "{line}") {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+                Err(e) => return Err(format!("Falha ao escrever no stdout: {e}")),
+            }
+        }
+        match out.flush() {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(e) => return Err(format!("Falha ao escrever no stdout: {e}")),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub async fn follow_log(_socket_path: &Path, _lines: usize) -> Result<(), String> {
+    Err("orbit-server e suportado apenas em Linux/Unix.".to_string())
+}
+
+/// `log --follow` (lado servidor): envia as ultimas `lines` linhas do
+/// `access.log` em `log_path` e depois um lote por leitura incremental
+/// (`AccessLogTail`, com rotacao/truncamento), ate o cliente desconectar
+/// (EOF na metade de leitura), a escrita falhar ou `stop` virar `true`
+/// (desligamento do servidor). Roda na tarefa da conexao, fora do laco
+/// principal, entao nao bloqueia os demais comandos de controle.
+pub async fn serve_log_follow<R, W>(
+    mut reader: R,
+    mut writer: W,
+    log_path: &Path,
+    lines: usize,
+    poll_interval: Duration,
+    mut stop: watch::Receiver<bool>,
+) where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    async fn send<W: AsyncWrite + Unpin>(writer: &mut W, lines: Vec<String>) -> bool {
+        let Ok(mut out) = serde_json::to_string(&ControlResponse::Log { lines }) else {
+            return false;
+        };
+        out.push('\n');
+        writer.write_all(out.as_bytes()).await.is_ok() && writer.flush().await.is_ok()
+    }
+
+    let (initial, mut tail) = AccessLogTail::open(log_path, lines.min(LOG_MAX_LINES));
+    if !send(&mut writer, initial).await {
+        return;
+    }
+    let mut probe = [0u8; 64];
+    loop {
+        tokio::select! {
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    // Ultimo lote (ex.: a linha `stop` do desligamento).
+                    let new_lines = tail.poll();
+                    if !new_lines.is_empty() {
+                        send(&mut writer, new_lines).await;
+                    }
+                    return;
+                }
+            }
+            _ = reader.read(&mut probe) => {
+                // Cliente saiu (Ctrl-C fecha o socket) ou mandou algo fora
+                // do protocolo: encerra o acompanhamento.
+                return;
+            }
+            _ = tokio::time::sleep(poll_interval) => {
+                let new_lines = tail.poll();
+                if !new_lines.is_empty() && !send(&mut writer, new_lines).await {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Abre o socket Unix de controle em `socket_path` com permissao `0600` (apenas o mesmo usuario).
@@ -488,6 +700,145 @@ mod tests {
         assert_eq!(keys, ["error", "schema_version"]);
         assert_eq!(value["schema_version"], STATUS_JSON_SCHEMA_VERSION);
         assert_eq!(value["error"], "sem servidor");
+    }
+
+    #[test]
+    fn parses_log_args() {
+        assert_eq!(
+            parse_log_args(&args(&[])).unwrap(),
+            LogArgs {
+                lines: LOG_DEFAULT_LINES,
+                follow: false,
+                socket_path: None
+            }
+        );
+        for parts in [
+            vec!["--lines", "10", "--follow"],
+            vec!["-f", "--lines", "10"],
+            vec!["--follow", "--socket", "/tmp/orbit.sock", "--lines", "10"],
+        ] {
+            let parsed = parse_log_args(&args(&parts)).unwrap();
+            assert_eq!(parsed.lines, 10);
+            assert!(parsed.follow);
+        }
+        assert_eq!(
+            parse_log_args(&args(&["--socket", "/tmp/orbit.sock"]))
+                .unwrap()
+                .socket_path,
+            Some(PathBuf::from("/tmp/orbit.sock"))
+        );
+        // --lines 0 --follow: so linhas novas.
+        assert_eq!(
+            parse_log_args(&args(&["--lines", "0", "-f"]))
+                .unwrap()
+                .lines,
+            0
+        );
+        // Erro de uso em vez de fallback silencioso.
+        assert!(parse_log_args(&args(&["--folow"])).is_err());
+        assert!(parse_log_args(&args(&["--lines"])).is_err());
+        assert!(parse_log_args(&args(&["--lines", "abc"])).is_err());
+        assert!(parse_log_args(&args(&["--lines", "-5"])).is_err());
+        assert!(parse_log_args(&args(&["--lines", "--follow"])).is_err());
+        assert!(parse_log_args(&args(&["--socket"])).is_err());
+        assert!(parse_log_args(&args(&["--socket", "--follow"])).is_err());
+    }
+
+    #[test]
+    fn log_request_follow_is_backward_compatible() {
+        // Cliente antigo (sem o campo) continua valido no servidor novo.
+        let old: ControlRequest = serde_json::from_str(r#"{"cmd":"log","lines":10}"#).unwrap();
+        assert!(matches!(
+            old,
+            ControlRequest::Log {
+                lines: 10,
+                follow: false
+            }
+        ));
+        let new = serde_json::to_string(&ControlRequest::Log {
+            lines: 10,
+            follow: true,
+        })
+        .unwrap();
+        assert!(new.contains(r#""follow":true"#), "{new}");
+    }
+
+    #[test]
+    fn log_follow_response_lines_are_extracted_without_dumping_others() {
+        assert_eq!(
+            log_lines_from_response(r#"{"type":"log","lines":["a","b"]}"#).unwrap(),
+            ["a", "b"]
+        );
+        assert_eq!(
+            log_lines_from_response(r#"{"type":"error","message":"falhou"}"#).unwrap_err(),
+            "falhou"
+        );
+        // Resposta inesperada (ex.: pareamento) nao e ecoada.
+        let err = log_lines_from_response(
+            r#"{"type":"pair","code":"AB12","pairing_url":"https://x","expires_at":"2026-12-25T00:00:00Z"}"#,
+        )
+        .unwrap_err();
+        assert!(!err.contains("AB12"), "{err}");
+        assert!(log_lines_from_response("nao e json").is_err());
+    }
+
+    #[tokio::test]
+    async fn serve_log_follow_streams_initial_then_new_lines_until_disconnect() {
+        use std::io::Write as _;
+
+        let dir = std::env::temp_dir().join(format!("orbit-srv-follow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("access.log");
+        std::fs::write(&path, "um\ndois\n").unwrap();
+
+        let (client, server) = tokio::io::duplex(4096);
+        let (server_reader, server_writer) = tokio::io::split(server);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let serve_path = path.clone();
+        let task = tokio::spawn(async move {
+            serve_log_follow(
+                server_reader,
+                server_writer,
+                &serve_path,
+                1,
+                Duration::from_millis(10),
+                stop_rx,
+            )
+            .await;
+        });
+
+        let (client_reader, _client_writer) = tokio::io::split(client);
+        let mut lines = BufReader::new(client_reader).lines();
+        let initial = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(log_lines_from_response(&initial).unwrap(), ["dois"]);
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "tres").unwrap();
+        drop(file);
+        let next = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(log_lines_from_response(&next).unwrap(), ["tres"]);
+
+        // Cliente desconecta (Ctrl-C): a tarefa do servidor encerra.
+        drop(lines);
+        drop(_client_writer);
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(stop_tx);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

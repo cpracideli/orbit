@@ -203,9 +203,24 @@ sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-serv
 # Ver log de acessos
 sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server log --lines 50
 
+# Seguir o log de acessos ao vivo (Ctrl-C para sair)
+sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server log --lines 50 --follow
+
 # Validar o config.toml sem iniciar nem reiniciar o servidor (exit 0/1/2)
 sudo -u orbit orbit-server check-config --config /etc/orbit-server/config.toml
 ```
+
+O `orbit-server log` mostra as últimas linhas do log de acessos
+(`access.log`, padrão 50, máximo 500; `--lines 0` mostra nenhuma). Com
+`--follow` (ou `-f`), depois dessas linhas ele segue imprimindo as novas
+conforme acontecem — pareamento, conexão, abertura de sessão — pelo socket
+de controle, sem precisar saber onde fica o diretório de estado. Ctrl-C sai
+limpo; se o servidor parar, o comando termina depois da última linha.
+Rotação ou truncamento do `access.log` durante o acompanhamento são
+tratados (a leitura recomeça no arquivo novo). Argumento desconhecido ou
+`--lines` sem número é erro de uso (exit 2). Este é o log de **acessos**;
+as mensagens do próprio serviço (conexão com o relay, avisos) ficam no
+journal do systemd: `sudo journalctl -u orbit-server -f`.
 
 Para scripts, `orbit-server status --json` emite um único objeto JSON
 (`schema_version: 1`) com os mesmos dados do status em texto — `server_name`,
