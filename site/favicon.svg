@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1c1f2e"/>
+      <stop offset="100%" stop-color="#0d0e14"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="44" y1="168" x2="212" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6355e8"/>
+      <stop offset="55%" stop-color="#8b7cf6"/>
+      <stop offset="100%" stop-color="#c4b5fd"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7c6df2" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#7c6df2" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#bg)" stroke="#383c54" stroke-width="4"/>
+  <circle cx="128" cy="128" r="78" fill="url(#glow)"/>
+  <ellipse cx="128" cy="128" rx="80" ry="34" transform="rotate(-28 128 128)" stroke="url(#ring)" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="128" cy="128" r="26" fill="#eceef4"/>
+  <circle cx="192" cy="94" r="13" fill="#a78bfa" stroke="#0d0e14" stroke-width="4"/>
+</svg>
