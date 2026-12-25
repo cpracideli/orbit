@@ -211,6 +211,7 @@ html:not(.js) .tablist { display: none; }
 @media (max-width: 62rem) {
   .hero-text { grid-template-columns: 1fr; }
   .kbtn kbd { display: none; }
+  .top, .top-links { gap: 1rem; }
   .hero-side p { max-width: 52ch; }
   .flow-grid, .more, .faq-grid { grid-template-columns: 1fr; }
   .flow-text p { max-width: 60ch; }
