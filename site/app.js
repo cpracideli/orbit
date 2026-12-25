@@ -54,7 +54,7 @@
       if (!shown++) canvas.classList.add("is-ready");
       const w = stage.clientWidth, h = canvas.clientHeight, open = clamp((now - .44) / .03) * clamp((.86 - now) / .03);
       scene.labels.forEach((l, i) => {
-        const x = l.x * w, y = (l.y + l.r) * h + 12, half = tags[i].offsetWidth / 2, inside = x > half + 8 && x < w - half - 8 && y < h - 50;
+        const x = l.x * w, y = l.far ? (l.y - l.r) * h - tags[i].offsetHeight - 10 : (l.y + l.r) * h + (i === 0 ? 12 + alert[0] * l.r * h * .6 : 12), half = tags[i].offsetWidth / 2, inside = x > half + 8 && x < w - half - 8 && y < h - 50;
         tags[i].style.opacity = inside ? l.on * open : 0;
         tags[i].style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translateX(-50%)`;
       });

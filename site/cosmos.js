@@ -22,8 +22,8 @@
   // color a/b: surface; kind 0 rock, 1 banded gas, 2 ice; ring: inner/outer
   const PLANETS = [
     { r: .54, orbit: 3.7, a: .62, spin: 1.1, a1: [.86, .38, .2], a2: [.32, .1, .06], air: [1, .55, .32], kind: 0, ring: [0, 0] },
-    { r: .5, orbit: 5.3, a: 3.05, spin: .8, a1: [.75, .86, .84], a2: [.12, .34, .36], air: [.5, .95, .9], kind: 2, ring: [0, 0] },
-    { r: .86, orbit: 7.3, a: 4.5, spin: .55, a1: [.36, .55, 1], a2: [.1, .16, .55], air: [.4, .6, 1], kind: 1, ring: [0, 0] },
+    { r: .5, orbit: 5.3, a: 4.25, spin: .8, a1: [.75, .86, .84], a2: [.12, .34, .36], air: [.5, .95, .9], kind: 2, ring: [0, 0] },
+    { r: .86, orbit: 7.3, a: 5.95, spin: .55, a1: [.36, .55, 1], a2: [.1, .16, .55], air: [.4, .6, 1], kind: 1, ring: [0, 0] },
     { r: .68, orbit: 9.6, a: 2.02, spin: .42, a1: [.84, .72, .95], a2: [.42, .27, .62], air: [.75, .6, 1], kind: 1, ring: [1.45, 2.3] },
   ];
 
@@ -34,14 +34,14 @@
     [.1, ln(5000), .62, .66, .36, .04, .12, -.4, 0],
     [.21, ln(2900), .95, .78, .3, 0, 0, .3, 0],
     [.33, ln(2100), 1.2, .7, .3, 0, 0, .3, 0],
-    [.47, ln(27), 1.75, .5, .3, 0, 0, .36, 0],
-    [.57, ln(24), 1.95, .46, .3, 0, 0, .36, 0],
-    [.66, ln(9), 2.2, .3, .3, 0, 0, .34, .72],
-    [.7, ln(8.4), 2.25, .29, .3, 0, 0, .34, .72],
-    [.77, ln(21), 2.5, .42, .3, 0, 0, .36, 0],
-    [.82, ln(20), 2.6, .42, .3, 0, 0, .36, 0],
-    [.93, ln(1), 2.9, .1, 0, -1.02, 0, -.85, 1],
-    [1, ln(.94), 2.96, .1, 0, -1.12, 0, -.92, 1],
+    [.47, ln(26), 1.75, .5, .43, 0, 0, .36, 0],
+    [.57, ln(24), 1.95, .46, .43, 0, 0, .36, 0],
+    [.66, ln(10.5), 2.2, .3, .46, 0, 0, .34, .72],
+    [.7, ln(10), 2.25, .29, .46, 0, 0, .34, .72],
+    [.77, ln(24), 2.5, .42, .43, 0, 0, .36, 0],
+    [.82, ln(23.5), 2.6, .42, .43, 0, 0, .36, 0],
+    [.93, ln(1), 2.9, .1, 0, -.8, 0, -.5, 1],
+    [1, ln(.94), 2.96, .1, 0, -.92, 0, -.58, 1],
   ];
   const camAt = (p) => {
     let i = 0; while (i < KEYS.length - 2 && p > KEYS[i + 1][0]) i++;
@@ -82,7 +82,7 @@ vec4 proj(vec3 v){float x=dot(v,R),y=dot(v,U),z=dot(v,F);return vec4(x*P.x+P.z*z
     // faint nebula behind everything
     neb: [TRI, HEAD + NOISE + `in vec2 uv;out vec4 o;void main(){vec3 p=vec3(uv*vec2(5.,3.2),2.);float w=fbm(p+3.*fbm(p*.7,4),6);
  float m=smoothstep(.42,.85,w);vec3 c=mix(vec3(.05,.12,.3),vec3(.2,.1,.27),fbm(p*.6+8.,3)*1.5-.3)*m;o=vec4(c,1);}`],
-    back: [TRI, HEAD + `in vec2 uv;out vec4 o;uniform sampler2D t;uniform vec4 k;void main(){vec2 q=(uv-.5)*k.z+.5+k.xy;o=vec4(texture(t,q).rgb*k.w+vec3(.0016,.0022,.0055),1);}`],
+    back: [TRI, HEAD + `in vec2 uv;out vec4 o;uniform sampler2D t;uniform vec4 k;uniform float a;void main(){vec2 q=(uv-.5)*k.z*vec2(min(a,1.5)/1.5,min(1.,1.5/a))+.5+k.xy;o=vec4(texture(t,q).rgb*k.w+vec3(.0016,.0022,.0055),1);}`],
     // endless zoom star field; kind>.5 draws small distant galaxies
     star: [HEAD + CAM + `layout(location=0) in vec4 a;layout(location=1) in vec4 b;uniform float L,px,gal,D;out vec3 c;out vec4 v;
 void main(){float t=fract(a.w+L*.5);float s=exp2(t*7.-2.);vec3 w=a.xyz*s*D+F*D*0.;vec4 q=proj(w);
@@ -123,7 +123,7 @@ void main(){vec2 n=uv*2.-1.;vec3 d=normalize(F+R*(n.x-P.z)/P.x+U*(n.y-P.w)/P.y);
   float nl=dot(nn,Ls),sl=dot(s,Ls);float day=max(nl,0.)*smoothstep(-.12,.2,sl);float mu=max(dot(s,-d),0.);
   c=k*k*(day*3.1+.012);vec3 hv=normalize(Ls-d);c+=spec*pow(max(dot(s,hv),0.),40.)*vec3(1.,.9,.75)*day*2.;
   float fr=pow(1.-mu,3.2);c+=Air*fr*smoothstep(-.35,.5,sl)*1.35;c=mix(c,c+Air*.1*smoothstep(-.2,.6,sl),.7);
-  if(kind<.5){float v=fbm(q*7.+3.,4);float ci=smoothstep(.55,.72,v)*smoothstep(.55,.9,vn(q*330.))*smoothstep(.42,.7,vn(q*80.));c+=ci*vec3(1.1,.55,.2)*smoothstep(.05,-.2,sl)*.9*near*mu;}
+  if(kind<.5){float v=fbm(q*7.+3.,4);float ci=smoothstep(.55,.72,v)*smoothstep(.55,.9,vn(q*330.))*smoothstep(.42,.7,vn(q*80.));c+=ci*vec3(.6,.3,.11)*smoothstep(.05,-.2,sl)*.9*near*mu;}
   if(ring.y>0.){float tt=dot(-s*rad,N)/dot(Ls,N);if(tt>0.){float rr=length(s*rad+Ls*tt)/rad;c*=1.-.6*smoothstep(ring.x,ring.x+.1,rr)*smoothstep(ring.y,ring.y-.1,rr);}}
   al=cov;c*=cov;}
  if(b>0.){float e=max(m-rad,0.)/rad;vec3 g=normalize(d*b-C);float lit=smoothstep(-.45,.75,dot(g,Ls));float back=pow(max(dot(d,Ls),0.),6.);
@@ -250,7 +250,7 @@ void main(){vec2 n=uv*2.-1.;vec3 d=normalize(F+R*(n.x-P.z)/P.x+U*(n.y-P.w)/P.y);
       let dir = [Math.cos(pitch) * Math.cos(yaw), Math.sin(pitch), Math.cos(pitch) * Math.sin(yaw)];
       if (near > 0) { // come round behind the planet, with the Sun rising over its edge
         const n = V.norm(hero), side = [-n[2], 0, n[0]];
-        const land = V.norm(V.add(V.add(n, side, .16), [0, 1, 0], .4));
+        const land = V.norm(V.add(V.add(n, side, .2), [0, 1, 0], .7));
         const visit = V.norm(V.add(V.add(V.mix([0, 0, 0], n, .25), side, 1), [0, 1, 0], .38));
         dir = V.norm(V.mix(dir, V.mix(visit, land, smooth(.8, .94, p)), smooth(0, .72, near)));
       }
@@ -261,7 +261,7 @@ void main(){vec2 n=uv*2.-1.;vec3 d=normalize(F+R*(n.x-P.z)/P.x+U*(n.y-P.w)/P.y);
       const L = -Math.log2(D);
 
       gl.disable(gl.BLEND); into(scene);
-      tex(nebTex); use("back", { t: 0, k: [yaw * .05, pitch * .06, .62 + .22 * smooth(0, 9, k[1]), .15], }); full();
+      tex(nebTex); use("back", { t: 0, a: asp, k: [yaw * .05, pitch * .06, .62 + .22 * smooth(0, 9, k[1]), .15], }); full();
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
       use("star", { ...base, L: L / 3.5, px, D, gal: smooth(6.4, 7.6, k[1]) });
@@ -321,7 +321,7 @@ void main(){vec2 n=uv*2.-1.;vec3 d=normalize(F+R*(n.x-P.z)/P.x+U*(n.y-P.w)/P.y);
         const c = V.sub(q, cam), [x, y, z] = toScreen(c);
         // hidden while the planet is behind the Sun
         const d = V.norm(c), b = V.dot(origin, d), behind = b > 0 && b < V.len(c) && V.len(V.sub(origin, d.map((v) => v * b))) < 1.2;
-        return { x, y: 1 - y, r: PLANETS[i].r / Math.max(z, .01) * f * .5, on: z > 0 && !behind ? smooth(.9, 1, sys) : 0 };
+        return { x, y: 1 - y, r: PLANETS[i].r * (PLANETS[i].ring[1] ? 1.5 : 1) / Math.max(z, .01) * f * .5, far: V.len(c) > V.len(origin) + 1, on: z > 0 && !behind ? smooth(.9, 1, sys) : 0 };
       });
 
       gl.disable(gl.BLEND);
