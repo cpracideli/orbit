@@ -336,7 +336,7 @@ Shortcuts can be changed in Settings > Shortcuts, which warns about conflicts.
 
 - **Editor cursor placement**: Iced 0.13 cannot position the cursor by absolute offset, so find and path navigation scroll to any line but only place the cursor within the first 4,000 lines; beyond that the target line is highlighted in the gutter.
 - **Links in the editor**: Iced's `text_editor` cannot underline inline alongside syntax highlighting; `Ctrl+click` at the cursor still opens links. Underlines appear in the terminal.
-- **Integrated browser**: on Windows (WebView2) and Linux (WebKitGTK) it is a dedicated window rather than an embedded view; macOS uses the OS default browser. Linux builds need `libwebkit2gtk-4.1-dev` and `libgtk-3-dev`.
+- **Integrated browser**: on Linux (WebKitGTK) it is a dedicated window rather than an embedded view; macOS uses the OS default browser. Linux builds need `libwebkit2gtk-4.1-dev` and `libgtk-3-dev`.
 - **Notes**: `[[note#section]]` shows a section indicator instead of scrolling to the heading, and vaults refresh on open, save, or manual refresh rather than through a file watcher.
 - **Auto-update**: in-app install covers Windows and the Linux AppImage/binary and only installs a download whose SHA-256 matches both GitHub's release asset digest and a GPG-verified `SHA256SUMS` (`SHA256SUMS.asc`); Linux system-package installs (such as `/usr/bin/orbit` or read-only folders) skip the download and either copy `sudo dnf upgrade --refresh orbit` (when the dnf repo is configured) or open the release page.
 - **Window opacity**: on Windows it applies to the whole window, text included; on Linux it needs a window compositor.
