@@ -8,6 +8,9 @@ GitHub (*private vulnerability reporting*): na aba **Security** deste
 repositório, escolha **Report a vulnerability**, ou acesse
 <https://github.com/cpracideli/orbit/security/advisories/new>.
 
+Se o botão não aparecer ou o link não abrir, abra uma issue pedindo apenas um
+contato privado, sem nenhum detalhe da falha.
+
 No relatório, inclua o que ajudar a reproduzir e a medir o impacto:
 
 - descrição da falha e do impacto esperado;
