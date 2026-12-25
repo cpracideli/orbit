@@ -185,7 +185,7 @@
     const label = () => {
       const paused = clip.held;
       el.classList.toggle("is-paused", paused);
-      button.setAttribute("aria-label", `${paused ? "Tocar" : "Pausar"} vídeo: ${name}`);
+      button.setAttribute("aria-label", `${paused ? "Play" : "Pause"} video: ${name}`);
     };
     clip.sync = () => {
       if (clip.seen && !clip.held && !document.hidden) {
@@ -252,32 +252,32 @@
   const os = phone ? "" : /Windows/i.test(ua) ? "windows" : /Linux|X11/i.test(ua) ? "linux" : "";
   if (os) {
     const a = $("[data-os-link]"), b = $("[data-os-other]");
-    a.textContent = os === "windows" ? "Baixar para Windows" : "Baixar para Linux";
+    a.textContent = os === "windows" ? "Download for Windows" : "Download for Linux";
     a.href = rel + (os === "windows" ? "orbit-windows-x86_64-setup.exe" : "orbit-linux-x86_64.AppImage");
-    b.textContent = os === "windows" ? "Outros formatos e Linux" : "Outros formatos e Windows";
+    b.textContent = os === "windows" ? "Other formats and Linux" : "Other formats and Windows";
   }
 
   $$("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
     const code = $("code", b.parentElement);
-    try { await navigator.clipboard.writeText(code.textContent); b.textContent = "Copiado"; }
-    catch { getSelection().selectAllChildren(code); b.textContent = "Selecionado"; }
-    setTimeout(() => { b.textContent = "Copiar"; }, 1800);
+    try { await navigator.clipboard.writeText(code.textContent); b.textContent = "Copied"; }
+    catch { getSelection().selectAllChildren(code); b.textContent = "Selected"; }
+    setTimeout(() => { b.textContent = "Copy"; }, 1800);
   }));
 
   /* ---------- paleta ---------- */
   const gh = "https://github.com/cpracideli/orbit";
   const items = [
-    ["Baixar para Windows", "Instalador", rel + "orbit-windows-x86_64-setup.exe", "download exe"],
-    ["Baixar para Linux", "AppImage", rel + "orbit-linux-x86_64.AppImage", "download"],
-    ["Todos os formatos", "Baixar", "#baixar", "deb rpm portátil portatil binário binario"],
-    ["Agentes e seus estados", "Seção", "#agentes", "claude codex gemini antigravity"],
-    ["Terminal, Git, editor e temas", "Seção", "#janela", "recursos blocos paleta"],
-    ["Orbit no celular", "Seção", "#celular", "remoto qr relay iphone android"],
-    ["Perguntas", "Seção", "#perguntas", "faq preço grátis macos"],
-    ["Código no GitHub", "Link", gh, "fonte repositório"],
-    ["Notas das versões", "Link", gh + "/releases", "novidades changelog"],
-    ["Documentação", "Link", gh + "/blob/main/docs/README.md", "docs ajuda"],
-    ["Política de privacidade", "Link", gh + "/blob/main/PRIVACY.md", "dados telemetria"],
+    ["Download for Windows", "Installer", rel + "orbit-windows-x86_64-setup.exe", "get install exe setup"],
+    ["Download for Linux", "AppImage", rel + "orbit-linux-x86_64.AppImage", "get install"],
+    ["All formats", "Download", "#download", "deb rpm portable binary fedora ubuntu debian"],
+    ["Agents and their states", "Section", "#agents", "claude codex gemini antigravity"],
+    ["Terminal, Git, editor and themes", "Section", "#features", "features blocks palette"],
+    ["Orbit on your phone", "Section", "#phone", "remote mobile qr relay iphone android"],
+    ["Questions", "Section", "#faq", "faq price free cost macos"],
+    ["Code on GitHub", "Link", gh, "source repository"],
+    ["Release notes", "Link", gh + "/releases", "what's new changelog versions"],
+    ["Documentation", "Link", gh + "/blob/main/docs/README.md", "docs help"],
+    ["Privacy policy", "Link", gh + "/blob/main/PRIVACY.md", "data telemetry"],
   ];
   const box = $("#palette"), input = $("input", box), list = $("ul", box), note = $("p", box);
   const plain = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -291,7 +291,7 @@
       li.addEventListener("pointermove", () => { if (at !== i) { at = i; mark(); } });
       return li;
     }));
-    note.textContent = hits.length ? "" : "Nada com esse nome. Tente “baixar” ou “celular”.";
+    note.textContent = hits.length ? "" : "Nothing by that name. Try “download” or “phone”.";
     mark();
   };
   const mark = () => {
