@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.93.0] - 2026-12-24
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
 ### Changed
 - Celular: mensagens do agente na visão Conversa passam a renderizar listas numeradas, tabelas (com rolagem horizontal própria) e links `http`/`https` de forma segura.
 
