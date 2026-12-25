@@ -597,13 +597,22 @@
     .note-h2 { margin: 14px 0 8px; font-size: 15.5px; font-weight: 650; color: var(--fg); }
     .note-h3 { margin: 12px 0 6px; font-size: 14px; font-weight: 600; color: var(--fg-2); }
     .note-p { margin: 0 0 10px; font-size: 14px; line-height: 1.6; color: var(--fg-2); overflow-wrap: anywhere; }
-    .note-list { margin: 0 0 10px; padding-left: 18px; color: var(--fg-2); font-size: 14px; line-height: 1.55; }
+    .note-list { margin: 0 0 10px; padding-left: 18px; color: var(--fg-2); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+    ol.note-list { padding-left: 22px; }
     .note-list li { margin-bottom: 4px; }
     .note-task { list-style: none; margin-left: -18px; display: flex; gap: 8px; align-items: baseline; }
     .note-task.done { color: var(--fg-3); text-decoration: line-through; }
     .note-chk { color: var(--accent); font: 600 12px var(--font-mono); flex: none; }
     .note-code { padding: 1px 5px; border-radius: 5px; background: var(--raised); font: 400 12.5px var(--font-mono); color: var(--fg); }
+    .note-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
     .note-pre { margin: 8px 0 12px; padding: 10px 12px; border-radius: 9px; background: var(--chrome); border: 1px solid var(--line); overflow-x: auto; font: 400 12.5px/1.55 var(--font-mono); color: var(--fg-2); }
+    .note-table-wrap { margin: 8px 0 12px; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 9px; border: 1px solid var(--line); background: var(--chrome); }
+    .note-table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.45; color: var(--fg); }
+    .note-table th, .note-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    .note-table th { font-weight: 600; color: var(--fg-2); background: var(--surface); white-space: nowrap; }
+    .note-table tbody tr:last-child td { border-bottom: 0; }
+    .note-table .align-center { text-align: center; }
+    .note-table .align-right { text-align: right; }
     .note-wiki { padding: 1px 6px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 500; }
     .note-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
     .note-tag { padding: 1px 6px; border-radius: 5px; background: var(--raised); color: var(--fg-3); font-size: 11px; }
@@ -715,7 +724,7 @@
     .terminal-output.chat { padding: 16px 16px 20px; font: 400 15px/1.5 var(--font-ui); color: var(--fg); white-space: normal; }
     .chat-me { width: fit-content; max-width: 85%; margin: 4px 0 16px auto; padding: 9px 13px; border-radius: 16px 16px 4px 16px; background: var(--accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
     .chat-me.pending { opacity: .6; }
-    .chat-agent { margin-bottom: 16px; }
+    .chat-agent { margin-bottom: 16px; min-width: 0; }
     .chat-agent > :last-child { margin-bottom: 0; }
     .chat-agent .note-p, .chat-agent .note-list { font-size: 15px; line-height: 1.5; color: var(--fg); }
     .chat-did { width: 100%; min-height: 24px; margin: 0 0 8px; padding: 0; display: flex; align-items: center; gap: 6px; text-align: left; color: var(--fg-3); font-size: 13px; line-height: 1.5; }

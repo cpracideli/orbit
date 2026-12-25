@@ -86,6 +86,11 @@ test("a sent message shows once, before and after the history has it", () => {
   chat.sent("veja\na foto", 0);
   answer("e", [user("ok"), user("veja a foto /tmp/foto.jpg")]);
   assert.equal(chat.pending.length, 0);
+  // `/clear` did not come, but what was sent after it did.
+  chat.sent("/clear", 0);
+  chat.sent("outra conversa", 0);
+  answer("f", [user("outra conversa")]);
+  assert.equal(chat.pending.length, 0);
   // `/model` is never in the history; a message in the agent's queue is, later.
   chat.sent("/model", 0);
   assert.equal(chat.dropStale(true, 60000), false);

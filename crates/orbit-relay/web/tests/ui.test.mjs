@@ -440,6 +440,25 @@ test("usage formatters and note markdown renderer escape HTML and render wikilin
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /<pre class="note-pre">let a = 1;<\/pre>/);
+
+  const rich = renderNoteMarkdown([
+    "1. Primeiro passo com [Orbit](https://github.com/cpracideli/orbit?tab=1&x=2)",
+    "2. Segundo com https://example.com/docs. e <https://example.com/a?x=1&y=2>",
+    "3. Perigoso [xss](javascript:alert(1)) e [data](data:text/html,hi) e `[code](https://example.com)`",
+    "",
+    "| Arquivo | Status | Linhas |",
+    "| --- | :---: | ---: |",
+    "| `chat.js` | **OK** | 12 |",
+    "| <img onerror=x> | [PR](https://example.com/pr/1) | 4 |",
+  ].join("\n"));
+  assert.match(rich, /<ol class="note-list"><li>Primeiro passo com <a class="note-link" href="https:\/\/github\.com\/cpracideli\/orbit\?tab=1&amp;x=2" target="_blank" rel="noopener noreferrer">Orbit<\/a><\/li>/);
+  assert.match(rich, /<li>Segundo com <a class="note-link" href="https:\/\/example\.com\/docs" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/docs<\/a>\. e &lt;<a class="note-link" href="https:\/\/example\.com\/a\?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/a\?x=1&amp;y=2<\/a>&gt;<\/li>/);
+  assert.doesNotMatch(rich, /href="javascript:|href="data:|<img/);
+  assert.match(rich, /Perigoso \[xss\]\(javascript:alert\(1\)\) e \[data\]\(data:text\/html,hi\)/);
+  assert.match(rich, /<code class="note-code">\[code\]\(https:\/\/example\.com\)<\/code>/);
+  assert.match(rich, /<div class="note-table-wrap"><table class="note-table"><thead><tr><th>Arquivo<\/th><th class="align-center">Status<\/th><th class="align-right">Linhas<\/th><\/tr><\/thead>/);
+  assert.match(rich, /<td class="align-center"><strong>OK<\/strong><\/td><td class="align-right">12<\/td>/);
+  assert.match(rich, /&lt;img onerror=x&gt;/);
 });
 
 test("wide layout starts at 900px and capabilities gate v2 controls", () => {
