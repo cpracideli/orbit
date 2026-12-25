@@ -32,6 +32,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      # Tag v* so vira release se bater com a versao do Cargo.toml e tiver
+      # secao no CHANGELOG.md: tag errada falha aqui e o job release nem comeca.
+      - name: Check tag matches Cargo.toml and CHANGELOG
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: bash packaging/check-release-version.sh "$GITHUB_REF_NAME"
+
+      - name: Test the release version check
+        run: bash packaging/check-release-version.test.sh
+
       # Rapido e sem dependencias: roda antes de instalar qualquer coisa.
       - name: Lint Dockerfiles with hadolint
         uses: hadolint/hadolint-action@v3.5.0
