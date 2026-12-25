@@ -6,16 +6,18 @@
 //! - `orbit-server devices [--socket PATH]`
 //! - `orbit-server revoke <device_id> [--socket PATH]`
 //! - `orbit-server status [--json] [--socket PATH]`
+//! - `orbit-server check-config [--config PATH]`
 //! - `orbit-server log [--lines N] [--socket PATH]`
 
 use std::path::PathBuf;
 
 use orbit_server::config::{
-    default_config_path, default_socket_path, default_state_dir, ServerConfig,
+    check_config, default_config_path, default_socket_path, default_state_dir,
+    parse_check_config_args, ServerConfig,
 };
 use orbit_server::control::{
-    parse_status_args, render_unicode_qr, send_control, status_error_json, ControlRequest,
-    ControlResponse, StatusReport,
+    parse_status_args, render_unicode_qr, sanitize_relay_url, send_control, status_error_json,
+    ControlRequest, ControlResponse, StatusReport,
 };
 use orbit_server::server::{run_server, wait_for_shutdown_signal, RunOptions};
 use tokio::sync::oneshot;
@@ -31,6 +33,7 @@ USO:
   orbit-server devices [--socket PATH]
   orbit-server revoke <device_id> [--socket PATH]
   orbit-server status [--json] [--socket PATH]
+  orbit-server check-config [--config PATH]
   orbit-server log [--lines N] [--socket PATH]
   orbit-server --version | --help
 
@@ -263,6 +266,51 @@ async fn main() {
                 }
             }
         },
+        "check-config" => {
+            // Valida o config.toml sem iniciar o servidor: nao abre socket,
+            // nao conecta no relay e nao cria diretorio nenhum. Exit codes:
+            // 0 valido (avisos nao reprovam), 1 invalido, 2 erro de uso.
+            let check_args = match parse_check_config_args(&args[1..]) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    eprintln!("orbit-server: {e}");
+                    std::process::exit(2);
+                }
+            };
+            let config_path = check_args.config_path.unwrap_or_else(default_config_path);
+            match check_config(&config_path) {
+                Ok(report) => {
+                    println!("Configuracao valida: {}", report.config_path.display());
+                    println!("Servidor:     {}", report.server_name);
+                    // Sanitizada: um token embutido por engano na relay_url
+                    // nao pode aparecer na saida.
+                    println!("Relay:        {}", sanitize_relay_url(&report.relay_url));
+                    println!("allowed_roots ({}):", report.allowed_roots.len());
+                    for root in &report.allowed_roots {
+                        println!("  ok {}", root.display());
+                    }
+                    println!(
+                        "Workspaces:   {}    Vaults: {}",
+                        report.workspaces, report.vaults
+                    );
+                    for warning in &report.warnings {
+                        eprintln!("aviso: {warning}");
+                    }
+                    Ok(())
+                }
+                Err(problems) => {
+                    eprintln!(
+                        "Configuracao invalida: {} ({} problema(s))",
+                        config_path.display(),
+                        problems.len()
+                    );
+                    for problem in &problems {
+                        eprintln!("erro: {problem}");
+                    }
+                    std::process::exit(1);
+                }
+            }
+        }
         "log" => {
             let lines = log_lines(&args);
             match send_control(&socket_path, ControlRequest::Log { lines }).await {

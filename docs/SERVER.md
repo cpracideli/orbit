@@ -87,6 +87,24 @@ sudo chown root:orbit /etc/orbit-server/config.toml
 sudo chmod 0640 /etc/orbit-server/config.toml
 ```
 
+Antes de iniciar o serviço, valide o arquivo sem subir o servidor (não abre socket, não
+conecta no relay e não cria pasta nenhuma):
+
+```bash
+sudo -u orbit orbit-server check-config --config /etc/orbit-server/config.toml
+# sem --config, vale $ORBIT_SERVER_CONFIG ou ~/.config/orbit-server/config.toml
+```
+
+Ele reaproveita o mesmo parser e a mesma validação do `run` e ainda confere o que só dá
+para pegar antes de subir: chave desconhecida ou com typo (ex.: `allowed_root`, que o
+servidor ignoraria em silêncio), cada `allowed_roots` existindo como diretório de caminho
+absoluto e os caminhos de `[[workspace]]`/`vaults`. Todos os problemas aparecem de uma
+vez, cada um dizendo o que corrigir, sem ecoar valores do arquivo (a `relay_url` do resumo
+vai sem userinfo, query ou fragmento). Código de saída: `0` válido (avisos, como
+`allowed_roots` vazio ou workspace ainda inexistente, não reprovam), `1` inválido e `2`
+erro de uso — dá para usar em script de instalação. Ele não testa se o relay responde nem
+confere o diretório de estado/chaves; isso continua sendo papel do `run`/`status`.
+
 ### 4. Login dos agentes como usuário `orbit`
 
 Os agentes rodam como o usuário `orbit`, sem tela (login via link/conta ou API):
@@ -184,6 +202,9 @@ sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-serv
 
 # Ver log de acessos
 sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server log --lines 50
+
+# Validar o config.toml sem iniciar nem reiniciar o servidor (exit 0/1/2)
+sudo -u orbit orbit-server check-config --config /etc/orbit-server/config.toml
 ```
 
 Para scripts, `orbit-server status --json` emite um único objeto JSON
