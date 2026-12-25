@@ -1,12 +1,20 @@
 # Orbit Remote
 
-Orbit Remote permite acompanhar e (na Fase B) controlar o Orbit do desktop pelo
+Orbit Remote permite acompanhar e controlar o Orbit do desktop pelo
 celular, sem abrir portas no computador e sem que o servidor intermediário consiga
 ler o conteúdo das mensagens.
 
-Status: **Fase B** — PWA mobile pareável, criptografia no navegador,
-reconexão automática, computadores salvos, sessões/terminal/aprovações, início
-de agente, grafo do Orquestrador e Web Push/VAPID. O que falta está em
+Status: PWA mobile pareável, criptografia no navegador, reconexão automática,
+computadores salvos, sessões/terminal/aprovações, início de agente (com escolha
+de modelo e worktree), grafo do Orquestrador e Web Push/VAPID — hoje enviado
+direto pelo computador, sem passar pelo relay. Depois disso vieram também:
+pedidos dos agentes por inteiro, conversa com o agente como mensagens, terminal
+no tamanho do celular, fotos e arquivos pelo celular, fila de pedidos,
+worktrees, skills e agentes, conversas antigas, compartilhamento de uma aba por
+link só leitura, tela larga no navegador e idioma português ou inglês. Os
+recursos de protocolo só aparecem quando o host anuncia a capability
+correspondente (`crates/orbit-core/src/remote.rs`, módulo `capabilities`).
+O que falta está em
 [Pendências](#pendências).
 
 ## Arquitetura
@@ -643,4 +651,7 @@ avisos de cada celular e a preferência `push_notifications`.
 
 ## Pendências
 
-- TLS nativo opcional no relay e métricas.
+- TLS nativo opcional no relay: hoje ele escuta HTTP/WebSocket puro e espera um
+  proxy reverso terminando o TLS na frente (`crates/orbit-relay/src/config.rs`).
+- Métricas no relay: a única rota de observação é `/healthz`
+  (`crates/orbit-relay/src/server.rs`); não há endpoint de métricas.
