@@ -1,9 +1,10 @@
 # Atualizacoes de dependencias uma vez por semana, agrupadas para nao
 # abrir um PR por crate. Patch e minor do Cargo vao em grupos separados:
 # nos crates 0.x um minor pode quebrar a API, entao ele nao se mistura
-# com os patches. Major sempre vem sozinho, para revisao individual
-# (ex.: a troca do iced 0.13 pelo 0.14). O limite de PRs abertos segura
-# o resto na fila ate os anteriores fecharem.
+# com os patches. Major vem sozinho, para revisao individual; para o
+# Dependabot, 0.x -> 0.y conta como minor e entra no grupo de minor.
+# O limite de PRs abertos segura o resto na fila ate os anteriores
+# fecharem.
 version: 2
 updates:
   # Workspace Cargo da raiz: o Cargo.toml/Cargo.lock da raiz cobrem
@@ -19,6 +20,16 @@ updates:
     open-pull-requests-limit: 4
     commit-message:
       prefix: "chore(deps)"
+    # iced e atualizado na mao: o [patch.crates-io] do Cargo.toml troca
+    # crates dele por copias de vendor/, e uma versao nova deixaria os
+    # patches sem uso sem quebrar o CI (ver vendor/README.md). Listar os
+    # update-types mantem os PRs de seguranca.
+    ignore:
+      - dependency-name: "iced*"
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
     groups:
       cargo-patch:
         patterns:
