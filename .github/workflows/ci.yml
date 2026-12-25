@@ -131,7 +131,7 @@ jobs:
         run: cargo build --release --package orbit --features browser
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: orbit-windows-x86_64
           path: target/release/orbit.exe
@@ -161,7 +161,7 @@ jobs:
           -NewVersion 9999.0.0
 
       - name: Upload Windows installer
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: orbit-windows-x86_64-setup
           path: target/installer/orbit-windows-x86_64-setup.exe
@@ -202,7 +202,7 @@ jobs:
         run: cargo build --release --package orbit
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: orbit-linux-x86_64
           path: target/release/orbit
@@ -222,7 +222,7 @@ jobs:
         run: packaging/build-appimage.sh
 
       - name: Upload Linux packages
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: orbit-linux-packages
           path: |
@@ -271,7 +271,7 @@ jobs:
           file relay-dist/${{ matrix.asset }}
 
       - name: Upload relay artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: relay-dist/${{ matrix.asset }}
@@ -318,7 +318,7 @@ jobs:
           file server-dist/${{ matrix.asset }}
 
       - name: Upload server artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: server-dist/${{ matrix.asset }}
