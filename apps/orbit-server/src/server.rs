@@ -1496,6 +1496,11 @@ pub async fn run_server(
     {
         let _ = ctrl_stop_tx.send(true);
         control_task.abort();
+        let _ = control_task.await;
+        // Espera os `log --follow` entregarem o ultimo lote (com a linha
+        // `stop`) antes de o processo sair; o limite evita que um cliente
+        // travado segure o desligamento.
+        let _ = tokio::time::timeout(Duration::from_secs(1), ctrl_stop_tx.closed()).await;
         let _ = std::fs::remove_file(&opts.socket_path);
     }
     Ok(())
