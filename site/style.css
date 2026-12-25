@@ -197,3 +197,6 @@ footer .fine{margin:0;max-width:760px}
   .tab:nth-child(4){display:none}
   h1{font-size:2.35rem}
 }
+
+/* sem isto, o comando longo (nowrap) alarga a grade além da tela */
+.downloads>*,.code,.code code{min-width:0}
