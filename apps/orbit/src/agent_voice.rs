@@ -30,7 +30,7 @@ pub fn voice_kind(agent: AgentKind) -> Option<VoiceKind> {
     match agent {
         AgentKind::Claude => Some(VoiceKind::Dictation),
         AgentKind::Codex | AgentKind::Agy => Some(VoiceKind::Conversation),
-        AgentKind::Gemini => None,
+        AgentKind::Gemini | AgentKind::Copilot | AgentKind::OpenCode => None,
     }
 }
 
@@ -121,7 +121,7 @@ pub fn action(agent: AgentKind, claude: ClaudeVoiceMode) -> Option<VoiceAction> 
         }),
         AgentKind::Codex => Some(VoiceAction::Send(b"/voice\r".to_vec())),
         AgentKind::Agy => Some(VoiceAction::Send(AGY_VOICE_KEY.to_vec())),
-        AgentKind::Gemini => None,
+        AgentKind::Gemini | AgentKind::Copilot | AgentKind::OpenCode => None,
     }
 }
 

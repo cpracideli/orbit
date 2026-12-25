@@ -93,8 +93,9 @@ fn chat_file(sources: &Sources, agent: AgentKind, id: &str) -> Option<PathBuf> {
         // O comprimido é de uma conversa parada há dias, não a de uma aba.
         AgentKind::Codex => find_codex_file(sources.codex.as_deref()?, id).filter(|p| !is_zst(p)),
         AgentKind::Gemini => find_gemini_file(sources.gemini.as_deref()?, id),
-        // O formato do Antigravity não é público.
-        AgentKind::Agy => None,
+        // O formato do Antigravity não é público, o OpenCode usa SQLite e o do Copilot ainda não é
+        // lido aqui.
+        AgentKind::Agy | AgentKind::Copilot | AgentKind::OpenCode => None,
     }
 }
 
@@ -143,7 +144,7 @@ fn read(agent: AgentKind, path: &Path) -> (Vec<RemoteChatItem>, bool) {
             AgentKind::Claude => chat.claude(&line),
             AgentKind::Codex => chat.codex(&line),
             AgentKind::Gemini => gemini.read(line),
-            AgentKind::Agy => {}
+            AgentKind::Agy | AgentKind::Copilot | AgentKind::OpenCode => {}
         }
     }
     for line in gemini.lines.values() {

@@ -275,6 +275,8 @@ pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
         orbit_core::AgentKind::Codex => Icon::AgentCodex,
         orbit_core::AgentKind::Gemini => Icon::AgentGemini,
         orbit_core::AgentKind::Agy => Icon::AgentAgy,
+        // Sem marca própria: ver `assets/brands/README.md`.
+        orbit_core::AgentKind::Copilot | orbit_core::AgentKind::OpenCode => Icon::Agent,
     }
 }
 

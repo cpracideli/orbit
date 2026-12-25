@@ -1038,6 +1038,22 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
             keywords: Cow::Borrowed("open launch agent agy antigravity ai iniciar"),
             task_source: None,
         },
+        AgentKind::Copilot => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::Copilot),
+            title: Cow::Owned(open_agent_title("copilot")),
+            category: Cow::Borrowed("Agents"),
+            shortcut: None,
+            keywords: Cow::Borrowed("open launch agent github copilot ai iniciar"),
+            task_source: None,
+        },
+        AgentKind::OpenCode => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::OpenCode),
+            title: Cow::Owned(open_agent_title("opencode")),
+            category: Cow::Borrowed("Agents"),
+            shortcut: None,
+            keywords: Cow::Borrowed("open launch agent opencode open code sst ai iniciar"),
+            task_source: None,
+        },
     }
 }
 

@@ -21,6 +21,8 @@ pub enum AgentKind {
     Codex,
     Gemini,
     Agy,
+    Copilot,
+    OpenCode,
 }
 
 fn is_env_assignment(word: &str) -> bool {
@@ -36,6 +38,8 @@ impl AgentKind {
         AgentKind::Codex,
         AgentKind::Gemini,
         AgentKind::Agy,
+        AgentKind::Copilot,
+        AgentKind::OpenCode,
     ];
 
     /// Stable lowercase identifier.
@@ -45,6 +49,8 @@ impl AgentKind {
             Self::Codex => "codex",
             Self::Gemini => "gemini",
             Self::Agy => "agy",
+            Self::Copilot => "copilot",
+            Self::OpenCode => "opencode",
         }
     }
 
@@ -55,6 +61,8 @@ impl AgentKind {
             Self::Codex => "Codex CLI",
             Self::Gemini => "Gemini CLI",
             Self::Agy => "Antigravity (agy)",
+            Self::Copilot => "GitHub Copilot CLI",
+            Self::OpenCode => "OpenCode",
         }
     }
 
@@ -93,6 +101,8 @@ impl AgentKind {
             "codex" => Some(Self::Codex),
             "gemini" => Some(Self::Gemini),
             "agy" => Some(Self::Agy),
+            "copilot" => Some(Self::Copilot),
+            "opencode" => Some(Self::OpenCode),
             _ => None,
         }
     }
@@ -130,7 +140,7 @@ impl DetectedAgent {
     }
 }
 
-/// Detect all known local agents (`claude`, `codex`, `gemini`, `agy`) using the
+/// Detect all known local agents (see [`AgentKind::ALL`]) using the
 /// current process environment (`PATH` and `PATHEXT`).
 ///
 /// Besides `PATH`, also looks in the usual install folders of these CLIs. An app opened from
@@ -188,6 +198,8 @@ pub fn fallback_agent_dirs(
     if let Some(home) = home {
         for rel in [
             ".local/bin",
+            // Instalador do OpenCode (`curl -fsSL https://opencode.ai/install | bash`).
+            ".opencode/bin",
             // Instalacao "local" antiga do Claude Code: so um alias no shell aponta para ela.
             ".claude/local",
             "bin",
@@ -1026,6 +1038,14 @@ mod tests {
             AgentKind::from_command_line("agy.cmd"),
             Some(AgentKind::Agy)
         );
+        assert_eq!(
+            AgentKind::from_command_line("copilot --continue"),
+            Some(AgentKind::Copilot)
+        );
+        assert_eq!(
+            AgentKind::from_command_line("/home/ana/.opencode/bin/opencode"),
+            Some(AgentKind::OpenCode)
+        );
         assert_eq!(AgentKind::from_command_line("git commit"), None);
         assert_eq!(AgentKind::from_command_line("cat claude.md"), None);
         assert_eq!(AgentKind::from_command_line("claudette"), None);
@@ -1207,7 +1227,7 @@ mod tests {
         let path_val = format!("{}:{}", bin1.display(), bin2.display());
         let detected = detect_agents_from_env(Some(OsStr::new(&path_val)), None, false);
 
-        assert_eq!(detected.len(), 4);
+        assert_eq!(detected.len(), AgentKind::ALL.len());
         assert_eq!(
             detected[0].resolved_path.as_deref(),
             Some(bin1.join("claude").as_path())
@@ -1247,7 +1267,7 @@ mod tests {
         let detected =
             detect_agents_from_env(Some(OsStr::new(&path_val)), Some(OsStr::new(pathext)), true);
 
-        assert_eq!(detected.len(), 4);
+        assert_eq!(detected.len(), AgentKind::ALL.len());
         assert_eq!(
             detected[0].resolved_path.as_deref(),
             Some(bin1.join("claude.cmd").as_path())

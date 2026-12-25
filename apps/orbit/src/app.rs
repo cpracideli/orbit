@@ -8849,7 +8849,9 @@ impl OrbitApp {
             return;
         };
         let command = match self.session_ref(sid).and_then(|s| s.agent_kind) {
-            Some(AgentKind::Claude | AgentKind::Codex) => "/compact",
+            Some(
+                AgentKind::Claude | AgentKind::Codex | AgentKind::Copilot | AgentKind::OpenCode,
+            ) => "/compact",
             Some(AgentKind::Gemini) => "/compress",
             Some(AgentKind::Agy) => {
                 self.block_notice = Some(
@@ -9124,6 +9126,8 @@ impl OrbitApp {
                     AgentKind::Agy => true,
                     // Só até descobrir a conversa da aba; o Gemini não tem consumo lido aqui.
                     AgentKind::Gemini => gemini_dir.is_some() && s.conversation.is_none(),
+                    // O Orbit ainda não lê o consumo destes.
+                    AgentKind::Copilot | AgentKind::OpenCode => false,
                 };
                 let launched = self
                     .agent_launched_at

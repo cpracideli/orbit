@@ -13,6 +13,10 @@ nem endossado por essas empresas.
 
 Conferido em 23 de dezembro de 2026.
 
+O GitHub Copilot e o OpenCode aparecem com o ícone neutro de agente. As regras do GitHub
+(<https://github.com/logos>, <https://brand.github.com/foundations/logo>) restringem o uso das
+marcas e dizem que o Copilot não tem mais um logo só com o ícone.
+
 ## Ao usar
 
 - **OpenAI:** só para falar de um produto da OpenAI, em preto ou branco, com espaço livre em
