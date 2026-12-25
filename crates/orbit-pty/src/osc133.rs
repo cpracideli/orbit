@@ -160,10 +160,7 @@ impl Osc133Parser {
     /// Feed a chunk of raw bytes from the PTY and collect parsed events in order.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Osc133Event> {
         let mut collector = EventCollector::new(true);
-        for (idx, &byte) in bytes.iter().enumerate() {
-            collector.current_offset = idx;
-            self.parser.advance(&mut collector, byte);
-        }
+        self.parser.advance(&mut collector, bytes);
         collector
             .finish()
             .into_iter()
@@ -175,9 +172,11 @@ impl Osc133Parser {
     /// terminating byte offsets within `bytes`.
     pub fn feed_markers_with_offsets(&mut self, bytes: &[u8]) -> Vec<Osc133LocatedEvent> {
         let mut collector = EventCollector::new(false);
-        for (idx, &byte) in bytes.iter().enumerate() {
+        // One byte at a time, so each marker records the offset of its terminator.
+        for (idx, byte) in bytes.iter().enumerate() {
             collector.current_offset = idx;
-            self.parser.advance(&mut collector, byte);
+            self.parser
+                .advance(&mut collector, std::slice::from_ref(byte));
         }
         collector.finish()
     }
