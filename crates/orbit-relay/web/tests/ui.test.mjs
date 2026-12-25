@@ -574,3 +574,42 @@ test("each agent has its mark, by id or by the name the computer sends", () => {
   assert.equal(agentMark(""), "");
   assert.equal(agentMark("Meu agente"), "");
 });
+
+test("icon-only buttons in app.js and index.html carry an aria-label", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const missing = [];
+  for (const name of ["app.js", "index.html"]) {
+    const source = await readFile(new URL(`../${name}`, import.meta.url), "utf8");
+    for (const match of source.matchAll(/<button\b/g)) {
+      const start = match.index;
+      const end = source.indexOf("</button>", start);
+      if (end === -1) continue;
+      const segment = source.slice(start, end);
+      // The opening tag ends at the first ">" outside a ${...} expression.
+      let depth = 0;
+      let gt = -1;
+      for (let i = 0; i < segment.length; i += 1) {
+        if (segment.startsWith("${", i)) { depth += 1; i += 1; continue; }
+        if (segment[i] === "}" && depth) depth -= 1;
+        else if (segment[i] === ">" && !depth) { gt = i; break; }
+      }
+      const opening = segment.slice(0, gt + 1);
+      const inner = segment.slice(gt + 1);
+      if (opening.includes("aria-label")) continue;
+      // Visible text names the button: a translated phrase or dynamic text.
+      if (/\bt\("/.test(inner) || /\$\{\s*(escapeHtml\(|label\b)/.test(inner)) continue;
+      let plain = inner.replace(/<[^>]*>/g, " ");
+      for (let i = 0; i < 5; i += 1) {
+        const stripped = plain.replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, " ");
+        if (stripped === plain) break;
+        plain = stripped;
+      }
+      plain = plain.replace(/\s+/g, " ").trim();
+      // Only an icon, a glyph (such as "…") or nothing: it needs a label.
+      if (plain.length <= 3) {
+        missing.push(`${name}:${source.slice(0, start).split("\n").length}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
