@@ -15,15 +15,12 @@ no navegador ou sirva a pasta (`python3 -m http.server -d site`) para ver localm
 - `brands/` — ícones oficiais dos agentes, cópias dos arquivos de `assets/brands/`
   (origem e regras lá). Aparecem só para identificar cada agente.
 
-## Publicação no GitHub Pages
+## Publicação
 
-O Pages deste repositório já publica o repositório dnf do Orbit
-(`https://cpracideli.github.io/orbit/rpm/`), pelo job `dnf-repo` do
-`.github/workflows/ci.yml`, a cada tag `v*`. Esse job monta `rpm/` dentro desta
-pasta `site/` e publica a pasta inteira, então a página sai junto, em
-<https://cpracideli.github.io/orbit/>, na próxima release depois do merge.
+`.github/workflows/pages.yml` publica esta pasta em https://cpracideli.github.io/orbit/ a cada mudança em `site/` na `main` (ou em Actions > Pages > Run workflow), junto com o repositório dnf em `/rpm/`. O job `dnf-repo` do `ci.yml` faz o mesmo nas tags `v*`.
 
-**Não crie um workflow separado que publique só `site/`:** cada deploy do Pages
-substitui o site inteiro e apagaria o `rpm/`, quebrando as atualizações de quem
-instalou pelo dnf. Para publicar mudanças da página entre releases, o workflow
-precisa montar e enviar também o `rpm/`.
+## Testar localmente
+
+```bash
+python3 -m http.server -d site 8000
+```
