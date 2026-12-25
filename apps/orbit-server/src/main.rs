@@ -181,6 +181,8 @@ fn resolve_help(args: &[String]) -> Option<Result<String, String>> {
     match first {
         "-h" | "--help" | "help" => Some(match args.get(1).map(String::as_str) {
             None => Ok(general_help()),
+            // `help --help`, `--help -h`: continua sendo a ajuda geral.
+            Some("-h" | "--help" | "help") if args.len() == 2 => Ok(general_help()),
             Some(cmd) if args.len() == 2 => match command_help(cmd) {
                 Some(help) => Ok(help.to_string()),
                 None => Err(unknown_command_error(cmd)),
@@ -686,7 +688,14 @@ mod tests {
 
     #[test]
     fn general_help_forms_resolve() {
-        for parts in [&["--help"][..], &["-h"][..], &["help"][..]] {
+        for parts in [
+            &["--help"][..],
+            &["-h"][..],
+            &["help"][..],
+            &["help", "--help"][..],
+            &["help", "-h"][..],
+            &["--help", "-h"][..],
+        ] {
             assert_eq!(
                 resolve_help(&args(parts)).unwrap().unwrap(),
                 general_help(),
