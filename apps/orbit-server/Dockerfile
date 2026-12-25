@@ -9,6 +9,10 @@ COPY . .
 RUN cargo build --release --package orbit-server
 
 FROM debian:bookworm-slim
+# DL3008 ignorado de proposito: fixar a versao exata de cada pacote apt
+# quebraria o build quando o repositorio do bookworm removesse aquela
+# versao; a imagem e opcional e deve pegar as correcoes da base atual.
+# hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git curl bash openssh-client \
     && rm -rf /var/lib/apt/lists/* \
@@ -18,7 +22,8 @@ RUN apt-get update \
 
 COPY --from=builder /src/target/release/orbit-server /usr/local/bin/orbit-server
 
-USER orbit
+# UID numerico do usuario orbit criado acima (mesmo usuario, sem nome).
+USER 10001
 WORKDIR /home/orbit
 ENV ORBIT_SERVER_CONFIG=/home/orbit/.config/orbit-server/config.toml
 ENV ORBIT_SERVER_STATE_DIR=/home/orbit/.local/state/orbit-server

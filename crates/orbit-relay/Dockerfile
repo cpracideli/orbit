@@ -25,7 +25,8 @@ COPY crates/orbit-relay/web /app/web
 ENV ORBIT_RELAY_BIND=0.0.0.0:8787 \
     ORBIT_RELAY_WEB_DIR=/app/web \
     RUST_LOG=orbit_relay=info
-USER nonroot:nonroot
+# Numeric uid:gid of the distroless nonroot user (same user, no name).
+USER 65532:65532
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD ["/app/orbit-relay", "--healthcheck"]

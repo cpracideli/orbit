@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.94.0] - 2026-12-25
+
+### Added
+- `orbit-server status --json`: estado do servidor em JSON (`schema_version` 1), sem segredos, para scripts e monitoramento.
+- `packaging/uninstall-server.sh`: desinstala o `orbit-server`; com `--purge` remove também configuração e estado. Detalhes em [docs/SERVER.md](docs/SERVER.md).
+
+## [0.93.1] - 2026-12-25
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Fixed
+- Celular e web: botões só com ícone ou glifo e indicadores de status ganharam rótulos para leitores de tela.
+
+### Changed
+- Documentação: guia de contribuição, política de segurança, índice de `docs/` e seção de problemas comuns do servidor.
+- Mais testes no relay, no servidor, no cliente remoto e no terminal.
+
 ## [0.93.0] - 2026-12-24
 
 Para as novidades do celular, atualize também o relay (`orbit-relay`).
