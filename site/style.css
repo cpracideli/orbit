@@ -76,7 +76,7 @@ p { text-wrap: pretty; }
 .journey { position: relative; background: var(--night); }
 .stage canvas, .tags { display: none; }
 .stop { position: relative; display: grid; align-items: center; min-height: min(100vh, 56rem); padding-block: 7rem 4rem; background: var(--night) 50% 50% / cover no-repeat; }
-.stop > .wrap > :is(h1, h2, p, .actions, .brands) { max-width: 29rem; }
+.stop > .wrap > :is(p, .actions, .brands) { max-width: 29rem; }
 .stop > .wrap > h1 { max-width: 11.5em; font-size: clamp(2.6rem, 1.2rem + 4.3vw, 5rem); }
 .stop > .wrap > h2 { max-width: 10em; }
 .stop p { margin-top: 1.3rem; font-size: 1.1875rem; line-height: 1.5; color: #d3d9e8; }
@@ -103,7 +103,7 @@ p { text-wrap: pretty; }
 .journey.is-live .stop-window > .wrap { transform: translateY(calc((1 - var(--o, 0)) * 105svh)); }
 .journey.is-live .stop-window .clip { width: min(100%, (100svh - 14rem) * 1.6); margin-inline: auto; }
 .journey.is-live .tags { display: block; position: absolute; inset: 0; z-index: 1; pointer-events: none; }
-.stop-window figcaption { color: #d3d9e8; }
+.stop .clip figcaption { color: #d3d9e8; }
 .keys { white-space: nowrap; }
 .tag { position: absolute; left: 0; top: 0; opacity: 0; display: grid; justify-items: center; line-height: 1.35; white-space: nowrap; text-shadow: 0 0 8px #05070b, 0 0 3px #05070b; }
 .tag b { font-weight: 600; font-size: 1rem; }
@@ -200,7 +200,7 @@ html:not(.js) .tablist { display: none; }
 .get-head p { font-size: 1.25rem; margin-top: 1rem; color: #d9deea; }
 .get-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem clamp(2rem, 6vw, 6rem); margin-top: clamp(7rem, 14vw, 13rem); }
 .os h3 { font-size: 1.75rem; font-stretch: 112%; letter-spacing: -.02em; }
-.os h3 small { font-size: 1rem; font-weight: 400; font-stretch: 100%; letter-spacing: 0; color: var(--night-2); margin-left: .25rem; }
+.os h3 small { font-size: 1rem; font-weight: 400; font-stretch: 100%; letter-spacing: 0; color: #d9deea; margin-left: .25rem; }
 .os ul { margin-top: 1.2rem; }
 .os li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.4rem; border-top: 1px solid var(--night-line); }
 .os li:first-child { border: 0; padding-bottom: .9rem; }
@@ -272,7 +272,7 @@ html:not(.js) .tablist { display: none; }
   .tag b { font-size: .875rem; } .tag i { font-size: .8125rem; }
   .more dl { grid-template-columns: 1fr; gap: 1.2rem; }
   .get-grid { grid-template-columns: minmax(0, 1fr); margin-top: 7rem; gap: 3.5rem; }
-  .dawn { aspect-ratio: auto; height: 37rem; top: -4.5rem; }
+  .dawn { aspect-ratio: auto; height: 37rem; top: -6.5rem; }
   .dawn img, .dawn video { object-position: 72% 50%; }
   .phones { grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 21rem; margin-inline: auto; gap: 2.5rem; }
   .phones .clip + .clip { margin-top: 0; }

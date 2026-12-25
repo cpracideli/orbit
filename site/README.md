@@ -4,8 +4,12 @@ Static landing page for Orbit: plain HTML, CSS and JS, no build step. Open `inde
 in a browser or serve the folder to see it locally.
 
 - `index.html`: content (English), SEO and Open Graph.
-- `style.css`: the look, with day, night and dawn around the planet; Archivo + JetBrains Mono (`fonts/`).
-- `app.js`: orbits that follow the scroll, clips, tabs and the page's own Ctrl+K palette.
+- `style.css`: the look, dark from the first screen to the dawn at the download section; Archivo + JetBrains Mono (`fonts/`).
+- `cosmos.js`: the journey at the top (universe, galaxy, solar system, planet). Plain WebGL2,
+  procedural, no libraries. The camera path is the `KEYS` table; `app.js` drives it from the scroll.
+  Without WebGL2 or with reduced motion, the stops are plain sections over the stills
+  `media/universe.jpg`, `media/system.jpg` and `media/planet.jpg` (frames of the same scene).
+- `app.js`: the journey's text and labels, clips, tabs and the page's own Ctrl+K palette.
 - `media/`: silent clips of the real app (H.264 MP4) and a JPG poster for each one. The
   desktop app was recorded in Xvfb with demo projects and an empty user folder; the
   `celular-*` clips show the Orbit Remote web app. `fluxo.jpg` is the screenshot from

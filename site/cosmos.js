@@ -30,8 +30,8 @@
   /* camera keys: scroll, ln(distance), yaw, pitch, lens shift x/y (desktop), x/y (portrait), planet approach */
   const ln = Math.log;
   const KEYS = [
-    [0, ln(6100), .5, .62, .36, .06, .12, -.42, 0],
-    [.1, ln(5000), .62, .66, .36, .04, .12, -.4, 0],
+    [0, ln(6100), .5, .62, .36, .06, .12, -.5, 0],
+    [.1, ln(5000), .62, .66, .36, .04, .12, -.48, 0],
     [.21, ln(2900), .95, .78, .3, 0, 0, .3, 0],
     [.33, ln(2100), 1.2, .7, .3, 0, 0, .3, 0],
     [.47, ln(26), 1.75, .5, .43, 0, 0, .36, 0],
@@ -312,7 +312,7 @@ void main(){vec2 n=uv*2.-1.;vec3 d=normalize(F+R*(n.x-P.z)/P.x+U*(n.y-P.w)/P.y);
         } else if (sys > .01) {
           const q = PLANETS[b.i], c = V.sub(pos[b.i], cam), st = states[b.i];
           if (box(c, q.r * (q.ring[1] ? 2.4 : st.alert > 0 ? 3.4 : 1.7))) {
-            use("planet", { ...base, C: c, W: pos[b.i], A: q.a1, B: q.a2, Air: q.air, N, T: time * .02 + b.i + p * 2, rad: q.r, kind: q.kind, ring: q.ring, px: pxs, alert: st.alert * (1 - smooth(.8, .95, near)), AC: st.color }); full();
+            use("planet", { ...base, C: c, W: pos[b.i], A: q.a1, B: q.a2, Air: q.air, N, T: time * .02 + b.i + p * 2, rad: q.r * (b.i ? 1 - .6 * smooth(.76, .95, near) : 1), kind: q.kind, ring: q.ring, px: pxs, alert: st.alert * (1 - smooth(.8, .95, near)), AC: st.color }); full();
           }
         }
       }
