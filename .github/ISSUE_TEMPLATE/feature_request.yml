@@ -1,0 +1,37 @@
+name: Ideia ou melhoria
+description: Proponha uma funcionalidade nova ou uma melhoria no Orbit.
+title: "[ideia] "
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qual problema isso resolve?
+      description: Descreva a necessidade ou a dificuldade atual.
+    validations:
+      required: true
+  - type: textarea
+    id: proposta
+    attributes:
+      label: Proposta
+      description: Como você imagina que deveria funcionar?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área
+      options:
+        - Desktop
+        - Terminal
+        - Agentes de IA
+        - Editor
+        - Remoto / celular
+        - orbit-server
+        - Outro
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas
+      description: Outras formas de resolver, ou o que você faz hoje.
