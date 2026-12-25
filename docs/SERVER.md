@@ -210,6 +210,12 @@ sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-serv
 sudo -u orbit orbit-server check-config --config /etc/orbit-server/config.toml
 ```
 
+`orbit-server --help` lista os comandos e `orbit-server <comando> --help`
+(ou `orbit-server help <comando>`) mostra o uso e as opções de um comando
+— inclusive `status`, `check-config` e `log` — sem executá-lo, saindo com
+código 0. Comando desconhecido é erro de uso (código 2), como argumento
+desconhecido de `status`, `check-config` e `log`.
+
 O `orbit-server log` mostra as últimas linhas do log de acessos
 (`access.log`, padrão 50, máximo 500; `--lines 0` mostra nenhuma). Com
 `--follow` (ou `-f`), depois dessas linhas ele segue imprimindo as novas
