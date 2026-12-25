@@ -182,6 +182,18 @@ test("a database that fails still answers with the browser's language", async ()
   }
 });
 
+test("without IndexedDB, or when open() throws, the browser's language answers", async () => {
+  const missing = await notices({ navigator: { language: "pt-BR" } });
+  assert.equal(await missing.language(), "pt");
+  const throwing = {
+    open() {
+      throw new Error("blocked");
+    },
+  };
+  const blocked = await notices({ navigator: { language: "en-US" }, indexedDB: throwing });
+  assert.equal(await blocked.language(), "en");
+});
+
 test("the first open creates the records store", async () => {
   const indexedDB = fakeIndexedDb({ stored: "pt" });
   const { language } = await notices({ navigator: { language: "en-US" }, indexedDB });

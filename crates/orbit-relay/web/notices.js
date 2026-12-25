@@ -53,7 +53,14 @@
   function language() {
     const fallback = /^pt\b/i.test(self.navigator?.language ?? "") ? "pt" : "en";
     return new Promise((resolve) => {
-      const request = self.indexedDB.open("orbit-remote", 1);
+      let request;
+      try {
+        request = self.indexedDB.open("orbit-remote", 1);
+      } catch {
+        // Sem IndexedDB (ou open() lancando), vale o idioma do navegador.
+        resolve(fallback);
+        return;
+      }
       request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
       request.onerror = () => resolve(fallback);
       request.onsuccess = () => {
