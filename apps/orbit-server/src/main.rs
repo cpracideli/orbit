@@ -5,7 +5,7 @@
 //! - `orbit-server pair [--socket PATH]`
 //! - `orbit-server devices [--socket PATH]`
 //! - `orbit-server revoke <device_id> [--socket PATH]`
-//! - `orbit-server status [--socket PATH]`
+//! - `orbit-server status [--json] [--socket PATH]`
 //! - `orbit-server log [--lines N] [--socket PATH]`
 
 use std::path::PathBuf;
@@ -13,7 +13,10 @@ use std::path::PathBuf;
 use orbit_server::config::{
     default_config_path, default_socket_path, default_state_dir, ServerConfig,
 };
-use orbit_server::control::{render_unicode_qr, send_control, ControlRequest, ControlResponse};
+use orbit_server::control::{
+    parse_status_args, render_unicode_qr, send_control, status_error_json, ControlRequest,
+    ControlResponse, StatusReport,
+};
 use orbit_server::server::{run_server, wait_for_shutdown_signal, RunOptions};
 use tokio::sync::oneshot;
 use tracing_subscriber::EnvFilter;
@@ -27,7 +30,7 @@ USO:
   orbit-server pair [--socket PATH]
   orbit-server devices [--socket PATH]
   orbit-server revoke <device_id> [--socket PATH]
-  orbit-server status [--socket PATH]
+  orbit-server status [--json] [--socket PATH]
   orbit-server log [--lines N] [--socket PATH]
   orbit-server --version | --help
 
@@ -178,45 +181,87 @@ async fn main() {
                 Err(e) => Err(e),
             }
         }
-        "status" => match send_control(&socket_path, ControlRequest::Status).await {
-            Ok(ControlResponse::Status {
-                server_name,
-                relay_url,
-                desktop_id,
-                connected_to_relay,
-                workspaces,
-                sessions,
-                connected_devices,
-                uptime_secs,
-                queue_waiting,
-                queue_pause,
-            }) => {
-                println!("Servidor:     {server_name}");
-                println!(
-                    "Relay:        {relay_url} ({})",
-                    if connected_to_relay {
-                        "conectado"
-                    } else {
-                        "reconectando"
-                    }
-                );
-                println!("ID:           {desktop_id}");
-                println!("Workspaces:   {workspaces}");
-                println!("Sessoes:      {sessions}");
-                println!("Conectados:   {connected_devices}");
-                let paused = match queue_pause.as_deref() {
-                    None => "",
-                    Some("restored") => ", pausada desde o reinicio",
-                    Some("interrupted") => ", pausada: um agente parou no meio de um pedido",
-                    Some(_) => ", pausada",
-                };
-                println!("Fila:         {queue_waiting} esperando{paused}");
-                println!("Uptime:       {uptime_secs}s");
-                Ok(())
-            }
-            Ok(ControlResponse::Error { message }) => Err(message),
-            Ok(other) => Err(format!("Resposta inesperada: {other:?}")),
+        "status" => match parse_status_args(&args[1..]) {
             Err(e) => Err(e),
+            Ok(status_args) => {
+                let socket = status_args.socket_path.as_deref().unwrap_or(&socket_path);
+                match send_control(socket, ControlRequest::Status).await {
+                    Ok(resp @ ControlResponse::Status { .. }) if status_args.json => {
+                        match StatusReport::from_response(&resp) {
+                            Some(report) => match report.to_json() {
+                                Ok(json) => {
+                                    println!("{json}");
+                                    Ok(())
+                                }
+                                Err(e) => Err(e),
+                            },
+                            None => Err("Resposta inesperada do servidor.".to_string()),
+                        }
+                    }
+                    Ok(ControlResponse::Status {
+                        server_name,
+                        relay_url,
+                        desktop_id,
+                        connected_to_relay,
+                        workspaces,
+                        sessions,
+                        connected_devices,
+                        uptime_secs,
+                        queue_waiting,
+                        queue_pause,
+                    }) => {
+                        println!("Servidor:     {server_name}");
+                        println!(
+                            "Relay:        {relay_url} ({})",
+                            if connected_to_relay {
+                                "conectado"
+                            } else {
+                                "reconectando"
+                            }
+                        );
+                        println!("ID:           {desktop_id}");
+                        println!("Workspaces:   {workspaces}");
+                        println!("Sessoes:      {sessions}");
+                        println!("Conectados:   {connected_devices}");
+                        let paused = match queue_pause.as_deref() {
+                            None => "",
+                            Some("restored") => ", pausada desde o reinicio",
+                            Some("interrupted") => {
+                                ", pausada: um agente parou no meio de um pedido"
+                            }
+                            Some(_) => ", pausada",
+                        };
+                        println!("Fila:         {queue_waiting} esperando{paused}");
+                        println!("Uptime:       {uptime_secs}s");
+                        Ok(())
+                    }
+                    Ok(ControlResponse::Error { message }) => {
+                        if status_args.json {
+                            println!("{}", status_error_json(&message));
+                        }
+                        Err(message)
+                    }
+                    Ok(other) => {
+                        // No modo JSON nao despejar a resposta: uma resposta
+                        // inesperada poderia carregar codigo de pareamento.
+                        let message = if status_args.json {
+                            "Resposta inesperada do servidor.".to_string()
+                        } else {
+                            format!("Resposta inesperada: {other:?}")
+                        };
+                        if status_args.json {
+                            println!("{}", status_error_json(&message));
+                        }
+                        Err(message)
+                    }
+                    Err(e) => {
+                        if status_args.json {
+                            println!("{}", status_error_json(&e));
+                        }
+                        Err(e)
+                    }
+                }
+            }
         },
         "log" => {
             let lines = log_lines(&args);

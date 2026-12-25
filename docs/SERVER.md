@@ -186,6 +186,15 @@ sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-serv
 sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server log --lines 50
 ```
 
+Para scripts, `orbit-server status --json` emite um único objeto JSON
+(`schema_version: 1`) com os mesmos dados do status em texto — `server_name`,
+`relay_url` (sem userinfo, query ou fragmento), `desktop_id`,
+`connected_to_relay`, `workspaces`, `sessions`, `connected_devices`,
+`queue_waiting`, `queue_pause` (`null` quando a fila não está pausada) e
+`uptime_secs` — sem chaves, tokens ou código de pareamento. Se o servidor não
+responder, o stdout traz `{"schema_version": 1, "error": "..."}` e o processo
+sai com código diferente de zero.
+
 ## Deixar pedidos para os agentes
 
 O celular e o navegador mostram a fila de pedidos do servidor na tela do projeto. Abra um agente,
