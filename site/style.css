@@ -78,19 +78,23 @@ p { text-wrap: pretty; }
 .stop { position: relative; display: grid; align-items: center; min-height: min(100vh, 56rem); padding-block: 7rem 4rem; background: var(--night) 50% 50% / cover no-repeat; }
 .stop > .wrap > :is(p, .actions, .brands) { max-width: 29rem; }
 .stop > .wrap > h1 { max-width: 8.5em; font-size: clamp(2.6rem, 1.2rem + 4.3vw, 5rem); }
-.stop > .wrap > h2 { max-width: 10em; }
-html:not(.js) .stop:not([class*=" "]), .journey:not(.is-live) .stop:not([class*=" "]), .journey:not(.is-live) .stop-galaxy { min-height: 0; padding-block: 5rem; }
+.stop > .wrap > h2 { max-width: 8.5em; }
 .stop p { margin-top: 1.3rem; font-size: 1.1875rem; line-height: 1.5; color: #d3d9e8; }
-.stop-hero { background-image: linear-gradient(90deg, rgb(5 7 11 / .7), transparent 60%), url(media/universe.jpg); }
-.stop-system { background-image: linear-gradient(90deg, rgb(5 7 11 / .7), transparent 60%), url(media/system.jpg); }
-.stop-window { background-image: url(media/planet.jpg); }
+/* stills of the same trip, only downloaded when the scene can't run or shouldn't move */
+.is-still .stop, html:not(.js) .stop { background-image: linear-gradient(var(--night), transparent 9rem, transparent calc(100% - 9rem), var(--night)), linear-gradient(90deg, rgb(5 7 11 / .7), transparent 60%), var(--still, none); }
+.is-still .stop-hero, html:not(.js) .stop-hero { --still: url(media/universe.jpg); }
+.is-still .stop-galaxy, html:not(.js) .stop-galaxy { --still: url(media/galaxy.jpg); }
+.is-still .stop-system, html:not(.js) .stop-system { --still: url(media/system.jpg); }
+.is-still .stop-needs, html:not(.js) .stop-needs { --still: url(media/needs.jpg); }
+.is-still .stop-done, html:not(.js) .stop-done { --still: url(media/finished.jpg); }
+.is-still .stop-window, html:not(.js) .stop-window { --still: url(media/planet.jpg); }
 .stop-window .wrap { max-width: 76rem; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.4rem; margin-top: 1.8rem; }
 .brands { display: flex; flex-wrap: wrap; gap: .7rem 1.5rem; margin-top: 1.8rem; }
 .brands li { display: flex; align-items: center; gap: .55rem; font-weight: 500; }
 .brands img[src*="openai"] { filter: invert(1); }
 
-.journey.is-live { height: 1000vh; height: 1000lvh; }
+.journey.is-live { height: 880vh; height: 880lvh; }
 .journey.is-live .stage { position: sticky; top: 0; height: 100vh; height: 100lvh; overflow: clip; background: var(--night) url(media/universe.jpg) 50% 50% / cover; }
 .journey.is-live .stage::after { content: ""; position: absolute; inset: auto 0 0; height: 9rem; z-index: 1; background: linear-gradient(transparent, var(--night)); pointer-events: none; }
 .journey.is-live canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; opacity: 0; transition: opacity .8s ease; }
@@ -126,31 +130,8 @@ html:not(.js) .stop:not([class*=" "]), .journey:not(.is-live) .stop:not([class*=
 .clip figcaption { margin-top: .9rem; color: var(--ink-2); font-size: .9688rem; max-width: 62ch; }
 html:not(.js) .clip-toggle { display: none; }
 
-/* the sky goes on behind the rest of the page */
-main { background: var(--night);
-  background-image: radial-gradient(circle at 43% 21%, rgb(255 226 200 / .55) 0, transparent 1px),
-    radial-gradient(circle at 70% 14%, rgb(255 226 200 / .55) 0, transparent 1.5px),
-    radial-gradient(circle at 29% 6%, rgb(190 208 255 / .2) 0, transparent 1px),
-    radial-gradient(circle at 10% 32%, rgb(190 208 255 / .2) 0, transparent 1px),
-    radial-gradient(circle at 74% 17%, rgb(190 208 255 / .55) 0, transparent 1.5px),
-    radial-gradient(circle at 76% 52%, rgb(190 208 255 / .35) 0, transparent 1px),
-    radial-gradient(circle at 73% 19%, rgb(255 226 200 / .2) 0, transparent 1px),
-    radial-gradient(circle at 71% 17%, rgb(255 255 255 / .25) 0, transparent 1.5px),
-    radial-gradient(circle at 89% 25%, rgb(190 208 255 / .35) 0, transparent 1px),
-    radial-gradient(circle at 14% 72%, rgb(255 255 255 / .55) 0, transparent 1.5px),
-    radial-gradient(circle at 9% 81%, rgb(190 208 255 / .2) 0, transparent 1.5px),
-    radial-gradient(circle at 70% 56%, rgb(255 226 200 / .2) 0, transparent 1.5px),
-    radial-gradient(circle at 60% 48%, rgb(255 226 200 / .35) 0, transparent 1px),
-    radial-gradient(circle at 91% 33%, rgb(190 208 255 / .25) 0, transparent 1.5px),
-    radial-gradient(circle at 65% 45%, rgb(255 255 255 / .2) 0, transparent 1px),
-    radial-gradient(circle at 79% 11%, rgb(190 208 255 / .2) 0, transparent 1px),
-    radial-gradient(circle at 98% 45%, rgb(190 208 255 / .2) 0, transparent 1px),
-    radial-gradient(circle at 7% 87%, rgb(190 208 255 / .25) 0, transparent 1px),
-    radial-gradient(circle at 90% 46%, rgb(255 255 255 / .2) 0, transparent 1.5px),
-    radial-gradient(circle at 60% 10%, rgb(190 208 255 / .25) 0, transparent 1px),
-    radial-gradient(circle at 91% 87%, rgb(190 208 255 / .55) 0, transparent 1.5px),
-    radial-gradient(circle at 91% 41%, rgb(255 255 255 / .2) 0, transparent 1px);
-  background-size: 61rem 53rem; }
+/* the sky goes on behind the rest of the page (tile, repeats on both axes) */
+body { background: var(--night) url(media/sky.webp) 50% 0 / 1600px 1400px; }
 
 /* ---------- fluxo ---------- */
 .flow { padding-block: clamp(4.5rem, 9vw, 8rem); }
@@ -226,7 +207,7 @@ html:not(.js) .tablist { display: none; }
 .faq details p { padding: 0 3rem 1.5rem 0; color: var(--ink-2); max-width: 66ch; }
 
 /* ---------- rodapé ---------- */
-.foot { background: var(--night); color: var(--night-2); padding: 3rem 0 max(3rem, env(safe-area-inset-bottom)); font-size: .9688rem; }
+.foot { color: var(--night-2); padding: 3rem 0 max(3rem, env(safe-area-inset-bottom)); font-size: .9688rem; }
 .foot nav { display: flex; flex-wrap: wrap; gap: .4rem 1.8rem; }
 .foot nav a { color: #fff; text-decoration: none; padding: .5rem 0; }
 .foot nav a:hover { text-decoration: underline; }
@@ -264,6 +245,11 @@ html:not(.js) .tablist { display: none; }
   .journey.is-live .stop-window .clip { width: 100%; }
   .journey.is-live .stop::before { background: linear-gradient(transparent 45%, rgb(5 7 11 / .8) 72%); }
   .journey.is-live .stop-hero::before { background: linear-gradient(rgb(5 7 11 / .6) 40%, transparent 60%); }
+}
+@media (max-width: 47.5rem), (max-aspect-ratio: 19/20) {
+  .journey.is-still .stop:not(.stop-window) { align-items: end; min-height: min(100svh, 56rem); padding-block: 5rem 3rem;
+    background-image: linear-gradient(var(--night), transparent 6rem, transparent 34%, var(--night) 59%), var(--still, none); background-size: 100% 100%, auto 60%; background-position: 0 0, 96% 0; }
+  .journey.is-still .stop.stop-hero:not(.stop-window) { align-items: start; padding-top: 6.5rem; background-image: linear-gradient(var(--night) 41%, transparent 62%, transparent 85%, var(--night)), var(--still, none); background-position: 0 0, 92% 100%; }
 }
 @media (max-width: 47.5rem) {
   body { font-size: 1rem; }

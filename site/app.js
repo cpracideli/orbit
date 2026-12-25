@@ -83,7 +83,7 @@
     };
   };
   const canFly = (() => { try { return !!document.createElement("canvas").getContext("webgl2"); } catch { return false; } })();
-  const plan = () => { if (calm.matches) { trip?.end(); trip = null; } else if (canFly && !trip) trip = startTrip(); };
+  const plan = () => { if (calm.matches) { trip?.end(); trip = null; } else if (canFly && !trip) trip = startTrip(); journey.classList.toggle("is-still", !trip); };
   if (journey) { plan(); calm.addEventListener("change", plan); }
 
   /* ---------- clipes ----------

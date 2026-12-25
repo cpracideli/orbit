@@ -22,7 +22,7 @@
   // color a/b: surface; kind 0 rock, 1 banded gas, 2 ice; ring: inner/outer
   const PLANETS = [
     { r: .54, orbit: 3.7, a: .62, spin: 1.1, a1: [.86, .38, .2], a2: [.32, .1, .06], air: [1, .55, .32], kind: 0, ring: [0, 0] },
-    { r: .5, orbit: 5.3, a: 4.42, spin: .8, a1: [.75, .86, .84], a2: [.12, .34, .36], air: [.5, .95, .9], kind: 2, ring: [0, 0] },
+    { r: .5, orbit: 5.3, a: 4.8, spin: .8, a1: [.75, .86, .84], a2: [.12, .34, .36], air: [.5, .95, .9], kind: 2, ring: [0, 0] },
     { r: .86, orbit: 7.3, a: 5.95, spin: .55, a1: [.36, .55, 1], a2: [.1, .16, .55], air: [.4, .6, 1], kind: 1, ring: [0, 0] },
     { r: .68, orbit: 9.6, a: 2.02, spin: .42, a1: [.84, .72, .95], a2: [.42, .27, .62], air: [.75, .6, 1], kind: 1, ring: [1.45, 2.3] },
   ];
@@ -131,7 +131,7 @@ void main(){vec2 n=uv*2.-1.;vec3 d=normalize(F+R*(n.x-P.z)/P.x+U*(n.y-P.w)/P.y);
   if(alert>0.){float q=m/rad;float w=exp(-pow((q-1.55)*22.,2.))*.7+exp(-max(q-1.,0.)*3.4)*.4;c+=(1.-cov)*AC*w*alert;}}
  if(ring.y>0.){float t=dot(C,N)/dot(d,N);if(t>0.){vec3 h=d*t-C;float q=length(h)/rad;if(q>ring.x&&q<ring.y){float x=(q-ring.x)/(ring.y-ring.x);
   float de=(.35+.65*fbm(vec3(q*26.,1.,2.),4))*smoothstep(0.,.08,x)*smoothstep(1.,.85,x)*(1.-.85*smoothstep(.03,.0,abs(x-.62)));
-  float bl=dot(-h,Ls);float sh=length(h+Ls*bl);float sd=bl<0.?1.:smoothstep(.94,1.04,sh/rad);
+  float bl=dot(-h,Ls);float sh=length(h+Ls*bl);float sd=bl<0.?1.:mix(.24,1.,smoothstep(.72,1.12,sh/rad));
   float a=de*.72;if(t>tp)a*=1.-cov;vec3 rc=mix(A*A,vec3(.8,.62,.5),.45)*(.62*(.55+.9*de)*sd+.012);c=mix(c,rc*a+c*(1.-a),1.);al=al+a*(1.-al);}}}
  o=vec4(c,al);}`],
     down: [TRI, HEAD + `in vec2 uv;out vec4 o;uniform sampler2D t;uniform vec2 px;uniform float first;void main(){vec3 c=texture(t,uv).rgb*4.;c+=texture(t,uv+px).rgb+texture(t,uv-px).rgb+texture(t,uv+vec2(px.x,-px.y)).rgb+texture(t,uv+vec2(-px.x,px.y)).rgb;c/=8.;
@@ -267,7 +267,7 @@ void main(){vec2 n=uv*2.-1.;vec3 d=normalize(F+R*(n.x-P.z)/P.x+U*(n.y-P.w)/P.y);
       use("star", { ...base, L: L / 3.5, px, D, gal: smooth(6.4, 7.6, k[1]) });
       gl.bindVertexArray(stars.vao); gl.drawArrays(gl.POINTS, 0, stars.n);
 
-      const C = V.add(GC, cam, -1), haze = smooth(ln(50), ln(1300), ln(D));
+      const C = V.add(GC, cam, -1), haze = smooth(ln(170), ln(1700), ln(D));
       if (haze > .002) {
         tex(discTex); gl.bindVertexArray(empty);
         use("disc", { ...base, C, S: GR, t: 0, k: haze * 1.15 }); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -312,7 +312,7 @@ void main(){vec2 n=uv*2.-1.;vec3 d=normalize(F+R*(n.x-P.z)/P.x+U*(n.y-P.w)/P.y);
         } else if (sys > .01) {
           const q = PLANETS[b.i], c = V.sub(pos[b.i], cam), st = states[b.i];
           if (box(c, q.r * (q.ring[1] ? 2.4 : st.alert > 0 ? 3.4 : 1.7))) {
-            use("planet", { ...base, C: c, W: pos[b.i], A: q.a1, B: q.a2, Air: q.air, N, T: time * .02 + b.i + p * 2, rad: q.r * (b.i ? 1 - .6 * smooth(.76, .95, near) : 1), kind: q.kind, ring: q.ring, px: pxs, alert: st.alert * (1 - smooth(.8, .95, near)), AC: st.color }); full();
+            use("planet", { ...base, C: c, W: pos[b.i], A: q.a1, B: q.a2, Air: q.air, N, T: time * .02 + b.i + p * 2, rad: q.r * (b.i ? 1 - .97 * smooth(.6, .97, near) : 1), kind: q.kind, ring: q.ring, px: pxs, alert: st.alert * (1 - smooth(.8, .95, near)), AC: st.color }); full();
           }
         }
       }
@@ -321,7 +321,7 @@ void main(){vec2 n=uv*2.-1.;vec3 d=normalize(F+R*(n.x-P.z)/P.x+U*(n.y-P.w)/P.y);
         const c = V.sub(q, cam), [x, y, z] = toScreen(c);
         // hidden while the planet is behind the Sun
         const d = V.norm(c), b = V.dot(origin, d), behind = b > 0 && b < V.len(c) && V.len(V.sub(origin, d.map((v) => v * b))) < 1.2;
-        return { x, y: 1 - y, r: PLANETS[i].r * (PLANETS[i].ring[1] ? 1.5 : 1) / Math.max(z, .01) * f * .5, far: V.len(c) > V.len(origin) + 1, on: z > 0 && !behind ? smooth(.9, 1, sys) : 0 };
+        return { x, y: 1 - y, r: PLANETS[i].r * (PLANETS[i].ring[1] ? 1.9 : 1) / Math.max(z, .01) * f * .5, far: V.len(c) > V.len(origin) + 1, on: z > 0 && !behind ? smooth(.9, 1, sys) : 0 };
       });
 
       gl.disable(gl.BLEND);
