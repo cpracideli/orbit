@@ -297,6 +297,24 @@ Guarde com segurança (fora da máquina, criptografado):
 - `/var/lib/orbit-server/push.json` (para onde mandar os avisos de cada celular)
 - `/var/lib/orbit-server/agent_queue.json` (pedidos que esperam na fila; o texto deles está aqui)
 
+## Desinstalar
+
+O script [`packaging/uninstall-server.sh`](../packaging/uninstall-server.sh) para e
+desabilita o serviço e remove a unidade systemd e o binário (inclusive o
+`orbit-server.anterior` de rollback), pedindo confirmação antes:
+
+```bash
+sudo bash packaging/uninstall-server.sh            # mantém config e estado
+sudo bash packaging/uninstall-server.sh --dry-run  # só mostra o plano
+```
+
+A configuração (`/etc/orbit-server`) e o estado (`/var/lib/orbit-server`) só são apagados
+com `--purge`, que pede para digitar `APAGAR` (ou `--purge --yes`, sem pergunta): sem a
+identidade apagada ali, todos os aparelhos precisam parear de novo numa reinstalação.
+O script pode rodar duas vezes sem quebrar e nunca apaga o usuário `orbit`, o
+`/home/orbit`, os projetos nem os logins dos agentes — se quiser removê-los também,
+faça manualmente depois de conferir o que há na pasta.
+
 ## Imagem Docker opcional
 
 Se preferir rodar em container, há um `apps/orbit-server/Dockerfile`. Lembre que o container
