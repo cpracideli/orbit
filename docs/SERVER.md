@@ -251,3 +251,102 @@ Guarde com segurança (fora da máquina, criptografado):
 Se preferir rodar em container, há um `apps/orbit-server/Dockerfile`. Lembre que o container
 precisa ter instaladas (ou montadas) as ferramentas de cada projeto (`git`, `node`, `cargo`,
 CLIs dos agentes) e um volume persistente em `/home/orbit/.local/state/orbit-server`.
+
+## Problemas comuns
+
+As mensagens entre aspas abaixo são copiadas do código do `orbit-server` e do
+`orbit-relay` (algumas saem sem acento mesmo, é assim no binário). Para ver o que o
+serviço está dizendo:
+
+```bash
+sudo systemctl status orbit-server
+sudo journalctl -u orbit-server -n 100 --no-pager
+sudo -u orbit ORBIT_SERVER_SOCKET=/run/orbit-server/orbit-server.sock orbit-server status
+```
+
+### Não conecta no relay (`status` mostra "reconectando")
+
+No `orbit-server status`, a linha do relay mostra o estado atual, por exemplo
+`Relay:        https://seu-relay.exemplo.com (reconectando)` — quando está tudo bem,
+mostra `(conectado)`. Enquanto não conecta, o journal repete o aviso
+"falha ao conectar no relay; tentando novamente", com o erro (`err`) e a espera
+(`wait_secs`): ele tenta de novo sozinho, com espera de 1, 2, 4… até no máximo 30
+segundos entre tentativas. O servidor não cai por isso: os terminais continuam
+rodando, só o acesso remoto fica fora até a conexão voltar (aí o journal registra
+"conectado ao orbit-relay"). Se uma conexão que estava de pé cai, aparece
+"conexao com relay encerrada; agendando reconexao" e o mesmo ciclo recomeça.
+
+Confira, nesta ordem:
+
+1. **`relay_url` no `/etc/orbit-server/config.toml`.** Sem ela, o servidor nem sobe:
+   "Defina `relay_url` no config.toml do orbit-server." Com esquema errado, também
+   recusa: "relay_url deve usar https:// ou wss:// (http:// apenas em localhost)."
+2. **O relay está de pé e alcançável da máquina do servidor.** O `orbit-server` só
+   faz conexão de saída (`wss://`) para o relay; teste da própria máquina, por
+   exemplo `curl -I https://seu-relay.exemplo.com`, e leia o `err` do aviso no
+   journal — DNS, certificado TLS vencido e firewall de saída aparecem ali.
+3. **Versões compatíveis.** Atualize o relay antes do servidor, como no passo de
+   atualização acima.
+
+Enquanto estiver "reconectando", o `orbit-server pair` também falha, com
+"Servidor ainda nao esta conectado ao relay." — resolva a conexão primeiro e só
+depois gere o pareamento.
+
+### Pareamento expirado ou código recusado
+
+O código de pareamento é de uso único e vale pouco tempo: por padrão, 5 minutos
+(300 segundos; no relay, `ORBIT_RELAY_PAIR_TTL_SECS` muda isso). O
+`orbit-server pair` imprime a validade na linha `Expira: ...`. Passado o prazo, o
+relay recusa com o código de erro `pair_code_expired` ("pairing code expired").
+Os outros recusos do mesmo tipo são:
+
+- `invalid_pair_code` — "invalid pairing code" (código errado) ou
+  "pairing code already used" (esse QR/link já foi usado uma vez);
+- `pair_too_many_attempts` — "pairing code locked after too many failed attempts":
+  depois de 5 tentativas erradas (padrão do relay), o código trava de vez.
+
+Em todos os casos a saída é a mesma: gere um código novo com `orbit-server pair`
+na máquina do servidor e use o QR/link novo — não adianta insistir no antigo.
+Se o próprio `pair` falhar com "Nao foi possivel conectar em
+/run/orbit-server/orbit-server.sock (...). O `orbit-server run` esta rodando?",
+o problema é anterior ao pareamento: o serviço está parado, ou você rodou como
+outro usuário/sem o `ORBIT_SERVER_SOCKET` do systemd (veja "Comandos de operação
+local" acima).
+
+### Permissão insegura no arquivo de identidade (e nos outros segredos)
+
+Se `identity.json`, `devices.json` ou `push.json` estiverem legíveis por grupo ou
+outros, o servidor recusa iniciar, com uma mensagem no formato:
+
+```text
+Permissao insegura (0644) em /var/lib/orbit-server/identity.json. Exigido 0600 (`chmod 600 /var/lib/orbit-server/identity.json`).
+```
+
+Isso costuma acontecer depois de restaurar um backup ou copiar os arquivos com
+`cp` sem preservar as permissões. A correção é a que a própria mensagem sugere,
+feita com o serviço parado e garantindo que o dono continue sendo o usuário
+`orbit`:
+
+```bash
+sudo systemctl stop orbit-server
+sudo chown orbit:orbit /var/lib/orbit-server/identity.json
+sudo chmod 600 /var/lib/orbit-server/identity.json
+sudo systemctl start orbit-server
+```
+
+Repita para `devices.json` e `push.json` se a mensagem apontar para eles. Não
+apague o `identity.json` para "resolver": sem ele, todos os aparelhos precisam
+parear de novo (veja "Cópia de segurança" acima).
+
+### Rodando como root
+
+O binário recusa iniciar como root, antes de qualquer outra coisa:
+
+```text
+Recusado: orbit-server nao pode rodar como root (UID 0). Use um usuario dedicado (ex.: `orbit`) fora do grupo docker.
+```
+
+Não há opção para desligar essa recusa. Se ela aparecer no journal, a unidade do
+systemd está sem `User=orbit` (ou você chamou `orbit-server run` direto no shell
+do root). Volte à unidade de `packaging/orbit-server.service`, com o usuário
+dedicado `orbit` fora do grupo `docker`, como no passo 1 da instalação.
