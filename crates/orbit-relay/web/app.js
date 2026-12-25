@@ -2874,7 +2874,7 @@ function renderGitArea() {
   const commitBox = `<form class="git-commit-box" id="git-commit-form">
     <div class="git-commit-row">
       <input id="git-commit-msg" class="field" placeholder="${st.staged.length ? (st.staged.length === 1 ? t("Mensagem do commit (1 preparado)…") : t("Mensagem do commit ({0} preparados)…", st.staged.length)) : t("Prepare alterações (+) para comitar…")}" value="${escapeHtml(state.gitCommitDraft)}" autocomplete="off">
-      <button type="submit" class="button primary" ${busy || !st.staged.length ? "disabled" : ""}>${state.gitBusyOp === "commit" ? "…" : "Commit"}</button>
+      <button type="submit" class="button primary" ${busy || !st.staged.length ? "disabled" : ""} ${state.gitBusyOp === "commit" ? `aria-label="${t("Comitando…")}"` : ""}>${state.gitBusyOp === "commit" ? "…" : "Commit"}</button>
     </div>
     ${secretWarn}
   </form>`;
@@ -2969,7 +2969,7 @@ function renderProject() {
   }
   return `<main class="page project-page">
     <header class="project-head">
-      <button class="back-link" data-screen="home" aria-label="${t("Voltar")}">${icon("back", "icon-sm")} ${t("Projetos")}</button>
+      <button class="back-link" data-screen="home" aria-label="${t("Voltar para Projetos")}">${icon("back", "icon-sm")} ${t("Projetos")}</button>
       <div class="term-title"><strong class="project-title">${escapeHtml(name)}</strong>${path ? `<small class="mono">${escapeHtml(path)}</small>` : ""}</div>
       <span></span>
     </header>
@@ -3308,7 +3308,7 @@ function renderTerminal() {
   const subtitle = owner && owner.sessions.length > 1
     ? t("{0} · {1} abas", owner.name, owner.sessions.length)
     : status.label;
-  const titleBlock = `<button class="term-switcher" data-open-sheet="tabs" aria-label="${t("Trocar aba do projeto")}">
+  const titleBlock = `<button class="term-switcher" data-open-sheet="tabs" aria-label="${t("Trocar aba do projeto: {0} ({1})", escapeHtml(current?.title ?? "Terminal"), escapeHtml(subtitle))}">
     ${renderLeadDot(status.tone === "muted" ? "" : status.tone, running)}
     <span class="term-title"><strong>${escapeHtml(current?.title ?? "Terminal")}</strong><small>${escapeHtml(subtitle)}</small></span>
     ${owner && !readOnly() ? icon("chev-down", "icon-xs") : ""}
@@ -3425,7 +3425,7 @@ function renderWideShell() {
         const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
         const cur = s.id === state.activeSession;
         return `<div class="ds-sess-row${cur ? " active" : ""}">
-          <button style="flex:1;min-width:0;display:flex;align-items:center;gap:7px;text-align:left" data-session="${escapeHtml(s.id)}">
+          <button style="flex:1;min-width:0;display:flex;align-items:center;gap:7px;text-align:left" data-session="${escapeHtml(s.id)}" aria-label="${escapeHtml(`${s.title} · ${st.label}`)}">
             ${renderLeadDot(st.tone === "muted" ? "" : st.tone, (state.statuses.get(s.id) ?? statusOf(s)) === "running")}
             <span class="ds-sess-label">${escapeHtml(s.title)}</span>
           </button>
@@ -3448,11 +3448,11 @@ function renderWideShell() {
     const cur = s.id === state.activeSession && state.widePanel === "terminal";
     const st = statusInfo(state.statuses.get(s.id) ?? statusOf(s));
     return `<div class="ds-tab${cur ? " active" : ""}">
-      <button style="display:inline-flex;align-items:center;gap:7px;min-width:0;flex:1" data-session="${escapeHtml(s.id)}">
+      <button style="display:inline-flex;align-items:center;gap:7px;min-width:0;flex:1" data-session="${escapeHtml(s.id)}" aria-label="${escapeHtml(`${s.title} · ${st.label}`)}">
         <span class="dot ${st.tone === "muted" ? "" : st.tone}"></span>
         <span class="ds-tab-title">${escapeHtml(s.title)}</span>
       </button>
-      ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar aba")}">${icon("x", "icon-xs")}</button>` : ""}
+      ${canClose ? `<button class="ds-tab-close" data-close-session="${escapeHtml(s.id)}" aria-label="${t("Fechar {0}", escapeHtml(s.title))}">${icon("x", "icon-xs")}</button>` : ""}
     </div>`;
   }).join("");
 
@@ -3537,7 +3537,7 @@ function renderLockScreen() {
 
 function renderNav(active) {
   const hasAttention = state.approvals.size > 0 || flattenSessions(state.workspaces, state.statuses, state.activity).some((r) => r.info.attention);
-  const item = (screen, name, label, dot = false) => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot"></span>' : ""}</button>`;
+  const item = (screen, name, label, dot = false) => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""} ${dot ? `aria-label="${t("{0}: precisa de você", label)}"` : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot" aria-hidden="true"></span>' : ""}</button>`;
   return `<nav class="tab-bar" aria-label="${t("Navegação principal")}"><div>
     ${item("home", "home", t("Início"), hasAttention)}${readOnly() ? "" : item("new-agent", "bot", t("Agentes"))}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", t("Uso"))}${item("settings", "sliders", t("Ajustes"))}
   </div></nav>`;
@@ -3635,7 +3635,7 @@ function renderSheet() {
               <small class="mono">${escapeHtml(item.command)}</small>
             </button>
             ${inTerminal ? `<button class="text-button accent" style="min-height:36px;padding:0 8px" data-run-snippet="${idx}">${t("Enviar")}</button>` : ""}
-            <button class="icon-button" style="width:36px;height:36px" data-del-snippet="${idx}" aria-label="${t("Remover snippet")}">${icon("trash", "icon-xs")}</button>
+            <button class="icon-button" style="width:36px;height:36px" data-del-snippet="${idx}" aria-label="${t("Remover snippet {0}", escapeHtml(item.label))}">${icon("trash", "icon-xs")}</button>
           </div>`).join("") : `<p class="empty-note">${t("Nenhum snippet salvo ainda.")}</p>`}
         </div>
         <form class="sheet-stack" id="snippet-form">
