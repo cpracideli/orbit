@@ -583,8 +583,13 @@ export function formatCompactCount(value = 0) {
   return String(Math.round(n));
 }
 
+const MAX_LINK_LABEL = 512;
+const MAX_LINK_URL = 2048;
+const HTML_STOP_ENTITY = /^&(?:lt|gt|quot|#39);/;
+
 function safeHttpHref(escapedUrl) {
-  const raw = String(escapedUrl ?? "").replace(/&amp;/g, "&");
+  if (!escapedUrl || escapedUrl.length > MAX_LINK_URL) return null;
+  const raw = String(escapedUrl).replace(/&amp;/g, "&");
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
@@ -592,6 +597,89 @@ function safeHttpHref(escapedUrl) {
   } catch {
     return null;
   }
+}
+
+function replaceMarkdownLinks(text, hold) {
+  let out = "";
+  let pos = 0;
+  while (pos < text.length) {
+    const open = text.indexOf("[", pos);
+    if (open < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    if (text[open + 1] === "[") {
+      out += text.slice(pos, open + 2);
+      pos = open + 2;
+      continue;
+    }
+    const close = text.indexOf("]", open + 1);
+    if (close < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    const labelLen = close - open - 1;
+    if (labelLen === 0 || labelLen > MAX_LINK_LABEL || text[close + 1] !== "(") {
+      out += text.slice(pos, open + 1);
+      pos = open + 1;
+      continue;
+    }
+    const label = text.slice(open + 1, close);
+    const innerOpen = label.indexOf("[");
+    if (innerOpen >= 0) {
+      out += text.slice(pos, open + 1 + innerOpen);
+      pos = open + 1 + innerOpen;
+      continue;
+    }
+    const urlStart = close + 2;
+    if (text.indexOf(")", urlStart) < 0) {
+      out += text.slice(pos);
+      break;
+    }
+    let end = urlStart;
+    let depth = 0;
+    let closed = false;
+    let invalid = false;
+    while (end < text.length && end - urlStart <= MAX_LINK_URL) {
+      const ch = text[end];
+      if (ch === "\u0000" || /\s/.test(ch)) {
+        invalid = true;
+        break;
+      }
+      if (ch === "&" && HTML_STOP_ENTITY.test(text.slice(end, end + 6))) {
+        invalid = true;
+        break;
+      }
+      if (ch === "(") {
+        depth += 1;
+        if (depth > 8) {
+          invalid = true;
+          break;
+        }
+      } else if (ch === ")") {
+        if (depth === 0) {
+          closed = true;
+          break;
+        }
+        depth -= 1;
+      }
+      end += 1;
+    }
+    const rawUrl = closed && !invalid && end > urlStart ? text.slice(urlStart, end) : "";
+    const href = rawUrl ? safeHttpHref(rawUrl) : null;
+    if (!href) {
+      out += text.slice(pos, open + 1);
+      pos = open + 1;
+      continue;
+    }
+    const renderedLabel = label
+      .replace(/\*\*([^*]+)\*\*/g, (_m, inner) => `<strong>${inner}</strong>`)
+      .replace(/\[\[([^\]|\[]{1,200})(?:\|([^\]\[]{1,200}))?\]\]/g, (_w, target, alias) => `<span class="note-wiki">${alias || target}</span>`);
+    out += text.slice(pos, open);
+    out += hold(`<a class="note-link" href="${href}" target="_blank" rel="noopener noreferrer">${renderedLabel}</a>`);
+    pos = end + 1;
+  }
+  return out;
 }
 
 function splitTableRow(line) {
@@ -647,19 +735,19 @@ function inlineMd(escaped) {
   let text = escaped
     .replace(/\u0000/g, "")
     .replace(/`([^`]+)`/g, (_m, code) => hold(`<code class="note-code">${code}</code>`));
-  text = text.replace(/\[([^\]]+)\]\(((?:(?!&(?:lt|gt|quot|#39);)[^\s)])+(?:\((?:(?!&(?:lt|gt|quot|#39);)[^\s)])*\)(?:(?!&(?:lt|gt|quot|#39);)[^\s)])*)*)\)/g, (full, label, url) => {
-    const href = safeHttpHref(url);
-    if (!href) return full;
-    const renderedLabel = label
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_w, target, alias) => `<span class="note-wiki">${alias || target}</span>`);
-    return hold(`<a class="note-link" href="${href}" target="_blank" rel="noopener noreferrer">${renderedLabel}</a>`);
-  });
-  text = text.replace(/\bhttps?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s<>"'\u0000])+/g, (rawUrl) => {
+  text = replaceMarkdownLinks(text, hold);
+  text = text.replace(/\bhttps?:\/\/[^\s<>"'\u0000]+/g, (rawUrl) => {
     let url = rawUrl;
     let tail = "";
+    const entityStop = url.search(/&(?:lt|gt|quot|#39);/);
+    if (entityStop >= 0) {
+      tail = url.slice(entityStop);
+      url = url.slice(0, entityStop);
+    }
+    if (url.length > MAX_LINK_URL) return rawUrl;
     while (url.length > 0 && /[.,;:!?)]$/.test(url)) {
       const last = url[url.length - 1];
+      if (last === ";" && /&amp;$/.test(url)) break;
       if (last === ")") {
         const opens = (url.match(/\(/g) || []).length;
         const closes = (url.match(/\)/g) || []).length;
@@ -673,10 +761,10 @@ function inlineMd(escaped) {
     return `${hold(`<a class="note-link" href="${href}" target="_blank" rel="noopener noreferrer">${url}</a>`)}${tail}`;
   });
   text = text
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target, alias) => `<span class="note-wiki">${alias || target}</span>`);
+    .replace(/\*\*([^*]+)\*\*/g, (_m, inner) => `<strong>${inner}</strong>`)
+    .replace(/\[\[([^\]|\[]{1,200})(?:\|([^\]\[]{1,200}))?\]\]/g, (_m, target, alias) => `<span class="note-wiki">${alias || target}</span>`);
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
-    text = text.replaceAll(`\u0000${i}\u0000`, tokens[i]);
+    text = text.replaceAll(`\u0000${i}\u0000`, () => tokens[i]);
   }
   return text;
 }
