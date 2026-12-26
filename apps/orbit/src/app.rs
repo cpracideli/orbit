@@ -18939,9 +18939,14 @@ impl OrbitApp {
             let Some(cwd) = self.remote_workspace_cwd(workspace_id) else {
                 return self.send_workspace_not_found(device_id);
             };
+            let claude_dir = self.workspace_claude_dir(
+                self.workspaces
+                    .iter()
+                    .find(|w| w.id.to_string() == workspace_id),
+            );
             let unsaved = self.unsaved_files();
             return self.run_remote_background(device_id, move || {
-                agent_library::for_phone(message, &cwd, &unsaved)
+                agent_library::for_phone(message, &cwd, &unsaved, claude_dir)
             });
         }
         match message {

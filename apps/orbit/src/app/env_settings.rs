@@ -200,6 +200,11 @@ impl OrbitApp {
             .unwrap_or_default()
     }
 
+    /// A pasta do Claude que o perfil do projeto aponta, se aponta.
+    pub(super) fn workspace_claude_dir(&self, ws: Option<&Workspace>) -> Option<PathBuf> {
+        orbit_core::agent_resume::claude_dir_from_env(&self.workspace_env(ws))
+    }
+
     /// [`Self::workspace_env`] do projeto da sessão `sid`.
     pub(super) fn session_env(&self, sid: SessionId) -> Vec<(String, String)> {
         self.workspace_env(self.workspaces.iter().find(|w| w.session(sid).is_some()))
