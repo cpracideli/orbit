@@ -32,6 +32,8 @@ pub enum Msg {
     Command(String),
     Add,
     Remove(String),
+    /// O agente personalizado `id` é (ou não) o Claude Code.
+    CustomIsClaude(String, bool),
     ClaudeSkipPermissions(bool),
     ClaudeModel(ModelPick),
     ClaudeAdvisor(ModelPick),
@@ -113,6 +115,14 @@ pub fn update(
                 form.error = Some(err);
                 false
             }
+        },
+        Msg::CustomIsClaude(id, on) => match list.iter_mut().find(|a| a.id == id) {
+            Some(agent) => {
+                let changed = agent.claude != on;
+                agent.claude = on;
+                changed
+            }
+            None => false,
         },
         Msg::Remove(id) => {
             let before = list.len();
@@ -256,6 +266,7 @@ pub fn view_section<'a>(
         if i > 0 {
             list = list.push(horizontal_rule(1).style(theme::hairline_rule));
         }
+        let id = agent.id.clone();
         list = list.push(
             row![
                 column![
@@ -275,6 +286,11 @@ pub fn view_section<'a>(
                 ]
                 .spacing(3),
                 horizontal_space(),
+                toggler(agent.claude)
+                    .label(tr("É o Claude Code"))
+                    .size(16)
+                    .text_size(11)
+                    .on_toggle(move |on| Msg::CustomIsClaude(id.clone(), on)),
                 button(
                     row![
                         icons::icon(Icon::Trash, 12.0, tokens.text_muted),
@@ -287,7 +303,16 @@ pub fn view_section<'a>(
                 .style(theme::danger_ghost_button)
                 .on_press(Msg::Remove(agent.id.clone())),
             ]
+            .spacing(8)
             .align_y(Alignment::Center),
+        );
+    }
+    if !custom.is_empty() {
+        list = list.push(
+            text(tr("Ligue É o Claude Code num comando como claude-personal: ele abre com os padrões do Claude acima (modelo, advisor e permissões)."))
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted),
         );
     }
 

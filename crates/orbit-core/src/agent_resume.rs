@@ -29,12 +29,18 @@ pub enum LaunchMode {
 
 /// Arguments to pass to the agent CLI for the tab `session_id`.
 ///
+/// `env` are the variables of the session, which may move Claude's configuration directory.
 /// Only touches the file system for restores of CLIs that support resuming.
-pub fn launch_args(kind: AgentKind, session_id: Uuid, mode: LaunchMode) -> Vec<String> {
+pub fn launch_args(
+    kind: AgentKind,
+    session_id: Uuid,
+    mode: LaunchMode,
+    env: &[(String, String)],
+) -> Vec<String> {
     match kind {
         AgentKind::Claude => {
             let resume = mode == LaunchMode::Restore
-                && claude_config_dir()
+                && claude_config_dir_in(env)
                     .is_some_and(|dir| claude_transcript_exists(&dir, session_id));
             claude_args(session_id, resume)
         }
@@ -106,6 +112,19 @@ pub fn claude_config_dir() -> Option<PathBuf> {
     resolve_claude_config_dir(from_env.as_deref(), home.as_deref())
 }
 
+/// `CLAUDE_CONFIG_DIR` set by the session variables, if any.
+pub fn claude_dir_from_env(env: &[(String, String)]) -> Option<PathBuf> {
+    env.iter()
+        .rev()
+        .find(|(k, v)| k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR") && !v.is_empty())
+        .map(|(_, v)| PathBuf::from(v))
+}
+
+/// [`claude_config_dir`] as seen by a session that gets `env`.
+pub fn claude_config_dir_in(env: &[(String, String)]) -> Option<PathBuf> {
+    claude_dir_from_env(env).or_else(claude_config_dir)
+}
+
 fn resolve_claude_config_dir(from_env: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
     match from_env {
         Some(dir) if !dir.as_os_str().is_empty() => Some(dir.to_path_buf()),
@@ -154,7 +173,7 @@ mod tests {
     fn new_claude_tabs_never_resume() {
         let id = Uuid::new_v4();
         assert_eq!(
-            launch_args(AgentKind::Claude, id, LaunchMode::New),
+            launch_args(AgentKind::Claude, id, LaunchMode::New, &[]),
             claude_args(id, false)
         );
     }
@@ -163,8 +182,8 @@ mod tests {
     fn other_agents_start_fresh() {
         let id = Uuid::new_v4();
         for kind in [AgentKind::Codex, AgentKind::Gemini, AgentKind::Agy] {
-            assert!(launch_args(kind, id, LaunchMode::Restore).is_empty());
-            assert!(launch_args(kind, id, LaunchMode::New).is_empty());
+            assert!(launch_args(kind, id, LaunchMode::Restore, &[]).is_empty());
+            assert!(launch_args(kind, id, LaunchMode::New, &[]).is_empty());
             assert!(!supports_resume(kind));
         }
         assert!(supports_resume(AgentKind::Claude));
@@ -203,6 +222,12 @@ mod tests {
             Some(home.join(".claude"))
         );
         assert_eq!(resolve_claude_config_dir(None, None), None);
+        let env = [("CLAUDE_CONFIG_DIR".to_string(), "/opt/pessoal".to_string())];
+        assert_eq!(
+            claude_config_dir_in(&env),
+            Some(PathBuf::from("/opt/pessoal"))
+        );
+        assert_eq!(claude_dir_from_env(&[]), None);
     }
 
     #[test]

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Dividir terminal** alterna sozinho entre lado a lado e empilhado. `Ctrl+Shift+D` e `Ctrl+Shift+E` fazem a mesma coisa.
+
+### Added
+- **Ícone do projeto**: botão direito no projeto na barra lateral, ou *Ícone do projeto* na paleta, para usar um ícone do Orbit ou uma imagem (PNG, JPEG, WebP).
+- **Ícone do provedor de IA** nos terminais, na barra lateral e nas abas, também para `claude-personal` e agentes personalizados.
+- **Reordenar abas**: arraste uma aba sobre outra, na barra superior ou na vertical; uma linha mostra onde ela vai cair. A ordem é mantida ao reabrir o Orbit.
+- **Variáveis de ambiente por projeto**: em *Configurações > Agentes > Variáveis de ambiente*, cada projeto pode usar o perfil ativo, um perfil próprio ou nenhum. Vale para terminais, agentes, Orquestrador e IA dos blocos; se o perfil define `CLAUDE_CONFIG_DIR`, o uso, o fluxo e a retomada das abas do Claude leem essa pasta.
+- **Padrões do Claude em agentes personalizados**: um comando como `claude-personal` pode ser marcado com *É o Claude Code* e abrir com o modelo, o advisor e as permissões configurados.
+
+### Fixed
+- **Acentos no terminal (Windows)**: teclas mortas não mandam mais o acento antes da letra (`avi~ão` agora sai `avião`), e `~` + espaço digita `~`.
+- **PowerShell (Windows)**: abrir um terminal não enche mais a tela de blocos com comandos antigos nem faz o título da aba piscar. Com PSReadLine 2.2 ou anterior, a integração tratava cada linha do arquivo de histórico como um comando executado.
+
 ## [0.84.0] - 2026-12-22
 
 ### Added

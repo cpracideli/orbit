@@ -126,6 +126,8 @@ pub struct RunnerConfig {
     pub vault_context: Option<String>,
     /// Vaults mapped to the project; exported as `ORBIT_PROJECT_VAULTS`.
     pub linked_vaults: Vec<PathBuf>,
+    /// Variáveis do perfil de ambiente do projeto.
+    pub session_env: Vec<(String, String)>,
 }
 
 /// ADVISOR-mode selection carried by a run.
@@ -161,8 +163,8 @@ impl RunnerConfig {
 
     /// Export `ORBIT_PROJECT_VAULTS` (OS path list) to a spawned process.
     fn apply_vault_env(&self, cmd: &mut Command) {
-        // Perfil de ambiente ativo (Configurações > Agentes), ex.: Microsoft Foundry.
-        orbit_core::env_profiles::apply_session_env(cmd);
+        // Perfil de ambiente do projeto (Configurações > Agentes), ex.: Microsoft Foundry.
+        cmd.envs(self.session_env.iter().map(|(k, v)| (k, v)));
         if self.linked_vaults.is_empty() {
             return;
         }
@@ -248,6 +250,7 @@ impl RunnerConfig {
                 advisor: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
+                session_env: Vec::new(),
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -260,6 +263,7 @@ impl RunnerConfig {
                 advisor: None,
                 vault_context: None,
                 linked_vaults: Vec::new(),
+                session_env: Vec::new(),
             }),
         }
     }
@@ -2810,6 +2814,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            session_env: Vec::new(),
         }
     }
 
@@ -3035,6 +3040,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            session_env: Vec::new(),
         };
         let providers = orbit_core::orchestrator_providers(&[
             orbit_core::DetectedAgent::new(AgentKind::Claude, Some("/usr/bin/claude".into())),
@@ -3117,6 +3123,7 @@ mod tests {
             advisor: None,
             vault_context: None,
             linked_vaults: Vec::new(),
+            session_env: Vec::new(),
         }
         .with_advisor(settings, &providers);
         let t = PlanSubtask {
