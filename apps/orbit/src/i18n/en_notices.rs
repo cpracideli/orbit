@@ -193,4 +193,97 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "O arquivo {path} não existe mais",
         "The file {path} no longer exists",
     ),
+    (
+        "{name} está com uma pergunta aberta. Responda a ela e tente de novo.",
+        "{name} has an open question. Answer it and try again.",
+    ),
+    (
+        "Abra um arquivo no editor primeiro",
+        "Open a file in the editor first",
+    ),
+    (
+        "O arquivo atual não está salvo em disco",
+        "The current file is not saved on disk",
+    ),
+    (
+        "Nenhum diagnóstico LSP neste arquivo",
+        "No LSP diagnostics in this file",
+    ),
+    (
+        "Diagnósticos enviados ao agente",
+        "Diagnostics sent to agent",
+    ),
+    ("Revisão de arquivo enviada", "File review sent"),
+    ("Pedido de testes enviado", "Test generation request sent"),
+    (
+        "Nenhuma mudança Git neste escopo",
+        "No Git changes in this scope",
+    ),
+    ("Revisão Git enviada", "Git review sent"),
+    (
+        "Pedido de testes do diff enviado",
+        "Diff test generation request sent",
+    ),
+    ("Nenhum repositório Git aberto", "No Git repository open"),
+    ("Ditado por voz", "Voice dictation"),
+    (
+        "Comando local que transcreve fala para qualquer aba e compositor.",
+        "Local command that transcribes speech for any tab and the composer.",
+    ),
+    (
+        "ex.: whisper-dictate --lang pt (imprime texto no stdout)",
+        "e.g. whisper-dictate --lang en (prints text to stdout)",
+    ),
+    (
+        "Abas do Claude Code, Codex e Antigravity continuam usando a voz nativa. O comando abaixo ativa o ditado em qualquer terminal, agente e no compositor (Ctrl+Shift+I), colando o texto sem enviar Enter. No Windows, se ficar vazio, usa Win+H.",
+        "Claude Code, Codex, and Antigravity tabs keep using native voice. The command below enables dictation in any terminal, agent, and the composer (Ctrl+Shift+I), pasting text without pressing Enter. On Windows, if left empty, Win+H is used.",
+    ),
+    (
+        "Ditado por comando local: clique para gravar e inserir o texto no prompt sem enviar Enter. Clique de novo para cancelar. Ctrl+Shift+M",
+        "Local command dictation: click to record and insert text into the prompt without pressing Enter. Click again to cancel. Ctrl+Shift+M",
+    ),
+    (
+        "Ditado do Windows (Win+H): clique para abrir o Voice Typing no prompt atual. Ctrl+Shift+M",
+        "Windows Voice Typing (Win+H): click to start dictation in the current prompt. Ctrl+Shift+M",
+    ),
+    (
+        "Ditar texto no compositor (Ctrl+Shift+M)",
+        "Dictate text into the composer (Ctrl+Shift+M)",
+    ),
+    ("Ditado cancelado", "Dictation cancelled"),
+    ("Nenhuma fala reconhecida", "No speech recognized"),
+    (
+        "Ditado do Windows acionado (Win+H)",
+        "Windows Voice Typing triggered (Win+H)",
+    ),
+    ("Comando de ditado salvo", "Dictation command saved"),
+    ("Comando de ditado removido", "Dictation command cleared"),
+    (
+        "Configure um comando de ditado em Configurações > Terminal.",
+        "Configure a dictation command in Settings > Terminal.",
+    ),
+    (
+        "Não foi possível iniciar o comando de ditado: {err}",
+        "Could not start the dictation command: {err}",
+    ),
+    (
+        "Tempo limite do comando de ditado excedido.",
+        "Dictation command timed out.",
+    ),
+    (
+        "Erro ao aguardar o comando de ditado: {err}",
+        "Error waiting for the dictation command: {err}",
+    ),
+    (
+        "Comando de ditado falhou (código {code}).",
+        "Dictation command failed (code {code}).",
+    ),
+    (
+        "Comando de ditado falhou: {err}",
+        "Dictation command failed: {err}",
+    ),
+    (
+        "Não foi possível acionar o ditado do Windows (Win+H).",
+        "Could not trigger Windows Voice Typing (Win+H).",
+    ),
 ];

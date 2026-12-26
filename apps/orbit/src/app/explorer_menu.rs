@@ -35,6 +35,8 @@ pub enum Action {
     ExternalEditor,
     FileManager,
     Mention,
+    ReviewWithAgent,
+    GenerateTests,
     CopyPath,
     CopyRelativePath,
     Rename,
@@ -50,7 +52,8 @@ impl Action {
             Self::Terminal => Icon::Terminal,
             Self::ExternalEditor => Icon::ExternalLink,
             Self::FileManager => Icon::FolderOpen,
-            Self::Mention => Icon::Agent,
+            Self::Mention | Self::ReviewWithAgent => Icon::Agent,
+            Self::GenerateTests => Icon::Check,
             Self::CopyPath | Self::CopyRelativePath => Icon::Copy,
             Self::Rename => Icon::Edit,
             Self::Delete => Icon::Trash,
@@ -89,6 +92,10 @@ impl Menu {
         out.push(None);
         if has_session && !self.is_root {
             out.push(Some(Action::Mention));
+        }
+        if !self.is_dir && !self.is_root {
+            out.push(Some(Action::ReviewWithAgent));
+            out.push(Some(Action::GenerateTests));
         }
         out.push(Some(Action::CopyPath));
         if !self.is_root {
@@ -229,9 +236,15 @@ impl OrbitApp {
                 }
                 Task::none()
             }
-            Action::Mention | Action::CopyPath | Action::CopyRelativePath => {
+            Action::Mention
+            | Action::ReviewWithAgent
+            | Action::GenerateTests
+            | Action::CopyPath
+            | Action::CopyRelativePath => {
                 let action = match action {
                     Action::Mention => FileAction::InsertMention,
+                    Action::ReviewWithAgent => FileAction::ReviewWithAgent,
+                    Action::GenerateTests => FileAction::GenerateTests,
                     Action::CopyPath => FileAction::CopyAbsolutePath,
                     _ => FileAction::CopyRelativePath,
                 };
@@ -322,6 +335,8 @@ impl OrbitApp {
                 ),
                 Action::FileManager => tr("Abrir a pasta no sistema").to_string(),
                 Action::Mention => tr("Mencionar no pedido ao agente").to_string(),
+                Action::ReviewWithAgent => tr("Revisar arquivo com agente").to_string(),
+                Action::GenerateTests => tr("Gerar testes para este arquivo").to_string(),
                 Action::CopyPath => tr("Copiar caminho").to_string(),
                 Action::CopyRelativePath => tr("Copiar caminho relativo").to_string(),
                 Action::Rename => tr("Renomear").to_string(),

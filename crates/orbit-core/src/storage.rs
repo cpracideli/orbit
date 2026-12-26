@@ -193,6 +193,9 @@ pub struct AppConfig {
     /// Liga os blocos OSC 133 automaticamente ao abrir qualquer sessão SSH pelo Orbit.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ssh_auto_blocks: bool,
+    /// Comando local de ditado que imprime texto transcrito no stdout (ex.: `whisper-cli` ou script).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_dictation_command: Option<String>,
     /// Save each shell tab's screen and history on exit and show it again on reopen.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub restore_scrollback: bool,
@@ -576,6 +579,7 @@ impl Default for AppConfig {
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
             ssh_auto_blocks: false,
+            voice_dictation_command: None,
             restore_scrollback: true,
             custom_agents: Vec::new(),
             request_undo: true,
@@ -661,6 +665,12 @@ impl AppConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
+        self.voice_dictation_command = self
+            .voice_dictation_command
+            .as_deref()
+            .map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         let mut deduped_vaults = Vec::with_capacity(self.vaults.len());
         for vault in self.vaults {
@@ -1965,6 +1975,7 @@ host = "-oProxyCommand=x"
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
             ssh_hosts: Vec::new(),
             ssh_auto_blocks: true,
+            voice_dictation_command: Some("  whisper-dictate --lang pt  ".to_string()),
             restore_scrollback: true,
             custom_agents: Vec::new(),
             request_undo: true,
@@ -2025,6 +2036,10 @@ host = "-oProxyCommand=x"
             Some(ManualProfile::default_for(AgentKind::Codex))
         );
         assert_eq!(loaded.orchestrator_advisor.as_ref().unwrap().max_calls, 7);
+        assert_eq!(
+            loaded.voice_dictation_command.as_deref(),
+            Some("whisper-dictate --lang pt")
+        );
 
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
@@ -2084,6 +2099,7 @@ host = "-oProxyCommand=x"
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
             ssh_auto_blocks: false,
+            voice_dictation_command: Some("  \r\n\t ".to_string()),
             restore_scrollback: true,
             custom_agents: Vec::new(),
             request_undo: true,

@@ -12,7 +12,7 @@ use iced::keyboard::Key;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, pick_list, row, scrollable, text,
-    text_editor, text_input, vertical_rule, Column,
+    text_editor, text_input, tooltip, vertical_rule, Column,
 };
 use iced::{alignment, Alignment, Background, Border, Color, Element, Font, Length, Task, Theme};
 use orbit_core::git::{
@@ -446,6 +446,10 @@ pub enum Msg {
     ToggleCollapseGenerated,
     /// Abre ou fecha a linha "Testes e gerados" de um grupo.
     ToggleFold(Group),
+    /// Envia as mudanças do escopo atual para revisão pelo agente; tratado pelo app.
+    ReviewChangesWithAgent,
+    /// Pede ao agente para gerar testes cobrindo o diff do escopo atual; tratado pelo app.
+    GenerateTestsForDiff,
 }
 
 #[derive(Debug, Default)]
@@ -644,7 +648,11 @@ impl GitPanel {
                 Task::none()
             }
             // O app abre a aba antes de chegar aqui.
-            Msg::OpenTerminal(_) | Msg::Worktrees | Msg::Comment(_) => Task::none(),
+            Msg::OpenTerminal(_)
+            | Msg::Worktrees
+            | Msg::Comment(_)
+            | Msg::ReviewChangesWithAgent
+            | Msg::GenerateTestsForDiff => Task::none(),
             Msg::StatusLoaded(generation, result) => {
                 if generation != self.status_generation || !self.open {
                     return Task::none();
@@ -1129,6 +1137,32 @@ impl GitPanel {
     /// Raiz do repositorio aberto.
     pub fn root(&self) -> Option<&Path> {
         self.root.as_deref()
+    }
+
+    /// Lista deduplicada dos arquivos alterados no escopo atualmente selecionado.
+    fn current_scope_files(&self) -> Vec<String> {
+        let Some(Ok(status)) = self.status.as_ref() else {
+            return Vec::new();
+        };
+        let mut files: Vec<String> = if self.scope == Scope::Changes {
+            status.entries.iter().map(|e| e.path.clone()).collect()
+        } else {
+            let scope_files = self.scope_files.as_ref().and_then(|r| r.as_ref().ok());
+            scope_rows(&self.scope, status, scope_files)
+                .into_iter()
+                .map(|r| r.sel.path)
+                .collect()
+        };
+        files.sort();
+        files.dedup();
+        files
+    }
+
+    /// Resumo do escopo ativo (raiz do repo, título do escopo e arquivos alterados).
+    pub fn current_scope_summary(&self) -> Option<(PathBuf, String, Vec<String>)> {
+        let root = self.root.clone()?;
+        let files = self.current_scope_files();
+        Some((root, self.scope.title(), files))
     }
 
     pub fn view<'a>(
@@ -1913,6 +1947,51 @@ impl GitPanel {
                 );
             }
         }
+        let has_changes = !self.current_scope_files().is_empty();
+        let agent_btn = |icon: Icon, label: &'static str, tip: &'static str, msg: Msg| {
+            let color = if has_changes {
+                tokens.text_secondary
+            } else {
+                tokens.text_muted
+            };
+            let btn = button(
+                row![
+                    icons::icon(icon, 12.0, color),
+                    text(tr(label))
+                        .font(tokens.font_medium())
+                        .size(11)
+                        .color(color)
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 8])
+            .style(theme::secondary_button)
+            .on_press_maybe(has_changes.then_some(msg));
+            tooltip(
+                btn,
+                container(text(tr(tip)).size(11).font(tokens.font_medium()))
+                    .padding([4, 8])
+                    .style(theme::tooltip_box),
+                tooltip::Position::Bottom,
+            )
+            .gap(4)
+        };
+        bar = bar
+            .push(horizontal_space())
+            .push(agent_btn(
+                Icon::Agent,
+                "Revisar",
+                "Revisar mudanças do escopo atual com agente",
+                Msg::ReviewChangesWithAgent,
+            ))
+            .push(agent_btn(
+                Icon::Check,
+                "Gerar testes",
+                "Gerar testes para o diff atual com agente",
+                Msg::GenerateTestsForDiff,
+            ));
         bar.into()
     }
 

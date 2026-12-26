@@ -2035,6 +2035,34 @@ impl GitView {
         ]
         .spacing(2);
 
+        let agent_group = row![
+            tool_button(
+                Icon::Agent,
+                tr("Revisar"),
+                tr("Revisar mudanças do escopo atual com agente"),
+                None,
+                if dirty {
+                    enabled(Msg::ReviewChangesWithAgent)
+                } else {
+                    None
+                },
+                tokens
+            ),
+            tool_button(
+                Icon::Check,
+                tr("Gerar testes"),
+                tr("Gerar testes para o diff atual com agente"),
+                None,
+                if dirty {
+                    enabled(Msg::GenerateTestsForDiff)
+                } else {
+                    None
+                },
+                tokens
+            ),
+        ]
+        .spacing(2);
+
         let status: Element<'_, Msg> = match &self.busy {
             Some(busy) => container(
                 text(busy.clone())
@@ -2077,6 +2105,8 @@ impl GitView {
                 remote_group,
                 sep(),
                 local_group,
+                sep(),
+                agent_group,
                 horizontal_space(),
                 right_group,
             ]

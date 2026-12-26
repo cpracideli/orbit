@@ -677,6 +677,10 @@ pub enum Msg {
     ToggleLine(usize, usize),
     /// Comentarios nas linhas do diff; tratado pelo app, que conhece os agentes.
     Comment(crate::diff_comments::Msg),
+    /// Envia as alterações locais para o agente revisar; tratado pelo app.
+    ReviewChangesWithAgent,
+    /// Pede ao agente para gerar testes para as alterações locais; tratado pelo app.
+    GenerateTestsForDiff,
     ClearLines,
     Summary(String),
     Description(text_editor::Action),
@@ -2431,7 +2435,10 @@ impl GitView {
                 self.notice = None;
                 Task::none()
             }
-            Msg::OpenTerminal(_) | Msg::Comment(_) => Task::none(),
+            Msg::OpenTerminal(_)
+            | Msg::Comment(_)
+            | Msg::ReviewChangesWithAgent
+            | Msg::GenerateTestsForDiff => Task::none(),
         }
     }
 
@@ -2480,6 +2487,16 @@ impl GitView {
     /// Quantos arquivos tem alteracoes locais (badge da barra lateral e do menu).
     pub fn change_count(&self) -> usize {
         self.status.as_ref().map_or(0, |s| s.entries.len())
+    }
+
+    /// Resumo das alterações locais da área de Git (raiz, rótulo do escopo e caminhos).
+    pub fn changes_summary(&self) -> Option<(PathBuf, String, Vec<String>)> {
+        let root = self.root.clone()?;
+        let status = self.status.as_ref()?;
+        let mut files: Vec<String> = status.entries.iter().map(|e| e.path.clone()).collect();
+        files.sort();
+        files.dedup();
+        Some((root, tr("Alterações").to_string(), files))
     }
 }
 

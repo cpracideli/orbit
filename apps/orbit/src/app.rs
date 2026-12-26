@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 use std::time::Instant;
 
+mod agent_actions;
 mod agent_library;
 mod agent_map;
 mod agent_race;
@@ -481,6 +482,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             keywords: "ssh servidor conexao remoto chave host",
         },
         E {
+            section: T,
+            label: "Ditado por voz",
+            description: "Comando local que transcreve fala para qualquer aba e compositor.",
+            keywords: "voz microfone ditado whisper transcricao speech voice mic",
+        },
+        E {
             section: N,
             label: "Vaults de notas (Obsidian)",
             description: "Pastas com arquivos .md para notas do projeto e daily notes.",
@@ -855,6 +862,8 @@ pub enum Message {
     LspTick,
     LspToggleList,
     LspJump(FileId, usize, usize),
+    /// Envia os diagnósticos LSP do arquivo aberto para o agente corrigir.
+    LspFixWithAgent(FileId),
     /// Confia na pasta pendente e liga os servidores de linguagem dos arquivos abertos nela.
     LspTrustFolder,
     /// "Agora não": não liga nem pergunta de novo nesta execução.
@@ -953,6 +962,18 @@ pub enum Message {
     VoicePress,
     /// Botão do microfone solto, ou o mouse saiu dele.
     VoiceRelease,
+    /// Microfone do rodapé do compositor: inicia ou cancela ditado para o compositor.
+    ComposerVoiceClick,
+    /// Resultado do comando local de ditado unificado.
+    VoiceDictationDone(
+        u64,
+        agent_voice::DictationTarget,
+        agent_voice::DictationOutcome,
+    ),
+    /// Rascunho do comando externo de ditado em Configurações > Terminal.
+    VoiceDictationCommandInput(String),
+    SaveVoiceDictationCommand,
+    ClearVoiceDictationCommand,
     /// Repete Espaço enquanto o microfone do Claude está pressionado.
     AgentRunOpen,
     AgentRunClose,
@@ -1461,6 +1482,10 @@ pub struct OrbitApp {
     /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
     /// Espaço.
     voice_hold: Option<(SessionId, Arc<AtomicBool>)>,
+    /// Captura de ditado unificado em andamento (sequência, destino, sinal de cancelamento).
+    dictation_in_flight: Option<(u64, agent_voice::DictationTarget, Arc<AtomicBool>)>,
+    dictation_seq: u64,
+    voice_dictation_draft: String,
     /// Última vez que o Orbit digitou `/voice hold` (evita repetir com o atalho segurado).
     voice_enable_sent: Option<Instant>,
     /// Quando cada agente foi iniciado; liga a aba do Codex ao rollout criado depois disso.
@@ -1791,6 +1816,7 @@ impl OrbitApp {
 
         let settings_font_input = config.font_family.clone();
         let settings_shell_input = config.default_shell.clone().unwrap_or_default();
+        let voice_dictation_draft = config.voice_dictation_command.clone().unwrap_or_default();
 
         let mut workspaces = Vec::new();
         let mut workspace_tabs = HashMap::new();
@@ -2055,6 +2081,9 @@ impl OrbitApp {
             agent_map: agent_map::AgentMapState::default(),
             output_cards: output_cards::OutputCards::default(),
             voice_hold: None,
+            dictation_in_flight: None,
+            dictation_seq: 0,
+            voice_dictation_draft,
             voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
             usage_polling: false,
@@ -3840,6 +3869,11 @@ impl OrbitApp {
                 self.background_image.clear();
                 self.settings_font_input = self.config.font_family.clone();
                 self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
+                self.voice_dictation_draft = self
+                    .config
+                    .voice_dictation_command
+                    .clone()
+                    .unwrap_or_default();
                 self.settings_vault_input.clear();
                 self.settings_vault_error = None;
                 self.notes.rescan(&self.config.vaults);
@@ -4381,6 +4415,9 @@ impl OrbitApp {
                         focus_code_editor(),
                     ]);
                 }
+            }
+            Message::LspFixWithAgent(file_id) => {
+                return self.lsp_fix_file_with_agent(file_id);
             }
             Message::EditorCloseFind => {
                 if self.lsp_list_open {
@@ -5303,9 +5340,37 @@ impl OrbitApp {
                 let root = self.git_view.root().map(Path::to_path_buf);
                 return self.diff_comment(root, msg);
             }
+            Message::GitView(git_view::Msg::ReviewChangesWithAgent) => {
+                if let Some((root, scope, files)) = self.git_view.changes_summary() {
+                    return self.review_git_changes_with_agent(&root, &scope, &files);
+                }
+                self.block_notice = Some(tr("Nenhuma mudança Git neste escopo").to_string());
+                return Task::none();
+            }
+            Message::GitView(git_view::Msg::GenerateTestsForDiff) => {
+                if let Some((root, scope, files)) = self.git_view.changes_summary() {
+                    return self.generate_tests_for_git_diff(&root, &scope, &files);
+                }
+                self.block_notice = Some(tr("Nenhuma mudança Git neste escopo").to_string());
+                return Task::none();
+            }
             Message::Git(git_panel::Msg::Comment(msg)) => {
                 let root = self.git.root().map(Path::to_path_buf);
                 return self.diff_comment(root, msg);
+            }
+            Message::Git(git_panel::Msg::ReviewChangesWithAgent) => {
+                if let Some((root, scope, files)) = self.git.current_scope_summary() {
+                    return self.review_git_changes_with_agent(&root, &scope, &files);
+                }
+                self.block_notice = Some(tr("Nenhuma mudança Git neste escopo").to_string());
+                return Task::none();
+            }
+            Message::Git(git_panel::Msg::GenerateTestsForDiff) => {
+                if let Some((root, scope, files)) = self.git.current_scope_summary() {
+                    return self.generate_tests_for_git_diff(&root, &scope, &files);
+                }
+                self.block_notice = Some(tr("Nenhuma mudança Git neste escopo").to_string());
+                return Task::none();
             }
             Message::GitView(git_view::Msg::Tick) if self.git_view.needs_repo() => {
                 return self.sync_git_view();
@@ -5377,6 +5442,43 @@ impl OrbitApp {
             }
             Message::VoicePress => return self.voice_press(),
             Message::VoiceRelease => self.voice_release(),
+            Message::ComposerVoiceClick => return self.composer_voice_click(),
+            Message::VoiceDictationDone(id, target, outcome) => {
+                return self.handle_voice_dictation_done(id, target, outcome);
+            }
+            Message::VoiceDictationCommandInput(val) => {
+                self.voice_dictation_draft = val;
+            }
+            Message::SaveVoiceDictationCommand => {
+                let cleaned: String = self
+                    .voice_dictation_draft
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect();
+                let trimmed = cleaned.trim();
+                self.config.voice_dictation_command = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+                self.voice_dictation_draft = self
+                    .config
+                    .voice_dictation_command
+                    .clone()
+                    .unwrap_or_default();
+                self.persist_config();
+                self.block_notice = Some(if self.config.voice_dictation_command.is_some() {
+                    tr("Comando de ditado salvo").to_string()
+                } else {
+                    tr("Comando de ditado removido").to_string()
+                });
+            }
+            Message::ClearVoiceDictationCommand => {
+                self.voice_dictation_draft.clear();
+                self.config.voice_dictation_command = None;
+                self.persist_config();
+                self.block_notice = Some(tr("Comando de ditado removido").to_string());
+            }
             Message::AgentRunOpen => return self.open_agent_run(),
             Message::AgentRunClose => {
                 self.agent_run = None;
@@ -9530,8 +9632,155 @@ impl OrbitApp {
         }
     }
 
+    fn has_unified_dictation(&self) -> bool {
+        self.config
+            .voice_dictation_command
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || cfg!(windows)
+    }
+
+    fn cancel_dictation(&mut self) {
+        if let Some((_, _, cancel)) = self.dictation_in_flight.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn cancel_dictation_for_session(&mut self, sid: SessionId) {
+        if self
+            .dictation_in_flight
+            .as_ref()
+            .is_some_and(|(_, target, _)| target.session_id() == sid)
+        {
+            self.cancel_dictation();
+        }
+        if self
+            .voice_hold
+            .as_ref()
+            .is_some_and(|(held, _)| *held == sid)
+        {
+            self.voice_release();
+        }
+    }
+
+    fn start_unified_dictation(&mut self, target: agent_voice::DictationTarget) -> Task<Message> {
+        if self.dictation_in_flight.is_some() {
+            self.cancel_dictation();
+            self.block_notice = Some(tr("Ditado cancelado").to_string());
+            return Task::none();
+        }
+        if let Some(command) = self
+            .config
+            .voice_dictation_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+        {
+            self.dictation_seq = self.dictation_seq.wrapping_add(1);
+            let id = self.dictation_seq;
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.dictation_in_flight = Some((id, target, Arc::clone(&cancel)));
+            let single_line = target.single_line();
+            return Task::perform(
+                git_panel::run_blocking(move || {
+                    agent_voice::run_dictation_command(
+                        &command,
+                        cancel,
+                        agent_voice::DICTATION_TIMEOUT,
+                        single_line,
+                    )
+                }),
+                move |outcome| {
+                    Message::VoiceDictationDone(
+                        id,
+                        target,
+                        outcome.unwrap_or(agent_voice::DictationOutcome::Cancelled),
+                    )
+                },
+            );
+        }
+        match agent_voice::trigger_windows_voice_typing() {
+            Ok(()) => {
+                self.block_notice = Some(tr("Ditado do Windows acionado (Win+H)").to_string());
+            }
+            Err(err) => {
+                self.block_notice = Some(err);
+            }
+        }
+        Task::none()
+    }
+
+    fn composer_voice_click(&mut self) -> Task<Message> {
+        let Some(sid) = self.composer.open_session() else {
+            return Task::none();
+        };
+        self.start_unified_dictation(agent_voice::DictationTarget::Composer(sid))
+    }
+
+    fn handle_voice_dictation_done(
+        &mut self,
+        id: u64,
+        target: agent_voice::DictationTarget,
+        outcome: agent_voice::DictationOutcome,
+    ) -> Task<Message> {
+        let is_current = self
+            .dictation_in_flight
+            .as_ref()
+            .is_some_and(|(active_id, _, _)| *active_id == id);
+        if !is_current {
+            return Task::none();
+        }
+        self.dictation_in_flight = None;
+        match outcome {
+            agent_voice::DictationOutcome::Cancelled => {
+                self.block_notice = Some(tr("Ditado cancelado").to_string());
+                Task::none()
+            }
+            agent_voice::DictationOutcome::Empty => {
+                self.block_notice = Some(tr("Nenhuma fala reconhecida").to_string());
+                Task::none()
+            }
+            agent_voice::DictationOutcome::Error(err) => {
+                self.block_notice = Some(err);
+                Task::none()
+            }
+            agent_voice::DictationOutcome::Text(text) => match target {
+                agent_voice::DictationTarget::Composer(sid) => {
+                    if self.composer.is_open_for(sid) {
+                        self.composer.insert_text(&text);
+                        return focus_code_editor();
+                    }
+                    Task::none()
+                }
+                agent_voice::DictationTarget::Terminal(sid) => {
+                    if self.host.contains(sid) {
+                        let mode = self
+                            .terminals
+                            .get(&sid)
+                            .map(|t| t.emulator().mode())
+                            .unwrap_or_default();
+                        let bytes = encode_paste(&text, mode);
+                        self.write_to_pty(sid, &bytes);
+                        self.sync_terminal_focus();
+                    }
+                    Task::none()
+                }
+            },
+        }
+    }
+
     fn voice_press(&mut self) -> Task<Message> {
+        if let Some(sid) = self.composer.open_session() {
+            return self.start_unified_dictation(agent_voice::DictationTarget::Composer(sid));
+        }
         let Some((sid, kind)) = self.active_agent_voice() else {
+            if let Some(sid) = self
+                .active_session_id()
+                .filter(|id| self.host.contains(*id))
+            {
+                return self.start_unified_dictation(agent_voice::DictationTarget::Terminal(sid));
+            }
             self.voice_unavailable_notice();
             return Task::none();
         };
@@ -9560,10 +9809,19 @@ impl OrbitApp {
     }
 
     /// Ctrl+Shift+M: cada repetição da tecla vira um Espaço no modo segurar do Claude.
-    fn voice_shortcut(&mut self) {
+    fn voice_shortcut(&mut self) -> Task<Message> {
+        if let Some(sid) = self.composer.open_session() {
+            return self.start_unified_dictation(agent_voice::DictationTarget::Composer(sid));
+        }
         let Some((sid, kind)) = self.active_agent_voice() else {
+            if let Some(sid) = self
+                .active_session_id()
+                .filter(|id| self.host.contains(*id))
+            {
+                return self.start_unified_dictation(agent_voice::DictationTarget::Terminal(sid));
+            }
             self.voice_unavailable_notice();
-            return;
+            return Task::none();
         };
         let mode = Self::claude_voice_mode(kind);
         if kind == AgentKind::Claude && mode == agent_voice::ClaudeVoiceMode::Off {
@@ -9571,13 +9829,23 @@ impl OrbitApp {
         } else if let Some(bytes) = agent_voice::shortcut_action(kind, mode) {
             self.write_to_pty(sid, &bytes);
         }
+        Task::none()
     }
 
     /// Pela paleta não dá para segurar: no modo segurar do Claude, só explica como falar.
-    fn voice_from_palette(&mut self) {
+    fn voice_from_palette(&mut self) -> Task<Message> {
+        if let Some(sid) = self.composer.open_session() {
+            return self.start_unified_dictation(agent_voice::DictationTarget::Composer(sid));
+        }
         let Some((sid, kind)) = self.active_agent_voice() else {
+            if let Some(sid) = self
+                .active_session_id()
+                .filter(|id| self.host.contains(*id))
+            {
+                return self.start_unified_dictation(agent_voice::DictationTarget::Terminal(sid));
+            }
             self.voice_unavailable_notice();
-            return;
+            return Task::none();
         };
         let mode = Self::claude_voice_mode(kind);
         match agent_voice::action(kind, mode) {
@@ -9596,6 +9864,7 @@ impl OrbitApp {
             }
             None => {}
         }
+        Task::none()
     }
 
     /// F5 no Antigravity: ditado (a fala vira texto no prompt, sem enviar).
@@ -9639,36 +9908,69 @@ impl OrbitApp {
         agent_voice::claude_is_recording(&lines)
     }
 
-    /// Microfone da barra de status, só em abas de agente com voz.
+    /// Microfone da barra de status: voz nativa em Claude/Codex/Antigravity, ou ditado
+    /// unificado (comando externo ou Win+H no Windows) em qualquer outra aba de terminal/agente.
     fn view_voice_item(&self, status_size: f32) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
-        let (sid, kind) = self.active_agent_voice()?;
-        let recording = (kind == AgentKind::Claude && self.claude_dictation_recording(sid))
-            || self
-                .voice_hold
-                .as_ref()
-                .is_some_and(|(held, _)| *held == sid);
-        let (label, help) = match agent_voice::voice_kind(kind)? {
-            agent_voice::VoiceKind::Dictation => (
-                if recording { tr("Ouvindo") } else { tr("Ditar") },
-                tr("Ditado do Claude Code: segure para falar e solte para terminar. A fala vira texto no prompt e o Claude responde em texto. Precisa de login no claude.ai. Ctrl+Shift+M"),
-            ),
-            agent_voice::VoiceKind::Conversation => (
-                tr("Chamada de voz"),
-                if kind == AgentKind::Codex {
-                    tr("Conversa de voz do Codex (/voice): ele responde falando. Clique de novo para encerrar. Ctrl+Shift+M")
-                } else {
-                    tr("Modo de voz do Antigravity (F6): ele responde falando. Clique de novo para encerrar. Ditado: F5. Ctrl+Shift+M")
-                },
-            ),
-        };
-        let reserve = if kind == AgentKind::Claude {
-            [tr("Ditar"), tr("Ouvindo")]
+        let (recording, label, help, reserve, is_native_hold) = if let Some((sid, kind)) =
+            self.active_agent_voice()
+        {
+            let recording = (kind == AgentKind::Claude && self.claude_dictation_recording(sid))
+                || self
+                    .voice_hold
+                    .as_ref()
+                    .is_some_and(|(held, _)| *held == sid);
+            let (label, help) = match agent_voice::voice_kind(kind)? {
+                    agent_voice::VoiceKind::Dictation => (
+                        if recording { tr("Ouvindo") } else { tr("Ditar") },
+                        tr("Ditado do Claude Code: segure para falar e solte para terminar. A fala vira texto no prompt e o Claude responde em texto. Precisa de login no claude.ai. Ctrl+Shift+M"),
+                    ),
+                    agent_voice::VoiceKind::Conversation => (
+                        tr("Chamada de voz"),
+                        if kind == AgentKind::Codex {
+                            tr("Conversa de voz do Codex (/voice): ele responde falando. Clique de novo para encerrar. Ctrl+Shift+M")
+                        } else {
+                            tr("Modo de voz do Antigravity (F6): ele responde falando. Clique de novo para encerrar. Ditado: F5. Ctrl+Shift+M")
+                        },
+                    ),
+                };
+            let reserve = if kind == AgentKind::Claude {
+                [tr("Ditar"), tr("Ouvindo")]
+                    .into_iter()
+                    .max_by_key(|l| l.chars().count())
+                    .unwrap_or(label)
+            } else {
+                label
+            };
+            (recording, label, help, reserve, true)
+        } else {
+            let _sid = self
+                .active_session_id()
+                .filter(|id| self.host.contains(*id))?;
+            if !self.has_unified_dictation() {
+                return None;
+            }
+            let recording = self.dictation_in_flight.is_some();
+            let label = if recording {
+                tr("Ouvindo")
+            } else {
+                tr("Ditar")
+            };
+            let help = if self
+                .config
+                .voice_dictation_command
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                tr("Ditado por comando local: clique para gravar e inserir o texto no prompt sem enviar Enter. Clique de novo para cancelar. Ctrl+Shift+M")
+            } else {
+                tr("Ditado do Windows (Win+H): clique para abrir o Voice Typing no prompt atual. Ctrl+Shift+M")
+            };
+            let reserve = [tr("Ditar"), tr("Ouvindo")]
                 .into_iter()
                 .max_by_key(|l| l.chars().count())
-                .unwrap_or(label)
-        } else {
-            label
+                .unwrap_or(label);
+            (recording, label, help, reserve, false)
         };
         let color = if recording {
             tokens.danger
@@ -9699,11 +10001,14 @@ impl OrbitApp {
             .align_y(Alignment::Center),
         )
         .padding([2, 4]);
-        let area = mouse_area(content)
+        let mut area = mouse_area(content)
             .on_press(Message::VoicePress)
-            .on_release(Message::VoiceRelease)
-            .on_exit(Message::VoiceRelease)
             .interaction(iced::mouse::Interaction::Pointer);
+        if is_native_hold {
+            area = area
+                .on_release(Message::VoiceRelease)
+                .on_exit(Message::VoiceRelease);
+        }
         Some(
             tooltip(
                 area,
@@ -12991,10 +13296,50 @@ impl OrbitApp {
             None => hint_text,
         };
         let hint = ui_text(hint_text, tokens).size(12).color(tokens.text_muted);
+        let composer_recording = self.dictation_in_flight.is_some();
+        let voice_color = if composer_recording {
+            tokens.danger
+        } else {
+            tokens.text_muted
+        };
+        let voice_btn = tooltip(
+            button(
+                row![
+                    icons::icon(Icon::Mic, 13.0, voice_color),
+                    text(if composer_recording {
+                        tr("Ouvindo")
+                    } else {
+                        tr("Ditar")
+                    })
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .color(voice_color)
+                    .wrapping(Wrapping::None),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 7])
+            .style(theme::icon_ghost_button)
+            .on_press(Message::ComposerVoiceClick),
+            container(
+                text(tr("Ditar texto no compositor (Ctrl+Shift+M)"))
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_secondary),
+            )
+            .padding([4, 8])
+            .style(theme::tooltip_box),
+            tooltip::Position::Top,
+        )
+        .gap(4);
+        let footer = row![hint, horizontal_space(), voice_btn]
+            .spacing(10)
+            .align_y(Alignment::Center);
         let card = container(
             column![
                 editor,
-                container(hint).padding(Padding {
+                container(footer).padding(Padding {
                     top: 0.0,
                     right: 14.0,
                     bottom: 10.0,
@@ -13354,6 +13699,31 @@ impl OrbitApp {
         if self.lsp_list_open && !diags.is_empty() {
             let items = crate::diagnostics::problem_items(diags, &diag_line_at);
             if !items.is_empty() {
+                let count_label = crate::diagnostics::problems_label(items.len());
+                let header = row![
+                    text(count_label)
+                        .size(12)
+                        .font(tokens.font_semibold())
+                        .color(tokens.text_secondary),
+                    horizontal_space(),
+                    button(
+                        row![
+                            icons::icon(Icon::Agent, 12.0, tokens.text_primary),
+                            text(tr("Corrigir com agente"))
+                                .size(11)
+                                .font(tokens.font_medium())
+                                .color(tokens.text_primary)
+                                .wrapping(Wrapping::None),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([3, 8])
+                    .style(theme::secondary_button)
+                    .on_press(Message::LspFixWithAgent(file_id)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
                 let mut list = column![].spacing(2);
                 for item in items {
                     let (icon_kind, icon_color) = match item.severity {
@@ -13385,11 +13755,20 @@ impl OrbitApp {
                             .on_press(Message::LspJump(file_id, item.line, item.col)),
                     );
                 }
-                let popup = container(scrollable(list).style(theme::subtle_scrollbar))
-                    .width(Length::Fixed(440.0))
-                    .max_height(260.0)
-                    .padding(6)
-                    .style(theme::tooltip_box);
+                let popup = container(
+                    column![
+                        container(header).padding([2, 4]),
+                        horizontal_rule(1).style(theme::subtle_rule),
+                        scrollable(list)
+                            .height(Length::Shrink)
+                            .style(theme::subtle_scrollbar),
+                    ]
+                    .spacing(6),
+                )
+                .width(Length::Fixed(440.0))
+                .max_height(280.0)
+                .padding(6)
+                .style(theme::tooltip_box);
                 let layer = container(popup)
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -15251,6 +15630,64 @@ impl OrbitApp {
             )]),
         ]);
 
+        let voice_input = text_input(
+            tr("ex.: whisper-dictate --lang pt (imprime texto no stdout)"),
+            &self.voice_dictation_draft,
+        )
+        .on_input(Message::VoiceDictationCommandInput)
+        .on_submit(Message::SaveVoiceDictationCommand)
+        .size(13)
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(theme::command_input_style);
+        let voice_has_saved = self.config.voice_dictation_command.is_some();
+        let voice_dirty = self.voice_dictation_draft.trim()
+            != self.config.voice_dictation_command.as_deref().unwrap_or("");
+        let voice_actions = row![
+            voice_input,
+            button(
+                text(tr("Salvar"))
+                    .size(12)
+                    .font(tokens.font_medium())
+                    .wrapping(Wrapping::None)
+            )
+            .padding([6, 12])
+            .style(theme::primary_button)
+            .on_press_maybe(voice_dirty.then_some(Message::SaveVoiceDictationCommand)),
+            button(
+                text(tr("Limpar"))
+                    .size(12)
+                    .font(tokens.font_medium())
+                    .wrapping(Wrapping::None)
+            )
+            .padding([6, 10])
+            .style(theme::secondary_button)
+            .on_press_maybe(
+                (voice_has_saved || !self.voice_dictation_draft.is_empty())
+                    .then_some(Message::ClearVoiceDictationCommand)
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let voice_dictation_block = settings_ui::anchor(
+            tr("Ditado por voz"),
+            settings_ui::card(column![
+                settings_ui::section_title(tr("Ditado por voz"), tokens),
+                settings_ui::hairline(),
+                column![
+                    ui_text(
+                        tr("Abas do Claude Code, Codex e Antigravity continuam usando a voz nativa. O comando abaixo ativa o ditado em qualquer terminal, agente e no compositor (Ctrl+Shift+I), colando o texto sem enviar Enter. No Windows, se ficar vazio, usa Win+H."),
+                        tokens,
+                    )
+                    .size(11)
+                    .color(tokens.text_muted),
+                    voice_actions,
+                ]
+                .spacing(10)
+                .padding([12, 16]),
+            ]),
+        );
+
         let notify_block = settings_ui::card(column![
             settings_ui::section_title(tr("Avisos do sistema"), tokens),
             settings_ui::hairline(),
@@ -15630,6 +16067,7 @@ impl OrbitApp {
                 keyboard_block,
                 suggestions_block,
                 prompt_ai_block,
+                voice_dictation_block,
                 inherit_block,
                 restore_block,
                 window_block,
@@ -16527,10 +16965,7 @@ impl OrbitApp {
                 self.inspector_visible = !self.inspector_visible;
                 Task::none()
             }
-            AppShortcut::AgentVoice => {
-                self.voice_shortcut();
-                Task::none()
-            }
+            AppShortcut::AgentVoice => self.voice_shortcut(),
             AppShortcut::OpenAgentPicker => {
                 if self.agent_picker_open {
                     self.agent_picker_open = false;
@@ -16758,7 +17193,7 @@ impl OrbitApp {
             Command::ShowAgentRun => return self.open_agent_run(),
             Command::ShowCosts => return self.open_costs(),
             Command::ToggleAgentFlow => return self.toggle_agent_flow(),
-            Command::AgentVoice => self.voice_from_palette(),
+            Command::AgentVoice => return self.voice_from_palette(),
             Command::AgentDictateAgy => self.agy_dictate(),
             Command::MicrophoneSettings => self.open_microphone_settings(),
             Command::ClosePane => self.close_focused_pane(),
@@ -16899,6 +17334,49 @@ impl OrbitApp {
                 }
             }
             Command::AiGenerateShell => task = self.open_generate_command(),
+            Command::LspFixDiagnostics => {
+                if let Some(file_id) = self.active_file_id() {
+                    task = self.lsp_fix_file_with_agent(file_id);
+                } else {
+                    self.block_notice = Some(tr("Abra um arquivo no editor primeiro").to_string());
+                }
+            }
+            Command::ReviewFileWithAgent => {
+                if let Some(path) = self
+                    .active_editor()
+                    .filter(|doc| !doc.is_virtual())
+                    .map(|doc| doc.path.clone())
+                {
+                    task = self.review_file_with_agent(&path);
+                } else {
+                    self.block_notice = Some(tr("Abra um arquivo no editor primeiro").to_string());
+                }
+            }
+            Command::GenerateTestsForFile => {
+                if let Some(path) = self
+                    .active_editor()
+                    .filter(|doc| !doc.is_virtual())
+                    .map(|doc| doc.path.clone())
+                {
+                    task = self.generate_tests_for_file(&path);
+                } else {
+                    self.block_notice = Some(tr("Abra um arquivo no editor primeiro").to_string());
+                }
+            }
+            Command::ReviewGitChangesWithAgent => {
+                if let Some((root, scope, files)) = self.resolve_active_git_scope() {
+                    task = self.review_git_changes_with_agent(&root, &scope, &files);
+                } else {
+                    self.block_notice = Some(tr("Nenhum repositório Git aberto").to_string());
+                }
+            }
+            Command::GenerateTestsForGitDiff => {
+                if let Some((root, scope, files)) = self.resolve_active_git_scope() {
+                    task = self.generate_tests_for_git_diff(&root, &scope, &files);
+                } else {
+                    self.block_notice = Some(tr("Nenhum repositório Git aberto").to_string());
+                }
+            }
             Command::RerunBlock => {
                 if let Some((sid, bid)) = self.active_selected_block_ids() {
                     self.rerun_block(sid, bid);
@@ -17327,6 +17805,11 @@ impl OrbitApp {
         self.theme_editor.sync_to_theme(&active_theme);
         self.settings_font_input = self.config.font_family.clone();
         self.settings_shell_input = self.config.default_shell.clone().unwrap_or_default();
+        self.voice_dictation_draft = self
+            .config
+            .voice_dictation_command
+            .clone()
+            .unwrap_or_default();
         self.settings_vault_input.clear();
         self.settings_vault_error = None;
         self.settings_query.clear();
@@ -20300,6 +20783,7 @@ impl OrbitApp {
     fn cleanup_sessions(&mut self, session_ids: &[SessionId]) {
         self.save_closed_session_history(session_ids);
         for &sid in session_ids {
+            self.cancel_dictation_for_session(sid);
             self.host.close(sid);
             self.terminals.remove(&sid);
             self.composer.forget(sid);
@@ -21360,6 +21844,7 @@ impl OrbitApp {
         // Shell panes close automatically on exit; agent sessions stay open with Exited status.
         for id in exited_sessions {
             if self.is_agent_session(id) {
+                self.cancel_dictation_for_session(id);
                 self.host.close(id);
                 if let Some(tracker) = self.agent_trackers.get_mut(&id) {
                     tracker.on_exit();
@@ -22989,6 +23474,8 @@ impl OrbitApp {
                 self.sync_terminal_focus();
                 focus_code_editor()
             }
+            FileAction::ReviewWithAgent => self.review_file_with_agent(&target.path),
+            FileAction::GenerateTests => self.generate_tests_for_file(&target.path),
             FileAction::OpenDiff => {
                 let cwd = self
                     .active_live_cwd()
@@ -25671,6 +26158,8 @@ async fn pick_background_image_file(start_dir: Option<PathBuf>) -> Option<PathBu
 
 impl Drop for OrbitApp {
     fn drop(&mut self) {
+        self.voice_release();
+        self.cancel_dictation();
         self.persist_state();
         self.host.close_all();
         self.native_browser.shutdown();
@@ -27766,6 +28255,10 @@ fn command_icon(command: &Command) -> Option<Icon> {
         | Command::AiExplainShell
         | Command::AnalyzeBlockOutput
         | Command::AiGenerateShell => Icon::Zap,
+        Command::LspFixDiagnostics
+        | Command::ReviewFileWithAgent
+        | Command::ReviewGitChangesWithAgent => Icon::Agent,
+        Command::GenerateTestsForFile | Command::GenerateTestsForGitDiff => Icon::Check,
         Command::FilterBlockOutput
         | Command::FindInFile
         | Command::HistorySearch
