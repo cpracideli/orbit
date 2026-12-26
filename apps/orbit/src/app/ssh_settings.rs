@@ -558,7 +558,7 @@ impl OrbitApp {
                 .color(tokens.text_secondary)
                 .width(Length::Fill),
             toggler(form.auto_enable_blocks)
-                .size(16)
+                .size(18)
                 .on_toggle(|on| Message::SshSettings(SshSettingsMsg::AutoBlocks(on))),
         ]
         .spacing(8)
