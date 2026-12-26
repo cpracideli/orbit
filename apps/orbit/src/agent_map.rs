@@ -250,6 +250,9 @@ enum Hit {
     Project(WorkspaceId),
 }
 
+/// Cor, tema claro e lado em pixels de uma imagem de planeta.
+type SpriteKey = ([u8; 4], bool, usize);
+
 #[derive(Debug, Default)]
 pub struct MapState {
     hover: Option<SessionId>,
@@ -258,7 +261,7 @@ pub struct MapState {
     sky: canvas::Cache,
     sky_theme: Cell<Option<([u8; 4], [u8; 4])>>,
     /// A imagem de cada planeta, por cor, tema e tamanho: um `Handle` novo a enviaria de novo.
-    planets: RefCell<HashMap<([u8; 4], bool, usize), Handle>>,
+    planets: RefCell<HashMap<SpriteKey, Handle>>,
 }
 
 pub struct MapCanvas<Message> {
