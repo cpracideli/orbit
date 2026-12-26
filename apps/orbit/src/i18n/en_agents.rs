@@ -264,4 +264,22 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Abra uma aba do Claude para ver o fluxo ao vivo", "Open a Claude tab to see the live flow"),
     ("Nenhum passo ainda. Mande um pedido ao Claude e cada ferramenta aparece aqui enquanto roda.", "No steps yet. Send Claude a request and each tool shows up here as it runs."),
     ("Esperando a conversa do Claude começar. Os passos aparecem aqui enquanto ele trabalha.", "Waiting for the Claude conversation to start. Steps show up here while it works."),
+    ("Explicar comando com IA", "Explain command with AI"),
+    ("Analisar saída com IA", "Analyze output with AI"),
+    ("Analisar saída do bloco com IA", "Analyze block output with AI"),
+    ("Cole ou digite o comando para explicar...", "Paste or type the command to explain..."),
+    ("Instale claude, gemini ou codex no PATH. O Orbit usa o login da CLI e não guarda chaves.", "Install claude, gemini, or codex on PATH. Orbit uses the CLI login and stores no keys."),
+    ("Enter explica o comando sem executá-lo.", "Enter explains the command without running it."),
+    ("Enter: Explicar", "Enter: Explain"),
+    ("Continuar com agente", "Continue with agent"),
+    ("Nenhum bloco para analisar", "No block to analyze"),
+    ("Abra um terminal para explicar um comando", "Open a terminal to explain a command"),
+    (
+        "Explique em português, de forma clara e curta (no máximo 8 linhas, sem títulos), o que este comando de {shell} faz, o efeito de cada flag principal e qualquer risco ou efeito colateral antes de executar. Não execute nada.\n\n",
+        "Explain in English, clearly and concisely (at most 8 short lines, no headings), what this {shell} command does, the effect of each main flag, and any risk or side effect before running it. Do not execute anything.\n\n",
+    ),
+    (
+        "Analise e resuma em português, em no máximo 7 linhas curtas e sem títulos, a saída deste comando de terminal: destaque os pontos importantes, possíveis alertas e, se houver um próximo comando útil, mostre-o numa linha própria. Não execute nada.\n\n",
+        "Analyze and summarize in English, in at most 7 short lines with no headings, this terminal command output: highlight key points, any warnings, and if there is a useful next command, show it on its own line. Do not execute anything.\n\n",
+    ),
 ];

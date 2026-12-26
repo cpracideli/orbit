@@ -284,6 +284,8 @@ pub struct TerminalSession {
     quick_select: Option<QuickSelectState>,
     /// Gray text drawn after the cursor at the prompt; `→` types it.
     ghost_suggestion: Option<String>,
+    /// Correção proativa sugerida antes do Enter: `(texto original, comando corrigido)`.
+    proactive_correction: Option<(String, String)>,
     /// Chips de contexto (pasta e branch do Git) à direita do prompt.
     prompt_chips: Vec<PromptChip>,
     /// Outputs that were recognized.
@@ -358,6 +360,7 @@ impl TerminalSession {
             graphics: kitty::KittyGraphics::default(),
             quick_select: None,
             ghost_suggestion: None,
+            proactive_correction: None,
             prompt_chips: Vec::new(),
             cards: HashMap::new(),
             last_read_block: None,
@@ -1226,6 +1229,19 @@ impl TerminalSession {
         }
     }
 
+    pub fn proactive_correction(&self) -> Option<(&str, &str)> {
+        self.proactive_correction
+            .as_ref()
+            .map(|(orig, fixed)| (orig.as_str(), fixed.as_str()))
+    }
+
+    pub fn set_proactive_correction(&mut self, correction: Option<(String, String)>) {
+        if self.proactive_correction != correction {
+            self.proactive_correction = correction;
+            self.cache.clear();
+        }
+    }
+
     /// Arrow-key bytes that move the shell cursor to the clicked cell of the
     /// active prompt input (OSC 133 `B` seen, command not submitted yet), or
     /// `None` when the click is not on the prompt: alternate screen (vim,
@@ -1288,6 +1304,7 @@ impl TerminalSession {
 
     pub fn clear(&mut self) {
         self.ghost_suggestion = None;
+        self.proactive_correction = None;
         self.emulator.clear_screen_and_scrollback();
         self.blocks.clear();
         self.expanded_blocks.clear();

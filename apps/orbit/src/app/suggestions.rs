@@ -42,9 +42,10 @@ fn next_command(history: &[&str]) -> Option<String> {
 }
 
 impl OrbitApp {
-    /// Recomputes the gray suggestion of a shell session after its screen changed.
+    /// Recomputes the gray suggestion (and proactive typo correction) of a shell session
+    /// after its screen changed.
     pub(super) fn refresh_suggestion(&mut self, sid: SessionId) {
-        if !self.config.prompt_suggestions {
+        if !self.config.prompt_suggestions && !self.config.command_corrections {
             return;
         }
         let Some(input) = self
@@ -54,28 +55,58 @@ impl OrbitApp {
         else {
             if let Some(term) = self.terminals.get_mut(&sid) {
                 term.set_ghost_suggestion(None);
+                term.set_proactive_correction(None);
             }
             return;
         };
+        let is_agent = self.is_agent_session(sid);
+        let in_broadcast = self.broadcast_targets_for(sid).len() > 1;
         // fish already suggests from its own history as you type.
-        // The session's own shell: resolving the default one again would look through every
-        // `PATH` folder on each chunk of output.
         let is_fish = self.session_shells.get(&sid).is_some_and(|program| {
             std::path::Path::new(program)
                 .file_stem()
                 .is_some_and(|stem| stem.eq_ignore_ascii_case("fish"))
         });
-        if !input.is_empty() && is_fish {
-            if let Some(term) = self.terminals.get_mut(&sid) {
-                term.set_ghost_suggestion(None);
-            }
-            return;
-        }
-        let history = self.suggestion_history(sid);
-        let refs: Vec<&str> = history.iter().map(String::as_str).collect();
-        let ghost = suggest(&input, &refs);
+
+        let want_ghost = self.config.prompt_suggestions && (input.is_empty() || !is_fish);
+        let ghost = if want_ghost {
+            let history = self.suggestion_history(sid);
+            let refs: Vec<&str> = history.iter().map(String::as_str).collect();
+            suggest(&input, &refs)
+        } else {
+            None
+        };
+
+        let proactive = if self.config.command_corrections
+            && !is_agent
+            && !in_broadcast
+            && ghost.is_none()
+            && input.trim_start().contains(char::is_whitespace)
+        {
+            let known = self.cached_path_commands();
+            let ok_history: Vec<String> = self
+                .terminals
+                .values()
+                .flat_map(|t| t.blocks().blocks())
+                .filter(|b| b.exit_code == Some(0))
+                .map(|b| b.command.clone())
+                .collect();
+            command_correction::suggest_proactive(&input, &known, &ok_history)
+                .map(|fixed| {
+                    fixed
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .collect::<String>()
+                })
+                .filter(|fixed| !fixed.is_empty())
+                .map(|fixed| (input.clone(), fixed))
+        } else {
+            None
+        };
+
         if let Some(term) = self.terminals.get_mut(&sid) {
             term.set_ghost_suggestion(ghost);
+            term.set_proactive_correction(proactive);
         }
     }
 

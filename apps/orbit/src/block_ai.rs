@@ -4,7 +4,7 @@
 //! O Orbit não guarda chaves: a CLI usa o login que já existe na máquina. A saída enviada para
 //! explicação passa pelo mascaramento de segredos antes de sair do app.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,8 +33,8 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(120);
 
 const INPUT_ID: &str = "orbit-block-ai-input";
 
-/// CLIs aceitas, na ordem de preferência.
-pub const PROVIDERS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Gemini];
+/// CLIs aceitas, na ordem de preferência (todas rodam com ferramentas desativadas ou sandbox somente leitura).
+pub const PROVIDERS: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Gemini, AgentKind::Codex];
 
 /// Escolhe a primeira CLI aceita que está instalada.
 pub fn pick_provider<'a>(
@@ -49,17 +49,49 @@ pub fn pick_provider<'a>(
     })
 }
 
-/// Argumentos para uma pergunta única, sem abrir a interface interativa da CLI.
-pub fn headless_args(kind: AgentKind, prompt: &str) -> Vec<String> {
+/// Argumentos e entrada padrão para uma pergunta única, sem abrir interface interativa e sem
+/// permitir execução de ferramentas pela CLI.
+pub fn headless_invocation(kind: AgentKind, prompt: &str) -> (Vec<String>, Option<Vec<u8>>) {
     match kind {
-        AgentKind::Claude => vec![
-            "-p".into(),
-            prompt.into(),
-            "--output-format".into(),
-            "text".into(),
-        ],
-        _ => vec!["-p".into(), prompt.into()],
+        AgentKind::Claude => (
+            vec![
+                "-p".into(),
+                "--tools".into(),
+                String::new(),
+                "--output-format".into(),
+                "text".into(),
+            ],
+            Some(prompt.as_bytes().to_vec()),
+        ),
+        AgentKind::Codex => (
+            vec![
+                "exec".into(),
+                "--sandbox".into(),
+                "read-only".into(),
+                "--skip-git-repo-check".into(),
+                "-".into(),
+            ],
+            Some(prompt.as_bytes().to_vec()),
+        ),
+        _ => (vec!["-p".into(), prompt.into()], None),
     }
+}
+
+/// Argumentos para uma pergunta única (atalho para testes e compatibilidade).
+#[cfg(test)]
+pub fn headless_args(kind: AgentKind, prompt: &str) -> Vec<String> {
+    headless_invocation(kind, prompt).0
+}
+
+/// Executa uma pergunta única na CLI de forma síncrona (usada pelo subcomando `orbit ask`).
+pub fn run_cli_oneshot(
+    kind: AgentKind,
+    program: &Path,
+    prompt: &str,
+    cwd: Option<&Path>,
+) -> Result<String, String> {
+    let (args, stdin_bytes) = headless_invocation(kind, prompt);
+    run_cli(program, &args, stdin_bytes.as_deref(), cwd, &|| true)
 }
 
 /// Pergunta para explicar um comando que falhou. A saída vai com segredos mascarados.
@@ -82,6 +114,75 @@ pub fn explain_prompt(
     match exit_code {
         Some(code) => prompt.push_str(&trf("Código de saída: {code}\n", &[("code", &code)])),
         None => prompt.push_str(tr("Sem código de saída\n")),
+    }
+    if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
+        prompt.push_str(&trf("Pasta: {path}\n", &[("path", &clean_text(cwd))]));
+    }
+    prompt.push_str(tr("\nComando:\n```\n"));
+    prompt.push_str(&masked_cmd);
+    prompt.push_str("\n```\n");
+    if tail.is_empty() {
+        prompt.push_str(tr("\nO comando não produziu saída."));
+    } else {
+        prompt.push_str(tr("\nSaída"));
+        if omitted > 0 {
+            prompt.push_str(&trf(
+                " (últimas linhas; {omitted} anteriores omitidas)",
+                &[("omitted", &omitted)],
+            ));
+        }
+        prompt.push_str(":\n```\n");
+        prompt.push_str(&tail);
+        prompt.push_str("\n```");
+    }
+    append_vault_context(&mut prompt, vault_context);
+    prompt
+}
+
+/// Pergunta para explicar o que um comando faz antes de rodar (ou de um bloco).
+pub fn explain_command_prompt(
+    command: &str,
+    shell: &str,
+    cwd: Option<&str>,
+    vault_context: Option<&str>,
+) -> String {
+    let (masked_cmd, _) = mask_secrets(&clean_text(command.trim()));
+    let mut prompt = trf(
+        "Explique em português, de forma clara e curta (no máximo 8 linhas, sem títulos), \
+         o que este comando de {shell} faz, o efeito de cada flag principal e qualquer risco \
+         ou efeito colateral antes de executar. Não execute nada.\n\n",
+        &[("shell", &shell)],
+    );
+    if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
+        prompt.push_str(&trf("Pasta: {path}\n", &[("path", &clean_text(cwd))]));
+    }
+    prompt.push_str(tr("\nComando:\n```\n"));
+    prompt.push_str(&masked_cmd);
+    prompt.push_str("\n```");
+    append_vault_context(&mut prompt, vault_context);
+    prompt
+}
+
+/// Pergunta para analisar e resumir a saída de qualquer bloco (com ou sem erro) e sugerir
+/// o próximo passo. A saída vai com segredos mascarados.
+pub fn analyze_output_prompt(
+    command: &str,
+    output: &str,
+    exit_code: Option<i32>,
+    cwd: Option<&str>,
+    vault_context: Option<&str>,
+) -> String {
+    let (masked_cmd, _) = mask_secrets(&clean_text(command.trim()));
+    let (masked_out, _) = mask_secrets(&clean_text(output.trim_end()));
+    let (tail, omitted) = tail_lines(&masked_out, MAX_OUTPUT_LINES, MAX_OUTPUT_CHARS);
+
+    let mut prompt = String::from(tr(
+        "Analise e resuma em português, em no máximo 7 linhas curtas e sem títulos, \
+         a saída deste comando de terminal: destaque os pontos importantes, possíveis alertas \
+         e, se houver um próximo comando útil, mostre-o numa linha própria. Não execute nada.\n\n",
+    ));
+    if let Some(code) = exit_code {
+        prompt.push_str(&trf("Código de saída: {code}\n", &[("code", &code)]));
     }
     if let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
         prompt.push_str(&trf("Pasta: {path}\n", &[("path", &clean_text(cwd))]));
@@ -214,7 +315,7 @@ fn tail_lines(text: &str, max_lines: usize, max_chars: usize) -> (String, usize)
 }
 
 /// What the user asked in plain language on a prompt line written as `# pedido`.
-/// `None` for anything else, a bare `#` or a shebang (`#!`).
+/// `None` for anything else, a bare `#`, a `#? comando` explain request, or a shebang (`#!`).
 pub fn prompt_request(line: &str) -> Option<String> {
     let rest = line.trim_start().strip_prefix('#')?;
     if !rest.starts_with([' ', '\t']) {
@@ -222,6 +323,16 @@ pub fn prompt_request(line: &str) -> Option<String> {
     }
     let request = rest.trim();
     (!request.is_empty()).then(|| request.to_string())
+}
+
+/// Command to explain typed at the prompt as `#? comando`.
+pub fn prompt_explain_request(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix("#?")?;
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let command = rest.trim();
+    (!command.is_empty()).then(|| command.to_string())
 }
 
 /// Shell usado no pedido de geração: o configurado, senão o do sistema.
@@ -249,6 +360,7 @@ pub fn shell_label(configured: Option<&str>) -> String {
 fn run_cli(
     program: &Path,
     args: &[String],
+    stdin_bytes: Option<&[u8]>,
     cwd: Option<&Path>,
     still_wanted: &dyn Fn() -> bool,
 ) -> Result<String, String> {
@@ -259,7 +371,11 @@ fn run_cli(
     // Perfil de ambiente ativo (Configurações > Agentes), ex.: Microsoft Foundry.
     orbit_core::env_profiles::apply_session_env(&mut cmd);
     cmd.args(direct_args)
-        .stdin(Stdio::null())
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(dir) = cwd.filter(|d| d.is_dir()) {
@@ -277,6 +393,12 @@ fn run_cli(
             &[("program", &program.display()), ("err", &e)],
         )
     })?;
+    if let (Some(bytes), Some(mut stdin)) = (stdin_bytes, child.stdin.take()) {
+        let owned = bytes.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&owned);
+        });
+    }
     let read_all = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = String::new();
@@ -346,6 +468,14 @@ enum Mode {
         block: BlockId,
         command: String,
     },
+    Analyze {
+        session: SessionId,
+        block: BlockId,
+        command: String,
+    },
+    ExplainCommand {
+        session: SessionId,
+    },
     Generate {
         session: SessionId,
     },
@@ -379,6 +509,7 @@ pub enum Outcome {
     Copy(String),
     Insert(SessionId, String),
     FixWithAgent(SessionId, BlockId),
+    ContinueWithAgent(SessionId, BlockId),
 }
 
 #[derive(Default)]
@@ -437,6 +568,67 @@ impl BlockAi {
         self.ask(prompt)
     }
 
+    /// Abre a análise e resumo da saída de qualquer bloco e já manda a pergunta.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_analyze(
+        &mut self,
+        provider: Option<(AgentKind, PathBuf)>,
+        session: SessionId,
+        block: BlockId,
+        command: &str,
+        output: &str,
+        exit_code: Option<i32>,
+        cwd: Option<String>,
+    ) -> Task<Msg> {
+        self.reset(provider);
+        self.cwd = cwd.as_deref().map(PathBuf::from);
+        self.mode = Some(Mode::Analyze {
+            session,
+            block,
+            command: clean_text(command.trim()),
+        });
+        let prompt = analyze_output_prompt(
+            command,
+            output,
+            exit_code,
+            cwd.as_deref(),
+            self.vault_context.as_deref(),
+        );
+        self.ask(prompt)
+    }
+
+    /// Abre a explicação de um comando (se `initial_command` vier preenchido, consulta na hora).
+    pub fn open_explain_command(
+        &mut self,
+        provider: Option<(AgentKind, PathBuf)>,
+        session: SessionId,
+        cwd: Option<PathBuf>,
+        shell: String,
+        initial_command: Option<String>,
+    ) -> Task<Msg> {
+        self.reset(provider);
+        self.cwd = cwd;
+        self.shell = shell;
+        self.mode = Some(Mode::ExplainCommand { session });
+        if let Some(cmd) = initial_command
+            .map(|c| clean_text(c.trim()))
+            .filter(|c| !c.is_empty())
+        {
+            self.input = cmd.clone();
+            self.asked = cmd.clone();
+            let cwd_str = self.cwd.as_ref().map(|p| p.display().to_string());
+            let prompt = explain_command_prompt(
+                &cmd,
+                &self.shell,
+                cwd_str.as_deref(),
+                self.vault_context.as_deref(),
+            );
+            return self.ask(prompt);
+        }
+        self.phase = Some(Phase::Idle);
+        text_input::focus(text_input::Id::new(INPUT_ID))
+    }
+
     /// Abre o pedido de comando para o terminal `session`.
     pub fn open_generate(
         &mut self,
@@ -478,14 +670,18 @@ impl BlockAi {
         let gen = self.generation;
         self.current.store(gen, Ordering::Relaxed);
         self.phase = Some(Phase::Running);
-        let args = headless_args(kind, &prompt);
+        let (args, stdin_bytes) = headless_invocation(kind, &prompt);
         let cwd = self.cwd.clone();
         let current = self.current.clone();
         Task::perform(
             run_blocking(move || {
-                run_cli(&program, &args, cwd.as_deref(), &|| {
-                    current.load(Ordering::Relaxed) == gen
-                })
+                run_cli(
+                    &program,
+                    &args,
+                    stdin_bytes.as_deref(),
+                    cwd.as_deref(),
+                    &|| current.load(Ordering::Relaxed) == gen,
+                )
             }),
             move |res| {
                 Msg::Finished(
@@ -500,32 +696,49 @@ impl BlockAi {
         matches!(self.mode, Some(Mode::Generate { .. }))
     }
 
+    fn is_explain_command(&self) -> bool {
+        matches!(self.mode, Some(Mode::ExplainCommand { .. }))
+    }
+
+    fn has_input(&self) -> bool {
+        self.is_generate() || self.is_explain_command()
+    }
+
     pub fn update(&mut self, msg: Msg) -> (Outcome, Task<Msg>) {
         match msg {
             Msg::Input(text) => self.input = text,
             Msg::Submit => {
-                if !self.is_generate() {
+                if !self.has_input() {
                     return (Outcome::None, Task::none());
                 }
-                let description = self.input.trim().to_string();
+                let text_in = self.input.trim().to_string();
                 let same_running =
-                    description == self.asked && matches!(self.phase, Some(Phase::Running));
-                if description.is_empty() || same_running {
+                    text_in == self.asked && matches!(self.phase, Some(Phase::Running));
+                if text_in.is_empty() || same_running {
                     return (Outcome::None, Task::none());
                 }
-                if description == self.asked {
+                if self.is_generate() && text_in == self.asked {
                     if let Some(Phase::Done(_)) = self.phase {
                         return self.update(Msg::Insert);
                     }
                 }
-                self.asked = description.clone();
+                self.asked = text_in.clone();
                 let cwd = self.cwd.as_ref().map(|p| p.display().to_string());
-                let prompt = generate_prompt(
-                    &description,
-                    &self.shell,
-                    cwd.as_deref(),
-                    self.vault_context.as_deref(),
-                );
+                let prompt = if self.is_explain_command() {
+                    explain_command_prompt(
+                        &text_in,
+                        &self.shell,
+                        cwd.as_deref(),
+                        self.vault_context.as_deref(),
+                    )
+                } else {
+                    generate_prompt(
+                        &text_in,
+                        &self.shell,
+                        cwd.as_deref(),
+                        self.vault_context.as_deref(),
+                    )
+                };
                 return (Outcome::None, self.ask(prompt));
             }
             Msg::Finished(gen, res) => {
@@ -546,21 +759,36 @@ impl BlockAi {
                     return (Outcome::Copy(text.clone()), Task::none());
                 }
             }
-            Msg::Insert => {
-                if let (Some(Mode::Generate { session }), Some(Phase::Done(cmd))) =
-                    (&self.mode, &self.phase)
-                {
+            Msg::Insert => match (&self.mode, &self.phase) {
+                (Some(Mode::Generate { session }), Some(Phase::Done(cmd))) => {
+                    if cmd.contains(['\n', '\r']) {
+                        return (Outcome::None, Task::none());
+                    }
                     let out = Outcome::Insert(*session, cmd.clone());
                     self.close();
                     return (out, Task::none());
                 }
-            }
-            Msg::FixWithAgent => {
-                if let Some(Mode::Explain { session, block, .. }) = self.mode {
+                (Some(Mode::ExplainCommand { session }), _) => {
+                    let cmd = self.input.trim().to_string();
+                    if !cmd.is_empty() && !cmd.contains(['\n', '\r']) {
+                        let out = Outcome::Insert(*session, cmd);
+                        self.close();
+                        return (out, Task::none());
+                    }
+                }
+                _ => {}
+            },
+            Msg::FixWithAgent => match self.mode {
+                Some(Mode::Explain { session, block, .. }) => {
                     self.close();
                     return (Outcome::FixWithAgent(session, block), Task::none());
                 }
-            }
+                Some(Mode::Analyze { session, block, .. }) => {
+                    self.close();
+                    return (Outcome::ContinueWithAgent(session, block), Task::none());
+                }
+                _ => {}
+            },
             Msg::Close => {
                 self.close();
                 return (Outcome::Closed, Task::none());
@@ -582,10 +810,11 @@ impl BlockAi {
             .as_ref()
             .map(|(k, _)| k.binary().to_string())
             .unwrap_or_default();
-        let title = if self.is_generate() {
-            tr("Gerar comando com IA")
-        } else {
-            tr("Explicar erro com IA")
+        let title = match &self.mode {
+            Some(Mode::Generate { .. }) => tr("Gerar comando com IA"),
+            Some(Mode::ExplainCommand { .. }) => tr("Explicar comando com IA"),
+            Some(Mode::Analyze { .. }) => tr("Analisar saída com IA"),
+            Some(Mode::Explain { .. }) | None => tr("Explicar erro com IA"),
         };
         let mut header = row![
             icons::icon(Icon::Zap, 15.0, tokens.accent),
@@ -603,13 +832,25 @@ impl BlockAi {
 
         let mut body = column![].spacing(10);
         match &self.mode {
-            Some(Mode::Explain { command, .. }) => {
+            Some(Mode::Explain { command, .. } | Mode::Analyze { command, .. }) => {
                 body = body.push(
                     text(command.clone())
                         .size(13)
                         .font(mono)
                         .color(tokens.text_secondary)
                         .wrapping(text::Wrapping::None),
+                );
+            }
+            Some(Mode::ExplainCommand { .. }) => {
+                body = body.push(
+                    text_input(tr("Cole ou digite o comando para explicar..."), &self.input)
+                        .id(text_input::Id::new(INPUT_ID))
+                        .on_input(Msg::Input)
+                        .on_submit(Msg::Submit)
+                        .font(mono)
+                        .padding([9, 12])
+                        .size(13)
+                        .style(theme::command_input_style),
                 );
             }
             Some(Mode::Generate { .. }) => {
@@ -634,7 +875,7 @@ impl BlockAi {
                     .font(tokens.font_medium())
                     .color(tokens.text_secondary),
                 small(
-                    tr("Instale o claude ou o gemini no PATH. O Orbit usa o login da CLI e não guarda chaves.")
+                    tr("Instale claude, gemini ou codex no PATH. O Orbit usa o login da CLI e não guarda chaves.")
                         .into()
                 ),
             ]
@@ -675,8 +916,12 @@ impl BlockAi {
                 .color(tokens.danger)
                 .into(),
                 Some(Phase::Idle) | None => {
-                    small(tr("Enter gera o comando. Ele entra no prompt sem ser executado.").into())
-                        .into()
+                    let hint = if self.is_explain_command() {
+                        tr("Enter explica o comando sem executá-lo.")
+                    } else {
+                        tr("Enter gera o comando. Ele entra no prompt sem ser executado.")
+                    };
+                    small(hint.into()).into()
                 }
             }
         };
@@ -690,6 +935,8 @@ impl BlockAi {
             } else {
                 tr("Enter: Gerar").into()
             }));
+        } else if self.is_explain_command() {
+            footer = footer.push(small(tr("Enter: Explicar").into()));
         }
         footer = footer
             .push(small(tr("Esc: Fechar").into()))
@@ -701,7 +948,11 @@ impl BlockAi {
                     .style(theme::secondary_button)
                     .on_press(Msg::Copy),
             );
-            if self.is_generate() {
+            if self.is_generate()
+                || (self.is_explain_command()
+                    && !self.input.trim().is_empty()
+                    && !self.input.contains(['\n', '\r']))
+            {
                 footer = footer.push(
                     button(
                         text(tr("Inserir no prompt"))
@@ -709,7 +960,11 @@ impl BlockAi {
                             .font(tokens.font_medium()),
                     )
                     .padding([5, 12])
-                    .style(theme::primary_button)
+                    .style(if self.is_generate() {
+                        theme::primary_button
+                    } else {
+                        theme::secondary_button
+                    })
                     .on_press(Msg::Insert),
                 );
             }
@@ -718,6 +973,17 @@ impl BlockAi {
             footer = footer.push(
                 button(
                     text(tr("Corrigir com agente"))
+                        .size(12)
+                        .font(tokens.font_medium()),
+                )
+                .padding([5, 12])
+                .style(theme::secondary_button)
+                .on_press(Msg::FixWithAgent),
+            );
+        } else if matches!(self.mode, Some(Mode::Analyze { .. })) {
+            footer = footer.push(
+                button(
+                    text(tr("Continuar com agente"))
                         .size(12)
                         .font(tokens.font_medium()),
                 )
@@ -795,16 +1061,89 @@ mod tests {
             ]),
             Some((AgentKind::Gemini, gemini))
         );
-        assert_eq!(pick_provider([(AgentKind::Codex, codex.as_path())]), None);
+        assert_eq!(
+            pick_provider([(AgentKind::Codex, codex.as_path())]),
+            Some((AgentKind::Codex, codex))
+        );
+        assert_eq!(
+            pick_provider([(AgentKind::Agy, Path::new("/usr/bin/agy"))]),
+            None
+        );
     }
 
     #[test]
     fn headless_args_ask_once() {
+        let (claude_args, claude_stdin) = headless_invocation(AgentKind::Claude, "oi");
         assert_eq!(
-            headless_args(AgentKind::Claude, "oi"),
-            ["-p", "oi", "--output-format", "text"]
+            claude_args,
+            ["-p", "--tools", "", "--output-format", "text"]
         );
+        assert_eq!(claude_stdin.as_deref(), Some(b"oi".as_slice()));
         assert_eq!(headless_args(AgentKind::Gemini, "oi"), ["-p", "oi"]);
+        let (codex_args, codex_stdin) = headless_invocation(AgentKind::Codex, "oi");
+        assert_eq!(
+            codex_args,
+            [
+                "exec",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "-"
+            ]
+        );
+        assert_eq!(codex_stdin.as_deref(), Some(b"oi".as_slice()));
+    }
+
+    #[test]
+    fn explain_command_insert_blocks_multiline_and_analyze_uses_continue_outcome() {
+        let session = SessionId::new_v4();
+        let block = BlockId::new_v4();
+        let mut ai = BlockAi::default();
+        let _ = ai.open_explain_command(None, session, None, "bash".into(), None);
+        let _ = ai.update(Msg::Input("echo a\nrm -rf /tmp/x".into()));
+        assert_eq!(ai.update(Msg::Insert).0, Outcome::None);
+        assert!(ai.is_open());
+
+        let _ = ai.update(Msg::Input("git status".into()));
+        assert_eq!(
+            ai.update(Msg::Insert).0,
+            Outcome::Insert(session, "git status".into())
+        );
+        assert!(!ai.is_open());
+
+        let _ = ai.open_analyze(None, session, block, "cargo test", "ok", Some(0), None);
+        assert_eq!(
+            ai.update(Msg::FixWithAgent).0,
+            Outcome::ContinueWithAgent(session, block)
+        );
+    }
+
+    #[test]
+    fn prompt_explain_request_requires_hash_question_space() {
+        assert_eq!(
+            prompt_explain_request("#? git rebase -i HEAD~3").as_deref(),
+            Some("git rebase -i HEAD~3")
+        );
+        assert_eq!(prompt_explain_request("#?"), None);
+        assert_eq!(prompt_explain_request("#?   "), None);
+        assert_eq!(prompt_explain_request("#?foo"), None);
+        assert_eq!(prompt_request("#? git status"), None);
+    }
+
+    #[test]
+    fn explain_command_and_analyze_prompts_mask_secrets() {
+        let token = format!("ghp_{}", "y".repeat(36));
+        let exp = explain_command_prompt(
+            &format!("curl -H 'Authorization: Bearer {token}' https://api.example.com"),
+            "bash",
+            Some("/tmp"),
+            None,
+        );
+        assert!(!exp.contains(&token));
+        assert!(exp.contains("bash"));
+        let ana = analyze_output_prompt("ls", &format!("ok {token}"), Some(0), None, None);
+        assert!(!ana.contains(&token));
+        assert!(ana.contains("Código de saída: 0"));
     }
 
     #[test]
@@ -934,16 +1273,25 @@ mod tests {
             return;
         }
         let sh = PathBuf::from("/bin/sh");
-        let ok = run_cli(&sh, &["-c".into(), "echo ok".into()], None, &|| true);
+        let ok = run_cli(&sh, &["-c".into(), "echo ok".into()], None, None, &|| true);
         assert_eq!(ok, Ok("ok".into()));
+        let echoed = run_cli(
+            &sh,
+            &["-c".into(), "cat".into()],
+            Some(b"via-stdin"),
+            None,
+            &|| true,
+        );
+        assert_eq!(echoed, Ok("via-stdin".into()));
         let err = run_cli(
             &sh,
             &["-c".into(), "echo nao logado >&2; exit 3".into()],
             None,
+            None,
             &|| true,
         );
         assert_eq!(err, Err("nao logado".into()));
-        let cancelled = run_cli(&sh, &["-c".into(), "sleep 5".into()], None, &|| false);
+        let cancelled = run_cli(&sh, &["-c".into(), "sleep 5".into()], None, None, &|| false);
         assert_eq!(cancelled, Err("Cancelado".into()));
     }
 }
