@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.97.0] - 2026-12-25
+
+### Added
+- **Explicar comando com IA**: digite `#? <comando>` no prompt (com IA no prompt ligada) ou abra `Ctrl+K` > "Explicar comando com IA" para ver o que o comando e suas flags fazem e os possíveis riscos, sem executar nada.
+- **Analisar saída do bloco com IA**: ação na barra do bloco e na paleta (`Ctrl+K` > "Analisar saída do bloco com IA") para resumir a saída de qualquer bloco (com sucesso ou erro), destacar alertas e sugerir o próximo passo, com opção de continuar em uma aba de agente.
+- **`orbit ask` no terminal (pipes)**: subcomando CLI `orbit ask [--format text|markdown|json] [--provider ...] [--no-stdin] "<pergunta>"` que lê a entrada do pipe, mascara segredos antes de enviar à CLI local de IA (sem abrir janela nem executar ferramentas) e imprime a resposta.
+- **Correção proativa no prompt**: sugere correções de alta confiança para erros de digitação de comandos (como `gti status` -> `git status`) antes mesmo do Enter, aceitas com a seta para a direita, além da correção após "command not found".
+
+### Changed
+- Site: GitHub Copilot CLI e OpenCode adicionados à lista de agentes, mapa orbital e perguntas frequentes.
+
 ## [0.96.0] - 2026-12-25
 
 Para ver os dois agentes novos com nome no celular, atualize também o relay (`orbit-relay`).

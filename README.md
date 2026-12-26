@@ -136,7 +136,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.
 - Claude tab execution graph: click the token counter in the status bar (or `Ctrl+K` > "Show agent execution graph") to see the conversation as a live graph read from the local Claude Code transcript: request, parallel tool batches, subagents, and reply, with state colors, durations, timeline, and step input/output. Selecting a subagent opens its own inner steps (Claude Code 2.x per-subagent transcripts).
-- Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run.
+- Natural language at the prompt (Settings > Terminal > AI in the prompt, off by default): type `# what you want` at a shell prompt and press Enter; the line is cleared, the local agent CLI writes the command, and it goes back to the prompt for you to check and run. Type `#? <command>` (or `Ctrl+K` > "Explain command with AI") to explain what a command and its flags do, plus any risks, without running it.
 - Environment profiles in Settings > Agents > Environment variables: named profiles (including a Microsoft Foundry template for Claude Code) applied to every terminal, agent tab, orchestrator run, and Block AI opened afterwards; switch with `Ctrl+K` > "Environment: ...". Secret values stay out of `config.toml` (Credential Manager, secret-tool, or a 0600 file) and are shown masked.
 - Agent voice: a microphone in the status bar (`Ctrl+Shift+M`) holds to dictate in Claude Code, toggles `/voice` in Codex, and uses F6/F5 in Antigravity. Orbit has no voice button for Gemini, GitHub Copilot and OpenCode.
 - Claude and Antigravity costs and usage: read through the Claude Code and Antigravity (`agy --settings`) status lines (your own status line keeps showing); without it, cost is estimated from tokens with the price table, and Codex/Antigravity context bars use the window size reported by each CLI. Settings > Agents > "Costs and usage" picks Automatic, Subscription or API, or turns reading off. Open the screen from `Ctrl+K` or by clicking the status bar.
@@ -150,10 +150,11 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - Full VT/ANSI emulation, truecolor, Kitty keyboard protocol and interactive TUIs such as `vim`, `htop` and agent CLIs.
 - Shell integration for **Bash, Zsh, fish and PowerShell** turns each command into a block with folder, duration and exit code.
 - **Output cards**: test runs (`cargo test`, pytest, Jest, Vitest) and JSON answers show up as a card below the command. Open the failing line, run only what failed or send the failures to the agent named on the button. See [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
-- Block actions: copy command or output, rerun, filter the output live, bookmark, and "fix with agent" on failures.
+- Block actions: copy command or output, rerun, filter the output live, bookmark, analyze the output with AI, and "fix with agent" on failures.
+- **Pipe to AI (`orbit ask`)**: pipe any command's output into `orbit ask [--format text|markdown|json] "<question>"` to mask secrets and ask your local agent CLI without opening a window.
 - Quick Select (`Ctrl+Shift+Space`) to copy hashes, paths, URLs and IDs from the screen with two keystrokes.
 - Safety guards: paste confirmation, close confirmation for running commands, and secrets hidden on screen and in copies.
-- Optional prompt helpers: gray suggestions from your history, typo corrections (`gti status` becomes `git status`), `# describe it` to have an agent write the command, and a Vim mode in the prompt composer.
+- Optional prompt helpers: gray suggestions from your history, proactive typo corrections (`gti status` becomes `git status`) before and after Enter, `# describe it` to have an agent write the command, `#? <command>` to explain it without running it, and a Vim mode in the prompt composer.
 
 <details>
 <summary><b>Terminal and command blocks: every detail</b></summary>
@@ -175,7 +176,8 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - Prompt context chips (Settings > Terminal > Prompt context, off by default): the shell folder and Git branch show at the right of the prompt line and hide when the typed command gets close.
 - Bookmarked blocks: the star on the block action bar (or the palette command "Bookmark or unbookmark the selected block") marks a block with a star; "Next bookmarked block" and "Previous bookmarked block" in the palette jump between them. Bookmarks are saved with the block history.
 - Blocks in shells Orbit did not start (SSH sessions, `docker exec`, `kubectl exec`, a `bash` inside another shell): `Ctrl+K` > "Turn on blocks in this shell" types one line that installs the OSC 133 markers in the running bash or zsh, without writing any file on the other side.
-- Command corrections (Settings > Terminal > Command not found, off by default): after "command not found" (exit 127), the closest program name from `PATH` and your successful commands is written at the next prompt (`gti status` becomes `git status`) without running it; Enter runs it, `Ctrl+U` clears it. Agent tabs are left out.
+- Command corrections (Settings > Terminal > Command not found, off by default): proactively suggests high-confidence typo fixes against `PATH` before Enter (accepted with the right arrow) and, after "command not found" (exit 127), writes the closest program name from `PATH` and your successful commands at the next prompt (`gti status` becomes `git status`) without running it; Enter runs it, `Ctrl+U` clears it. Agent tabs are left out.
+- Block AI actions & `orbit ask` pipe CLI: explain any command and its flags before running it (`#? <command>` or `Ctrl+K` > "Explain command with AI"), analyze/summarize the output of any block (exit 0 or error) with `Ctrl+K` > "Analyze block output with AI" and optionally continue in an agent tab, or pipe output directly into `orbit ask [--format text|markdown|json] [--provider ...] [--no-stdin] "<question>"` (masks secrets before truncating, runs the local CLI read-only with no tools, and exits without opening a window).
 
 </details>
 
@@ -374,6 +376,7 @@ orbit/
 │   ├── AGENT-MAP.md            # Orbit map: agents of every project
 │   ├── API.md                  # Local API and MCP: setup, tools, security
 │   ├── ARCHITECTURE.md         # Architecture overview and crate boundaries
+│   ├── AWAY-SUMMARY.md         # While you were away summary screen
 │   ├── CODE-SIGNING.md         # Code signing analysis and checklist
 │   ├── CONTRAST-AA.md          # WCAG AA contrast study and applied tokens
 │   ├── CONVERSATIONS.md        # Finding and resuming past agent conversations
@@ -381,7 +384,9 @@ orbit/
 │   ├── I18N.md                 # Interface language configuration and coverage
 │   ├── images/                 # Screenshots used in this README and the docs
 │   ├── LIBRARY.md              # Skills, agents and instructions screen
+│   ├── OUTPUT-CARDS.md         # Structured test and JSON output cards
 │   ├── QUEUE.md                # Request queue for agents, on the desktop and on Orbit Server
+│   ├── README.md               # Documentation index
 │   ├── release-key.asc         # Public GPG key for verifying releases
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   ├── REVIEW.md               # Commenting on a diff and sending it to an agent
