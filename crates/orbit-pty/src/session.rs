@@ -1080,7 +1080,7 @@ mod tests {
         }
 
         session
-            .send_command("(exit 42)")
+            .send_command("sh -c 'exit 42'")
             .expect("send failing command");
 
         let mut saw_fail_finish = false;
