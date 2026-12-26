@@ -536,6 +536,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
+            label: "Autonomia dos agentes",
+            description: "Auto-aprovação configurável de pedidos de permissão dos agentes.",
+            keywords: "autonomia permissao permissoes auto aprovar safe readonly custom full auto regras",
+        },
+        E {
+            section: G,
             label: "Cobrança",
             description: "Assinatura ou API: o que a barra de baixo mostra.",
             keywords: "cobranca assinatura api custo limite plano billing",
@@ -1426,6 +1432,8 @@ pub struct OrbitApp {
     session_status: HashMap<SessionId, String>,
     /// Input queued for freshly started agents until their TUI is ready to read it.
     pending_agent_input: HashMap<SessionId, (Vec<u8>, Instant)>,
+    /// Sessões SSH aguardando o prompt remoto estabilizar para ativar blocos OSC 133.
+    pending_ssh_blocks: HashMap<SessionId, ssh_settings::PendingSshBlocks>,
     /// Keeps the phone's Enter apart from the text before it (see orbit_host::remote_input).
     remote_input: orbit_host::remote_input::RemoteInputPacer<SessionId>,
     /// Tabs at the size of a phone's screen, with the grid this window wants back for them.
@@ -2030,6 +2038,7 @@ impl OrbitApp {
             terminals: HashMap::new(),
             session_status: HashMap::new(),
             pending_agent_input: HashMap::new(),
+            pending_ssh_blocks: HashMap::new(),
             remote_input: Default::default(),
             phone_fitted: HashMap::new(),
             focused_terminal: None,
@@ -3918,6 +3927,7 @@ impl OrbitApp {
                     msg,
                     &mut self.config.custom_agents,
                     &mut self.config.claude_defaults,
+                    &mut self.config.autonomy,
                 ) {
                     self.persist_config();
                     self.refresh_custom_agents();
@@ -3981,6 +3991,7 @@ impl OrbitApp {
             Message::AgentStatusTick => {
                 self.tick_agent_statuses();
                 self.flush_pending_agent_input();
+                self.flush_pending_ssh_blocks();
                 self.settle_answered_asks();
                 self.refresh_card_targets();
                 let mut remote_tasks = vec![
@@ -4030,6 +4041,9 @@ impl OrbitApp {
             }
             Message::AgentInbox(agent_inbox::Msg::Queue) => return self.open_queue(),
             Message::AgentInbox(agent_inbox::Msg::Map) => return self.open_agent_map(),
+            Message::AgentInbox(agent_inbox::Msg::ClearAutoLog) => {
+                self.approvals.pending.clear_auto_log();
+            }
             Message::Away(msg) => return self.handle_away(msg),
             Message::AgentMap(msg) => return self.handle_agent_map(msg),
             Message::OutputCards(msg) => self.handle_output_cards(msg),
@@ -5518,6 +5532,7 @@ impl OrbitApp {
                     self.composer.take_submission(mode)
                 };
                 if let Some((session_id, payload)) = submission {
+                    self.note_user_input_for_ssh_blocks(session_id, &payload);
                     if let Some(term) = self.terminals.get_mut(&session_id) {
                         term.scroll_to_bottom();
                         term.clear_selection();
@@ -6896,6 +6911,7 @@ impl OrbitApp {
             let entries = self.agent_inbox_entries();
             let panel = agent_inbox::view(
                 entries,
+                self.approvals.pending.auto_log(),
                 self.active_session_id(),
                 chrono::Utc::now(),
                 self.active_tokens,
@@ -10270,6 +10286,7 @@ impl OrbitApp {
 
     fn type_deep_link_text(&mut self, session_id: SessionId) {
         if let Some(text) = self.deep_link_typed.remove(&session_id) {
+            self.pending_ssh_blocks.remove(&session_id);
             if let Some(pty) = self.host.get(session_id) {
                 let _ = pty.write_bytes(text.as_bytes());
             }
@@ -15637,6 +15654,7 @@ impl OrbitApp {
                     &self.custom_agent_paths,
                     &self.detected_agents,
                     &self.config.claude_defaults,
+                    &self.config.autonomy,
                     tokens,
                     self.appearance.font_for_style(false, false),
                 )
@@ -17312,6 +17330,7 @@ impl OrbitApp {
         self.settings_vault_input.clear();
         self.settings_vault_error = None;
         self.settings_query.clear();
+        self.agents_form.sync_autonomy(&self.config.autonomy);
         self.settings_open = true;
         self.costs.reset_amount_input();
         self.refresh_worktree_project();
@@ -17444,6 +17463,10 @@ impl OrbitApp {
                 self.background_image.clear();
             }
             self.apply_config_live(true);
+            self.refresh_ssh_targets();
+            if !self.agents_form.autonomy_dirty {
+                self.agents_form.sync_autonomy(&self.config.autonomy);
+            }
             return self
                 .background_image
                 .needs_redecode_after_reload(&previous_background, &self.config.background);
@@ -19054,6 +19077,16 @@ impl OrbitApp {
             self.block_notice = Some(tr("Os blocos valem só para abas de terminal.").to_string());
             return;
         }
+        self.send_remote_blocks_integration(
+            sid,
+            tr("Blocos ligados neste shell (bash ou zsh). O próximo comando já vira um bloco."),
+        );
+    }
+
+    /// Envia o comando de integração OSC 133 para a sessão remota, ativa o modo blocos na aba
+    /// e exibe o aviso informado.
+    fn send_remote_blocks_integration(&mut self, sid: SessionId, notice: &str) {
+        self.pending_ssh_blocks.remove(&sid);
         let Some(pty) = self.host.get(sid) else {
             return;
         };
@@ -19069,10 +19102,7 @@ impl OrbitApp {
             }
             self.persist_state();
         }
-        self.block_notice = Some(
-            tr("Blocos ligados neste shell (bash ou zsh). O próximo comando já vira um bloco.")
-                .to_string(),
-        );
+        self.block_notice = Some(notice.to_string());
     }
 
     fn toggle_blocks_mode(&mut self) {
@@ -19685,6 +19715,7 @@ impl OrbitApp {
         let Some(pty) = self.host.get(sid) else {
             return;
         };
+        self.pending_ssh_blocks.remove(&sid);
         let result = if run {
             pty.send_command(text)
         } else {
@@ -19950,7 +19981,11 @@ impl OrbitApp {
     fn refresh_ssh_targets(&mut self) {
         let ssh_config = orbit_core::ssh::user_ssh_config_path()
             .and_then(|p| orbit_core::ssh::read_ssh_config(&p));
-        let targets = orbit_core::ssh::targets(&self.config.ssh_hosts, ssh_config.as_deref());
+        let targets = orbit_core::ssh::targets_with_auto_blocks(
+            &self.config.ssh_hosts,
+            ssh_config.as_deref(),
+            self.config.ssh_auto_blocks,
+        );
         self.palette.set_ssh_targets(targets);
     }
 
@@ -19984,6 +20019,10 @@ impl OrbitApp {
         // Digitado quando o shell já desenhou o prompt (ver flush_pending_agent_input).
         self.pending_agent_input
             .insert(session_id, (line.into_bytes(), Instant::now()));
+        if target.auto_enable_blocks {
+            self.pending_ssh_blocks
+                .insert(session_id, ssh_settings::PendingSshBlocks::WaitingForLaunch);
+        }
         self.sync_terminal_focus();
         self.persist_state();
     }
@@ -20266,6 +20305,8 @@ impl OrbitApp {
             self.composer.forget(sid);
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
+            self.pending_ssh_blocks.remove(&sid);
+            self.approvals.pending.remove_session_auto_log(sid);
             self.agent_topics.remove(&sid);
             self.title_settle.forget(&sid);
             self.session_shells.remove(&sid);
@@ -20360,6 +20401,7 @@ impl OrbitApp {
                 .map(|t| t.emulator().mode())
                 .unwrap_or_default();
             let payload = encode_paste(text, mode);
+            self.note_user_input_for_ssh_blocks(target, &payload);
             if let Some(term) = self.terminals.get_mut(&target) {
                 term.scroll_to_bottom();
                 term.clear_selection();
@@ -20467,6 +20509,7 @@ impl OrbitApp {
                 // Com a transmissao ligada na aba, a entrada vai para todos os
                 // paineis dela; desligada, so para a sessao de origem.
                 for target in self.broadcast_targets_for(session_id) {
+                    self.note_user_input_for_ssh_blocks(target, &bytes);
                     if let Some(term) = self.terminals.get_mut(&target) {
                         term.scroll_to_bottom();
                         term.clear_selection();
@@ -21031,7 +21074,28 @@ impl OrbitApp {
         }
     }
 
+    fn note_user_input_for_ssh_blocks(&mut self, session_id: SessionId, bytes: &[u8]) {
+        let cred_active = self.session_credential_prompt(session_id).is_some();
+        let cancel = self
+            .pending_ssh_blocks
+            .get_mut(&session_id)
+            .is_some_and(|pending| pending.on_user_input(bytes, cred_active));
+        if cancel {
+            self.pending_ssh_blocks.remove(&session_id);
+        }
+    }
+
     fn write_to_pty(&mut self, session_id: SessionId, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.note_user_input_for_ssh_blocks(session_id, bytes);
+        self.write_system_to_pty(session_id, bytes);
+    }
+
+    /// Envia bytes ao PTY sem tratá-los como digitação humana (ex.: respostas de consulta do
+    /// terminal ou o comando inicial `ssh ...` enfileirado pelo próprio Orbit).
+    fn write_system_to_pty(&mut self, session_id: SessionId, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
@@ -21102,6 +21166,7 @@ impl OrbitApp {
                             if matches!(osc_event, Osc133Event::CommandStart) {
                                 prompt_ready.push(session_id);
                             }
+                            let executed = matches!(osc_event, Osc133Event::CommandExecuted { .. });
                             let finished = matches!(osc_event, Osc133Event::CommandFinished { .. });
                             apply_osc133_to_session(session, osc_event);
                             if finished {
@@ -21114,6 +21179,18 @@ impl OrbitApp {
                                         dur,
                                         block.exit_code,
                                     ));
+                                }
+                                if self
+                                    .pending_ssh_blocks
+                                    .get(&session_id)
+                                    .is_some_and(ssh_settings::PendingSshBlocks::should_cancel_on_command_finished)
+                                {
+                                    self.pending_ssh_blocks.remove(&session_id);
+                                }
+                            } else if executed {
+                                if let Some(pending) = self.pending_ssh_blocks.get_mut(&session_id)
+                                {
+                                    pending.on_command_executed();
                                 }
                             }
                         }
@@ -21128,6 +21205,7 @@ impl OrbitApp {
                         }
                     }
                     PtyEvent::Exited => {
+                        self.pending_ssh_blocks.remove(&session_id);
                         if let Some(session) = self.session_mut(session_id) {
                             session.finish_active_block(None);
                         }
@@ -21220,9 +21298,14 @@ impl OrbitApp {
             }
 
             for reply in term_writebacks {
-                self.write_to_pty(session_id, &reply);
+                self.write_system_to_pty(session_id, &reply);
             }
             if !raw_bytes.is_empty() {
+                let cred_active = self.session_credential_prompt(session_id).is_some();
+                let has_visible = raw_bytes.iter().any(|b| *b > b' ' && *b != 0x7f);
+                if let Some(pending) = self.pending_ssh_blocks.get_mut(&session_id) {
+                    pending.on_pty_output(Instant::now(), cred_active, has_visible);
+                }
                 self.refresh_suggestion(session_id);
             }
         }
@@ -21999,6 +22082,7 @@ impl OrbitApp {
 
     fn needs_agent_tick(&self) -> bool {
         !self.pending_agent_input.is_empty()
+            || !self.pending_ssh_blocks.is_empty()
             || self.queue_is_active()
             || self.remote.proto.queue_is_watched()
             || self.agent_trackers.values().any(|t| {
@@ -22040,10 +22124,66 @@ impl OrbitApp {
         for session_id in ready {
             if let Some((bytes, _)) = self.pending_agent_input.remove(&session_id) {
                 if self.host.contains(session_id) {
-                    self.write_to_pty(session_id, &bytes);
+                    self.write_system_to_pty(session_id, &bytes);
                     self.api.input_sent(session_id);
+                    if let Some(pending) = self.pending_ssh_blocks.get_mut(&session_id) {
+                        pending.on_ssh_launched(Instant::now());
+                    }
                 }
             }
+        }
+    }
+
+    /// Injeta automaticamente a integração OSC 133 nas sessões SSH que pediram auto-blocos
+    /// assim que o prompt remoto estabilizar (nunca durante senha/2FA/menus/tela alternativa).
+    fn flush_pending_ssh_blocks(&mut self) {
+        if self.pending_ssh_blocks.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let sids: Vec<SessionId> = self.pending_ssh_blocks.keys().copied().collect();
+        let mut to_inject = Vec::new();
+        let mut to_cancel = Vec::new();
+        for sid in sids {
+            if !self.host.contains(sid) {
+                to_cancel.push(sid);
+                continue;
+            }
+            let cred_active = self.session_credential_prompt(sid).is_some();
+            let (is_alt_screen, cursor_line_is_prompt) = match self.terminals.get(&sid) {
+                Some(term) => {
+                    let alt = term.is_alt_screen();
+                    let is_prompt = if alt {
+                        false
+                    } else {
+                        let (line, has_after) = term.cursor_line_for_prompt_check();
+                        ssh_settings::looks_like_remote_shell_prompt(&line, has_after)
+                    };
+                    (alt, is_prompt)
+                }
+                None => (false, false),
+            };
+            let poll_input = ssh_settings::SshBlocksPollInput {
+                credential_prompt_active: cred_active,
+                is_alt_screen,
+                cursor_line_is_prompt,
+            };
+            if let Some(state) = self.pending_ssh_blocks.get_mut(&sid) {
+                match state.poll(now, poll_input) {
+                    ssh_settings::SshBlocksAction::Inject => to_inject.push(sid),
+                    ssh_settings::SshBlocksAction::Cancel => to_cancel.push(sid),
+                    ssh_settings::SshBlocksAction::Wait => {}
+                }
+            }
+        }
+        for sid in to_cancel {
+            self.pending_ssh_blocks.remove(&sid);
+        }
+        for sid in to_inject {
+            self.send_remote_blocks_integration(
+                sid,
+                tr("Integração de blocos enviada à sessão SSH."),
+            );
         }
     }
 

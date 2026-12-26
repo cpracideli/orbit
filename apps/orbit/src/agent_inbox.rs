@@ -8,7 +8,7 @@ use iced::widget::{button, column, container, horizontal_rule, row, scrollable, 
 use iced::{Alignment, Color, Element, Length};
 use orbit_core::agent_hooks::{self, AskKind, Decision};
 use orbit_core::{CredentialPromptKind, SessionId, WaitReason};
-use orbit_host::approvals::{AskId, PendingAsk};
+use orbit_host::approvals::{AskId, AutoApprovedEntry, PendingAsk};
 
 use crate::agent_look::AgentLook;
 use crate::i18n::{tr, trf};
@@ -69,6 +69,8 @@ pub enum Msg {
     Queue,
     /// Abre a Órbita, com os mesmos agentes em tamanho grande.
     Map,
+    /// Limpa o registro recente de auto-aprovações.
+    ClearAutoLog,
     Close,
     Noop,
 }
@@ -191,6 +193,7 @@ pub fn status_label(entry: &InboxEntry, now: DateTime<Utc>) -> String {
 
 pub fn view<'a>(
     entries: Vec<InboxEntry>,
+    auto_log: &'a [AutoApprovedEntry],
     active: Option<SessionId>,
     now: DateTime<Utc>,
     tokens: ThemeTokens,
@@ -283,21 +286,72 @@ pub fn view<'a>(
         }
     }
 
-    container(
-        column![
-            header,
-            horizontal_rule(1).style(theme::hairline_rule),
-            scrollable(list)
-                .style(theme::subtle_scrollbar)
-                .height(Length::Shrink),
+    let mut content = column![
+        header,
+        horizontal_rule(1).style(theme::hairline_rule),
+        scrollable(list)
+            .style(theme::subtle_scrollbar)
+            .height(Length::Shrink),
+    ]
+    .spacing(8);
+
+    if !auto_log.is_empty() {
+        let auto_header = row![
+            icons::icon(Icon::Check, 11.0, tokens.text_muted),
+            text(tr("Auto-aprovadas"))
+                .size(11)
+                .font(tokens.font_medium())
+                .color(tokens.text_muted)
+                .width(Length::Fill),
+            button(
+                text(tr("Limpar"))
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted),
+            )
+            .padding([2, 6])
+            .style(theme::icon_ghost_button)
+            .on_press(Msg::ClearAutoLog),
         ]
-        .spacing(8),
-    )
-    .padding(12)
-    .width(Length::Fixed(340.0))
-    .max_height(420.0)
-    .style(theme::palette_card)
-    .into()
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let mut auto_list = Column::new().spacing(2);
+        for item in auto_log.iter().take(5) {
+            let line = row![
+                text(item.tab.clone())
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_secondary)
+                    .wrapping(Wrapping::None),
+                text(format!("· {}", item.summary))
+                    .size(11)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center);
+            auto_list = auto_list.push(
+                button(container(line).width(Length::Fill).clip(true))
+                    .width(Length::Fill)
+                    .padding([3, 6])
+                    .style(theme::icon_ghost_button)
+                    .on_press(Msg::Jump(item.session)),
+            );
+        }
+        content = content
+            .push(horizontal_rule(1).style(theme::hairline_rule))
+            .push(auto_header)
+            .push(auto_list);
+    }
+
+    container(content)
+        .padding(12)
+        .width(Length::Fixed(340.0))
+        .max_height(460.0)
+        .style(theme::palette_card)
+        .into()
 }
 
 fn header_button<'a>(label: &'static str, msg: Msg, tokens: ThemeTokens) -> Element<'a, Msg> {

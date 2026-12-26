@@ -616,6 +616,17 @@ impl TerminalSession {
             .unwrap_or(own)
     }
 
+    /// Texto da linha do cursor e se há texto não-vazio depois da coluna do cursor.
+    /// Usado para confirmar um prompt remoto ocioso antes de injetar integração de blocos.
+    pub fn cursor_line_for_prompt_check(&self) -> (String, bool) {
+        let line = self.emulator.cursor_abs_line();
+        let col = self.emulator.cursor_column();
+        let cols = usize::from(self.size().cols);
+        let after = self.emulator.extract_inline_range(line, col, line, cols);
+        let has_after = !after.trim().is_empty();
+        (self.cursor_line_text(), has_after)
+    }
+
     /// O usuario digitou nesta sessao: o pedido ativo deixa de aguardar.
     pub fn acknowledge_credential_prompt(&mut self) {
         self.credential_prompt.on_user_input();

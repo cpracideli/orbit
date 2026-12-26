@@ -23,6 +23,19 @@ pub struct PendingAsk {
     pub since: DateTime<Utc>,
 }
 
+/// Registro discreto de um pedido respondido automaticamente pela política de autonomia.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoApprovedEntry {
+    pub session: SessionId,
+    pub tab: String,
+    pub tool: String,
+    pub summary: String,
+    pub at: DateTime<Utc>,
+}
+
+/// Máximo de entradas mantidas no log de auto-aprovações em memória.
+pub const MAX_AUTO_LOG: usize = 30;
+
 /// Pedidos em aberto, do mais antigo para o mais novo.
 /// Quanto a lista fica parada antes de aceitar um clique: um pedido novo, ou o seguinte quando
 /// um sai, pode tomar o lugar do botão no meio de um clique duplo.
@@ -35,6 +48,8 @@ pub struct Approvals {
     changed: Option<Instant>,
     /// Ultima resposta de cada agente, para o aviso de que ele terminou.
     last_words: HashMap<SessionId, String>,
+    /// Histórico recente de pedidos auto-aprovados (do mais novo para o mais antigo).
+    auto_log: Vec<AutoApprovedEntry>,
 }
 
 impl Approvals {
@@ -89,6 +104,29 @@ impl Approvals {
 
     pub fn iter(&self) -> impl Iterator<Item = &PendingAsk> {
         self.list.iter()
+    }
+
+    /// Registra uma auto-aprovação no histórico recente (limitado a [`MAX_AUTO_LOG`]).
+    pub fn record_auto_approved(&mut self, entry: AutoApprovedEntry) {
+        self.auto_log.insert(0, entry);
+        if self.auto_log.len() > MAX_AUTO_LOG {
+            self.auto_log.truncate(MAX_AUTO_LOG);
+        }
+    }
+
+    /// Entradas recentes de auto-aprovação, da mais nova para a mais antiga.
+    pub fn auto_log(&self) -> &[AutoApprovedEntry] {
+        &self.auto_log
+    }
+
+    /// Limpa o histórico de auto-aprovações.
+    pub fn clear_auto_log(&mut self) {
+        self.auto_log.clear();
+    }
+
+    /// Remove entradas de auto-aprovação ligadas a uma sessão que foi fechada.
+    pub fn remove_session_auto_log(&mut self, session: SessionId) {
+        self.auto_log.retain(|entry| entry.session != session);
     }
 }
 
@@ -208,5 +246,39 @@ mod tests {
             decision(false, Some("não".into()), vec!["A".into()]),
             Decision::Deny(Some("não".into()))
         );
+    }
+
+    #[test]
+    fn auto_approved_log_is_newest_first_and_bounded() {
+        let mut approvals = Approvals::default();
+        let session = SessionId::new_v4();
+        let t0 = Utc::now();
+        for i in 0..(MAX_AUTO_LOG + 5) {
+            approvals.record_auto_approved(AutoApprovedEntry {
+                session,
+                tab: "Claude".into(),
+                tool: "Bash".into(),
+                summary: format!("cmd-{i}"),
+                at: t0,
+            });
+        }
+        assert_eq!(approvals.auto_log().len(), MAX_AUTO_LOG);
+        assert_eq!(
+            approvals.auto_log()[0].summary,
+            format!("cmd-{}", MAX_AUTO_LOG + 4)
+        );
+        let other = SessionId::new_v4();
+        approvals.record_auto_approved(AutoApprovedEntry {
+            session: other,
+            tab: "Codex".into(),
+            tool: "Read".into(),
+            summary: "lib.rs".into(),
+            at: t0,
+        });
+        approvals.remove_session_auto_log(session);
+        assert_eq!(approvals.auto_log().len(), 1);
+        assert_eq!(approvals.auto_log()[0].session, other);
+        approvals.clear_auto_log();
+        assert!(approvals.auto_log().is_empty());
     }
 }

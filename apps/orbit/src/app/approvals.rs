@@ -7,8 +7,8 @@
 
 use orbit_api::hooks::{Answered, HookEvent, HookServer};
 use orbit_core::agent_hooks::{self, AskKind, Decision};
-use orbit_core::{copilot_hooks, opencode_hooks, WaitReason};
-use orbit_host::approvals::{self, Approvals, AskId, PendingAsk};
+use orbit_core::{autonomy, copilot_hooks, opencode_hooks, WaitReason};
+use orbit_host::approvals::{self, Approvals, AskId, AutoApprovedEntry, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind};
 
 use iced::widget::column;
@@ -362,6 +362,27 @@ impl OrbitApp {
                 None
             }
             HookEvent::Asked { id, session, ask } => {
+                if !self.agent_trackers.contains_key(&session) {
+                    if let Some(server) = &self.approvals.server {
+                        server.skip(id);
+                    }
+                    return None;
+                }
+                if let Some(decision) = autonomy::evaluate(&ask, &self.config.autonomy) {
+                    if self.decide_ask(id, &decision) {
+                        let tab = self.session_tab_title(session);
+                        self.approvals
+                            .pending
+                            .record_auto_approved(AutoApprovedEntry {
+                                session,
+                                tab,
+                                tool: ask.tool.clone(),
+                                summary: ask.summary.clone(),
+                                at: now,
+                            });
+                        return None;
+                    }
+                }
                 let Some(tracker) = self.agent_trackers.get_mut(&session) else {
                     if let Some(server) = &self.approvals.server {
                         server.skip(id);

@@ -190,6 +190,9 @@ pub struct AppConfig {
     /// Conexões SSH salvas (`[[ssh_hosts]]`), listadas na paleta. Nunca guardam senha.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_hosts: Vec<crate::ssh::SavedSshHost>,
+    /// Liga os blocos OSC 133 automaticamente ao abrir qualquer sessão SSH pelo Orbit.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ssh_auto_blocks: bool,
     /// Save each shell tab's screen and history on exit and show it again on reopen.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub restore_scrollback: bool,
@@ -224,6 +227,12 @@ pub struct AppConfig {
         skip_serializing_if = "crate::agent_options::ClaudeDefaults::is_default"
     )]
     pub claude_defaults: crate::agent_options::ClaudeDefaults,
+    /// Nível de autonomia e regras de auto-aprovação para pedidos dos agentes.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::autonomy::AutonomyConfig::is_default"
+    )]
+    pub autonomy: crate::autonomy::AutonomyConfig,
     /// Custos e uso dos agentes: forma de cobrança e leitura pela linha de status do Claude.
     #[serde(
         default,
@@ -566,6 +575,7 @@ impl Default for AppConfig {
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
+            ssh_auto_blocks: false,
             restore_scrollback: true,
             custom_agents: Vec::new(),
             request_undo: true,
@@ -576,6 +586,7 @@ impl Default for AppConfig {
             agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            autonomy: Default::default(),
             usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
@@ -638,6 +649,7 @@ impl AppConfig {
             .into_iter()
             .filter_map(crate::ssh::SavedSshHost::sanitized)
             .collect();
+        self.autonomy = std::mem::take(&mut self.autonomy).sanitized();
         if let Some(a) = self.orchestrator_advisor.as_mut() {
             a.max_calls = a.call_limit();
         }
@@ -1582,6 +1594,7 @@ name = "prod"
 host = "10.0.0.5"
 user = "deploy"
 port = 2222
+auto_enable_blocks = true
 password = "nao-deve-ser-lido"
 
 [[ssh_hosts]]
@@ -1591,8 +1604,10 @@ host = "-oProxyCommand=x"
         let cfg = cfg.sanitized();
         assert_eq!(cfg.ssh_hosts.len(), 1);
         assert_eq!(cfg.ssh_hosts[0].user.as_deref(), Some("deploy"));
+        assert!(cfg.ssh_hosts[0].auto_enable_blocks);
         let out = toml::to_string_pretty(&cfg).expect("serialize");
         assert!(out.contains("[[ssh_hosts]]"), "{out}");
+        assert!(out.contains("auto_enable_blocks = true"), "{out}");
         assert!(!out.contains("password"), "{out}");
         assert!(!toml::to_string(&AppConfig::default())
             .expect("serialize")
@@ -1949,6 +1964,7 @@ host = "-oProxyCommand=x"
             orchestrator_mode: OrchestratorMode::Manual,
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
             ssh_hosts: Vec::new(),
+            ssh_auto_blocks: true,
             restore_scrollback: true,
             custom_agents: Vec::new(),
             request_undo: true,
@@ -1965,6 +1981,15 @@ host = "-oProxyCommand=x"
                 skip_permissions: true,
                 model: Some("sonnet".into()),
                 advisor: Some("opus".into()),
+            },
+            autonomy: crate::autonomy::AutonomyConfig {
+                level: crate::autonomy::AutonomyLevel::SafeReadOnly,
+                rules: crate::autonomy::AutonomyRules {
+                    deny_command_prefixes: vec!["rm".into()],
+                    ..Default::default()
+                },
+                allow_web_fetch_in_safe_mode: true,
+                allow_tests_in_safe_mode: true,
             },
             usage: crate::agent_costs::UsageSettings {
                 spend_alert_usd: Some(7.5),
@@ -2058,6 +2083,7 @@ host = "-oProxyCommand=x"
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
+            ssh_auto_blocks: false,
             restore_scrollback: true,
             custom_agents: Vec::new(),
             request_undo: true,
@@ -2071,6 +2097,7 @@ host = "-oProxyCommand=x"
             agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            autonomy: Default::default(),
             usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),

@@ -1409,6 +1409,11 @@ impl OrbitApp {
                 .collect::<String>()
                 .into_bytes()
         };
+        if !typed.is_empty() {
+            self.note_user_input_for_ssh_blocks(sid, &typed);
+        } else if let Some(first) = pressed.first() {
+            self.note_user_input_for_ssh_blocks(sid, first);
+        }
         if let Some(term) = self.terminals.get_mut(&sid) {
             term.acknowledge_credential_prompt();
         }

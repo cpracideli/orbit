@@ -308,6 +308,16 @@ impl Ask {
     pub fn summary_is_all(&self) -> bool {
         !self.cut && (self.detail.is_empty() || self.detail == self.summary)
     }
+
+    /// Comando bruto enviado em ferramentas de shell (`Bash` / `PowerShell`), sem cortes.
+    pub fn command_input(&self) -> Option<&str> {
+        self.input.get("command").and_then(Value::as_str)
+    }
+
+    /// `true` quando o agente pediu para rodar fora do sandbox (`dangerouslyDisableSandbox`).
+    pub fn disables_sandbox(&self) -> bool {
+        self.input.get("dangerouslyDisableSandbox") == Some(&Value::Bool(true))
+    }
 }
 
 /// `mcp__servidor__acao` vira `servidor: acao`.

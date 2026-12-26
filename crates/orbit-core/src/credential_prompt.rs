@@ -42,6 +42,15 @@ const PASSWORD_WORDS: &[&str] = &[
     "mot de passe",
     "pin for",
     "pin:",
+    "verification code",
+    "passcode",
+    "one-time code",
+    "one-time password",
+    "authenticator code",
+    "2fa code",
+    "security code",
+    "código de verificação",
+    "codigo de verificacao",
 ];
 
 const LOG_PREFIXES: &[&str] = &[
@@ -215,6 +224,10 @@ mod tests {
             ("Enter password:", Password),
             ("Senha:", Password),
             ("Enter PIN for 'PIV Card Holder pin (PIV_II)':", Password),
+            ("Verification code: ", Password),
+            ("Passcode:", Password),
+            ("One-time code: ", Password),
+            ("Duo passcode or option (1-3): ", Password),
             ("Enter passphrase for key '/home/caio/.ssh/id_ed25519': ", Passphrase),
             ("Enter passphrase (empty for no passphrase):", Passphrase),
             ("Enter PEM pass phrase:", Passphrase),
