@@ -162,7 +162,6 @@ impl Worker {
         let sources = Sources {
             codex: orbit_core::codex_usage::codex_home(),
             gemini: agent_conversations::gemini_dir(),
-            copilot: agent_conversations::copilot_home(),
             qwen: agent_conversations::qwen_home(),
             ..Sources::default()
         };
@@ -177,9 +176,13 @@ impl Worker {
         };
         let written = std::fs::metadata(&file)
             .and_then(|m| m.modified())
-            .map(DateTime::<Utc>::from);
+            .map(DateTime::<Utc>::from)
+            .ok();
+        let active_file = self.began_at.is_some_and(|began| {
+            written.is_some_and(|at| (began - at).num_milliseconds() <= CLOCK_SLACK_MS)
+        });
         let worked = self.finished_at.is_some_and(|last| {
-            written.is_ok_and(|at| (at - last).num_milliseconds() > WORKED_AFTER_MS)
+            written.is_some_and(|at| (at - last).num_milliseconds() > WORKED_AFTER_MS)
         });
         let asked = match agent_conversations::latest_prompt(self.kind, &file) {
             Some((_, at))
@@ -187,7 +190,11 @@ impl Worker {
                     .began_at
                     .is_some_and(|began| (began - at).num_milliseconds() > CLOCK_SLACK_MS) =>
             {
-                Asked::Same
+                if active_file {
+                    Asked::Same
+                } else {
+                    Asked::Unknown
+                }
             }
             Some((text, _)) => Asked::New(text),
             None => Asked::Unknown,
@@ -456,6 +463,27 @@ mod tests {
         let (asked, worked) = worker.read_conversation_in(&sources, Some(sid.to_string()));
         assert!(!worked);
         assert!(matches!(asked, Asked::New(ref text) if text == "refatore o modulo"));
+
+        // Conversa antiga e parada (ex.: após /clear ou /new no Qwen): não funde como `Same`.
+        let old_time = now - chrono::Duration::seconds(60);
+        let old_line = serde_json::json!({
+            "sessionId": sid.to_string(),
+            "type": "user",
+            "cwd": "/work",
+            "timestamp": old_time.to_rfc3339(),
+            "message": {"role": "user", "parts": [{"text": "pedido velho"}]}
+        });
+        let path = chats.join(format!("{sid}.jsonl"));
+        std::fs::write(&path, format!("{old_line}\n")).unwrap();
+        let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stale)
+            .unwrap();
+        let (asked_stale, _) = worker.read_conversation_in(&sources, Some(sid.to_string()));
+        assert!(matches!(asked_stale, Asked::Unknown));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
