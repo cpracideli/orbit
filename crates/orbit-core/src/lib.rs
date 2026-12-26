@@ -10,6 +10,7 @@ pub mod agent_resume;
 pub mod agent_trace;
 pub mod agent_usage;
 pub mod agent_worktree;
+pub mod autonomy;
 pub mod azure_boards;
 pub mod background;
 pub mod background_save;
@@ -70,6 +71,7 @@ pub use agent::{
     split_path_entries, AgentKind, AgentStateMachine, AgentStatus, DetectedAgent, WaitReason,
     DEFAULT_WAITING_INPUT_MS,
 };
+pub use autonomy::{AutonomyConfig, AutonomyLevel, AutonomyRules};
 pub use background::{
     assess_background_contrast, average_rgba_color, blend_background_color,
     compute_background_rects, compute_target_decode_size, should_redecode_for_resize,

@@ -282,4 +282,44 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Analise e resuma em português, em no máximo 7 linhas curtas e sem títulos, a saída deste comando de terminal: destaque os pontos importantes, possíveis alertas e, se houver um próximo comando útil, mostre-o numa linha própria. Não execute nada.\n\n",
         "Analyze and summarize in English, in at most 7 short lines with no headings, this terminal command output: highlight key points, any warnings, and if there is a useful next command, show it on its own line. Do not execute anything.\n\n",
     ),
+    ("Autonomia dos agentes", "Agent autonomy"),
+    (
+        "Auto-aprovação configurável de pedidos de permissão dos agentes.",
+        "Configurable auto-approval for agent permission requests.",
+    ),
+    ("Nível de autonomia", "Autonomy level"),
+    ("Perguntar tudo", "Ask all"),
+    ("Somente leitura segura", "Safe read-only"),
+    ("Regras personalizadas", "Custom rules"),
+    ("Automático total", "Full auto"),
+    (
+        "Todo pedido de permissão continua aguardando sua confirmação no Orbit ou no terminal.",
+        "Every permission request still waits for your confirmation in Orbit or the terminal.",
+    ),
+    (
+        "Auto-aprova leitura, busca e inspeção git. Nunca aprova escrita, rede mutável ou comandos encadeados.",
+        "Auto-approves read-only inspection, search, and git inspection. Never approves writes, mutating network calls, or chained commands.",
+    ),
+    (
+        "Auto-aprova apenas as ferramentas e prefixos de comando abaixo. Prefixos bloqueados e encadeamentos sempre pedem confirmação.",
+        "Auto-approves only the tools and command prefixes below. Blocked prefixes and chained commands always ask for confirmation.",
+    ),
+    (
+        "Auto-aprova ferramentas dentro do sandbox sem perguntar (exceto prefixos bloqueados). Pedidos fora do sandbox, perguntas e planos ainda pedem sua resposta.",
+        "Auto-approves sandboxed tools without asking (except blocked prefixes). Unsandboxed requests, questions, and plans still wait for your answer.",
+    ),
+    ("Permitir WebFetch", "Allow WebFetch"),
+    ("Permitir testes", "Allow tests"),
+    (
+        "Permite cargo test/check/clippy/fmt --check, pytest e go test/vet com flags seguras (executa código do projeto).",
+        "Allows cargo test/check/clippy/fmt --check, pytest, and go test/vet with safe flags (executes project code).",
+    ),
+    ("Ferramentas permitidas", "Allowed tools"),
+    ("Prefixos permitidos", "Allowed prefixes"),
+    ("Prefixos bloqueados", "Blocked prefixes"),
+    ("Salvar regras", "Save rules"),
+    (
+        "Separe itens por vírgula. Auto-aprovações aparecem no histórico da lista de agentes.",
+        "Separate items with commas. Auto-approvals show up in the agent list history.",
+    ),
 ];

@@ -295,6 +295,20 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Chave privada (opcional)", "Private key (optional)"),
     ("Arquivo...", "File..."),
     ("Conexões SSH", "SSH connections"),
+    (
+        "Ativar blocos automaticamente em sessões SSH",
+        "Auto-enable blocks in SSH sessions",
+    ),
+    (
+        "Ativar blocos automaticamente neste host",
+        "Auto-enable blocks on this host",
+    ),
+    ("blocos", "blocks"),
+    ("Conectar", "Connect"),
+    (
+        "Integração de blocos enviada à sessão SSH.",
+        "Blocks integration sent to this SSH session.",
+    ),
     ("Senhas não são guardadas: a autenticação fica com o ssh (chave, agente ou senha digitada na hora). Hosts do ~/.ssh/config aparecem na paleta sem cadastro.", "Passwords aren't stored: authentication stays with ssh (key, agent or password typed at the time). Hosts from ~/.ssh/config show up in the palette without being added."),
     ("Selecionar chave privada SSH", "Select SSH private key"),
     ("Carregando...", "Loading..."),

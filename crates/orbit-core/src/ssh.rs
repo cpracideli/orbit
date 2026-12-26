@@ -22,6 +22,13 @@ pub struct SavedSshHost {
     /// Chave privada a usar (`ssh -i`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity_file: Option<String>,
+    /// Liga os blocos OSC 133 automaticamente assim que a sessão SSH abrir.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_enable_blocks: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl SavedSshHost {
@@ -53,6 +60,7 @@ impl SavedSshHost {
             user,
             port: self.port.filter(|p| *p != 0),
             identity_file,
+            auto_enable_blocks: self.auto_enable_blocks,
         })
     }
 }
@@ -73,10 +81,12 @@ pub struct SshTarget {
     /// Argumentos do `ssh`, sem o programa.
     pub args: Vec<String>,
     pub source: SshSource,
+    /// Se o Orbit deve ativar os blocos OSC 133 ao conectar nesta sessão.
+    pub auto_enable_blocks: bool,
 }
 
 impl SshTarget {
-    fn from_saved(h: &SavedSshHost) -> Self {
+    fn from_saved(h: &SavedSshHost, global_auto_blocks: bool) -> Self {
         let mut args = Vec::new();
         if let Some(port) = h.port {
             args.extend(["-p".to_string(), port.to_string()]);
@@ -97,6 +107,7 @@ impl SshTarget {
             },
             args,
             source: SshSource::Saved,
+            auto_enable_blocks: h.auto_enable_blocks || global_auto_blocks,
         }
     }
 }
@@ -172,11 +183,20 @@ pub fn parse_ssh_config(text: &str) -> Vec<SshConfigHost> {
 /// Junta as conexões salvas (primeiro) com os hosts do `~/.ssh/config` que ainda não têm o
 /// mesmo nome. Hosts do `ssh_config` conectam só pelo alias, deixando o `ssh` aplicar o arquivo.
 pub fn targets(saved: &[SavedSshHost], ssh_config: Option<&str>) -> Vec<SshTarget> {
+    targets_with_auto_blocks(saved, ssh_config, false)
+}
+
+/// Como [`targets`], aplicando a preferência global `global_auto_blocks` (além da por host).
+pub fn targets_with_auto_blocks(
+    saved: &[SavedSshHost],
+    ssh_config: Option<&str>,
+    global_auto_blocks: bool,
+) -> Vec<SshTarget> {
     let mut out: Vec<SshTarget> = saved
         .iter()
         .cloned()
         .filter_map(SavedSshHost::sanitized)
-        .map(|h| SshTarget::from_saved(&h))
+        .map(|h| SshTarget::from_saved(&h, global_auto_blocks))
         .collect();
     for host in ssh_config.map(parse_ssh_config).unwrap_or_default() {
         if out.iter().any(|t| t.name == host.alias) {
@@ -194,6 +214,7 @@ pub fn targets(saved: &[SavedSshHost], ssh_config: Option<&str>) -> Vec<SshTarge
             detail,
             args: vec![host.alias],
             source: SshSource::SshConfig,
+            auto_enable_blocks: global_auto_blocks,
         });
     }
     out
@@ -322,10 +343,16 @@ Match host foo
             user: Some("root".into()),
             port: Some(22),
             identity_file: Some("~/.ssh/id_ed25519".into()),
+            auto_enable_blocks: true,
         }];
         let list = targets(&saved, Some(CONFIG));
         assert_eq!(list[0].name, "dev");
         assert_eq!(list[0].source, SshSource::Saved);
+        assert!(list[0].auto_enable_blocks);
+        assert!(!list[1].auto_enable_blocks);
+        let global = targets_with_auto_blocks(&saved, Some(CONFIG), true);
+        assert!(global[0].auto_enable_blocks);
+        assert!(global[1].auto_enable_blocks);
         assert_eq!(
             list[0].args,
             ["-p", "22", "-i", "~/.ssh/id_ed25519", "root@192.168.0.9"]

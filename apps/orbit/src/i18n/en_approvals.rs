@@ -17,5 +17,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Agente quer aprovação do plano", "Agent wants the plan approved"),
     ("Agente terminou", "Agent finished"),
     ("Pedidos dos agentes", "Agent requests"),
+    ("Auto-aprovadas", "Auto-approved"),
     ("Abas novas do Claude avisam o Orbit quando pedem permissão, fazem uma pergunta ou terminam. O pedido aparece num cartão e no celular, com botões para responder. Funciona com o Claude Code 2.1.80 ou mais novo. O GitHub Copilot e o OpenCode só avisam: a resposta é na aba.", "New Claude tabs tell Orbit when they ask for permission, ask a question or finish. The request shows up on a card and on your phone, with buttons to answer. Works with Claude Code 2.1.80 or newer. GitHub Copilot and OpenCode only tell Orbit: you answer in the tab."),
 ];
