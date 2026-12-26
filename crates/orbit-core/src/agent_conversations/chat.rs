@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::{
     as_prompt, codex_event_text, content_text, find_codex_file, find_gemini_file, find_qwen_file,
-    is_zst, qwen_message_text, text_field, valid_id, Sources, MAX_JSON_BYTES,
+    is_qwen_user_record, is_zst, qwen_message_text, text_field, valid_id, Sources, MAX_JSON_BYTES,
 };
 use crate::agent::AgentKind;
 use crate::remote::{RemoteChatAction, RemoteChatItem, RemoteMessage};
@@ -399,12 +399,13 @@ impl Chat {
     }
 
     fn qwen(&mut self, line: &Value) {
-        match text_field(line, "type") {
-            Some("user") if !line.get("subtype").is_some_and(|s| !s.is_null()) => {
-                if let Some(text) = qwen_message_text(line).filter(|text| written(text)) {
-                    self.user(&text);
-                }
+        if is_qwen_user_record(line) {
+            if let Some(text) = qwen_message_text(line).filter(|text| written(text)) {
+                self.user(&text);
             }
+            return;
+        }
+        match text_field(line, "type") {
             Some("assistant") => {
                 let parts = line
                     .get("message")
@@ -515,7 +516,7 @@ fn action(tool: &str, input: &Value) -> RemoteChatAction {
     match tool {
         "Read" | "read_file" | "read_many_files" | "view_image" => named("read", file()),
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "replace" | "write_file"
-        | "apply_patch" => named("edit", file()),
+        | "apply_patch" | "edit" | "notebook_edit" => named("edit", file()),
         "Bash" | "PowerShell" | "shell" | "exec_command" | "shell_command"
         | "run_shell_command" => {
             // No Codex o comando pode ser uma lista, `["bash", "-lc", "cargo test"]`.
@@ -530,11 +531,11 @@ fn action(tool: &str, input: &Value) -> RemoteChatAction {
         "Grep" | "Glob" | "grep_search" | "search_file_content" | "glob" => {
             named("search", field(&["pattern", "query"]).unwrap_or_default())
         }
-        "WebFetch" | "WebSearch" | "web_fetch" | "google_web_search" => named(
+        "WebFetch" | "WebSearch" | "web_fetch" | "google_web_search" | "web_search" => named(
             "web",
             field(&["url", "query", "prompt"]).unwrap_or_default(),
         ),
-        "Task" | "Agent" => named("agent", field(&["description"]).unwrap_or_default()),
+        "Task" | "Agent" | "agent" => named("agent", field(&["description"]).unwrap_or_default()),
         // `mcp__servidor__acao`, e as que ainda não existem.
         other => named(
             "tool",
@@ -746,13 +747,18 @@ mod tests {
         lab.write(
             &format!("qwen/projects/p/chats/{ID}.jsonl"),
             &[
-                json!({"sessionId": ID, "type": "user", "cwd": "/x", "message": {"role": "user", "parts": [{"text": "Corrige"}]}}),
+                json!({"sessionId": ID, "type": "user", "cwd": "/x",
+                    "systemPayload": {"displayText": "Corrige"},
+                    "message": {"role": "user", "parts": [{"text": "Corrige\n<expanded file>"}]}}),
                 json!({"sessionId": ID, "type": "assistant", "cwd": "/x", "message": {"role": "model", "parts": [
                     {"text": "pensando", "thought": true},
                     {"text": "Vou rodar."},
-                    {"functionCall": {"id": "c1", "name": "run_shell_command", "args": {"command": "cargo test"}}}
+                    {"functionCall": {"id": "c1", "name": "run_shell_command", "args": {"command": "cargo test"}}},
+                    {"functionCall": {"id": "c2", "name": "edit", "args": {"file_path": "/x/a.rs"}}}
                 ]}}),
                 json!({"sessionId": ID, "type": "tool_result", "cwd": "/x", "toolCallResult": {"callId": "c1", "status": "error"}}),
+                json!({"sessionId": ID, "type": "user", "subtype": "mid_turn_user_message", "cwd": "/x",
+                    "message": {"role": "user", "parts": [{"text": "e o README"}]}}),
             ],
         );
         assert_eq!(
@@ -760,7 +766,8 @@ mod tests {
             [
                 user("Corrige"),
                 agent("Vou rodar."),
-                did(&[("run", "cargo test", true)])
+                did(&[("run", "cargo test", true), ("edit", "a.rs", false)]),
+                user("e o README"),
             ]
         );
     }

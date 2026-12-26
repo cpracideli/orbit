@@ -39,7 +39,7 @@ Conversations started by scripts (`claude -p`, `codex exec`, the SDKs) and by su
 
 ## Reopening a tab
 
-Claude Code accepts an id chosen by the caller, so a Claude tab and its conversation share one. GitHub Copilot and Qwen Code work the same way. The other CLIs choose their own: while the tab runs, Orbit finds which conversation is in it and saves the id in `state.json` (`conversation`). When Claude Code moves to another conversation (`/clear`, `/resume`), Orbit follows it the same way.
+Claude Code accepts an id chosen by the caller, so a Claude tab and its conversation share one. GitHub Copilot and Qwen Code also accept the tab's id on launch. The other CLIs choose their own: while the tab runs, Orbit finds which conversation is in it and saves the id in `state.json` (`conversation`). When Claude Code moves to another conversation (`/clear`, `/resume`), Orbit follows it through hooks.
 
 On the next start, or with `Ctrl+Shift+T`, Orbit resumes that conversation if it still exists, and starts a new one if not.
 
@@ -47,6 +47,7 @@ On the next start, or with `Ctrl+Shift+T`, Orbit resumes that conversation if it
 
 - Antigravity does not document the format of its conversations, so only the ones that passed through a tab in Orbit are listed, and their text is not searched.
 - Codex and Gemini do not say which conversation is on screen. Orbit takes the one created in that folder after the tab started, so a new conversation started inside the same tab (`/new` in Codex) may not be the one that comes back.
+- Qwen Code tabs do not run per-tab hooks, so Orbit does not notice when you switch conversations inside an open tab (`/clear`, `/new`, `/reset`, `/resume`): reopening that tab resumes its initial conversation id, and the phone's Conversation view stays on the initial conversation until you open the new one from Past conversations.
 - OpenCode keeps its conversations in a database Orbit does not read, so they are not in the list. A tab still comes back to its own conversation (`opencode --session <id>`) when the state plugin is running in it; see the versions in [REMOTE.md](REMOTE.md#pedidos-dos-agentes).
 - The file formats belong to each CLI and may change between versions. What Orbit does not recognize is left out of the list.
 - After an Orbit Server restarts, its tabs come back to their conversation with Claude Code, GitHub Copilot, OpenCode and Qwen Code, and with the other agents only when the tab was opened from a past conversation. The search on the computer lists this computer's conversations, not the server's.

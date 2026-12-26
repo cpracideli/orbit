@@ -496,9 +496,11 @@ para ver cada passo). O seletor **Conversa | Terminal** troca de visão, e as te
 
 - **De onde vem:** do histórico que a própria CLI grava no computador (Claude Code, Codex, Gemini
   e Qwen Code), e só o da conversa que está naquela aba. Quando o Orbit não sabe qual é, ou ela
-  ainda está vazia, o celular mostra o terminal, sem o seletor. O Antigravity não publica o
-  formato do histórico dele, e o do GitHub Copilot e o do OpenCode o Orbit ainda não lê aqui:
-  neles é sempre o terminal.
+  ainda está vazia, o celular mostra o terminal, sem o seletor. No Qwen Code, como o Orbit não
+  instala hooks na aba, trocar de conversa lá dentro (`/clear`, `/new`, `/reset`, `/resume`) não
+  atualiza o id seguido pela visão Conversa; abra a conversa nova pela lista de conversas antigas
+  ou use o terminal. O Antigravity não publica o formato do histórico dele, e o do GitHub Copilot e
+  o do OpenCode o Orbit ainda não lê aqui: neles é sempre o terminal.
 - **Permissões, perguntas e planos** da aba aparecem acima das teclas, com as respostas que o Orbit
   sabe dar ([Pedidos dos agentes](#pedidos-dos-agentes)). Não há "sempre permitir": essa regra só se
   cria no terminal. Os pedidos de outras abas continuam na folha de sempre. Se o agente pede

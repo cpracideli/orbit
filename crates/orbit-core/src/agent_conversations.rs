@@ -967,8 +967,15 @@ pub(crate) fn find_qwen_file(home: &Path, id: &str) -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
-/// Texto de um `ChatRecord.message` (`{ parts: [{ text, thought? }] }` ou `content`).
+/// Texto de um `ChatRecord.message` (`{ parts: [{ text, thought? }] }` ou `content`),
+/// preferindo `systemPayload.displayText` quando o Qwen salvou o texto limpo sem contexto extra.
 pub(crate) fn qwen_message_text(line: &Value) -> Option<String> {
+    if let Some(display) = line
+        .get("systemPayload")
+        .and_then(|p| text_field(p, "displayText"))
+    {
+        return Some(display.to_string());
+    }
     let msg = line.get("message")?;
     if let Some(parts) = msg.get("parts").and_then(Value::as_array) {
         let texts: Vec<&str> = parts
@@ -983,13 +990,20 @@ pub(crate) fn qwen_message_text(line: &Value) -> Option<String> {
     msg.get("content").and_then(content_text)
 }
 
-fn qwen_prompt(line: &Value) -> Option<String> {
+/// `true` quando a linha `user` do Qwen é um pedido da pessoa (direto ou enviado no meio do turno).
+pub(crate) fn is_qwen_user_record(line: &Value) -> bool {
     if text_field(line, "type") != Some("user") {
-        return None;
+        return false;
     }
-    // Registros internos com `subtype` (ex.: `agent_mention`, `agent_message`, `notification`)
-    // não são pedidos diretos da pessoa.
-    if line.get("subtype").is_some_and(|s| !s.is_null()) {
+    match line.get("subtype") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(sub)) => sub == "mid_turn_user_message",
+        _ => false,
+    }
+}
+
+fn qwen_prompt(line: &Value) -> Option<String> {
+    if !is_qwen_user_record(line) {
         return None;
     }
     as_prompt(&qwen_message_text(line)?)
@@ -1132,13 +1146,11 @@ fn spoken(agent: AgentKind, line: &Value) -> Option<String> {
                 .flatten()
         }
         AgentKind::Qwen => {
-            let kind = text_field(line, "type")?;
-            if !matches!(kind, "user" | "assistant")
-                || (kind == "user" && line.get("subtype").is_some_and(|s| !s.is_null()))
-            {
-                return None;
+            if is_qwen_user_record(line) || text_field(line, "type") == Some("assistant") {
+                qwen_message_text(line)
+            } else {
+                None
             }
-            qwen_message_text(line)
         }
         AgentKind::Agy | AgentKind::OpenCode => None,
     }

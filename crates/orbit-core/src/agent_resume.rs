@@ -1,7 +1,7 @@
 //! Launch arguments that let an agent tab pick its conversation back up after Orbit restarts.
 //!
 //! Each agent tab already has a stable UUID ([`crate::SessionId`]) that survives restarts in
-//! the persisted session. Claude Code and GitHub Copilot accept a caller-chosen conversation id,
+//! the persisted session. Claude Code, GitHub Copilot and Qwen Code accept a caller-chosen conversation id,
 //! so Orbit hands them that UUID when the tab is created. The other CLIs pick their own id; Orbit finds it out
 //! while the tab runs and keeps it in [`crate::Session::conversation`]. The same field is set
 //! when Claude Code moves to another conversation (`/clear`, `/resume`) and when the user opens
