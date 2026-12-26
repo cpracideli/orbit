@@ -33,6 +33,24 @@ pub fn list<T>(
     bounds: impl Fn(&T) -> Vec<Rectangle>,
     are_equal: impl Fn(&T, &T) -> bool,
 ) -> Vec<Rectangle> {
+    // Orbit patch: a primitive added or removed in the middle does not count
+    // as a change of all the ones after it. One more letter in the prompt of
+    // the terminal used to redraw everything drawn after the text.
+    let same = previous
+        .iter()
+        .zip(current)
+        .take_while(|(a, b)| are_equal(a, b))
+        .count();
+    let (previous, current) = (&previous[same..], &current[same..]);
+    let same = previous
+        .iter()
+        .rev()
+        .zip(current.iter().rev())
+        .take_while(|(a, b)| are_equal(a, b))
+        .count();
+    let previous = &previous[..previous.len() - same];
+    let current = &current[..current.len() - same];
+
     diff(previous, current, &bounds, |a, b| {
         if are_equal(a, b) {
             vec![]
@@ -46,6 +64,7 @@ pub fn list<T>(
 /// bounds.
 pub fn group(mut damage: Vec<Rectangle>, bounds: Rectangle) -> Vec<Rectangle> {
     const AREA_THRESHOLD: f32 = 20_000.0;
+    const MAX_REGIONS: usize = 8;
 
     // Orbit patch: a region with a NaN or infinite coordinate (canvas text
     // with unbounded size, layers without bounds) used to make the comparator
@@ -90,6 +109,21 @@ pub fn group(mut damage: Vec<Rectangle>, bounds: Rectangle) -> Vec<Rectangle> {
         output.push(current);
     }
 
+    // Orbit patch: when a lot changed (a terminal scrolling), the regions pile
+    // up on each other and the same pixels were drawn many times. Past that
+    // point a single region is cheaper.
+    if output.len() > 1 {
+        let area: f32 = output.iter().map(Rectangle::area).sum();
+        let whole = output
+            .iter()
+            .skip(1)
+            .fold(output[0], |whole, region| whole.union(region));
+
+        if output.len() > MAX_REGIONS || area > whole.area() * 0.8 {
+            return vec![whole];
+        }
+    }
+
     output
 }
 
@@ -97,6 +131,45 @@ pub fn group(mut damage: Vec<Rectangle>, bounds: Rectangle) -> Vec<Rectangle> {
 mod tests {
     use super::*;
     use crate::core::Size;
+
+    #[test]
+    fn one_more_primitive_does_not_change_the_others() {
+        let at = |y: f32| Rectangle::new(Point::new(0.0, y), Size::new(9.0, 9.0));
+        let damage = |a: &[f32], b: &[f32]| {
+            list(a, b, |y| vec![at(*y)], |a, b| a == b)
+        };
+
+        let before = [10.0, 20.0, 80.0, 90.0];
+        assert_eq!(damage(&before, &before), vec![]);
+        assert_eq!(damage(&before, &[10.0, 20.0, 30.0, 80.0, 90.0]), [at(30.0)]);
+        assert_eq!(damage(&before, &[10.0, 80.0, 90.0]), [at(20.0)]);
+        assert_eq!(
+            damage(&before, &[10.0, 25.0, 80.0, 90.0]),
+            [at(20.0), at(25.0)]
+        );
+        assert_eq!(damage(&[7.0, 7.0], &[7.0]), [at(7.0)]);
+        assert_eq!(damage(&[], &before).len(), 4);
+    }
+
+    #[test]
+    fn regions_that_pile_up_become_one() {
+        let viewport = Rectangle::with_size(Size::new(1900.0, 1000.0));
+        let lines = (0..50).flat_map(|i| {
+            let y = i as f32 * 19.0;
+            [
+                Rectangle::new(Point::new(50.0, y), Size::new(900.0, 30.0)),
+                Rectangle::new(Point::new(600.0, y), Size::new(900.0, 30.0)),
+            ]
+        });
+
+        assert_eq!(group(lines.collect(), viewport).len(), 1);
+
+        let apart = vec![
+            Rectangle::new(Point::new(10.0, 10.0), Size::new(20.0, 20.0)),
+            Rectangle::new(Point::new(1500.0, 900.0), Size::new(200.0, 30.0)),
+        ];
+        assert_eq!(group(apart, viewport).len(), 2);
+    }
 
     #[test]
     fn group_survives_non_finite_regions() {

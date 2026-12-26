@@ -1,0 +1,59 @@
+   Compiling loja v0.1.0 (/tmp/am/rs)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.00s
+     Running unittests src/lib.rs (target/debug/deps/loja-b28b56d11cb465ca)
+
+running 8 tests
+test tests::com_assert ... FAILED
+test tests::com_unwrap ... FAILED
+test tests::devia_falhar - should panic ... FAILED
+test tests::desconto_nao_passa_do_total ... FAILED
+test tests::pulado ... ignored
+test tests::ok_um ... ok
+test tests::retorna_erro ... FAILED
+test tests::soma_por_cliente_vazia ... FAILED
+
+failures:
+
+---- tests::com_assert stdout ----
+
+thread 'tests::com_assert' (943) panicked at src/lib.rs:11:26:
+assertion failed: 1 > 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::com_unwrap stdout ----
+
+thread 'tests::com_unwrap' (944) panicked at src/lib.rs:10:81:
+called `Result::unwrap()` on an `Err` value: "sem conexão"
+
+---- tests::devia_falhar stdout ----
+note: test did not panic as expected at src/lib.rs:13:28
+---- tests::desconto_nao_passa_do_total stdout ----
+
+thread 'tests::desconto_nao_passa_do_total' (945) panicked at src/lib.rs:9:43:
+assertion `left == right` failed: desconto passou do total
+  left: 110.0
+ right: 90.0
+
+---- tests::retorna_erro stdout ----
+Error: "faltou o arquivo"
+
+---- tests::soma_por_cliente_vazia stdout ----
+log qualquer
+
+thread 'tests::soma_por_cliente_vazia' (949) panicked at src/lib.rs:8:64:
+assertion `left == right` failed
+  left: 2.0
+ right: 0.0
+
+
+failures:
+    tests::com_assert
+    tests::com_unwrap
+    tests::desconto_nao_passa_do_total
+    tests::devia_falhar
+    tests::retorna_erro
+    tests::soma_por_cliente_vazia
+
+test result: FAILED. 1 passed; 6 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

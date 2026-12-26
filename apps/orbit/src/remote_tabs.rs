@@ -18,10 +18,75 @@ use orbit_core::remote::{
 use orbit_core::SessionId;
 use orbit_host::SessionHost;
 
+use crate::palette::Command;
+
 /// Largest `Input` payload sent at once (servers accept up to 64 KiB).
 pub const MAX_INPUT_CHUNK: usize = 32 * 1024;
 /// Out-of-order chunks kept while waiting for a gap to fill.
 const MAX_PENDING_CHUNKS: usize = 256;
+
+/// What a command does while a server tab is in front of the local tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnRemoteTab {
+    /// Does not act on "this tab": runs as always.
+    Run,
+    /// Closes the server tab (the session keeps running there).
+    CloseTab,
+    /// Ctrl+C goes to the server session.
+    Interrupt,
+    /// Goes back to the local tab behind it.
+    BackToLocal,
+    /// Would act on the hidden local tab: refused with a notice.
+    LocalOnly,
+}
+
+pub fn on_remote_tab(command: &Command) -> OnRemoteTab {
+    match command {
+        Command::ClosePane => OnRemoteTab::CloseTab,
+        Command::SendInterrupt => OnRemoteTab::Interrupt,
+        Command::NextTab | Command::PrevTab => OnRemoteTab::BackToLocal,
+        Command::CompactAgentContext
+        | Command::AgentVoice
+        | Command::AgentDictateAgy
+        | Command::SplitVertical
+        | Command::SplitHorizontal
+        | Command::SplitTabIntoTabs
+        | Command::FocusNextPane
+        | Command::MoveTabToWindow
+        | Command::ToggleBlocksMode
+        | Command::ShareTabByLink
+        | Command::EnableShellBlocksHere
+        | Command::SelectPrevBlock
+        | Command::SelectNextBlock
+        | Command::ToggleBlockBookmark
+        | Command::SelectPrevBookmarkedBlock
+        | Command::SelectNextBookmarkedBlock
+        | Command::CopyBlockCmd
+        | Command::CopyBlockOutput
+        | Command::FilterBlockOutput
+        | Command::CopyBlockMarkdown
+        | Command::CopyBlockMarkdownRaw
+        | Command::OpenBlockOutputInEditor
+        | Command::OpenSelectionInEditor
+        | Command::RerunBlock
+        | Command::ExplainBlockError
+        | Command::AiExplainShell
+        | Command::AnalyzeBlockOutput
+        | Command::AiGenerateShell
+        | Command::LspFixDiagnostics
+        | Command::ReviewFileWithAgent
+        | Command::GenerateTestsForFile
+        | Command::ReviewGitChangesWithAgent
+        | Command::GenerateTestsForGitDiff
+        | Command::ClearTerminal
+        | Command::ToggleBroadcastInput
+        | Command::RenameTab
+        | Command::HistorySearch
+        | Command::SaveScrollback
+        | Command::RunSnippet { .. } => OnRemoteTab::LocalOnly,
+        _ => OnRemoteTab::Run,
+    }
+}
 
 /// Where the bytes typed in a session go and who resizes it.
 pub trait SessionTransport {
@@ -67,6 +132,16 @@ pub struct RemoteTab {
     last_ack: u64,
     pending: BTreeMap<u64, Vec<u8>>,
     last_size: Option<(u16, u16)>,
+    /// Another device changed the size on the server.
+    size_taken: bool,
+}
+
+/// The size a host announces at the start of a chunk (`CSI 8 ; rows ; cols t`).
+fn announced_size(bytes: &[u8]) -> Option<(u16, u16)> {
+    let rest = bytes.strip_prefix(b"\x1b[8;")?;
+    let end = rest.iter().take(12).position(|b| *b == b't')?;
+    let (rows, cols) = std::str::from_utf8(&rest[..end]).ok()?.split_once(';')?;
+    Some((cols.parse().ok()?, rows.parse().ok()?))
 }
 
 /// Open remote tabs plus the messages waiting to go to each server.
@@ -159,6 +234,7 @@ impl RemoteTabs {
             last_ack: 0,
             pending: BTreeMap::new(),
             last_size: None,
+            size_taken: false,
         });
         self.active = Some(id);
         self.subscribe(server_id, session_id);
@@ -194,6 +270,7 @@ impl RemoteTabs {
             tab.last_ack = 0;
             tab.pending.clear();
             tab.last_size = None;
+            tab.size_taken = false;
             if !tab.ended {
                 subs.push(tab.session_id.clone());
                 cleared.push(tab.id);
@@ -235,6 +312,10 @@ impl RemoteTabs {
         tab.pending.insert(seq, bytes);
         let mut out = Vec::new();
         while let Some(chunk) = tab.pending.remove(&(tab.last_ack + 1)) {
+            // The first one has the size from before this tab asked for its own.
+            if let Some(size) = announced_size(&chunk).filter(|_| tab.last_ack > 0) {
+                tab.size_taken = tab.last_size.is_some_and(|own| own != size);
+            }
             out.extend_from_slice(&chunk);
             tab.last_ack += 1;
         }
@@ -250,6 +331,19 @@ impl RemoteTabs {
             },
         ));
         Some((id, out))
+    }
+
+    /// The user is on this tab: the session goes back to its size, if another device (a phone)
+    /// changed it.
+    pub fn take_size_back(&mut self, id: SessionId) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        if std::mem::take(&mut tab.size_taken) {
+            if let Some((cols, rows)) = tab.last_size.take() {
+                let _ = SessionTransport::resize(self, id, cols, rows);
+            }
+        }
     }
 
     /// Marks tabs whose session no longer exists on the server and refreshes titles.
@@ -345,6 +439,7 @@ impl SessionTransport for RemoteTabs {
             return Ok(());
         }
         tab.last_size = Some(size);
+        tab.size_taken = false;
         let (server_id, session_id) = (tab.server_id.clone(), tab.session_id.clone());
         self.outbox.push((
             server_id,
@@ -388,6 +483,49 @@ mod tests {
             ["srv:subscribe", "srv:subscribe"]
         );
         assert!(tabs.take_outbox().is_empty());
+    }
+
+    #[test]
+    fn a_size_taken_by_a_phone_comes_back_when_the_tab_is_used() {
+        let mut tabs = RemoteTabs::default();
+        let (id, _) = tabs.open("srv", "s1", "Shell");
+        tabs.resize(id, 100, 30).unwrap();
+        tabs.take_outbox();
+        let mut seq = 0;
+        let mut output = |tabs: &mut RemoteTabs, data: &str| {
+            seq += 1;
+            tabs.accept_output("srv", "s1", seq, data, false).unwrap();
+            tabs.take_outbox();
+        };
+        output(&mut tabs, "\x1b[8;24;80tsnapshot");
+        tabs.take_size_back(id);
+        assert!(tabs.take_outbox().is_empty(), "the size from before");
+
+        output(&mut tabs, "\x1b[8;38;46t");
+        tabs.take_size_back(id);
+        tabs.take_size_back(id);
+        let sent = tabs.take_outbox();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [(
+                    _,
+                    RemoteMessage::Resize {
+                        cols: 100,
+                        rows: 30,
+                        ..
+                    }
+                )]
+            ),
+            "{sent:?}"
+        );
+
+        output(&mut tabs, "\x1b[8;38;46t");
+        output(&mut tabs, "\x1b[8;30;100t");
+        tabs.take_size_back(id);
+        assert!(tabs.take_outbox().is_empty(), "the phone gave it back");
+        assert_eq!(announced_size(b"\x1b[8;38t"), None);
+        assert_eq!(announced_size(b"text\x1b[8;38;46t"), None);
     }
 
     #[test]
@@ -469,6 +607,7 @@ mod tests {
                 title: "vim".into(),
                 kind: RemoteSessionKind::Shell,
                 status: RemoteAgentStatus::Idle,
+                finished: false,
             }],
         }];
         tabs.sync_sessions("srv", &workspaces);
@@ -526,5 +665,28 @@ mod tests {
         tabs.expect_open("srv");
         assert!(tabs.take_expected_open("srv"));
         assert!(!tabs.take_expected_open("srv"));
+    }
+
+    #[test]
+    fn commands_never_reach_the_local_tab_hidden_behind_a_server_tab() {
+        assert_eq!(on_remote_tab(&Command::ClosePane), OnRemoteTab::CloseTab);
+        assert_eq!(
+            on_remote_tab(&Command::SendInterrupt),
+            OnRemoteTab::Interrupt
+        );
+        assert_eq!(on_remote_tab(&Command::NextTab), OnRemoteTab::BackToLocal);
+        for command in [
+            Command::RunSnippet {
+                name: "deploy".into(),
+            },
+            Command::RerunBlock,
+            Command::ClearTerminal,
+            Command::SplitVertical,
+        ] {
+            assert_eq!(on_remote_tab(&command), OnRemoteTab::LocalOnly);
+        }
+        for command in [Command::NewTab, Command::OpenSettings, Command::ToggleGit] {
+            assert_eq!(on_remote_tab(&command), OnRemoteTab::Run);
+        }
     }
 }

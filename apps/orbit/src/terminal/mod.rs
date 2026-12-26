@@ -1,6 +1,8 @@
 pub mod fix_prompt;
+pub mod glyph_font;
 pub mod input;
 pub mod kitty;
+pub mod output_card;
 pub mod perf;
 pub mod search;
 pub mod widget;
@@ -27,7 +29,8 @@ use orbit_term::{
 use crate::density::DensityMetrics;
 use crate::theme::{self, ThemeTokens};
 
-pub use fix_prompt::{bracketed_paste_submit, build_fix_prompt};
+pub use fix_prompt::{bracketed_paste_submit, build_fix_prompt, build_tests_prompt};
+pub use output_card::{BlockCard, CardAction, CardTarget};
 pub use search::TerminalSearch;
 pub use widget::{BlockAction, TerminalEvent, TerminalWidget};
 
@@ -165,6 +168,8 @@ pub struct TerminalAppearance {
     pub always_show_block_actions: bool,
     /// Pin the command of the block at the top of the viewport while its output scrolls.
     pub sticky_command_header: bool,
+    /// Draw test runs and JSON answers as cards below the command.
+    pub output_cards: bool,
     /// Draw the context chips (folder and Git branch) at the right of the prompt.
     pub prompt_chips: bool,
     /// Draw dots over tokens, passwords and URL credentials found in the visible rows.
@@ -195,6 +200,7 @@ impl TerminalAppearance {
             density: DensityMetrics::for_density(config.block_density),
             always_show_block_actions: config.always_show_block_actions,
             sticky_command_header: config.sticky_command_header,
+            output_cards: config.output_cards,
             prompt_chips: config.prompt_chips,
             hide_secrets: config.hide_secrets_on_screen,
             cursor_style: config.cursor_style,
@@ -278,8 +284,26 @@ pub struct TerminalSession {
     quick_select: Option<QuickSelectState>,
     /// Gray text drawn after the cursor at the prompt; `→` types it.
     ghost_suggestion: Option<String>,
+    /// Correção proativa sugerida antes do Enter: `(texto original, comando corrigido)`.
+    proactive_correction: Option<(String, String)>,
     /// Chips de contexto (pasta e branch do Git) à direita do prompt.
     prompt_chips: Vec<PromptChip>,
+    /// Outputs that were recognized.
+    cards: HashMap<BlockId, BlockCard>,
+    /// Last finished block handed over by [`Self::unread_outputs`].
+    last_read_block: Option<BlockId>,
+    /// Pixels brought back by scrolling past the oldest line (see `BlockRowLayout`).
+    overscroll: f32,
+    appearance: TerminalAppearance,
+}
+
+/// Output of a finished command, to be recognized away from the interface.
+#[derive(Debug, Clone)]
+pub struct UnreadOutput {
+    pub block: BlockId,
+    pub command: String,
+    pub output: String,
+    pub exit_code: Option<i32>,
 }
 
 /// Um chip de contexto desenhado na linha do prompt.
@@ -320,10 +344,12 @@ impl TerminalSession {
         emulator.set_cell_metrics(appearance.cell_width, appearance.cell_height);
         emulator.set_palette(appearance.palette());
         emulator.set_kitty_keyboard(appearance.kitty_keyboard);
+        let mut blocks = BlockTracker::new();
+        blocks.set_redraws_on_resize(cfg!(windows));
         Self {
             session_id,
             emulator,
-            blocks: BlockTracker::new(),
+            blocks,
             expanded_blocks: HashSet::new(),
             focused_block: None,
             search: None,
@@ -334,7 +360,12 @@ impl TerminalSession {
             graphics: kitty::KittyGraphics::default(),
             quick_select: None,
             ghost_suggestion: None,
+            proactive_correction: None,
             prompt_chips: Vec::new(),
+            cards: HashMap::new(),
+            last_read_block: None,
+            overscroll: 0.0,
+            appearance: *appearance,
         }
     }
 
@@ -360,11 +391,117 @@ impl TerminalSession {
             .set_cell_metrics(appearance.cell_width, appearance.cell_height);
         self.emulator.set_palette(appearance.palette());
         self.emulator.set_kitty_keyboard(appearance.kitty_keyboard);
+        self.appearance = *appearance;
         self.cache.clear();
+    }
+
+    /// Finished commands not seen yet whose output may turn into a card. Copies only the text
+    /// that has a chance; the reading itself is for another thread.
+    pub fn unread_outputs(&mut self) -> Vec<UnreadOutput> {
+        let blocks = self.blocks.blocks();
+        let from = self
+            .last_read_block
+            .and_then(|last| blocks.iter().position(|b| b.id == last))
+            .map_or(0, |i| i + 1);
+        let finished: Vec<&CommandBlock> = blocks[from..]
+            .iter()
+            .filter(|b| b.status.is_terminal())
+            .collect();
+        let Some(last) = finished.last().map(|b| b.id) else {
+            return Vec::new();
+        };
+        let unread = finished
+            .iter()
+            // With part of it already gone from the history, the text says less than it should.
+            .filter(|b| match (b.output_start_line, b.output_end_line) {
+                (Some(start), Some(end)) => end - start < DEFAULT_SCROLLBACK as i64 / 2,
+                _ => false,
+            })
+            .filter(|b| orbit_core::output_cards::worth_reading(&b.command, &b.output))
+            .map(|b| UnreadOutput {
+                block: b.id,
+                command: b.command.clone(),
+                output: b.output.clone(),
+                exit_code: b.exit_code,
+            })
+            .collect();
+        self.last_read_block = Some(last);
+        unread
+    }
+
+    pub fn set_card(&mut self, block: BlockId, card: BlockCard) {
+        let blocks = &self.blocks;
+        self.cards.retain(|id, _| blocks.block_by_id(*id).is_some());
+        if self.blocks.block_by_id(block).is_some() {
+            self.cards.insert(block, card);
+            self.cache.clear();
+        }
+    }
+
+    pub fn has_cards(&self) -> bool {
+        !self.cards.is_empty()
+    }
+
+    pub fn card(&self, block: BlockId) -> Option<&BlockCard> {
+        self.cards.get(&block)
+    }
+
+    /// Cards of test runs with failures, and the folder where each command ran.
+    pub fn failing_cards(&self) -> impl Iterator<Item = (BlockId, Option<&str>)> {
+        self.cards.iter().filter_map(|(id, card)| {
+            card.failures()?;
+            Some((*id, self.blocks.block_by_id(*id)?.cwd.as_deref()))
+        })
+    }
+
+    /// Changes what the buttons of a card say or do; redraws only when something changed.
+    pub fn update_card(&mut self, block: BlockId, change: impl FnOnce(&mut BlockCard)) {
+        if let Some(card) = self.cards.get_mut(&block) {
+            let before = card.clone();
+            change(card);
+            if *card != before {
+                self.cache.clear();
+            }
+        }
+    }
+
+    /// Space that the card of a block takes; `None` while the block shows only its text.
+    pub fn card_height(&self, block: BlockId, appearance: &TerminalAppearance) -> Option<f32> {
+        if !appearance.output_cards {
+            return None;
+        }
+        let size = self.emulator.size();
+        output_card::slot_height(self.cards.get(&block)?, size.cols, size.rows, appearance)
+    }
+
+    pub fn appearance(&self) -> &TerminalAppearance {
+        &self.appearance
+    }
+
+    /// The view is at the oldest line of the history.
+    pub fn at_oldest_line(&self) -> bool {
+        self.emulator.display_offset() == self.emulator.history_size()
+    }
+
+    pub fn overscroll(&self) -> f32 {
+        if self.at_oldest_line() {
+            self.overscroll
+        } else {
+            0.0
+        }
+    }
+
+    pub fn set_overscroll(&mut self, pixels: f32) {
+        if self.overscroll != pixels {
+            self.overscroll = pixels;
+            self.cache.clear();
+        }
     }
 
     pub fn restore_blocks(&mut self, blocks: Vec<CommandBlock>) {
         self.blocks.restore_blocks(blocks);
+        self.cards.clear();
+        self.last_read_block = self.blocks.blocks().last().map(|b| b.id);
         self.expanded_blocks.clear();
         self.cache.clear();
     }
@@ -477,6 +614,17 @@ impl TerminalSession {
             .extract_lines_text(line - 1, 0, line + 1)
             .map(|t| t.rsplit('\n').next().unwrap_or_default().to_string())
             .unwrap_or(own)
+    }
+
+    /// Texto da linha do cursor e se há texto não-vazio depois da coluna do cursor.
+    /// Usado para confirmar um prompt remoto ocioso antes de injetar integração de blocos.
+    pub fn cursor_line_for_prompt_check(&self) -> (String, bool) {
+        let line = self.emulator.cursor_abs_line();
+        let col = self.emulator.cursor_column();
+        let cols = usize::from(self.size().cols);
+        let after = self.emulator.extract_inline_range(line, col, line, cols);
+        let has_after = !after.trim().is_empty();
+        (self.cursor_line_text(), has_after)
     }
 
     /// O usuario digitou nesta sessao: o pedido ativo deixa de aguardar.
@@ -806,14 +954,18 @@ impl TerminalSession {
 
     /// Resize the emulator grid and invalidate cache only when size actually changed.
     pub fn resize(&mut self, cols: u16, rows: u16) -> bool {
-        if self.emulator.resize(cols, rows) {
-            // As colunas mudam com o reflow; os rótulos deixariam de cair nos alvos.
-            self.quick_select = None;
-            self.cache.clear();
-            true
-        } else {
-            false
+        let images = self.graphics.main_screen_anchors();
+        let Some(images) = self.blocks.resize(&mut self.emulator, cols, rows, &images) else {
+            return false;
+        };
+        self.graphics.move_main_screen(&images);
+        if let Some(search) = self.search.as_mut() {
+            search.rescan(&self.emulator, true);
         }
+        // As colunas mudam com o reflow; os rótulos deixariam de cair nos alvos.
+        self.quick_select = None;
+        self.cache.clear();
+        true
     }
 
     pub fn size(&self) -> GridSize {
@@ -828,11 +980,21 @@ impl TerminalSession {
 
     pub fn scroll_display(&mut self, scroll: Scroll) {
         if self.emulator.scroll_display(scroll) {
+            self.overscroll = 0.0;
             self.cache.clear();
+        } else {
+            // Nothing older in the grid: show the rows that gaps and cards pushed out, if any.
+            // The wheel does it line by line (`TerminalEvent::Overscroll`).
+            match scroll {
+                Scroll::PageUp | Scroll::Top => self.set_overscroll(f32::MAX),
+                Scroll::Delta(lines) if lines > 0 => {}
+                _ => self.set_overscroll(0.0),
+            }
         }
     }
 
     pub fn scroll_to_bottom(&mut self) {
+        self.set_overscroll(0.0);
         if self.emulator.scroll_to_bottom() {
             self.cache.clear();
         }
@@ -1078,6 +1240,19 @@ impl TerminalSession {
         }
     }
 
+    pub fn proactive_correction(&self) -> Option<(&str, &str)> {
+        self.proactive_correction
+            .as_ref()
+            .map(|(orig, fixed)| (orig.as_str(), fixed.as_str()))
+    }
+
+    pub fn set_proactive_correction(&mut self, correction: Option<(String, String)>) {
+        if self.proactive_correction != correction {
+            self.proactive_correction = correction;
+            self.cache.clear();
+        }
+    }
+
     /// Arrow-key bytes that move the shell cursor to the clicked cell of the
     /// active prompt input (OSC 133 `B` seen, command not submitted yet), or
     /// `None` when the click is not on the prompt: alternate screen (vim,
@@ -1140,9 +1315,12 @@ impl TerminalSession {
 
     pub fn clear(&mut self) {
         self.ghost_suggestion = None;
+        self.proactive_correction = None;
         self.emulator.clear_screen_and_scrollback();
         self.blocks.clear();
         self.expanded_blocks.clear();
+        self.cards.clear();
+        self.overscroll = 0.0;
         self.cache.clear();
     }
 }
@@ -1228,6 +1406,23 @@ mod prompt_click_tests {
 mod search_session_tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn the_wheel_at_the_oldest_line_keeps_what_it_brought_back() {
+        let mut s = session_with_long_block(100);
+        s.scroll_display(Scroll::Top);
+        assert!(s.at_oldest_line());
+        s.set_overscroll(40.0);
+        s.scroll_display(Scroll::Delta(3));
+        assert_eq!(s.overscroll(), 40.0);
+        s.scroll_display(Scroll::PageUp);
+        assert_eq!(s.overscroll(), f32::MAX);
+        s.scroll_display(Scroll::Delta(-3));
+        assert_eq!(s.overscroll(), 0.0);
+        s.set_overscroll(40.0);
+        s.scroll_to_bottom();
+        assert_eq!(s.overscroll(), 0.0);
+    }
 
     fn session_with_long_block(lines: usize) -> TerminalSession {
         let mut s = TerminalSession::new(SessionId::nil(), 100, 30, &TerminalAppearance::default());

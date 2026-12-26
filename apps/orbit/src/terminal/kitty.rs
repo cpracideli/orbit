@@ -567,6 +567,33 @@ impl KittyGraphics {
             .retain(|p| p.alt_screen || p.abs_line + i64::from(p.rows) > 0);
     }
 
+    /// Onde está cada imagem da tela principal, para acompanhar o texto num redimensionamento.
+    pub fn main_screen_anchors(&self) -> Vec<(i64, usize)> {
+        self.placements
+            .iter()
+            .filter(|p| !p.alt_screen)
+            .map(|p| (p.abs_line, 0))
+            .collect()
+    }
+
+    /// Novas linhas das imagens de [`Self::main_screen_anchors`], na mesma ordem; as que ficaram
+    /// sem linha saíram do histórico.
+    pub fn move_main_screen(&mut self, lines: &[Option<(i64, usize)>]) {
+        let mut lines = lines.iter();
+        self.placements.retain_mut(|p| {
+            if p.alt_screen {
+                return true;
+            }
+            match lines.next().copied().flatten() {
+                Some((line, _)) => {
+                    p.abs_line = line;
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+
     /// Remove posicionamentos que cumprem o criterio. Devolve se algum saiu.
     pub fn retain_placements(&mut self, keep: impl Fn(&Placement) -> bool) -> bool {
         let before = self.placements.len();

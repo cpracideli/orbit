@@ -21,6 +21,251 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Acentos no terminal (Windows)**: teclas mortas não mandam mais o acento antes da letra (`avi~ão` agora sai `avião`), e `~` + espaço digita `~`.
 - **PowerShell (Windows)**: abrir um terminal não enche mais a tela de blocos com comandos antigos nem faz o título da aba piscar. Com PSReadLine 2.2 ou anterior, a integração tratava cada linha do arquivo de histórico como um comando executado.
 
+## [0.99.0] - 2026-12-26
+
+Para ver o Qwen Code com nome e visão Conversa no celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- **Qwen Code CLI (`qwen`)**: detecção automática, iniciador de agentes (`Ctrl+Shift+A`), paleta de comandos, modelo (`--model`), orquestrador headless (`-p`), retomada de sessão (`--session-id` / `--resume`), busca de conversas antigas (`~/.qwen/projects/*/chats/*.jsonl`), visão Conversa no celular, `orbit-server` e PWA mobile (ícone neutro).
+
+### Changed
+- Site: Qwen Code adicionado à lista de agentes, mapa orbital (7 planetas enquadrados inclusive em "Know who needs you") e perguntas frequentes, além das novidades de blocos com IA, autonomia, SSH, diagnóstico/revisão/testes e ditado por voz.
+
+### Known Limitations
+- O Orbit não injeta hooks por aba no Qwen Code via linha de comando nem altera `~/.qwen/settings.json`; por isso o estado das abas segue lido pela tela (como Codex, Gemini e Antigravity), e trocar de conversa dentro de uma aba aberta (`/clear`, `/new`, `/reset`, `/resume`) não atualiza o id seguido ao reabrir ou na visão Conversa do celular. Custo/uso e Skills e agentes ainda não leem o Qwen Code.
+
+## [0.98.0] - 2026-12-26
+
+### Added
+- **Níveis de autonomia dos agentes**: perguntar tudo (padrão), só leitura segura, regras próprias ou totalmente automático, com histórico de auto-aprovadas na caixa de entrada dos agentes. Perguntas, aprovação de plano e pedidos para sair do sandbox sempre exigem confirmação.
+- **SSH com blocos automáticos**: opção por servidor ou global em Configurações > Terminal > Conexões SSH para ativar os blocos no shell remoto depois do login, sem guardar senhas.
+- **Corrigir diagnósticos com agente**: botão no popup de diagnósticos do editor e comando na paleta.
+- **Revisar e gerar testes**: ações no painel e na área de Git, na paleta e no menu do Explorador.
+- **Ditado por voz**: cartão em Configurações > Terminal, disponível em qualquer terminal, agente e no Compositor, sem Enter automático.
+
+## [0.97.0] - 2026-12-25
+
+### Added
+- **Explicar comando com IA**: digite `#? <comando>` no prompt (com IA no prompt ligada) ou abra `Ctrl+K` > "Explicar comando com IA" para ver o que o comando e suas flags fazem e os possíveis riscos, sem executar nada.
+- **Analisar saída do bloco com IA**: ação na barra do bloco e na paleta (`Ctrl+K` > "Analisar saída do bloco com IA") para resumir a saída de qualquer bloco (com sucesso ou erro), destacar alertas e sugerir o próximo passo, com opção de continuar em uma aba de agente.
+- **`orbit ask` no terminal (pipes)**: subcomando CLI `orbit ask [--format text|markdown|json] [--provider ...] [--no-stdin] "<pergunta>"` que lê a entrada do pipe, mascara segredos antes de enviar à CLI local de IA (sem abrir janela nem executar ferramentas) e imprime a resposta.
+- **Correção proativa no prompt**: sugere correções de alta confiança para erros de digitação de comandos (como `gti status` -> `git status`) antes mesmo do Enter, aceitas com a seta para a direita, além da correção após "command not found".
+
+### Changed
+- Site: GitHub Copilot CLI e OpenCode adicionados à lista de agentes, mapa orbital e perguntas frequentes.
+
+## [0.96.0] - 2026-12-25
+
+Para ver os dois agentes novos com nome no celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- GitHub Copilot CLI e OpenCode no iniciador de agentes, na paleta, na fila, no orquestrador, no `orbit-server` e no celular, com ícone neutro.
+- Estado das abas dos dois: trabalhando, pedindo permissão, com pergunta ou terminou. A resposta é no terminal da aba. Vale para o Copilot 1.0.51 em diante e o OpenCode 1.19.6 em diante (linha 1) ou 2.6.7 em diante (linha 2); nas outras versões o estado é lido pela tela. Detalhes em [docs/REMOTE.md](docs/REMOTE.md#pedidos-dos-agentes).
+- As abas dos dois voltam para a conversa em que estavam. As conversas do Copilot também entram na busca de conversas anteriores.
+
+### Changed
+- Configurações > Agentes > Custos e uso: "Pedidos do Claude Code" agora se chama "Pedidos dos agentes", porque também liga e desliga os avisos do Copilot e do OpenCode.
+
+### Known Limitations
+- Copilot e OpenCode ainda não têm cartão para responder pedidos, conversa em mensagens no celular, custo e uso, nem entram em Skills e agentes. As conversas antigas do OpenCode não são listadas.
+- Modelo e esforço podem ser escolhidos no Copilot, mas não no OpenCode, que usa o da configuração dele.
+
+## [0.95.0] - 2026-12-25
+
+### Added
+- `orbit-server check-config`: valida o arquivo de configuração sem iniciar o servidor.
+- `orbit-server log --follow` (ou `-f`): continua imprimindo as linhas novas do log.
+- `--help` próprio para cada comando do `orbit-server`. Detalhes em [docs/SERVER.md](docs/SERVER.md).
+
+### Changed
+- Dependências atualizadas (vte 0.15, tokio 1.55, tokio-tungstenite 0.30 e correções menores).
+
+## [0.94.0] - 2026-12-25
+
+### Added
+- `orbit-server status --json`: estado do servidor em JSON (`schema_version` 1), sem segredos, para scripts e monitoramento.
+- `packaging/uninstall-server.sh`: desinstala o `orbit-server`; com `--purge` remove também configuração e estado. Detalhes em [docs/SERVER.md](docs/SERVER.md).
+
+## [0.93.1] - 2026-12-25
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Fixed
+- Celular e web: botões só com ícone ou glifo e indicadores de status ganharam rótulos para leitores de tela.
+
+### Changed
+- Documentação: guia de contribuição, política de segurança, índice de `docs/` e seção de problemas comuns do servidor.
+- Mais testes no relay, no servidor, no cliente remoto e no terminal.
+
+## [0.93.0] - 2026-12-24
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Changed
+- Celular: mensagens do agente na visão Conversa passam a renderizar listas numeradas, tabelas (com rolagem horizontal própria) e links `http`/`https` de forma segura.
+
+### Fixed
+- Celular: após enviar `/clear` seguido de outra mensagem na visão Conversa, o balão pendente de `/clear` desaparece assim que a nova mensagem entra no histórico.
+
+## [0.92.0] - 2026-12-24
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- **Conversa no celular**: nas abas de agente, o celular abre a conversa como mensagens, com o que o agente fez resumido em uma linha e o pedido de permissão logo abaixo. O terminal fica a um toque. Vale para Claude Code, Codex e Gemini. Detalhes em [docs/REMOTE.md](docs/REMOTE.md#conversa-com-o-agente-no-celular).
+
+### Changed
+- Celular: o campo de mensagem de um agente cresce com o texto, e Enter no teclado do aparelho quebra a linha; o botão envia.
+
+### Fixed
+- Celular: tocar na saída do terminal não abre a aba de novo.
+- Editar a imagem de fundo no `config.toml` com o Orbit aberto passa a valer na hora, sem reiniciar (correção de @GabrielMachado20160609).
+
+## [0.91.0] - 2026-12-24
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- **Terminal do tamanho do celular**: ao abrir uma aba no celular, o terminal passa a ter as colunas e linhas da tela dele, e volta ao tamanho do computador quando você sai ou volta a usar a aba no computador. Detalhes em [docs/REMOTE.md](docs/REMOTE.md#tamanho-do-terminal-no-celular).
+- O log de início do `orbit-server` e o registro `start` do log de acesso mostram a versão do servidor.
+
+### Changed
+- Celular: Esc, Tab, as setas e Enter ficam sempre à vista acima do campo de mensagem; as outras teclas vêm ao deslizar a fileira.
+
+## [0.90.0] - 2026-12-24
+
+### Added
+- **Instalador do Orbit Server para Linux**: `sudo bash packaging/install-server.sh` baixa o binário (`x86_64` ou `arm64`), confere a assinatura e o SHA-256, cria o usuário, a configuração de exemplo e a unidade systemd. Detalhes em [docs/SERVER.md](docs/SERVER.md).
+
+### Fixed
+- No Windows, os cartões do terminal ficam no lugar certo depois de mudar o tamanho da janela.
+
+## [0.89.0] - 2026-12-23
+
+### Added
+- **Cartões na saída**: testes (`cargo test`, pytest, Jest e Vitest) aparecem com quantos passaram e falharam, o arquivo de cada falha, e botões para mandar as falhas ao agente ou rodar só o que falhou; respostas JSON viram tabela. Detalhes em [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
+- **Enquanto você estava fora**: um resumo na volta com quem espera você, o que terminou e o gasto. Detalhes em [docs/AWAY-SUMMARY.md](docs/AWAY-SUMMARY.md).
+
+## [0.88.0] - 2026-12-23
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- **Órbita**: uma aba com os agentes de todos os projetos abertos, em um mapa e em cartões para responder pedidos, ver o que cada um faz e mandar um novo pedido (`Ctrl+Shift+Y`). Detalhes em [docs/AGENT-MAP.md](docs/AGENT-MAP.md).
+- **Conversas antigas no celular**: procurar e continuar conversas do Claude Code, Codex, Gemini e Antigravity, no computador ou no Orbit Server.
+- **Modelo e worktree no celular**: escolher o modelo ao abrir um agente e, no computador, abrir em uma worktree própria.
+
+## [0.87.0] - 2026-12-23
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`).
+
+### Added
+- **Skills e agentes**: uma tela com o que o Claude Code, Codex, Gemini e Antigravity leem do projeto e da sua pasta de usuário, para criar, editar no Orbit e mandar para a lixeira. Servidores MCP e hooks aparecem sem nenhum valor. Detalhes em [docs/LIBRARY.md](docs/LIBRARY.md).
+- **Skills no celular**: listar, ler, criar, editar e apagar, do computador ou do Orbit Server.
+- Celular: fechar um terminal do computador e teclas Shift Tab, esquerda e direita.
+- **Lateral por projeto**: quantos agentes esperam você, terminaram ou estão rodando.
+
+### Changed
+- Pedidos de Read, Glob e Grep mostram o arquivo ou a busca numa linha.
+- Saída só é recolhida quando esconde três linhas ou mais.
+
+### Fixed
+- Blocos de comando, imagens e busca acompanham o texto quando o terminal muda de tamanho, sem perder o histórico.
+- Textos de uma linha terminam em reticências em vez de quebrar letra a letra.
+- Celular: o agente aberto com um pedido agora começa sozinho, e uma nota que mudou não é gravada por cima.
+- Compartilhar aba por link volta a copiar o link.
+- Linux: a lista de processos não conta cada thread como um processo.
+
+## [0.86.0] - 2026-12-23
+
+### Added
+- **Menu no Explorador**: novo arquivo ou pasta, abrir no editor externo ou no sistema, mencionar no pedido ao agente e mover para a lixeira.
+- **Arquivo mudado fora do Orbit**: com alterações não salvas, o Orbit avisa e deixa ver a versão do disco, escolher uma das duas ou juntar as duas.
+- **Abas de agente com o assunto da conversa**, também no celular, e atalho para o próximo agente que espera você (`Ctrl+Shift+J`). Quem terminou aparece separado de quem precisa de você.
+- **Novidades** depois de atualizar, também pela paleta.
+- Ícones oficiais do Claude, Codex, Gemini CLI e Antigravity; página própria de Notificações nas configurações.
+- Selecionar e copiar mais do que cabe na tela do terminal, e mouse repassado ao programa que o pede.
+- Celular: aviso quando a conexão cai, com a hora dos dados na tela.
+
+### Changed
+- Cartões de pedido recolhidos numa linha.
+- Binários menores.
+
+### Fixed
+- Editor: desfazer e refazer, rolagem, foco do teclado e avisos fora do texto.
+- Botões da janela e busca sempre na tela, mesmo com muitas abas.
+- Sem placa de vídeo: texto inteiro e números de linha certos.
+- Windows: número da linha do cursor legível.
+- Configurações: cada página abre no começo e a busca acha todas as opções.
+
+## [0.85.0] - 2026-12-23
+
+Para as novidades do celular, atualize também o relay (`orbit-relay`), porque é ele que entrega o app. Quem usa o Orbit Server segue "Atualizar um servidor já instalado", em [docs/SERVER.md](docs/SERVER.md).
+
+### Added
+
+**Agentes**
+- **Responder aos pedidos do Claude Code**: quando ele pede permissão, faz uma pergunta ou quer aprovação de um plano, o pedido aparece inteiro num cartão, na lista de agentes e no celular pareado, com botões para responder. A primeira resposta vale em todos os lugares, e o diálogo do terminal continua funcionando. Pede o Claude Code 2.1.80 ou mais novo; os outros agentes seguem só com o aviso de que esperam você.
+- **Fila de pedidos**: escreva o que vem depois e cada agente livre pega o próximo. A fila espera permissões, perguntas e o texto que você ainda não enviou, e pausa se um pedido para no meio. Se o Claude Code chega ao limite de uso, ela continua sozinha quando ele volta. Detalhes em [docs/QUEUE.md](docs/QUEUE.md).
+- **Desfazer um pedido**: volta os arquivos ao que eram antes de um pedido a um agente, inclusive o que ele mudou por comando. O que você mudou depois fica, o histórico do Git não muda e dá para desfazer o desfazer. As cópias ficam só no computador, por 7 dias. Detalhes em [docs/UNDO.md](docs/UNDO.md).
+- **A mesma tarefa em vários agentes**: de 2 a 5 agentes recebem o mesmo pedido, cada um na própria worktree, e você compara os resultados e traz um para o projeto. O Orbit confirma antes, porque cada agente gasta por conta própria. Detalhes em [docs/SAME-TASK.md](docs/SAME-TASK.md).
+- **Conversas antigas**: busca as conversas do Claude Code, Codex, Gemini e Antigravity deste computador e continua uma delas numa aba. Codex, Gemini e Antigravity também voltam à conversa ao reabrir o Orbit. Detalhes em [docs/CONVERSATIONS.md](docs/CONVERSATIONS.md).
+- **Aviso de gasto**: com um valor em *Configurações > Agentes > Custos e uso*, cada aba avisa ao chegar a 80% dele e quando passa, com um botão para interromper o agente. Na assinatura, o aviso diz que o valor é o equivalente na API. Detalhes em [docs/COSTS.md](docs/COSTS.md).
+
+**Git e worktrees**
+- **Comentar linhas do diff**: clique no número de uma linha, escreva o que mudar e mande todos os comentários a um agente numa mensagem só. Detalhes em [docs/REVIEW.md](docs/REVIEW.md).
+- **Worktrees prontas para usar**: uma worktree nova recebe o `.env` e os outros arquivos locais que o Git ignora, e roda o comando de preparo que você escolher para o projeto. Vale também para o Orquestrador e para os agentes que você cadastrou. Detalhes em [docs/WORKTREES.md](docs/WORKTREES.md).
+- **Worktrees do projeto**: commits, PR e testes de cada worktree numa tela, com botões para pedir o commit, criar o PR, pedir a correção e limpar a pasta e a branch sem perder commits.
+- **Aviso dos testes de um PR**: o Orbit conta quando terminam e, se falharam, pede a correção ao agente com um clique. Usa o `gh`; para desligar, *Configurações > Terminal > Notificações > Notificar testes de PR*.
+- **Fila e worktrees na API local e no MCP**: oito ferramentas novas, e `start_agent` aceita a pasta em que o agente abre. Detalhes em [docs/API.md](docs/API.md).
+
+**Celular e navegador**
+- **Avisos que dizem o motivo**: o celular mostra qual agente parou e o que ele precisa, e o toque abre a aba. O texto vai cifrado, direto do computador, e a inscrição não se perde quando o relay reinicia.
+- **Fila, comentários no diff e worktrees no celular**: acompanhe e pause a fila, ponha pedidos, comente linhas de um diff e peça a correção dos testes de um PR.
+- **Fotos e arquivos**: anexe do celular, ou solte e cole na tela larga do navegador. O envio é cifrado e continua de onde parou se a conexão cair.
+- **App em inglês**: segue o idioma do navegador, e *Ajustes > Idioma* fixa um dos dois.
+
+**Orbit Server**
+- **Fila de pedidos no servidor**: os agentes seguem os pedidos com o seu computador desligado. Depois de um reinício ela volta pausada; `resume_queue_after_restart = true` faz ela seguir sozinha. Um pedido que parou no meio fica à vista e nunca sai de novo sozinho.
+- O guia ganhou os passos para atualizar um servidor já instalado e para voltar à versão anterior.
+
+### Changed
+- **Windows sem placa de vídeo** (acesso remoto, máquina virtual): a tecla aparece no mesmo tempo que no PowerShell aberto direto, em vez de 160 a 290 ms depois.
+- **Orbit Server**: o serviço do `systemd` define `CLAUDE_CONFIG_DIR`, para o Claude Code guardar as respostas dele, e abre mesmo sem as pastas do Codex e do Gemini.
+- Opus 5.6 e Sonnet 5.6 entram na tabela de preços usada na estimativa de custo.
+
+### Fixed
+
+**Windows**
+- O terminal não trava mais por 0,2 a 0,4 s na primeira vez que aparece um ícone ou emoji.
+- O Orbit percebe quando o shell ou o agente de uma aba termina.
+- A atualização do Orbit portátil funciona numa pasta com acento no caminho.
+- Criar nota pelo celular ou pela API não responde mais "Caminho fora do vault".
+
+**Git e editor**
+- Preparar trechos e linhas funciona em arquivos com CRLF, em Latin-1, novos, apagados e renomeados.
+- Mensagens de commit mantêm as linhas que começam com `#`, e mudar o título no rebase mantém a descrição.
+- "Usar a minha versão" fica com a sua versão também no rebase, e dá para escolher o lado que apagou o arquivo.
+- O editor mantém as linhas em branco do fim do arquivo, e o painel Git não para mais de atualizar sozinho.
+
+**Abas e agentes**
+- Comandos cuja tela fica na lateral abrem a lateral quando ela está recolhida.
+- Com uma aba de servidor na frente, os atalhos não agem mais na aba local escondida atrás dela.
+- Uma mensagem na fila do Orquestrador roda no projeto em que foi enviada.
+- Um texto que espera um agente novo abrir não responde mais à pergunta de confiar na pasta.
+- Depois de um `/clear` no Claude Code, o Orbit reabre a conversa nova.
+- Sem placa de vídeo, janelas e menus com sombra não ficam mais pretos, e ícones de um traço só aparecem.
+
+**Celular, relay e Orbit Server**
+- Muita saída no terminal não some mais nem para a tela do celular.
+- Um arquivo, nota ou diff muito grande não derruba mais a conexão, e uma nota que chegou cortada não pode ser salva por cima da inteira.
+- Uma conexão morta com o relay é percebida e refeita em até um minuto.
+- Git, Arquivos e Notas mostram o projeto em que você está, e textos enviados não voltam ao campo.
+- No Orbit Server, o Enter chega aos agentes, shells encerrados saem da lista e as sessões não se perdem quando uma pasta não está disponível ao ligar.
+
+### Security
+- Um pedido de permissão só tem o botão de permitir quando dá para ver o pedido inteiro, e um segundo clique logo depois não responde ao pedido seguinte.
+
 ## [0.84.0] - 2026-12-22
 
 ### Added

@@ -30,7 +30,7 @@ pub const MAX_FILE_HITS: usize = 200;
 /// Arquivos lidos por busca.
 pub const MAX_FILES_SCANNED: usize = 20_000;
 /// Arquivos maiores que isso ficam de fora.
-pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// Linhas mostradas por grupo.
 pub const MAX_ROWS_PER_GROUP: usize = 40;
 /// Busca em arquivos só a partir deste tamanho de consulta.
@@ -273,6 +273,8 @@ pub struct GlobalSearch {
     notes: Vec<NoteHit>,
     block_hits: Vec<BlockHit>,
     selected: usize,
+    /// A pessoa já andou pela lista desta busca.
+    moved: bool,
 }
 
 impl GlobalSearch {
@@ -318,6 +320,7 @@ impl GlobalSearch {
     fn set_query(&mut self, query: String) -> Task<Msg> {
         self.query = query;
         self.selected = 0;
+        self.moved = false;
         self.notes = search_notes(&self.notes_index, &self.query);
         self.block_hits = search_blocks(&self.blocks, &self.query);
         self.generation += 1;
@@ -361,7 +364,7 @@ impl GlobalSearch {
                     let after = self.files.hits.len().min(MAX_ROWS_PER_GROUP);
                     // Os arquivos chegam depois de notas e blocos; quem ja tinha
                     // descido para um bloco continua no mesmo bloco.
-                    if self.selected >= before {
+                    if self.moved && self.selected >= before {
                         self.selected = self.selected - before + after;
                     }
                 }
@@ -369,6 +372,7 @@ impl GlobalSearch {
             Msg::Move(delta) => {
                 let len = self.items().len();
                 if len > 0 {
+                    self.moved = true;
                     self.selected =
                         (self.selected as isize + delta).rem_euclid(len as isize) as usize;
                 }
@@ -791,8 +795,36 @@ mod tests {
             hits: vec![hit.clone(), hit],
             truncated: false,
         };
+        // Sem mexer na lista, Enter abre o primeiro resultado.
+        let _ = gs.update(Msg::FilesFound(gen, Some(found.clone())));
+        assert!(matches!(gs.items()[gs.selected], Item::File(0)));
+
+        gs.files = FileResults::default();
+        let _ = gs.update(Msg::Move(1));
         let _ = gs.update(Msg::FilesFound(gen, Some(found)));
         assert_eq!(gs.selected, 2);
         assert!(matches!(gs.items()[gs.selected], Item::Block(0)));
+    }
+
+    #[test]
+    fn enter_opens_the_first_file_found() {
+        let mut gs = GlobalSearch {
+            open: true,
+            ..Default::default()
+        };
+        let path = PathBuf::from("/tmp/a.rs");
+        let hit = FileHit {
+            path: path.clone(),
+            rel: "a.rs".into(),
+            line: Some(7),
+            snippet: "hi".into(),
+        };
+        let found = FileResults {
+            hits: vec![hit.clone(), hit],
+            truncated: false,
+        };
+        let _ = gs.update(Msg::FilesFound(gs.generation, Some(found)));
+        let (outcome, _) = gs.update(Msg::Accept);
+        assert_eq!(outcome, Outcome::OpenFile(path, Some(7)));
     }
 }

@@ -25,9 +25,10 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_hooks::{AskKind, AskQuestion};
 use crate::orchestrator_history::{OrchestratorRunRecord, RunOutcome, SubtaskRecord};
 use crate::orchestrator_run::SubtaskState;
-use crate::{AgentStatus, SessionKind};
+use crate::{AgentStateMachine, AgentStatus, SessionKind, WaitReason};
 
 /// Current Orbit Remote application protocol version.
 ///
@@ -49,6 +50,8 @@ pub mod capabilities {
     pub const SERVER: &str = "server";
     /// Host accepts [`super::RemoteMessage::Resize`] from clients.
     pub const RESIZE: &str = "resize";
+    /// Host gives a session its own size back on [`super::RemoteMessage::ReleaseSize`].
+    pub const RELEASE_SIZE: &str = "release_size";
     /// Host accepts [`super::RemoteMessage::OpenShell`].
     pub const OPEN_SHELL: &str = "open_shell";
     /// Host accepts [`super::RemoteMessage::CloseSession`].
@@ -65,6 +68,32 @@ pub mod capabilities {
     pub const GIT: &str = "git";
     /// Host supports remote Obsidian notes (`ListNotes` / `ReadNote` / `SaveNote`).
     pub const NOTES: &str = "notes";
+    /// Client shows agent requests in full ([`super::RemoteAsk`]) and follows
+    /// [`super::RemoteMessage::ApprovalResolved`]. Sent by the client in its `Hello`; older
+    /// phone apps only show the first line of a command, so they get no requests to approve.
+    pub const APPROVALS: &str = "approvals";
+    /// Host saves files sent by the client ([`super::RemoteMessage::UploadChunk`]).
+    pub const UPLOADS: &str = "uploads";
+    /// Host sends notifications to the phone's push service by itself
+    /// ([`super::RemoteMessage::SetPush`]).
+    pub const PUSH: &str = "push";
+    /// Host has a queue of requests for its agents ([`super::RemoteMessage::WatchQueue`]).
+    pub const QUEUE: &str = "queue";
+    /// Host lists the worktrees of a project with their pull requests
+    /// ([`super::RemoteMessage::ListWorktrees`]).
+    pub const WORKTREES: &str = "worktrees";
+    /// Host lists, creates, edits and deletes the skills, agents and instructions of a project
+    /// and of its user ([`super::RemoteMessage::ListLibrary`]).
+    pub const LIBRARY: &str = "library";
+    /// Host lists the past conversations of its agents and continues one
+    /// ([`super::RemoteMessage::ListConversations`]).
+    pub const CONVERSATIONS: &str = "conversations";
+    /// Host says which models each agent takes and whether it can open one in its own worktree
+    /// ([`super::RemoteMessage::ListAgentOptions`]).
+    pub const AGENT_OPTIONS: &str = "agent_options";
+    /// Host reads the conversation of an agent tab as messages
+    /// ([`super::RemoteMessage::ReadChat`]).
+    pub const CHAT: &str = "chat";
 }
 
 /// Default credit window when subscribing to a terminal session if the caller
@@ -78,9 +107,84 @@ pub mod error_codes {
     pub const WORKSPACE_NOT_FOUND: &str = "workspace_not_found";
     pub const APPROVAL_NOT_FOUND: &str = "approval_not_found";
     pub const INVALID_PAYLOAD: &str = "invalid_payload";
+    /// O arquivo de um `InputWithFiles` nao chegou inteiro ou ja foi esquecido.
+    pub const UPLOAD_NOT_FOUND: &str = "upload_not_found";
     pub const INTERNAL_ERROR: &str = "internal_error";
     /// O aparelho entrou por um link de compartilhamento: só lê uma aba.
     pub const READ_ONLY: &str = "read_only";
+    /// The note changed after the client read it, so it was not saved.
+    pub const NOTE_CHANGED: &str = "note_changed";
+    /// The host does not offer the model asked for in [`super::RemoteMessage::StartAgent`].
+    pub const MODEL_UNAVAILABLE: &str = "model_unavailable";
+    /// The worktree of [`super::RemoteMessage::StartAgent`] was not created, so no agent opened.
+    /// The message says what Git answered.
+    pub const WORKTREE_FAILED: &str = "worktree_failed";
+}
+
+/// Why a [`RemoteMessage::QueueAdd`] was refused.
+pub mod queue_errors {
+    /// The project is not open on the computer anymore.
+    pub const WORKSPACE: &str = "workspace";
+    /// The chosen tab was closed or has no agent.
+    pub const TARGET: &str = "target";
+    /// The text is empty.
+    pub const EMPTY: &str = "empty";
+    /// This host has no queue.
+    pub const UNSUPPORTED: &str = "unsupported";
+}
+
+/// Why a conversation was not continued ([`RemoteMessage::ConversationRefused`]).
+pub mod conversation_errors {
+    /// The conversation is not there anymore.
+    pub const GONE: &str = "gone";
+    /// The folder where it ran is not there anymore.
+    pub const FOLDER: &str = "folder";
+    /// Its agent is not installed on the host.
+    pub const AGENT: &str = "agent";
+    /// The project is not open on the host anymore.
+    pub const WORKSPACE: &str = "workspace";
+    /// The host already has as many sessions as it accepts.
+    pub const LIMIT: &str = "limit";
+    /// The agent did not start.
+    pub const START: &str = "start";
+}
+
+/// Why the host did not do what a library message asked ([`RemoteMessage::LibraryDone`]).
+pub mod library_errors {
+    /// The item is not there anymore, or is not the one the client saw.
+    pub const GONE: &str = "gone";
+    /// The file changed after the client read it.
+    pub const CHANGED: &str = "changed";
+    /// Another item already has this name.
+    pub const EXISTS: &str = "exists";
+    /// No agent would accept this name.
+    pub const NAME: &str = "name";
+    /// Skills and agents need a description.
+    pub const DESCRIPTION: &str = "description";
+    /// It leads out of the project, or out of the user's folder.
+    pub const OUTSIDE: &str = "outside";
+    /// Open on the computer with unsaved changes.
+    pub const UNSAVED: &str = "unsaved";
+    /// Too large to edit from a client.
+    pub const SIZE: &str = "size";
+    /// Not a text file.
+    pub const BINARY: &str = "binary";
+    /// The trash refused it, so nothing was deleted.
+    pub const TRASH: &str = "trash";
+    /// The file could not be read or written.
+    pub const DISK: &str = "disk";
+}
+
+/// Reasons carried by [`RemoteMessage::UploadFailed`].
+pub mod upload_errors {
+    /// Empty, or over the host's limit.
+    pub const SIZE: &str = "size";
+    /// Too many files on the way at once.
+    pub const BUSY: &str = "busy";
+    /// The host could not write the file.
+    pub const DISK: &str = "disk";
+    /// The pieces do not add up.
+    pub const INVALID: &str = "invalid";
 }
 
 /// Kind of terminal session exposed over Orbit Remote.
@@ -123,6 +227,15 @@ impl From<AgentStatus> for RemoteAgentStatus {
     }
 }
 
+impl From<&AgentStateMachine> for RemoteAgentStatus {
+    fn from(value: &AgentStateMachine) -> Self {
+        match value.wait_reason() {
+            WaitReason::Permission | WaitReason::Plan => Self::AwaitingApproval,
+            _ => value.status().into(),
+        }
+    }
+}
+
 /// Summary of a single session belonging to a workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteSessionSummary {
@@ -130,6 +243,9 @@ pub struct RemoteSessionSummary {
     pub title: String,
     pub kind: RemoteSessionKind,
     pub status: RemoteAgentStatus,
+    /// See `finished` in [`RemoteMessage::AgentStatus`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
 }
 
 /// Summary of a desktop workspace and its sessions.
@@ -231,8 +347,310 @@ impl From<&OrchestratorRunRecord> for RemoteOrchestratorRun {
     }
 }
 
+/// Inscricao de push do celular, com a chave VAPID que o proprio celular criou. Quem tem isto
+/// consegue mandar avisos a ele: so viaja cifrado e fica no arquivo privado do host.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePushTarget {
+    pub endpoint: String,
+    /// Chave publica P-256 do navegador, base64url.
+    pub p256dh: String,
+    /// Segredo do navegador, base64url.
+    pub auth: String,
+    /// Escalar privado P-256 da chave VAPID, base64url.
+    pub vapid_key: String,
+}
+
+impl std::fmt::Debug for RemotePushTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RemotePushTarget(..)")
+    }
+}
+
+/// A request in the agents' queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteQueueTask {
+    pub id: u64,
+    pub workspace_id: String,
+    pub text: String,
+    /// The text was cut to fit one relay frame.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    /// Tab the person picked; `None` is the first free agent of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// `"waiting"`, `"running"`, `"done"` or, on an Orbit Server, `"stopped"`: the agent stopped
+    /// halfway and nobody was watching. It does not go out again. Clients skip unknown states.
+    pub state: String,
+    /// Tab the request went to, when it is running or done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+}
+
+/// An open agent that can take requests from the queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteQueueAgent {
+    pub session_id: String,
+    pub workspace_id: String,
+    pub title: String,
+    /// Why it can't take a request right now: `"working"`, `"asking"` (waits for the person),
+    /// `"draft"` (text typed and not sent) or `"limit"` (the account reached its usage limit).
+    /// Clients read an unknown value as `"working"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    /// With `"limit"`, when the limit resets, in seconds since the Unix epoch, if it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_until: Option<i64>,
+}
+
+/// A worktree of a project in [`RemoteMessage::WorktreesResult`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteWorktree {
+    pub path: String,
+    /// `None` with a detached HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The project's own folder, listed when its branch has a pull request.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub main: bool,
+    /// Commits that are not in the main branch.
+    #[serde(default)]
+    pub ahead: usize,
+    /// Files changed and not committed.
+    #[serde(default)]
+    pub dirty: usize,
+    /// The folder is gone or git could not read it: the numbers above mean nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unreadable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<RemotePr>,
+    /// Agent open in this worktree. It may be in another project of the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<RemoteWorktreeAgent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteWorktreeAgent {
+    pub session_id: String,
+    pub workspace_id: String,
+    pub title: String,
+}
+
+/// Pull request of a branch and the tests of its last commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePr {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    /// `"open"`, `"merged"` or `"closed"`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
+    pub head: String,
+    #[serde(default)]
+    pub passed: usize,
+    #[serde(default)]
+    pub running: usize,
+    #[serde(default)]
+    pub failed: usize,
+    /// Names of the first [`MAX_REMOTE_FAILED_NAMES`] that failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_names: Vec<String>,
+}
+
+impl From<&crate::github_cli::BranchPr> for RemotePr {
+    fn from(pr: &crate::github_cli::BranchPr) -> Self {
+        use crate::github_cli::PrState;
+        let short = |text: &str, max: usize| -> String {
+            text.chars().filter(|c| !c.is_control()).take(max).collect()
+        };
+        let failed = &pr.checks.failed;
+        Self {
+            number: pr.number,
+            title: short(&pr.title, 200),
+            url: pr.url.clone(),
+            state: match pr.state {
+                PrState::Open => "open",
+                PrState::Merged => "merged",
+                PrState::Closed => "closed",
+            }
+            .to_string(),
+            draft: pr.draft,
+            head: pr.head.clone(),
+            passed: pr.checks.passed,
+            running: pr.checks.running,
+            failed: failed.len(),
+            failed_names: failed
+                .iter()
+                .take(MAX_REMOTE_FAILED_NAMES)
+                .map(|name| short(name, 80))
+                .collect(),
+        }
+    }
+}
+
+/// O que o agente quer, por extenso, num [`RemoteMessage::ApprovalRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAsk {
+    pub kind: AskKind,
+    /// Nome da aba.
+    pub tab: String,
+    /// "quer rodar um comando", "fez uma pergunta".
+    pub wants: String,
+    /// Comando, arquivo ou pergunta, em uma linha.
+    pub subject: String,
+    /// Comando inteiro, trecho que muda ou plano.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// `detail` não traz o pedido inteiro: o aparelho manda ver a aba em vez de permitir.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<AskQuestion>,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// A message or a group of actions in [`RemoteMessage::Chat`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RemoteChatItem {
+    User {
+        text: String,
+        /// Only the beginning of the text.
+        #[serde(default, skip_serializing_if = "is_false")]
+        cut: bool,
+    },
+    Agent {
+        /// Markdown.
+        text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        cut: bool,
+    },
+    /// What the agent did between two messages.
+    Actions {
+        actions: Vec<RemoteChatAction>,
+        /// How many more there were.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: u32,
+    },
+}
+
+/// One use of a tool, in [`RemoteChatItem::Actions`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteChatAction {
+    /// `"read"`, `"edit"`, `"run"`, `"search"`, `"web"`, `"agent"` or `"tool"`.
+    pub what: String,
+    /// File name, command, pattern, address, task or tool, in one line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub failed: bool,
+}
+
+/// A skill, agent, command, instruction file, MCP server or hook in [`RemoteMessage::Library`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteLibraryItem {
+    /// Made by the host from where the item is. The client only sends it back: the host looks
+    /// for the item again and never takes a path.
+    pub id: String,
+    /// `"skill"`, `"agent"`, `"command"`, `"instructions"`, `"mcp"` or `"hook"`.
+    pub kind: String,
+    /// `"project"` or `"user"`.
+    pub scope: String,
+    pub agents: Vec<String>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Where it is, to show on the screen.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// Other files of a skill, from its folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// `"broken_link"`, `"network_link"`, `"unreadable"`, `"invalid"`, `"no_name"` or
+    /// `"no_description"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shadowed: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub off: bool,
+    /// The host sends its text with [`RemoteMessage::ReadLibraryItem`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opens: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deletes: bool,
+    /// A link out of the project: its text stays on the computer.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outside: bool,
+}
+
+/// Where [`RemoteMessage::CreateLibraryItem`] can put a new item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteLibraryPlace {
+    pub id: String,
+    pub kind: String,
+    pub scope: String,
+    pub agents: Vec<String>,
+    pub path: String,
+    /// A file with a fixed name, such as `CLAUDE.md`: it takes no name.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub single: bool,
+}
+
+/// An installed agent and what it can start with, in [`RemoteMessage::AgentOptions`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAgentChoice {
+    /// `"claude"`, `"codex"`, `"gemini"` or `"agy"`.
+    pub agent: String,
+    /// Empty when its CLI does not take a model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    /// Used when the client picks none, if the host knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+}
+
+/// A past conversation of an agent in [`RemoteMessage::Conversations`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteConversation {
+    /// Made by the host. The client only sends it back: the host looks for the conversation
+    /// again and never takes a path or the id of the CLI.
+    pub id: String,
+    /// `"claude"`, `"codex"`, `"gemini"` or `"agy"`.
+    pub agent: String,
+    /// The name of the conversation, or its first request.
+    pub title: String,
+    /// Last request, when it is not the title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt: Option<String>,
+    /// Passage with the words of the search, when they are only in the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    /// Folder where it runs, to show on the screen.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Seconds since 1970.
+    pub updated: i64,
+    /// It is in a tab of the host, with the agent running.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub open: bool,
+    /// Its folder is gone, so it can't continue.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub missing: bool,
 }
 
 /// Application-layer messages exchanged end-to-end encrypted between the
@@ -264,6 +682,13 @@ pub enum RemoteMessage {
         status: RemoteAgentStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// Name of the tab, when it follows the conversation. Older phones ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// The agent finished and is free, unlike one that waits for an answer: both are
+        /// `awaiting_input`. Older phones ignore it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        finished: bool,
     },
     /// Subscribe to terminal output for a session with a credit window.
     Subscribe { session_id: String, window: u32 },
@@ -286,14 +711,22 @@ pub enum RemoteMessage {
     ApprovalRequest {
         id: String,
         session_id: String,
+        /// Uma linha que ja se entende sozinha (clientes antigos so mostram isto).
         summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<RemoteAsk>,
     },
+    /// O pedido foi respondido em outro lugar, ou deixou de valer.
+    ApprovalResolved { id: String },
     /// Mobile user's decision for a pending [`RemoteMessage::ApprovalRequest`].
     ApprovalDecision {
         id: String,
         approve: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// Respostas das perguntas, na ordem do pedido.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<String>,
     },
     /// Request the desktop/server to launch a new agent session in a workspace.
     /// An empty `prompt` opens the agent without typing anything into it.
@@ -305,6 +738,24 @@ pub enum RemoteMessage {
         provider: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         skip_permissions: bool,
+        /// One of [`RemoteAgentChoice::models`]; `None` leaves it to the host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Work in a new branch and folder. Only when [`RemoteMessage::AgentOptions`] offers it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        isolate: bool,
+    },
+    /// Ask what an agent can start with in a workspace ([`capabilities::AGENT_OPTIONS`]).
+    ListAgentOptions { workspace_id: String },
+    /// Reply to [`RemoteMessage::ListAgentOptions`].
+    AgentOptions {
+        workspace_id: String,
+        /// The installed ones; the first is used when the client names none.
+        agents: Vec<RemoteAgentChoice>,
+        /// Whether the project is in Git, so the agent can have a worktree. `None` on hosts that
+        /// don't make them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<bool>,
     },
     /// Request the desktop to open a new shell tab in a workspace's folder.
     StartTerminal { workspace_id: String },
@@ -317,6 +768,9 @@ pub enum RemoteMessage {
         cols: u16,
         rows: u16,
     },
+    /// The device that sent [`RemoteMessage::Resize`] no longer shows the session (capability
+    /// `release_size`): it goes back to the size of the host, or of another device showing it.
+    ReleaseSize { session_id: String },
     /// Request opening a new shell session in a workspace with an optional initial size (v2).
     OpenShell {
         workspace_id: String,
@@ -340,6 +794,78 @@ pub enum RemoteMessage {
     AccessLogResult {
         #[serde(default)]
         entries: Vec<String>,
+    },
+    /// Where the host sends this phone's notifications; `None` turns them off.
+    SetPush {
+        #[serde(default)]
+        target: Option<RemotePushTarget>,
+    },
+    /// Reply to [`RemoteMessage::SetPush`]: whether notifications are on for this phone.
+    PushSet { active: bool },
+    /// Asks for the agents' queue: the host answers with [`RemoteMessage::QueueState`] and sends
+    /// it again whenever something changes, until the client disconnects.
+    WatchQueue,
+    /// The whole queue, of every open project.
+    QueueState {
+        #[serde(default)]
+        tasks: Vec<RemoteQueueTask>,
+        /// `"asked"`, `"restored"` (Orbit was reopened) or `"interrupted"` (an agent stopped
+        /// halfway); `None` while the queue is running.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pause: Option<String>,
+        #[serde(default)]
+        agents: Vec<RemoteQueueAgent>,
+    },
+    /// Puts a request at the end of the queue. The client picks `request_id` and repeats it when
+    /// it sends the same request again, so a double tap or a dropped connection adds only one.
+    QueueAdd {
+        request_id: String,
+        workspace_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+    },
+    /// Reply to [`RemoteMessage::QueueAdd`]; `error` is one of [`queue_errors`].
+    QueueAdded {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Takes a request that is still waiting out of the queue.
+    QueueRemove { id: u64 },
+    /// Pauses or resumes the queue.
+    QueuePause { paused: bool },
+    /// One piece of a file going from the phone to the host. The host picks the folder and the
+    /// final name; `name` is only a hint. A piece whose `offset` is not what the host has so
+    /// far is ignored and answered with the current [`RemoteMessage::UploadProgress`], so an
+    /// empty `data` asks where to resume after a dropped connection.
+    UploadChunk {
+        upload_id: String,
+        name: String,
+        /// Size of the whole file, in bytes.
+        size: u64,
+        offset: u64,
+        /// Standard base64.
+        #[serde(default)]
+        data: String,
+    },
+    /// How much of a file the host has; `done` once it is saved.
+    UploadProgress {
+        upload_id: String,
+        received: u64,
+        #[serde(default, skip_serializing_if = "is_false")]
+        done: bool,
+    },
+    /// The host gave up on a file. `code` is one of [`upload_errors`].
+    UploadFailed { upload_id: String, code: String },
+    /// Drop a file that was not used in a message yet.
+    UploadCancel { upload_id: String },
+    /// Type `text` and the paths of saved files into a session, as one paste and without Enter.
+    InputWithFiles {
+        session_id: String,
+        #[serde(default)]
+        text: String,
+        uploads: Vec<String>,
     },
     /// Request recent Orchestrator runs (newest first). `limit` defaults to
     /// 20 on the desktop and is capped at 50.
@@ -385,6 +911,9 @@ pub enum RemoteMessage {
     GitStatusResult {
         workspace_id: String,
         is_repo: bool,
+        /// Folder the paths start from; it is not always the project's folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -475,6 +1004,154 @@ pub enum RemoteMessage {
     },
     /// Run a remote sync operation (`"fetch"`, `"pull"`, or `"push"`).
     GitSync { workspace_id: String, op: String },
+    /// Request the worktrees of a project, with the pull request and the tests of each one
+    /// ([`capabilities::WORKTREES`]).
+    ListWorktrees { workspace_id: String },
+    WorktreesResult {
+        workspace_id: String,
+        /// Main branch, without the remote's name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        worktrees: Vec<RemoteWorktree>,
+        /// Why there are no pull requests: `"cli"` (the GitHub CLI is missing or signed out) or
+        /// `"remote"` (the repository is not on GitHub).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no_prs: Option<String>,
+        /// What git said when it could not list them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Request the skills, agents and instructions of a project and of the host's user
+    /// ([`capabilities::LIBRARY`]).
+    ListLibrary { workspace_id: String },
+    /// What there is, and where a new item can go.
+    Library {
+        workspace_id: String,
+        items: Vec<RemoteLibraryItem>,
+        places: Vec<RemoteLibraryPlace>,
+        /// Settings files with an error, without what the error says: it would quote them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unreadable: Vec<String>,
+        /// There are more items than fit one message.
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    /// Request the text of an item, or of one of its other files.
+    ReadLibraryItem {
+        workspace_id: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+    },
+    /// Reply to [`RemoteMessage::ReadLibraryItem`].
+    LibraryText {
+        workspace_id: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        content: String,
+        /// Goes back in [`RemoteMessage::SaveLibraryItem`]. Empty when the text was cut, and
+        /// then it can't be saved.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        revision: String,
+    },
+    /// Write the text of an item, if the file is still the one that was read.
+    SaveLibraryItem {
+        workspace_id: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        content: String,
+        revision: String,
+    },
+    /// Create an item. It never writes over what is already there.
+    CreateLibraryItem {
+        workspace_id: String,
+        /// [`RemoteLibraryPlace::id`].
+        place: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        description: String,
+    },
+    /// Move an item to the trash; of a link, only the link goes.
+    DeleteLibraryItem { workspace_id: String, id: String },
+    /// What became of a library message. A new [`RemoteMessage::Library`] follows.
+    LibraryDone {
+        workspace_id: String,
+        /// `"read"`, `"save"`, `"create"` or `"delete"`.
+        op: String,
+        /// The item, which is a new one after `"create"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// One of [`library_errors`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        /// What the system said, when it says something the client can't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// Request the past conversations of the agents ([`capabilities::CONVERSATIONS`]).
+    ListConversations {
+        workspace_id: String,
+        /// Words to look for in the titles, requests, folders and text.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        query: String,
+        /// Every folder, instead of only the project's.
+        #[serde(default, skip_serializing_if = "is_false")]
+        everywhere: bool,
+    },
+    /// Reply to [`RemoteMessage::ListConversations`], newest first. Those found by their text
+    /// come after the others.
+    Conversations {
+        workspace_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        query: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        everywhere: bool,
+        items: Vec<RemoteConversation>,
+        /// There are more than fit one message.
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+        /// The host stopped before reading the text of all of them.
+        #[serde(default, skip_serializing_if = "is_false")]
+        partial: bool,
+    },
+    /// Request the conversation of the agent in a tab ([`capabilities::CHAT`]).
+    ReadChat {
+        session_id: String,
+        /// The one of the last [`RemoteMessage::Chat`]: the same conversation is not sent again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
+    /// Reply to [`RemoteMessage::ReadChat`]. No `revision` when the host does not know which
+    /// conversation is in the tab, or nothing was said in it yet: the client shows the terminal.
+    Chat {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+        /// Oldest first. Absent when nothing changed since the requested revision.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<RemoteChatItem>>,
+        /// There is more before the first item.
+        #[serde(default, skip_serializing_if = "is_false")]
+        earlier: bool,
+    },
+    /// Continue a conversation in a tab, or go to the tab where it already is. The reply is
+    /// [`RemoteMessage::SessionStarted`] or [`RemoteMessage::ConversationRefused`].
+    ResumeConversation {
+        workspace_id: String,
+        id: String,
+        /// Only on hosts with [`capabilities::AGENT_PERMISSIONS`].
+        #[serde(default, skip_serializing_if = "is_false")]
+        skip_permissions: bool,
+    },
+    ConversationRefused {
+        workspace_id: String,
+        id: String,
+        /// One of [`conversation_errors`].
+        code: String,
+    },
     /// Request branches, tags, and stashes for a workspace.
     GitRefs { workspace_id: String },
     /// Branches, tags, and stashes for a workspace.
@@ -536,6 +1213,9 @@ pub enum RemoteMessage {
         tags: Vec<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         truncated: bool,
+        /// Goes back in [`RemoteMessage::SaveNote`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     /// Save an existing note or create a new note inside the vault.
     SaveNote {
@@ -546,6 +1226,10 @@ pub enum RemoteMessage {
         vault_index: usize,
         #[serde(default, skip_serializing_if = "is_false")]
         create: bool,
+        /// What the client read. If the note changed since, the host refuses to write over it
+        /// ([`error_codes::NOTE_CHANGED`]). Older clients do not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     /// Confirmation after saving or creating a note.
     NoteSaved {
@@ -603,10 +1287,99 @@ pub struct RemoteDirEntry {
     pub git_status: Option<String>,
 }
 
+/// Worktrees sent to a client.
+pub const MAX_REMOTE_WORKTREES: usize = 60;
+/// Names of failed tests sent for each pull request.
+pub const MAX_REMOTE_FAILED_NAMES: usize = 10;
+/// Requests of the queue sent to a client.
+pub const MAX_REMOTE_QUEUE: usize = 200;
 /// Maximum number of entries returned in a single [`RemoteMessage::DirListing`].
 pub const MAX_REMOTE_DIR_ENTRIES: usize = 300;
 /// Maximum number of bytes read for a single [`RemoteMessage::FileContent`].
 pub const MAX_REMOTE_FILE_BYTES: usize = 256 * 1024;
+/// Largest serialized message sent through the relay. Encrypted and in base64 it grows by a
+/// third and still has to fit the relay's 256 KiB frame: the relay closes the connection of
+/// whoever goes over it, which takes every paired device down at once.
+pub const MAX_REMOTE_MESSAGE_BYTES: usize = 180 * 1024;
+/// Part of [`MAX_REMOTE_MESSAGE_BYTES`] a file, note or diff may take; the rest is for the
+/// other fields.
+pub(crate) const MAX_REMOTE_TEXT_JSON: usize = 170 * 1024;
+/// Longest diff line sent whole (a minified file is a single line).
+const MAX_REMOTE_DIFF_LINE_JSON: usize = 8 * 1024;
+
+/// Bytes `c` takes inside a JSON string.
+fn json_char_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// Cuts `text` so that it takes at most `max` bytes inside JSON. `true` when it was cut.
+pub(crate) fn truncate_json_text(text: &mut String, max: usize) -> bool {
+    let mut used = 0;
+    for (at, c) in text.char_indices() {
+        used += json_char_len(c);
+        if used > max {
+            text.truncate(at);
+            return true;
+        }
+    }
+    false
+}
+
+/// Shrinks a file, note or diff that would not fit one relay frame, marking it `truncated`.
+/// Anything else that is too large becomes an [`RemoteMessage::Error`].
+pub fn fit_remote_message(mut message: RemoteMessage) -> RemoteMessage {
+    let fits = |message: &RemoteMessage| {
+        serde_json::to_vec(message).is_ok_and(|json| json.len() <= MAX_REMOTE_MESSAGE_BYTES)
+    };
+    if fits(&message) {
+        return message;
+    }
+    match &mut message {
+        RemoteMessage::FileContent {
+            content, truncated, ..
+        }
+        | RemoteMessage::NoteContent {
+            content, truncated, ..
+        } => {
+            *truncated |= truncate_json_text(content, MAX_REMOTE_TEXT_JSON);
+        }
+        RemoteMessage::GitDiffResult {
+            lines, truncated, ..
+        } => {
+            let mut used = 0;
+            let mut keep = 0;
+            for line in lines.iter_mut() {
+                *truncated |= truncate_json_text(&mut line.text, MAX_REMOTE_DIFF_LINE_JSON);
+                // Kind, line numbers and punctuation take less than 80 bytes.
+                used += 80 + line.text.chars().map(json_char_len).sum::<usize>();
+                if used > MAX_REMOTE_TEXT_JSON {
+                    break;
+                }
+                keep += 1;
+            }
+            *truncated |= keep < lines.len();
+            lines.truncate(keep);
+        }
+        RemoteMessage::QueueState { tasks, .. } => {
+            let share = MAX_REMOTE_TEXT_JSON / 2 / tasks.len().max(1);
+            for task in tasks {
+                task.truncated |= truncate_json_text(&mut task.text, share);
+            }
+        }
+        _ => {}
+    }
+    if fits(&message) {
+        return message;
+    }
+    RemoteMessage::Error {
+        code: error_codes::INTERNAL_ERROR.to_string(),
+        message: "Resposta grande demais para o acesso remoto.".to_string(),
+    }
+}
 
 /// Normalizes a relative workspace path to forward slashes, rejecting absolute
 /// paths, `..` traversal, Windows drive prefixes, and NUL bytes.
@@ -663,7 +1436,9 @@ pub fn resolve_workspace_path(root: &Path, rel: &str) -> Result<(String, PathBuf
     if !canon_target.starts_with(&canon_root) {
         return Err("Path escapes workspace root.".to_string());
     }
-    Ok((clean, canon_target))
+    // Without the `\\?\` prefix `canonicalize` adds on Windows: the path also goes to the
+    // editor, which would open the same file twice.
+    Ok((clean, dunce::simplified(&canon_target).to_path_buf()))
 }
 
 fn git_status_map(root: &Path) -> HashMap<String, String> {
@@ -880,6 +1655,7 @@ pub fn git_workspace_status(cwd: &Path, workspace_id: String) -> RemoteMessage {
             return RemoteMessage::GitStatusResult {
                 workspace_id,
                 is_repo: false,
+                root: None,
                 branch: None,
                 upstream: None,
                 ahead: 0,
@@ -939,6 +1715,7 @@ pub fn git_workspace_status(cwd: &Path, workspace_id: String) -> RemoteMessage {
     RemoteMessage::GitStatusResult {
         workspace_id,
         is_repo: true,
+        root: Some(root.display().to_string()),
         branch,
         upstream: status.branch.upstream,
         ahead: status.branch.ahead,
@@ -1640,7 +2417,10 @@ pub fn read_vault_note(
                         .unwrap_or(&clean)
                         .to_string()
                 });
+            let revision =
+                (!truncated).then(|| crate::remote_library::revision_of(content.as_bytes()));
             RemoteMessage::NoteContent {
+                revision,
                 workspace_id,
                 path: clean,
                 vault_index,
@@ -1657,6 +2437,16 @@ pub fn read_vault_note(
     }
 }
 
+/// Whoever edits a note remotely got all of it. Otherwise saving would erase the part that was
+/// cut (too large for one message) or replaced (not UTF-8).
+fn note_was_sent_whole(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        std::str::from_utf8(&bytes).is_ok_and(|text| {
+            text.chars().map(json_char_len).sum::<usize>() <= MAX_REMOTE_TEXT_JSON
+        })
+    })
+}
+
 /// Saves an existing note or creates a new Markdown note inside `vaults[vault_index]`.
 pub fn save_vault_note(
     vaults: &[PathBuf],
@@ -1665,6 +2455,7 @@ pub fn save_vault_note(
     rel_path: &str,
     content: &str,
     create: bool,
+    revision: Option<&str>,
 ) -> Vec<RemoteMessage> {
     let Some(vault_root) = vaults.get(vault_index) else {
         return vec![RemoteMessage::Error {
@@ -1679,9 +2470,17 @@ pub fn save_vault_note(
         }];
     }
     let saved_rel = if create {
+        if crate::notes::note_file_name(rel_path).is_ok_and(|name| vault_root.join(name).exists()) {
+            return vec![RemoteMessage::Error {
+                code: error_codes::INVALID_PAYLOAD.to_string(),
+                message: "Já existe uma nota com esse nome.".to_string(),
+            }];
+        }
         match crate::notes::create_note_in_vault(vault_root, rel_path, None) {
             Ok(full_path) => {
-                let Ok(canon_root) = std::fs::canonicalize(vault_root) else {
+                // `create_note_in_vault` also uses `dunce`: `std::fs::canonicalize` would add
+                // `\\?\` on Windows and no note would ever be inside the vault.
+                let Ok(canon_root) = dunce::canonicalize(vault_root) else {
                     return vec![RemoteMessage::Error {
                         code: error_codes::INTERNAL_ERROR.to_string(),
                         message: "Vault indisponível.".to_string(),
@@ -1729,7 +2528,24 @@ pub fn save_vault_note(
                 }];
             }
         };
-        if let Err(e) = crate::storage::atomic_write(&target, content.as_bytes()) {
+        if !note_was_sent_whole(&target) {
+            return vec![RemoteMessage::Error {
+                code: error_codes::INVALID_PAYLOAD.to_string(),
+                message:
+                    "Esta nota é grande demais para editar daqui. Abra no Orbit do computador."
+                        .to_string(),
+            }];
+        }
+        let old = std::fs::read(&target).unwrap_or_default();
+        let new = crate::remote_library::keep_form(&String::from_utf8_lossy(&old), content);
+        let changed = revision.is_some_and(|seen| seen != crate::remote_library::revision_of(&old));
+        if changed && new.as_bytes() != old {
+            return vec![RemoteMessage::Error {
+                code: error_codes::NOTE_CHANGED.to_string(),
+                message: "A nota mudou depois de aberta. Nada foi gravado.".to_string(),
+            }];
+        }
+        if let Err(e) = crate::storage::atomic_write(&target, new.as_bytes()) {
             return vec![RemoteMessage::Error {
                 code: error_codes::INTERNAL_ERROR.to_string(),
                 message: e.to_string(),
@@ -1819,7 +2635,8 @@ pub fn agent_usage_message(
                 AgentKind::Agy => "Antigravity".to_string(),
                 AgentKind::Codex => "Codex".to_string(),
                 AgentKind::Gemini => "Gemini".to_string(),
-                _ => "Claude".to_string(),
+                AgentKind::Claude => "Claude".to_string(),
+                other => other.display_name().to_string(),
             },
             project: r.project.clone(),
             model: r.model.clone(),
@@ -1877,7 +2694,7 @@ pub fn validate_allowed_path(path: &str, allowed_roots: &[PathBuf]) -> Result<Pa
     if !inside {
         return Err("Workspace path is outside allowed_roots.".to_string());
     }
-    Ok(canon_target)
+    Ok(dunce::simplified(&canon_target).to_path_buf())
 }
 
 /// Chunk ready to be transmitted over the wire as [`RemoteMessage::TerminalOutput`].
@@ -2054,6 +2871,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_huge_queue_still_fits_and_says_what_was_cut() {
+        let task = |id, text: String| RemoteQueueTask {
+            id,
+            workspace_id: "w".into(),
+            text,
+            truncated: false,
+            target: None,
+            state: "waiting".into(),
+            session_id: None,
+            started_at: None,
+            finished_at: None,
+        };
+        let state = RemoteMessage::QueueState {
+            tasks: vec![task(1, "\n".repeat(200_000)), task(2, "curto".into())],
+            pause: None,
+            agents: Vec::new(),
+        };
+        let fitted = fit_remote_message(state);
+        assert!(serde_json::to_vec(&fitted).unwrap().len() <= MAX_REMOTE_MESSAGE_BYTES);
+        let RemoteMessage::QueueState { tasks, .. } = fitted else {
+            panic!("not a queue");
+        };
+        assert!(tasks[0].truncated && !tasks[1].truncated);
+        assert_eq!(tasks[1].text, "curto");
+    }
+
+    #[test]
     fn serde_round_trip_all_remote_messages() {
         let samples = vec![
             RemoteMessage::Hello {
@@ -2075,12 +2919,14 @@ mod tests {
                             title: "PowerShell".to_string(),
                             kind: RemoteSessionKind::Shell,
                             status: RemoteAgentStatus::Idle,
+                            finished: false,
                         },
                         RemoteSessionSummary {
                             id: "sess-2".to_string(),
                             title: "claude".to_string(),
                             kind: RemoteSessionKind::Agent,
                             status: RemoteAgentStatus::AwaitingApproval,
+                            finished: false,
                         },
                     ],
                 }],
@@ -2089,11 +2935,15 @@ mod tests {
                 session_id: "sess-2".to_string(),
                 status: RemoteAgentStatus::AwaitingInput,
                 detail: Some("Confirm git push?".to_string()),
+                title: Some("Fix the login".to_string()),
+                finished: true,
             },
             RemoteMessage::AgentStatus {
                 session_id: "sess-2".to_string(),
                 status: RemoteAgentStatus::Done,
                 detail: None,
+                title: None,
+                finished: false,
             },
             RemoteMessage::Subscribe {
                 session_id: "sess-1".to_string(),
@@ -2123,37 +2973,135 @@ mod tests {
                 id: "apr-1".to_string(),
                 session_id: "sess-2".to_string(),
                 summary: "Run rm -rf target".to_string(),
+                ask: None,
+            },
+            RemoteMessage::ApprovalRequest {
+                id: "apr-3".to_string(),
+                session_id: "sess-2".to_string(),
+                summary: "Loja fez uma pergunta: Qual banco?".to_string(),
+                ask: Some(RemoteAsk {
+                    kind: AskKind::Question,
+                    tab: "Loja".to_string(),
+                    wants: "fez uma pergunta".to_string(),
+                    subject: "Qual banco?".to_string(),
+                    detail: String::new(),
+                    cut: true,
+                    questions: vec![AskQuestion {
+                        question: "Qual banco?".to_string(),
+                        options: vec![crate::agent_hooks::AskOption {
+                            label: "SQLite".to_string(),
+                            description: "simples".to_string(),
+                        }],
+                        multi_select: true,
+                    }],
+                }),
+            },
+            RemoteMessage::ApprovalResolved {
+                id: "apr-3".to_string(),
             },
             RemoteMessage::ApprovalDecision {
                 id: "apr-1".to_string(),
                 approve: true,
                 reason: None,
+                answers: Vec::new(),
             },
             RemoteMessage::ApprovalDecision {
                 id: "apr-2".to_string(),
                 approve: false,
                 reason: Some("Too risky".to_string()),
+                answers: Vec::new(),
+            },
+            RemoteMessage::ApprovalDecision {
+                id: "apr-3".to_string(),
+                approve: true,
+                reason: None,
+                answers: vec!["SQLite".to_string()],
             },
             RemoteMessage::StartAgent {
                 workspace_id: "ws-1".to_string(),
                 prompt: "Fix failing clippy lint".to_string(),
                 provider: Some("claude".to_string()),
                 skip_permissions: true,
+                model: None,
+                isolate: false,
             },
             RemoteMessage::StartAgent {
                 workspace_id: "ws-1".to_string(),
                 prompt: "Run tests".to_string(),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
             },
             RemoteMessage::StartAgent {
                 workspace_id: "ws-1".to_string(),
                 prompt: String::new(),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
+            },
+            RemoteMessage::StartAgent {
+                workspace_id: "ws-1".to_string(),
+                prompt: String::new(),
+                provider: Some("claude".to_string()),
+                skip_permissions: false,
+                model: Some("opus".to_string()),
+                isolate: true,
+            },
+            RemoteMessage::ListAgentOptions {
+                workspace_id: "ws-1".to_string(),
+            },
+            RemoteMessage::AgentOptions {
+                workspace_id: "ws-1".to_string(),
+                agents: vec![
+                    RemoteAgentChoice {
+                        agent: "claude".to_string(),
+                        models: vec!["opus".to_string()],
+                        default_model: Some("opus".to_string()),
+                    },
+                    RemoteAgentChoice {
+                        agent: "agy".to_string(),
+                        ..RemoteAgentChoice::default()
+                    },
+                ],
+                worktree: Some(false),
             },
             RemoteMessage::StartTerminal {
                 workspace_id: "ws-1".to_string(),
+            },
+            RemoteMessage::ReadChat {
+                session_id: "sess-2".to_string(),
+                revision: Some("abc".to_string()),
+            },
+            RemoteMessage::Chat {
+                session_id: "sess-2".to_string(),
+                revision: Some("abd".to_string()),
+                items: Some(vec![
+                    RemoteChatItem::User {
+                        text: "Corrige o parser".to_string(),
+                        cut: false,
+                    },
+                    RemoteChatItem::Actions {
+                        actions: vec![RemoteChatAction {
+                            what: "run".to_string(),
+                            subject: "cargo test".to_string(),
+                            failed: true,
+                        }],
+                        more: 2,
+                    },
+                    RemoteChatItem::Agent {
+                        text: "Pronto".to_string(),
+                        cut: true,
+                    },
+                ]),
+                earlier: true,
+            },
+            RemoteMessage::Chat {
+                session_id: "sess-2".to_string(),
+                revision: None,
+                items: None,
+                earlier: false,
             },
             RemoteMessage::SessionStarted {
                 session_id: "sess-9".to_string(),
@@ -2162,6 +3110,9 @@ mod tests {
                 session_id: "sess-1".to_string(),
                 cols: 120,
                 rows: 40,
+            },
+            RemoteMessage::ReleaseSize {
+                session_id: "sess-1".to_string(),
             },
             RemoteMessage::OpenShell {
                 workspace_id: "ws-1".to_string(),
@@ -2250,6 +3201,7 @@ mod tests {
             id: "a1".to_string(),
             approve: true,
             reason: None,
+            answers: Vec::new(),
         };
         let dv = serde_json::to_value(&decision).unwrap();
         assert_eq!(dv["type"], "approval_decision");
@@ -2266,6 +3218,8 @@ mod tests {
                 prompt: "go".to_string(),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
             }
         );
 
@@ -2635,6 +3589,7 @@ mod tests {
 
         let RemoteMessage::GitStatusResult {
             is_repo,
+            root,
             branch,
             unstaged,
             untracked,
@@ -2645,6 +3600,8 @@ mod tests {
             panic!("expected GitStatusResult");
         };
         assert!(is_repo);
+        let root = PathBuf::from(root.expect("paths start somewhere"));
+        assert_eq!(root.canonicalize().unwrap(), base.canonicalize().unwrap());
         assert_eq!(branch.as_deref(), Some("main"));
         assert_eq!(unstaged.len(), 1);
         assert_eq!(unstaged[0].path, "README.md");
@@ -2773,6 +3730,159 @@ mod tests {
     }
 
     #[test]
+    fn large_files_and_diffs_are_cut_to_fit_one_relay_frame() {
+        let json_len = |message: &RemoteMessage| serde_json::to_vec(message).unwrap().len();
+        let small = RemoteMessage::Ping { nonce: 1 };
+        assert_eq!(fit_remote_message(small.clone()), small);
+
+        // Quotes and line breaks take two bytes inside JSON.
+        let file = fit_remote_message(RemoteMessage::FileContent {
+            workspace_id: "ws".into(),
+            path: "a.json".into(),
+            content: "\"é\"\n".repeat(50_000),
+            size: 250_000,
+            truncated: false,
+            binary: false,
+        });
+        assert!(json_len(&file) <= MAX_REMOTE_MESSAGE_BYTES);
+        let RemoteMessage::FileContent {
+            content, truncated, ..
+        } = file
+        else {
+            panic!("expected FileContent");
+        };
+        assert!(truncated && content.len() > 100_000);
+
+        let line = |text: String| RemoteDiffLine {
+            kind: "added".into(),
+            old_no: None,
+            new_no: Some(1),
+            text,
+        };
+        let mut lines = vec![line("x".repeat(1_000_000))];
+        lines.extend((0..700).map(|_| line("y".repeat(500))));
+        let diff = fit_remote_message(RemoteMessage::GitDiffResult {
+            workspace_id: "ws".into(),
+            path: "a.min.js".into(),
+            side: "unstaged".into(),
+            commit_oid: None,
+            lines,
+            additions: 701,
+            deletions: 0,
+            truncated: false,
+            binary: false,
+        });
+        assert!(json_len(&diff) <= MAX_REMOTE_MESSAGE_BYTES);
+        let RemoteMessage::GitDiffResult {
+            lines, truncated, ..
+        } = diff
+        else {
+            panic!("expected GitDiffResult");
+        };
+        assert!(truncated && lines.len() > 200);
+
+        let huge = RemoteMessage::Input {
+            session_id: "s".into(),
+            data: "x".repeat(300_000),
+        };
+        assert!(matches!(
+            fit_remote_message(huge),
+            RemoteMessage::Error { .. }
+        ));
+    }
+
+    #[test]
+    fn saving_a_note_never_erases_what_the_editor_did_not_see() {
+        let vault = std::env::temp_dir().join(format!("orbit-notes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&vault).unwrap();
+        let vaults = vec![vault.clone()];
+        let save = |path: &str, content: &str, create: bool| {
+            save_vault_note(&vaults, "ws".into(), 0, path, content, create, None)
+        };
+        let refused = |out: &[RemoteMessage]| matches!(out, [RemoteMessage::Error { .. }]);
+
+        // Creating with a taken name keeps the note that is there.
+        std::fs::write(vault.join("Plano.md"), "importante").unwrap();
+        assert!(refused(&save("Plano", "novo", true)));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Plano.md")).unwrap(),
+            "importante"
+        );
+        assert!(!refused(&save("Plano.md", "editado", false)));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Plano.md")).unwrap(),
+            "editado"
+        );
+
+        // The phone got only the start of these two.
+        let long = "linha\n".repeat(60_000);
+        std::fs::write(vault.join("Longa.md"), &long).unwrap();
+        assert!(refused(&save("Longa.md", "linha\n", false)));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Longa.md")).unwrap(),
+            long
+        );
+        std::fs::write(vault.join("Latin.md"), b"caf\xe9").unwrap();
+        assert!(refused(&save("Latin.md", "caf\u{fffd}", false)));
+        assert_eq!(std::fs::read(vault.join("Latin.md")).unwrap(), b"caf\xe9");
+
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn a_note_changed_on_the_computer_is_not_overwritten() {
+        let vault = std::env::temp_dir().join(format!("orbit-remote-rev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        std::fs::create_dir_all(&vault).unwrap();
+        let vaults = vec![vault.clone()];
+        let note = vault.join("Plano.md");
+        std::fs::write(&note, "um\r\ndois\r\n").unwrap();
+        let RemoteMessage::NoteContent {
+            revision: Some(seen),
+            ..
+        } = read_vault_note(&vaults, "ws".into(), 0, "Plano.md")
+        else {
+            panic!("expected NoteContent");
+        };
+        let save = |content: &str, seen: &str| {
+            save_vault_note(
+                &vaults,
+                "ws".into(),
+                0,
+                "Plano.md",
+                content,
+                false,
+                Some(seen),
+            )
+        };
+
+        // The text field of a browser has no "\r".
+        let saved = save("um\ndois\ntrês\n", &seen);
+        assert!(matches!(
+            saved.first(),
+            Some(RemoteMessage::NoteSaved { .. })
+        ));
+        let text = || std::fs::read_to_string(&note).unwrap();
+        assert_eq!(text(), "um\r\ndois\r\ntrês\r\n");
+
+        // The same request again, after a dropped connection, is fine.
+        let again = save("um\ndois\ntrês\n", &seen);
+        assert!(matches!(
+            again.first(),
+            Some(RemoteMessage::NoteSaved { .. })
+        ));
+
+        std::fs::write(&note, "do computador").unwrap();
+        let refused = save("do celular", &seen);
+        assert!(matches!(
+            refused.as_slice(),
+            [RemoteMessage::Error { code, .. }] if code == error_codes::NOTE_CHANGED
+        ));
+        assert_eq!(text(), "do computador");
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
     fn remote_notes_orchestrator_queue_and_agent_usage() {
         let base = std::env::temp_dir().join(format!("orbit-remote-notes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -2794,6 +3904,7 @@ mod tests {
             "Arquitetura",
             "# Arquitetura\n\nResumo inicial.\n",
             true,
+            None,
         );
         assert!(matches!(
             created.first(),
@@ -2819,7 +3930,7 @@ mod tests {
             read_vault_note(&vaults, "ws-1".into(), 0, "../escape.md"),
             RemoteMessage::Error { .. }
         ));
-        let bad_create = save_vault_note(&vaults, "ws-1".into(), 0, "../evil", "x", true);
+        let bad_create = save_vault_note(&vaults, "ws-1".into(), 0, "../evil", "x", true, None);
         assert!(matches!(
             bad_create.first(),
             Some(RemoteMessage::Error { .. })

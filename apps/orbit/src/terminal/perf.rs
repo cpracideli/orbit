@@ -5,6 +5,9 @@
 //! latencia de entrada (tecla ate o primeiro quadro redesenhado depois dela).
 //! Tambem mostra quanto a saida do shell espera ate aparecer, a mensagem que mais prendeu a
 //! interface e quantas passaram de um quadro (16 ms): sao as travadas que se sente.
+//! `espera_quadro` e o tempo parado ate a tela liberar o proximo quadro e `texto_max` o maior
+//! tempo para montar um texto novo, com a busca de fonte: os dois acontecem depois do grid.
+//! A primeira linha diz o que desenha a janela (placa de video ou processador).
 //! No Windows o app nao tem stderr visivel: `ORBIT_PERF=C:\\caminho\\orbit-perf.log` grava as
 //! mesmas linhas no arquivo. Desligado, cada chamada custa uma leitura de `OnceLock`.
 
@@ -12,6 +15,8 @@ use std::fmt::{self, Write as _};
 use std::io::Write as _;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
+
+use iced::advanced::graphics::frame_stats::{self, Step};
 
 const REPORT_EVERY: Duration = Duration::from_secs(2);
 /// Latencia maior que isso nao conta (tecla sem eco, como Shift sozinho).
@@ -157,6 +162,14 @@ pub fn record_frame(rebuild: Option<Duration>) {
     }
     let elapsed = now.duration_since(start);
     if elapsed >= REPORT_EVERY {
+        static HEADER: std::sync::Once = std::sync::Once::new();
+        HEADER.call_once(|| {
+            emit(&format!(
+                "orbit-perf: orbit={} desenho={}",
+                env!("CARGO_PKG_VERSION"),
+                frame_stats::adapter().unwrap_or("processador (tiny-skia)")
+            ));
+        });
         emit(&report_line(&s, elapsed));
         *s = Stats {
             pending_input: s.pending_input,
@@ -168,9 +181,13 @@ pub fn record_frame(rebuild: Option<Duration>) {
 
 fn report_line(s: &Stats, elapsed: Duration) -> String {
     let secs = elapsed.as_secs_f64().max(0.001);
+    let (wait_total, wait_max) = frame_stats::take(Step::Wait);
+    let (_, shape_max) = frame_stats::take(Step::Shape);
+    let micros = |us| fmt_ms(Some(Duration::from_micros(us)));
     format!(
         "orbit-perf: fps={:.1} redesenhos={} grid_medio={} grid_p95={} latencia_media={} latencia_p95={} teclas={} \
-         saida_media={} saida_p95={} saida_max={} travadas={} msg_max={} view_max={}",
+         saida_media={} saida_p95={} saida_max={} travadas={} msg_max={} view_max={} \
+         espera_quadro={} espera_quadro_max={} texto_max={}",
         f64::from(s.frames) / secs,
         s.rebuild_times.len(),
         fmt_ms(mean(&s.rebuild_times)),
@@ -187,6 +204,9 @@ fn report_line(s: &Stats, elapsed: Duration) -> String {
             |(took, name)| format!("{}({name})", fmt_ms(Some(*took)))
         ),
         fmt_ms(s.slowest_view),
+        micros(wait_total / u64::from(s.frames.max(1))),
+        micros(wait_max),
+        micros(shape_max),
     )
 }
 

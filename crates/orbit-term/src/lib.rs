@@ -3,6 +3,7 @@ pub mod blocks;
 pub mod emulator;
 pub mod input;
 pub mod palette;
+pub mod reflow;
 pub mod search;
 
 pub use alacritty_terminal::grid::Scroll;
@@ -20,8 +21,9 @@ pub use blocks::{
 };
 pub use emulator::{GridSize, TermEvent, TerminalEmulator, TerminalHyperlink};
 pub use input::{
-    encode_key, encode_mouse_wheel_alt_scroll, encode_mouse_wheel_report, encode_paste,
-    is_unsafe_paste_char, sanitize_paste, TermKey, TermModifiers,
+    encode_key, encode_mouse_button_report, encode_mouse_wheel_alt_scroll,
+    encode_mouse_wheel_report, encode_paste, is_unsafe_paste_char, sanitize_paste, MouseAction,
+    TermKey, TermModifiers,
 };
 pub use orbit_pty::ProgressState;
 pub use palette::{

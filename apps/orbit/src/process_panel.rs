@@ -324,12 +324,15 @@ fn refresh_kind() -> sysinfo::ProcessRefreshKind {
     sysinfo::ProcessRefreshKind::nothing()
         .with_cpu()
         .with_memory()
+        .without_tasks()
 }
 
 fn read_raw(system: &sysinfo::System) -> HashMap<u32, RawProc> {
     system
         .processes()
         .iter()
+        // No Linux a lista traz também as threads, cada uma com a memória do processo inteiro.
+        .filter(|(_, p)| p.thread_kind().is_none())
         .map(|(pid, p)| {
             (
                 pid.as_u32(),

@@ -10,8 +10,10 @@ chrono.workspace = true
 directories.workspace = true
 dunce.workspace = true
 regex.workspace = true
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 toml.workspace = true
 notify.workspace = true
 uuid.workspace = true

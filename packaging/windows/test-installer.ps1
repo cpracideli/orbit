@@ -36,6 +36,17 @@ function Run([string] $exe, [string[]] $arguments) {
 function Get-Orbit([string] $dir) {
     Get-Process orbit -ErrorAction Ignore | Where-Object { $_.Path -eq "$dir\orbit.exe" }
 }
+# Roda um script do atualizador com a mesma linha de comando de spawn_detached
+# (apps/orbit/src/update_install.rs).
+function Start-Updater([string] $source, [string] $exe, [string] $download) {
+    $script = Join-Path $env:TEMP 'orbit-update.cmd'
+    $body = (Get-Content "$root/apps/orbit/src/$source" -Raw) -replace "`r`n", "`n" -replace "`n", "`r`n"
+    [IO.File]::WriteAllText($script, $body, [Text.Encoding]::ASCII)
+    $info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec)
+    $info.Arguments = "/d /s /c `"`"$script`" `"$exe`" `"$download`"`""
+    $info.CreateNoWindow = $true
+    [Diagnostics.Process]::Start($info) | Out-Null
+}
 function Set-UrlCommand([string] $exe) {
     New-Item "$url\shell\open\command" -Force | Out-Null
     Set-Item "$url\shell\open\command" "`"$exe`" `"%1`""
@@ -72,16 +83,9 @@ Check (-not $app.HasExited) 'o Orbit instalado abre e continua aberto'
 Check ((Run "$dir\unins000.exe" $silent) -ne 0) 'recusa desinstalar com o Orbit aberto'
 Check (Test-Path "$dir\orbit.exe") 'e nao apaga nada'
 
-$script = Join-Path $env:TEMP 'orbit-update.cmd'
-$body = (Get-Content "$root/apps/orbit/src/update_setup.cmd" -Raw) -replace "`r`n", "`n" -replace "`n", "`r`n"
-[IO.File]::WriteAllText($script, $body, [Text.Encoding]::ASCII)
 $download = Join-Path $env:TEMP 'orbit-update-João & novo.exe'
 Copy-Item $NewSetup $download -Force
-# Mesma linha de comando montada por spawn_detached (update_install.rs).
-$info = [Diagnostics.ProcessStartInfo]::new($env:ComSpec)
-$info.Arguments = "/d /s /c `"`"$script`" `"$dir\orbit.exe`" `"$download`"`""
-$info.CreateNoWindow = $true
-[Diagnostics.Process]::Start($info) | Out-Null
+Start-Updater 'update_setup.cmd' "$dir\orbit.exe" $download
 Start-Sleep 3
 Check ((Get-ItemProperty $arp).DisplayVersion -eq $Version) 'espera o Orbit fechar antes de trocar'
 $app.Kill()
@@ -106,6 +110,30 @@ Check ((Run $Setup $silent) -eq 0) 'instala de novo'
 Set-UrlCommand 'C:\Outro\orbit.exe'
 Check ((Run "$default\unins000.exe" $silent) -eq 0) 'desinstala'
 Check ((Get-UrlCommand) -eq '"C:\Outro\orbit.exe" "%1"') 'nao mexe no orbit:// de outra copia'
+
+Write-Host '--- atualiza o portatil numa pasta com acento e &'
+$portable = Join-Path $env:TEMP 'João & portátil'
+New-Item $portable -ItemType Directory -Force | Out-Null
+Copy-Item "$root/target/release/orbit.exe" "$portable\orbit.exe" -Force
+$download = Join-Path $env:TEMP 'orbit-update-João & portátil.exe'
+# O mesmo executavel com um byte a mais faz o papel da versao nova.
+Copy-Item "$portable\orbit.exe" $download -Force
+$stream = [IO.File]::Open($download, 'Append')
+$stream.WriteByte(0)
+$stream.Close()
+$oldSize = (Get-Item "$portable\orbit.exe").Length
+$app = Start-Process "$portable\orbit.exe" -PassThru
+Start-Sleep 5
+Check (-not $app.HasExited) 'o Orbit portatil abre e continua aberto'
+Start-Updater 'update_portable.cmd' "$portable\orbit.exe" $download
+Start-Sleep 3
+Check ((Get-Item "$portable\orbit.exe").Length -eq $oldSize) 'espera o Orbit fechar antes de trocar'
+$app.Kill()
+Wait-For { (Get-Item "$portable\orbit.exe" -ErrorAction Ignore).Length -eq $oldSize + 1 } 60 'troca o executavel'
+Wait-For { Get-Orbit $portable } 30 'reabre o Orbit depois de atualizar'
+Wait-For { -not (Test-Path $download) } 20 'apaga o arquivo baixado'
+Check (-not (Test-Path "$portable\orbit.exe.old")) 'nao deixa o executavel antigo'
+Get-Orbit $portable | Stop-Process -Force
 
 Remove-Item $url -Recurse -Force
 Remove-Item $settings -Force

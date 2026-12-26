@@ -9,6 +9,9 @@
 //! - **MCP** ([`mcp`]): `orbit mcp` fala MCP por stdin/stdout com o Claude Code, o Claude
 //!   Desktop ou outro cliente, e repassa cada ferramenta à API ([`client`]).
 //!
+//! O ouvinte dos hooks do Claude Code ([`hooks`]) é à parte: outra porta, outro código, e só
+//! liga quando uma aba do Claude abre.
+//!
 //! As ferramentas são as mesmas nos dois ([`catalog`]). O app decide o que cada uma faz; este
 //! crate cuida de transporte, autenticação, esperas ([`flows`]) e máscara de segredos.
 
@@ -17,6 +20,7 @@ pub mod client;
 pub mod discovery;
 pub mod events;
 pub mod flows;
+pub mod hooks;
 pub mod http;
 pub mod keys;
 pub mod masking;

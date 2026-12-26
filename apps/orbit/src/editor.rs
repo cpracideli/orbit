@@ -58,16 +58,6 @@ pub struct SearchMatch {
     pub len_chars: usize,
 }
 
-/// Maximo de passos de "desfazer substituicao" guardados por arquivo.
-const MAX_REPLACE_UNDO: usize = 20;
-
-/// Buffer e cursor antes de uma substituicao, para `Ctrl+Z` desfazer de uma vez.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReplaceSnapshot {
-    text: String,
-    cursor: (usize, usize),
-}
-
 /// State of an open text file tab in Orbit's built-in editor.
 pub struct EditorDocument {
     pub id: FileId,
@@ -89,8 +79,7 @@ pub struct EditorDocument {
     pub replace_open: bool,
     pub replace_text: String,
     pub replace_input_id: text_input::Id,
-    /// Estados antes de cada substituicao; qualquer outra edicao esvazia a pilha.
-    replace_undo: Vec<ReplaceSnapshot>,
+    history: crate::text_undo::History,
     pub highlight_line: Option<usize>,
     pub status_notice: Option<String>,
     /// Last known vertical scroll offset of the editor viewport (px).
@@ -100,13 +89,25 @@ pub struct EditorDocument {
     /// `Some` quando o buffer é virtual (sem arquivo em disco): título exibido na aba.
     virtual_title: Option<String>,
     dirty: bool,
-    /// Desfazer da última colagem de URL que virou link Markdown.
-    link_paste_undo: Option<crate::markdown_paste::LinkPasteUndo>,
     /// Tamanho e data do arquivo no disco quando foi lido ou salvo pela última vez.
     disk_stamp: Option<DiskStamp>,
-    /// O arquivo mudou fora do Orbit e a pessoa já foi avisada: o próximo salvar
-    /// substitui a versão do disco.
-    overwrite_armed: bool,
+    /// Versão do disco que a pessoa já viu avisada: o próximo salvar a substitui. Se o arquivo
+    /// mudar de novo, a marca é outra e o aviso volta.
+    overwrite_armed: Option<DiskStamp>,
+    /// O arquivo mudou fora do Orbit enquanto era editado aqui, e a pessoa ainda não escolheu.
+    conflict: Option<Conflict>,
+    /// O arquivo foi apagado do disco com a aba aberta.
+    missing: bool,
+}
+
+/// Buffer do editor com todas as linhas de `text`. O `with_text` do iced ignora a ultima
+/// linha quando ela e vazia, e o arquivo perderia uma linha em branco a cada vez que abre.
+pub(crate) fn content_with_text(text: &str) -> text_editor::Content {
+    if text.ends_with('\n') {
+        text_editor::Content::with_text(&format!("{text}\n"))
+    } else {
+        text_editor::Content::with_text(text)
+    }
 }
 
 /// Marca do arquivo no disco para perceber mudanças feitas fora do Orbit (agentes, Git,
@@ -117,6 +118,24 @@ struct DiskStamp {
     modified: Option<std::time::SystemTime>,
 }
 
+/// Aviso de que o arquivo mudou fora do Orbit com edições não salvas aqui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Conflict {
+    stamp: DiskStamp,
+    note: ConflictNote,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConflictNote {
+    New,
+    /// Tentou salvar: o próximo salvar substitui a versão do disco.
+    SaveAgain,
+    /// As duas versões mudaram as mesmas linhas.
+    SameLines,
+    /// O `git` não está instalado ou falhou.
+    NoMerge,
+}
+
 impl DiskStamp {
     fn read(path: &Path) -> Option<Self> {
         let meta = fs::metadata(path).ok()?;
@@ -124,6 +143,18 @@ impl DiskStamp {
             len: meta.len(),
             modified: meta.modified().ok(),
         })
+    }
+}
+
+/// Nome de um arquivo na aba. Toda skill se chama `SKILL.md`: o que a distingue é a pasta.
+fn file_label(path: &Path) -> String {
+    let name = |path: &Path| path.file_name()?.to_str().map(str::to_string);
+    let Some(file) = name(path).filter(|n| !n.is_empty()) else {
+        return tr("arquivo").to_string();
+    };
+    match path.parent().and_then(name) {
+        Some(folder) if file == "SKILL.md" => format!("{folder}/{file}"),
+        _ => file,
     }
 }
 
@@ -197,7 +228,7 @@ impl EditorDocument {
         };
         let stripped = normalized.strip_suffix('\n').unwrap_or(&normalized);
 
-        let content = text_editor::Content::with_text(stripped);
+        let content = content_with_text(stripped);
         let (syntax_token, language_label) = detect_syntax(&path);
 
         let mut doc = Self {
@@ -219,16 +250,17 @@ impl EditorDocument {
             replace_open: false,
             replace_text: String::new(),
             replace_input_id: text_input::Id::unique(),
-            replace_undo: Vec::new(),
+            history: Default::default(),
             highlight_line: None,
             status_notice: None,
             viewport_y: 0.0,
             viewport_h: 0.0,
             virtual_title: None,
             dirty: false,
-            link_paste_undo: None,
             disk_stamp: None,
-            overwrite_armed: false,
+            overwrite_armed: None,
+            conflict: None,
+            missing: false,
         };
         doc.saved_text = doc.serialize_text();
         doc
@@ -268,7 +300,8 @@ impl EditorDocument {
             self.language_label = label;
         }
         self.disk_stamp = DiskStamp::read(&path);
-        self.overwrite_armed = false;
+        self.overwrite_armed = None;
+        self.conflict = None;
         self.path = path;
         self.virtual_title = None;
         self.saved_text = serialized;
@@ -277,16 +310,17 @@ impl EditorDocument {
         Ok(())
     }
 
+    /// O arquivo mudou de nome ou de pasta; o texto e o que falta salvar continuam aqui.
+    pub fn renamed_to(&mut self, path: PathBuf) {
+        self.color_as(&path);
+        self.path = path;
+    }
+
     pub fn file_name(&self) -> String {
         if let Some(title) = &self.virtual_title {
             return title.clone();
         }
-        self.path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or(tr("arquivo"))
-            .to_string()
+        file_label(&self.path)
     }
 
     pub fn display_path(&self, workspace_root: Option<&Path>) -> String {
@@ -325,7 +359,7 @@ impl EditorDocument {
             out.push_str(&line);
             count += 1;
         }
-        if self.trailing_newline && (count > 1 || !out.is_empty()) && !out.ends_with('\n') {
+        if self.trailing_newline && (count > 1 || !out.is_empty()) {
             out.push_str(sep);
         }
         out
@@ -339,7 +373,6 @@ impl EditorDocument {
         let mut rest = other;
         let mut count = 0usize;
         let mut first_empty = true;
-        let mut last_empty = true;
         for (idx, line) in self.content.lines().enumerate() {
             let line: &str = &line;
             if idx > 0 {
@@ -355,12 +388,10 @@ impl EditorDocument {
             if idx == 0 {
                 first_empty = line.is_empty();
             }
-            last_empty = line.is_empty();
             count += 1;
         }
         let out_empty = count == 0 || (count == 1 && first_empty);
-        let ends_with_newline = count > 1 && last_empty;
-        if self.trailing_newline && (count > 1 || !out_empty) && !ends_with_newline {
+        if self.trailing_newline && (count > 1 || !out_empty) {
             match rest.strip_prefix(sep) {
                 Some(after) => rest = after,
                 None => return false,
@@ -372,10 +403,8 @@ impl EditorDocument {
     /// Apply a `text_editor::Action`, keeping dirty state and search matches synchronized.
     pub fn perform(&mut self, action: text_editor::Action) {
         let is_edit = action.is_edit();
-        self.content.perform(action);
+        self.history.perform(&mut self.content, action);
         if is_edit {
-            self.replace_undo.clear();
-            self.link_paste_undo = None;
             self.after_edit();
         }
     }
@@ -383,21 +412,51 @@ impl EditorDocument {
     /// Cola `clipboard`; em Markdown, sobre uma seleção, uma URL vira `[texto](url)`.
     pub fn paste_text(&mut self, clipboard: &str) {
         let markdown = crate::markdown_paste::is_markdown_path(&self.path);
-        self.replace_undo.clear();
-        self.link_paste_undo = crate::markdown_paste::paste(&mut self.content, clipboard, markdown);
+        crate::markdown_paste::paste(&mut self.history, &mut self.content, clipboard, markdown);
         self.after_edit();
     }
 
-    /// Desfaz a colagem de link logo anterior. `false` quando não há o que desfazer.
-    pub fn undo_link_paste(&mut self) -> bool {
-        let Some(undo) = self.link_paste_undo.take() else {
-            return false;
-        };
-        if !crate::markdown_paste::undo(&mut self.content, &undo) {
-            return false;
+    /// Desfaz a última edição (escrita, colagem ou substituição). `false` sem nada a desfazer.
+    pub fn undo(&mut self) -> bool {
+        let done = self.history.undo(&mut self.content);
+        if done {
+            self.after_edit();
         }
-        self.after_edit();
-        true
+        done
+    }
+
+    /// Refaz a última edição desfeita.
+    pub fn redo(&mut self) -> bool {
+        let done = self.history.redo(&mut self.content);
+        if done {
+            self.after_edit();
+        }
+        done
+    }
+
+    /// `PageUp` e `PageDown`: anda uma tela. O editor fica dentro de uma rolagem e tem a
+    /// altura do arquivo, então a página do iced ia direto para uma das pontas.
+    pub fn move_page(&mut self, down: bool, select: bool, line_height_px: f32) {
+        let height = if self.viewport_h > 0.0 {
+            self.viewport_h
+        } else {
+            400.0
+        };
+        let motion = if down {
+            text_editor::Motion::Down
+        } else {
+            text_editor::Motion::Up
+        };
+        for _ in 0..((height / line_height_px) as usize)
+            .saturating_sub(1)
+            .max(1)
+        {
+            self.content.perform(if select {
+                text_editor::Action::Select(motion)
+            } else {
+                text_editor::Action::Move(motion)
+            });
+        }
     }
 
     fn after_edit(&mut self) {
@@ -413,10 +472,16 @@ impl EditorDocument {
         if self.is_virtual() {
             return Err(tr("Buffer virtual: use Salvar como").to_string());
         }
-        if !self.overwrite_armed && self.changed_on_disk() {
+        let now = DiskStamp::read(&self.path);
+        if (self.overwrite_armed.is_none() || self.overwrite_armed != now) && self.changed_on_disk()
+        {
             // Um agente, o Git ou outro editor gravou o arquivo depois que ele foi aberto:
             // salvar agora apagaria essas mudanças sem aviso. O segundo salvar confirma.
-            self.overwrite_armed = true;
+            self.overwrite_armed = now;
+            self.conflict = now.map(|stamp| Conflict {
+                stamp,
+                note: ConflictNote::SaveAgain,
+            });
             let message = trf(
                 "{name} mudou fora do Orbit depois de aberto. Salve de novo para substituir a versão do disco.",
                 &[("name", &self.file_name())],
@@ -425,6 +490,12 @@ impl EditorDocument {
             return Err(message);
         }
         let serialized = self.serialize_text();
+        if self.missing {
+            // A pasta pode ter sido apagada junto; sem ela, o texto não teria onde ficar.
+            if let Some(parent) = self.path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
         fs::write(&self.path, serialized.as_bytes()).map_err(|err| {
             trf(
                 "Erro ao salvar {path}: {err}",
@@ -434,7 +505,9 @@ impl EditorDocument {
         self.saved_text = serialized;
         self.dirty = false;
         self.disk_stamp = DiskStamp::read(&self.path);
-        self.overwrite_armed = false;
+        self.overwrite_armed = None;
+        self.conflict = None;
+        self.missing = false;
         // The status bar already shows a "Salvo" state badge; keep notices for other messages.
         self.status_notice = None;
         Ok(())
@@ -462,15 +535,142 @@ impl EditorDocument {
         }
     }
 
+    /// Confere se o arquivo com edições não salvas mudou no disco. `true` quando o aviso é novo.
+    pub fn check_conflict(&mut self) -> bool {
+        let Some(known) = self.disk_stamp.filter(|_| self.is_dirty()) else {
+            self.conflict = None;
+            return false;
+        };
+        self.missing = matches!(self.path.try_exists(), Ok(false));
+        let Some(now) = DiskStamp::read(&self.path) else {
+            return false;
+        };
+        if now == known {
+            self.conflict = None;
+            return false;
+        }
+        if self.overwrite_armed == Some(now) || self.conflict.is_some_and(|c| c.stamp == now) {
+            return false;
+        }
+        let Ok(disk) = Self::from_file(self.path.clone()) else {
+            // Binário, grande demais ou ilegível agora: quem salvar ainda recebe o aviso.
+            return false;
+        };
+        if disk.saved_text == self.saved_text {
+            self.disk_stamp = Some(now);
+            self.conflict = None;
+            return false;
+        }
+        if self.text_equals(&disk.saved_text) {
+            // Quem mudou o arquivo escreveu o mesmo que está aqui.
+            self.saved_text = disk.saved_text;
+            self.disk_stamp = Some(now);
+            self.dirty = false;
+            self.conflict = None;
+            return false;
+        }
+        self.conflict = Some(Conflict {
+            stamp: now,
+            note: ConflictNote::New,
+        });
+        true
+    }
+
+    /// O que dizer embaixo do aviso de arquivo mudado; `None` sem aviso.
+    pub fn conflict_note(&self) -> Option<&'static str> {
+        Some(match self.conflict?.note {
+            ConflictNote::New => tr("Nada foi perdido. Escolha com qual versão continuar."),
+            ConflictNote::SaveAgain => tr("Salve de novo para substituir a versão do disco."),
+            ConflictNote::SameLines => {
+                tr("As duas versões mudaram as mesmas linhas. Escolha uma delas.")
+            }
+            ConflictNote::NoMerge => {
+                tr("Não foi possível juntar as duas agora. Escolha uma delas.")
+            }
+        })
+    }
+
+    /// Continua com o texto daqui: salvar substitui a versão do disco que foi avisada.
+    pub fn keep_mine(&mut self) {
+        if let Some(conflict) = self.conflict.take() {
+            self.overwrite_armed = Some(conflict.stamp);
+            self.status_notice = None;
+        }
+    }
+
+    /// Troca o texto pelo do disco. `Ctrl+Z` traz o daqui de volta.
+    pub fn use_disk(&mut self, line_height_px: f32) {
+        if let Ok(disk) = Self::from_file(self.path.clone()) {
+            let text = disk.buffer_text();
+            self.adopt_disk(disk, &text, line_height_px);
+        }
+    }
+
+    /// Junta as mudanças daqui com as do disco, quando são em linhas diferentes.
+    pub fn merge_disk(&mut self, line_height_px: f32) {
+        let Ok(disk) = Self::from_file(self.path.clone()) else {
+            return;
+        };
+        let base = Self::from_raw(PathBuf::new(), &self.saved_text).buffer_text();
+        match crate::disk_merge::merge(&base, &self.buffer_text(), &disk.buffer_text()) {
+            Ok(Some(text)) => {
+                self.adopt_disk(disk, &text, line_height_px);
+                self.status_notice =
+                    Some(tr("As duas versões foram juntadas. Confira e salve.").to_string());
+            }
+            failed => {
+                let note = if failed.is_ok() {
+                    ConflictNote::SameLines
+                } else {
+                    ConflictNote::NoMerge
+                };
+                if let Some(conflict) = self.conflict.as_mut() {
+                    conflict.note = note;
+                }
+            }
+        }
+    }
+
+    /// `disk` passa a ser a versão salva, com `text` no editor, num passo que dá para desfazer.
+    fn adopt_disk(&mut self, disk: Self, text: &str, line_height_px: f32) {
+        let mine = self.buffer_text();
+        let cursor = self.cursor_position();
+        let viewport_y = self.viewport_y;
+        self.line_ending = disk.line_ending;
+        self.trailing_newline = disk.trailing_newline;
+        self.saved_text = disk.saved_text;
+        self.disk_stamp = disk.disk_stamp;
+        self.overwrite_armed = None;
+        self.conflict = None;
+        self.status_notice = None;
+        self.history.record_whole(&mine, text);
+        self.set_buffer(text, cursor, line_height_px);
+        self.highlight_line = None;
+        self.viewport_y = viewport_y;
+    }
+
+    /// Cores e linguagem de `path`, para um texto que não é um arquivo.
+    pub fn color_as(&mut self, path: &Path) {
+        let (token, label) = detect_syntax(path);
+        self.syntax_token = token.to_string();
+        self.language_label = label;
+    }
+
+    /// O arquivo da aba não está mais no disco; salvar cria de novo.
+    pub fn is_missing(&self) -> bool {
+        self.missing
+    }
+
     /// Recarrega o arquivo quando ele mudou fora do Orbit e a aba não tem alterações
     /// próprias. Devolve `true` quando o texto do buffer mudou.
     pub fn reload_if_changed_on_disk(&mut self, line_height_px: f32) -> bool {
-        if self.is_virtual() || self.dirty {
-            return false;
-        }
-        let Some(known) = self.disk_stamp else {
+        let Some(known) = self.disk_stamp.filter(|_| !self.is_virtual()) else {
             return false;
         };
+        self.missing = matches!(self.path.try_exists(), Ok(false));
+        if self.dirty {
+            return false;
+        }
         let Some(now) = DiskStamp::read(&self.path) else {
             return false;
         };
@@ -484,7 +684,8 @@ impl EditorDocument {
             return false;
         };
         self.disk_stamp = fresh.disk_stamp;
-        self.overwrite_armed = false;
+        self.overwrite_armed = None;
+        self.conflict = None;
         if fresh.saved_text == self.saved_text {
             return false;
         }
@@ -494,8 +695,7 @@ impl EditorDocument {
         self.line_ending = fresh.line_ending;
         self.trailing_newline = fresh.trailing_newline;
         self.saved_text = fresh.saved_text;
-        self.replace_undo.clear();
-        self.link_paste_undo = None;
+        self.history.clear();
         self.set_buffer(&text, cursor, line_height_px);
         self.highlight_line = None;
         self.viewport_y = viewport_y;
@@ -584,7 +784,9 @@ impl EditorDocument {
             }
         }
 
-        scroll_offset_for_line(target_line, line_height_px)
+        let offset = scroll_offset_for_line(target_line, line_height_px);
+        self.viewport_y = offset.y;
+        offset
     }
 
     /// Focus the current match (if any) without advancing the index.
@@ -666,18 +868,6 @@ impl EditorDocument {
             .join("\n")
     }
 
-    fn push_replace_undo(&mut self) {
-        self.link_paste_undo = None;
-        let snapshot = ReplaceSnapshot {
-            text: self.buffer_text(),
-            cursor: self.cursor_position(),
-        };
-        self.replace_undo.push(snapshot);
-        if self.replace_undo.len() > MAX_REPLACE_UNDO {
-            self.replace_undo.remove(0);
-        }
-    }
-
     /// Troca o buffer inteiro, poe o cursor em `cursor` e atualiza alterado e ocorrencias.
     fn set_buffer(
         &mut self,
@@ -685,7 +875,7 @@ impl EditorDocument {
         cursor: (usize, usize),
         line_height_px: f32,
     ) -> scrollable::AbsoluteOffset {
-        self.content = text_editor::Content::with_text(text);
+        self.content = content_with_text(text);
         self.dirty = !self.text_equals(&self.saved_text);
         let (line, col) = clamp_cursor(text, cursor);
         let offset = self.goto_line_and_col(line + 1, Some(col + 1), 0, line_height_px);
@@ -699,10 +889,10 @@ impl EditorDocument {
     pub fn replace_current(&mut self, line_height_px: f32) -> Option<scrollable::AbsoluteOffset> {
         let idx = self.find_current?;
         let m = *self.find_matches.get(idx)?;
-        self.push_replace_undo();
         let text = self.buffer_text();
         let lines: Vec<&str> = text.split('\n').collect();
         let replaced = replace_matches(&lines, &[m], &self.replace_text).join("\n");
+        self.history.record_whole(&text, &replaced);
         let after_col = m.col_char + self.replace_text.chars().count();
         let offset = self.set_buffer(&replaced, (m.line, after_col), line_height_px);
         self.status_notice = None;
@@ -721,22 +911,14 @@ impl EditorDocument {
         if count == 0 {
             return 0;
         }
-        self.push_replace_undo();
         let cursor = self.cursor_position();
         let text = self.buffer_text();
         let lines: Vec<&str> = text.split('\n').collect();
         let replaced = replace_matches(&lines, &self.find_matches, &self.replace_text).join("\n");
+        self.history.record_whole(&text, &replaced);
         self.set_buffer(&replaced, cursor, line_height_px);
         self.status_notice = Some(replacement_count_label(count));
         count
-    }
-
-    /// Volta o buffer para antes da ultima substituicao, se nada foi editado depois dela.
-    pub fn undo_replace(&mut self, line_height_px: f32) -> Option<scrollable::AbsoluteOffset> {
-        let snapshot = self.replace_undo.pop()?;
-        let offset = self.set_buffer(&snapshot.text, snapshot.cursor, line_height_px);
-        self.status_notice = Some(tr("Substituição desfeita").to_string());
-        Some(offset)
     }
 
     /// Unique sorted 0-based line indices that contain at least one search match.
@@ -1127,7 +1309,21 @@ pub struct LineNumberGutter {
     pub line_height: f32,
     pub padding_top: f32,
     pub padding_bottom: f32,
+    /// Só estas linhas são desenhadas; o resto está fora da tela.
+    pub visible: std::ops::Range<usize>,
     pub tokens: ThemeTokens,
+}
+
+/// Linhas à mostra num editor rolado até `viewport_y`, com folga de uma tela para cada lado: a
+/// rolagem do iced chega aqui um quadro depois.
+pub fn visible_lines(
+    viewport_y: f32,
+    height: f32,
+    line_height: f32,
+    padding_top: f32,
+) -> std::ops::Range<usize> {
+    let line_at = |y: f32| ((y - padding_top) / line_height.max(1.0)).max(0.0) as usize;
+    line_at(viewport_y - height)..line_at(viewport_y + height * 2.0) + 1
 }
 
 impl LineNumberGutter {
@@ -1161,7 +1357,7 @@ impl<Message> canvas::Program<Message> for LineNumberGutter {
         let t = self.tokens;
 
         let lines = self.line_count.max(1);
-        for line_idx in 0..lines {
+        for line_idx in self.visible.start..self.visible.end.min(lines) {
             let y = self.padding_top + (line_idx as f32) * self.line_height;
             if y > bounds.height {
                 break;
@@ -1198,15 +1394,11 @@ impl<Message> canvas::Program<Message> for LineNumberGutter {
                 frame.fill(&CanvasPath::circle(Point::new(5.5, dot_y), 2.3), t.warning);
             }
 
-            let (num_color, num_font) = match mark {
-                LineMark::None => (t.fg4, self.font),
-                LineMark::Cursor | LineMark::Match => (
-                    t.text_secondary,
-                    Font {
-                        weight: iced::font::Weight::Medium,
-                        ..self.font
-                    },
-                ),
+            // So a cor destaca a linha do cursor: o JetBrains Mono do Orbit nao tem peso medio,
+            // e no Windows o numero saia numa fonte de simbolos.
+            let num_color = match mark {
+                LineMark::None => t.fg4,
+                LineMark::Cursor | LineMark::Match => t.text_secondary,
             };
 
             frame.fill_text(CanvasText {
@@ -1215,7 +1407,7 @@ impl<Message> canvas::Program<Message> for LineNumberGutter {
                 color: num_color,
                 size: iced::Pixels((self.font_size - 1.0).max(10.0)),
                 line_height: LineHeight::Absolute(iced::Pixels(self.line_height)),
-                font: num_font,
+                font: self.font,
                 horizontal_alignment: alignment::Horizontal::Right,
                 vertical_alignment: alignment::Vertical::Center,
                 shaping: Shaping::Basic,
@@ -1551,6 +1743,17 @@ pub async fn pick_open_file(start_dir: Option<PathBuf>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_skill_tab_shows_which_skill_it_is() {
+        for (path, label) in [
+            ("/casa/.claude/skills/deploy/SKILL.md", "deploy/SKILL.md"),
+            ("/casa/loja/README.md", "README.md"),
+            ("SKILL.md", "SKILL.md"),
+        ] {
+            assert_eq!(super::file_label(std::path::Path::new(path)), label);
+        }
+    }
+
+    #[test]
     fn virtual_syntax_inference() {
         use super::infer_virtual_syntax;
         assert_eq!(infer_virtual_syntax("{\"a\": 1}\n").1, "JSON");
@@ -1602,6 +1805,29 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    #[test]
+    fn blank_lines_at_the_end_survive_open_and_save() {
+        for raw in [
+            "a\n",
+            "a\n\n",
+            "a\n\n\n",
+            "a\r\n\r\n",
+            "\na\n",
+            "a",
+            "a\n b",
+        ] {
+            let doc = EditorDocument::from_raw(PathBuf::from("t.txt"), raw);
+            assert_eq!(doc.serialize_text(), raw);
+        }
+        // Substituir refaz o buffer, e a linha em branco do fim continua la.
+        let mut doc = EditorDocument::from_raw(PathBuf::from("t.txt"), "foo\n\n");
+        doc.open_find();
+        doc.set_find_query("foo".into());
+        doc.set_replace_text("bar".into());
+        assert_eq!(doc.replace_all(18.0), 1);
+        assert_eq!(doc.serialize_text(), "bar\n\n");
     }
 
     #[test]
@@ -1744,6 +1970,12 @@ mod tests {
     }
 
     #[test]
+    fn only_lines_near_the_screen_get_a_number() {
+        assert_eq!(visible_lines(0.0, 800.0, 20.0, 10.0), 0..80);
+        assert_eq!(visible_lines(10_010.0, 800.0, 20.0, 10.0), 460..581);
+    }
+
+    #[test]
     fn clean_tab_reloads_when_file_changes_on_disk_and_dirty_tab_waits() {
         let dir = temp_dir("disk-reload");
         let file = dir.join("main.py");
@@ -1766,6 +1998,13 @@ mod tests {
         assert!(!doc.reload_if_changed_on_disk(18.0));
         assert!(doc.is_dirty());
         assert!(doc.serialize_text().starts_with('#'));
+
+        // Apagado com a aba aberta: avisa, e salvar cria de novo.
+        fs::remove_file(&file).unwrap();
+        assert!(!doc.reload_if_changed_on_disk(18.0));
+        assert!(doc.is_missing());
+        doc.save().expect("save file");
+        assert!(!doc.is_missing() && file.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1870,11 +2109,11 @@ mod tests {
         assert!(doc.serialize_text().starts_with("total 0 = total\n"));
         assert!(doc.find_matches.is_empty());
 
-        assert!(doc.undo_replace(18.0).is_some());
+        assert!(doc.undo());
         assert_eq!(doc.serialize_text(), text);
         assert!(!doc.is_dirty());
         assert_eq!(doc.find_matches.len(), 40);
-        assert!(doc.undo_replace(18.0).is_none());
+        assert!(!doc.undo());
     }
 
     #[test]
@@ -1894,60 +2133,118 @@ mod tests {
         doc.replace_current(18.0);
         assert_eq!(doc.serialize_text(), "Foo bar\nbar\n");
         // Cada substituicao avulsa e um passo; dois desfazer voltam ao original.
-        doc.undo_replace(18.0);
-        doc.undo_replace(18.0);
+        doc.undo();
+        doc.undo();
         assert_eq!(doc.serialize_text(), "Foo foo\nfoo\n");
     }
 
     #[test]
-    fn typing_after_a_replace_drops_its_undo() {
+    fn undo_goes_back_through_typing_replace_and_paste() {
         use super::EditorDocument;
-        use iced::widget::text_editor::{Action, Edit};
-        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.txt"), "a a\n");
+        use iced::widget::text_editor::{Action, Edit, Motion};
+        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.md"), "docs aqui\n");
+        for _ in 0..4 {
+            doc.perform(Action::Select(Motion::Right));
+        }
+        doc.paste_text("https://x.io");
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
         doc.open_find();
-        doc.set_find_query("a".to_string());
-        doc.set_replace_text("b".to_string());
-        assert_eq!(doc.replace_all(18.0), 2);
-        doc.perform(Action::Edit(Edit::Insert('x')));
-        assert!(doc.undo_replace(18.0).is_none());
-        assert!(doc.serialize_text().contains('x'));
+        doc.set_find_query("aqui".to_string());
+        doc.set_replace_text("ali".to_string());
+        assert_eq!(doc.replace_all(18.0), 1);
+        doc.perform(Action::Move(Motion::DocumentEnd));
+        doc.perform(Action::Edit(Edit::Insert('!')));
+        assert!(doc.serialize_text().contains('!'));
+
+        assert!(doc.undo());
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) ali\n");
+        assert!(doc.undo());
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
+        assert!(doc.is_dirty());
+        assert!(doc.undo());
+        assert_eq!(doc.serialize_text(), "docs aqui\n");
+        assert!(!doc.is_dirty() && !doc.undo());
+        assert!(doc.redo() && doc.is_dirty());
+        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
     }
 
     #[test]
-    fn link_paste_and_replace_drop_each_others_undo() {
+    fn a_file_changed_elsewhere_while_edited_warns_and_loses_nothing() {
         use super::EditorDocument;
-        use iced::widget::text_editor::{Action, Motion};
-        let select_first_word = |doc: &mut EditorDocument| {
-            doc.content.perform(Action::Move(Motion::DocumentStart));
-            for _ in 0..4 {
-                doc.content.perform(Action::Select(Motion::Right));
-            }
+        use iced::widget::text_editor::{Action, Edit, Motion};
+        let dir = std::env::temp_dir().join(format!("orbit-conflito-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        let open = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            let mut doc = EditorDocument::from_file(path.clone()).unwrap();
+            doc.perform(Action::Edit(Edit::Insert('X')));
+            doc
         };
 
-        // Substituir depois de colar um link: o Ctrl+Z volta a substituicao, nao a colagem.
-        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.md"), "docs aqui\n");
-        select_first_word(&mut doc);
-        doc.paste_text("https://x.io");
-        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
-        doc.open_find();
-        doc.set_find_query("aqui".to_string());
-        doc.set_replace_text("ali".to_string());
-        assert_eq!(doc.replace_all(18.0), 1);
-        assert!(!doc.undo_link_paste());
-        assert!(doc.undo_replace(18.0).is_some());
-        assert_eq!(doc.serialize_text(), "[docs](https://x.io) aqui\n");
+        // Mudanças em linhas diferentes se juntam; salvar já não pergunta nada.
+        let mut doc = open("um\ndois\ntres\nquatro\n");
+        assert!(!doc.check_conflict());
+        std::fs::write(&path, "um\ndois\ntres\nquatro\ncinco\n").unwrap();
+        assert!(doc.check_conflict());
+        assert!(!doc.check_conflict(), "o aviso só é novo uma vez");
+        doc.merge_disk(18.0);
+        assert!(doc.conflict_note().is_none() && doc.is_dirty());
+        assert_eq!(doc.serialize_text(), "Xum\ndois\ntres\nquatro\ncinco\n");
+        doc.save().unwrap();
 
-        // Colar um link depois de substituir: o Ctrl+Z volta a colagem, nao a substituicao.
-        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.md"), "docs aqui\n");
-        doc.open_find();
-        doc.set_find_query("aqui".to_string());
-        doc.set_replace_text("ali".to_string());
-        assert_eq!(doc.replace_all(18.0), 1);
-        select_first_word(&mut doc);
-        doc.paste_text("https://x.io");
-        assert!(doc.undo_replace(18.0).is_none());
-        assert!(doc.undo_link_paste());
-        assert_eq!(doc.serialize_text(), "docs ali\n");
+        // Na mesma linha, não junta e diz por quê. Usar a do disco dá para desfazer.
+        let mut doc = open("um\ndois\n");
+        std::fs::write(&path, "outro\ndois\n").unwrap();
+        assert!(doc.check_conflict());
+        doc.merge_disk(18.0);
+        assert!(doc.conflict_note().is_some());
+        assert_eq!(doc.serialize_text(), "Xum\ndois\n");
+        doc.use_disk(18.0);
+        assert_eq!(doc.serialize_text(), "outro\ndois\n");
+        assert!(!doc.is_dirty() && doc.conflict_note().is_none());
+        assert!(doc.undo() && doc.is_dirty());
+        assert_eq!(doc.serialize_text(), "Xum\ndois\n");
+
+        // Ficar com a minha vale para a versão avisada; se o arquivo muda de novo, avisa.
+        let mut doc = open("um\n");
+        std::fs::write(&path, "agente\n").unwrap();
+        assert!(doc.check_conflict());
+        doc.keep_mine();
+        assert!(!doc.check_conflict());
+        std::fs::write(&path, "agente de novo\n").unwrap();
+        assert!(doc.check_conflict());
+        assert!(doc.save().is_err(), "a versão nova ainda não foi avisada");
+        doc.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Xum\n");
+
+        // O agente escreveu o mesmo que está aqui: nada a escolher.
+        let mut doc = open("um\n");
+        std::fs::write(&path, "Xum\n").unwrap();
+        assert!(!doc.check_conflict() && !doc.is_dirty());
+
+        // A pasta foi apagada: salvar cria de novo.
+        doc.perform(Action::Move(Motion::DocumentEnd));
+        doc.perform(Action::Edit(Edit::Insert('!')));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!doc.check_conflict() && doc.is_missing());
+        doc.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Xum!\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_page_is_one_screen_and_not_the_whole_file() {
+        use super::EditorDocument;
+        let text: String = (0..200).map(|i| format!("{i}\n")).collect();
+        let mut doc = EditorDocument::from_raw(std::path::PathBuf::from("a.txt"), &text);
+        doc.viewport_h = 400.0;
+        doc.move_page(true, false, 20.0);
+        doc.move_page(true, true, 20.0);
+        assert_eq!(doc.cursor_position().0, 38);
+        assert_eq!(doc.content.selection().map(|s| s.lines().count()), Some(19));
+        doc.move_page(false, true, 20.0);
+        assert_eq!(doc.cursor_position().0, 19);
     }
 
     #[test]

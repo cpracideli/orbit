@@ -323,7 +323,7 @@ pub enum PtyEvent {
 pub struct LocalPtySession {
     shell_name: String,
     pid: Option<u32>,
-    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     rx: Mutex<Receiver<PtyEvent>>,
@@ -369,6 +369,8 @@ impl LocalPtySession {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        // Marca os processos abertos pelo Orbit, com ou sem integração de shell.
+        cmd.env("ORBIT_SESSION", "1");
         if config.shell_integration {
             for (key, val) in pager_env_defaults(|k| std::env::var_os(k), less_on_path()) {
                 cmd.env(key, val);
@@ -408,6 +410,25 @@ impl LocalPtySession {
         let closed_for_thread = Arc::clone(&closed);
         let reader_finished = Arc::new(AtomicBool::new(false));
         let finished_for_thread = Arc::clone(&reader_finished);
+        let master = Arc::new(Mutex::new(Some(pair.master)));
+
+        // No Windows a saida do ConPTY so termina quando o pseudoconsole fecha, e nao quando o
+        // shell sai: sem isto, `exit` deixava uma aba morta, sem aviso. Outra thread espera o
+        // processo e fecha o pseudoconsole; o leitor recebe o fim logo depois.
+        #[cfg(windows)]
+        let reaper = {
+            let master = Arc::clone(&master);
+            thread::Builder::new()
+                .name("orbit-pty-reaper".to_string())
+                .spawn(move || {
+                    let _ = child.wait();
+                    // Tempo para o ConPTY escrever a ultima saida do processo.
+                    thread::sleep(std::time::Duration::from_millis(100));
+                    let taken = master.lock().ok().and_then(|mut m| m.take());
+                    drop(taken);
+                })
+                .map_err(|err| PtyError::Stream(err.to_string()))?
+        };
 
         thread::Builder::new()
             .name("orbit-pty-reader".to_string())
@@ -432,6 +453,11 @@ impl LocalPtySession {
                         }
                         Ok(n) => {
                             if closed_for_thread.load(Ordering::SeqCst) {
+                                // Fechar o pseudoconsole do Windows espera alguem ler a saida
+                                // que resta: segue lendo, sem usar, ate ele terminar.
+                                if cfg!(windows) {
+                                    continue;
+                                }
                                 break;
                             }
                             let chunk = &buf[..n];
@@ -462,7 +488,10 @@ impl LocalPtySession {
                 }
 
                 // Always reap the child process so it never lingers as a zombie.
+                #[cfg(not(windows))]
                 let _ = child.wait();
+                #[cfg(windows)]
+                let _ = reaper.join();
                 finished_for_thread.store(true, Ordering::SeqCst);
             })
             .map_err(|err| PtyError::Stream(err.to_string()))?;
@@ -470,7 +499,7 @@ impl LocalPtySession {
         Ok(Self {
             shell_name: config.program,
             pid,
-            master: Mutex::new(Some(pair.master)),
+            master,
             writer: Arc::new(Mutex::new(Some(writer))),
             killer: Mutex::new(Some(killer)),
             rx: Mutex::new(rx),
@@ -956,19 +985,23 @@ mod tests {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let mut saw_exited = false;
-        while std::time::Instant::now() < deadline {
-            if session
-                .drain_events()
-                .iter()
-                .any(|ev| matches!(ev, PtyEvent::Exited))
-            {
-                saw_exited = true;
-                break;
+        let mut output = Vec::new();
+        while std::time::Instant::now() < deadline && !saw_exited {
+            for ev in session.drain_events() {
+                match ev {
+                    PtyEvent::Output(bytes, _) => output.extend(bytes),
+                    PtyEvent::Exited => saw_exited = true,
+                    _ => {}
+                }
             }
             thread::sleep(std::time::Duration::from_millis(25));
         }
 
-        assert!(saw_exited, "expected PtyEvent::Exited after shell exit");
+        assert!(
+            saw_exited,
+            "expected PtyEvent::Exited after shell exit, output: {:?}",
+            String::from_utf8_lossy(&output)
+        );
         while !session.is_reader_finished() && std::time::Instant::now() < deadline {
             thread::sleep(std::time::Duration::from_millis(20));
         }

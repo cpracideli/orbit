@@ -28,7 +28,7 @@ impl OrbitApp {
         .on_press(Message::NewTab);
 
         let header = row![
-            text("ABAS")
+            text(tr("ABAS"))
                 .size(10)
                 .font(tokens.font_semibold())
                 .color(tokens.text_muted),
@@ -47,7 +47,11 @@ impl OrbitApp {
         if let Some(manager) = self.active_tabs() {
             let active_idx = manager.active_index();
             for (idx, tab) in manager.tabs().iter().enumerate() {
-                list = list.push(self.view_vertical_tab(tab, active_idx == Some(idx)));
+                let is_active = active_idx == Some(idx);
+                list = list.push(tab_reveal::mark_tab(
+                    self.view_vertical_tab(tab, is_active),
+                    is_active,
+                ));
             }
         }
 
@@ -55,6 +59,7 @@ impl OrbitApp {
             column![
                 header,
                 scrollable(list)
+                    .id(tab_reveal::strip_id())
                     .height(Length::Fill)
                     .style(theme::subtle_scrollbar),
             ]

@@ -46,7 +46,7 @@ pub struct NotesPanel {
     editing: bool,
     pub editor_content: text_editor::Content,
     /// Desfazer da última colagem de URL que virou link Markdown.
-    link_paste_undo: Option<crate::markdown_paste::LinkPasteUndo>,
+    history: crate::text_undo::History,
     editor_dirty: bool,
     pub creating_note: bool,
     pub new_note_input: String,
@@ -72,7 +72,7 @@ impl NotesPanel {
             segments: Vec::new(),
             editing: false,
             editor_content: text_editor::Content::new(),
-            link_paste_undo: None,
+            history: Default::default(),
             editor_dirty: false,
             creating_note: false,
             new_note_input: String::new(),
@@ -249,6 +249,7 @@ impl NotesPanel {
         self.segments.clear();
         self.editing = false;
         self.editor_content = text_editor::Content::new();
+        self.history.clear();
         self.editor_dirty = false;
     }
 
@@ -266,6 +267,7 @@ impl NotesPanel {
         self.active_content = content;
         self.rebuild_markdown_preview();
         self.editor_content = text_editor::Content::with_text(&self.active_content);
+        self.history.clear();
         self.editor_dirty = false;
         self.editing = false;
         self.error = None;
@@ -307,6 +309,7 @@ impl NotesPanel {
         }
         if editing && !self.editing {
             self.editor_content = text_editor::Content::with_text(&self.active_content);
+            self.history.clear();
             self.editor_dirty = false;
         }
         self.editing = editing;
@@ -314,30 +317,28 @@ impl NotesPanel {
 
     pub fn apply_editor_action(&mut self, action: text_editor::Action) {
         let is_edit = action.is_edit();
-        self.editor_content.perform(action);
+        self.history.perform(&mut self.editor_content, action);
         if is_edit {
-            self.link_paste_undo = None;
             self.mark_edited();
         }
     }
 
     /// Cola no editor da nota; sobre uma seleção, uma URL vira `[texto](url)`.
     pub fn paste_text(&mut self, clipboard: &str) {
-        self.link_paste_undo =
-            crate::markdown_paste::paste(&mut self.editor_content, clipboard, true);
+        crate::markdown_paste::paste(&mut self.history, &mut self.editor_content, clipboard, true);
         self.mark_edited();
     }
 
-    /// Desfaz a colagem de link logo anterior.
-    pub fn undo_link_paste(&mut self) -> bool {
-        let Some(undo) = self.link_paste_undo.take() else {
-            return false;
+    /// Desfaz (ou refaz) a última edição da nota.
+    pub fn undo(&mut self, redo: bool) {
+        let done = if redo {
+            self.history.redo(&mut self.editor_content)
+        } else {
+            self.history.undo(&mut self.editor_content)
         };
-        let undone = crate::markdown_paste::undo(&mut self.editor_content, &undo);
-        if undone {
+        if done {
             self.mark_edited();
         }
-        undone
     }
 
     fn mark_edited(&mut self) {

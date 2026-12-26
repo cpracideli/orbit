@@ -1182,14 +1182,8 @@ pub fn read_note_template(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Create a new Markdown note inside `primary_vault` from a user-entered name or relative path
-/// (e.g. `Arquitetura` or `Ideias/Nova Feature`). Rejects path traversal and absolute paths.
-/// A new note starts from `template` (see [`render_note_template`]) when one is given.
-pub fn create_note_in_vault(
-    primary_vault: &Path,
-    raw_name: &str,
-    template: Option<&str>,
-) -> io::Result<PathBuf> {
+/// Relative `.md` path for a note name typed by the person; rejects paths that leave the vault.
+pub fn note_file_name(raw_name: &str) -> io::Result<PathBuf> {
     let trimmed = raw_name.trim().replace('\\', "/");
     let trimmed = trimmed.trim_matches('/');
     if trimmed.is_empty() {
@@ -1224,7 +1218,18 @@ pub fn create_note_in_vault(
         }
     }
 
-    let full_path = primary_vault.join(rel_path);
+    Ok(PathBuf::from(rel_with_ext))
+}
+
+/// Create a new Markdown note inside `primary_vault` from a user-entered name or relative path
+/// (e.g. `Arquitetura` or `Ideias/Nova Feature`). Rejects path traversal and absolute paths.
+/// A new note starts from `template` (see [`render_note_template`]) when one is given.
+pub fn create_note_in_vault(
+    primary_vault: &Path,
+    raw_name: &str,
+    template: Option<&str>,
+) -> io::Result<PathBuf> {
+    let full_path = primary_vault.join(note_file_name(raw_name)?);
     if let Some(parent) = full_path.parent() {
         fs::create_dir_all(parent)?;
     }

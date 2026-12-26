@@ -76,6 +76,25 @@ impl ClosedStack {
         self.entries.iter().any(|e| e.workspace_id == workspace_id)
     }
 
+    /// Esquece a sessão, que voltou por outro caminho com o mesmo id. Uma aba sem nenhuma
+    /// sessão sai da pilha.
+    pub fn forget_session(&mut self, id: SessionId) {
+        self.entries.retain_mut(|entry| match &mut entry.content {
+            ClosedContent::Tab {
+                sessions, layout, ..
+            } => {
+                let before = sessions.len();
+                sessions.retain(|s| s.session.id != id);
+                if sessions.len() != before {
+                    *layout = None;
+                }
+                !sessions.is_empty()
+            }
+            ClosedContent::Pane { session, .. } => session.session.id != id,
+            ClosedContent::File(_) => true,
+        });
+    }
+
     /// Esquece o que era de um workspace removido.
     pub fn forget_workspace(&mut self, workspace_id: WorkspaceId) {
         self.entries.retain(|e| e.workspace_id != workspace_id);
@@ -394,5 +413,55 @@ mod tests {
             path_of(stack.pop_for(ws).unwrap()),
             PathBuf::from(last.to_string())
         );
+    }
+
+    fn closed(session: &Session) -> ClosedSession {
+        ClosedSession {
+            session: session.clone(),
+            display_mode: DisplayMode::Raw,
+            screen: None,
+        }
+    }
+
+    #[test]
+    fn a_session_resumed_elsewhere_leaves_the_stack() {
+        let mut ws = Workspace::new("Loja", "/work/loja");
+        let ids: Vec<SessionId> = (0..3)
+            .map(|_| ws.add_agent_session(AgentKind::Claude))
+            .collect();
+        let session = |i: usize| closed(ws.sessions.iter().find(|s| s.id == ids[i]).unwrap());
+        let tab = |sessions: Vec<ClosedSession>| ClosedContent::Tab {
+            sessions,
+            layout: None,
+            active_index: 0,
+            fallback_title: "claude".into(),
+            custom_title: None,
+            index: 0,
+        };
+        let mut stack = ClosedStack::default();
+        for content in [
+            tab(vec![session(0)]),
+            tab(vec![session(1), session(2)]),
+            ClosedContent::File("/work/loja/a.rs".into()),
+        ] {
+            stack.push(ClosedEntry {
+                workspace_id: ws.id,
+                content,
+            });
+        }
+        stack.forget_session(ids[0]);
+        assert_eq!(stack.len(), 2);
+        // Uma aba dividida volta só com o outro painel.
+        stack.forget_session(ids[1]);
+        assert_eq!(stack.len(), 2);
+        assert!(matches!(
+            stack.pop_for(ws.id).unwrap().content,
+            ClosedContent::File(_)
+        ));
+        let ClosedContent::Tab { sessions, .. } = stack.pop_for(ws.id).unwrap().content else {
+            panic!("devia ser a aba");
+        };
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session.id, ids[2]);
     }
 }

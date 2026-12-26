@@ -537,6 +537,7 @@ impl ServersState {
             RemoteMessage::AgentStatus {
                 ref session_id,
                 status,
+                ref title,
                 ..
             } => {
                 for session in runtime
@@ -546,6 +547,9 @@ impl ServersState {
                     .filter(|s| &s.id == session_id)
                 {
                     session.status = status;
+                    if let Some(title) = title {
+                        session.title = title.clone();
+                    }
                 }
                 return (Task::none(), Some(Inbound { server_id, message }));
             }
@@ -876,6 +880,7 @@ mod tests {
                 title: "Shell".into(),
                 kind: RemoteSessionKind::Shell,
                 status: RemoteAgentStatus::Idle,
+                finished: false,
             }],
         }];
         let (_, inbound) = state.update(ServersMsg::Worker(
@@ -895,6 +900,8 @@ mod tests {
                 session_id: "s1".into(),
                 status: RemoteAgentStatus::Running,
                 detail: None,
+                title: None,
+                finished: false,
             }),
         ));
         assert!(inbound.is_some());
@@ -1040,6 +1047,7 @@ pub(super) mod e2e {
                 allowed_roots: vec![base.clone()],
                 max_sessions: None,
                 default_shell: Some("/bin/sh".to_string()),
+                resume_queue_after_restart: false,
                 vaults: Vec::new(),
                 workspaces: vec![WorkspaceConfig {
                     name: "demo".to_string(),

@@ -93,12 +93,15 @@ pub struct BuiltinAgentLaunch<'a> {
     pub session_id: SessionId,
     pub kind: AgentKind,
     pub mode: LaunchMode,
+    /// Conversa da CLI a retomar, quando não é o próprio id da aba.
+    pub conversation: Option<&'a str>,
     pub binary_path: PathBuf,
     pub cwd: PathBuf,
     /// Modelo e esforco escolhidos para a aba (`None` quando a sessao nao existe mais).
     pub options: Option<&'a AgentRunOptions>,
     pub claude_defaults: &'a ClaudeDefaults,
-    /// Argumentos da linha de status (Claude Code e Antigravity), montados pelo app.
+    /// Argumentos da linha de status (Claude Code e Antigravity) e dos hooks (Claude Code e
+    /// GitHub Copilot), montados pelo app.
     pub status_line_args: Vec<String>,
     /// Cofres de notas ligados ao projeto e o resumo deles para conversa nova.
     pub vaults: &'a [PathBuf],
@@ -114,8 +117,13 @@ pub struct BuiltinAgentLaunch<'a> {
 /// linha de status, cofres e a pasta do binario no `PATH` (fora do Windows).
 pub fn builtin_agent_spec(launch: BuiltinAgentLaunch<'_>) -> AgentSpec {
     let kind = launch.kind;
-    let mut args =
-        agent_resume::launch_args(kind, launch.session_id, launch.mode, &launch.session_env);
+    let mut args = agent_resume::launch_args(
+        kind,
+        launch.session_id,
+        launch.mode,
+        launch.conversation,
+        &launch.session_env,
+    );
     if let Some(options) = launch.options {
         args.extend(agent_options::option_args(kind, options));
         if kind == AgentKind::Claude {
@@ -201,6 +209,7 @@ mod tests {
             session_id: SessionId::nil(),
             kind,
             mode: LaunchMode::New,
+            conversation: None,
             binary_path: PathBuf::from("/opt/agents/bin/agent"),
             cwd: PathBuf::from("/work"),
             options,
@@ -279,8 +288,13 @@ mod tests {
         l.status_line_args = vec!["--status".to_string()];
         let spec = builtin_agent_spec(l);
 
-        let mut expected =
-            agent_resume::launch_args(AgentKind::Claude, SessionId::nil(), LaunchMode::New, &[]);
+        let mut expected = agent_resume::launch_args(
+            AgentKind::Claude,
+            SessionId::nil(),
+            LaunchMode::New,
+            None,
+            &[],
+        );
         expected.extend(agent_options::option_args(AgentKind::Claude, &options));
         expected.extend(agent_options::claude_default_args(&defaults, &options));
         expected.push("--status".to_string());

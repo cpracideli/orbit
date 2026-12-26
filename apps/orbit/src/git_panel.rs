@@ -12,7 +12,7 @@ use iced::keyboard::Key;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, pick_list, row, scrollable, text,
-    text_editor, text_input, vertical_rule, Column,
+    text_editor, text_input, tooltip, vertical_rule, Column,
 };
 use iced::{alignment, Alignment, Background, Border, Color, Element, Font, Length, Task, Theme};
 use orbit_core::git::{
@@ -21,6 +21,7 @@ use orbit_core::git::{
 };
 use orbit_core::secrets::{StagedSecret, MAX_STAGED_SECRETS};
 
+use crate::diff_comments::{self, DiffComments, OnDiff};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
@@ -421,6 +422,10 @@ pub enum Msg {
     ArmRemove(PathBuf),
     /// Abre uma aba de terminal na pasta; tratado pelo app.
     OpenTerminal(PathBuf),
+    /// Abre a tela com o PR e os testes de cada worktree.
+    Worktrees,
+    /// Comentarios nas linhas do diff; tratado pelo app, que conhece os agentes.
+    Comment(diff_comments::Msg),
     /// Aprova o arquivo em revisao (prepara) e passa para o proximo.
     Approve(Selection),
     /// Primeiro clique em "Descartar": pede confirmacao.
@@ -441,6 +446,10 @@ pub enum Msg {
     ToggleCollapseGenerated,
     /// Abre ou fecha a linha "Testes e gerados" de um grupo.
     ToggleFold(Group),
+    /// Envia as mudanças do escopo atual para revisão pelo agente; tratado pelo app.
+    ReviewChangesWithAgent,
+    /// Pede ao agente para gerar testes cobrindo o diff do escopo atual; tratado pelo app.
+    GenerateTestsForDiff,
 }
 
 #[derive(Debug, Default)]
@@ -639,7 +648,11 @@ impl GitPanel {
                 Task::none()
             }
             // O app abre a aba antes de chegar aqui.
-            Msg::OpenTerminal(_) => Task::none(),
+            Msg::OpenTerminal(_)
+            | Msg::Worktrees
+            | Msg::Comment(_)
+            | Msg::ReviewChangesWithAgent
+            | Msg::GenerateTestsForDiff => Task::none(),
             Msg::StatusLoaded(generation, result) => {
                 if generation != self.status_generation || !self.open {
                     return Task::none();
@@ -909,10 +922,15 @@ impl GitPanel {
                 }
             }
             Msg::DiffLoaded(generation, sel, result) => {
-                if generation != self.diff_generation || self.selected.as_ref() != Some(&sel) {
+                if generation != self.diff_generation {
                     return Task::none();
                 }
+                // Mesmo sem a selecao, a leitura acabou: senao a atualizacao automatica, que
+                // espera por ela, parava ate a pessoa escolher outro arquivo.
                 self.diff_loading = false;
+                if self.selected.as_ref() != Some(&sel) {
+                    return Task::none();
+                }
                 // Evita redesenhar quando nada mudou numa atualizacao automatica.
                 if self.diff.as_ref() != Some(&result) {
                     self.diff = Some(result);
@@ -1111,7 +1129,48 @@ impl GitPanel {
         )
     }
 
-    pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+    /// Aviso no proprio painel, que cobre os avisos da janela.
+    pub fn show_notice(&mut self, text: String, is_error: bool) {
+        self.notice = Some(Notice { text, is_error });
+    }
+
+    /// Raiz do repositorio aberto.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// Lista deduplicada dos arquivos alterados no escopo atualmente selecionado.
+    fn current_scope_files(&self) -> Vec<String> {
+        let Some(Ok(status)) = self.status.as_ref() else {
+            return Vec::new();
+        };
+        let mut files: Vec<String> = if self.scope == Scope::Changes {
+            status.entries.iter().map(|e| e.path.clone()).collect()
+        } else {
+            let scope_files = self.scope_files.as_ref().and_then(|r| r.as_ref().ok());
+            scope_rows(&self.scope, status, scope_files)
+                .into_iter()
+                .map(|r| r.sel.path)
+                .collect()
+        };
+        files.sort();
+        files.dedup();
+        files
+    }
+
+    /// Resumo do escopo ativo (raiz do repo, título do escopo e arquivos alterados).
+    pub fn current_scope_summary(&self) -> Option<(PathBuf, String, Vec<String>)> {
+        let root = self.root.clone()?;
+        let files = self.current_scope_files();
+        Some((root, self.scope.title(), files))
+    }
+
+    pub fn view<'a>(
+        &'a self,
+        comments: &'a DiffComments,
+        tokens: ThemeTokens,
+        mono: Font,
+    ) -> Element<'a, Msg> {
         let header = self.view_header(tokens, mono);
 
         let body: Element<'_, Msg> = match &self.status {
@@ -1132,8 +1191,15 @@ impl GitPanel {
                 container(
                     column![
                         container(self.view_scope_bar(tokens)).padding([0, 16]),
-                        self.view_diff(status, tokens, mono),
+                        container(self.view_diff(status, comments, tokens, mono))
+                            .height(Length::Fill),
                     ]
+                    .push_maybe(comments.view_bar(self.root(), tokens, mono).map(|bar| {
+                        container(bar.map(Msg::Comment)).padding(iced::Padding {
+                            left: 8.0,
+                            ..iced::Padding::ZERO
+                        })
+                    }),)
                     .spacing(12)
                 )
                 .width(Length::Fill)
@@ -1453,7 +1519,17 @@ impl GitPanel {
                     .font(mono)
                     .size(12)
                     .color(tokens.text_muted),
+                iced::widget::horizontal_space(),
+                button(
+                    text(tr("Ver PRs e testes"))
+                        .font(tokens.font_regular())
+                        .size(12)
+                )
+                .padding([3, 10])
+                .style(theme::secondary_button)
+                .on_press(Msg::Worktrees),
             ]
+            .align_y(Alignment::Center)
             .spacing(6),
         );
         for (index, wt) in worktrees.iter().enumerate() {
@@ -1871,6 +1947,51 @@ impl GitPanel {
                 );
             }
         }
+        let has_changes = !self.current_scope_files().is_empty();
+        let agent_btn = |icon: Icon, label: &'static str, tip: &'static str, msg: Msg| {
+            let color = if has_changes {
+                tokens.text_secondary
+            } else {
+                tokens.text_muted
+            };
+            let btn = button(
+                row![
+                    icons::icon(icon, 12.0, color),
+                    text(tr(label))
+                        .font(tokens.font_medium())
+                        .size(11)
+                        .color(color)
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([3, 8])
+            .style(theme::secondary_button)
+            .on_press_maybe(has_changes.then_some(msg));
+            tooltip(
+                btn,
+                container(text(tr(tip)).size(11).font(tokens.font_medium()))
+                    .padding([4, 8])
+                    .style(theme::tooltip_box),
+                tooltip::Position::Bottom,
+            )
+            .gap(4)
+        };
+        bar = bar
+            .push(horizontal_space())
+            .push(agent_btn(
+                Icon::Agent,
+                "Revisar",
+                "Revisar mudanças do escopo atual com agente",
+                Msg::ReviewChangesWithAgent,
+            ))
+            .push(agent_btn(
+                Icon::Check,
+                "Gerar testes",
+                "Gerar testes para o diff atual com agente",
+                Msg::GenerateTestsForDiff,
+            ));
         bar.into()
     }
 
@@ -2138,6 +2259,7 @@ impl GitPanel {
     fn view_diff<'a>(
         &'a self,
         status: &'a RepoStatus,
+        comments: &'a DiffComments,
         tokens: ThemeTokens,
         mono: Font,
     ) -> Element<'a, Msg> {
@@ -2192,7 +2314,12 @@ impl GitPanel {
             Some(Ok(diff)) if diff.is_empty() => {
                 muted_line(tr("Sem diferenças de conteúdo"), tokens).into()
             }
-            Some(Ok(diff)) => view_diff_lines(diff, tokens, mono),
+            Some(Ok(diff)) => view_diff_lines(
+                diff,
+                &comments.on_diff(self.root(), &sel.path, None, diff),
+                tokens,
+                mono,
+            ),
         };
 
         column![
@@ -2209,10 +2336,15 @@ impl GitPanel {
     }
 }
 
-fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> Element<'a, Msg> {
+fn view_diff_lines<'a>(
+    diff: &'a FileDiff,
+    comments: &OnDiff<'a>,
+    tokens: ThemeTokens,
+    mono: Font,
+) -> Element<'a, Msg> {
     let mut col = Column::new().spacing(0);
     let mut shown = 0usize;
-    for line in &diff.lines {
+    for (pos, line) in diff.lines.iter().enumerate() {
         if line.kind == DiffLineKind::Meta {
             continue;
         }
@@ -2241,13 +2373,16 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
             text(n.map(|n| n.to_string()).unwrap_or_default())
                 .font(mono)
                 .size(12)
-                .color(tokens.text_muted)
                 .width(Length::Fixed(40.0))
                 .align_x(alignment::Horizontal::Right)
         };
         let content = row![
-            number(line.old_no),
-            number(line.new_no),
+            comments.numbers(
+                row![number(line.old_no), number(line.new_no)].spacing(6),
+                tokens.text_muted,
+                line,
+                Msg::Comment
+            ),
             text(marker)
                 .font(mono)
                 .size(12)
@@ -2272,6 +2407,7 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
                     ..container::Style::default()
                 }),
         );
+        col = col.push_maybe(comments.below(pos, tokens).map(|e| e.map(Msg::Comment)));
     }
     let rendered = diff
         .lines
@@ -2287,6 +2423,13 @@ fn view_diff_lines<'a>(diff: &'a FileDiff, tokens: ThemeTokens, mono: Font) -> E
             .padding([8, 8]),
         );
     }
+    col = col.push(
+        container(muted_line(
+            tr("Clique no número de uma linha para comentar e mandar ao agente."),
+            tokens,
+        ))
+        .padding([8, 8]),
+    );
     scrollable(col)
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
@@ -2373,7 +2516,10 @@ fn commit_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Bindi
     text_editor::Binding::from_key_press(press)
 }
 
-fn commit_editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+pub(crate) fn commit_editor_style(
+    theme: &Theme,
+    status: text_editor::Status,
+) -> text_editor::Style {
     let t = theme::tokens_from_theme(theme);
     let border = match status {
         text_editor::Status::Focused => t.border_active,
@@ -2684,6 +2830,29 @@ mod tests {
                 side: DiffSide::Staged,
             })
         );
+    }
+
+    #[test]
+    fn a_diff_that_lost_its_selection_does_not_stop_the_refresh() {
+        let mut panel = GitPanel {
+            open: true,
+            root: Some(PathBuf::from("/repo")),
+            status: Some(Ok(sample())),
+            ..GitPanel::default()
+        };
+        let sel = Selection {
+            path: "a.rs".into(),
+            orig_path: None,
+            side: DiffSide::Unstaged,
+        };
+        let _ = panel.update(Msg::Select(sel.clone()));
+        assert!(panel.diff_loading);
+        // A lista ficou vazia antes de o diff chegar.
+        panel.selected = None;
+        let generation = panel.diff_generation;
+        let _ = panel.update(Msg::DiffLoaded(generation, sel, Ok(FileDiff::default())));
+        assert!(!panel.diff_loading);
+        assert!(panel.diff.is_none());
     }
 
     #[test]
@@ -3242,5 +3411,22 @@ mod tests {
             Ok((PathBuf::from("/repo"), sample())),
         ));
         assert_eq!(panel.selected, Some(unstaged("README.md")));
+    }
+
+    #[test]
+    fn current_scope_summary_lists_deduped_files_for_active_scope() {
+        let mut panel = GitPanel::default();
+        assert!(panel.current_scope_summary().is_none());
+        panel.root = Some(PathBuf::from("/repo"));
+        panel.status = Some(Ok(sample()));
+        panel.scope = Scope::Changes;
+        let (root, title, files) = panel.current_scope_summary().unwrap();
+        assert_eq!(root, PathBuf::from("/repo"));
+        assert!(!title.is_empty());
+        assert!(!files.is_empty());
+
+        panel.scope = Scope::Staged;
+        let (_, _, staged_files) = panel.current_scope_summary().unwrap();
+        assert!(staged_files.len() <= files.len());
     }
 }

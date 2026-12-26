@@ -1,19 +1,28 @@
-//! Orbit Remote (desktop side): persisted settings, connection state machine,
-//! reconnecting relay subscription and minimal message handling.
+//! Orbit Remote (desktop side): the state behind the phone/web companion.
+//!
+//! [`RemoteState`] owns the persisted settings (`remote.json`: desktop
+//! identity, paired devices, per-tab share grants and push preferences),
+//! the connection state machine and the reconnecting relay subscription,
+//! plus the pairing and share-link flows (QR code, countdown, revoke and
+//! rename) driven through [`RemoteMsg`].
+//!
+//! Terminal streaming and agent-status fan-out are delegated to
+//! [`RemoteProtocolState`] from `orbit_host::remote`: this module feeds it
+//! subscriptions, PTY output and status transitions, sends the messages it
+//! produces back through the relay, and turns transitions that need the
+//! user into Web Push wake-ups. The protocol messages themselves (Hello,
+//! Ping, workspace/session listing, terminal subscribe/input, approvals,
+//! StartAgent) are handled on the host side, not here.
 //!
 //! The view lives in [`crate::remote_settings`]; `app.rs` only owns a
 //! [`RemoteState`] field and forwards [`RemoteMsg`] values.
-//!
-//! TODO(Fase B): stream terminals (Subscribe/Ack/TerminalOutput/Input), agent
-//! status, approvals and StartAgent. For now only Hello, Ping and
-//! ListWorkspaces are answered; every other message is logged and ignored.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::i18n::{tr, trf};
 #[cfg(test)]
@@ -23,12 +32,15 @@ use iced::futures::{SinkExt, Stream};
 use iced::{Subscription, Task};
 #[cfg(test)]
 use orbit_core::orchestrator_history::OrchestratorRunRecord;
-use orbit_core::remote::{RemoteAgentStatus, RemoteMessage, RemoteWorkspaceSummary};
+use orbit_core::remote::{
+    RemoteAgentStatus, RemoteMessage, RemotePushTarget, RemoteWorkspaceSummary,
+};
 #[cfg(test)]
 use orbit_core::remote::{RemoteSessionKind, PROTOCOL_VERSION};
-use orbit_core::RemoteConfig;
 #[cfg(test)]
 use orbit_core::{AgentStatus, Workspace};
+use orbit_core::{RemoteConfig, SessionId};
+use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
 #[cfg(test)]
 use orbit_host::remote::MAX_TERMINAL_CHUNK;
 #[cfg(test)]
@@ -37,8 +49,10 @@ use orbit_host::remote::{
     MAX_ORCHESTRATOR_RUNS,
 };
 pub use orbit_host::remote::{
-    orchestrator_runs_limit, orchestrator_runs_message, workspace_summaries, RemoteProtocolState,
+    orchestrator_runs_limit, orchestrator_runs_message, workspace_summaries, AgentReport,
+    RemoteProtocolState,
 };
+use orbit_remote_client::webpush::{self, PushSent};
 use orbit_remote_client::{
     decode_key_b64, safety_number, to_ws_endpoint, ClientError, DesktopEvent, DesktopHandle,
     DesktopIdentity, PairedDevice, PairingOffer, PushReason,
@@ -77,6 +91,9 @@ pub struct RemoteSettings {
     /// Convidados que entraram por um link de compartilhamento: veem uma aba só, sem digitar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<ShareGrant>,
+    /// Where to send each phone its notifications, by device id (given by the phone itself).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub push_targets: BTreeMap<String, RemotePushTarget>,
 }
 
 /// Quanto tempo um convidado pode acompanhar a aba depois de abrir o link.
@@ -127,6 +144,7 @@ impl Default for RemoteSettings {
             devices: Vec::new(),
             push_notifications: default_push_notifications(),
             shares: Vec::new(),
+            push_targets: BTreeMap::new(),
         }
     }
 }
@@ -156,6 +174,7 @@ impl RemoteSettings {
         self.relay_url = normalize_relay_url(&self.relay_url);
         let mut seen = BTreeSet::new();
         self.devices.retain(|d| seen.insert(d.device_id.clone()));
+        self.push_targets.retain(|id, _| seen.contains(id));
         self
     }
 
@@ -280,6 +299,8 @@ pub enum RemoteMsg {
     SetPushNotifications(bool),
     RevokeDone(String, Result<(), String>),
     Sent(Result<(), String>),
+    /// The push service says the phone's subscription (device id, endpoint) is gone.
+    PushGone(String, String),
     /// Pede um link de uso único para um convidado acompanhar a aba `session_id`.
     RequestShare {
         session_id: String,
@@ -306,6 +327,7 @@ pub struct RemoteState {
     pub(crate) renaming: Option<(String, String)>,
     pub(crate) now: DateTime<Utc>,
     pushed_agent_status: HashMap<String, RemoteAgentStatus>,
+    notice_limiter: NoticeLimiter,
     /// Link de compartilhamento esperando o convidado abrir.
     pub(crate) share_offer: Option<ShareOffer>,
     /// Link recém-criado, para o app copiar e avisar (lido uma vez).
@@ -360,6 +382,7 @@ impl RemoteState {
             renaming: None,
             now: Utc::now(),
             pushed_agent_status: HashMap::new(),
+            notice_limiter: NoticeLimiter::default(),
             share_offer: None,
             share_ready: None,
         }
@@ -504,11 +527,11 @@ impl RemoteState {
     pub fn status_notifications(
         &mut self,
         session_id: &str,
-        status: RemoteAgentStatus,
+        report: impl Into<AgentReport>,
     ) -> Vec<(String, RemoteMessage)> {
         let shares = self.settings.shares.clone();
         self.proto
-            .status_notifications(session_id, status, |device_id, sid| {
+            .status_notifications(session_id, report, |device_id, sid| {
                 shares
                     .iter()
                     .find(|g| g.device_id == device_id)
@@ -521,40 +544,116 @@ impl RemoteState {
         self.settings.push_notifications
     }
 
-    /// Fire-and-forget Web Push wake-up when `session_id` transitions into a
-    /// state that needs the user (awaiting input/approval) or finishes. The
-    /// push carries no content; the relay skips devices without a subscription.
-    pub fn push_wakeup(&mut self, session_id: &str, status: RemoteAgentStatus) -> Task<RemoteMsg> {
+    /// True when `session_id` just moved into a state that needs the user (awaiting
+    /// input/approval) or finished.
+    pub fn needs_user(&mut self, session_id: &str, status: RemoteAgentStatus) -> bool {
         let previous = self
             .pushed_agent_status
             .insert(session_id.to_string(), status);
-        let reason = push_reason_for_transition(previous, status);
-        let (Some(reason), Some(handle)) = (reason, self.handle.clone()) else {
-            return Task::none();
-        };
-        let device_ids: Vec<String> = self
+        push_reason_for_transition(previous, status).is_some()
+    }
+
+    /// The agent said it has a new turn or a new request: the next stop is news, even when it
+    /// comes before the next look at the statuses.
+    pub fn expect_notice(&mut self, session: SessionId) {
+        self.pushed_agent_status
+            .insert(session.to_string(), RemoteAgentStatus::Running);
+    }
+
+    /// Stores (or forgets) where to send `device_id` its notifications.
+    pub fn set_push_target(&mut self, device_id: &str, target: Option<RemotePushTarget>) -> bool {
+        let known = self
             .settings
             .devices
             .iter()
-            .filter(|d| self.guest_grant(&d.device_id).is_none())
-            .map(|d| d.device_id.clone())
-            .collect();
-        if !self.settings.push_notifications
-            || self.status != ConnectionStatus::Connected
-            || device_ids.is_empty()
-        {
+            .any(|d| d.device_id == device_id);
+        if !known || self.guest_grant(device_id).is_some() {
+            return false;
+        }
+        let changed = match target {
+            Some(target) => {
+                if let Err(err) = webpush::validate(&target) {
+                    eprintln!("orbit remote: push target refused: {err}");
+                    return false;
+                }
+                self.settings
+                    .push_targets
+                    .insert(device_id.to_string(), target.clone())
+                    != Some(target)
+            }
+            None => self.settings.push_targets.remove(device_id).is_some(),
+        };
+        if changed {
+            self.persist();
+        }
+        true
+    }
+
+    /// Tells the paired phones why an agent needs the user. A phone that gave this computer its
+    /// push subscription gets the encrypted reason straight from here; the others (older app)
+    /// get the content-free wake-up through the relay.
+    pub fn push_notice(&mut self, notice: Option<Notice>) -> Task<RemoteMsg> {
+        let Some(notice) = notice.filter(|_| self.is_enabled() && self.push_enabled()) else {
+            return Task::none();
+        };
+        if !self.notice_limiter.allow(&notice, Instant::now()) {
             return Task::none();
         }
-        Task::perform(
-            async move {
-                handle
-                    .0
-                    .notify_push(device_ids, reason)
-                    .await
-                    .map_err(short_error)
-            },
-            RemoteMsg::Sent,
-        )
+        let owners = self
+            .settings
+            .devices
+            .iter()
+            .map(|d| &d.device_id)
+            .filter(|id| self.guest_grant(id).is_none());
+        let (direct, relayed): (Vec<_>, Vec<_>) =
+            owners.partition(|id| self.settings.push_targets.contains_key(*id));
+        let mut tasks = Vec::new();
+        for id in direct {
+            let target = &self.settings.push_targets[id];
+            let request = webpush::prepare(
+                target,
+                &notice.payload(),
+                &notice.session,
+                notice.kind.is_urgent(),
+                Utc::now().timestamp(),
+            );
+            let request = match request {
+                Ok(request) => request,
+                Err(err) => {
+                    eprintln!("orbit remote: push not sent: {err}");
+                    continue;
+                }
+            };
+            let (device_id, endpoint) = (id.clone(), target.endpoint.clone());
+            tasks.push(Task::perform(
+                webpush::send(request),
+                move |sent| match sent {
+                    PushSent::Delivered => RemoteMsg::Sent(Ok(())),
+                    PushSent::Gone => RemoteMsg::PushGone(device_id.clone(), endpoint.clone()),
+                    PushSent::Failed(err) => RemoteMsg::Sent(Err(err)),
+                },
+            ));
+        }
+        let relayed: Vec<String> = relayed.into_iter().cloned().collect();
+        if let (false, ConnectionStatus::Connected, Some(handle)) =
+            (relayed.is_empty(), &self.status, self.handle.clone())
+        {
+            let reason = match notice.kind {
+                NoticeKind::Ended => PushReason::Done,
+                _ => PushReason::AwaitingInput,
+            };
+            tasks.push(Task::perform(
+                async move {
+                    handle
+                        .0
+                        .notify_push(relayed, reason)
+                        .await
+                        .map_err(short_error)
+                },
+                RemoteMsg::Sent,
+            ));
+        }
+        Task::batch(tasks)
     }
 
     pub fn send_task(&self, device_id: String, message: RemoteMessage) -> Task<RemoteMsg> {
@@ -764,6 +863,14 @@ impl RemoteState {
                 // Already removed locally; the relay gets the new list on reconnect.
                 eprintln!("orbit remote: revoke {device_id} not confirmed by relay: {err}");
             }
+            RemoteMsg::PushGone(device_id, endpoint) => {
+                // A newer subscription may have arrived meanwhile.
+                let current = self.settings.push_targets.get(&device_id);
+                if current.is_some_and(|target| target.endpoint == endpoint) {
+                    self.settings.push_targets.remove(&device_id);
+                    self.persist();
+                }
+            }
             RemoteMsg::Sent(Err(err)) => eprintln!("orbit remote: send failed: {err}"),
             RemoteMsg::RevokeDone(_, Ok(())) | RemoteMsg::Sent(Ok(())) => {}
         }
@@ -841,6 +948,7 @@ impl RemoteState {
         let before = self.settings.devices.len();
         self.settings.devices.retain(|d| d.device_id != device_id);
         self.settings.shares.retain(|g| g.device_id != device_id);
+        self.settings.push_targets.remove(&device_id);
         if self.settings.devices.len() == before {
             return Task::none();
         }
@@ -1112,6 +1220,16 @@ mod tests {
         }
     }
 
+    fn push_target(endpoint: &str) -> RemotePushTarget {
+        RemotePushTarget {
+            endpoint: endpoint.to_string(),
+            // Example key pair of RFC 8291.
+            p256dh: "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4".to_string(),
+            auth: "BTBZMqHH6r4Tts7J_aSIgg".to_string(),
+            vapid_key: "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw".to_string(),
+        }
+    }
+
     fn orchestrator_record(id: &str, started_at: &str, states: &[&str]) -> OrchestratorRunRecord {
         let subtasks: Vec<serde_json::Value> = states
             .iter()
@@ -1210,6 +1328,10 @@ mod tests {
             ],
             push_notifications: false,
             shares: Vec::new(),
+            push_targets: BTreeMap::from([
+                ("a".to_string(), push_target("https://push.example/a")),
+                ("gone".to_string(), push_target("https://push.example/b")),
+            ]),
         };
         settings.save(&path).unwrap();
         let loaded = RemoteSettings::load(&path).unwrap();
@@ -1220,6 +1342,8 @@ mod tests {
         assert_eq!(loaded.identity.unwrap().id(), identity.id());
         assert_eq!(loaded.devices.len(), 2);
         assert!(!loaded.push_notifications);
+        // A subscription of a phone that is no longer paired is dropped.
+        assert_eq!(loaded.push_targets.keys().collect::<Vec<_>>(), vec!["a"]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1281,12 +1405,46 @@ mod tests {
     }
 
     #[test]
-    fn push_wakeup_is_inert_without_a_connection() {
+    fn a_phone_push_target_is_kept_until_it_is_gone_or_the_phone_is_revoked() {
+        let dir = temp_dir("push-target");
+        let mut state = RemoteState::load(&dir);
+        state.settings.devices = vec![device("a", "iPhone"), device("b", "Pixel")];
+        let target = push_target("https://push.example/a");
+        assert!(!state.set_push_target("stranger", Some(target.clone())));
+        assert!(!state.set_push_target("a", Some(push_target("https://127.0.0.1/a"))));
+        assert!(state.set_push_target("a", Some(target.clone())));
+        assert!(state.set_push_target("b", Some(target.clone())));
+
+        // It survives a restart of the app.
+        let mut state = RemoteState::load(&dir);
+        assert_eq!(state.settings.push_targets.get("a"), Some(&target));
+
+        // An old endpoint that failed does not erase the current one.
+        let gone = |endpoint: &str| RemoteMsg::PushGone("a".into(), endpoint.into());
+        let _ = state.update(gone("https://push.example/old"), Vec::new);
+        assert!(state.settings.push_targets.contains_key("a"));
+        let _ = state.update(gone("https://push.example/a"), Vec::new);
+        assert!(!state.settings.push_targets.contains_key("a"));
+
+        let _ = state.update(RemoteMsg::Revoke("b".to_string()), Vec::new);
+        assert!(state.settings.push_targets.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_notice_is_inert_without_a_connection() {
         let dir = temp_dir("push-inert");
         let mut state = RemoteState::load(&dir);
-        let _ = state.push_wakeup("s", RemoteAgentStatus::Running);
+        assert!(!state.needs_user("s", RemoteAgentStatus::Running));
+        assert!(state.needs_user("s", RemoteAgentStatus::AwaitingInput));
+        assert!(!state.needs_user("s", RemoteAgentStatus::AwaitingInput));
+        // A turn shorter than the status tick still ends in a notice.
+        let session = SessionId::new_v4();
+        state.expect_notice(session);
+        assert!(state.needs_user(&session.to_string(), RemoteAgentStatus::AwaitingInput));
         // No handle: must not panic and must still track the transition.
-        let _ = state.push_wakeup("s", RemoteAgentStatus::AwaitingInput);
+        let notice = Notice::new(NoticeKind::Waiting, "host", session, "Claude", "loja", None);
+        let _ = state.push_notice(Some(notice));
         assert_eq!(
             state.pushed_agent_status.get("s"),
             Some(&RemoteAgentStatus::AwaitingInput)
@@ -1747,6 +1905,8 @@ mod tests {
                 prompt: "x".into(),
                 provider: None,
                 skip_permissions: false,
+                model: None,
+                isolate: false,
             }),
             Deny
         );
@@ -1765,7 +1925,7 @@ mod tests {
         let a = ws.add_session("a", orbit_core::SessionKind::Shell);
         let _b = ws.add_session("b", orbit_core::SessionKind::Shell);
         let other = Workspace::new("x", PathBuf::from("/tmp/x"));
-        let list = guest_workspace_summaries(&[ws, other], &a.to_string(), |_| None);
+        let list = guest_workspace_summaries(&[ws, other], &a.to_string(), |_| None::<AgentStatus>);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].sessions.len(), 1);
         assert_eq!(list[0].sessions[0].id, a.to_string());
@@ -1791,6 +1951,18 @@ mod tests {
             .is_empty());
         let changed = state.status_notifications("session-a", RemoteAgentStatus::Done);
         assert_eq!(changed.len(), 1);
+        // O nome mudou com o mesmo status: o celular também fica sabendo.
+        let renamed = AgentReport {
+            status: RemoteAgentStatus::Done,
+            title: Some("Corrigir o login".into()),
+            finished: false,
+        };
+        let named = state.status_notifications("session-a", renamed.clone());
+        assert!(matches!(
+            &named[0].1,
+            RemoteMessage::AgentStatus { title: Some(title), .. } if title == "Corrigir o login"
+        ));
+        assert!(state.status_notifications("session-a", renamed).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -55,12 +55,16 @@ pub fn is_model_name(name: &str) -> bool {
 
 /// Whether the CLI takes a model flag in interactive mode.
 pub fn supports_model(kind: AgentKind) -> bool {
-    !matches!(kind, AgentKind::Agy)
+    // O OpenCode 2 só aceita `-m` em `opencode run`.
+    !matches!(kind, AgentKind::Agy | AgentKind::OpenCode)
 }
 
 /// Whether the CLI takes a reasoning effort flag.
 pub fn supports_effort(kind: AgentKind) -> bool {
-    !matches!(kind, AgentKind::Gemini)
+    !matches!(
+        kind,
+        AgentKind::Gemini | AgentKind::OpenCode | AgentKind::Qwen
+    )
 }
 
 /// Model names offered for `kind`, from the orchestrator's catalog.
@@ -72,6 +76,22 @@ pub fn model_names(kind: AgentKind) -> Vec<String> {
     for choice in model_options(kind) {
         if !names.contains(&choice.model) {
             names.push(choice.model);
+        }
+    }
+    names
+}
+
+/// Models a phone can choose for `kind`: the catalog, Claude's own aliases and the ones in `used`
+/// (other tabs and the default of Configurações > Agentes). The host refuses any other.
+pub fn offered_models<'a>(kind: AgentKind, used: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut names = model_names(kind);
+    let aliases = match kind {
+        AgentKind::Claude => CLAUDE_MODEL_CHOICES,
+        _ => &[],
+    };
+    for model in aliases.iter().copied().chain(used) {
+        if supports_model(kind) && is_model_name(model) && !names.iter().any(|n| n == model) {
+            names.push(model.to_string());
         }
     }
     names
@@ -93,7 +113,7 @@ pub fn option_args(kind: AgentKind, options: &AgentRunOptions) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(model) = options.model {
         let flag = match kind {
-            AgentKind::Claude => "--model",
+            AgentKind::Claude | AgentKind::Copilot | AgentKind::Qwen => "--model",
             _ => "-m",
         };
         args.extend([flag.to_string(), model]);
@@ -106,6 +126,7 @@ pub fn option_args(kind: AgentKind, options: &AgentRunOptions) -> Vec<String> {
                     format!("model_reasoning_effort=\"{effort}\""),
                 ]);
             }
+            AgentKind::Copilot => args.extend(["--reasoning-effort".to_string(), effort]),
             _ => args.extend(["--effort".to_string(), effort]),
         }
     }
@@ -267,6 +288,19 @@ mod tests {
             option_args(AgentKind::Agy, &opts(Some("x"), Some("low"))),
             ["--effort", "low"]
         );
+        assert_eq!(
+            option_args(AgentKind::Copilot, &opts(Some("auto"), Some("low"))),
+            ["--model", "auto", "--reasoning-effort", "low"]
+        );
+        assert_eq!(
+            option_args(
+                AgentKind::Qwen,
+                &opts(Some("qwen3-coder-plus"), Some("high"))
+            ),
+            ["--model", "qwen3-coder-plus"]
+        );
+        assert!(!supports_effort(AgentKind::Qwen));
+        assert!(option_args(AgentKind::OpenCode, &both).is_empty());
         assert!(option_args(AgentKind::Claude, &AgentRunOptions::default()).is_empty());
     }
 
@@ -289,6 +323,20 @@ mod tests {
         assert!(opts(Some(""), Some(""))
             .sanitized(AgentKind::Claude)
             .is_default());
+    }
+
+    #[test]
+    fn phones_get_the_catalog_and_what_the_computer_already_uses() {
+        let used = ["claude-opus-4-1", "opus", "--resume", "a b", ""];
+        assert_eq!(
+            offered_models(AgentKind::Claude, used),
+            ["haiku", "sonnet", "opus", "fable", "claude-opus-4-1"]
+        );
+        assert_eq!(
+            offered_models(AgentKind::Codex, []),
+            model_names(AgentKind::Codex)
+        );
+        assert!(offered_models(AgentKind::Agy, used).is_empty());
     }
 
     #[test]

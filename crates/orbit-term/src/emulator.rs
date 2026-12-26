@@ -1,10 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event as AlacrittyEvent, EventListener, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::cell::Flags as CellFlags;
+use alacritty_terminal::term::cell::{Cell, Flags as CellFlags};
 use alacritty_terminal::term::{
     viewport_to_point, Config as TermConfig, RenderableContent, Term, TermMode, MIN_COLUMNS,
     MIN_SCREEN_LINES,
@@ -15,6 +15,7 @@ use alacritty_terminal::vte::ansi::{
 
 use crate::archive::{CompactReport, ScrollbackArchive};
 use crate::palette::TerminalPalette;
+use crate::reflow::{Anchors, GridPos};
 
 /// Hyperlink explícito (OSC 8) em uma linha visível do terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,6 +269,40 @@ impl TerminalEmulator {
         self.size = next;
         self.term.resize(next);
         true
+    }
+
+    /// [`Self::resize`] que também diz para onde foi cada posição da tela principal: com outra
+    /// largura as linhas quebram em outros pontos. `None` no resultado de um ponto quando o texto
+    /// dele saiu do histórico; `None` no total quando o tamanho não mudou.
+    pub fn resize_keeping(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        points: &[GridPos],
+    ) -> Option<Vec<Option<GridPos>>> {
+        if GridSize::new(cols, rows) == self.size {
+            return None;
+        }
+        let anchors = self.on_main_screen(|grid| Anchors::take(grid, points));
+        self.resize(cols, rows);
+        Some(self.on_main_screen(|grid| anchors.place(grid)))
+    }
+
+    /// Lê a grade principal mesmo com um programa de tela cheia (vim, less) aberto. O
+    /// `alacritty_terminal` só dá acesso à grade em uso, então as duas trocam de lugar por um
+    /// instante; a da tela cheia volta como estava, porque a troca a apaga.
+    pub(crate) fn on_main_screen<R>(&mut self, read: impl FnOnce(&Grid<Cell>) -> R) -> R {
+        if !self.is_alt_screen() {
+            return read(self.term.grid());
+        }
+        let full_screen = self.term.grid().clone();
+        let selection = self.term.selection.clone();
+        self.term.swap_alt();
+        let out = read(self.term.grid());
+        self.term.swap_alt();
+        *self.term.grid_mut() = full_screen;
+        self.term.selection = selection;
+        out
     }
 
     pub fn set_cell_metrics(&mut self, cell_width: f32, cell_height: f32) {
@@ -686,6 +721,24 @@ impl TerminalEmulator {
             }
         }
         false
+    }
+
+    /// Text of the row `abs_line`, and whether the line goes on in the next one.
+    pub(crate) fn row_text(&self, abs_line: i64) -> Option<(String, bool)> {
+        let grid = self.term.grid();
+        let row = &grid[self.abs_line_to_grid_line(abs_line)?];
+        let spacers = CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER;
+        let last = Column(grid.columns().checked_sub(1)?);
+        let wrapped = row[last].flags.contains(CellFlags::WRAPLINE);
+        let mut text: String = row[..]
+            .iter()
+            .filter(|cell| !cell.flags.intersects(spacers))
+            .map(|cell| cell.c)
+            .collect();
+        if !wrapped {
+            text.truncate(text.trim_end().len());
+        }
+        Some((text, wrapped))
     }
 
     /// Extract clean text from `[start_abs, end_abs_exclusive)` in the terminal grid/scrollback,

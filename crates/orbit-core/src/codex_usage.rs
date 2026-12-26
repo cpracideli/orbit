@@ -99,6 +99,16 @@ pub struct CodexUsageReader {
 }
 
 impl CodexUsageReader {
+    /// Leitor de uma conversa retomada, cujo rollout é mais antigo que a aba.
+    pub fn for_conversation(codex_home: &Path, id: &str) -> Self {
+        Self {
+            path: crate::agent_conversations::find_codex_file(codex_home, id)
+                // Comprimido: o Codex volta ao arquivo normal na próxima mensagem.
+                .filter(|p| p.extension().is_some_and(|e| e == "jsonl")),
+            ..Self::default()
+        }
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }

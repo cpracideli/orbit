@@ -170,6 +170,8 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
         prompt: mobile_secret.to_string(),
         provider: Some("claude".to_string()),
         skip_permissions: false,
+        model: None,
+        isolate: false,
     };
     device.send(from_mobile.clone()).await.expect("device send");
 
@@ -191,6 +193,7 @@ async fn end_to_end_pair_exchange_reconnect_revoke_and_zero_plaintext_in_relay()
                 title: "claude".to_string(),
                 kind: RemoteSessionKind::Agent,
                 status: RemoteAgentStatus::Running,
+                finished: false,
             }],
         }],
     };
@@ -380,6 +383,50 @@ async fn max_devices_limit_rejects_extra_connection() {
     }
 }
 
+/// The largest file the desktop reads (256 KiB) does not fit the relay's frame once encrypted.
+/// It must arrive cut, not close the desktop's connection.
+#[tokio::test]
+async fn a_large_file_does_not_take_the_desktop_offline() {
+    let relay = spawn_test_relay(RelayConfig::default()).await;
+    let (desktop, mut desktop_rx) =
+        DesktopHandle::connect(&relay.base_url, DesktopIdentity::generate(), Vec::new())
+            .await
+            .expect("desktop connect");
+    let offer = desktop.request_pairing().await.expect("offer");
+    let phone = DeviceIdentity::generate();
+    let (_device, _, mut device_rx) =
+        DeviceHandle::pair_with_url(&offer.pairing_url, phone.clone(), "Phone")
+            .await
+            .expect("pair");
+    let _ = next_desktop_event(&mut desktop_rx).await; // DevicePaired
+    let _ = next_desktop_event(&mut desktop_rx).await; // DeviceConnected
+
+    let file = RemoteMessage::FileContent {
+        workspace_id: "ws".to_string(),
+        path: "big.txt".to_string(),
+        content: "0123456789abcde\n".repeat(16 * 1024),
+        size: 256 * 1024,
+        truncated: false,
+        binary: false,
+    };
+    desktop.send(phone.id(), file).await.expect("send file");
+    match next_device_event(&mut device_rx).await {
+        DeviceEvent::MessageReceived(RemoteMessage::FileContent {
+            content, truncated, ..
+        }) => assert!(truncated && content.len() > 100_000),
+        other => panic!("expected the file, got {other:?}"),
+    }
+    let pong = RemoteMessage::Pong { nonce: 1 };
+    desktop
+        .send(phone.id(), pong.clone())
+        .await
+        .expect("still connected");
+    assert_eq!(
+        next_device_event(&mut device_rx).await,
+        DeviceEvent::MessageReceived(pong)
+    );
+}
+
 #[tokio::test]
 async fn pairing_without_or_with_wrong_secret_is_rejected_by_desktop() {
     use orbit_remote_client::{encode_key_b64, parse_pairing_url};
@@ -491,4 +538,63 @@ async fn pairing_without_or_with_wrong_secret_is_rejected_by_desktop() {
         .await
         .iter()
         .all(|d| d.name == "Ok"));
+}
+
+/// Over the rate limit the relay slows the sender down. A dropped envelope would leave a hole
+/// in the terminal output, and the phone would never show anything after it.
+#[tokio::test]
+async fn output_over_the_rate_limit_arrives_whole_and_in_order() {
+    let config = RelayConfig {
+        rate_per_sec: 40, // burst of 80
+        ..RelayConfig::default()
+    };
+    let relay = spawn_test_relay(config).await;
+    let (desktop, mut desktop_rx) =
+        DesktopHandle::connect(&relay.base_url, DesktopIdentity::generate(), Vec::new())
+            .await
+            .expect("desktop connect");
+    let offer = desktop.request_pairing().await.expect("offer");
+    let phone = DeviceIdentity::generate();
+    let (device, _, mut device_rx) =
+        DeviceHandle::pair_with_url(&offer.pairing_url, phone.clone(), "Phone")
+            .await
+            .expect("pair");
+    let _ = next_desktop_event(&mut desktop_rx).await; // DevicePaired
+    let _ = next_desktop_event(&mut desktop_rx).await; // DeviceConnected
+
+    const TOTAL: u64 = 120;
+    for seq in 1..=TOTAL {
+        let chunk = RemoteMessage::TerminalOutput {
+            session_id: "sess".to_string(),
+            seq,
+            data: format!("line {seq}\r\n"),
+            is_base64: false,
+        };
+        desktop.send(phone.id(), chunk).await.expect("send output");
+        device
+            .send(RemoteMessage::Ack {
+                session_id: "sess".to_string(),
+                seq,
+            })
+            .await
+            .expect("send ack");
+    }
+
+    for expected in 1..=TOTAL {
+        match next_device_event(&mut device_rx).await {
+            DeviceEvent::MessageReceived(RemoteMessage::TerminalOutput { seq, .. }) => {
+                assert_eq!(seq, expected);
+            }
+            other => panic!("expected chunk {expected}, got {other:?}"),
+        }
+    }
+    for expected in 1..=TOTAL {
+        match next_desktop_event(&mut desktop_rx).await {
+            DesktopEvent::MessageReceived {
+                message: RemoteMessage::Ack { seq, .. },
+                ..
+            } => assert_eq!(seq, expected),
+            other => panic!("expected ack {expected}, got {other:?}"),
+        }
+    }
 }

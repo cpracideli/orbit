@@ -4,28 +4,37 @@ mod about_settings;
 mod advisor_settings;
 mod agent_flow;
 mod agent_inbox;
+mod agent_look;
+mod agent_map;
 mod agent_options;
+mod agent_topic;
 mod agent_voice;
 mod agents_settings;
 mod app;
 mod azure_panel;
 mod background;
 mod bang_command;
+mod behind;
 mod block_ai;
 mod block_filter;
 mod block_markdown;
 mod browser;
+mod cli_ask;
 mod close_guard;
 mod code_highlight;
 mod command_correction;
 mod composer;
 mod composer_vim;
+mod context_area;
+mod conversation_search;
 mod costs_panel;
 #[cfg(windows)]
 mod credential_store;
 mod deep_link;
 mod density;
 mod diagnostics;
+mod diff_comments;
+mod disk_merge;
 mod docker_panel;
 mod drop_paths;
 mod editor;
@@ -45,6 +54,7 @@ mod icons;
 mod image_viewer;
 mod keep_awake;
 mod keyboard_focus;
+mod library_panel;
 mod link_peek;
 mod links;
 mod markdown_paste;
@@ -56,10 +66,12 @@ mod palette;
 mod paste_guard;
 mod pdf_viewer;
 mod process_panel;
+mod queue_panel;
+mod race_panel;
 mod remote;
-mod remote_input;
 mod remote_settings;
 mod remote_tabs;
+mod reveal;
 mod servers;
 mod servers_settings;
 mod settings_ui;
@@ -69,15 +81,18 @@ mod snippet_runner;
 mod tab_switcher;
 mod tabs;
 mod terminal;
+mod text_undo;
 mod theme;
 mod theme_compare;
 mod theme_editor;
 mod title_settle;
 mod trace_flow;
+mod undo_panel;
 mod update_check;
 mod update_install;
 mod webview_slot;
 mod window_chrome;
+mod worktrees_panel;
 
 use app::OrbitApp;
 use iced::{window, Size};
@@ -137,6 +152,14 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
+    // `orbit ask`: lê pipe opcional, mascara segredos e consulta a CLI local sem abrir janela.
+    if let Some(result) = cli_ask::run_from_args(&args) {
+        if let Err(err) = result {
+            eprintln!("orbit ask: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     // `orbit orbit://...` (Raycast, Alfred, atalhos): entrega ao Orbit aberto e sai.
     if let Some(link) = deep_link::from_args(args) {
         let config_dir = orbit_core::resolve_config_dir();
@@ -149,17 +172,20 @@ fn main() -> iced::Result {
     // aparece so com a aba do navegador visivel e sem nada do Orbit por cima.
     let update = |app: &mut OrbitApp, message| {
         terminal::perf::time_update(message, |message| {
+            let behind = app.local_tab_behind_remote(&message);
             let task = app.update(message);
+            app.show_local_tab_if_changed(behind);
             // Abas remotas: o que foi digitado/redimensionado vai para o servidor.
             let task = iced::Task::batch([
                 task,
                 app.flush_remote_tabs(),
                 app.sync_window_alpha(),
                 app.prune_orphans(),
+                app.apply_released_sizes(),
             ]);
             app.sync_embedded_browser();
             app.track_tab_mru();
-            task
+            iced::Task::batch([task, app.reveal_active_tab(), app.keep_editor_place()])
         })
     };
     iced::daemon(OrbitApp::title, update, timed_view)

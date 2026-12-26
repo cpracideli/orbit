@@ -48,10 +48,7 @@ fn dot<'a, M: 'a>(color: Color, size: f32) -> Element<'a, M> {
 
 pub fn view_section<'a>(state: &'a ServersState, tokens: ThemeTokens) -> Element<'a, ServersMsg> {
     let header = row![
-        text(tr("Servidores"))
-            .size(12)
-            .font(tokens.font_medium())
-            .color(tokens.text_muted),
+        crate::settings_ui::section_title(tr("Servidores"), tokens),
         horizontal_space(),
         text(trf(
             "{connected} de {total} conectado(s)",

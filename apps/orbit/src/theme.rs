@@ -1772,55 +1772,27 @@ pub fn danger_button(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// Linha de um agente na lateral. Quem espera você ganha um fundo leve; o resto do aviso fica no
+/// ponto e no texto, para dois agentes esperando não virarem dois blocos amarelos.
 pub fn nav_item_button_with_alert(
     active: bool,
     alert: bool,
-    pulse: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let calm = nav_item_button(active);
     move |theme, status| {
+        let style = calm(theme, status);
+        if active || !alert {
+            return style;
+        }
         let t = tokens_from_theme(theme);
-        let bg = if active {
-            match status {
-                button::Status::Pressed => t.bg_surface_pressed,
-                _ => with_alpha(t.accent, if t.is_light { 0.11 } else { 0.14 }),
-            }
-        } else if alert {
-            let alpha = if pulse { 0.16 } else { 0.10 };
-            with_alpha(t.warning, alpha)
-        } else {
-            match status {
-                button::Status::Hovered => t.bg_surface,
-                button::Status::Pressed => t.bg_surface_pressed,
-                _ => Color::TRANSPARENT,
-            }
+        let strength = match status {
+            button::Status::Hovered | button::Status::Pressed => 0.14,
+            _ => 0.08,
         };
-
-        let border_color = if alert {
-            let alpha = if pulse { 0.88 } else { 0.48 };
-            with_alpha(t.warning, alpha)
-        } else if active {
-            with_alpha(t.border_active, if t.is_light { 0.48 } else { 0.52 })
-        } else {
-            match status {
-                button::Status::Hovered => t.border_subtle,
-                button::Status::Pressed => t.border_strong,
-                _ => Color::TRANSPARENT,
-            }
-        };
-
         button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: if active || alert {
-                t.text_primary
-            } else {
-                t.text_secondary
-            },
-            border: Border {
-                color: border_color,
-                width: 1.0,
-                radius: t.radius_sm().into(),
-            },
-            ..Default::default()
+            background: Some(Background::Color(with_alpha(t.warning, strength))),
+            text_color: t.text_primary,
+            ..style
         }
     }
 }
@@ -1900,11 +1872,53 @@ pub fn notice_card(theme: &Theme) -> container::Style {
     }
 }
 
+/// Cartão de um agente na Órbita: a borda diz se ele espera você ou está sob o mouse.
+pub fn agent_map_card(border: Color) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = tokens_from_theme(theme);
+        container::Style {
+            background: Some(Background::Color(t.raised)),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: t.radius_lg().into(),
+            },
+            text_color: Some(t.text_primary),
+            ..Default::default()
+        }
+    }
+}
+
+/// Aviso recolhido numa linha: o mesmo cartão, inteiro clicável.
+pub fn notice_card_line(theme: &Theme, status: button::Status) -> button::Style {
+    let t = tokens_from_theme(theme);
+    let card = notice_card(theme);
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: card.background,
+        text_color: t.text_primary,
+        border: Border {
+            color: if hovered {
+                t.border_strong
+            } else {
+                card.border.color
+            },
+            ..card.border
+        },
+        shadow: card.shadow,
+    }
+}
+
 /// Quadrado com o icone do agente no cartao de aviso, tingido de aviso.
 pub fn notice_card_badge(theme: &Theme) -> container::Style {
     let t = tokens_from_theme(theme);
-    container::Style {
-        background: Some(Background::Color(with_alpha(t.warning, 0.14))),
+    notice_card_badge_in(t.warning)(theme)
+}
+
+/// O mesmo quadrado de ícone, na cor do que o cartão conta.
+pub fn notice_card_badge_in(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(color, 0.14))),
         border: Border {
             radius: radius::CONTROL.into(),
             ..Border::default()

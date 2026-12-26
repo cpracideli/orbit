@@ -435,7 +435,7 @@ impl ClaudeTraceReader {
                                 id: format!("t{ti}-reply{}", turn.steps.len()),
                                 kind: StepKind::Reply,
                                 tool: String::new(),
-                                title: one_line(text, 80),
+                                title: one_line(&without_marks(text), 80),
                                 input: truncate(text, DETAIL_CHARS),
                                 output: String::new(),
                                 state: SubtaskState::Done,
@@ -617,6 +617,19 @@ fn truncate(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Texto da resposta sem os sinais do Markdown, que num título de cartão só atrapalham.
+fn without_marks(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(|line| line.trim_start_matches(['#', '>', ' ']).trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    line.strip_prefix("- ")
+        .unwrap_or(line)
+        .replace("**", "")
+        .replace('`', "")
 }
 
 fn one_line(s: &str, max: usize) -> String {
@@ -994,5 +1007,15 @@ mod tests {
         assert!(r.turns().is_empty());
         r.feed(format!("{b}\n").as_bytes());
         assert_eq!(r.turns().len(), 1);
+    }
+
+    #[test]
+    fn a_reply_title_has_no_markdown_marks() {
+        assert_eq!(
+            without_marks("\n## Pronto. **O total** agora usa `centavos`\n\n- item"),
+            "Pronto. O total agora usa centavos"
+        );
+        assert_eq!(without_marks("- a * b"), "a * b");
+        assert_eq!(without_marks(""), "");
     }
 }

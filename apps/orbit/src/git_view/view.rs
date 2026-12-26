@@ -31,6 +31,7 @@ use super::{
     commit_list_id, dialog_input_id, summary_input_id, ChangeSel, Confirm, DetailTab, Dialog,
     DiffLayout, FileTab, GitView, Mode, Msg, Op, Section, SideItem, ROW_HEIGHT,
 };
+use crate::diff_comments::OnDiff;
 use crate::i18n::{language, tr, trf, Language};
 use crate::icons::{self, Icon};
 use crate::theme::{self, with_alpha, ThemeTokens};
@@ -525,6 +526,42 @@ pub struct ChangeRow {
     pub sel: ChangeSel,
     pub kind: ChangeKind,
     pub group: ChangeGroup,
+}
+
+/// Textos de um lado do conflito.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SideWords {
+    mine: bool,
+    title: &'static str,
+    named: &'static str,
+    all: &'static str,
+    pick: &'static str,
+}
+
+const MY_SIDE: SideWords = SideWords {
+    mine: true,
+    title: "Minha versão",
+    named: "Minha versão ({name})",
+    all: "Minha em todos",
+    pick: "Usar a minha",
+};
+
+const THEIR_SIDE: SideWords = SideWords {
+    mine: false,
+    title: "Versão deles",
+    named: "Versão deles ({name})",
+    all: "Deles em todos",
+    pick: "Usar a deles",
+};
+
+/// Textos dos lados `ours` e `theirs` do git. Num rebase o git troca os papeis: ele parte da
+/// outra branch e reaplica os commits da pessoa, entao a versao dela e `theirs`.
+fn side_words(op: Option<InProgress>) -> (SideWords, SideWords) {
+    if op == Some(InProgress::Rebase) {
+        (THEIR_SIDE, MY_SIDE)
+    } else {
+        (MY_SIDE, THEIR_SIDE)
+    }
 }
 
 /// Arquivos das duas listas: conflitos e nao preparados (inclusive novos), depois os
@@ -1747,7 +1784,13 @@ impl GitView {
                 if let Some(op) = self.in_progress {
                     col = col.push(self.view_in_progress(op, tokens));
                 }
-                col.push(content).into()
+                col.push(content)
+                    .push_maybe(
+                        self.comments
+                            .view_bar(self.root.as_deref(), tokens, mono)
+                            .map(|bar| container(bar.map(Msg::Comment)).padding(8)),
+                    )
+                    .into()
             }
         };
 
@@ -1843,6 +1886,16 @@ impl GitView {
         }
         // Soltar o botao fora de um alvo cancela qualquer arraste.
         mouse_area(layers).on_release(Msg::DragEnd).into()
+    }
+
+    /// Comentarios deste repositorio num arquivo aberto (`rev` e o commit, se for de um).
+    fn comments_on<'a>(
+        &'a self,
+        path: &'a str,
+        rev: Option<&'a str>,
+        diff: &FileDiff,
+    ) -> OnDiff<'a> {
+        self.comments.on_diff(self.root.as_deref(), path, rev, diff)
     }
 
     fn view_toolbar(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
@@ -1982,6 +2035,34 @@ impl GitView {
         ]
         .spacing(2);
 
+        let agent_group = row![
+            tool_button(
+                Icon::Agent,
+                tr("Revisar"),
+                tr("Revisar mudanças do escopo atual com agente"),
+                None,
+                if dirty {
+                    enabled(Msg::ReviewChangesWithAgent)
+                } else {
+                    None
+                },
+                tokens
+            ),
+            tool_button(
+                Icon::Check,
+                tr("Gerar testes"),
+                tr("Gerar testes para o diff atual com agente"),
+                None,
+                if dirty {
+                    enabled(Msg::GenerateTestsForDiff)
+                } else {
+                    None
+                },
+                tokens
+            ),
+        ]
+        .spacing(2);
+
         let status: Element<'_, Msg> = match &self.busy {
             Some(busy) => container(
                 text(busy.clone())
@@ -2024,6 +2105,8 @@ impl GitView {
                 remote_group,
                 sep(),
                 local_group,
+                sep(),
+                agent_group,
                 horizontal_space(),
                 right_group,
             ]
@@ -2165,20 +2248,26 @@ impl GitView {
         let header = container(
             row![
                 Space::with_width(Length::Fixed(graph_w)),
-                caption(tr("Descrição"), tokens).width(Length::Fill),
+                caption(tr("Descrição"), tokens)
+                    .wrapping(Wrapping::None)
+                    .width(Length::Fill),
                 graph_filter,
                 container(
-                    text_input(
-                        tr("Filtrar por mensagem, autor ou hash"),
-                        &self.commit_filter
+                    container(
+                        text_input(
+                            tr("Filtrar por mensagem, autor ou hash"),
+                            &self.commit_filter
+                        )
+                        .on_input(Msg::CommitFilter)
+                        .padding([3, 8])
+                        .size(12)
+                        .font(tokens.font_regular())
+                        .style(theme::command_input_style)
                     )
-                    .on_input(Msg::CommitFilter)
-                    .padding([3, 8])
-                    .size(12)
-                    .font(tokens.font_regular())
-                    .style(theme::command_input_style)
+                    .max_width(240.0)
                 )
-                .width(Length::Fixed(240.0)),
+                .width(Length::Fill)
+                .align_x(Alignment::End),
                 Space::with_width(Length::Fixed(12.0)),
                 caption(tr("Autor"), tokens).width(Length::Fixed(170.0)),
                 caption("Commit", tokens).width(Length::Fixed(72.0)),
@@ -2473,8 +2562,11 @@ impl GitView {
                 trf("Alterações ({n})", &[("n", &files)])
             ),
             tab(DetailTab::Tree, tr("Árvore de arquivos").to_string()),
-            horizontal_space(),
-            actions,
+            // Numa janela estreita os botões passam para a linha de baixo.
+            container(actions.wrap())
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding([4, 0]),
         ]
         .spacing(2)
         .align_y(Alignment::Center)
@@ -2723,6 +2815,7 @@ impl GitView {
                     Ok(diff) => diff_body(
                         diff,
                         None,
+                        &self.comments_on(&f.path, rev, diff),
                         &self.selected_lines,
                         self.diff_layout,
                         MAX_DIFF_ROWS,
@@ -3164,6 +3257,7 @@ impl GitView {
                     view_diff(
                         diff,
                         None,
+                        self.comments_on(&item.path, Some(&item.commit.oid), diff),
                         &self.selected_lines,
                         self.diff_layout,
                         hl.as_deref().map(Vec::as_slice),
@@ -3357,14 +3451,10 @@ impl GitView {
         }
         let diff: Element<'_, Msg> = match &self.detail_diff {
             Some(Ok(diff)) => {
-                let path = self
-                    .detail_file
-                    .as_ref()
-                    .map(|(p, _)| p.clone())
-                    .unwrap_or_default();
+                let path = self.detail_file.as_ref().map_or("", |(p, _)| p.as_str());
                 column![
                     diff_header(
-                        &path,
+                        path,
                         diff,
                         None,
                         self.diff_layout,
@@ -3376,10 +3466,11 @@ impl GitView {
                     view_diff(
                         diff,
                         None,
+                        self.comments_on(path, self.detail.as_ref().map(|d| d.oid.as_str()), diff),
                         &self.selected_lines,
                         self.diff_layout,
                         self.syntax
-                            .diff(&path, syntax_theme(&tokens), diff)
+                            .diff(path, syntax_theme(&tokens), diff)
                             .as_deref()
                             .map(Vec::as_slice),
                         tokens,
@@ -3623,6 +3714,7 @@ impl GitView {
                     view_diff(
                         diff,
                         Some((sel, group, busy)),
+                        self.comments_on(&sel.path, None, diff),
                         &self.selected_lines,
                         self.diff_layout,
                         self.syntax
@@ -3670,6 +3762,7 @@ impl GitView {
             .next()
             .map(|c| (c.ours_label.clone(), c.theirs_label.clone()))
             .unwrap_or_default();
+        let (ours, theirs) = side_words(self.in_progress);
         let ours_color = tokens.accent;
         let theirs_color = graph::lane_palette(&tokens)[1];
 
@@ -3690,14 +3783,14 @@ impl GitView {
                 horizontal_space(),
                 small_button(
                     None,
-                    tr("Minha em todos"),
+                    tr(ours.all),
                     (!busy).then_some(Msg::ChooseAll(Choice::Ours)),
                     false,
                     tokens
                 ),
                 small_button(
                     None,
-                    tr("Deles em todos"),
+                    tr(theirs.all),
                     (!busy).then_some(Msg::ChooseAll(Choice::Theirs)),
                     false,
                     tokens
@@ -3751,9 +3844,9 @@ impl GitView {
             column_title(
                 Icon::GitBranch,
                 if ours_label.is_empty() {
-                    tr("Minha versão").to_string()
+                    tr(ours.title).to_string()
                 } else {
-                    trf("Minha versão ({name})", &[("name", &ours_label)])
+                    trf(ours.named, &[("name", &ours_label)])
                 },
                 ours_color
             ),
@@ -3761,9 +3854,9 @@ impl GitView {
             column_title(
                 Icon::GitMerge,
                 if theirs_label.is_empty() {
-                    tr("Versão deles").to_string()
+                    tr(theirs.title).to_string()
                 } else {
-                    trf("Versão deles ({name})", &[("name", &theirs_label)])
+                    trf(theirs.named, &[("name", &theirs_label)])
                 },
                 theirs_color
             ),
@@ -3912,17 +4005,13 @@ impl GitView {
                     let ours_bg = tint(tokens.bg_root, ours_color, 0.12);
                     let theirs_bg = tint(tokens.bg_root, theirs_color, 0.12);
                     let ours_col = column![
-                        container(side_button(
-                            tr("Usar a minha").into(),
-                            Choice::Ours,
-                            ours_color
-                        ))
-                        .padding([6, 10]),
+                        container(side_button(tr(ours.pick).into(), Choice::Ours, ours_color))
+                            .padding([6, 10]),
                         code_lines(&c.ours, tokens.text_primary, ours_bg),
                     ];
                     let theirs_col = column![
                         container(side_button(
-                            tr("Usar a deles").into(),
+                            tr(theirs.pick).into(),
                             Choice::Theirs,
                             theirs_color
                         ))
@@ -3997,13 +4086,15 @@ impl GitView {
                                 .into(),
                             }
                         };
+                    // "As duas" e sempre a minha e depois a deles.
+                    let (both_order, swapped_order) = if ours.mine {
+                        (Choice::OursThenTheirs, Choice::TheirsThenOurs)
+                    } else {
+                        (Choice::TheirsThenOurs, Choice::OursThenTheirs)
+                    };
                     let both = row![
-                        side_button(tr("As duas").into(), Choice::OursThenTheirs, tokens.success),
-                        side_button(
-                            tr("Deles e minha").into(),
-                            Choice::TheirsThenOurs,
-                            tokens.success
-                        ),
+                        side_button(tr("As duas").into(), both_order, tokens.success),
+                        side_button(tr("Deles e minha").into(), swapped_order, tokens.success),
                         pill(
                             tr("Editar").into(),
                             typed,
@@ -4804,13 +4895,14 @@ fn diff_header<'a>(
         let on = |msg: Msg| (!busy).then_some(msg);
         match group {
             ChangeGroup::Conflict => {
+                let mine_is_ours = side_words(view.in_progress).0.mine;
                 r = r
                     .push(small_button(
                         None,
                         tr("Usar a minha versão"),
                         on(Msg::Run(Op::Resolve {
                             path: sel.path.clone(),
-                            ours: true,
+                            ours: mine_is_ours,
                         })),
                         false,
                         tokens,
@@ -4820,7 +4912,7 @@ fn diff_header<'a>(
                         tr("Usar a versão deles"),
                         on(Msg::Run(Op::Resolve {
                             path: sel.path.clone(),
-                            ours: false,
+                            ours: !mine_is_ours,
                         })),
                         false,
                         tokens,
@@ -4929,10 +5021,13 @@ fn layout_toggle<'a>(current: DiffLayout, tokens: ThemeTokens) -> Element<'a, Ms
 }
 
 /// Diff com numeros de linha, numa area com rolagem. Com `local`, cada trecho ganha botoes
-/// para preparar, tirar ou descartar, e clicar numa linha alterada escolhe so ela.
+/// para preparar, tirar ou descartar, e clicar numa linha alterada escolhe so ela. Clicar no
+/// numero de uma linha comenta nela.
+#[allow(clippy::too_many_arguments)]
 fn view_diff<'a>(
     diff: &'a FileDiff,
     local: Option<LocalCtx<'a>>,
+    comments: OnDiff<'a>,
     selected: &std::collections::BTreeSet<(usize, usize)>,
     layout: DiffLayout,
     hl: Option<&[LineSpans]>,
@@ -4958,6 +5053,7 @@ fn view_diff<'a>(
     let mut col = Column::new().push(diff_body(
         diff,
         local,
+        &comments,
         selected,
         layout,
         MAX_DIFF_ROWS,
@@ -4982,15 +5078,18 @@ fn view_diff<'a>(
     let hunk_actions = local.filter(|(sel, group, _)| {
         sel.side != DiffSide::Untracked && *group != ChangeGroup::Conflict
     });
+    let mut tips = Column::new().spacing(2);
     if hunk_actions.is_some() {
-        col = col.push(
-            container(muted(
-                tr("Dica: clique nas linhas + e - para escolher só algumas."),
-                tokens,
-            ))
-            .padding([10, 12]),
-        );
+        tips = tips.push(muted(
+            tr("Dica: clique nas linhas + e - para escolher só algumas."),
+            tokens,
+        ));
     }
+    tips = tips.push(muted(
+        tr("Clique no número de uma linha para comentar e mandar ao agente."),
+        tokens,
+    ));
+    col = col.push(container(tips).padding([10, 12]));
     scrollable(col)
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
@@ -5081,6 +5180,7 @@ pub(super) fn split_rows<'a>(lines: &[(usize, &'a DiffLine)]) -> Vec<SplitRow<'a
 fn diff_body<'a>(
     diff: &'a FileDiff,
     local: Option<LocalCtx<'a>>,
+    comments: &OnDiff<'a>,
     selected: &std::collections::BTreeSet<(usize, usize)>,
     layout: DiffLayout,
     max: usize,
@@ -5127,6 +5227,7 @@ fn diff_body<'a>(
                         hunk,
                         index,
                         DiffNumbers::Side(if left { line.old_no } else { line.new_no }),
+                        comments,
                         hunk_actions.is_some(),
                         selected,
                         paint,
@@ -5172,6 +5273,11 @@ fn diff_body<'a>(
             // A primeira camada, invisivel, mede a linha mais alta dos dois lados; a de cima
             // ocupa essa altura inteira, entao as duas colunas ficam sempre alinhadas.
             col = col.push(stack![pair(CellPaint::Ghost), pair(CellPaint::Fill)]);
+            let at = |cell: Option<(usize, &DiffLine)>| cell.and_then(|(i, _)| pos_of(i));
+            let (left, right) = (at(r.left), at(r.right));
+            for pos in left.into_iter().chain(right.filter(|_| right != left)) {
+                col = col.push_maybe(comments.below(pos, tokens).map(|e| e.map(Msg::Comment)));
+            }
         }
         pending.clear();
         pending_pos.clear();
@@ -5192,18 +5298,21 @@ fn diff_body<'a>(
                     pending.push((index, line));
                     pending_pos.push(pos);
                 } else {
-                    col = col.push(line_cell(
-                        line,
-                        hunk,
-                        index,
-                        DiffNumbers::Both(line.old_no, line.new_no),
-                        hunk_actions.is_some(),
-                        selected,
-                        CellPaint::Normal,
-                        spans_at(pos),
-                        tokens,
-                        mono,
-                    ));
+                    col = col
+                        .push(line_cell(
+                            line,
+                            hunk,
+                            index,
+                            DiffNumbers::Both(line.old_no, line.new_no),
+                            comments,
+                            hunk_actions.is_some(),
+                            selected,
+                            CellPaint::Normal,
+                            spans_at(pos),
+                            tokens,
+                            mono,
+                        ))
+                        .push_maybe(comments.below(pos, tokens).map(|e| e.map(Msg::Comment)));
                 }
             }
         }
@@ -5400,6 +5509,7 @@ fn line_cell<'a>(
     hunk: Option<usize>,
     index: usize,
     numbers: DiffNumbers,
+    comments: &OnDiff<'a>,
     pickable: bool,
     selected: &std::collections::BTreeSet<(usize, usize)>,
     paint: CellPaint,
@@ -5429,27 +5539,26 @@ fn line_cell<'a>(
     };
     let changed = matches!(line.kind, DiffLineKind::Added | DiffLineKind::Removed);
     let picked = !ghost && hunk.is_some_and(|h| selected.contains(&(h, index)));
-    let number_color = if ghost {
-        Color::TRANSPARENT
-    } else {
-        tokens.fg4
-    };
     let number = |n: Option<u32>| {
         text(n.map(|n| n.to_string()).unwrap_or_default())
             .font(mono)
             .size(12)
-            .color(number_color)
+            .color_maybe(ghost.then_some(Color::TRANSPARENT))
             .width(Length::Fixed(40.0))
             .align_x(alignment::Horizontal::Right)
     };
-    let mut content = Row::new().spacing(6);
-    match numbers {
-        DiffNumbers::Both(old, new) => {
-            content = content.push(number(old)).push(number(new));
-        }
-        DiffNumbers::Side(n) => content = content.push(number(n)),
-    }
-    let content = content
+    let numbers = match numbers {
+        DiffNumbers::Both(old, new) => row![number(old), number(new)].spacing(6),
+        DiffNumbers::Side(n) => row![number(n)],
+    };
+    // A camada que so mede a altura nao recebe cliques.
+    let numbers: Element<'a, Msg> = if ghost {
+        numbers.into()
+    } else {
+        comments.numbers(numbers, tokens.fg4, line, Msg::Comment)
+    };
+    let content = row![numbers]
+        .spacing(6)
         .push(
             text(marker)
                 .font(mono)
@@ -5510,6 +5619,13 @@ mod tests {
             out.push(0);
         }
         out
+    }
+
+    #[test]
+    fn my_side_of_a_conflict_is_mine_during_a_rebase_too() {
+        assert_eq!(side_words(None), (MY_SIDE, THEIR_SIDE));
+        assert_eq!(side_words(Some(InProgress::Merge)), (MY_SIDE, THEIR_SIDE));
+        assert_eq!(side_words(Some(InProgress::Rebase)), (THEIR_SIDE, MY_SIDE));
     }
 
     #[test]

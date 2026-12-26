@@ -32,8 +32,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      # Tag v* so vira release se bater com a versao do Cargo.toml e tiver
+      # secao no CHANGELOG.md: tag errada falha aqui e o job release nem comeca.
+      - name: Check tag matches Cargo.toml and CHANGELOG
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: bash packaging/check-release-version.sh "$GITHUB_REF_NAME"
+
+      - name: Test the release version check
+        run: bash packaging/check-release-version.test.sh
+
+      # Rapido e sem dependencias: roda antes de instalar qualquer coisa.
+      - name: Lint Dockerfiles with hadolint
+        uses: hadolint/hadolint-action@v3.5.0
+        with:
+          recursive: true
+          failure-threshold: info
+
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -71,8 +87,20 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
+      - name: Test file uploads from the phone app
+        run: node --test crates/orbit-relay/web/tests/uploads.test.mjs
+
+      - name: Test the queue of the phone app
+        run: node --test crates/orbit-relay/web/tests/queue.test.mjs crates/orbit-relay/web/tests/review.test.mjs crates/orbit-relay/web/tests/worktrees.test.mjs crates/orbit-relay/web/tests/library.test.mjs crates/orbit-relay/web/tests/conversations.test.mjs crates/orbit-relay/web/tests/agent-options.test.mjs
+
+      - name: Check the phone app's English
+        run: node --test crates/orbit-relay/web/tests/i18n.test.mjs
+
+      - name: Check the phone app precache
+        run: node --test crates/orbit-relay/web/tests/precache.test.mjs
+
       - name: Check browser crypto parity
-        run: node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/ui.test.mjs crates/orbit-relay/web/tests/term.test.mjs
+        run: node --test crates/orbit-relay/web/tests/crypto.test.mjs crates/orbit-relay/web/tests/push.test.mjs crates/orbit-relay/web/tests/notices.test.mjs crates/orbit-relay/web/tests/ui.test.mjs crates/orbit-relay/web/tests/term.test.mjs crates/orbit-relay/web/tests/fit.test.mjs crates/orbit-relay/web/tests/chat.test.mjs crates/orbit-relay/web/tests/approvals.test.mjs
 
   build-windows:
     name: Build Windows (orbit.exe)
@@ -97,11 +125,22 @@ jobs:
           key: release
           save-if: ${{ env.SAVE_RUST_CACHE }}
 
+      # So aqui o ConPTY roda de verdade: o fim do shell e o encerramento da sessao dependem
+      # dele. O pacote e pequeno e compila em segundos.
+      - name: Test the Windows terminal session
+        run: cargo test --package orbit-pty
+
+      # Desfazer um pedido troca e apaga arquivos da pessoa: arquivo preso por outro programa,
+      # CRLF e caminho longo so existem aqui.
+      # Criar e apagar skills e agentes passa pelos mesmos cuidados.
+      - name: Test undoing a request, removing worktrees and managing skills on Windows
+        run: cargo test --package orbit-core -- request_undo agent_race agent_library
+
       - name: Build release binary
         run: cargo build --release --package orbit --features browser
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: orbit-windows-x86_64
           path: target/release/orbit.exe
@@ -131,7 +170,7 @@ jobs:
           -NewVersion 9999.0.0
 
       - name: Upload Windows installer
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: orbit-windows-x86_64-setup
           path: target/installer/orbit-windows-x86_64-setup.exe
@@ -172,7 +211,7 @@ jobs:
         run: cargo build --release --package orbit
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: orbit-linux-x86_64
           path: target/release/orbit
@@ -192,7 +231,7 @@ jobs:
         run: packaging/build-appimage.sh
 
       - name: Upload Linux packages
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: orbit-linux-packages
           path: |
@@ -241,7 +280,7 @@ jobs:
           file relay-dist/${{ matrix.asset }}
 
       - name: Upload relay artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: relay-dist/${{ matrix.asset }}
@@ -288,7 +327,7 @@ jobs:
           file server-dist/${{ matrix.asset }}
 
       - name: Upload server artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: server-dist/${{ matrix.asset }}
@@ -308,7 +347,7 @@ jobs:
       contents: write
     steps:
       - name: Download artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           path: dist
 
@@ -377,7 +416,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Download Linux packages
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: orbit-linux-packages
           path: dist

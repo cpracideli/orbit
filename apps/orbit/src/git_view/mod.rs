@@ -29,6 +29,7 @@ use orbit_core::git_history::{
 use orbit_core::git_rebase::{self, RebaseAction, RebaseStep};
 use orbit_core::secrets::StagedSecret;
 
+use crate::diff_comments::DiffComments;
 use crate::git_panel::run_blocking;
 use crate::i18n::{tr, trf};
 
@@ -674,6 +675,12 @@ pub enum Msg {
     RebaseMove(usize, bool),
     RebaseMessage(usize, String),
     ToggleLine(usize, usize),
+    /// Comentarios nas linhas do diff; tratado pelo app, que conhece os agentes.
+    Comment(crate::diff_comments::Msg),
+    /// Envia as alterações locais para o agente revisar; tratado pelo app.
+    ReviewChangesWithAgent,
+    /// Pede ao agente para gerar testes para as alterações locais; tratado pelo app.
+    GenerateTestsForDiff,
     ClearLines,
     Summary(String),
     Description(text_editor::Action),
@@ -765,6 +772,8 @@ pub struct GitView {
     change_diff: Option<Result<FileDiff, GitError>>,
     /// Linhas escolhidas no diff: (trecho, linha do corpo do trecho).
     selected_lines: BTreeSet<(usize, usize)>,
+    /// Comentarios para o agente, por repositorio; o painel Git mostra os mesmos.
+    pub comments: DiffComments,
     /// Arquivo em conflito aberto no editor de tres paineis.
     merge: Option<MergeState>,
     /// Editores da coluna do meio, por conflito, quando a pessoa digita o resultado.
@@ -838,6 +847,7 @@ impl Default for GitView {
             selected_change: None,
             change_diff: None,
             selected_lines: BTreeSet::new(),
+            comments: DiffComments::default(),
             merge: None,
             merge_editors: HashMap::new(),
             summary: String::new(),
@@ -895,10 +905,12 @@ impl GitView {
             let mode = self.mode;
             let diff_layout = self.diff_layout;
             let collapsed = std::mem::take(&mut self.collapsed);
+            let comments = std::mem::take(&mut self.comments);
             *self = Self {
                 mode,
                 diff_layout,
                 collapsed,
+                comments,
                 ..Self::default()
             };
             self.cwd = cwd;
@@ -1228,7 +1240,7 @@ impl GitView {
         )
     }
 
-    fn set_notice(&mut self, text: impl Into<String>, is_error: bool) {
+    pub fn set_notice(&mut self, text: impl Into<String>, is_error: bool) {
         let text = text.into();
         if text.is_empty() {
             return;
@@ -2423,7 +2435,10 @@ impl GitView {
                 self.notice = None;
                 Task::none()
             }
-            Msg::OpenTerminal(_) => Task::none(),
+            Msg::OpenTerminal(_)
+            | Msg::Comment(_)
+            | Msg::ReviewChangesWithAgent
+            | Msg::GenerateTestsForDiff => Task::none(),
         }
     }
 
@@ -2472,6 +2487,16 @@ impl GitView {
     /// Quantos arquivos tem alteracoes locais (badge da barra lateral e do menu).
     pub fn change_count(&self) -> usize {
         self.status.as_ref().map_or(0, |s| s.entries.len())
+    }
+
+    /// Resumo das alterações locais da área de Git (raiz, rótulo do escopo e caminhos).
+    pub fn changes_summary(&self) -> Option<(PathBuf, String, Vec<String>)> {
+        let root = self.root.clone()?;
+        let status = self.status.as_ref()?;
+        let mut files: Vec<String> = status.entries.iter().map(|e| e.path.clone()).collect();
+        files.sort();
+        files.dedup();
+        Some((root, tr("Alterações").to_string(), files))
     }
 }
 
@@ -2723,5 +2748,19 @@ mod tests {
         view.refs.head_oid = Some("abc".into());
         assert!(view.can_commit());
         assert_eq!(view.commit_message(), "Corrige");
+    }
+
+    #[test]
+    fn changes_summary_returns_root_and_sorted_deduped_paths() {
+        let mut view = GitView::default();
+        assert!(view.changes_summary().is_none());
+        view.root = Some(PathBuf::from("/repo"));
+        view.status = Some(orbit_core::git::parse_status_v2(
+            b"# branch.head main\x001 MM N... 100644 100644 100644 aaa bbb src/z.rs\x00? src/a.rs\x00",
+        ));
+        let (root, scope, files) = view.changes_summary().unwrap();
+        assert_eq!(root, PathBuf::from("/repo"));
+        assert!(!scope.is_empty());
+        assert_eq!(files, vec!["src/a.rs".to_string(), "src/z.rs".to_string()]);
     }
 }

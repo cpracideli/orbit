@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use orbit_core::{AgentStatus, SessionId};
+use orbit_core::{AgentStatus, SessionId, WaitReason};
 
 use crate::i18n::{tr, trf};
 
@@ -98,6 +98,39 @@ impl Notifier {
         Some(Notification {
             title: title.to_string(),
             body: tab_title.to_string(),
+        })
+    }
+
+    /// O agente avisou que parou, e por que. Um pedido sai sempre, mesmo logo depois de outro
+    /// aviso: sem a resposta o agente nao anda.
+    pub fn agent_wait(
+        &mut self,
+        enabled: bool,
+        sid: SessionId,
+        reason: WaitReason,
+        body: String,
+        now: Instant,
+    ) -> Option<Notification> {
+        // O estado seguinte e o mesmo desta espera e nao vira um segundo aviso.
+        self.agent_prev.insert(sid, AgentStatus::WaitingInput);
+        if !enabled {
+            return None;
+        }
+        if reason.is_ask() {
+            self.last_sent.insert(sid, now);
+        } else if !self.cooldown_ok(sid, now) {
+            return None;
+        }
+        let title = match reason {
+            WaitReason::Quiet => tr("Agente aguarda você"),
+            WaitReason::Permission => tr("Agente pede permissão"),
+            WaitReason::Question => tr("Agente fez uma pergunta"),
+            WaitReason::Plan => tr("Agente quer aprovação do plano"),
+            WaitReason::Finished => tr("Agente terminou"),
+        };
+        Some(Notification {
+            title: title.to_string(),
+            body,
         })
     }
 
@@ -490,6 +523,40 @@ mod tests {
                 .agent_status(true, s, AgentStatus::WaitingInput, false, "Claude", later)
                 .is_none());
         }
+    }
+
+    #[test]
+    fn a_request_is_announced_once_and_says_what_it_is() {
+        let mut n = Notifier::default();
+        let s = sid();
+        let t = Instant::now();
+        n.agent_status(true, s, AgentStatus::Running, true, "loja", t);
+        let body = "loja · npm test".to_string();
+        let got = n
+            .agent_wait(true, s, WaitReason::Permission, body.clone(), t)
+            .expect("pedido avisa");
+        assert_eq!(got.title, "Agente pede permissão");
+        assert_eq!(got.body, body);
+        // O mesmo estado, visto depois pela leitura periodica, nao repete o aviso.
+        assert!(n
+            .agent_status(true, s, AgentStatus::WaitingInput, true, "loja", t)
+            .is_none());
+        // Outro pedido em seguida avisa; o fim logo depois espera o intervalo.
+        assert!(n
+            .agent_wait(true, s, WaitReason::Question, body.clone(), t)
+            .is_some());
+        assert!(n
+            .agent_wait(true, s, WaitReason::Finished, body.clone(), t)
+            .is_none());
+        assert!(n
+            .agent_wait(
+                false,
+                s,
+                WaitReason::Plan,
+                body,
+                t + Duration::from_secs(60)
+            )
+            .is_none());
     }
 
     #[test]

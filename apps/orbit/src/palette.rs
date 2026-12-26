@@ -19,6 +19,16 @@ pub enum Command {
     ReopenClosed,
     OpenAgentPicker,
     ToggleAgentInbox,
+    /// Órbita: o mapa dos agentes de todos os projetos.
+    OpenAgentMap,
+    /// O último resumo de enquanto você estava fora.
+    OpenAwaySummary,
+    /// Vai para o próximo agente que precisa de você ou que terminou.
+    NextWaitingAgent,
+    OpenQueue,
+    OpenWorktrees,
+    /// Skills, agentes, comandos e instruções do projeto e do usuário.
+    OpenLibrary,
     LaunchAgent(AgentKind),
     ConnectSsh(String),
     /// Agente cadastrado em Configurações > Agentes, pelo id.
@@ -64,7 +74,14 @@ pub enum Command {
     OpenSelectionInEditor,
     RerunBlock,
     ExplainBlockError,
+    AiExplainShell,
+    AnalyzeBlockOutput,
     AiGenerateShell,
+    LspFixDiagnostics,
+    ReviewFileWithAgent,
+    GenerateTestsForFile,
+    ReviewGitChangesWithAgent,
+    GenerateTestsForGitDiff,
     ClearTerminal,
     SendInterrupt,
     ToggleBroadcastInput,
@@ -76,6 +93,7 @@ pub enum Command {
     OpenSettings,
     /// Reabre o guia do primeiro uso.
     OpenFirstRun,
+    OpenWhatsNew,
     SelectTheme(String),
     /// Escolhe uma imagem e cria um tema com as cores dela.
     ThemeFromImage,
@@ -92,8 +110,13 @@ pub enum Command {
     ToggleProcesses,
     ToggleGit,
     OpenGitArea,
+    OpenOrchestrator,
     RenameTab,
     HistorySearch,
+    AgentConversations,
+    UndoRequest,
+    RaceAgents,
+    CompareAgents,
     GlobalSearch,
     ToggleDocker,
     AgentOptions,
@@ -152,11 +175,13 @@ pub enum FileAction {
     CopyAbsolutePath,
     RevealInExplorer,
     InsertMention,
+    ReviewWithAgent,
+    GenerateTests,
     OpenDiff,
 }
 
 impl FileAction {
-    pub const ALL: [FileAction; 8] = [
+    pub const ALL: [FileAction; 10] = [
         FileAction::OpenInEditor,
         FileAction::OpenInVsCode,
         FileAction::OpenInCursor,
@@ -164,6 +189,8 @@ impl FileAction {
         FileAction::CopyAbsolutePath,
         FileAction::RevealInExplorer,
         FileAction::InsertMention,
+        FileAction::ReviewWithAgent,
+        FileAction::GenerateTests,
         FileAction::OpenDiff,
     ];
 
@@ -176,6 +203,8 @@ impl FileAction {
             Self::CopyAbsolutePath => "Copiar caminho absoluto",
             Self::RevealInExplorer => "Revelar no explorador",
             Self::InsertMention => "Inserir @caminho no compositor do agente",
+            Self::ReviewWithAgent => "Revisar arquivo com agente",
+            Self::GenerateTests => "Gerar testes para este arquivo",
             Self::OpenDiff => "Abrir diff no painel Git",
         }
     }
@@ -189,6 +218,8 @@ impl FileAction {
             Self::CopyAbsolutePath => "copy absolute full path copiar completo",
             Self::RevealInExplorer => "reveal show explorer arvore files mostrar",
             Self::InsertMention => "mention agent composer agente citar",
+            Self::ReviewWithAgent => "review code agent revisar arquivo agente bug",
+            Self::GenerateTests => "generate tests unit test agent gerar testes arquivo agente",
             Self::OpenDiff => "diff git changes alteracoes mudancas",
         }
     }
@@ -330,11 +361,81 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "modelo model esforco effort reasoning raciocinio agente agent sonnet opus haiku gpt gemini",
     },
     StaticCommand {
+        command: Command::AgentConversations,
+        title: "Conversas antigas dos agentes",
+        category: "Agents",
+        shortcut: None,
+        keywords: "conversas conversa antiga old anterior historico retomar continuar resume session sessao claude codex gemini antigravity agy",
+    },
+    StaticCommand {
+        command: Command::RaceAgents,
+        title: "Mandar a mesma tarefa a vários agentes",
+        category: "Agents",
+        shortcut: None,
+        keywords: "vários varios agentes mesma tarefa comparar resultados worktree corrida disputa race same task multiple several agents compare claude codex gemini",
+    },
+    StaticCommand {
+        command: Command::CompareAgents,
+        title: "Comparar os resultados dos agentes",
+        category: "Agents",
+        shortcut: None,
+        keywords: "comparar resultados agentes escolher trazer fechar worktree compare results pick winner agents race",
+    },
+    StaticCommand {
+        command: Command::UndoRequest,
+        title: "Desfazer um pedido do agente",
+        category: "Agents",
+        shortcut: None,
+        keywords: "desfazer undo reverter revert rewind restaurar restore voltar pedido request prompt arquivos files claude codex gemini",
+    },
+    StaticCommand {
+        command: Command::OpenWorktrees,
+        title: "Worktrees do projeto",
+        category: "Git",
+        shortcut: None,
+        keywords: "worktree branch pr pull request testes ci checks merge concluir limpar remover fechar agente isolado",
+    },
+    StaticCommand {
+        command: Command::OpenLibrary,
+        title: "Skills e agentes do projeto e do usuário",
+        category: "Agents",
+        shortcut: None,
+        keywords: "skill skills agente agentes subagente subagent agents comando command commands instrucoes instructions regras rules claude.md agents.md gemini.md mcp hook hooks criar editar apagar gerenciar manage claude codex gemini antigravity",
+    },
+    StaticCommand {
+        command: Command::OpenQueue,
+        title: "Fila de pedidos",
+        category: "Agents",
+        shortcut: None,
+        keywords: "fila pedidos tarefas queue tasks proximo depois agendar enfileirar agente",
+    },
+    StaticCommand {
         command: Command::ToggleAgentInbox,
         title: "Agentes aguardando",
         category: "Agents",
         shortcut: None,
         keywords: "inbox caixa atencao agentes aguardando entrada esperando pendentes sessoes ir para aba",
+    },
+    StaticCommand {
+        command: Command::OpenAgentMap,
+        title: "Órbita: os agentes de todos os projetos",
+        category: "Agents",
+        shortcut: Some("Ctrl+Shift+Y"),
+        keywords: "orbita mapa agentes todos projetos visao geral painel responder permitir terminou rodando map overview mission control",
+    },
+    StaticCommand {
+        command: Command::OpenAwaySummary,
+        title: "Enquanto você estava fora",
+        category: "Agents",
+        shortcut: None,
+        keywords: "resumo volta voltar fora ausente ausencia agentes terminaram gasto away summary",
+    },
+    StaticCommand {
+        command: Command::NextWaitingAgent,
+        title: "Próximo agente que espera você",
+        category: "Agents",
+        shortcut: Some("Ctrl+Shift+J"),
+        keywords: "proximo seguinte agente aguardando terminou pular ir para aba next jump waiting",
     },
     StaticCommand {
         command: Command::CompactAgentContext,
@@ -575,11 +676,60 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         keywords: "explicar erro ia ai explain error claude gemini por que falhou",
     },
     StaticCommand {
+        command: Command::AiExplainShell,
+        title: "Explicar comando com IA",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "explicar comando ia ai explain command flags risco prompt #?",
+    },
+    StaticCommand {
+        command: Command::AnalyzeBlockOutput,
+        title: "Analisar saída do bloco com IA",
+        category: "Blocks",
+        shortcut: None,
+        keywords: "analisar resumir saida bloco ia ai analyze summarize output proximo comando",
+    },
+    StaticCommand {
         command: Command::AiGenerateShell,
         title: "Gerar comando com IA",
         category: "Blocks",
         shortcut: None,
         keywords: "gerar comando ia ai texto natural generate command claude gemini",
+    },
+    StaticCommand {
+        command: Command::LspFixDiagnostics,
+        title: "Corrigir diagnósticos do arquivo com agente",
+        category: "Editor",
+        shortcut: None,
+        keywords: "lsp diagnosticos erros avisos corrigir agente fix diagnostics problems",
+    },
+    StaticCommand {
+        command: Command::ReviewFileWithAgent,
+        title: "Revisar arquivo atual com agente",
+        category: "Editor",
+        shortcut: None,
+        keywords: "revisar arquivo editor agente review current file code bug",
+    },
+    StaticCommand {
+        command: Command::GenerateTestsForFile,
+        title: "Gerar testes para o arquivo atual",
+        category: "Editor",
+        shortcut: None,
+        keywords: "gerar testes arquivo editor agente generate tests current file unit",
+    },
+    StaticCommand {
+        command: Command::ReviewGitChangesWithAgent,
+        title: "Revisar mudanças Git com agente",
+        category: "Git",
+        shortcut: None,
+        keywords: "git revisar mudancas diff agente review changes code",
+    },
+    StaticCommand {
+        command: Command::GenerateTestsForGitDiff,
+        title: "Gerar testes para o diff Git",
+        category: "Git",
+        shortcut: None,
+        keywords: "git gerar testes diff agente generate tests changes",
     },
     StaticCommand {
         command: Command::RerunBlock,
@@ -644,6 +794,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Themes",
         shortcut: None,
         keywords: "tema theme imagem image foto photo wallpaper papel de parede cores colors paleta palette gerar generate",
+    },
+    StaticCommand {
+        command: Command::OpenWhatsNew,
+        title: "Novidades do Orbit",
+        category: "Settings",
+        shortcut: None,
+        keywords: "novidades novo nova recursos versao atualizacao whats new news features changelog release",
     },
     StaticCommand {
         command: Command::OpenFirstRun,
@@ -749,6 +906,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Git",
         shortcut: Some("Ctrl+Shift+G"),
         keywords: "git status diff alteracoes mudancas changes branch ramo repositorio scm revisar revisao review aprovar descartar agente",
+    },
+    StaticCommand {
+        command: Command::OpenOrchestrator,
+        title: "Abrir Orquestrador",
+        category: "Agents",
+        shortcut: None,
+        keywords: "orquestrador orchestrator tarefa task planejar plan dividir etapas execucoes runs paralelo advisor",
     },
     StaticCommand {
         command: Command::OpenGitArea,
@@ -937,6 +1101,30 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
             category: Cow::Borrowed("Agents"),
             shortcut: None,
             keywords: Cow::Borrowed("open launch agent agy antigravity ai iniciar"),
+            task_source: None,
+        },
+        AgentKind::Copilot => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::Copilot),
+            title: Cow::Owned(open_agent_title("copilot")),
+            category: Cow::Borrowed("Agents"),
+            shortcut: None,
+            keywords: Cow::Borrowed("open launch agent github copilot ai iniciar"),
+            task_source: None,
+        },
+        AgentKind::OpenCode => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::OpenCode),
+            title: Cow::Owned(open_agent_title("opencode")),
+            category: Cow::Borrowed("Agents"),
+            shortcut: None,
+            keywords: Cow::Borrowed("open launch agent opencode open code sst ai iniciar"),
+            task_source: None,
+        },
+        AgentKind::Qwen => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::Qwen),
+            title: Cow::Owned(open_agent_title("qwen")),
+            category: Cow::Borrowed("Agents"),
+            shortcut: None,
+            keywords: Cow::Borrowed("open launch agent qwen code alibaba ai iniciar"),
             task_source: None,
         },
     }
@@ -2514,14 +2702,18 @@ mod tests {
             .iter()
             .map(|d| d.title.to_string())
             .collect();
-        assert_eq!(titles.len(), 7, "sem alteração Git não oferece diff");
+        assert_eq!(
+            titles.len(),
+            FileAction::ALL.len() - 1,
+            "sem alteração Git não oferece diff"
+        );
         assert!(!titles.contains(&"Abrir diff no painel Git".to_string()));
 
         // O status Git de outro arquivo não muda nada; o do arquivo libera o diff.
         palette.set_file_action_changed(Path::new("/ws/outro.rs"), true);
-        assert_eq!(palette.filtered_commands().len(), 7);
+        assert_eq!(palette.filtered_commands().len(), FileAction::ALL.len() - 1);
         palette.set_file_action_changed(&file, true);
-        assert_eq!(palette.filtered_commands().len(), 8);
+        assert_eq!(palette.filtered_commands().len(), FileAction::ALL.len());
 
         palette.set_query("rel".into());
         assert_eq!(
@@ -2576,16 +2768,7 @@ mod tests {
                 cmd.title
             );
         }
-        for action in [
-            FileAction::OpenInEditor,
-            FileAction::OpenInVsCode,
-            FileAction::OpenInCursor,
-            FileAction::CopyRelativePath,
-            FileAction::CopyAbsolutePath,
-            FileAction::RevealInExplorer,
-            FileAction::InsertMention,
-            FileAction::OpenDiff,
-        ] {
+        for action in FileAction::ALL {
             assert!(
                 crate::i18n::has_english(action.title()),
                 "{:?}",

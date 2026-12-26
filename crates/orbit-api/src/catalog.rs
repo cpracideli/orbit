@@ -60,6 +60,7 @@ const fn opt(name: &'static str, ty: Ty, description: &'static str) -> Param {
 
 const GROUP: &str = "Group id or name, from list_groups.";
 const GROUP_OPT: &str = "Group id or name. Default: the group on screen.";
+const WORKTREE: &str = "Branch or folder, from list_worktrees.";
 const TERMINAL: &str = "Terminal id, from list_groups.";
 const FOCUS: &str = "Bring it to the screen. Default false: the person's view stays put.";
 const TIMEOUT: &str = "How long to wait, 1 to 600. Default 30.";
@@ -277,7 +278,84 @@ pub const TOOLS: &[Tool] = &[
             opt("group", Str, GROUP_OPT),
             opt("agent", Str, "claude, codex, gemini or agy. Default: the first installed."),
             opt("prompt", Str, "First task. Empty just opens the agent."),
+            opt("cwd", Str, "Folder to start in, such as one from create_worktree. Default: the group's folder."),
             opt("focus", Bool, FOCUS),
+        ],
+    },
+    // Fila de pedidos
+    Tool {
+        name: "list_requests",
+        title: "List queued requests",
+        kind: Read,
+        description: "A group's request queue: what waits, runs and finished, and whether each open agent is free to take the next one. The queue sends one request at a time to each free agent.",
+        params: &[opt("group", Str, GROUP_OPT)],
+    },
+    Tool {
+        name: "queue_request",
+        title: "Queue a request for an agent",
+        kind: Write,
+        description: "Add a request to the queue. An open agent gets it once it is free, without interrupting what it does or answering a question for the person. Prefer this to send_input when the agent may be busy. Follow it with list_requests: the state goes from waiting to running to done.",
+        params: &[
+            req("text", Str, "The request, as you would type it to the agent."),
+            opt("group", Str, GROUP_OPT),
+            opt("terminal", Str, "Only this agent, by terminal id. Default: the first one free in the group."),
+        ],
+    },
+    Tool {
+        name: "remove_request",
+        title: "Remove a queued request",
+        kind: Write,
+        description: "Take a waiting or finished request off the queue. One that an agent already started is refused.",
+        params: &[req("request", Int, "Number from list_requests.")],
+    },
+    Tool {
+        name: "pause_requests",
+        title: "Pause or resume the queue",
+        kind: Write,
+        description: "Pause or resume the queue of every group. Pausing does not stop agents that are working. The queue also pauses by itself when an agent stops midway: look at why before resuming, and do not resume a queue the person paused unless they ask.",
+        params: &[req("paused", Bool, "true pauses, false resumes.")],
+    },
+    // Worktrees
+    Tool {
+        name: "list_worktrees",
+        title: "List worktrees",
+        kind: Read,
+        description: "Git worktrees of a group's project besides its main folder: branch, uncommitted files, commits not in main yet, open terminals, and the pull request with its checks when the GitHub CLI is signed in.",
+        params: &[opt("group", Str, GROUP_OPT)],
+    },
+    Tool {
+        name: "create_worktree",
+        title: "Create worktree",
+        kind: Write,
+        description: "Create a new branch in its own folder next to the project, from the group's current commit, and copy the local files the person chose (.env by default). It answers with the folder and, when the person set one, a setup_command that you still have to run there: create_terminal with cwd, then run_command. Then start_agent with cwd works in it.",
+        params: &[
+            req("branch", Str, "New branch name."),
+            opt("group", Str, GROUP_OPT),
+        ],
+    },
+    Tool {
+        name: "open_pull_request",
+        title: "Open pull request",
+        kind: Write,
+        description: "Push a worktree's branch and open a pull request on GitHub with the person's account. Other people see it: use it when the person asked for one. Uncommitted files stay out.",
+        params: &[
+            req("worktree", Str, WORKTREE),
+            req("title", Str, "One line."),
+            opt("body", Str, "Description, in Markdown."),
+            opt("base", Str, "Branch to merge into. Default: the main branch."),
+            opt("draft", Bool, "Open it as a draft."),
+            opt("group", Str, GROUP_OPT),
+        ],
+    },
+    Tool {
+        name: "finish_worktree",
+        title: "Finish worktree",
+        kind: Destructive,
+        description: "Delete a worktree's folder and, only when its work is already in main, its local branch. Refused while terminals or an orchestrator subtask are open in it, files are uncommitted, or a detached HEAD has commits no branch keeps. Files git ignores, such as a copied .env, go with the folder.",
+        params: &[
+            req("worktree", Str, WORKTREE),
+            opt("discard_changes", Bool, "Delete it even with uncommitted files, which are lost."),
+            opt("group", Str, GROUP_OPT),
         ],
     },
     // Arquivos e busca
@@ -574,7 +652,7 @@ pub fn tools_json(read_only: bool) -> Vec<Value> {
                     "openWorldHint": matches!(
                         t.name,
                         "run_command" | "send_input" | "start_agent" | "git_sync"
-                            | "orchestrator_start" | "open_url" | "run_app_command"
+                            | "queue_request" | "open_pull_request" | "orchestrator_start" | "open_url" | "run_app_command"
                     ),
                 },
             })

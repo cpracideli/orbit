@@ -1,0 +1,48 @@
+name: Pages
+
+# Publica a landing (site/) sem esperar uma release. O dnf em /rpm/ vai junto,
+# montado com o .rpm da release mais recente: um deploy do Pages substitui o site inteiro.
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download latest release package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --pattern orbit-linux-x86_64.rpm --dir dist
+
+      - name: Install repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm createrepo-c gnupg
+
+      - name: Build signed dnf repository
+        env:
+          RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
+        run: packaging/build-dnf-repo.sh dist/orbit-linux-x86_64.rpm site
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v5

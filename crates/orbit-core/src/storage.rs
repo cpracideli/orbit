@@ -96,6 +96,9 @@ pub struct AppConfig {
     /// Pin the command of the block at the top of the viewport while scrolling its output.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sticky_command_header: bool,
+    /// Show test runs and JSON answers as cards under the command (Settings > Terminal).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub output_cards: bool,
     /// Vim normal/insert modes in the prompt composer (Settings > Terminal). Off by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub composer_vim: bool,
@@ -125,6 +128,12 @@ pub struct AppConfig {
     /// Native notification when a terminal agent starts waiting for you or exits.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub notify_agent_events: bool,
+    /// Depois de um tempo longe, abrir um resumo do que os agentes fizeram.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub away_summary: bool,
+    /// Tell when the checks of a pull request from an open folder or worktree finish.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub notify_pr_checks: bool,
     /// What the terminal bell (`BEL`, `\x07`) does (Settings > Notifications). Off by default.
     #[serde(default, skip_serializing_if = "TerminalBell::is_default")]
     pub terminal_bell: TerminalBell,
@@ -181,12 +190,24 @@ pub struct AppConfig {
     /// Conexões SSH salvas (`[[ssh_hosts]]`), listadas na paleta. Nunca guardam senha.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh_hosts: Vec<crate::ssh::SavedSshHost>,
+    /// Liga os blocos OSC 133 automaticamente ao abrir qualquer sessão SSH pelo Orbit.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ssh_auto_blocks: bool,
+    /// Comando local de ditado que imprime texto transcrito no stdout (ex.: `whisper-cli` ou script).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_dictation_command: Option<String>,
     /// Save each shell tab's screen and history on exit and show it again on reopen.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub restore_scrollback: bool,
+    /// Guarda os arquivos do repositório antes de cada pedido a um agente, para poder desfazer.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub request_undo: bool,
     /// Agentes CLI cadastrados em Configurações > Agentes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_agents: Vec<crate::custom_agents::CustomAgent>,
+    /// Preparo das worktrees novas, pela pasta principal de cada repositório.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub worktree_setup: std::collections::BTreeMap<String, crate::worktree_setup::WorktreeSetup>,
     /// Executor, advisor and call limit of ADVISOR mode. `None` = defaults of the active provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_advisor: Option<AdvisorSettings>,
@@ -209,6 +230,12 @@ pub struct AppConfig {
         skip_serializing_if = "crate::agent_options::ClaudeDefaults::is_default"
     )]
     pub claude_defaults: crate::agent_options::ClaudeDefaults,
+    /// Nível de autonomia e regras de auto-aprovação para pedidos dos agentes.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::autonomy::AutonomyConfig::is_default"
+    )]
+    pub autonomy: crate::autonomy::AutonomyConfig,
     /// Custos e uso dos agentes: forma de cobrança e leitura pela linha de status do Claude.
     #[serde(
         default,
@@ -522,6 +549,7 @@ impl Default for AppConfig {
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            output_cards: true,
             composer_vim: false,
             command_corrections: false,
             window_opacity: 1.0,
@@ -534,6 +562,8 @@ impl Default for AppConfig {
             prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
+            away_summary: true,
+            notify_pr_checks: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             url_scheme: false,
@@ -548,14 +578,19 @@ impl Default for AppConfig {
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
+            ssh_auto_blocks: false,
+            voice_dictation_command: None,
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            request_undo: true,
+            worktree_setup: Default::default(),
             orchestrator_advisor: None,
             keybindings: Default::default(),
             vertical_tabs: false,
             agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            autonomy: Default::default(),
             usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
@@ -618,6 +653,7 @@ impl AppConfig {
             .into_iter()
             .filter_map(crate::ssh::SavedSshHost::sanitized)
             .collect();
+        self.autonomy = std::mem::take(&mut self.autonomy).sanitized();
         if let Some(a) = self.orchestrator_advisor.as_mut() {
             a.max_calls = a.call_limit();
         }
@@ -629,6 +665,12 @@ impl AppConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
+        self.voice_dictation_command = self
+            .voice_dictation_command
+            .as_deref()
+            .map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         let mut deduped_vaults = Vec::with_capacity(self.vaults.len());
         for vault in self.vaults {
@@ -852,6 +894,9 @@ pub struct PersistedSession {
     pub agent_kind: Option<AgentKind>,
     pub agent_options: crate::agent_options::AgentRunOptions,
     pub custom_agent: Option<String>,
+    /// Conversa da CLI a retomar (ver [`crate::Session::conversation`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     pub cwd: PathBuf,
     pub display_mode: DisplayMode,
     pub blocks: Vec<PersistedBlock>,
@@ -866,6 +911,7 @@ impl Default for PersistedSession {
             agent_kind: None,
             agent_options: Default::default(),
             custom_agent: None,
+            conversation: None,
             cwd: PathBuf::from("."),
             display_mode: DisplayMode::Blocks,
             blocks: Vec::new(),
@@ -1044,6 +1090,9 @@ pub struct PersistedState {
     pub explorer_open: bool,
     #[serde(default)]
     pub notes_open: bool,
+    /// Última edição da tela de Novidades que a pessoa viu; 0 em quem vem de antes dela.
+    #[serde(default)]
+    pub news_seen: u32,
 }
 
 impl Default for PersistedState {
@@ -1054,6 +1103,7 @@ impl Default for PersistedState {
             workspaces: Vec::new(),
             explorer_open: false,
             notes_open: false,
+            news_seen: 0,
         }
     }
 }
@@ -1562,6 +1612,7 @@ name = "prod"
 host = "10.0.0.5"
 user = "deploy"
 port = 2222
+auto_enable_blocks = true
 password = "nao-deve-ser-lido"
 
 [[ssh_hosts]]
@@ -1571,8 +1622,10 @@ host = "-oProxyCommand=x"
         let cfg = cfg.sanitized();
         assert_eq!(cfg.ssh_hosts.len(), 1);
         assert_eq!(cfg.ssh_hosts[0].user.as_deref(), Some("deploy"));
+        assert!(cfg.ssh_hosts[0].auto_enable_blocks);
         let out = toml::to_string_pretty(&cfg).expect("serialize");
         assert!(out.contains("[[ssh_hosts]]"), "{out}");
+        assert!(out.contains("auto_enable_blocks = true"), "{out}");
         assert!(!out.contains("password"), "{out}");
         assert!(!toml::to_string(&AppConfig::default())
             .expect("serialize")
@@ -1797,6 +1850,21 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn output_cards_default_on_and_round_trip() {
+        let old: AppConfig =
+            toml::from_str("theme = \"orbit-dark\"\n").expect("old config without output_cards");
+        assert!(old.output_cards);
+        let text = toml::to_string(&old).expect("serialize default config");
+        assert!(!text.contains("output_cards"), "{text}");
+        let text = toml::to_string(&AppConfig {
+            output_cards: false,
+            ..AppConfig::default()
+        })
+        .expect("serialize output_cards");
+        assert!(text.contains("output_cards = false"), "{text}");
+    }
+
+    #[test]
     fn sticky_command_header_defaults_on_and_round_trips() {
         let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n")
             .expect("old config without sticky_command_header");
@@ -1885,6 +1953,7 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
             sticky_command_header: true,
+            output_cards: true,
             composer_vim: false,
             command_corrections: false,
             window_opacity: 1.0,
@@ -1897,6 +1966,8 @@ host = "-oProxyCommand=x"
             prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
+            away_summary: true,
+            notify_pr_checks: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             url_scheme: false,
@@ -1911,8 +1982,12 @@ host = "-oProxyCommand=x"
             orchestrator_mode: OrchestratorMode::Manual,
             orchestrator_manual_profile: Some(ManualProfile::default_for(AgentKind::Codex)),
             ssh_hosts: Vec::new(),
+            ssh_auto_blocks: true,
+            voice_dictation_command: Some("  whisper-dictate --lang pt  ".to_string()),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            request_undo: true,
+            worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 7,
                 ..AdvisorSettings::default_for(AgentKind::Codex)
@@ -1926,9 +2001,20 @@ host = "-oProxyCommand=x"
                 model: Some("sonnet".into()),
                 advisor: Some("opus".into()),
             },
+            autonomy: crate::autonomy::AutonomyConfig {
+                level: crate::autonomy::AutonomyLevel::SafeReadOnly,
+                rules: crate::autonomy::AutonomyRules {
+                    deny_command_prefixes: vec!["rm".into()],
+                    ..Default::default()
+                },
+                allow_web_fetch_in_safe_mode: true,
+                allow_tests_in_safe_mode: true,
+            },
             usage: crate::agent_costs::UsageSettings {
+                spend_alert_usd: Some(7.5),
                 billing: crate::agent_costs::BillingPreference::Api,
                 read_status_line: false,
+                follow_agent: false,
             },
             environment: Default::default(),
             panels: PanelVisibility {
@@ -1958,6 +2044,10 @@ host = "-oProxyCommand=x"
             Some(ManualProfile::default_for(AgentKind::Codex))
         );
         assert_eq!(loaded.orchestrator_advisor.as_ref().unwrap().max_calls, 7);
+        assert_eq!(
+            loaded.voice_dictation_command.as_deref(),
+            Some("whisper-dictate --lang pt")
+        );
 
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
@@ -1987,6 +2077,7 @@ host = "-oProxyCommand=x"
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
             sticky_command_header: true,
+            output_cards: true,
             composer_vim: false,
             command_corrections: false,
             window_opacity: 1.0,
@@ -1999,6 +2090,8 @@ host = "-oProxyCommand=x"
             prompt_suggestions: false,
             prompt_natural_language: false,
             notify_agent_events: true,
+            away_summary: true,
+            notify_pr_checks: true,
             terminal_bell: TerminalBell::Off,
             global_hotkey: true,
             url_scheme: false,
@@ -2013,8 +2106,12 @@ host = "-oProxyCommand=x"
             orchestrator_mode: OrchestratorMode::Auto,
             orchestrator_manual_profile: None,
             ssh_hosts: Vec::new(),
+            ssh_auto_blocks: false,
+            voice_dictation_command: Some("  \r\n\t ".to_string()),
             restore_scrollback: true,
             custom_agents: Vec::new(),
+            request_undo: true,
+            worktree_setup: Default::default(),
             orchestrator_advisor: Some(AdvisorSettings {
                 max_calls: 0,
                 ..AdvisorSettings::default_for(AgentKind::Claude)
@@ -2024,6 +2121,7 @@ host = "-oProxyCommand=x"
             agent_flow_panel: false,
             git_collapse_generated: true,
             claude_defaults: Default::default(),
+            autonomy: Default::default(),
             usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
@@ -2204,6 +2302,7 @@ theme = "dark"
             active_workspace_id: Some(ws2_id),
             explorer_open: false,
             notes_open: false,
+            news_seen: 1,
             workspaces: vec![
                 PersistedWorkspace {
                     id: ws1_id,
@@ -2228,6 +2327,7 @@ theme = "dark"
                                 agent_kind: None,
                                 agent_options: Default::default(),
                                 custom_agent: None,
+                                conversation: None,
                                 cwd: PathBuf::from("/home/dev/orbit"),
                                 display_mode: DisplayMode::Blocks,
                                 blocks: persisted_blocks,
@@ -2239,6 +2339,7 @@ theme = "dark"
                                 agent_kind: Some(AgentKind::Claude),
                                 agent_options: Default::default(),
                                 custom_agent: None,
+                                conversation: None,
                                 cwd: PathBuf::from("/home/dev/orbit"),
                                 display_mode: DisplayMode::Raw,
                                 blocks: Vec::new(),
@@ -2277,6 +2378,7 @@ theme = "dark"
                             agent_kind: None,
                             agent_options: Default::default(),
                             custom_agent: None,
+                            conversation: None,
                             cwd: PathBuf::from("/home/dev/docs"),
                             display_mode: DisplayMode::Raw,
                             blocks: Vec::new(),
@@ -2426,6 +2528,7 @@ theme = "dark"
             workspaces: Vec::new(),
             explorer_open: false,
             notes_open: false,
+            news_seen: 1,
         };
         store.save_state(&empty_state).expect("save empty state");
 
@@ -2448,6 +2551,7 @@ theme = "dark"
             active_workspace_id: Some(ws_id),
             explorer_open: true,
             notes_open: true,
+            news_seen: 1,
             workspaces: vec![PersistedWorkspace {
                 id: ws_id,
                 name: "Orbit".to_string(),
@@ -2466,6 +2570,7 @@ theme = "dark"
                             agent_kind: None,
                             agent_options: Default::default(),
                             custom_agent: None,
+                            conversation: None,
                             cwd: PathBuf::from("/home/dev/orbit"),
                             display_mode: DisplayMode::Blocks,
                             blocks: Vec::new(),

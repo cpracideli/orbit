@@ -1,13 +1,15 @@
 //! Colar uma URL sobre texto selecionado em Markdown cria `[texto](url)`.
 //!
 //! Vale para arquivos `.md`/`.markdown` no editor nativo e para o editor de notas. A
-//! colagem vira um passo só: um `Ctrl+Z` logo em seguida devolve o texto original.
+//! colagem vira um passo só: um `Ctrl+Z` devolve o texto original.
 //! `Ctrl+Shift+V` continua colando o texto puro.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use iced::widget::text_editor::{self, Action, Content, Edit, Motion};
+use iced::widget::text_editor::{self, Action, Content, Edit};
+
+use crate::text_undo::History;
 
 /// `true` para arquivos em que a colagem vira link.
 pub fn is_markdown_path(path: &Path) -> bool {
@@ -85,68 +87,14 @@ pub fn link_for_paste(selection: &str, clipboard: &str) -> Option<String> {
     ))
 }
 
-/// O necessário para desfazer a última colagem de link.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkPasteUndo {
-    original: String,
-    link: String,
-    /// Linha e byte do cursor logo após o link.
-    end: (usize, usize),
-}
-
-/// Cola o texto do clipboard em `content`, como link quando der. Devolve o desfazer da
-/// colagem de link, se houve uma.
-pub fn paste(content: &mut Content, clipboard: &str, markdown: bool) -> Option<LinkPasteUndo> {
-    let selection = content.selection();
+/// Cola o texto do clipboard em `content`, como link quando der, num passo só de desfazer.
+pub fn paste(history: &mut History, content: &mut Content, clipboard: &str, markdown: bool) {
     let link = markdown
-        .then(|| {
-            selection
-                .as_deref()
-                .and_then(|s| link_for_paste(s, clipboard))
-        })
-        .flatten();
-    let Some(link) = link else {
-        content.perform(Action::Edit(Edit::Paste(Arc::new(clipboard.to_string()))));
-        return None;
-    };
-    let original = selection.unwrap_or_default();
-    content.perform(Action::Edit(Edit::Paste(Arc::new(link.clone()))));
-    Some(LinkPasteUndo {
-        original,
-        link,
-        end: content.cursor_position(),
-    })
-}
-
-/// Desfaz a colagem de link se o cursor ainda está logo depois dele. `false` quando o
-/// buffer mudou e não há o que desfazer.
-pub fn undo(content: &mut Content, undo: &LinkPasteUndo) -> bool {
-    let (line, end) = undo.end;
-    if content.cursor_position() != undo.end || content.selection().is_some() {
-        return false;
-    }
-    let Some(start) = end.checked_sub(undo.link.len()) else {
-        return false;
-    };
-    let matches = content
-        .line(line)
-        .is_some_and(|text| text.get(start..end) == Some(undo.link.as_str()));
-    if !matches {
-        return false;
-    }
-    let mut steps = 0;
-    while content.cursor_position().1 > start && steps <= undo.link.len() {
-        content.perform(Action::Select(Motion::Left));
-        steps += 1;
-    }
-    if content.cursor_position() != (line, start)
-        || content.selection().as_deref() != Some(undo.link.as_str())
-    {
-        content.perform(Action::Move(Motion::Right));
-        return false;
-    }
-    content.perform(Action::Edit(Edit::Paste(Arc::new(undo.original.clone()))));
-    true
+        .then(|| content.selection())
+        .flatten()
+        .and_then(|selection| link_for_paste(&selection, clipboard));
+    let text = link.unwrap_or_else(|| clipboard.to_string());
+    history.perform(content, Action::Edit(Edit::Paste(Arc::new(text))));
 }
 
 /// `Ctrl+V` sem Shift nem Alt (no macOS, `Cmd+V`).
@@ -158,18 +106,10 @@ pub fn is_link_paste_press(press: &text_editor::KeyPress) -> bool {
         && !press.modifiers.alt()
 }
 
-/// `Ctrl+Z` sem Shift nem Alt (no macOS, `Cmd+Z`).
-pub fn is_undo_press(press: &text_editor::KeyPress) -> bool {
-    use iced::keyboard::Key;
-    matches!(press.key.as_ref(), Key::Character("z"))
-        && press.modifiers.command()
-        && !press.modifiers.shift()
-        && !press.modifiers.alt()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::widget::text_editor::Motion;
 
     fn text(content: &Content) -> String {
         content.text().trim_end_matches('\n').to_string()
@@ -250,42 +190,34 @@ mod tests {
 
     #[test]
     fn paste_and_undo_in_one_step() {
-        let mut content = Content::with_text("# Título\nveja o Orbit aqui");
+        let (mut history, mut content) = (
+            History::default(),
+            Content::with_text("# Título\nveja o Orbit aqui"),
+        );
         select_word(&mut content, 1, 7, 5);
         assert_eq!(content.selection().as_deref(), Some("Orbit"));
-        let undo_info = paste(&mut content, "https://orbit.dev", true).unwrap();
+        paste(&mut history, &mut content, "https://orbit.dev", true);
         assert_eq!(
             text(&content),
             "# Título\nveja o [Orbit](https://orbit.dev) aqui"
         );
-        assert!(undo(&mut content, &undo_info));
+        content.perform(Action::Move(Motion::DocumentStart));
+        assert!(history.undo(&mut content));
         assert_eq!(text(&content), "# Título\nveja o Orbit aqui");
-        // Só desfaz uma vez.
-        assert!(!undo(&mut content, &undo_info));
-        assert_eq!(text(&content), "# Título\nveja o Orbit aqui");
-    }
-
-    #[test]
-    fn undo_refuses_after_cursor_moved_or_text_changed() {
-        let mut content = Content::with_text("ação rápida");
-        select_word(&mut content, 0, 0, 4);
-        let info = paste(&mut content, "https://x.io", true).unwrap();
-        assert_eq!(text(&content), "[ação](https://x.io) rápida");
-        content.perform(Action::Move(Motion::End));
-        assert!(!undo(&mut content, &info));
-        assert_eq!(text(&content), "[ação](https://x.io) rápida");
+        assert!(!history.undo(&mut content));
     }
 
     #[test]
     fn plain_paste_outside_markdown_or_without_selection() {
+        let mut history = History::default();
         let mut content = Content::with_text("fn main() {}");
         select_word(&mut content, 0, 3, 4);
-        assert!(paste(&mut content, "https://x.io", false).is_none());
+        paste(&mut history, &mut content, "https://x.io", false);
         assert_eq!(text(&content), "fn https://x.io() {}");
 
         let mut content = Content::with_text("texto");
         content.perform(Action::Move(Motion::End));
-        assert!(paste(&mut content, "https://x.io", true).is_none());
+        paste(&mut history, &mut content, "https://x.io", true);
         assert_eq!(text(&content), "textohttps://x.io");
     }
 }

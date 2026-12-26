@@ -1,12 +1,20 @@
 # Orbit Remote
 
-Orbit Remote permite acompanhar e (na Fase B) controlar o Orbit do desktop pelo
+Orbit Remote permite acompanhar e controlar o Orbit do desktop pelo
 celular, sem abrir portas no computador e sem que o servidor intermediário consiga
 ler o conteúdo das mensagens.
 
-Status: **Fase B** — PWA mobile pareável, criptografia no navegador,
-reconexão automática, computadores salvos, sessões/terminal/aprovações, início
-de agente, grafo do Orquestrador e Web Push/VAPID. O que falta está em
+Status: PWA mobile pareável, criptografia no navegador, reconexão automática,
+computadores salvos, sessões/terminal/aprovações, início de agente (com escolha
+de modelo e worktree), grafo do Orquestrador e Web Push/VAPID — hoje enviado
+direto pelo computador, sem passar pelo relay. Depois disso vieram também:
+pedidos dos agentes por inteiro, conversa com o agente como mensagens, terminal
+no tamanho do celular, fotos e arquivos pelo celular, fila de pedidos,
+worktrees, skills e agentes, conversas antigas, compartilhamento de uma aba por
+link só leitura, tela larga no navegador e idioma português ou inglês. Os
+recursos de protocolo só aparecem quando o host anuncia a capability
+correspondente (`crates/orbit-core/src/remote.rs`, módulo `capabilities`).
+O que falta está em
 [Pendências](#pendências).
 
 ## Arquitetura
@@ -135,6 +143,11 @@ fragmento do QR, e o navegador o remove da barra de endereço ao abrir `/pair`.
 O storage IndexedDB contém a identidade X25519 do dispositivo e os dados
 públicos/URLs dos desktops pareados.
 
+### Idioma
+
+O app fala português ou inglês: segue o idioma do navegador, e **Ajustes > Idioma**
+fixa um dos dois. Os avisos saem no mesmo idioma. Detalhes em `docs/I18N.md`.
+
 ### Reconexão e computadores salvos
 
 - Ao abrir, o app reconecta sozinho ao último computador usado (ou ao único
@@ -259,23 +272,119 @@ memória).
 Fixos no código: 5 tentativas por código, ping a cada 30s, timeout de 60s sem
 resposta, handshake de 15s, até 1024 códigos pendentes no relay.
 
+## Pedidos dos agentes
+
+Quando o Claude Code pede permissão para usar uma ferramenta, faz uma pergunta com
+opções ou quer aprovação de um plano, o pedido aparece em quatro lugares ao mesmo
+tempo: no diálogo do terminal, num cartão no canto do Orbit, na lista de agentes da
+barra de status e nos aparelhos pareados. Vale a primeira resposta, de onde vier; nos
+outros lugares o pedido some.
+
+- No celular, a folha **Precisa de você** mostra a aba, o comando inteiro, o trecho que
+  muda ou o plano, com **Permitir** e **Negar**, ou as opções da pergunta. **Depois**
+  recolhe a folha num aviso, e o agente continua esperando.
+- Quando o pedido não cabe na tela (mais de 6 mil letras), ela mostra o começo e manda ver o
+  resto na aba, sem **Permitir**. Na lista de agentes do computador, um comando de várias
+  linhas ou uma edição também se permite só depois de abrir.
+- Um clique ou toque logo depois de a lista mudar não conta: o botão pode ser o de outro
+  pedido.
+- Um app do celular antigo, servido por um relay ainda não atualizado, não recebe pedidos: ele
+  só mostraria a primeira linha do comando. O aviso de que o agente espera continua chegando.
+- Um aparelho que conecta depois recebe os pedidos que ainda esperam.
+- Quem entrou por link de compartilhamento não vê nem responde pedidos.
+- Aprovar um plano por aqui volta o Claude ao modo em que ele pergunta antes de editar. O
+  modo automático se escolhe no terminal.
+- Permitir vale para aquele pedido. Regras permanentes ("não perguntar de novo") só no
+  terminal.
+
+**Como funciona.** O Orbit abre a aba do Claude com três hooks do tipo `http`
+(`UserPromptSubmit`, `PermissionRequest` e `Stop`) no `--settings`, sem mudar os
+arquivos de configuração do Claude, e escuta numa porta sorteada de `127.0.0.1`. O
+código de acesso vai pelo ambiente da aba e só serve para avisar: quem o tem não
+consegue responder a um pedido. Os hooks que você já usa continuam valendo. No
+protocolo, o computador manda `approval_request` e `approval_resolved`, e o aparelho
+responde com `approval_decision`, dentro do canal cifrado.
+
+**Limites.**
+
+- Só para abas do Claude Code abertas pelo Orbit, da versão 2.1.80 em diante. Codex,
+  Gemini, Antigravity e Qwen Code continuam com o aviso de que esperam você, sem o conteúdo do
+  pedido (o Qwen Code suporta hooks em `settings.json`, mas não aceita hooks temporários por aba
+  via linha de comando sem alterar a configuração do usuário, por isso o estado dele segue lido
+  pela tela).
+- O GitHub Copilot CLI (1.0.51 em diante) avisa quando começa, quando abre um pedido de
+  permissão ou uma pergunta e quando termina, mas a resposta é só no terminal da aba. O Orbit
+  carrega os avisos com `--plugin-dir`, de uma pasta por aba em `copilot-hooks`, ao lado do
+  `config.toml` (no servidor, na pasta de estado), e abre a aba com
+  `COPILOT_HOOK_ALLOW_LOCALHOST=1`, que libera hooks `http` para o próprio computador. Com os
+  hooks desligados no Copilot, o estado volta a ser lido pela tela.
+- O OpenCode (1.19.6 em diante na linha 1, 2.6.7 em diante na linha 2) avisa o mesmo que o
+  Copilot, e também quando o pedido foi respondido; a resposta é só no terminal da aba. O Orbit
+  carrega um plugin só de leitura, da pasta `opencode-plugin` ao lado do `config.toml` (no
+  servidor, na pasta de estado), pela variável `OPENCODE_CONFIG_CONTENT` da aba, somado ao que
+  você já tiver nela. Na linha 2 a aba abre com `--standalone`, porque o serviço em segundo
+  plano dela é um só para todas as abas. Na linha 1 o plugin só entra depois que o OpenCode
+  instalou as dependências de plugins em `~/.config/opencode`, o que ele faz sozinho na primeira
+  vez que abre; até lá o estado é lido pela tela. Parar o agente com Esc no meio do trabalho não gera
+  aviso: a aba passa a esperar você depois de 10 segundos de silêncio.
+- Perguntas pelo celular aceitam as opções oferecidas; para escrever outra resposta,
+  abra a aba.
+- Uma organização pode bloquear hooks nas configurações gerenciadas do Claude. Nesse
+  caso o Orbit volta a adivinhar o estado pela tela.
+- Para desligar: Configurações > Agentes > Custos e uso > **Pedidos dos agentes**
+  (`follow_agent = false` em `[usage]`, no `config.toml`). Vale para abas novas, e também para
+  os avisos do Copilot e do OpenCode.
+
 ## Notificações push (Web Push / VAPID)
 
-O PWA instalado pode receber um aviso no celular quando um agente remoto passa
-a aguardar input/aprovação ou termina, mesmo com o app fechado.
+O PWA instalado recebe um aviso no celular quando um agente remoto passa a
+precisar de você ou termina, mesmo com o app fechado. O aviso diz o motivo:
 
-**Privacidade.** O push é enviado sem corpo (`Content-Length: 0`, `TTL: 0`,
-`Urgency: normal`): o serviço de push (FCM, Mozilla, Apple) e o relay não veem
-conteúdo do terminal, nome de sessão nem status. O service worker mostra sempre
-o mesmo texto genérico ("Uma sessão do seu desktop precisa de você") com a tag
-`orbit-remote`, que substitui a notificação anterior. A única informação
-transmitida é o instante do aviso.
+| Quando | Título | Texto |
+| --- | --- | --- |
+| Pede permissão | "Claude pede sua permissão" | projeto e o que ele quer fazer |
+| Fez uma pergunta | "Claude fez uma pergunta" | projeto e a pergunta |
+| Montou um plano | "Claude tem um plano para você aprovar" | projeto e o começo do plano |
+| Terminou | "Claude terminou" | projeto e o começo da resposta |
+| Parou, sem dizer por quê | "Codex está esperando você" | projeto |
+| O processo saiu | "Claude foi encerrado" | projeto |
 
-**Fluxo.** O desktop detecta a transição de status e envia `notify_push` ao relay
-(só para dispositivos pareados, com a preferência ligada); o relay assina um JWT
-VAPID (ES256, `aud` = origem do endpoint, validade de 12h) e faz um `POST` vazio
-em cada inscrição do aparelho. 404/410 removem a inscrição. Há no máximo 1 push
-por aparelho a cada 5 s no relay.
+Os quatro primeiros dependem do que o agente conta ao Orbit (veja
+[Pedidos dos agentes](#pedidos-dos-agentes)). O Claude Code conta os quatro; o GitHub Copilot e o
+OpenCode avisam permissão, pergunta e fim, e a resposta é no terminal da aba. Nos outros agentes o
+Orbit só sabe que a tela parou. Tocar no aviso abre a aba. Um aviso novo da mesma aba troca o anterior, e abrir a aba apaga o aviso dela.
+
+**Quem envia.** O próprio computador (ou o `orbit-server`), direto ao serviço de
+push do navegador. O celular cria a chave VAPID dele, faz a inscrição e entrega
+endereço e chaves ao computador pelo canal cifrado (`set_push`, capability `push`).
+O computador guarda isso em disco, então reiniciar o relay não perde nada, e o
+aviso sai mesmo com o relay fora do ar.
+
+**Privacidade.** O texto vai cifrado para o navegador do celular (RFC 8291,
+`aes128gcm`): o serviço de push (Google, Mozilla, Apple) vê o endereço do aparelho,
+o instante, o tamanho, se é urgente e um código que identifica a aba (`Topic`). O relay
+não vê nada. O texto aparece na tela bloqueada conforme a configuração de
+notificações do celular.
+
+**Regras.** Só aparelhos pareados e com a preferência ligada; convidados não
+recebem. O mesmo aviso não se repete em menos de 5 s na mesma aba, menos quando o
+agente está parado por sua causa. Um aviso não entregue em 4 horas é descartado. 404/410 apagam a
+inscrição.
+
+### Versões antigas
+
+| Computador | Relay | Como o aviso chega |
+| --- | --- | --- |
+| com `push` | app web novo | direto, com o motivo |
+| sem `push` | qualquer | pelo relay, texto genérico |
+| com `push` | app web antigo | pelo relay, texto genérico |
+
+O navegador só aceita uma inscrição por vez. Quem usa o mesmo celular com um computador
+novo e um antigo recebe avisos do último a que se conectou, até atualizar o antigo.
+
+No caminho antigo o desktop envia `notify_push` ao relay, que faz um `POST` sem corpo
+em cada inscrição, com a chave VAPID dele. O service worker mostra "Uma sessão do
+seu desktop precisa de você". As chaves abaixo só servem para esse caminho.
 
 ### Gerar as chaves VAPID
 
@@ -301,12 +410,12 @@ privada.
 - **HTTPS obrigatório.** Service workers e Web Push só funcionam em origem
   segura (HTTPS); `http://localhost` é aceito para testes. No iPhone o PWA
   precisa estar instalado na Tela de Início (iOS 16.4+).
-- Inscrições ficam **só em memória** no relay (ele é stateless por design; nada
-  em disco). Ao reiniciar o relay, o app se reinscreve sozinho na próxima vez
-  que abrir e conectar; até lá não há push para aquele aparelho.
+- No caminho antigo as inscrições ficam **só em memória** no relay (nada em disco).
+  Ao reiniciar o relay, o app se reinscreve na próxima vez que abrir e conectar;
+  até lá não há push para aquele aparelho.
 - Revogar um dispositivo remove a inscrição dele. Fechar o app **não** remove.
-- O relay recusa endpoints que não sejam `https://` e hosts internos
-  (localhost, IPs privados/loopback), e não segue redirecionamentos.
+- O computador e o relay recusam endpoints que não sejam `https://` e hosts internos
+  (localhost, IPs privados/loopback), e não seguem redirecionamentos.
 - Preferência no desktop: **Configurações > Remoto > Notificações push**
   (`push_notifications` em `remote.json`, padrão ligado). No celular, o botão
   **Ativar notificações** pede a permissão do navegador.
@@ -359,17 +468,182 @@ chave continua no fragmento (`#`), que nunca vai ao relay.
 - Só existe uma oferta de pareamento por vez: pedir um link cancela um QR
   aberto, e o contrário também.
 
+### Tamanho do terminal no celular
+
+Um terminal tem um tamanho só, no computador. Ao abrir uma aba, o celular pede o que cabe na tela
+dele, e o agente ou o shell redesenha naquela largura.
+
+- **Volta ao tamanho do computador** quando você sai da aba no celular, troca de aba, guarda o
+  aparelho ou perde a conexão, e também quando você usa a aba no computador: digitar, clicar, rolar,
+  trocar para ela ou voltar à janela do Orbit.
+- **Com vários aparelhos**, vale o último que abriu ou usou a aba. Quando ele sai, volta o tamanho do
+  aparelho anterior.
+- **O teclado do celular** cobre linhas, mas não muda o tamanho. Girar o aparelho ou mudar a fonte muda.
+- **Convidados** de um link de compartilhamento veem a aba no tamanho em que ela está.
+- No Orbit Server não há janela própria: sem outro aparelho na aba, ela fica no último tamanho.
+
+No protocolo, o host anuncia as capabilities `resize` e `release_size`. O aparelho manda `resize`
+(20 a 500 colunas, 5 a 200 linhas) antes de `subscribe`, para a tela já chegar na largura certa, e
+`release_size` ao sair. Quem mais acompanha a aba recebe o tamanho novo na própria saída
+(`CSI 8 ; linhas ; colunas t`). Um host sem `resize` continua como antes, com a tela na largura do
+computador.
+
+### Conversa com o agente no celular
+
+Numa aba de agente, o celular mostra a conversa como mensagens: o que você pediu, o que o agente
+respondeu e, em uma linha, o que ele fez no meio ("Leu parser.rs · rodou cargo test (falhou)"; toque
+para ver cada passo). O seletor **Conversa | Terminal** troca de visão, e as teclas ficam nas duas.
+
+- **De onde vem:** do histórico que a própria CLI grava no computador (Claude Code, Codex, Gemini
+  e Qwen Code), e só o da conversa que está naquela aba. Quando o Orbit não sabe qual é, ou ela
+  ainda está vazia, o celular mostra o terminal, sem o seletor. No Qwen Code, como o Orbit não
+  instala hooks na aba, trocar de conversa lá dentro (`/clear`, `/new`, `/reset`, `/resume`) não
+  atualiza o id seguido pela visão Conversa; abra a conversa nova pela lista de conversas antigas
+  ou use o terminal. O Antigravity não publica o formato do histórico dele, e o do GitHub Copilot e
+  o do OpenCode o Orbit ainda não lê aqui: neles é sempre o terminal.
+- **Permissões, perguntas e planos** da aba aparecem acima das teclas, com as respostas que o Orbit
+  sabe dar ([Pedidos dos agentes](#pedidos-dos-agentes)). Não há "sempre permitir": essa regra só se
+  cria no terminal. Os pedidos de outras abas continuam na folha de sempre. Se o agente pede
+  permissão sem avisar o Orbit, a conversa mostra o caminho para o terminal.
+- **O terminal fica no tamanho do computador** enquanto a conversa está na tela.
+- **Limites:** as 60 mensagens mais recentes (até 48 KB), com até 8.000 letras cada. O texto aparece
+  quando a CLI o grava, em geral ao fim de cada resposta, e não letra por letra.
+- **Convidados** de um link de compartilhamento veem só o terminal.
+
+No protocolo, o host anuncia a capability `chat`; sem ela, o celular mostra o terminal, como antes.
+
+| Mensagem | Resposta |
+| --- | --- |
+| `read_chat` (`session_id`, `revision` da última resposta) | `chat`: `revision`, `items` e `earlier`. Sem `revision`, não há conversa a mostrar; sem `items`, nada mudou |
+
+Cada item é `user` ou `agent` (`text`, e `cut` se foi cortado) ou `actions` (`actions` com `what`,
+`subject` e `failed`, e `more` se passaram de 60). O aparelho não manda caminho nem id de conversa:
+quem sabe qual é a da aba é o host.
+
+### Fotos e arquivos pelo celular
+
+O clipe ao lado do campo de mensagem, na aba de um terminal ou agente, abre a câmera, a galeria
+ou os arquivos do celular. Cada arquivo sobe na hora e fica acima do campo até você enviar a
+mensagem: o texto e os arquivos vão juntos para a aba.
+
+- **Num agente**, a foto entra na mensagem como imagem (testado com o Claude Code) e os outros
+  arquivos entram como caminho, que o agente lê. **Num shell**, os caminhos entram entre aspas no
+  comando; um arquivo sem texto só digita o caminho, sem Enter.
+- Enviar antes de o arquivo terminar segura a mensagem, que sai sozinha quando o último chega. Se
+  a conexão cair no meio, o envio continua de onde parou.
+- Até 6 arquivos por mensagem, de até 20 MB cada. Fotos grandes são reduzidas no celular (2400 px
+  no lado maior, JPEG) antes de subir.
+- O arquivo passa pelo mesmo canal cifrado das outras mensagens: o relay não vê conteúdo nem nome.
+- No computador ele só pode cair na pasta `uploads`, dentro da pasta de configuração do Orbit
+  (no `orbit-server`, dentro de `/var/lib/orbit-server`), com permissão só para o seu usuário. O
+  computador escolhe o nome (`data-hora-nome`); do nome enviado ficam só letras, números, `.`, `-`
+  e `_`. Os arquivos somem depois de 7 dias, ou antes se a pasta passar de 500 MB.
+- Convidados de um link de compartilhamento não enviam arquivos.
+- **Na tela larga** o clipe fica no alto da janela, e também dá para soltar arquivos no terminal ou
+  colar uma imagem copiada. Lá não há campo de mensagem: quando o envio termina, os arquivos entram
+  no ponto em que você está digitando, sem Enter.
+- O botão aparece com o relay e o Orbit atualizados. O relay antigo já repassa os arquivos; ele só
+  não tem a tela nova.
+
+No protocolo, o host anuncia a capability `uploads`. O celular manda `upload_chunk` (96 KiB por
+parte, duas de cada vez) e o host responde `upload_progress` com quanto já tem; uma parte fora de
+ordem é ignorada, e uma parte vazia só pergunta de onde retomar. `input_with_files` cola o texto e
+os caminhos na sessão, sem Enter.
+
+### Fila de pedidos pelo celular
+
+Como usar está em `docs/QUEUE.md`. No protocolo, o host anuncia a capability `queue`. O celular
+manda `watch_queue` a cada conexão, e o host responde `queue_state` (pedidos, motivo da pausa e
+agentes abertos) e o repete quando algo muda. `queue_add` leva um `request_id` escolhido pelo
+celular: repetido, o host confirma com `queue_added` sem pôr de novo. `queue_remove` só vale para
+quem ainda espera, e `queue_pause` diz o estado desejado (`paused`), para dois toques seguidos não
+se anularem.
+
+Os comentários no diff (`docs/REVIEW.md`) vão por essa fila, sem mensagem própria.
+`git_status_result` ganhou `root`, a pasta de onde partem os caminhos.
+
+### Worktrees pelo celular
+
+Como usar está em `docs/WORKTREES.md`. O host anuncia a capability `worktrees`. O celular manda
+`list_worktrees` e o host responde `worktrees_result`: as worktrees, o PR e os testes de cada uma e o
+agente aberto nela, que pode estar noutro projeto. `no_prs` diz por que não há PRs (`cli` ou
+`remote`). O pedido de correção vai por `queue_add`.
+
+### Skills e agentes pelo celular
+
+Como usar está em `docs/LIBRARY.md`. O host anuncia a capability `library`; sem ela, a aba não
+aparece. O código do host está em `orbit-core/src/remote_library.rs`, o mesmo no computador e no
+Orbit Server.
+
+| O celular manda | O host responde |
+| --- | --- |
+| `list_library` | `library`: itens, lugares onde cabe um novo, arquivos com erro |
+| `read_library_item` (`id`, `file` opcional) | `library_text` com o texto e a `revision` |
+| `save_library_item` (`id`, `file`, `content`, `revision`) | `library_done`, `library_text` e `library` |
+| `create_library_item` (`place`, `name`, `description`) | `library_done` com o `id` novo e `library` |
+| `delete_library_item` (`id`) | `library_done` e `library` |
+
+- **Nenhum caminho vem do celular.** Ele devolve o `id` da lista, e o host lê as pastas de novo para
+  achar o item. O `id` muda se o item muda de lugar ou vira atalho.
+- **Atalhos para fora** do projeto (ou da pasta do usuário) não são lidos nem gravados. Apagar um
+  atalho tira só o atalho.
+- **Nada é gravado por cima**: `save_library_item` leva a `revision` do texto lido, e o host recusa
+  (`changed`) se o arquivo mudou. Também recusa se o arquivo está aberto no computador com
+  alterações não salvas (`unsaved`). O fim de linha e as permissões do arquivo ficam.
+- **Apagar vai para a lixeira** do sistema. Sem lixeira, nada é apagado (`trash`).
+- **MCP e hooks** só aparecem, sem os valores de senhas e chaves.
+- **Convidados** (link de uma aba) recebem `read_only` em todas estas mensagens. No Orbit Server, o
+  que muda fica no log de acessos.
+
+### Conversas antigas pelo celular
+
+Como usar está em `docs/CONVERSATIONS.md`. O host anuncia a capability `conversations`; sem ela, o
+botão não aparece. O código do host está em `orbit-core/src/remote_conversations.rs`, o mesmo no
+computador e no Orbit Server.
+
+| O celular manda | O host responde |
+| --- | --- |
+| `list_conversations` (`query`, `everywhere`) | `conversations`: até 100, das mais novas para as mais antigas |
+| `resume_conversation` (`id`, `skip_permissions` no servidor) | `workspaces` e `session_started`, ou `conversation_refused` com o motivo |
+
+- **Nem caminho nem id da CLI vêm do celular.** Ele devolve o `id` da lista, e o host relê os
+  arquivos para achar a conversa. O `id` muda se a conversa muda de pasta.
+- **No Orbit Server** só entram as conversas das pastas dos projetos e de `allowed_roots`, e cada
+  retomada fica no log de acessos.
+- **Uma busca nova para a anterior** do mesmo aparelho, e `partial` diz que a leitura dos textos
+  parou por tempo.
+- **Convidados** (link de uma aba) recebem `read_only` nas duas mensagens.
+
+### Modelo e worktree ao abrir um agente
+
+O host anuncia a capability `agent_options`; sem ela, o formulário do celular fica como era.
+
+| O celular manda | O host responde |
+| --- | --- |
+| `list_agent_options` | `agent_options`: os agentes instalados, os modelos de cada um, o modelo padrão e `worktree` |
+| `start_agent` com `model` e `isolate` | `workspaces` e `session_started`, ou `error` |
+
+- **O host confere tudo de novo.** Um modelo fora da lista dele é recusado (`model_unavailable`) e
+  nada abre. A lista tem o catálogo, os modelos que outras abas já usam e, no Claude, os de
+  Configurações > Agentes.
+- **`isolate` só diz sim ou não.** O nome da branch, a pasta, os arquivos copiados e o comando de
+  preparo são os do computador (`docs/WORKTREES.md`). Se o git falha, o agente não abre
+  (`worktree_failed`).
+- **`worktree`** é `true` num projeto com git, `false` sem, e não vem do Orbit Server, que não cria
+  worktrees e recusa `isolate`.
+- **Convidados** (link de uma aba) recebem `read_only` nas duas mensagens.
+
 ### Tela larga (desktop no navegador)
 
-A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop (v1) o terminal segue o tamanho da aba do computador. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.
+A partir de 900px de largura o PWA troca o layout de celular por um layout de desktop: barra lateral com projetos e sessões, abas no topo e terminal xterm.js interativo (`vendor/xterm.mjs` + `vendor/addon-fit.mjs`, carregados só nesse modo). O tamanho do terminal é enviado com `resize` quando o host anuncia a capability `resize` (Orbit Server); com o desktop o terminal segue o tamanho da aba do computador. O computador anuncia `close_session`: a aba fecha e pode ser reaberta com Ctrl+Shift+T. Ações v2 (`open_shell`, `close_session`, `create_workspace`, `skip_permissions`, `access_log`) só aparecem quando o host anuncia a capability correspondente. Atalhos: Alt+T novo terminal, Alt+W fechar, Alt+[ / Alt+] trocar de aba, Alt+K ir para sessão.
 
 A trava local (Ajustes) é só uma proteção de conveniência deste navegador: a identidade continua no IndexedDB e quem controla o relay controla o código do PWA (ver `docs/SERVER.md`).
 
 ### Arquivos
 
 `remote.json` no diretório de configuração do Orbit (o mesmo de `config.toml`):
-identidade do desktop (chave privada), dispositivos pareados e a preferência
-`push_notifications`.
+identidade do desktop (chave privada), dispositivos pareados, para onde mandar os
+avisos de cada celular e a preferência `push_notifications`.
 
 ## Limites e o que não é persistido
 
@@ -399,5 +673,7 @@ identidade do desktop (chave privada), dispositivos pareados e a preferência
 
 ## Pendências
 
-- Persistência opcional das inscrições push (hoje só em memória).
-- TLS nativo opcional no relay e métricas.
+- TLS nativo opcional no relay: hoje ele escuta HTTP/WebSocket puro e espera um
+  proxy reverso terminando o TLS na frente (`crates/orbit-relay/src/config.rs`).
+- Métricas no relay: a única rota de observação é `/healthz`
+  (`crates/orbit-relay/src/server.rs`); não há endpoint de métricas.

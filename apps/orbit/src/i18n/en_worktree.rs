@@ -1,0 +1,28 @@
+//! Preparo das worktrees novas.
+
+pub const ENTRIES: &[(&str, &str)] = &[
+    ("Worktrees novas", "New worktrees"),
+    ("Arquivos copiados e comando que roda numa worktree nova deste projeto.", "Files copied and the command run in a new worktree of this project."),
+    ("WORKTREES NOVAS", "NEW WORKTREES"),
+    ("Quando você isola um agente ou cria uma worktree no painel Git, o Orbit leva junto os arquivos locais, como o .env, e roda o comando que você escolher.", "When you isolate an agent or create a worktree in the Git panel, Orbit brings along local files such as .env and runs the command you choose."),
+    ("O projeto aberto não é um repositório git.", "The open project is not a git repository."),
+    ("Mudar", "Change"),
+    ("Vale para {root}", "Applies to {root}"),
+    ("nenhum arquivo", "no files"),
+    ("Separe por vírgulas; * vale por qualquer texto. Só entram arquivos que o git ignora, e nada que já exista na worktree é trocado.", "Separate with commas; * matches any text. Only files git ignores are copied, and nothing already in the worktree is replaced."),
+    ("nenhum comando", "no command"),
+    ("Usar {command}", "Use {command}"),
+    ("Roda num terminal próprio na worktree, ao lado do agente. Fica só no seu computador.", "Runs in its own terminal in the worktree, next to the agent. Stays on your computer only."),
+    ("copiado: {files}", "copied: {files}"),
+    ("aviso: o preparo falhou; a subtarefa segue sem ele", "warning: the setup failed; the subtask goes on without it"),
+    ("preparo: {command}", "setup: {command}"),
+    ("Nada é copiado nem roda na worktree nova.", "Nothing is copied or run in the new worktree."),
+    ("Roda {command} na worktree nova.", "Runs {command} in the new worktree."),
+    ("Copia {files}, se existirem.", "Copies {files}, if they exist."),
+    ("Copia {files}, se existirem, e roda {command}.", "Copies {files}, if they exist, and runs {command}."),
+    ("{a} e {b}", "{a} and {b}"),
+    ("{a} e mais {n} arquivos", "{a} and {n} more files"),
+    ("Copiei {files}", "Copied {files}"),
+    ("Rodando {command}", "Running {command}"),
+    ("Copiei {files}; rodando {command}", "Copied {files}; running {command}"),
+];

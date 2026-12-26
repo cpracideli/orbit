@@ -18,12 +18,15 @@ use orbit_core::{
     BlockId, BlockStatus, LinkDetector, SessionId, TerminalCursorStyle, WorkspaceLinkContext,
 };
 use orbit_term::{
-    block_visual_span, encode_mouse_wheel_alt_scroll, encode_mouse_wheel_report, point_to_viewport,
-    sticky_header_block, AnsiColor, CellFlags, CursorShape, GridSize, NamedColor, Rgb, Scroll,
-    SelectionType, Side, TermMode, TerminalHyperlink,
+    block_visual_span, encode_mouse_button_report, encode_mouse_wheel_alt_scroll,
+    encode_mouse_wheel_report, point_to_viewport, sticky_header_block, AnsiColor, CellFlags,
+    CursorShape, GridSize, MouseAction, NamedColor, Rgb, Scroll, SelectionType, Side, TermMode,
+    TerminalHyperlink,
 };
 
+use super::glyph_font;
 use super::input::{map_iced_key, KeyAction};
+use super::output_card::{CardAction, OutputShown, PlacedCard};
 use super::perf;
 use super::{TerminalAppearance, TerminalSession, TERMINAL_LEFT_PADDING, TERMINAL_PADDING};
 use crate::i18n::{tr, trf};
@@ -38,15 +41,49 @@ fn wheel_steps(lines: i32) -> i32 {
     steps.max(1) * lines.signum()
 }
 
+/// Pausa entre dois passos da rolagem de quem arrasta a seleção para fora do terminal.
+const DRAG_SCROLL_TICK: Duration = Duration::from_millis(50);
+/// Linhas por passo, no máximo (200 por segundo).
+const DRAG_SCROLL_MAX: i32 = 10;
+
+/// Linhas a rolar por passo com o mouse em `y` durante uma seleção: positivo sobe, negativo
+/// desce, zero dentro do texto. Quanto mais longe da borda, mais rápido.
+fn drag_scroll_lines(y: f32, top: f32, bottom: f32, cell_height: f32) -> i32 {
+    let speed = |past: f32| (1 + (past / cell_height) as i32).min(DRAG_SCROLL_MAX);
+    if y < top {
+        speed(top - y)
+    } else if y > bottom {
+        -speed(y - bottom)
+    } else {
+        0
+    }
+}
+
 /// Events emitted by [`TerminalWidget`] back to [`crate::app::OrbitApp`].
 #[derive(Debug, Clone)]
 pub enum TerminalEvent {
     Input(Vec<u8>),
+    /// Aceitou uma correção proativa no prompt (`→`): `(texto original, comando corrigido)`.
+    ApplyProactiveCorrection {
+        expected: String,
+        fixed: String,
+    },
+    /// Relato de mouse para o programa que o pediu. Não é digitação: não limpa avisos nem vai
+    /// para os outros painéis. `held` diz que o botão continua apertado.
+    Mouse {
+        bytes: Vec<u8>,
+        held: bool,
+    },
     Copy,
     Paste,
     ToggleBlockExpanded(BlockId),
     /// The hovered block or action button changed; the cached geometry must be redrawn.
     HoverChanged,
+    /// A button or a link of a card (test run, JSON) was clicked.
+    CardAction(BlockId, CardAction),
+    /// Rows pushed above the canvas by gaps and cards, brought back by scrolling past the
+    /// oldest line: how many pixels of them show.
+    Overscroll(f32),
     /// A button of the floating block action bar was clicked.
     BlockAction(BlockId, BlockAction),
     Resize {
@@ -63,6 +100,13 @@ pub enum TerminalEvent {
         ty: SelectionType,
     },
     SelectionUpdate {
+        col: usize,
+        row: usize,
+        side: Side,
+    },
+    /// Selection dragged past an edge: scroll `lines` (positive up) and extend it.
+    SelectionScroll {
+        lines: i32,
         col: usize,
         row: usize,
         side: Side,
@@ -95,6 +139,12 @@ pub enum TerminalEvent {
 struct WidgetState {
     dragging: bool,
     drag_moved: bool,
+    /// Where the pointer is while a selection is being dragged.
+    drag_position: Point,
+    /// When the next step of scrolling past an edge is due.
+    drag_scroll_at: Option<Instant>,
+    /// The program has the left button: last cell reported to it.
+    reported_cell: Option<(usize, usize)>,
     last_click_time: Option<Instant>,
     last_click_cell: Option<(usize, usize)>,
     click_count: u8,
@@ -103,6 +153,7 @@ struct WidgetState {
     modifiers: keyboard::Modifiers,
     hovered_block: Option<BlockId>,
     hovered_action: Option<BlockAction>,
+    hovered_card: Option<(BlockId, CardAction)>,
     /// Hyperlink OSC 8 sob o mouse: sublinhado forte e dica com o destino real.
     hovered_hyperlink: Option<TerminalHyperlink>,
 }
@@ -193,18 +244,62 @@ impl<'a, Message> TerminalWidget<'a, Message> {
         (col, row, side)
     }
 
+    fn drag_scroll_lines(&self, bounds: Rectangle, y: f32) -> i32 {
+        drag_scroll_lines(
+            y,
+            bounds.y + TERMINAL_PADDING,
+            bounds.y + bounds.height - TERMINAL_PADDING,
+            self.appearance.cell_height,
+        )
+    }
+
+    /// Leva a ponta da seleção em andamento até o mouse.
+    fn extend_selection(&self, bounds: Rectangle, pos: Point, shell: &mut Shell<'_, Message>) {
+        let (col, row, side) = self.position_to_cell(bounds, pos);
+        shell.publish((self.on_event)(
+            self.session.session_id,
+            TerminalEvent::SelectionUpdate { col, row, side },
+        ));
+    }
+
+    /// Conta ao programa o que o botão esquerdo fez, se ele pediu o mouse.
+    fn report_mouse(
+        &self,
+        action: MouseAction,
+        (col, row): (usize, usize),
+        alt: bool,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let mode = self.session.emulator().mode();
+        let seq = encode_mouse_button_report(action, col, row, alt, mode);
+        if !seq.is_empty() {
+            shell.publish((self.on_event)(
+                self.session.session_id,
+                TerminalEvent::Mouse {
+                    bytes: seq,
+                    held: action != MouseAction::Release,
+                },
+            ));
+        }
+    }
+
     fn set_hover(
         &self,
         state: &mut WidgetState,
         block: Option<BlockId>,
         action: Option<BlockAction>,
+        card: Option<(BlockId, CardAction)>,
         shell: &mut Shell<'_, Message>,
     ) {
-        if state.hovered_block == block && state.hovered_action == action {
+        if state.hovered_block == block
+            && state.hovered_action == action
+            && state.hovered_card == card
+        {
             return;
         }
         state.hovered_block = block;
         state.hovered_action = action;
+        state.hovered_card = card;
         shell.publish((self.on_event)(
             self.session.session_id,
             TerminalEvent::HoverChanged,
@@ -258,6 +353,19 @@ impl<'a, Message> TerminalWidget<'a, Message> {
             .map(|action| (target, action))
     }
 
+    /// Card under `pos` (window coordinates): its block and the button there, if any.
+    fn card_at(&self, bounds: Rectangle, pos: Point) -> Option<(BlockId, Option<CardAction>)> {
+        if !self.effective_blocks_mode() || !self.session.has_cards() {
+            return None;
+        }
+        let point = Point::new(pos.x - bounds.x, pos.y - bounds.y);
+        let row_layout = BlockRowLayout::for_session(self.session, &self.appearance);
+        placed_cards(self.session, &row_layout, self.appearance, bounds.size())
+            .into_iter()
+            .find(|(_, card)| card.contains(point))
+            .map(|(id, card)| (id, card.action_at(point)))
+    }
+
     /// Sticky command header strip (block and widget-local rectangle), when one is pinned.
     fn sticky_strip(&self, bounds: Rectangle) -> Option<(BlockId, Rectangle)> {
         if !self.effective_blocks_mode() || !self.appearance.sticky_command_header {
@@ -266,6 +374,38 @@ impl<'a, Message> TerminalWidget<'a, Message> {
         let row_layout = BlockRowLayout::for_session(self.session, &self.appearance);
         sticky_strip(self.session, &row_layout, &self.appearance, bounds.width)
             .map(|(block, rect)| (block.id, rect))
+    }
+
+    /// At the oldest line, the wheel first shows the rows that gaps and cards pushed above the
+    /// canvas, and hides them again before the grid scrolls down. `None`: scroll the grid.
+    fn overscroll_after(&self, lines: i32) -> Option<f32> {
+        if !self.effective_blocks_mode() || !self.session.at_oldest_line() {
+            return None;
+        }
+        let layout = BlockRowLayout::for_session(self.session, &self.appearance);
+        let next = (layout.overscroll + lines as f32 * self.appearance.cell_height)
+            .clamp(0.0, layout.pushed_out);
+        (next != layout.overscroll).then_some(next)
+    }
+
+    /// How far the grid scrolls for the view to move `lines` rows: the folded ones do not show, and
+    /// the wheel would seem stuck while it goes through them.
+    fn lines_past_folds(&self, lines: i32) -> i32 {
+        if !self.effective_blocks_mode() {
+            return lines;
+        }
+        let emu = self.session.emulator();
+        let (top, end) = emu.viewport_abs_line_range();
+        let last = (emu.history_size() + usize::from(emu.size().rows)) as i64 - 1;
+        let folds: Vec<CollapsedOutput> = self
+            .session
+            .blocks()
+            .blocks()
+            .iter()
+            .filter(|block| !self.session.is_block_expanded(block.id))
+            .filter_map(|block| CollapsedOutput::for_block(self.session, &self.appearance, block))
+            .collect();
+        past_folds(lines, (top, end), last, &folds)
     }
 
     fn maybe_publish_resize(
@@ -343,12 +483,39 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         match event {
             Event::Window(window::Event::Unfocused) => {
                 state.dragging = false;
+                if let Some(cell) = state.reported_cell.take() {
+                    self.report_mouse(MouseAction::Release, cell, false, shell);
+                }
                 state.modifiers = keyboard::Modifiers::empty();
-                self.set_hover(state, None, None, shell);
+                self.set_hover(state, None, None, None, shell);
+                event::Status::Ignored
+            }
+            Event::Window(window::Event::RedrawRequested(now)) if state.dragging => {
+                let lines = self.drag_scroll_lines(bounds, state.drag_position.y);
+                if lines == 0 {
+                    state.drag_scroll_at = None;
+                } else if let Some(at) = state.drag_scroll_at {
+                    let mut next = at;
+                    if now >= at {
+                        let (col, row, side) = self.position_to_cell(bounds, state.drag_position);
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::SelectionScroll {
+                                lines,
+                                col,
+                                row,
+                                side,
+                            },
+                        ));
+                        next = now + DRAG_SCROLL_TICK;
+                        state.drag_scroll_at = Some(next);
+                    }
+                    shell.request_redraw(window::RedrawRequest::At(next));
+                }
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::CursorLeft) => {
-                self.set_hover(state, None, None, shell);
+                self.set_hover(state, None, None, None, shell);
                 self.set_hovered_hyperlink(state, None, shell);
                 event::Status::Ignored
             }
@@ -365,6 +532,17 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                             session_id,
                             TerminalEvent::BlockAction(block_id, action),
                         ));
+                        return event::Status::Captured;
+                    }
+
+                    // A click on a card never reaches the text around it.
+                    if let Some((block_id, action)) = self.card_at(bounds, pos) {
+                        if let Some(action) = action {
+                            shell.publish((self.on_event)(
+                                session_id,
+                                TerminalEvent::CardAction(block_id, action),
+                            ));
+                        }
                         return event::Status::Captured;
                     }
 
@@ -411,6 +589,27 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                         return event::Status::Captured;
                     }
 
+                    // O programa pediu o mouse (agente em tela cheia, vim, htop): ele recebe o
+                    // clique e o arrasto, porque só ele sabe rolar o próprio texto enquanto
+                    // seleciona. Com Shift, a seleção é a do Orbit.
+                    if !state.modifiers.shift()
+                        && self
+                            .session
+                            .emulator()
+                            .mode()
+                            .intersects(TermMode::MOUSE_MODE)
+                    {
+                        state.reported_cell = Some((col, row));
+                        shell.publish((self.on_event)(session_id, TerminalEvent::SelectionClear));
+                        self.report_mouse(
+                            MouseAction::Press,
+                            (col, row),
+                            state.modifiers.alt(),
+                            shell,
+                        );
+                        return event::Status::Captured;
+                    }
+
                     // Shift+click: peek at a web link under the cursor. The click
                     // still starts a selection below, so plain text keeps working.
                     if state.modifiers.shift()
@@ -453,6 +652,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     state.last_click_cell = Some((col, row));
                     state.dragging = true;
                     state.drag_moved = state.click_count > 1;
+                    state.drag_position = pos;
+                    state.drag_scroll_at = None;
 
                     let ty = match state.click_count {
                         2 => SelectionType::Semantic,
@@ -469,12 +670,27 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
-                let (col, row, side) = self.position_to_cell(bounds, position);
                 state.drag_moved = true;
-                shell.publish((self.on_event)(
-                    session_id,
-                    TerminalEvent::SelectionUpdate { col, row, side },
-                ));
+                state.drag_position = position;
+                self.extend_selection(bounds, position, shell);
+                if self.drag_scroll_lines(bounds, position.y) == 0 {
+                    state.drag_scroll_at = None;
+                } else if state.drag_scroll_at.is_none() {
+                    let at = Instant::now() + DRAG_SCROLL_TICK;
+                    state.drag_scroll_at = Some(at);
+                    shell.request_redraw(window::RedrawRequest::At(at));
+                }
+                event::Status::Captured
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position })
+                if state.reported_cell.is_some() =>
+            {
+                let (col, row, _) = self.position_to_cell(bounds, position);
+                if state.reported_cell != Some((col, row)) {
+                    state.reported_cell = Some((col, row));
+                    let alt = state.modifiers.alt();
+                    self.report_mouse(MouseAction::Drag, (col, row), alt, shell);
+                }
                 event::Status::Captured
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -504,7 +720,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     .position_over(bounds)
                     .and_then(|pos| self.action_at(hovered_block, bounds, pos))
                     .map(|(_, action)| action);
-                self.set_hover(state, hovered_block, hovered_action, shell);
+                let hovered_card = cursor
+                    .position_over(bounds)
+                    .filter(|_| hovered_action.is_none())
+                    .and_then(|pos| self.card_at(bounds, pos))
+                    .and_then(|(id, action)| Some((id, action?)));
+                self.set_hover(state, hovered_block, hovered_action, hovered_card, shell);
                 let hovered_link = cursor.position_over(bounds).and_then(|pos| {
                     let (col, row, _) = self.position_to_cell(bounds, pos);
                     self.session.emulator().hyperlink_at(col, row)
@@ -513,12 +734,21 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                 event::Status::Ignored
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if self.drop_target && !state.dragging =>
+                if self.drop_target && !state.dragging && state.reported_cell.is_none() =>
             {
                 if cursor.position_over(bounds).is_some() {
                     shell.publish((self.on_event)(session_id, TerminalEvent::DropHere));
                 }
                 event::Status::Ignored
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if state.reported_cell.is_some() =>
+            {
+                if let Some(cell) = state.reported_cell.take() {
+                    let alt = state.modifiers.alt();
+                    self.report_mouse(MouseAction::Release, cell, alt, shell);
+                }
+                event::Status::Captured
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if state.dragging => {
                 state.dragging = false;
@@ -568,7 +798,15 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
 
                 if lines != 0 {
                     let mode = self.session.emulator().mode();
-                    if mode.intersects(TermMode::MOUSE_MODE) && !state.modifiers.shift() {
+                    if state.dragging {
+                        // Rolar no meio de uma seleção aumenta a seleção.
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::Scroll(Scroll::Delta(lines)),
+                        ));
+                        state.drag_moved = true;
+                        self.extend_selection(bounds, state.drag_position, shell);
+                    } else if mode.intersects(TermMode::MOUSE_MODE) && !state.modifiers.shift() {
                         // O programa pediu o mouse (TUI em tela cheia, como o Claude): a roda vai
                         // como evento de mouse e ele rola o proprio conteudo. Antes virava seta
                         // para cima/baixo, que no Claude navega o historico de mensagens.
@@ -578,7 +816,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                         let steps = wheel_steps(lines);
                         let seq = encode_mouse_wheel_report(steps, col, row, mode);
                         if !seq.is_empty() {
-                            shell.publish((self.on_event)(session_id, TerminalEvent::Input(seq)));
+                            shell.publish((self.on_event)(
+                                session_id,
+                                TerminalEvent::Mouse {
+                                    bytes: seq,
+                                    held: state.reported_cell.is_some(),
+                                },
+                            ));
                         }
                     } else if mode.contains(TermMode::ALT_SCREEN)
                         && mode.contains(TermMode::ALTERNATE_SCROLL)
@@ -587,7 +831,13 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                         if !seq.is_empty() {
                             shell.publish((self.on_event)(session_id, TerminalEvent::Input(seq)));
                         }
+                    } else if let Some(pixels) = self.overscroll_after(lines) {
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::Overscroll(pixels),
+                        ));
                     } else {
+                        let lines = self.lines_past_folds(lines);
                         shell.publish((self.on_event)(
                             session_id,
                             TerminalEvent::Scroll(Scroll::Delta(lines)),
@@ -627,14 +877,24 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     }
                 }
 
-                // → no fim do prompt aceita a sugestão em cinza.
-                if let Some(ghost) = self.session.ghost_suggestion() {
-                    if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowRight))
-                        && modifiers.is_empty()
-                    {
+                // → no fim do prompt aceita a sugestão em cinza ou a correção proativa.
+                if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowRight))
+                    && modifiers.is_empty()
+                {
+                    if let Some(ghost) = self.session.ghost_suggestion() {
                         shell.publish((self.on_event)(
                             session_id,
                             TerminalEvent::Input(ghost.as_bytes().to_vec()),
+                        ));
+                        return event::Status::Captured;
+                    }
+                    if let Some((expected, fixed)) = self.session.proactive_correction() {
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::ApplyProactiveCorrection {
+                                expected: expected.to_string(),
+                                fixed: fixed.to_string(),
+                            },
                         ));
                         return event::Status::Captured;
                     }
@@ -678,6 +938,12 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
             {
                 return mouse::Interaction::Pointer;
             }
+            if let Some((_, action)) = self.card_at(layout.bounds(), pos) {
+                return match action {
+                    Some(_) => mouse::Interaction::Pointer,
+                    None => mouse::Interaction::default(),
+                };
+            }
             let local = Point::new(pos.x - layout.bounds().x, pos.y - layout.bounds().y);
             if self
                 .sticky_strip(layout.bounds())
@@ -713,7 +979,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         let effective_blocks = self.effective_blocks_mode();
         let appearance = self.appearance;
         let state = tree.state.downcast_ref::<WidgetState>();
-        let hover = (state.hovered_block, state.hovered_action);
+        let hover = (
+            state.hovered_block,
+            state.hovered_action,
+            state.hovered_card,
+        );
         let link_detector = self.link_detector;
         let link_context = self.link_context;
         let mut rebuilt = None;
@@ -920,7 +1190,11 @@ fn draw_terminal(
     appearance: TerminalAppearance,
     link_detector: &LinkDetector,
     link_context: &WorkspaceLinkContext,
-    hover: (Option<BlockId>, Option<BlockAction>),
+    hover: (
+        Option<BlockId>,
+        Option<BlockAction>,
+        Option<(BlockId, CardAction)>,
+    ),
 ) {
     let palette = appearance.palette();
     let default_bg_color = rgb_to_color(palette.default_bg);
@@ -938,9 +1212,10 @@ fn draw_terminal(
     let cell_w = appearance.cell_width;
     let cell_h = appearance.cell_height;
     // The sticky command header covers the top row; its text must not bleed through the strip.
-    let sticky_covers_top = blocks_mode
-        && appearance.sticky_command_header
-        && sticky_strip(session, &row_layout, &appearance, size.width).is_some();
+    let sticky_row = (blocks_mode && appearance.sticky_command_header)
+        .then(|| sticky_strip(session, &row_layout, &appearance, size.width))
+        .flatten()
+        .map(|_| first_whole_row(&row_layout));
 
     // Draw Warp-style block backgrounds, dividers, and colored left gutters behind terminal text.
     if blocks_mode {
@@ -994,6 +1269,9 @@ fn draw_terminal(
         b: (appearance.tokens.accent.b * 255.0).round() as u8,
     };
 
+    // Lines where a folded output ends right before a prompt: only the prompt shows.
+    let covered_rows: Vec<usize> = row_layout.covered_rows().collect();
+
     let mut bg_run: Option<BgRun> = None;
     let mut text_run: Option<TextRun> = None;
     let mut cursor_cell_char: Option<(char, bool, bool)> = None;
@@ -1024,11 +1302,15 @@ fn draw_terminal(
         let row = vp.line;
         if row_layout.is_hidden_row(row)
             || row_layout.disclosure_block_for_row(row).is_some()
-            || (sticky_covers_top && row == 0)
+            || sticky_row.is_some_and(|top| row <= top)
+            || TERMINAL_PADDING + row_layout.row_y(row) < 0.0
         {
             continue;
         }
         let col = vp.column.0;
+        if covered_rows.contains(&row) && row_layout.covers(row, col) {
+            continue;
+        }
         let cell = indexed.cell;
         let flags = cell.flags;
 
@@ -1180,17 +1462,30 @@ fn draw_terminal(
                 }
                 let x = TERMINAL_LEFT_PADDING + col as f32 * cell_w;
                 let y = TERMINAL_PADDING + row_layout.row_y(row);
-                frame.fill_text(CanvasText {
-                    content: glyph,
-                    position: Point::new(x, y),
-                    color: rgb_to_color(fg),
-                    size: Pixels(appearance.font_size),
-                    line_height: LineHeight::Absolute(Pixels(cell_h)),
-                    font: appearance.font_for_style(bold, italic),
-                    horizontal_alignment: alignment::Horizontal::Left,
-                    vertical_alignment: alignment::Vertical::Top,
-                    shaping: Shaping::Advanced,
-                });
+                let font = appearance.font_for_style(bold, italic);
+                if draw_media_symbol(
+                    frame,
+                    &glyph,
+                    Point::new(x, y),
+                    appearance,
+                    rgb_to_color(fg),
+                ) {
+                    // Já desenhado, no tamanho da célula.
+                }
+                // Sem fonte ainda: a célula fica vazia até a busca em segundo plano responder.
+                else if let Some((font, shaping)) = glyph_font::for_glyph(&glyph, font) {
+                    frame.fill_text(CanvasText {
+                        content: glyph,
+                        position: Point::new(x, y),
+                        color: rgb_to_color(fg),
+                        size: Pixels(appearance.font_size),
+                        line_height: LineHeight::Absolute(Pixels(cell_h)),
+                        font,
+                        horizontal_alignment: alignment::Horizontal::Left,
+                        vertical_alignment: alignment::Vertical::Top,
+                        shaping,
+                    });
+                }
             }
         } else if let Some(run) = text_run
             .as_mut()
@@ -1307,31 +1602,45 @@ fn draw_terminal(
         }
     }
 
-    // Sugestão em cinza depois do cursor do prompt (histórico do workspace).
-    if let (Some(ghost), Some(vp), 0) = (session.ghost_suggestion(), cursor_vp, display_offset) {
+    // Sugestão em cinza depois do cursor do prompt (histórico do workspace), ou correção proativa.
+    if let (Some(vp), 0) = (cursor_vp, display_offset) {
         let free = usize::from(emu.size().cols).saturating_sub(vp.column.0);
-        let shown: String = ghost.chars().take(free).collect();
-        if !shown.is_empty() && !row_layout.is_hidden_row(vp.line) {
-            frame.fill_text(CanvasText {
-                content: shown,
-                position: Point::new(
-                    TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w,
-                    TERMINAL_PADDING + row_layout.row_y(vp.line),
-                ),
-                color: appearance.tokens.text_muted,
-                size: Pixels(appearance.font_size),
-                line_height: LineHeight::Absolute(Pixels(cell_h)),
-                font: appearance.font_for_style(false, false),
-                horizontal_alignment: alignment::Horizontal::Left,
-                vertical_alignment: alignment::Vertical::Top,
-                shaping: Shaping::Advanced,
-            });
+        let hint = if let Some(ghost) = session.ghost_suggestion() {
+            Some((ghost.to_string(), appearance.tokens.text_muted))
+        } else {
+            session.proactive_correction().map(|(_, fixed)| {
+                (
+                    format!("  → {}", fixed.trim_start()),
+                    appearance.tokens.warning,
+                )
+            })
+        };
+        if let Some((text_hint, color)) = hint {
+            let shown: String = text_hint.chars().take(free).collect();
+            if !shown.is_empty() && !row_layout.is_hidden_row(vp.line) {
+                frame.fill_text(CanvasText {
+                    content: shown,
+                    position: Point::new(
+                        TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w,
+                        TERMINAL_PADDING + row_layout.row_y(vp.line),
+                    ),
+                    color,
+                    size: Pixels(appearance.font_size),
+                    line_height: LineHeight::Absolute(Pixels(cell_h)),
+                    font: appearance.font_for_style(false, false),
+                    horizontal_alignment: alignment::Horizontal::Left,
+                    vertical_alignment: alignment::Vertical::Top,
+                    shaping: Shaping::Advanced,
+                });
+            }
         }
     }
 
     // Draw terminal cursor.
     if let Some(effective_shape) = cursor_shape {
-        if let Some(vp) = cursor_vp {
+        if let Some(vp) =
+            cursor_vp.filter(|vp| vp.line < grid_rows && !row_layout.is_hidden_row(vp.line))
+        {
             let x = TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w;
             let y = TERMINAL_PADDING + row_layout.row_y(vp.line);
             let cursor_rgb = palette.resolve_color(AnsiColor::Named(NamedColor::Cursor), colors);
@@ -1341,21 +1650,24 @@ fn draw_terminal(
                 CursorShape::Block => {
                     frame.fill_rectangle(Point::new(x, y), Size::new(cell_w, cell_h), cursor_color);
                     if let Some((ch, bold, italic)) = cursor_cell_char {
-                        if ch != ' ' {
+                        let glyph = ch.to_string();
+                        let font = appearance.font_for_style(bold, italic);
+                        let style = if ch.is_ascii() {
+                            Some((font, Shaping::Basic))
+                        } else {
+                            glyph_font::for_glyph(&glyph, font)
+                        };
+                        if let Some((font, shaping)) = style.filter(|_| ch != ' ') {
                             frame.fill_text(CanvasText {
-                                content: ch.to_string(),
+                                content: glyph,
                                 position: Point::new(x, y),
                                 color: default_bg_color,
                                 size: Pixels(appearance.font_size),
                                 line_height: LineHeight::Absolute(Pixels(cell_h)),
-                                font: appearance.font_for_style(bold, italic),
+                                font,
                                 horizontal_alignment: alignment::Horizontal::Left,
                                 vertical_alignment: alignment::Vertical::Top,
-                                shaping: if ch.is_ascii() {
-                                    Shaping::Basic
-                                } else {
-                                    Shaping::Advanced
-                                },
+                                shaping,
                             });
                         }
                     }
@@ -1397,6 +1709,12 @@ fn draw_terminal(
 
     // Hover/focus background, metadata and the floating action bar go on top of the grid.
     if blocks_mode {
+        if session.has_cards() {
+            for (id, card) in placed_cards(session, &row_layout, appearance, size) {
+                let hovered = hover.2.filter(|(over, _)| *over == id);
+                card.draw(frame, hovered.map(|(_, action)| action));
+            }
+        }
         draw_block_overlay(frame, session, size, appearance, hover.0, hover.1);
     }
 
@@ -1613,6 +1931,8 @@ fn bar_target_block(
 
 /// Lines of output that stay visible before a finished block collapses the rest.
 const COLLAPSE_OUTPUT_AFTER_LINES: i64 = 8;
+/// Menos que isto não se recolhe: o "Mostrar mais" ocupa uma linha, e o clique não se paga.
+const COLLAPSE_MIN_HIDDEN_LINES: i64 = 3;
 /// Comfortable block gap; kept for tests (the live value comes from `DensityMetrics`).
 #[cfg(test)]
 const BLOCK_GAP_PX: f32 = crate::density::DensityMetrics::COMFORTABLE.block_pad_bottom
@@ -1729,7 +2049,7 @@ fn action_hit_test(bar: Rectangle, actions: &[BlockAction], point: Point) -> Opt
 /// Composites a translucent overlay token (`hover`, `sel`, `line-2`) over `base` in sRGB space.
 /// The GPU blends in linear light, which makes a 3.5% white wash look like ~17%; precomposing
 /// keeps the spec's values (e.g. `hover` over `bg` = `#16171A`).
-fn over(base: Color, overlay: Color) -> Color {
+pub(super) fn over(base: Color, overlay: Color) -> Color {
     let a = overlay.a;
     Color::from_rgb(
         base.r + (overlay.r - base.r) * a,
@@ -1760,6 +2080,9 @@ fn visible_blocks<'a>(
     let emu = session.emulator();
     let (vp_top, vp_bot) = emu.viewport_abs_line_range();
     let cursor_abs = emu.cursor_abs_line();
+    // Rows pushed above the canvas by the gaps are gone, along with what sits on them.
+    let canvas_top = TERMINAL_PADDING + row_layout.row_y(first_whole_row(row_layout));
+    let canvas_bottom = TERMINAL_PADDING + row_layout.row_ys.len() as f32 * row_layout.cell_height;
     session
         .blocks()
         .blocks()
@@ -1776,13 +2099,21 @@ fn visible_blocks<'a>(
                 return None;
             }
             let y_top = TERMINAL_PADDING + row_layout.row_y(vis_start);
-            let y_bottom = (TERMINAL_PADDING + row_layout.line_end_y(vp_top + vis_end as i64))
-                .max(y_top + row_layout.cell_height);
+            // The card closes the block, even above a line shared with the next prompt.
+            let y_bottom = row_layout
+                .card_bottom(block.id)
+                .unwrap_or_else(|| row_layout.line_end_y(vp_top + vis_end as i64));
+            let y_bottom = (TERMINAL_PADDING + y_bottom)
+                .max(y_top + row_layout.cell_height)
+                .min(canvas_bottom);
+            if y_bottom <= canvas_top || y_top >= canvas_bottom {
+                return None;
+            }
             Some(VisibleBlock {
                 block,
-                y_top,
+                y_top: y_top.max(canvas_top),
                 y_bottom,
-                header_visible: start_abs >= vp_top,
+                header_visible: start_abs >= vp_top && y_top >= canvas_top,
             })
         })
         .collect()
@@ -1794,16 +2125,38 @@ struct CollapsedOutput {
     disclosure_line: i64,
     end_line: i64,
     hidden_lines: usize,
+    /// The whole output folds into the card of the block, which has its own button for it.
+    card: bool,
+    /// The output has no line break at the end, so the next prompt starts at this column of
+    /// `end_line`. That line stays, and a card covers the text before the prompt.
+    prompt_col: Option<usize>,
 }
 
 impl CollapsedOutput {
-    fn for_block(block: &orbit_core::CommandBlock) -> Option<Self> {
+    fn for_block(
+        session: &TerminalSession,
+        appearance: &TerminalAppearance,
+        block: &orbit_core::CommandBlock,
+    ) -> Option<Self> {
         if !block.status.is_terminal() {
             return None;
         }
         let start = block.output_start_line?;
         let end = block.output_end_line?;
-        if end.saturating_sub(start) <= COLLAPSE_OUTPUT_AFTER_LINES {
+        let prompt_col = session.blocks().open_end(block.id);
+        let lines = (end - start).max(0) as usize;
+        let end = end - i64::from(prompt_col.is_some());
+        if session.card_height(block.id, appearance).is_some() {
+            return (lines > 0).then_some(Self {
+                block_id: block.id,
+                disclosure_line: start,
+                end_line: end,
+                hidden_lines: lines,
+                card: true,
+                prompt_col,
+            });
+        }
+        if end.saturating_sub(start) < COLLAPSE_OUTPUT_AFTER_LINES + COLLAPSE_MIN_HIDDEN_LINES {
             return None;
         }
         let disclosure_line = start + COLLAPSE_OUTPUT_AFTER_LINES;
@@ -1812,17 +2165,47 @@ impl CollapsedOutput {
             disclosure_line,
             end_line: end,
             hidden_lines: end.saturating_sub(disclosure_line) as usize,
+            card: false,
+            prompt_col: None,
         })
     }
 
     fn hides(&self, abs_line: i64) -> bool {
-        abs_line > self.disclosure_line && abs_line < self.end_line
+        self.folds(abs_line) && (self.card || abs_line > self.disclosure_line)
     }
 
     /// Linha escondida pelo recolhimento: as ocultas mais a propria linha "Mostrar mais".
     fn folds(&self, abs_line: i64) -> bool {
         abs_line >= self.disclosure_line && abs_line < self.end_line
     }
+}
+
+/// Rows that the grid scrolls (up when positive) so that the last row of the viewport `[top, end)`
+/// goes past `lines` rows that show. An output folds only while its first line is on screen.
+fn past_folds(lines: i32, (top, end): (i64, i64), last: i64, folds: &[CollapsedOutput]) -> i32 {
+    let rows = end - top;
+    let mut at = end - 1;
+    for _ in 0..lines.unsigned_abs() {
+        if lines > 0 {
+            at -= 1;
+            if let Some(fold) = folds
+                .iter()
+                .find(|fold| fold.hides(at) && fold.disclosure_line >= top)
+            {
+                at = fold.disclosure_line - i64::from(fold.card);
+            }
+        } else if at < last {
+            at += 1;
+            if let Some(fold) = folds
+                .iter()
+                .find(|fold| fold.hides(at) && fold.disclosure_line > at - rows)
+            {
+                // Longer than the screen, it opens when its first line goes out.
+                at = fold.end_line.min(fold.disclosure_line + rows).min(last);
+            }
+        }
+    }
+    (end - 1 - at) as i32
 }
 
 /// Bloco recolhido (nao expandido) cuja saida esconde `abs_line`, se houver.
@@ -1832,7 +2215,7 @@ pub(super) fn collapsed_block_hiding(session: &TerminalSession, abs_line: i64) -
         .blocks()
         .iter()
         .filter(|block| !session.is_block_expanded(block.id))
-        .filter_map(CollapsedOutput::for_block)
+        .filter_map(|block| CollapsedOutput::for_block(session, session.appearance(), block))
         .find(|output| output.folds(abs_line))
         .map(|output| output.block_id)
 }
@@ -1904,6 +2287,65 @@ struct BlockRowLayout {
     /// "Mostrar menos" rows of expanded long outputs: block and canvas y of the extra row
     /// inserted right after the last output line.
     collapse_labels: Vec<(BlockId, f32)>,
+    /// Space opened below the outputs that have a card: block, canvas y and height.
+    cards: Vec<(BlockId, f32, f32)>,
+    /// Pixels of rows that gaps and cards pushed above the canvas, and how many of them the
+    /// person brought back by scrolling past the oldest line.
+    pushed_out: f32,
+    overscroll: f32,
+}
+
+/// Card to place: it goes right before `end_line`.
+#[derive(Debug, Clone, Copy)]
+struct CardSlot {
+    block_id: BlockId,
+    end_line: i64,
+    height: f32,
+    /// Extra space below the card, before a prompt that shares the last line of the output.
+    gap: f32,
+}
+
+/// Cards on screen, ready to draw or to look for the button under the mouse.
+fn placed_cards<'a>(
+    session: &'a TerminalSession,
+    row_layout: &BlockRowLayout,
+    appearance: TerminalAppearance,
+    size: Size,
+) -> Vec<(BlockId, PlacedCard<'a>)> {
+    let grid = session.size();
+    row_layout
+        .cards
+        .iter()
+        .filter_map(|(id, y, height)| {
+            let folded = row_layout
+                .collapsed_outputs
+                .iter()
+                .find(|output| output.block_id == *id);
+            let start = session.blocks().block_by_id(*id)?.output_start_line?;
+            let output = match folded {
+                Some(output) => OutputShown::Folded(output.hidden_lines),
+                None if session.is_block_expanded(*id) && start >= row_layout.viewport_top => {
+                    OutputShown::Expanded
+                }
+                None => OutputShown::Above,
+            };
+            let slot = Rectangle {
+                x: TERMINAL_LEFT_PADDING,
+                y: TERMINAL_PADDING + y,
+                width: size.width - TERMINAL_LEFT_PADDING - TERMINAL_PADDING,
+                height: *height,
+            };
+            let card = PlacedCard::new(
+                session.card(*id)?,
+                slot,
+                (grid.cols, grid.rows),
+                output,
+                appearance,
+                size.height,
+            )?;
+            Some((*id, card))
+        })
+        .collect()
 }
 
 /// Linhas do viewport que não aparecem (saída recolhida no modo blocos), para a seleção
@@ -1967,23 +2409,75 @@ impl BlockRowLayout {
             .blocks()
             .iter()
             .filter(|block| !session.is_block_expanded(block.id))
-            .filter_map(CollapsedOutput::for_block)
+            .filter_map(|block| CollapsedOutput::for_block(session, appearance, block))
             .collect::<Vec<_>>();
         let expanded_outputs = session
             .blocks()
             .blocks()
             .iter()
             .filter(|block| session.is_block_expanded(block.id))
-            .filter_map(CollapsedOutput::for_block)
+            .filter_map(|block| CollapsedOutput::for_block(session, appearance, block))
+            .filter(|output| !output.card)
             .collect::<Vec<_>>();
         let cursor_row = (cursor_abs >= viewport_top && cursor_abs < viewport_bottom)
             .then(|| (cursor_abs - viewport_top) as usize);
-        Self::from_viewport(
+        let cards = session
+            .blocks()
+            .blocks()
+            .iter()
+            .filter_map(|block| {
+                let height = session.card_height(block.id, appearance)?;
+                let end_line = block.output_end_line?;
+                // The card goes above the line that the output shares with the next prompt.
+                Some(match session.blocks().open_end(block.id) {
+                    Some(_) => CardSlot {
+                        block_id: block.id,
+                        end_line: end_line - 1,
+                        height,
+                        gap: gap_px,
+                    },
+                    None => CardSlot {
+                        block_id: block.id,
+                        end_line,
+                        height,
+                        gap: 0.0,
+                    },
+                })
+            })
+            .collect::<Vec<_>>();
+        Self::with_cards(
             viewport_top,
             usize::from(emu.size().rows),
             gap_boundaries,
             collapsed_outputs,
             expanded_outputs,
+            &cards,
+            session.overscroll(),
+            cursor_row,
+            cell_height,
+            gap_px,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_viewport(
+        viewport_top: i64,
+        rows: usize,
+        gap_boundaries: Vec<i64>,
+        collapsed_outputs: Vec<CollapsedOutput>,
+        expanded_outputs: Vec<CollapsedOutput>,
+        cursor_row: Option<usize>,
+        cell_height: f32,
+        gap_px: f32,
+    ) -> Self {
+        Self::with_cards(
+            viewport_top,
+            rows,
+            gap_boundaries,
+            collapsed_outputs,
+            expanded_outputs,
+            &[],
+            0.0,
             cursor_row,
             cell_height,
             gap_px,
@@ -1994,12 +2488,14 @@ impl BlockRowLayout {
     /// viewport, every row moves up (the top rows scroll out, as in a normal terminal).
     /// Without a visible cursor (scrolled into history) the last row is anchored instead.
     #[allow(clippy::too_many_arguments)]
-    fn from_viewport(
+    fn with_cards(
         viewport_top: i64,
         rows: usize,
         gap_boundaries: Vec<i64>,
         collapsed_outputs: Vec<CollapsedOutput>,
         expanded_outputs: Vec<CollapsedOutput>,
+        cards: &[CardSlot],
+        overscroll: f32,
         cursor_row: Option<usize>,
         cell_height: f32,
         gap_px: f32,
@@ -2019,6 +2515,7 @@ impl BlockRowLayout {
         let mut y = 0.0_f32;
         let mut last_visible_y = 0.0_f32;
         let mut collapse_labels = Vec::new();
+        let mut placed = Vec::new();
         for row in 0..rows {
             let abs_line = viewport_top + row as i64;
             if collapsed_outputs
@@ -2038,6 +2535,10 @@ impl BlockRowLayout {
                     collapse_labels.push((output.block_id, y));
                     y += cell_height;
                 }
+                for card in cards.iter().filter(|card| card.end_line == abs_line) {
+                    placed.push((card.block_id, y, card.height));
+                    y += card.height + card.gap;
+                }
             }
             if row > 0 && gap_boundaries.contains(&abs_line) {
                 y += gap_px;
@@ -2048,12 +2549,27 @@ impl BlockRowLayout {
             y += cell_height;
         }
 
+        // A folded output that goes on past the viewport leaves the rest of it empty: the card
+        // goes there, right under the command.
+        for card in cards.iter().filter(|card| {
+            card.end_line >= viewport_end
+                && collapsed_outputs
+                    .iter()
+                    .any(|output| output.block_id == card.block_id)
+        }) {
+            placed.push((card.block_id, y, card.height));
+            y += card.height + card.gap;
+        }
+
         let anchor_row = cursor_row.unwrap_or(rows.saturating_sub(1));
         let anchor_bottom = row_ys
             .get(anchor_row)
             .map(|anchor_y| anchor_y + cell_height)
             .unwrap_or(y);
-        let shift = (rows as f32 * cell_height - anchor_bottom).min(0.0);
+        let view_height = rows as f32 * cell_height;
+        let pushed_out = (anchor_bottom - view_height).max(0.0);
+        let overscroll = overscroll.clamp(0.0, pushed_out);
+        let shift = overscroll - pushed_out;
         if shift != 0.0 {
             for row_y in &mut row_ys {
                 *row_y += shift;
@@ -2061,6 +2577,19 @@ impl BlockRowLayout {
             for (_, label_y) in &mut collapse_labels {
                 *label_y += shift;
             }
+            for (_, card_y, _) in &mut placed {
+                *card_y += shift;
+            }
+        }
+        if overscroll > 0.0 {
+            // The rows that went below the canvas to make room are out of sight, like the
+            // hidden ones.
+            let below = |y: f32| y + cell_height > view_height + 0.5;
+            for (row_y, hidden) in row_ys.iter().zip(&mut hidden) {
+                *hidden |= below(*row_y);
+            }
+            collapse_labels.retain(|(_, y)| !below(*y));
+            placed.retain(|(_, y, _)| *y < view_height);
         }
 
         Self {
@@ -2070,6 +2599,9 @@ impl BlockRowLayout {
             hidden,
             collapsed_outputs,
             collapse_labels,
+            cards: placed,
+            pushed_out,
+            overscroll,
         }
     }
 
@@ -2111,8 +2643,32 @@ impl BlockRowLayout {
         let abs_line = self.viewport_top + row as i64;
         self.collapsed_outputs
             .iter()
-            .find(|output| abs_line == output.disclosure_line)
+            .find(|output| !output.card && abs_line == output.disclosure_line)
             .map(|output| output.block_id)
+    }
+
+    /// Rows with text of a folded output before the prompt.
+    fn covered_rows(&self) -> impl Iterator<Item = usize> + '_ {
+        self.collapsed_outputs
+            .iter()
+            .filter(|output| output.card && output.prompt_col.is_some())
+            .filter_map(|output| usize::try_from(output.end_line - self.viewport_top).ok())
+    }
+
+    fn covers(&self, row: usize, col: usize) -> bool {
+        self.collapsed_outputs.iter().any(|output| {
+            output.card
+                && output.end_line - self.viewport_top == row as i64
+                && output.prompt_col.is_some_and(|prompt| col < prompt)
+        })
+    }
+
+    /// Bottom edge of the card of a block (relative to the grid origin), if it is on screen.
+    fn card_bottom(&self, block_id: BlockId) -> Option<f32> {
+        self.cards
+            .iter()
+            .find(|(id, ..)| *id == block_id)
+            .map(|(_, y, height)| y + height)
     }
 
     /// Block whose "Mostrar menos" row contains the canvas y (relative to the grid origin).
@@ -2122,6 +2678,60 @@ impl BlockRowLayout {
             .find(|(_, label_y)| y >= *label_y && y < *label_y + self.cell_height)
             .map(|(block_id, _)| *block_id)
     }
+}
+
+/// ⏸ ⏵ ⏺ e parecidos, que o Claude Code usa o tempo todo ("⏵⏵ accept edits on"). O terminal
+/// reserva uma célula para eles, e a fonte que os tem costuma ser a de emoji: colorida, de duas
+/// células, por cima do texto seguinte. Aqui saem como forma, na cor do texto. `false` para o
+/// resto e para quem pede o emoji (com o seletor U+FE0F).
+fn draw_media_symbol(
+    frame: &mut Frame,
+    glyph: &str,
+    at: Point,
+    appearance: TerminalAppearance,
+    color: Color,
+) -> bool {
+    let mut chars = glyph.chars();
+    let (Some(symbol), None) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    if !('\u{23F4}'..='\u{23FA}').contains(&symbol) {
+        return false;
+    }
+    let side = (appearance.cell_width * 0.92).min(appearance.cell_height * 0.6);
+    let center = Point::new(
+        at.x + appearance.cell_width / 2.0,
+        at.y + appearance.cell_height / 2.0,
+    );
+    let half = side / 2.0;
+    let corner = |dx: f32, dy: f32| Point::new(center.x + dx * half, center.y + dy * half);
+    let triangle = |points: [(f32, f32); 3]| {
+        Path::new(|b| {
+            b.move_to(corner(points[0].0, points[0].1));
+            b.line_to(corner(points[1].0, points[1].1));
+            b.line_to(corner(points[2].0, points[2].1));
+            b.close();
+        })
+    };
+    match symbol {
+        '\u{23F4}' => frame.fill(&triangle([(0.8, -1.0), (0.8, 1.0), (-0.9, 0.0)]), color),
+        '\u{23F5}' => frame.fill(&triangle([(-0.8, -1.0), (-0.8, 1.0), (0.9, 0.0)]), color),
+        '\u{23F6}' => frame.fill(&triangle([(-1.0, 0.8), (1.0, 0.8), (0.0, -0.9)]), color),
+        '\u{23F7}' => frame.fill(&triangle([(-1.0, -0.8), (1.0, -0.8), (0.0, 0.9)]), color),
+        '\u{23F8}' => {
+            let bar = Size::new(side * 0.3, side * 1.1);
+            for x in [center.x - side * 0.4, center.x + side * 0.1] {
+                frame.fill_rectangle(Point::new(x, center.y - bar.height / 2.0), bar, color);
+            }
+        }
+        '\u{23F9}' => frame.fill_rectangle(
+            corner(-0.85, -0.85),
+            Size::new(side * 0.85, side * 0.85),
+            color,
+        ),
+        _ => frame.fill(&Path::circle(center, half * 0.85), color),
+    }
+    true
 }
 
 fn draw_block_underlay(
@@ -2199,7 +2809,7 @@ fn draw_collapsed_output_labels(
             true,
         );
     }
-    for output in &row_layout.collapsed_outputs {
+    for output in row_layout.collapsed_outputs.iter().filter(|o| !o.card) {
         let row = output.disclosure_line - row_layout.viewport_top;
         if row < 0 || row >= row_layout.row_ys.len() as i64 {
             continue;
@@ -2277,7 +2887,16 @@ fn draw_block_overlay(
             );
             if bar.x > TERMINAL_LEFT_PADDING + 80.0 {
                 let hovered = hovered_block.and(hovered_action);
-                draw_action_bar(frame, bar, actions, appearance, hovered, block.bookmarked);
+                let card = row_layout.card_bottom(block.id).is_some();
+                draw_action_bar(
+                    frame,
+                    bar,
+                    actions,
+                    appearance,
+                    hovered,
+                    block.bookmarked,
+                    card,
+                );
                 continue;
             }
         }
@@ -2313,25 +2932,39 @@ fn draw_block_overlay(
         };
         let right = size.width - TERMINAL_PADDING;
         let text_w = content.chars().count() as f32 * meta_size * 0.6;
+        let running = matches!(block.status, BlockStatus::Running | BlockStatus::Pending);
+        // Um comando comprido chega até aqui: o tempo sobe para o respiro entre os blocos, ou sai
+        // de cena quando não há respiro acima.
+        let marks = if block.bookmarked { 18.0 } else { 0.0 } + if running { 20.0 } else { 0.0 };
+        let meta_left = right - text_w - marks - 8.0;
+        let first_col = ((meta_left - TERMINAL_LEFT_PADDING) / appearance.cell_width).floor();
+        let header_line = block_visual_span(block, session.emulator().cursor_abs_line()).0;
+        let crowded = session
+            .emulator()
+            .line_has_content_from(header_line, first_col.max(0.0) as usize);
+        let y_top = if crowded {
+            visible.y_top - (appearance.density.block_gap_px() + appearance.cell_height) / 2.0
+        } else {
+            visible.y_top
+        };
+        if y_top + (appearance.cell_height - meta_size) / 2.0 < 0.0 {
+            continue;
+        }
         if block.bookmarked {
-            let running = matches!(block.status, BlockStatus::Running | BlockStatus::Pending);
             let offset = if running { 30.0 } else { 12.0 };
             draw_star(
                 frame,
                 Point::new(
                     right - text_w - offset,
-                    visible.y_top + appearance.cell_height / 2.0,
+                    y_top + appearance.cell_height / 2.0,
                 ),
                 meta_size,
                 tokens.accent,
                 true,
             );
         }
-        if matches!(block.status, BlockStatus::Running | BlockStatus::Pending) {
-            let center = Point::new(
-                right - text_w - 10.0,
-                visible.y_top + appearance.cell_height / 2.0,
-            );
+        if running {
+            let center = Point::new(right - text_w - 10.0, y_top + appearance.cell_height / 2.0);
             draw_spinner(
                 frame,
                 center,
@@ -2342,7 +2975,7 @@ fn draw_block_overlay(
         }
         frame.fill_text(CanvasText {
             content,
-            position: Point::new(right, visible.y_top),
+            position: Point::new(right, y_top),
             color,
             size: Pixels(meta_size),
             line_height: LineHeight::Absolute(Pixels(appearance.cell_height)),
@@ -2354,6 +2987,13 @@ fn draw_block_overlay(
     }
 }
 
+/// First viewport row that is drawn whole, below the top edge of the canvas.
+fn first_whole_row(row_layout: &BlockRowLayout) -> usize {
+    (0..row_layout.row_ys.len())
+        .find(|row| TERMINAL_PADDING + row_layout.row_y(*row) >= 0.0)
+        .unwrap_or(0)
+}
+
 /// Widget-local strip of the sticky command header: the top row, full width.
 fn sticky_strip<'a>(
     session: &'a TerminalSession,
@@ -2362,18 +3002,21 @@ fn sticky_strip<'a>(
     width: f32,
 ) -> Option<(&'a orbit_core::CommandBlock, Rectangle)> {
     let emu = session.emulator();
-    if emu.is_alt_screen() || row_layout.is_hidden_row(0) {
+    // The gaps between blocks push the first rows above the canvas: the strip goes over the
+    // first one that is still whole.
+    let top = first_whole_row(row_layout);
+    if emu.is_alt_screen() || row_layout.is_hidden_row(top) {
         return None;
     }
     let (viewport_top, _) = emu.viewport_abs_line_range();
     let block = sticky_header_block(
         session.blocks().blocks(),
-        viewport_top,
+        viewport_top + top as i64,
         emu.cursor_abs_line(),
     )?;
     let rect = Rectangle {
         x: 0.0,
-        y: TERMINAL_PADDING + row_layout.row_y(0),
+        y: TERMINAL_PADDING + row_layout.row_y(top),
         width,
         height: appearance.cell_height,
     };
@@ -2479,6 +3122,8 @@ fn draw_action_bar(
     appearance: TerminalAppearance,
     hovered_action: Option<BlockAction>,
     bookmarked: bool,
+    // The canvas draws text over any shape: above a card, the tooltip would mix with its text.
+    tip_above: bool,
 ) {
     let tokens = &appearance.tokens;
     let panel_bg = rgb_to_color(appearance.palette().default_bg);
@@ -2524,7 +3169,11 @@ fn draw_action_bar(
         let width = label.chars().count() as f32 * font_size * 0.6 + 16.0;
         let height = 24.0;
         let x = (rect.center_x() - width / 2.0).min(bar.x + bar.width - width);
-        let y = bar.y + bar.height + 6.0;
+        let y = if tip_above && bar.y >= height + 6.0 {
+            bar.y - height - 6.0
+        } else {
+            bar.y + bar.height + 6.0
+        };
         let tip = Path::rounded_rectangle(Point::new(x, y), Size::new(width, height), 6.0.into());
         frame.fill(&tip, tokens.raised);
         frame.stroke(
@@ -2891,6 +3540,15 @@ mod tests {
     use crate::terminal::{cell_metrics_for_font_size, FONT_SIZE};
 
     #[test]
+    fn dragging_past_an_edge_scrolls_faster_the_farther_it_goes() {
+        let lines = |y| drag_scroll_lines(y, 100.0, 500.0, 20.0);
+        assert_eq!([lines(100.0), lines(300.0), lines(500.0)], [0, 0, 0]);
+        assert_eq!([lines(99.0), lines(79.0), lines(50.0)], [1, 2, 3]);
+        assert_eq!([lines(501.0), lines(545.0)], [-1, -3]);
+        assert_eq!([lines(-900.0), lines(3000.0)], [10, -10]);
+    }
+
+    #[test]
     fn wheel_steps_are_one_per_notch_and_keep_direction() {
         assert_eq!(wheel_steps(3), 1);
         assert_eq!(wheel_steps(-6), -2);
@@ -3072,6 +3730,8 @@ mod tests {
             disclosure_line: 5,
             end_line: 15,
             hidden_lines: 10,
+            card: false,
+            prompt_col: None,
         };
         let layout = BlockRowLayout::from_viewport(
             0,
@@ -3106,12 +3766,152 @@ mod tests {
     }
 
     #[test]
+    fn a_card_opens_space_below_the_output_and_can_fold_all_of_it() {
+        let id = BlockId::nil();
+        let slot = |end_line| CardSlot {
+            block_id: id,
+            end_line,
+            height: 100.0,
+            gap: 0.0,
+        };
+        let layout = |top, rows, folded: Vec<CollapsedOutput>, end, cursor, overscroll| {
+            BlockRowLayout::with_cards(
+                top,
+                rows,
+                Vec::new(),
+                folded,
+                Vec::new(),
+                &[slot(end)],
+                overscroll,
+                cursor,
+                20.0,
+                0.0,
+            )
+        };
+        let folded = CollapsedOutput {
+            block_id: id,
+            disclosure_line: 1,
+            end_line: 5,
+            hidden_lines: 4,
+            card: true,
+            prompt_col: None,
+        };
+
+        // Text above, card, next prompt.
+        let plain = layout(0, 20, Vec::new(), 5, Some(6), 0.0);
+        assert_eq!(plain.cards, [(id, 100.0, 100.0)]);
+        assert_eq!((plain.row_y(4), plain.row_y(5)), (80.0, 200.0));
+        assert_eq!(plain.card_bottom(id), Some(200.0));
+
+        // Folded: every line of the output is hidden, the first one included.
+        let fold = layout(0, 20, vec![folded], 5, Some(6), 0.0);
+        assert!((1..5).all(|row| fold.is_hidden_row(row)));
+        assert_eq!(fold.cards, [(id, 20.0, 100.0)]);
+        assert_eq!(fold.row_y(5), 120.0);
+        assert_eq!(fold.disclosure_block_for_row(1), None);
+
+        // The output goes on past the viewport: the card stays under the command.
+        let long = CollapsedOutput {
+            end_line: 90,
+            ..folded
+        };
+        let cut = layout(0, 20, vec![long], 90, None, 0.0);
+        assert_eq!(cut.cards, [(id, 20.0, 100.0)]);
+        assert!(layout(0, 20, Vec::new(), 90, None, 0.0).cards.is_empty());
+
+        // No line break at the end: the last line stays for the prompt, below the card.
+        let open = CollapsedOutput {
+            end_line: 4,
+            prompt_col: Some(7),
+            ..folded
+        };
+        let shared = layout(0, 20, vec![open], 4, Some(4), 0.0);
+        assert!((1..4).all(|row| shared.is_hidden_row(row)));
+        assert!(!shared.is_hidden_row(4));
+        assert_eq!((shared.cards[0].1, shared.row_y(4)), (20.0, 120.0));
+        assert_eq!(shared.covered_rows().collect::<Vec<_>>(), [4]);
+        assert!(shared.covers(4, 6) && !shared.covers(4, 7) && !shared.covers(3, 0));
+
+        // The command scrolled away: the output shows as text, with the card after it.
+        let tail = layout(3, 20, vec![folded], 5, Some(6), 0.0);
+        assert!((0..20).all(|row| !tail.is_hidden_row(row)));
+        assert_eq!(tail.cards, [(id, 40.0, 100.0)]);
+    }
+
+    #[test]
+    fn the_wheel_goes_past_what_is_folded() {
+        let fold = |start, end, card| CollapsedOutput {
+            block_id: BlockId::new_v4(),
+            disclosure_line: start,
+            end_line: end,
+            hidden_lines: 0,
+            card,
+            prompt_col: None,
+        };
+        let view = |bottom: i64| (bottom - 29, bottom + 1);
+        // Lines 90 to 110 are under a card, and the prompt is in 110.
+        let folds = [fold(90, 110, true)];
+        assert_eq!(past_folds(3, view(110), 110, &folds), 23);
+        assert_eq!(past_folds(-3, view(87), 110, &folds), -23);
+        // Away from it, one row is one row.
+        assert_eq!(past_folds(3, view(80), 110, &folds), 3);
+        assert_eq!(past_folds(-3, view(80), 110, &folds), -3);
+        assert_eq!(past_folds(-3, view(110), 110, &folds), 0);
+        // The line with "show more" stays on screen.
+        let folds = [fold(90, 110, false)];
+        assert_eq!(past_folds(1, view(110), 110, &folds), 20);
+        assert_eq!(past_folds(-1, view(90), 110, &folds), -20);
+        // Longer than the screen: going down opens it at its second line, and there it scrolls.
+        let folds = [fold(90, 300, true)];
+        assert_eq!(past_folds(-1, view(89), 300, &folds), -31);
+        assert_eq!(past_folds(-3, view(120), 300, &folds), -3);
+        assert_eq!(past_folds(3, view(200), 300, &folds), 3);
+    }
+
+    #[test]
+    fn rows_pushed_out_by_a_card_come_back_with_overscroll() {
+        let id = BlockId::nil();
+        let slot = CardSlot {
+            block_id: id,
+            end_line: 5,
+            height: 100.0,
+            gap: 0.0,
+        };
+        let layout = |overscroll| {
+            BlockRowLayout::with_cards(
+                0,
+                10,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                &[slot],
+                overscroll,
+                Some(9),
+                20.0,
+                0.0,
+            )
+        };
+        let bottom = layout(0.0);
+        assert_eq!((bottom.pushed_out, bottom.row_y(0)), (100.0, -100.0));
+        assert_eq!(bottom.row_y(9), 180.0);
+        assert!((0..10).all(|row| !bottom.is_hidden_row(row)));
+
+        let top = layout(f32::MAX);
+        assert_eq!((top.overscroll, top.row_y(0)), (100.0, 0.0));
+        assert_eq!(top.cards, [(id, 100.0, 100.0)]);
+        assert!(!top.is_hidden_row(4));
+        assert!((5..10).all(|row| top.is_hidden_row(row)));
+    }
+
+    #[test]
     fn expanded_long_output_gets_collapse_row_below_last_line() {
         let output = CollapsedOutput {
             block_id: BlockId::nil(),
             disclosure_line: 5,
             end_line: 15,
             hidden_lines: 10,
+            card: false,
+            prompt_col: None,
         };
         let layout = BlockRowLayout::from_viewport(
             0,
@@ -3287,6 +4087,18 @@ mod tests {
         assert_eq!(strip.height, appearance.cell_height);
         assert_eq!(strip.width, 800.0);
 
+        // Short commands after it: their gaps push the first rows above the canvas, and the
+        // strip stays inside it.
+        for _ in 0..2 {
+            session.feed(b"true\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+        }
+        let layout = BlockRowLayout::for_session(&session, &appearance);
+        assert!(TERMINAL_PADDING + layout.row_y(0) < 0.0);
+        let (block, strip) =
+            sticky_strip(&session, &layout, &appearance, 800.0).expect("pinned header");
+        assert_eq!(block.command, "seq 120");
+        assert!(strip.y >= 0.0 && strip.y < appearance.cell_height + TERMINAL_PADDING);
+
         // Back at the top of the scrollback the real header is on screen.
         session.scroll_display(Scroll::Top);
         let layout = BlockRowLayout::for_session(&session, &appearance);
@@ -3348,7 +4160,7 @@ mod tests {
 mod bench {
     use std::time::{Duration, Instant};
 
-    use orbit_core::{BlockId, LinkDetector, SessionId, WorkspaceLinkContext};
+    use orbit_core::{LinkDetector, SessionId, WorkspaceLinkContext};
 
     use super::draw_terminal;
     use crate::terminal::perf::{mean, percentile};
@@ -3435,7 +4247,7 @@ mod bench {
                 appearance,
                 &detector,
                 &context,
-                (None::<BlockId>, None),
+                (None, None, None),
             );
             let took = started.elapsed();
             let geometry = frame.into_geometry();

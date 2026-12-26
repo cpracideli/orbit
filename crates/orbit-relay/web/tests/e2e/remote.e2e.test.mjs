@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createECDH, createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
@@ -41,6 +41,7 @@ class MockPeer {
     this.socket = socket;
     this.onText = onText;
     this.buffer = Buffer.alloc(0);
+    this.parts = [];
     socket.on("data", (chunk) => this.consume(chunk));
     socket.on("close", () => {});
     socket.on("error", () => {});
@@ -103,7 +104,11 @@ class MockPeer {
         this.socket.write(Buffer.concat([Buffer.from([0x8a, payload.length]), payload]));
         continue;
       }
-      if (opcode === 0x1) this.onText(payload.toString("utf8"));
+      // Chromium splits large messages: opcode 0 continues the previous frame.
+      if (opcode === 0x1 || opcode === 0x0) {
+        this.parts.push(payload);
+        if (first & 0x80) this.onText(Buffer.concat(this.parts.splice(0)).toString("utf8"));
+      }
     }
   }
 }
@@ -114,6 +119,15 @@ class MockRelay {
     this.pushFrames = [];
     this.orchestratorRuns = null;
     this.capabilities = null;
+    /** `{ revision, items }` per tab; a tab without one has no known conversation. */
+    this.chats = {};
+    this.sessions = null;
+    this.agentOptions = null;
+    this.files = new Map();
+    this.queue = null;
+    this.git = null;
+    this.holdUploads = false;
+    this.heldUploads = [];
     this.peer = null;
     this.session = null;
     this.deviceEphPublic = null;
@@ -241,6 +255,11 @@ class MockRelay {
       if (remote.type === "hello" && this.capabilities) {
         this.sendRemote({ type: "hello", version: 2, device_name: "orbit-server", capabilities: this.capabilities });
       }
+      if (remote.type === "read_chat") {
+        const chat = this.chats[remote.session_id] ?? {};
+        const same = chat.revision && chat.revision === remote.revision;
+        this.sendRemote({ type: "chat", session_id: remote.session_id, ...chat, ...(same ? { items: undefined } : {}) });
+      }
       if (remote.type === "open_shell") {
         this.sendRemote({
           type: "workspaces",
@@ -256,6 +275,22 @@ class MockRelay {
         });
         this.sendRemote({ type: "session_opened", session_id: "session-3" });
       }
+      if (remote.type === "upload_chunk") {
+        if (this.holdUploads) this.heldUploads.push(remote);
+        else this.saveChunk(remote);
+      }
+      if (this.queue) this.serveQueue(remote);
+      if (this.git && remote.type === "git_status") {
+        this.sendRemote({ type: "git_status_result", workspace_id: remote.workspace_id, is_repo: true, branch: "main", staged: [], unstaged: [], untracked: [], conflicted: [], ...this.git.status });
+      }
+      if (this.library) this.serveLibrary(remote);
+      if (this.conversations) this.serveConversations(remote);
+      if (this.git && remote.type === "list_worktrees") {
+        this.sendRemote({ type: "worktrees_result", workspace_id: remote.workspace_id, base: "main", worktrees: this.git.worktrees });
+      }
+      if (this.git && remote.type === "git_diff") {
+        this.sendRemote({ type: "git_diff_result", workspace_id: remote.workspace_id, path: remote.path, side: remote.side, additions: 1, deletions: 1, lines: this.git.lines });
+      }
       if (remote.type === "list_workspaces") {
         this.sendRemote({
           type: "workspaces",
@@ -263,7 +298,7 @@ class MockRelay {
             id: "workspace-1",
             name: "orbit",
             path: "/workspace/orbit",
-            sessions: [{
+            sessions: this.sessions ?? [{
               id: "session-1",
               title: "Terminal · bash",
               kind: "shell",
@@ -271,6 +306,9 @@ class MockRelay {
             }],
           }],
         });
+      }
+      if (remote.type === "list_agent_options") {
+        this.sendRemote({ type: "agent_options", workspace_id: remote.workspace_id, ...this.agentOptions });
       }
       if (remote.type === "start_terminal") {
         this.sendRemote({
@@ -291,6 +329,90 @@ class MockRelay {
         this.sendRemote({ type: "orchestrator_runs", runs: this.orchestratorRuns });
       }
     }
+  }
+
+  /** Like the desktop: the text is searched there, and a conversation opens a new tab. */
+  serveConversations(remote) {
+    const reply = (type, fields) => this.sendRemote({ type, workspace_id: remote.workspace_id, ...fields });
+    if (remote.type === "list_conversations") {
+      const word = (remote.query ?? "").toLowerCase();
+      const items = this.conversations
+        .filter((item) => (remote.everywhere || item.path === "/workspace/orbit") && `${item.title} ${item.text}`.toLowerCase().includes(word))
+        .map(({ text, ...item }) => (word && !item.title.toLowerCase().includes(word) ? { ...item, snippet: text } : item));
+      reply("conversations", { query: remote.query, everywhere: remote.everywhere, items });
+    }
+    if (remote.type === "resume_conversation") {
+      const item = this.conversations.find(({ id }) => id === remote.id);
+      if (item.refuse) return reply("conversation_refused", { id: remote.id, code: item.refuse });
+      this.sendRemote({
+        type: "workspaces",
+        workspaces: [{
+          id: "workspace-1",
+          name: "orbit",
+          path: "/workspace/orbit",
+          sessions: [{ id: "session-4", title: item.title, kind: "agent", status: "idle" }],
+        }],
+      });
+      this.sendRemote({ type: "session_started", session_id: "session-4" });
+    }
+  }
+
+  /** Like the desktop: a revision that is not the last one is refused. */
+  serveLibrary(remote) {
+    const { library } = this;
+    const reply = (type, fields) => this.sendRemote({ type, workspace_id: remote.workspace_id, ...fields });
+    const list = () => reply("library", { items: library.items, places: library.places });
+    const text = () => reply("library_text", { id: remote.id, content: library.text, revision: `r${library.revision}` });
+    const done = (op, error) => reply("library_done", { op, id: remote.id, error });
+    if (remote.type === "list_library") list();
+    if (remote.type === "read_library_item") text();
+    if (remote.type === "save_library_item") {
+      if (remote.revision !== `r${library.revision}`) return done("save", "changed");
+      library.text = remote.content;
+      library.revision += 1;
+      done("save");
+      text();
+      list();
+    }
+    if (remote.type === "delete_library_item") {
+      library.items = library.items.filter((item) => item.id !== remote.id);
+      done("delete");
+      list();
+    }
+  }
+
+  /** Same rule as the desktop: a request id counts once. */
+  serveQueue(remote) {
+    const { queue } = this;
+    if (remote.type === "queue_add") {
+      if (!queue.seen.has(remote.request_id)) {
+        queue.seen.add(remote.request_id);
+        queue.tasks.push({ id: queue.tasks.length + 1, workspace_id: remote.workspace_id, text: remote.text, target: remote.target, state: "waiting" });
+      }
+      this.sendRemote({ type: "queue_added", request_id: remote.request_id });
+    } else if (remote.type === "queue_remove") {
+      queue.tasks = queue.tasks.filter((task) => task.id !== remote.id);
+    } else if (remote.type === "queue_pause") {
+      queue.pause = remote.paused ? "asked" : undefined;
+    } else if (remote.type !== "watch_queue") {
+      return;
+    }
+    this.sendRemote({ type: "queue_state", tasks: queue.tasks, agents: queue.agents, pause: queue.pause });
+  }
+
+  /** Same rule as the desktop: only the next piece counts, and the answer says how much it has. */
+  saveChunk({ upload_id: id, name, size, offset, data }) {
+    const file = this.files.get(id) ?? { name, bytes: Buffer.alloc(0) };
+    if (offset === file.bytes.length) {
+      file.bytes = Buffer.concat([file.bytes, Buffer.from(data, "base64")]);
+      this.files.set(id, file);
+    }
+    this.sendRemote({ type: "upload_progress", upload_id: id, received: file.bytes.length, done: file.bytes.length === size });
+  }
+
+  releaseUploads() {
+    this.holdUploads = false;
+    this.heldUploads.splice(0).forEach((chunk) => this.saveChunk(chunk));
   }
 
   sendRemote(message) {
@@ -329,6 +451,7 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
     const context = await browser.newContext({
+      locale: "pt-BR",
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 1,
       isMobile: true,
@@ -415,12 +538,45 @@ test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 
     });
     await page.getByText("Executar uma ação de teste?").waitFor();
     assert.match(await page.locator("#terminal-output").textContent(), /remote\$ ready/);
+    // Um toque logo que o pedido aparece não conta: o dedo podia estar indo para outra coisa.
+    await page.locator('[data-approve="approval-1"]').click();
+    assert.ok(!relay.received.some((message) => message.type === "approval_decision"));
+    await page.waitForTimeout(700);
     await page.locator('[data-approve="approval-1"]').click();
     const decision = await relay.waitForMessage("approval_decision");
     assert.equal(decision.id, "approval-1");
     assert.equal(decision.approve, true);
 
-    assert.ok(relay.received.some((message) => message.type === "hello"));
+    // Uma pergunta: adiar recolhe a folha, e tocar numa opção já responde.
+    relay.sendRemote({
+      type: "approval_request",
+      id: "approval-2",
+      session_id: "session-1",
+      summary: "remote fez uma pergunta: Qual banco?",
+      ask: {
+        kind: "question",
+        tab: "remote",
+        wants: "fez uma pergunta",
+        subject: "Qual banco?",
+        questions: [{ question: "Qual banco?", options: [{ label: "SQLite" }, { label: "Postgres" }] }],
+      },
+    });
+    await page.getByText("Qual banco?").waitFor();
+    await page.locator('[data-action="approvals-later"]').click();
+    await page.getByText("1 pedido esperando você").click();
+    await page.waitForTimeout(700);
+    await page.getByRole("button", { name: "Postgres" }).click();
+    const answer = await relay.waitForMessage("approval_decision", (message) => message.id === "approval-2");
+    assert.deepEqual(answer.answers, ["Postgres"]);
+
+    // Respondido no computador: some daqui também.
+    relay.sendRemote({ type: "approval_request", id: "approval-3", session_id: "session-1", summary: "Outro pedido" });
+    await page.getByText("Outro pedido").waitFor();
+    relay.sendRemote({ type: "approval_resolved", id: "approval-3" });
+    await page.getByText("Outro pedido").waitFor({ state: "detached" });
+
+    // O computador só manda pedidos a quem avisa que os mostra por inteiro.
+    assert.ok(relay.received.some((message) => message.type === "hello" && message.capabilities?.includes("approvals")));
     assert.ok(relay.received.some((message) => message.type === "list_workspaces"));
     assert.ok(relay.received.some((message) => message.type === "subscribe"));
 
@@ -451,7 +607,7 @@ test("PWA shell opens from cache when the network is offline", { timeout: 60000 
   const baseUrl = await relay.listen();
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
     await page.goto(baseUrl);
     await page.evaluate(() => navigator.serviceWorker.ready);
@@ -473,6 +629,7 @@ test("PWA offers notifications, subscribes with the relay VAPID key and register
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
     const context = await browser.newContext({
+      locale: "pt-BR",
       viewport: { width: 390, height: 844 },
       isMobile: true,
       hasTouch: true,
@@ -562,7 +719,7 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
   const baseUrl = await relay.listen();
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
     await page.goto(baseUrl);
     await page.evaluate(() => navigator.serviceWorker.ready);
@@ -571,8 +728,9 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
       const calls = [];
       const original = self.registration.showNotification.bind(self.registration);
       self.registration.showNotification = async (title, options) => { calls.push({ title, options }); };
-      self.dispatchEvent(Object.assign(new Event("push"), { waitUntil: (promise) => promise, data: null }));
-      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+      let done;
+      self.dispatchEvent(Object.assign(new Event("push"), { waitUntil: (promise) => { done = promise; }, data: null }));
+      await done;
       self.registration.showNotification = original;
       return calls;
     });
@@ -584,6 +742,1209 @@ test("service worker shows a generic notification on push", { timeout: 60000 }, 
     assert.equal(shown[0].options.data.url, "/index.html");
     const caches = await page.evaluate(() => caches.keys());
     assert.ok(caches.some((name) => name.startsWith("orbit-remote-shell-")));
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+/** Saves the phone's identity and pairs it with the mock computer. */
+async function pairPhone(page, baseUrl, connect = "Conectar", ready = '[data-project="workspace-1"]') {
+  await page.goto(baseUrl);
+  await page.evaluate(async (savedIdentity) => {
+    const database = await new Promise((resolveDb, rejectDb) => {
+      const request = indexedDB.open("orbit-remote", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+      request.onsuccess = () => resolveDb(request.result);
+      request.onerror = () => rejectDb(request.error);
+    });
+    await new Promise((resolveTx, rejectTx) => {
+      const tx = database.transaction("records", "readwrite");
+      tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+      tx.oncomplete = resolveTx;
+      tx.onerror = () => rejectTx(tx.error);
+    });
+    database.close();
+  }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+  await page.goto(`${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`);
+  await page.getByRole("button", { name: connect, exact: true }).click();
+  await page.locator(ready).waitFor();
+}
+
+test("phone gives the computer its own push subscription and a tapped notice opens the session", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["push"];
+  relay.sessions = [
+    { id: "session-1", title: "Terminal", kind: "shell", status: "idle" },
+    { id: "session-2", title: "Claude", kind: "agent", status: "awaiting_approval" },
+  ];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ channel: "chromium", headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    await context.grantPermissions(["notifications"], { origin: baseUrl });
+    await context.addInitScript(() => {
+      let current = null;
+      PushManager.prototype.getSubscription = async () => current;
+      PushManager.prototype.subscribe = async (options) => {
+        const key = new Uint8Array(options.applicationServerKey);
+        current = {
+          options: { applicationServerKey: key.buffer },
+          toJSON: () => ({ endpoint: "https://push.example.test/send/abc", keys: { p256dh: btoa(String.fromCharCode(...key)), auth: "a".repeat(22) } }),
+          unsubscribe: async () => { current = null; return true; },
+        };
+        return current;
+      };
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('.tab-item[data-screen="settings"]').click();
+    await page.getByRole("button", { name: "Ativar notificações" }).click();
+    const { target } = await relay.waitForMessage("set_push");
+    assert.equal(target.endpoint, "https://push.example.test/send/abc");
+    // The subscription is for the public half of the key that the computer got.
+    const pair = createECDH("prime256v1");
+    pair.setPrivateKey(Buffer.from(target.vapid_key, "base64url"));
+    assert.equal(Buffer.from(target.p256dh, "base64").toString("hex"), pair.getPublicKey("hex"));
+    assert.equal(relay.pushFrames.length, 0);
+    relay.sendRemote({ type: "push_set", active: true });
+
+    // A notice with its reason, shown by the real service worker.
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    const shown = await worker.evaluate(async (data) => {
+      self.dispatchEvent(new PushEvent("push", { data: JSON.stringify(data) }));
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        const [notification] = await self.registration.getNotifications();
+        if (notification) return { title: notification.title, body: notification.body, tag: notification.tag, url: notification.data.url };
+        await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+      }
+      return null;
+    }, { kind: "permission", host: desktopId, session: "session-2", tab: "Claude", project: "orbit", detail: "npm test" });
+    assert.deepEqual(shown, {
+      title: "Claude pede sua permissão",
+      body: "orbit\nnpm test",
+      tag: "orbit-session-2",
+      url: `/index.html#abrir=${desktopId}.session-2`,
+    });
+
+    // Tapped with the app open: it goes to the session, and the notice leaves the shade.
+    await worker.evaluate(async (message) => {
+      const [client] = await self.clients.matchAll({ type: "window" });
+      client.postMessage(message);
+    }, { type: "open-session", host: desktopId, session: "session-2" });
+    await relay.waitForMessage("subscribe", (message) => message.session_id === "session-2");
+    await page.locator("#terminal-output").waitFor();
+    await page.waitForFunction(async () => {
+      const registration = await navigator.serviceWorker.ready;
+      return (await registration.getNotifications()).length === 0;
+    });
+
+    // Tapped with the app closed: the address says what to open.
+    relay.received = [];
+    const cold = await context.newPage();
+    await page.close();
+    await cold.goto(`${baseUrl}${shown.url}`);
+    await relay.waitForMessage("subscribe", (message) => message.session_id === "session-2");
+    await cold.locator("#terminal-output").waitFor();
+    assert.equal(new URL(cold.url()).hash, "");
+    // Every connection gives the subscription again, in case the computer lost it.
+    await relay.waitForMessage("set_push", (message) => message.target.vapid_key === target.vapid_key);
+    if (shots) await cold.screenshot({ path: join(shots, "aviso-aberto.png") });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("app follows the browser's language and can be switched in the settings", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["push", "uploads", "access_log", "agent_permissions"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "awaiting_input" }];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    /** What a person can read or hear on this screen that still looks Portuguese. */
+    const leftovers = [];
+    const checkEnglish = async (name) => {
+      const left = await page.evaluate(() => {
+        const texts = [document.title, ...document.body.innerText.split("\n")];
+        document.querySelectorAll("[aria-label], [placeholder], [title]").forEach((element) => {
+          texts.push(element.ariaLabel, element.getAttribute("placeholder"), element.title);
+        });
+        return texts.filter((text) => /[áéíóúâêôãõç]|\b(de|da|para|em|um|uma|novo|nova|abrir|voltar|enviar|nenhum)\b/i.test((text ?? "").replace("Português", "")));
+      });
+      leftovers.push(...left.map((text) => `${name}: ${text}`));
+      if (shots) await page.screenshot({ path: join(shots, `en-${name}.png`) });
+    };
+    await page.goto(baseUrl);
+    await page.getByRole("heading", { name: "Orbit Remote" }).waitFor();
+    await checkEnglish("pairing");
+    await pairPhone(page, baseUrl, "Connect");
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "en");
+    await checkEnglish("home");
+    await page.locator('.tab-item[data-screen="usage"]').click();
+    await checkEnglish("usage");
+    await page.locator('.tab-item[data-screen="new-agent"]').click();
+    await checkEnglish("agent");
+    await page.locator('.tab-item[data-screen="home"]').click();
+    await page.locator('[data-project="workspace-1"]').click();
+    for (const tab of ["files", "git", "graph", "notes", "sessions"]) {
+      await page.locator(`[data-project-tab="${tab}"]`).click();
+      await checkEnglish(`project-${tab}`);
+    }
+    await page.locator('[data-session="session-1"]').first().click();
+    await page.locator("#terminal-output").waitFor();
+    await checkEnglish("terminal");
+    await page.locator('[data-open-sheet="snippets"]').first().click();
+    await checkEnglish("snippets");
+
+    // The choice survives the reload and beats the browser's language.
+    await page.goto(baseUrl);
+    await page.locator('.tab-item[data-screen="settings"]').click();
+    await checkEnglish("settings");
+    assert.deepEqual(leftovers, []);
+    await page.getByRole("button", { name: "Português" }).click();
+    await page.locator('.tab-item[data-screen="settings"]', { hasText: "Ajustes" }).click();
+    await page.getByRole("heading", { name: "Ajustes" }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.lang), "pt-BR");
+    if (shots) await page.screenshot({ path: join(shots, "pt-settings.png") });
+    // The service worker writes notices in the same language.
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    assert.equal(await worker.evaluate(() => self.orbitNotices.language()), "pt");
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone sends a photo to an agent and the message waits for it", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["uploads"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "idle" }];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: "Conectar", exact: true }).click();
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+    await page.locator("#terminal-output").waitFor();
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "> \r\n" });
+
+    // A photo larger than agents use is redrawn smaller, as JPEG.
+    const photo = Buffer.from(await page.evaluate(async () => {
+      const canvas = document.createElement("canvas");
+      Object.assign(canvas, { width: 3000, height: 1500 });
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#c33";
+      context.fillRect(0, 0, 3000, 1500);
+      context.fillStyle = "#fff";
+      context.font = "200px sans-serif";
+      context.fillText("TypeError", 300, 800);
+      const blob = await new Promise((done) => canvas.toBlob(done, "image/png"));
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }));
+    relay.holdUploads = true;
+    const chooser = page.waitForEvent("filechooser");
+    await page.locator('[data-action="attach"]').click();
+    const log = Buffer.from("erro 1\n".repeat(20000));
+    await (await chooser).setFiles([
+      { name: "Erro na tela.png", mimeType: "image/png", buffer: photo },
+      { name: "servidor.log", mimeType: "text/plain", buffer: log },
+    ]);
+    await page.locator(".attach").nth(1).waitFor();
+    await page.locator("#terminal-input").fill("corrija este erro");
+    await page.locator(".attach img").waitFor();
+    await relay.waitForMessage("upload_chunk", (message) => message.name === "servidor.log");
+    // A status update redraws the screen and renames the tab: files and text stay.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_input", title: "Corrigir o login" });
+    await page.locator(".term-title strong").getByText("Corrigir o login").waitFor();
+    // On the phone's keyboard Enter is a new line; the button sends.
+    await page.locator(".send-button").click();
+    await page.getByText("A mensagem sai quando o envio terminar").waitFor();
+    assert.equal(relay.received.filter((message) => message.type === "input_with_files").length, 0);
+    assert.equal(await page.locator("#terminal-input").inputValue(), "corrija este erro");
+    // The strip never covers the end of the terminal nor brings the "go to the end" button.
+    assert.equal(await page.locator("#jump-bottom").isVisible(), false);
+    if (shots) await page.screenshot({ path: join(shots, "enviar-1-a-caminho.png") });
+
+    relay.releaseUploads();
+    const sent = await relay.waitForMessage("input_with_files");
+    assert.equal(sent.text, "corrija este erro");
+    assert.equal(sent.uploads.length, 2);
+    const [image, text] = sent.uploads.map((id) => relay.files.get(id));
+    assert.equal(image.name, "Erro na tela.jpg");
+    assert.deepEqual([...image.bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    assert.ok(text.bytes.equals(log));
+    await relay.waitForMessage("input", (message) => message.data === "\r");
+    assert.equal(await page.locator(".attach").count(), 0);
+    assert.equal(await page.locator("#terminal-input").inputValue(), "");
+
+    // The next one is dropped before going.
+    const again = page.waitForEvent("filechooser");
+    await page.locator('[data-action="attach"]').click();
+    await (await again).setFiles([{ name: "outro.txt", mimeType: "text/plain", buffer: Buffer.from("x") }]);
+    await page.locator(".attach.done").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "enviar-2-pronto.png") });
+    await page.locator("[data-upload-remove]").click();
+    await relay.waitForMessage("upload_cancel");
+    assert.equal(await page.locator(".attach").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone sees the queue, adds to it once and pauses it", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "running" }];
+  relay.queue = {
+    seen: new Set(),
+    agents: [{ session_id: "session-1", workspace_id: "workspace-1", title: "Claude", hold: "working" }],
+    tasks: [
+      { id: 1, workspace_id: "workspace-1", text: "Troque o ícone do botão de sair", state: "running", session_id: "session-1", started_at: Math.floor(Date.now() / 1000) - 180 },
+      { id: 2, workspace_id: "workspace-1", text: "Escreva os testes da tela de login\ne rode todos", state: "waiting" },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.getByText("Fila de pedidos (1)").waitFor();
+    await page.getByText("Claude está fazendo · 3 min").waitFor();
+
+    const field = page.getByRole("textbox", { name: "Pedido" });
+    const add = page.getByRole("button", { name: "Pôr na fila" });
+    assert.equal(await add.isDisabled(), true);
+    await field.fill("Atualize o README");
+    await page.getByLabel("Para", { exact: true }).selectOption("session-1");
+    // Something else changes on the computer meanwhile: the text and the cursor stay.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_input" });
+    await page.waitForTimeout(100);
+    assert.equal(await field.inputValue(), "Atualize o README");
+    if (shots) await page.screenshot({ path: join(shots, "fila.png"), fullPage: true });
+    // Two taps in the same instant.
+    await add.evaluate((button) => { button.click(); button.click(); document.querySelector("#queue-form").requestSubmit(); });
+    await page.getByText("Fila de pedidos (2)").waitFor();
+    const added = relay.received.filter((message) => message.type === "queue_add");
+    assert.equal(added.length, 1);
+    assert.equal(added[0].text, "Atualize o README");
+    assert.equal(added[0].target, "session-1");
+    assert.equal(await field.inputValue(), "");
+
+    await page.getByRole("button", { name: "Pausar" }).click();
+    await page.getByText("Fila pausada.").waitFor();
+    await page.getByRole("button", { name: "Tirar da fila" }).first().click();
+    assert.equal(relay.received.some((message) => message.type === "queue_remove"), false);
+    if (shots) await page.screenshot({ path: join(shots, "fila-pausada.png"), fullPage: true });
+    await page.locator("[data-queue-drop]").click();
+    await page.getByText("Fila de pedidos (1)").waitFor();
+    assert.deepEqual(relay.queue.tasks.map((task) => task.text), ["Troque o ícone do botão de sair", "Atualize o README"]);
+    await page.getByRole("button", { name: "Retomar" }).click();
+    await page.getByRole("button", { name: "Pausar" }).waitFor();
+    assert.deepEqual(relay.received.filter((message) => message.type === "queue_pause").map((message) => message.paused), [true, false]);
+
+    // The same queue in the wide screen.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator('[data-wide-panel="queue"]').click();
+    await page.getByText("Fila de pedidos (1)").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "fila-larga.png") });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("a request that stopped halfway on a server waits for the person", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue", "server"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "awaiting_input" }];
+  relay.queue = {
+    seen: new Set(),
+    pause: "interrupted",
+    agents: [{ session_id: "session-1", workspace_id: "workspace-1", title: "Claude" }],
+    tasks: [
+      { id: 1, workspace_id: "workspace-1", text: "Troque a biblioteca de datas", state: "stopped", session_id: "session-1", started_at: 1 },
+      { id: 2, workspace_id: "workspace-1", text: "Escreva os testes da tela de login", state: "waiting" },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.getByText("Fila de pedidos (1)").waitFor();
+    await page.getByText("Parou no meio em Claude e não sai de novo sozinho.").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "fila-parado.png"), fullPage: true });
+    await page.getByRole("button", { name: "Copiar para o campo" }).click();
+    assert.equal(await page.getByRole("textbox", { name: "Pedido" }).inputValue(), "Troque a biblioteca de datas");
+    assert.equal(relay.received.some((message) => message.type === "queue_add"), false);
+    await page.getByRole("button", { name: "Tirar da fila" }).first().click();
+    await page.locator('[data-queue-drop="1"]').click();
+    await page.getByText("Parou no meio em Claude").waitFor({ state: "detached" });
+    assert.deepEqual(relay.queue.tasks.map((task) => task.id), [2]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone comments on the diff and sends it to the agent once", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "running" }];
+  relay.queue = { seen: new Set(), agents: [{ session_id: "session-1", workspace_id: "workspace-1", title: "Claude" }], tasks: [] };
+  relay.git = {
+    status: { root: "/workspace/orbit", unstaged: [{ path: "src/login.rs", status: "M" }] },
+    lines: [
+      { kind: "hunk", text: "@@ -10,4 +10,4 @@ fn login" },
+      { kind: "context", old_no: 10, new_no: 10, text: "fn login(user: &str) -> Result<Session> {" },
+      { kind: "removed", old_no: 11, text: "    let token = read_token()?;" },
+      { kind: "added", new_no: 11, text: "    let token = read_token().unwrap_or_else(|_| panic!(\"sem token para {user}: entre de novo pelo navegador\"));" },
+      { kind: "context", old_no: 12, new_no: 12, text: "    Session::open(user, token)" },
+      { kind: "context", old_no: 13, new_no: 13, text: "}" },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-project-tab="git"]').click();
+    await page.locator('[data-git-diff="src/login.rs"]').click();
+    await page.getByText("Toque numa linha para comentar.").waitFor();
+    assert.equal(await page.locator("[data-review-line]").count(), 5);
+
+    // Away from the start of the line, and it stays there after the comment.
+    await page.locator("#diff-scroll").evaluate((el) => { el.scrollLeft = 120; });
+    await page.getByRole("button", { name: "Comentar a linha 11" }).last().evaluate((el) => el.closest(".diff-line").querySelector(".diff-txt").click());
+    await page.locator("#review-text").fill("Não derrube o app: devolva o erro.");
+    // Something else changes on the computer meanwhile: the text stays.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_input" });
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator("#review-text").inputValue(), "Não derrube o app: devolva o erro.");
+    if (shots) await page.screenshot({ path: join(shots, "diff-1-comentar.png") });
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await page.locator(".diff-note").waitFor();
+    assert.equal(await page.locator("#diff-scroll").evaluate((el) => el.scrollLeft), 120);
+
+    // A tap outside the sheet keeps the comment.
+    await page.getByRole("button", { name: "Comentar a linha 12" }).evaluate((el) => el.click());
+    await page.locator("#review-text").fill("abra só depois de validar");
+    await page.locator(".approval-overlay").click({ position: { x: 20, y: 20 } });
+    await page.getByText("2 comentários").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "diff-2-comentarios.png") });
+
+    await page.getByRole("button", { name: "Ver e enviar" }).click();
+    await page.getByRole("dialog").getByText("src/login.rs:11").waitFor();
+    if (shots) {
+      // The sheet slides in.
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, "diff-3-enviar.png") });
+    }
+    // The second tap of a double one on the bar does not send what was not read yet.
+    await page.getByRole("button", { name: "Voltar", exact: true }).last().click();
+    await page.getByRole("button", { name: "Ver e enviar" }).click();
+    await page.locator("[data-review-send]").evaluate((button) => button.click());
+    await page.waitForTimeout(700);
+    assert.equal(relay.received.some((message) => message.type === "queue_add"), false);
+    await page.locator("[data-review-send]").evaluate((button) => { button.click(); button.click(); });
+    await relay.waitForMessage("queue_add");
+    await page.waitForTimeout(100);
+    const added = relay.received.filter((message) => message.type === "queue_add");
+    assert.equal(added.length, 1);
+    assert.match(added[0].text, /Os caminhos partem de \/workspace\/orbit\.\n\n1\. src\/login\.rs:11\n> let token[^\n]*\nNão derrube o app: devolva o erro\.\n\n2\. src\/login\.rs:12\n> Session::open\(user, token\)\nabra só depois de validar$/);
+    assert.equal(await page.locator(".diff-note, .review-bar").count(), 0);
+
+    // Wide screen: the same comments, without losing the place.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('[data-wide-panel="git"]').click();
+    await page.locator('[data-git-diff="src/login.rs"], [data-review-line]').first().waitFor();
+    if (await page.locator('[data-git-diff="src/login.rs"]').count()) await page.locator('[data-git-diff="src/login.rs"]').click();
+    await page.getByRole("button", { name: "Comentar a linha 13" }).click();
+    await page.locator("#review-text").fill("ok");
+    await page.getByRole("button", { name: "Guardar" }).click();
+    await page.getByText("1 comentário").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "diff-4-larga.png") });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone shows the tests of each worktree and asks for a fix once", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue", "worktrees"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "running" }];
+  relay.queue = { seen: new Set(), agents: [{ session_id: "session-1", workspace_id: "workspace-2", title: "Claude", hold: "working" }], tasks: [] };
+  const pr = (number, title, more) => ({ number, title, url: `https://github.com/loja/site/pull/${number}`, state: "open", head: "abc", passed: 6, running: 0, failed: 0, ...more });
+  relay.git = {
+    status: { root: "/workspace/orbit" },
+    worktrees: [
+      { path: "/w/busca", branch: "feat/busca", ahead: 4, dirty: 0, pr: pr(41, "Busca por nome do produto") },
+      { path: "/w/frete", branch: "feat/frete", ahead: 1, dirty: 3, pr: pr(43, "Calcula o frete pelo CEP", { passed: 2, running: 4, draft: true }) },
+      { path: "/w/cupom", branch: "feat/cupom", ahead: 2, dirty: 1, pr: pr(42, "Cupom de desconto no carrinho", { passed: 4, failed: 2, failed_names: ["lint", "Testes no Windows"] }), agent: { session_id: "session-1", workspace_id: "workspace-2", title: "Claude" } },
+      { path: "/w/ideia", branch: "ideia", ahead: 0, dirty: 2 },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-project-tab="git"]').click();
+    assert.equal(relay.received.some((message) => message.type === "list_worktrees"), false);
+    await page.locator('[data-git-subtab="worktrees"]').click();
+    await page.getByText("2 testes falharam").waitFor();
+    assert.deepEqual(await page.locator(".work-item strong").allTextContents(), ["feat/cupom", "feat/frete", "feat/busca", "ideia"]);
+    if (shots) await page.screenshot({ path: join(shots, "worktrees-1.png"), fullPage: true });
+
+    await page.getByRole("button", { name: "Pedir correção" }).click();
+    await page.getByRole("dialog").getByText("gh pr checks 42").waitFor();
+    await page.getByText("Para Claude").waitFor();
+    if (shots) {
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, "worktrees-2-pedir.png") });
+    }
+    await page.waitForTimeout(700);
+    await page.locator("[data-work-send]").evaluate((button) => { button.click(); button.click(); });
+    await relay.waitForMessage("queue_add");
+    await page.getByText("Correção pedida ao agente.").waitFor();
+    const added = relay.received.filter((message) => message.type === "queue_add");
+    assert.equal(added.length, 1);
+    assert.deepEqual([added[0].workspace_id, added[0].target], ["workspace-2", "session-1"]);
+    assert.match(added[0].text, /^Os testes do PR #42 falharam: "lint", "Testes no Windows"\./);
+
+    // Reading them again after a refresh: the tests are running now.
+    relay.git.worktrees[2].pr = pr(42, "Cupom de desconto no carrinho", { head: "def", passed: 0, running: 6 });
+    await page.locator('[data-action="git-refresh"]').click();
+    await page.getByText("Testes rodando (0 de 6)").waitFor();
+    assert.equal(await page.getByText("Correção pedida ao agente.").count(), 0);
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('[data-wide-panel="git"]').click();
+    await page.locator(".ds-panel-scroll .work-item").first().waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "worktrees-3-larga.png") });
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone edits a skill without writing over the computer and deletes it once", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["library"];
+  relay.library = {
+    items: [
+      { id: "s1", kind: "skill", scope: "project", agents: ["claude"], name: "revisar-pr", description: "Revisa um PR", path: ".claude/skills/revisar-pr", files: ["guia.md"], opens: true, deletes: true },
+      { id: "s2", kind: "skill", scope: "user", agents: ["codex"], name: "traduzir", path: "~/.agents/skills/traduzir", opens: true, deletes: true },
+    ],
+    places: [{ id: "p1", kind: "skill", scope: "project", agents: ["claude"], path: ".claude/skills" }],
+    text: "\num\n",
+    revision: 1,
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-project-tab="library"]').click();
+    await page.getByText("traduzir").waitFor();
+
+    // Every letter filters the list, and the field stays the same one under the keyboard.
+    const search = await page.locator("#library-search").elementHandle();
+    await search.type("codex");
+    assert.deepEqual(await page.locator(".lib-row strong").allTextContents(), ["traduzir"]);
+    assert.equal(await search.evaluate((field) => field.isConnected && field === document.activeElement), true);
+    await search.fill("");
+
+    const cdp = await context.newCDPSession(page);
+    const area = page.locator("#library-text");
+    const save = page.locator("#library-edit-form [type=submit]");
+    await page.getByText("revisar-pr").click();
+    await page.locator('[data-lib="edit"]').click();
+    assert.equal(await area.inputValue(), "\num\n");
+    await area.click();
+    await page.keyboard.press("Control+End");
+    await cdp.send("Input.imeSetComposition", { text: "doi", selectionStart: 3, selectionEnd: 3 });
+    const typing = await area.elementHandle();
+    relay.sendRemote({ type: "library", workspace_id: "workspace-1", items: relay.library.items, places: relay.library.places });
+    await page.waitForTimeout(300);
+    assert.equal(await typing.evaluate((field) => field.isConnected), true, "a word being typed is not interrupted");
+    await cdp.send("Input.insertText", { text: "dois" });
+    await save.click();
+    await page.getByText("Alterações salvas").waitFor();
+    assert.equal(relay.library.text, "\num\ndois");
+
+    await page.locator('[data-lib="edit"]').click();
+    relay.library.revision += 1;
+    relay.library.text = "do computador";
+    await area.fill("do celular");
+    await save.click();
+    await page.getByText("O arquivo mudou no computador").waitFor();
+    assert.equal(relay.library.text, "do computador");
+    assert.equal(await area.inputValue(), "do celular");
+    await page.locator('[data-lib="reload"]').click();
+    await page.getByText("do computador", { exact: true }).waitFor();
+
+    await page.locator('[data-lib="delete"]').click();
+    await page.getByText("A pasta inteira vai para a lixeira").waitFor();
+    assert.equal(relay.received.some((message) => message.type === "delete_library_item"), false);
+    await page.waitForTimeout(700);
+    await page.locator('[data-lib="delete-now"]').evaluate((button) => { button.click(); button.click(); });
+    await page.getByText("revisar-pr foi para a lixeira").waitFor();
+    assert.equal(relay.received.filter((message) => message.type === "delete_library_item").length, 1);
+    assert.deepEqual(await page.locator(".lib-row strong").allTextContents(), ["traduzir"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone finds a past conversation by its text and continues it once", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["conversations"];
+  const updated = Math.floor(Date.now() / 1000) - 7200;
+  relay.conversations = [
+    { id: "c1", agent: "claude", title: "Arrume o checkout", last_prompt: "Rode os testes", text: "o fuso do Pix estava errado", path: "/workspace/orbit", branch: "main", updated },
+    { id: "c2", agent: "codex", title: "Suba o deploy", text: "", path: "/workspace/orbit", updated, refuse: "agent" },
+    { id: "c3", agent: "claude", title: "Troque a cor", text: "", path: "/workspace/site", updated },
+  ];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator("[data-past]").click();
+    const titles = () => page.locator(".conv-row strong").allTextContents();
+    await page.getByText("Suba o deploy").waitFor();
+    assert.deepEqual(await titles(), ["Arrume o checkout", "Suba o deploy"]);
+    await page.locator('[data-conv="everywhere"]').click();
+    await page.getByText("Troque a cor").waitFor();
+    await page.locator('[data-conv="project"]').click();
+
+    // The field stays the same one under the keyboard, and one pause asks the computer once.
+    const search = await page.locator("#conversation-search").elementHandle();
+    await search.type("fuso");
+    await page.getByText("o fuso do Pix estava errado").waitFor();
+    assert.deepEqual(await titles(), ["Arrume o checkout"]);
+    assert.equal(await search.evaluate((field) => field.isConnected && field === document.activeElement), true);
+    assert.deepEqual(relay.received.filter(({ query }) => query).map(({ query }) => query), ["fuso"]);
+
+    await search.fill("deploy");
+    await page.locator(".conv-row", { hasText: "Suba o deploy" }).click();
+    await page.waitForTimeout(700);
+    await page.locator('[data-conv="resume"]').click();
+    await page.getByText("não está instalado").waitFor();
+    await page.locator('[data-conv="back"]').click();
+    assert.equal(await page.locator("#conversation-search").inputValue(), "deploy");
+    await page.locator("#conversation-search").fill("");
+
+    await page.locator(".conv-row", { hasText: "Arrume o checkout" }).click();
+    await page.getByText("Rode os testes").waitFor();
+    assert.equal(relay.received.filter(({ type, id }) => type === "resume_conversation" && id === "c1").length, 0);
+    await page.waitForTimeout(700);
+    await page.locator('[data-conv="resume"]').evaluate((button) => { button.click(); button.click(); });
+    await page.locator('#terminal-output[data-session="session-4"]').waitFor();
+    assert.deepEqual(
+      relay.received.filter(({ type, id }) => type === "resume_conversation" && id === "c1"),
+      [{ type: "resume_conversation", workspace_id: "workspace-1", id: "c1" }],
+    );
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone opens an agent with a model in its own worktree", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["agent_options"];
+  relay.agentOptions = {
+    agents: [{ agent: "claude", models: ["sonnet", "opus"], default_model: "sonnet" }, { agent: "codex", models: ["gpt-5"] }],
+    worktree: true,
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('.tab-item[data-screen="new-agent"]').click();
+    await page.locator("#agent-model").waitFor();
+    assert.deepEqual(await page.locator("#agent-provider option").allTextContents(), ["Claude", "Codex"]);
+    await page.locator("#agent-prompt").fill("Arrume o frete");
+    await page.locator("#agent-model").selectOption("opus");
+    // The other agent has its own models; coming back finds the choice and the text.
+    await page.locator("#agent-provider").selectOption("codex");
+    assert.deepEqual(await page.locator("#agent-model option").allTextContents(), ["Padrão do agente", "gpt-5"]);
+    await page.locator("#agent-provider").selectOption("claude");
+    assert.equal(await page.locator("#agent-model").inputValue(), "opus");
+    await page.locator('[data-agent-isolate="1"]').click();
+    assert.equal(await page.locator("#agent-prompt").inputValue(), "Arrume o frete");
+    await page.locator('#agent-form [type="submit"]').click();
+    assert.deepEqual(await relay.waitForMessage("start_agent"), {
+      type: "start_agent", workspace_id: "workspace-1", prompt: "Arrume o frete", provider: "claude", model: "opus", isolate: true,
+    });
+    await page.getByText("Criando a worktree…").waitFor();
+    relay.sendRemote({ type: "error", code: "worktree_failed", message: "sem commits" });
+    await page.getByText("o agente não abriu: sem commits").waitFor();
+    assert.equal(await page.locator("#agent-prompt").inputValue(), "Arrume o frete");
+    assert.equal(relay.received.filter(({ type }) => type === "list_agent_options").length, 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("a computer without the library shows no skills tab", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const page = await (await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 } })).newPage();
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-project-tab="notes"]').waitFor();
+    assert.equal(await page.locator('[data-project-tab="library"]').count(), 0);
+    assert.equal(await page.locator("[data-past]").count(), 0);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("without a connection the screens say so and go live again when it is back", { timeout: 60000 }, async () => {
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  const relay = new MockRelay();
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').waitFor();
+    const strip = page.locator(".offline-strip");
+    assert.equal(await strip.count(), 0);
+
+    await context.setOffline(true);
+    relay.peer.close();
+    await strip.getByText(/^Sem conexão com /).waitFor();
+    await strip.getByText(/^A tela mostra o que havia às /).waitFor();
+    assert.equal(await strip.locator("button").count(), 1);
+    // The last data stays, and the terminal says it too.
+    await page.locator('[data-project="workspace-1"]').click();
+    await strip.waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "sem-conexao.png") });
+    await page.locator('[data-session="session-1"]').click();
+    await page.locator(".term .offline-strip").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, "sem-conexao-terminal.png") });
+
+    await context.setOffline(false);
+    await strip.waitFor({ state: "detached" });
+    assert.ok(relay.received.filter((message) => message.type === "hello").length >= 2);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("new output waits while the person selects text in the terminal", { timeout: 60000 }, async () => {
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  const relay = new MockRelay();
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, permissions: ["clipboard-read", "clipboard-write"] });
+    const page = await context.newPage();
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+    const output = page.locator("#terminal-output");
+    await output.waitFor();
+    let seq = 0;
+    const print = (data) => relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: ++seq, data });
+    const lines = Array.from({ length: 120 }, (_, i) => `linha ${i + 1} fim`);
+    print(lines.join("\r\n") + "\r\n");
+    await output.getByText("linha 120 fim").waitFor();
+    assert.equal(await page.locator('[data-key="PgUp"]').isVisible(), false);
+
+    // Quase tudo, muito mais do que cabe na tela.
+    const select = () => page.evaluate(() => {
+      const node = document.querySelector("#terminal-output .block-out, #terminal-output pre").firstChild;
+      const range = document.createRange();
+      range.setStart(node, node.data.indexOf("linha 5 "));
+      range.setEnd(node, node.data.indexOf("linha 110 ") + "linha 110 fim".length);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+    });
+    await select();
+    const bar = page.locator("#pick-bar");
+    await bar.waitFor();
+    print("chegou depois\r\n");
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "running" });
+    await page.waitForTimeout(600);
+    assert.doesNotMatch(await output.textContent(), /chegou depois/);
+    assert.match(await page.evaluate(() => String(window.getSelection())), /^linha 5 fim[\s\S]*linha 110 fim$/);
+    if (shots) await page.screenshot({ path: join(shots, "selecao-no-terminal.png") });
+    await bar.getByRole("button", { name: "Copiar" }).click();
+    await output.getByText("chegou depois").waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.deepEqual(copied.split("\n"), lines.slice(4, 110));
+    assert.equal(await bar.isVisible(), false);
+
+    // Um toque fora desiste da seleção e faz o que o botão diz.
+    await select();
+    await bar.waitFor();
+    await page.locator('[data-action="menu"]').click();
+    await page.getByRole("menuitem", { name: "Copiar saída visível" }).waitFor();
+    await page.keyboard.press("Escape");
+
+    // Agente em tela cheia: ele rola a própria conversa com PgUp e PgDn.
+    print("\u001b[?1049h\u001b[Hagente em tela cheia");
+    await page.locator('[data-key="PgUp"]').waitFor({ state: "attached" });
+    await page.waitForFunction(() => !document.querySelector('[data-key="PgUp"]').hidden);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("the phone fits the terminal to its screen and gives the size back", { timeout: 60000 }, async () => {
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  const relay = new MockRelay();
+  relay.capabilities = ["resize", "release_size"];
+  relay.sessions = [
+    { id: "session-1", title: "Claude Code", kind: "agent", status: "awaiting_input" },
+    { id: "session-2", title: "Shell 2", kind: "shell", status: "idle" },
+  ];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    const sent = (from) => relay.received.slice(from).filter((m) => ["resize", "subscribe", "release_size", "input"].includes(m.type)).map((m) => m.type);
+    const settle = () => page.waitForTimeout(500);
+
+    // O tamanho vai antes, para a tela já chegar na largura do celular.
+    let mark = relay.received.length;
+    await page.locator('[data-session="session-1"]').click();
+    await relay.waitForMessage("subscribe", (m) => m.session_id === "session-1");
+    assert.deepEqual(sent(mark), ["resize", "subscribe"]);
+    const size = relay.received.find((m) => m.type === "resize");
+    assert.equal(size.session_id, "session-1");
+    assert.ok(size.cols >= 35 && size.cols <= 60, `${size.cols} colunas`);
+    assert.ok(size.rows >= 20 && size.rows <= 60, `${size.rows} linhas`);
+
+    let seq = 0;
+    const print = (data) => relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: ++seq, data });
+    const report = ({ cols, rows }) => `\u001b[8;${rows};${cols}t`;
+    const ruler = "0123456789".repeat(10).slice(0, size.cols);
+    const screen = [
+      ruler, "", "> Corrige o teste que falha no parser", "", "● Read(parser.rs)", "● Bash(cargo test)", "  1 falha: trailing_space", "",
+      "● O teste esperava a linha sem espaço", "  no fim. Ajustei o parser.rs para", "  aparar o texto antes de comparar.", "",
+      "Bash: git push origin fix/parser", "Do you want to proceed?", "❯ 1. Yes", "  2. Yes, and don't ask again", "  3. No",
+    ];
+    print(report(size) + screen.join("\r\n"));
+    const output = page.locator("#terminal-output");
+    await output.getByText("Do you want to proceed?").waitFor();
+    // Uma linha com todas as colunas cabe numa linha só, e nada passa da tela.
+    const layout = await page.evaluate((text) => {
+      const node = document.querySelector("#terminal-output .block-out, #terminal-output .block-cmd").firstChild;
+      const range = document.createRange();
+      range.setStart(node, node.data.indexOf(text));
+      range.setEnd(node, node.data.indexOf(text) + text.length);
+      return { lines: range.getClientRects().length, wide: document.documentElement.scrollWidth, view: window.innerWidth };
+    }, ruler);
+    assert.equal(layout.lines, 1);
+    assert.ok(layout.wide <= layout.view);
+
+    // As teclas que respondem a um agente aparecem todas, sem rolar.
+    for (const key of ["Esc", "Tab", "←", "↑", "↓", "→", "Enter"]) {
+      const box = await page.locator(`[data-key="${key}"]`).boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, key);
+      assert.ok(box.width >= 40 && box.height >= 40, key);
+    }
+    if (shots) await page.screenshot({ path: join(shots, "pr1-terminal-ajustado-390x844.png") });
+
+    // O teclado do celular tira linhas por um momento: nada muda.
+    mark = relay.received.length;
+    await page.setViewportSize({ width: 390, height: 500 });
+    await settle();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle();
+    assert.deepEqual(sent(mark), []);
+
+    // Alguém usou a aba no computador; ela volta ao tamanho do celular quando ele é usado.
+    print(report({ cols: 115, rows: 36 }));
+    await settle();
+    assert.deepEqual(sent(mark), []);
+    await page.locator('[data-key="Enter"]').click();
+    await relay.waitForMessage("input", (m) => m.data === "\r");
+    assert.deepEqual(sent(mark), ["resize", "subscribe", "input"]);
+    // O que ainda vinha da tela antiga não se mistura com a nova.
+    print("sobra da tela antiga");
+    seq = 0;
+    print(`${report(size)}tela nova`);
+    await output.getByText("tela nova").waitFor();
+    assert.doesNotMatch(await output.textContent(), /sobra|proceed/);
+
+    // De lado: outra largura.
+    mark = relay.received.length;
+    await page.setViewportSize({ width: 844, height: 390 });
+    await settle();
+    assert.deepEqual(sent(mark), ["resize", "subscribe"]);
+    assert.ok(relay.received.findLast((m) => m.type === "resize").cols > size.cols * 1.8);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settle();
+
+    // Sair do terminal devolve o tamanho, uma vez só.
+    mark = relay.received.length;
+    await page.locator(".term-head [data-screen]").click();
+    await relay.waitForMessage("release_size", (m) => m.session_id === "session-1");
+    await page.locator('[data-session="session-2"]').click();
+    await settle();
+    assert.deepEqual(sent(mark), ["release_size", "resize", "subscribe"]);
+
+    // Guardar o celular também; quando ele volta, a tela dele também volta.
+    mark = relay.received.length;
+    const visibility = (value) => page.evaluate((to) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => to });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, value);
+    await visibility("hidden");
+    await visibility("visible");
+    await settle();
+    assert.deepEqual(sent(mark), ["release_size", "resize", "subscribe"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("an agent tab opens as a conversation, answers a permission in place and keeps the terminal", { timeout: 60000 }, async () => {
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  const relay = new MockRelay();
+  relay.capabilities = ["resize", "release_size", "chat", "uploads"];
+  relay.sessions = [
+    { id: "session-1", title: "Claude Code", kind: "agent", status: "awaiting_input", finished: true },
+    { id: "session-2", title: "Codex", kind: "agent", status: "idle" },
+    { id: "session-3", title: "Shell", kind: "shell", status: "idle" },
+  ];
+  const talk = [
+    { kind: "user", text: "Corrige o teste que está falhando no parser" },
+    { kind: "actions", actions: [{ what: "read", subject: "parser.rs" }, { what: "run", subject: "cargo test", failed: true }] },
+    { kind: "agent", text: "O teste esperava a linha sem espaço no fim. Ajustei o **parser.rs** para aparar o texto antes de comparar." },
+    { kind: "actions", actions: [{ what: "edit", subject: "parser.rs" }, { what: "run", subject: "cargo test" }] },
+    { kind: "agent", text: "Pronto. Todos os testes passam." },
+  ];
+  relay.chats["session-1"] = { revision: "r1", items: talk };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const shot = (name) => shots && page.screenshot({ path: join(shots, `${name}-390x844.png`) });
+    const count = (type, session) => relay.received.filter((m) => m.type === type && m.session_id === session).length;
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+
+    // A conversa vem primeiro, e a aba fica no tamanho do computador.
+    const chat = page.locator("#terminal-output.chat");
+    await chat.getByText("Pronto. Todos os testes passam.").waitFor();
+    assert.deepEqual(await page.locator(".view-tabs button").allTextContents(), ["Conversa", "Terminal"]);
+    assert.deepEqual(await page.locator(".chat-did").allInnerTexts(), ["Leu parser.rs · rodou cargo test (falhou)", "Editou parser.rs · rodou cargo test"]);
+    assert.equal(count("resize", "session-1"), 0);
+    assert.ok(await fits());
+    for (const key of ["Esc", "Tab", "←", "↑", "↓", "→", "Enter"]) assert.ok(await page.locator(`[data-key="${key}"]`).isVisible(), key);
+    await shot("pr2-conversa");
+    await page.locator(".chat-did").first().click();
+    assert.deepEqual(await page.locator(".chat-steps li").allTextContents(), ["Leu parser.rs", "Rodou cargo test (falhou)"]);
+
+    // O campo cresce com o texto; o balão aparece na hora e não se repete quando o histórico chega.
+    const input = page.locator("#terminal-input");
+    const height = async () => (await input.boundingBox()).height;
+    const short = await height();
+    await input.fill("Agora manda\no branch\npara revisão");
+    assert.ok(await height() > short + 20);
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "running" });
+    await page.locator(".chat-working").waitFor();
+    assert.equal(await input.inputValue(), "Agora manda\no branch\npara revisão");
+    await page.locator(".send-button").click();
+    await relay.waitForMessage("input", (m) => m.session_id === "session-1" && m.data === "\r");
+    await page.locator(".chat-me.pending").waitFor();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await height(), short);
+    relay.chats["session-1"] = { revision: "r2", items: [...talk, { kind: "user", text: "Agora manda\no branch\npara revisão" }] };
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "\u001b[8;36;115tsaída do terminal" });
+    await page.locator(".chat-me.pending").waitFor({ state: "detached" });
+    assert.equal(await page.locator(".chat-me").count(), 2);
+    // O que não mudou não vem de novo.
+    assert.equal(relay.received.findLast((m) => m.type === "read_chat").revision, "r1");
+
+    // O pedido desta aba aparece na conversa, sem folha por cima, só com o que dá para responder.
+    const ask = (id, session, summary) => relay.sendRemote({
+      type: "approval_request", id, session_id: session, summary,
+      ask: { kind: "tool", tab: "Claude Code", wants: "quer rodar um comando", subject: summary, detail: summary },
+    });
+    ask("a1", "session-1", "git push origin fix/parser");
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_approval" });
+    const card = page.locator("#chat-ask");
+    await card.getByText("git push origin fix/parser").waitFor();
+    assert.equal(await page.locator("#approvals").count(), 0);
+    assert.deepEqual((await card.locator("button").allInnerTexts()).map((text) => text.trim()), ["Negar", "Permitir"]);
+    assert.ok(await fits());
+    await page.waitForTimeout(700);
+    await shot("pr2-permissao");
+    await card.locator("[data-approve]").click();
+    assert.deepEqual(await relay.waitForMessage("approval_decision"), { type: "approval_decision", id: "a1", approve: true });
+    await card.waitFor({ state: "detached" });
+    // Agente que pede só no terminal: o caminho até ele.
+    relay.sendRemote({ type: "agent_status", session_id: "session-1", status: "awaiting_approval" });
+    await page.getByText("O agente pede uma permissão no terminal.").waitFor();
+    // O de outra aba continua na folha.
+    ask("a2", "session-2", "npm install");
+    await page.locator("#approvals").getByText("npm install").waitFor();
+    relay.sendRemote({ type: "approval_resolved", id: "a2" });
+    await page.locator("#approvals").waitFor({ state: "detached" });
+
+    // Terminal: do tamanho da tela. De volta à conversa, o tamanho é devolvido.
+    await page.locator('.view-tabs [data-chat-view="terminal"]').click();
+    await relay.waitForMessage("resize", (m) => m.session_id === "session-1");
+    assert.equal(await page.locator("#terminal-output.chat").count(), 0);
+    await page.waitForTimeout(100);
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "\u001b[8;40;44tsaída do terminal" });
+    await page.locator("#terminal-output").getByText("saída do terminal").waitFor();
+    await shot("pr2-terminal");
+    assert.equal(count("release_size", "session-1"), 0);
+    await page.locator('.view-tabs [data-chat-view="chat"]').click();
+    await relay.waitForMessage("release_size", (m) => m.session_id === "session-1");
+    await chat.getByText("Pronto. Todos os testes passam.").waitFor();
+
+    // Sem conversa conhecida: o terminal, sem escolha a fazer, até haver uma.
+    await page.locator(".term-head [data-screen]").click();
+    await page.locator('[data-session="session-2"]').click();
+    await relay.waitForMessage("resize", (m) => m.session_id === "session-2");
+    assert.equal(await page.locator(".view-tabs, #terminal-output.chat").count(), 0);
+    relay.chats["session-2"] = { revision: "c1", items: [{ kind: "user", text: "Primeiro pedido" }] };
+    relay.sendRemote({ type: "agent_status", session_id: "session-2", status: "running" });
+    await chat.getByText("Primeiro pedido").waitFor();
+
+    // Um shell não tem conversa.
+    await page.locator(".term-head [data-screen]").click();
+    await page.locator('[data-session="session-3"]').click();
+    await relay.waitForMessage("resize", (m) => m.session_id === "session-3");
+    assert.equal(count("read_chat", "session-3"), 0);
+    assert.equal(await page.locator("input#terminal-input").count(), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("agent chat renders ordered lists, scrollable tables, safe links, and clears pending after /clear", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["resize", "release_size", "chat", "uploads"];
+  relay.sessions = [
+    { id: "session-1", title: "Claude Code", kind: "agent", status: "awaiting_input", finished: true },
+  ];
+  const richReply = [
+    "Resumo das mudanças:",
+    "1. Ajustei [chat.js](https://github.com/cpracideli/orbit/pull/283) e https://example.com/docs.",
+    "2. Link bloqueado: [nao-abre](javascript:alert(1))",
+    "",
+    "| Arquivo | Descricao detalhada da mudanca | Testes | Status |",
+    "| --- | --- | :---: | ---: |",
+    "| `crates/orbit-relay/web/ui.js` | Renderizacao segura de listas numeradas, links e tabelas | 155 | **OK** |",
+    "| `crates/orbit-relay/web/chat.js` | Descarta pendentes anteriores apos `/clear` | 6 | **OK** |",
+  ].join("\n");
+  relay.chats["session-1"] = {
+    revision: "r1",
+    items: [
+      { kind: "user", text: "Resuma as mudanças em tabela" },
+      { kind: "agent", text: richReply },
+    ],
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+
+    const chat = page.locator("#terminal-output.chat");
+    await chat.locator("ol.note-list").waitFor();
+    assert.equal(await chat.locator("ol.note-list li").count(), 2);
+    const links = chat.locator("a.note-link");
+    assert.equal(await links.count(), 2);
+    assert.equal(await links.nth(0).getAttribute("href"), "https://github.com/cpracideli/orbit/pull/283");
+    assert.match(await links.nth(0).getAttribute("rel"), /noopener/);
+    assert.equal(await chat.locator('a[href^="javascript:"]').count(), 0);
+    assert.equal(await chat.locator(".note-table-wrap table.note-table tbody tr").count(), 2);
+    assert.ok(await fits(), "390x844 must not overflow horizontally");
+
+    // Em 320x568 a tabela larga rola no próprio container sem estourar a tela.
+    await page.setViewportSize({ width: 320, height: 568 });
+    assert.ok(await fits(), "320x568 must not overflow horizontally");
+    const tableScrolls = await chat.locator(".note-table-wrap").evaluate((el) => el.scrollWidth > el.clientWidth);
+    assert.ok(tableScrolls, "wide table should scroll inside .note-table-wrap at 320px");
+
+    // Depois de `/clear` seguido de outra mensagem, nenhum balão fica pendente.
+    const input = page.locator("#terminal-input");
+    await input.fill("/clear");
+    await page.locator(".send-button").click();
+    await relay.waitForMessage("input", (m) => m.session_id === "session-1" && m.data === "\r");
+    await page.locator(".chat-me.pending").waitFor();
+
+    await input.fill("Nova conversa limpa");
+    await page.locator(".send-button").click();
+    await relay.waitForMessage("input", (m) => m.session_id === "session-1" && m.data === "Nova conversa limpa");
+    await page.waitForFunction(() => document.querySelectorAll(".chat-me.pending").length === 2);
+
+    relay.chats["session-1"] = { revision: "r2", items: [{ kind: "user", text: "Nova conversa limpa" }] };
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "\r\n" });
+    await page.waitForFunction(() => document.querySelectorAll(".chat-me.pending").length === 0);
+    assert.equal(await page.locator(".chat-me").count(), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("an older computer, without resize, keeps its size", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["queue"];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.locator('[data-session="session-1"]').click();
+    await relay.waitForMessage("subscribe", (m) => m.session_id === "session-1");
+    await page.locator('[data-key="Enter"]').click();
+    await page.locator(".term-head [data-screen]").click();
+    await page.waitForTimeout(400);
+    assert.ok(!relay.received.some((m) => ["resize", "release_size", "read_chat"].includes(m.type)));
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("a computer without the queue shows no queue", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["uploads"];
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    await pairPhone(page, baseUrl);
+    await page.locator('[data-project="workspace-1"]').click();
+    await page.getByText("Abertos (1)").waitFor();
+    assert.equal(await page.locator("#queue-form").count(), 0);
+    assert.equal(relay.received.some((message) => message.type.includes("queue")), false);
   } finally {
     await browser.close();
     await relay.close();
@@ -628,6 +1989,7 @@ test("phone lists Orchestrator runs and draws the subtask graph", { timeout: 600
   const shots = process.env.ORBIT_SHOTS_DIR ?? "/home/node/orbit-night/shots";
   try {
     const context = await browser.newContext({
+      locale: "pt-BR",
       viewport: { width: 390, height: 844 },
       deviceScaleFactor: 2,
       isMobile: true,
@@ -737,7 +2099,7 @@ test("wide screen PWA shows sidebar, tabs and an interactive xterm for a server 
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   const shots = process.env.ORBIT_SHOTS_DIR ?? "/home/node/orbit-night/shots";
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const errors = [];
@@ -804,12 +2166,68 @@ test("wide screen PWA shows sidebar, tabs and an interactive xterm for a server 
   }
 });
 
+test("wide screen puts picked, dropped and pasted files in the terminal's prompt", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["server", "resize", "uploads"];
+  relay.sessions = [{ id: "session-1", title: "Claude", kind: "agent", status: "idle" }];
+  relay.holdUploads = true;
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const shots = process.env.ORBIT_SHOTS_DIR;
+  try {
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(baseUrl);
+    await pairPhone(page, baseUrl, "Conectar", '[data-layout="wide"]');
+    await page.locator('.ds-sess-row [data-session="session-1"]').click();
+    await page.locator("#xterm-host .xterm").waitFor();
+    relay.sendRemote({ type: "terminal_output", session_id: "session-1", seq: 1, data: "\u001b[1mClaude Code\u001b[0m\r\n\r\n> " });
+
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Anexar foto ou arquivo" }).click();
+    await (await chooser).setFiles([{ name: "log.txt", mimeType: "text/plain", buffer: Buffer.from("erro 42") }]);
+    // The strip shows the file while it goes; nothing is typed yet.
+    await page.locator("#attach-strip .attach").getByText("log.txt").waitFor();
+    await relay.waitForMessage("upload_chunk");
+    assert.equal(relay.received.some((message) => message.type === "input_with_files"), false);
+    if (shots) await page.screenshot({ path: join(shots, "larga-anexo.png") });
+    relay.releaseUploads();
+    const picked = await relay.waitForMessage("input_with_files");
+    assert.equal(picked.text, "");
+    assert.equal(relay.files.get(picked.uploads[0]).bytes.toString(), "erro 42");
+    await page.locator("#attach-strip").waitFor({ state: "hidden" });
+
+    for (const kind of ["drop", "paste"]) {
+      relay.received = [];
+      await page.evaluate((name) => {
+        const data = new DataTransfer();
+        data.items.add(new File([name], `${name}.txt`, { type: "text/plain" }));
+        const options = { bubbles: true, cancelable: true };
+        document.querySelector("#xterm-host textarea").dispatchEvent(name === "drop"
+          ? new DragEvent("drop", { ...options, dataTransfer: data })
+          : new ClipboardEvent("paste", { ...options, clipboardData: data }));
+      }, kind);
+      const sent = await relay.waitForMessage("input_with_files");
+      assert.equal(relay.files.get(sent.uploads[0]).bytes.toString(), kind);
+    }
+    // The person sends it: no Enter goes with the files.
+    assert.equal(relay.received.some((message) => message.type === "input" && message.data.includes("\r")), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
 test("wide screen without server capabilities hides v2-only controls", { timeout: 60000 }, async () => {
   const relay = new MockRelay();
   const baseUrl = await relay.listen();
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ locale: "pt-BR", viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     await page.goto(baseUrl);

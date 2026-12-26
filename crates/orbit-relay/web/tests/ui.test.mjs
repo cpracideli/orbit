@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   DEFAULT_SNIPPETS,
   KEY_SEQUENCES,
+  agentMark,
   ORBIT_ACCENTS,
   RECONNECT_MAX_MS,
   TERM_FONT_DEFAULT,
@@ -19,7 +20,9 @@ import {
   clampTermFontSize,
   cleanDesktopName,
   connectionLabel,
+  desktopOnlyAreas,
   extractPairingUrl,
+  fitsRelayFrame,
   flattenSessions,
   folderName,
   formatBytes,
@@ -30,6 +33,7 @@ import {
   gitStatusTone,
   groupByProject,
   highlightCodeLine,
+  inputChunks,
   layoutGraph,
   normalizeAccent,
   normalizeSnippets,
@@ -39,6 +43,7 @@ import {
   projectSummary,
   reconnectDelay,
   relativeTime,
+  timeUntil,
   removeSnippet,
   renderNoteMarkdown,
   runProgress,
@@ -47,6 +52,8 @@ import {
   sessionProject,
   sessionViewMode,
   statusInfo,
+  statusOf,
+  offlineNotice,
   subtaskStateInfo,
   terminalViewMode,
   themeMode,
@@ -76,6 +83,15 @@ test("relativeTime is compact and pt-BR", () => {
   assert.equal(relativeTime(null, now), "");
 });
 
+test("the time until a quota reset points ahead", () => {
+  const now = Date.parse("2026-12-22T12:00:00Z");
+  assert.equal(timeUntil(now + 25 * 60_000, now), "em 25 min");
+  assert.equal(timeUntil(now + 3 * 3_600_000, now), "em 3 h");
+  assert.equal(timeUntil(now + 5 * 86_400_000, now), "em 5 dias");
+  assert.equal(timeUntil(now - 60_000, now), "agora");
+  assert.equal(timeUntil(Number.NaN, now), "");
+});
+
 test("flattenSessions puts attention first and keeps order otherwise", () => {
   const workspaces = [{ name: "a", path: "/w/a", sessions: [
     { id: "1", title: "one", kind: "shell", status: "idle" },
@@ -87,6 +103,37 @@ test("flattenSessions puts attention first and keeps order otherwise", () => {
   assert.deepEqual(rows.map((row) => row.id), ["3", "1", "2"]);
   assert.equal(rows[0].folder, "b");
   assert.equal(rows[2].at, 5);
+});
+
+test("an agent that finished is told apart from one that needs you", () => {
+  assert.equal(statusOf({ status: "awaiting_input", finished: true }), "finished");
+  assert.equal(statusOf({ status: "awaiting_input" }), "awaiting_input");
+  assert.equal(statusOf(undefined), undefined);
+  assert.equal(statusInfo("finished").attention, false);
+  const workspaces = [{ id: "w", name: "loja", path: "/w/loja", sessions: [
+    { id: "1", title: "one", kind: "agent", status: "running" },
+    { id: "2", title: "two", kind: "agent", status: "awaiting_input", finished: true },
+    { id: "3", title: "three", kind: "agent", status: "awaiting_input" },
+  ] }];
+  assert.deepEqual(flattenSessions(workspaces).map((row) => row.id), ["3", "2", "1"]);
+  const [project] = groupByProject(workspaces);
+  assert.equal(project.attention, 1);
+  assert.equal(project.finished, 1);
+  assert.equal(projectSummary({ rows: [{}], attention: 0, running: 0, finished: 1 }), "1 terminal · 1 terminou");
+});
+
+test("the offline strip says what was lost and from when the screen is", () => {
+  const now = new Date(2026, 11, 23, 14, 32, 10).getTime();
+  assert.equal(offlineNotice({ connected: true, name: "PC" }), null);
+  assert.equal(offlineNotice({ connected: false }), null);
+  const dropped = offlineNotice({ name: "PC", lastHeard: now - 5000, offlineAt: now - 500, now });
+  assert.equal(dropped.title, "Sem conexão com PC");
+  assert.match(dropped.detail, /^A tela mostra o que havia às .*32/);
+  assert.equal(dropped.retry, true);
+  assert.equal(dropped.delay, 1000);
+  assert.equal(offlineNotice({ name: "PC", offlineAt: now - 60_000, now }).delay, 0);
+  assert.equal(offlineNotice({ name: "PC" , now }).detail, "");
+  assert.equal(offlineNotice({ name: "PC", revoked: true, now }).retry, false);
 });
 
 test("groupByProject puts the ones that need you first and empty projects last", () => {
@@ -322,6 +369,8 @@ test("sessionProject locates owning workspace and extended key sequences exist",
   assert.equal(sessionProject(workspaces, "missing"), null);
   assert.equal(KEY_SEQUENCES.Enter, "\r");
   assert.equal(KEY_SEQUENCES.Sim, "y\r");
+  assert.equal(KEY_SEQUENCES.PgUp, "\x1b[5~");
+  assert.equal(KEY_SEQUENCES["Shift Tab"], "\x1b[Z");
   assert.equal(KEY_SEQUENCES["Não"], "n\r");
 });
 
@@ -391,6 +440,70 @@ test("usage formatters and note markdown renderer escape HTML and render wikilin
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /<pre class="note-pre">let a = 1;<\/pre>/);
+
+  const rich = renderNoteMarkdown([
+    "1. Primeiro passo com [Orbit](https://github.com/cpracideli/orbit?tab=1&x=2)",
+    "2. Segundo com https://example.com/docs. e <https://example.com/a?x=1&y=2>",
+    "3. Perigoso [xss](javascript:alert(1)) e [data](data:text/html,hi) e `[code](https://example.com)`",
+    "",
+    "| Arquivo | Status | Linhas |",
+    "| --- | :---: | ---: |",
+    "| `chat.js` | **OK** | 12 |",
+    "| <img onerror=x> | [PR](https://example.com/pr/1) | 4 |",
+  ].join("\n"));
+  assert.match(rich, /<ol class="note-list"><li>Primeiro passo com <a class="note-link" href="https:\/\/github\.com\/cpracideli\/orbit\?tab=1&amp;x=2" target="_blank" rel="noopener noreferrer">Orbit<\/a><\/li>/);
+  assert.match(rich, /<li>Segundo com <a class="note-link" href="https:\/\/example\.com\/docs" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/docs<\/a>\. e &lt;<a class="note-link" href="https:\/\/example\.com\/a\?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/a\?x=1&amp;y=2<\/a>&gt;<\/li>/);
+  assert.doesNotMatch(rich, /href="javascript:|href="data:|<img/);
+  assert.match(rich, /Perigoso \[xss\]\(javascript:alert\(1\)\) e \[data\]\(data:text\/html,hi\)/);
+  assert.match(rich, /<code class="note-code">\[code\]\(https:\/\/example\.com\)<\/code>/);
+  assert.match(rich, /<div class="note-table-wrap"><table class="note-table"><thead><tr><th>Arquivo<\/th><th class="align-center">Status<\/th><th class="align-right">Linhas<\/th><\/tr><\/thead>/);
+  assert.match(rich, /<td class="align-center"><strong>OK<\/strong><\/td><td class="align-right">12<\/td>/);
+  assert.match(rich, /&lt;img onerror=x&gt;/);
+
+  // `$` replacement patterns in inline code and URLs must stay literal and never corrupt HTML.
+  assert.equal(renderNoteMarkdown("`echo $$`"), '<p class="note-p"><code class="note-code">echo $$</code></p>');
+  assert.equal(renderNoteMarkdown("`grep 'foo$'`"), '<p class="note-p"><code class="note-code">grep &#39;foo$&#39;</code></p>');
+  const dollarsCode = renderNoteMarkdown("`a $$ b $& c $' d $\" e`");
+  assert.equal(dollarsCode, '<p class="note-p"><code class="note-code">a $$ b $&amp; c $&#39; d $&quot; e</code></p>');
+  assert.doesNotMatch(dollarsCode, /\u0000/);
+
+  const trickyLink = renderNoteMarkdown("**x** [[n]] https://a.com/?q=$`z");
+  assert.equal(
+    trickyLink,
+    '<p class="note-p"><strong>x</strong> <span class="note-wiki">n</span> <a class="note-link" href="https://a.com/?q=$`z" target="_blank" rel="noopener noreferrer">https://a.com/?q=$`z</a></p>',
+  );
+  const mdLinkDollars = renderNoteMarkdown("**x** [ir](https://a.com/?a=$$&b=$&&e=$`z)");
+  assert.equal(
+    mdLinkDollars,
+    '<p class="note-p"><strong>x</strong> <a class="note-link" href="https://a.com/?a=$$&amp;b=$&amp;&amp;e=$`z" target="_blank" rel="noopener noreferrer">ir</a></p>',
+  );
+  const quotedDollarLinks = renderNoteMarkdown("antes https://a.com/?c=$' e https://a.com/?d=$\" e [ok](https://a.com/?c=$')");
+  assert.doesNotMatch(quotedDollarLinks, /\u0000|href="[^"]*(?:<strong>|&quot;|&#39;)/);
+  assert.match(quotedDollarLinks, /href="https:\/\/a\.com\/\?c=\$"/);
+  assert.match(quotedDollarLinks, /href="https:\/\/a\.com\/\?d=\$"/);
+  const autoLinkDollars = renderNoteMarkdown("antes https://a.com/?a=$$&b=$& depois");
+  assert.equal(
+    autoLinkDollars,
+    '<p class="note-p">antes <a class="note-link" href="https://a.com/?a=$$&amp;b=$&amp;" target="_blank" rel="noopener noreferrer">https://a.com/?a=$$&amp;b=$&amp;</a> depois</p>',
+  );
+
+  // Oversized label/URL are not turned into markdown links and pathological unclosed inputs stay fast (linear).
+  assert.doesNotMatch(renderNoteMarkdown(`[${"a".repeat(600)}](https://example.com)`), /<a [^>]*>a{10}/);
+  assert.doesNotMatch(renderNoteMarkdown(`[ok](https://example.com/${"a".repeat(2100)})`), /<a /);
+  assert.doesNotMatch(renderNoteMarkdown(`https://example.com/${"a".repeat(2100)}`), /<a /);
+  const startMs = Date.now();
+  for (const bad of [
+    `[a](${"a".repeat(20000)}`,
+    `${"[a](".repeat(5000)})`,
+    `${"[".repeat(20000)}`,
+    `${"[[a|".repeat(5000)}`,
+    `https://example.com/${"a".repeat(20000)}`,
+    `\`${"a".repeat(20000)}`,
+    `**${"a".repeat(20000)}`,
+  ]) {
+    renderNoteMarkdown(bad);
+  }
+  assert.ok(Date.now() - startMs < 250, "pathological inputs should render in linear time");
 });
 
 test("wide layout starts at 900px and capabilities gate v2 controls", () => {
@@ -403,6 +516,11 @@ test("wide layout starts at 900px and capabilities gate v2 controls", () => {
   assert.equal(hasCapability(["server"], "close_session"), false);
   assert.equal(hasCapability(undefined, "server"), false);
   assert.equal(hasCapability("server", "server"), false);
+});
+
+test("the server hides the areas only the desktop app has", () => {
+  assert.equal(desktopOnlyAreas([]), true, "computador com o app do Orbit");
+  assert.equal(desktopOnlyAreas(["server", "files", "git", "notes"]), false);
 });
 
 test("remote terminal sizes stay inside the protocol limits", () => {
@@ -427,4 +545,71 @@ test("xterm theme follows the accent and the light/dark mode", () => {
       assert.match(theme[key], /^#[0-9A-F]{6}$/i);
     }
   }
+});
+
+test("a long paste goes in parts and keeps every character", () => {
+  assert.deepEqual(inputChunks(""), []);
+  assert.deepEqual(inputChunks("abc"), ["abc"]);
+  assert.deepEqual(inputChunks("ab🙂cd", 3), ["ab", "🙂c", "d"]);
+  const long = "linha com acentuação 🙂\n".repeat(9000);
+  const parts = inputChunks(long);
+  assert.equal(parts.join(""), long);
+  for (const part of parts) assert.ok(new TextEncoder().encode(part).length <= 64 * 1024);
+});
+
+test("a message over the relay frame is caught before it is sent", () => {
+  assert.ok(fitsRelayFrame({ type: "save_note", content: "x".repeat(100_000) }));
+  assert.ok(!fitsRelayFrame({ type: "save_note", content: "x".repeat(200_000) }));
+  assert.ok(!fitsRelayFrame({ type: "save_note", content: "é".repeat(100_000) }));
+});
+
+test("each agent has its mark, by id or by the name the computer sends", () => {
+  assert.equal(agentMark("codex"), agentMark("Codex CLI"));
+  assert.match(agentMark("Codex"), /official/);
+  assert.match(agentMark("Gemini CLI"), /^<img/);
+  assert.equal(agentMark("claude"), agentMark("Claude Code"));
+  assert.match(agentMark("Claude"), /#D97757/);
+  assert.equal(agentMark("agy"), agentMark("Antigravity (agy)"));
+  assert.match(agentMark("Antigravity"), /data:image\/png;base64,/);
+  assert.equal(agentMark(""), "");
+  assert.equal(agentMark("Meu agente"), "");
+});
+
+test("icon-only buttons in app.js and index.html carry an aria-label", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const missing = [];
+  for (const name of ["app.js", "index.html"]) {
+    const source = await readFile(new URL(`../${name}`, import.meta.url), "utf8");
+    for (const match of source.matchAll(/<button\b/g)) {
+      const start = match.index;
+      const end = source.indexOf("</button>", start);
+      if (end === -1) continue;
+      const segment = source.slice(start, end);
+      // The opening tag ends at the first ">" outside a ${...} expression.
+      let depth = 0;
+      let gt = -1;
+      for (let i = 0; i < segment.length; i += 1) {
+        if (segment.startsWith("${", i)) { depth += 1; i += 1; continue; }
+        if (segment[i] === "}" && depth) depth -= 1;
+        else if (segment[i] === ">" && !depth) { gt = i; break; }
+      }
+      const opening = segment.slice(0, gt + 1);
+      const inner = segment.slice(gt + 1);
+      if (opening.includes("aria-label")) continue;
+      // Visible text names the button: a translated phrase or dynamic text.
+      if (/\bt\("/.test(inner) || /\$\{\s*(escapeHtml\(|label\b)/.test(inner)) continue;
+      let plain = inner.replace(/<[^>]*>/g, " ");
+      for (let i = 0; i < 5; i += 1) {
+        const stripped = plain.replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, " ");
+        if (stripped === plain) break;
+        plain = stripped;
+      }
+      plain = plain.replace(/\s+/g, " ").trim();
+      // Only an icon, a glyph (such as "…") or nothing: it needs a label.
+      if (plain.length <= 3) {
+        missing.push(`${name}:${source.slice(0, start).split("\n").length}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
 });

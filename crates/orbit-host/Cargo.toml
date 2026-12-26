@@ -12,3 +12,5 @@ base64 = "0.22"
 chrono.workspace = true
 orbit-core.workspace = true
 orbit-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,16 +1,23 @@
 pub mod agent;
+pub mod agent_conversations;
 pub mod agent_costs;
+pub mod agent_hooks;
+pub mod agent_library;
 pub mod agent_options;
+pub mod agent_queue;
+pub mod agent_race;
 pub mod agent_resume;
 pub mod agent_trace;
 pub mod agent_usage;
 pub mod agent_worktree;
+pub mod autonomy;
 pub mod azure_boards;
 pub mod background;
 pub mod background_save;
 pub mod codex_usage;
 pub mod command_history;
 pub mod config_reload;
+pub mod copilot_hooks;
 pub mod credential_prompt;
 pub mod custom_agents;
 pub mod env_profiles;
@@ -20,12 +27,14 @@ pub mod git_extras;
 pub mod git_files;
 pub mod git_history;
 pub mod git_rebase;
+pub mod github_cli;
 pub mod i18n;
 pub mod launch_configs;
 pub mod link_peek;
 pub mod links;
 pub mod lsp;
 pub mod notes;
+pub mod opencode_hooks;
 pub mod orchestrator;
 pub mod orchestrator_advisor;
 pub mod orchestrator_history;
@@ -33,11 +42,17 @@ pub mod orchestrator_manual;
 pub mod orchestrator_plan;
 pub mod orchestrator_run;
 pub mod os_theme;
+pub mod output_cards;
+pub mod pr_watch;
 pub mod project_tasks;
 pub mod quick_select;
 pub mod remote;
+pub mod remote_conversations;
+pub mod remote_library;
+pub mod request_undo;
 pub mod secrets;
 pub mod snippets;
+pub mod spend_alert;
 pub mod ssh;
 pub mod storage;
 pub mod text_fold;
@@ -46,13 +61,17 @@ pub mod theme_editor;
 pub mod theme_from_image;
 pub mod theme_import;
 pub mod ui_language;
+pub mod usage_stop;
+pub mod worktree_close;
+pub mod worktree_setup;
 
 pub use agent::{
     detect_agents, detect_agents_from_env, detect_agents_in_dirs, fallback_agent_dirs,
     is_meaningful_agent_output, nvm_bin_dirs, parse_windows_pathext, path_with_agent_dir,
-    split_path_entries, AgentKind, AgentStateMachine, AgentStatus, DetectedAgent,
+    split_path_entries, AgentKind, AgentStateMachine, AgentStatus, DetectedAgent, WaitReason,
     DEFAULT_WAITING_INPUT_MS,
 };
+pub use autonomy::{AutonomyConfig, AutonomyLevel, AutonomyRules};
 pub use background::{
     assess_background_contrast, average_rgba_color, blend_background_color,
     compute_background_rects, compute_target_decode_size, should_redecode_for_resize,
@@ -363,6 +382,10 @@ pub struct Session {
     /// Id do agente cadastrado em Configurações > Agentes que esta aba roda.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_agent: Option<String>,
+    /// Id da conversa da CLI nesta aba, quando não é o próprio id da aba
+    /// ([`agent_conversations`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     pub cwd: PathBuf,
     pub blocks: Vec<CommandBlock>,
     pub active_block_id: Option<BlockId>,
@@ -384,6 +407,7 @@ impl Session {
             agent_kind: None,
             agent_options: Default::default(),
             custom_agent: None,
+            conversation: None,
             cwd: cwd.into(),
             blocks: Vec::new(),
             active_block_id: None,
@@ -404,6 +428,7 @@ impl Session {
             agent_kind: Some(agent_kind),
             agent_options: Default::default(),
             custom_agent: None,
+            conversation: None,
             cwd: cwd.into(),
             blocks: Vec::new(),
             active_block_id: None,

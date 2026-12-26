@@ -1,7 +1,6 @@
 //! Inglês: avisos, links do projeto, navegador, notas e diálogos de arquivo.
 
 pub const ENTRIES: &[(&str, &str)] = &[
-    ("+{extra} outro(s) agente(s) aguardando entrada", "+{extra} other agent(s) waiting for input"),
     ("A aba atual tem um painel só", "The current tab has a single pane"),
     ("A prévia rápida funciona só com links http e https", "Quick preview only works with http and https links"),
     ("Abra pelo menos dois agentes neste workspace para vê-los lado a lado", "Open at least two agents in this workspace to see them side by side"),
@@ -34,10 +33,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Conexão SSH {name} não encontrada", "SSH connection {name} not found"),
     ("Configuração Azure DevOps salva", "Azure DevOps settings saved"),
     ("Copiado", "Copied"),
+    (
+        "A fila de pedidos foi retomada por um programa, pela API.",
+        "A program resumed the request queue through the API.",
+    ),
+    (
+        "Uma subtarefa do orquestrador está rodando nesta worktree. Espere ela terminar.",
+        "An orchestrator subtask is running in this worktree. Wait for it to end.",
+    ),
     ("Segredos ocultos na tela", "Secrets hidden on screen"),
     ("Segredos visíveis na tela", "Secrets visible on screen"),
     ("Criando a worktree do agente", "Creating the agent worktree"),
-    ("Digite uma URL ou clique em um link para abrir no WebView2.", "Type a URL or click a link to open it in WebView2."),
+    ("Digite um endereço ou clique num link para abrir aqui.", "Type an address or click a link to open it here."),
     ("Digite uma URL para abrir o navegador", "Type a URL to open the browser"),
     ("Duplicado como \"{name}\".", "Duplicated as \"{name}\"."),
     ("Editar link", "Edit link"),
@@ -61,8 +68,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Informe o caminho da pasta do vault", "Enter the vault folder path"),
     ("Informe um nome para o link", "Enter a name for the link"),
     ("Interrupção enviada", "Interrupt sent"),
-    ("Janela WebView2 oculta em segundo plano.", "WebView2 window hidden in the background."),
-    ("Janela nativa WebView2 ativa. Shift+clique abre no navegador do sistema.", "Native WebView2 window active. Shift+click opens in the system browser."),
+    ("Navegador oculto em segundo plano.", "Browser hidden in the background."),
+    ("Página aberta no Orbit. Shift+clique num link abre no navegador do sistema.", "Page open in Orbit. Shift+click a link to open it in the system browser."),
     ("Link copiado", "Link copied"),
     ("Link de arquivo fora do workspace não é aberto: {path}", "File links outside the workspace are not opened: {path}"),
     ("Links do projeto — {ws_name}", "Project links — {ws_name}"),
@@ -185,5 +192,102 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "O arquivo {path} não existe mais",
         "The file {path} no longer exists",
+    ),
+    (
+        "{name} está com uma pergunta aberta. Responda a ela e tente de novo.",
+        "{name} has an open question. Answer it and try again.",
+    ),
+    (
+        "Abra um arquivo no editor primeiro",
+        "Open a file in the editor first",
+    ),
+    (
+        "O arquivo atual não está salvo em disco",
+        "The current file is not saved on disk",
+    ),
+    (
+        "Nenhum diagnóstico LSP neste arquivo",
+        "No LSP diagnostics in this file",
+    ),
+    (
+        "Diagnósticos enviados ao agente",
+        "Diagnostics sent to agent",
+    ),
+    (
+        "Diagnósticos enviados (há alterações não salvas no editor)",
+        "Diagnostics sent (there are unsaved changes in the editor)",
+    ),
+    ("Revisão de arquivo enviada", "File review sent"),
+    ("Pedido de testes enviado", "Test generation request sent"),
+    (
+        "Nenhuma mudança Git neste escopo",
+        "No Git changes in this scope",
+    ),
+    ("Revisão Git enviada", "Git review sent"),
+    (
+        "Pedido de testes do diff enviado",
+        "Diff test generation request sent",
+    ),
+    ("Nenhum repositório Git aberto", "No Git repository open"),
+    ("Ditado por voz", "Voice dictation"),
+    (
+        "Comando local que transcreve fala para qualquer aba e compositor.",
+        "Local command that transcribes speech for any tab and the composer.",
+    ),
+    (
+        "ex.: whisper-dictate --lang pt (imprime texto no stdout)",
+        "e.g. whisper-dictate --lang en (prints text to stdout)",
+    ),
+    (
+        "Abas do Claude Code, Codex e Antigravity continuam usando a voz nativa. O comando abaixo ativa o ditado em qualquer terminal, agente e no compositor (Ctrl+Shift+I), colando o texto sem enviar Enter. O comando deve encerrar ao terminar a fala (ex.: detecção de silêncio); clicar de novo cancela. No Windows, se ficar vazio, usa Win+H.",
+        "Claude Code, Codex, and Antigravity tabs keep using native voice. The command below enables dictation in any terminal, agent, and the composer (Ctrl+Shift+I), pasting text without pressing Enter. The command should exit once speech ends (e.g. silence detection); clicking again cancels. On Windows, if left empty, Win+H is used.",
+    ),
+    (
+        "Ditado por comando local: clique para gravar e inserir o texto no prompt sem enviar Enter. Clique de novo para cancelar. Ctrl+Shift+M",
+        "Local command dictation: click to record and insert text into the prompt without pressing Enter. Click again to cancel. Ctrl+Shift+M",
+    ),
+    (
+        "Ditado do Windows (Win+H): clique para abrir o Voice Typing no prompt atual. Ctrl+Shift+M",
+        "Windows Voice Typing (Win+H): click to start dictation in the current prompt. Ctrl+Shift+M",
+    ),
+    (
+        "Ditar texto no compositor (Ctrl+Shift+M)",
+        "Dictate text into the composer (Ctrl+Shift+M)",
+    ),
+    ("Ditado cancelado", "Dictation cancelled"),
+    ("Nenhuma fala reconhecida", "No speech recognized"),
+    (
+        "Ditado do Windows acionado (Win+H)",
+        "Windows Voice Typing triggered (Win+H)",
+    ),
+    ("Comando de ditado salvo", "Dictation command saved"),
+    ("Comando de ditado removido", "Dictation command cleared"),
+    (
+        "Configure um comando de ditado em Configurações > Terminal.",
+        "Configure a dictation command in Settings > Terminal.",
+    ),
+    (
+        "Não foi possível iniciar o comando de ditado: {err}",
+        "Could not start the dictation command: {err}",
+    ),
+    (
+        "Tempo limite do comando de ditado excedido.",
+        "Dictation command timed out.",
+    ),
+    (
+        "Erro ao aguardar o comando de ditado: {err}",
+        "Error waiting for the dictation command: {err}",
+    ),
+    (
+        "Comando de ditado falhou (código {code}).",
+        "Dictation command failed (code {code}).",
+    ),
+    (
+        "Comando de ditado falhou: {err}",
+        "Dictation command failed: {err}",
+    ),
+    (
+        "Não foi possível acionar o ditado do Windows (Win+H).",
+        "Could not trigger Windows Voice Typing (Win+H).",
     ),
 ];

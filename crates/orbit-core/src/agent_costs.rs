@@ -52,7 +52,7 @@ const fn price(input: f64, output: f64, cache_read: f64) -> ModelPrice {
     }
 }
 
-/// Preços da API da Anthropic (os mesmos no Microsoft Foundry), conferidos em 19/12/2026.
+/// Preços da API da Anthropic (os mesmos no Microsoft Foundry), conferidos em 23/12/2026.
 /// Ordem importa: o primeiro trecho achado no nome do modelo vence, então as versões mais
 /// longas vêm antes. O Haiku 5.5 cobra mais acima de 100 mil tokens de entrada; a estimativa usa
 /// o preço base.
@@ -63,6 +63,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
     ("mythos-5-1", price(10.0, 50.0, 0.25)),
     ("fable-5", price(10.0, 50.0, 1.0)),
     ("mythos-5", price(10.0, 50.0, 1.0)),
+    ("opus-5-6", price(4.0, 20.0, 0.20)),
     ("opus-5-5", price(4.0, 20.0, 0.20)),
     ("opus-5", price(5.0, 25.0, 0.50)),
     ("opus-4-8", price(5.0, 25.0, 0.50)),
@@ -71,6 +72,7 @@ const PRICES: &[(&str, ModelPrice)] = &[
     ("opus-4-5", price(5.0, 25.0, 0.50)),
     ("opus-4-1", price(15.0, 75.0, 1.50)),
     ("opus-4", price(15.0, 75.0, 1.50)),
+    ("sonnet-5-6", price(2.0, 10.0, 0.10)),
     ("sonnet-5-5", price(2.0, 10.0, 0.10)),
     ("sonnet-5", price(2.0, 10.0, 0.20)),
     ("sonnet-4-6", price(3.0, 15.0, 0.30)),
@@ -217,6 +219,10 @@ pub struct StatusSnapshot {
     /// sessão).
     pub cost_usd: Option<f64>,
     pub limits: RateLimits,
+    /// Título da conversa, que só o Antigravity informa.
+    pub conversation_title: Option<String>,
+    /// Pasta em que a CLI abriu.
+    pub cwd: Option<String>,
     /// Tokens somados da conversa (`context_window.total_*`). O Orbit só usa no Antigravity,
     /// que não tem um transcript que o Orbit leia.
     pub tokens: Option<TokenUsage>,
@@ -244,6 +250,10 @@ impl StatusSnapshot {
 struct RawStatus {
     #[serde(default)]
     session_id: Option<String>,
+    #[serde(default)]
+    conversation_title: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
     #[serde(default)]
     model: Option<RawModel>,
     #[serde(default)]
@@ -481,6 +491,8 @@ pub fn parse_status_at(json: &str, now: DateTime<Utc>) -> Option<StatusSnapshot>
     );
     Some(StatusSnapshot {
         session_id: raw.session_id.filter(|s| !s.is_empty()),
+        conversation_title: raw.conversation_title.filter(|s| !s.trim().is_empty()),
+        cwd: raw.cwd.filter(|s| !s.is_empty()),
         model: model.filter(|s| !s.is_empty()),
         model_name: model_name.filter(|s| !s.is_empty()),
         cost_usd: raw
@@ -627,14 +639,22 @@ pub fn display_mode(
 }
 
 /// `[usage]` em `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UsageSettings {
+    /// Avisa antes de um agente passar deste valor, em dólares ([`crate::spend_alert`]).
+    /// Desligado enquanto não houver um valor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spend_alert_usd: Option<f64>,
     #[serde(skip_serializing_if = "is_auto")]
     pub billing: BillingPreference,
     /// Abre o Claude com a linha de status do Orbit para ler custo e limites.
     #[serde(skip_serializing_if = "is_true")]
     pub read_status_line: bool,
+    /// Abre o Claude com os hooks do Orbit, para saber quando ele pede permissão, pergunta ou
+    /// termina, e responder daqui ou do celular.
+    #[serde(skip_serializing_if = "is_true")]
+    pub follow_agent: bool,
 }
 
 fn is_auto(p: &BillingPreference) -> bool {
@@ -648,8 +668,10 @@ fn is_true(v: &bool) -> bool {
 impl Default for UsageSettings {
     fn default() -> Self {
         Self {
+            spend_alert_usd: None,
             billing: BillingPreference::Auto,
             read_status_line: true,
+            follow_agent: true,
         }
     }
 }
@@ -657,6 +679,12 @@ impl Default for UsageSettings {
 impl UsageSettings {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Valor do aviso de gasto, se for utilizável (o `config.toml` pode ter sido editado à mão).
+    pub fn spend_alert(&self) -> Option<f64> {
+        self.spend_alert_usd
+            .and_then(crate::spend_alert::valid_amount)
     }
 }
 
@@ -1141,7 +1169,10 @@ pub struct SessionUpdate {
     pub billing: Billing,
     /// Linha de status mais recente da aba.
     pub status: Option<StatusSnapshot>,
-    /// Tokens do transcript da aba (id da sessão = id da aba).
+    /// Conversa do transcript lido, quando não é a de id igual ao da aba (depois de um `/clear`
+    /// ou de retomar uma conversa antiga).
+    pub conversation: Option<String>,
+    /// Tokens do transcript da aba.
     pub tokens: Option<TokenUsage>,
     /// Modelo mais recente do transcript.
     pub model: Option<String>,
@@ -1234,12 +1265,18 @@ impl UsageHistory {
                 }
             }
         }
-        // Transcript da aba: tokens e estimativa ficam no registro de id = aba.
-        let tab_id = update.tab.to_string();
+        // Transcript da aba: tokens e estimativa ficam no registro da conversa, que em geral tem
+        // o id da aba.
+        let tab_id = update
+            .conversation
+            .clone()
+            .unwrap_or_else(|| update.tab.to_string());
         let has_transcript = update.tokens.is_some_and(|t| t.total() > 0);
         if has_transcript {
             let record = self.record_mut(&tab_id, update.tab, now);
             record.agent = agent;
+            // Conversa retomada em outra aba: o custo dela passa a contar na aba nova.
+            record.tab = update.tab;
             let tokens = update.tokens.unwrap_or_default();
             if record.tokens != tokens || record.estimated_usd != update.estimated_usd {
                 record.tokens = tokens;
@@ -1271,6 +1308,7 @@ impl UsageHistory {
             if cost.is_some() || status_tokens.is_some() {
                 let record = self.record_mut(&id, update.tab, now);
                 record.agent = agent;
+                record.tab = update.tab;
                 let before_cost = record.reported_usd;
                 if let Some(cost) = cost {
                     record.observe_reported(cost);
@@ -1429,6 +1467,35 @@ pub fn format_usd(value: f64, comma: bool) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_conversation_resumed_in_another_tab_brings_its_cost() {
+        let (old, new) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = UsageHistory::default();
+        let update = |tab, usd| SessionUpdate {
+            tab,
+            conversation: Some("conversa".into()),
+            tokens: Some(TokenUsage {
+                input: 10,
+                ..TokenUsage::default()
+            }),
+            status: Some(StatusSnapshot {
+                session_id: Some("conversa".into()),
+                cost_usd: Some(usd),
+                ..StatusSnapshot::default()
+            }),
+            ..SessionUpdate::default()
+        };
+        history.apply(&update(old, 1.0), Utc::now());
+        history.apply(&update(new, 1.5), Utc::now());
+        assert_eq!(
+            history.records.len(),
+            1,
+            "o transcript e o custo são da mesma conversa"
+        );
+        assert_eq!(history.tab_cost(old), None);
+        assert_eq!(history.tab_cost(new), Some((1.5, CostSource::ClaudeCode)));
+    }
+
     fn tokens(input: u64, output: u64, read: u64, write: u64) -> TokenUsage {
         TokenUsage {
             input,
@@ -1442,6 +1509,8 @@ mod tests {
     fn prices_match_model_ids_from_every_platform() {
         let opus55 = price_for("claude-opus-5-5").unwrap();
         assert_eq!(opus55.input, 4.0);
+        assert_eq!(price_for("claude-opus-5-6"), Some(opus55));
+        assert_eq!(price_for("claude-sonnet-5-6").unwrap().input, 2.0);
         assert_eq!(price_for("claude-opus-5").unwrap().input, 5.0);
         assert_eq!(price_for("claude-opus-4-20250514").unwrap().input, 15.0);
         assert_eq!(price_for("claude-opus-4-5-20251101").unwrap().input, 5.0);

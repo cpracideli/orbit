@@ -16,25 +16,45 @@ use std::sync::OnceLock;
 pub use orbit_core::Language;
 use orbit_core::UiLanguage;
 
+mod en_agent_conversations;
+mod en_agent_map;
+mod en_agent_race;
 mod en_agents;
+mod en_approvals;
+mod en_away;
 mod en_chrome;
+mod en_diff_comments;
 mod en_editor;
 mod en_env;
 mod en_git;
 mod en_git_view;
+mod en_library;
 mod en_messages;
 mod en_misc;
 mod en_notices;
+mod en_output_cards;
 mod en_panels;
+mod en_queue;
+mod en_request_undo;
 mod en_settings;
 mod en_usage;
+mod en_whats_new;
+mod en_worktree;
+mod en_worktrees;
 
 /// Catálogos em inglês, um por área da interface: (português, inglês).
 const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_settings::ENTRIES,
     en_chrome::ENTRIES,
+    en_output_cards::ENTRIES,
     en_panels::ENTRIES,
+    en_request_undo::ENTRIES,
+    en_agent_conversations::ENTRIES,
+    en_agent_map::ENTRIES,
+    en_agent_race::ENTRIES,
     en_agents::ENTRIES,
+    en_approvals::ENTRIES,
+    en_away::ENTRIES,
     en_editor::ENTRIES,
     en_notices::ENTRIES,
     en_git::ENTRIES,
@@ -43,6 +63,12 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_misc::ENTRIES,
     en_env::ENTRIES,
     en_usage::ENTRIES,
+    en_diff_comments::ENTRIES,
+    en_whats_new::ENTRIES,
+    en_library::ENTRIES,
+    en_worktree::ENTRIES,
+    en_worktrees::ENTRIES,
+    en_queue::ENTRIES,
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
