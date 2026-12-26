@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.98.0] - 2026-12-26
+
+### Added
+- **Níveis de autonomia dos agentes**: perguntar tudo (padrão), só leitura segura, regras próprias ou totalmente automático, com histórico de auto-aprovadas na caixa de entrada dos agentes. Perguntas, aprovação de plano e pedidos para sair do sandbox sempre exigem confirmação.
+- **SSH com blocos automáticos**: opção por servidor ou global em Configurações > Terminal > Conexões SSH para ativar os blocos no shell remoto depois do login, sem guardar senhas.
+- **Corrigir diagnósticos com agente**: botão no popup de diagnósticos do editor e comando na paleta.
+- **Revisar e gerar testes**: ações no painel e na área de Git, na paleta e no menu do Explorador.
+- **Ditado por voz**: cartão em Configurações > Terminal, disponível em qualquer terminal, agente e no Compositor, sem Enter automático.
+
 ## [0.97.0] - 2026-12-25
 
 ### Added

@@ -123,7 +123,9 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Live run flow** (`Ctrl+Shift+L`) for Claude tabs: the request, its tools, subagents and reply as a tree you can zoom, filter and open step by step, read live from the local transcript.
 - **Timeline view** of the same run, so the slow step stands out.
 - **Model orchestrator**: AUTO mode splits a task into subtasks that run up to three at a time in isolated worktrees, with an optional advisor that reviews the plan.
-- **Voice** (`Ctrl+Shift+M`) for the agents that support it, named environment profiles, and Claude defaults for model, advisor and permissions.
+- **Autonomy levels**: choose what agents may do without asking: ask for everything (default), safe read-only, your own rules or full auto. Questions, plan approvals and leaving the sandbox always need you.
+- **Fix, review and test with an agent**: send editor diagnostics to an agent, or ask for a review or tests from the editor, explorer and Git views.
+- **Voice** (`Ctrl+Shift+M`): each agent's own voice mode where it has one, and dictation in any terminal and in the composer; named environment profiles, and Claude defaults for model, advisor and permissions.
 - **Claude and Antigravity costs and usage**: on a subscription, the share used of the 5-hour and weekly windows and when each resets (for Claude and per model group in Antigravity `agy`); on the API (Anthropic, Microsoft Foundry, Bedrock, Vertex, or Antigravity with an API key), the cost per tab, day, 7 and 30 days, plus tokens and context usage. Shown in the tab status bar and in a "Costs and usage" screen with session history and CSV export.
 
 <img src="docs/images/readme/agent-timeline.png" alt="Timeline of the same run, with one bar per tool and the subagent's steps nested under it" width="100%">
@@ -218,6 +220,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - Native editor in the same tab bar: syntax highlighting, line numbers, dirty state, find and replace (`Ctrl+F`, with a collapsible replace row, case sensitivity, Replace / Replace all with match count, and single-step `Ctrl+Z` undo), smart Markdown link paste (`Ctrl+V` with a URL over a single-line selection in `.md`/`.markdown` files creates `[text](url)` with one-step `Ctrl+Z` undo; `Ctrl+Shift+V` pastes plain text), on-demand Git Blame (`Ctrl+K` > "Alternar Git Blame", off by default; displays cursor-line author, relative age, short hash, and commit summary in the editor header with click-to-copy full hash), fuzzy open (`Ctrl+P`), file picker (`Ctrl+O`), Markdown/JSON/CSV previews, vector SVG preview (live buffer, zoom controls, light/dark backdrop), image viewer, read-only PDF preview with on-demand page rendering and zoom, and LSP diagnostics (`rust-analyzer`, `typescript-language-server`, `pyright`/`pylsp`, `gopls`) when the server is installed; the first time in a folder Orbit asks before starting it (Trust / Not now, saved in `lsp_trusted_folders` and valid for subfolders). Typing and find stay responsive in large files.
 - Open in VS Code or Cursor: the palette has "Abrir pasta no VS Code" / "Abrir pasta no Cursor" for the current folder, the file submenu (`Tab` on a file in `Ctrl+K`) opens the file at its line, and the Files panel footer opens the selected item in the first one installed. Orbit uses the editor's `code` / `cursor` command when it finds it, and the `vscode://` / `cursor://` address otherwise.
 - `Ctrl+click` on `path:line[:col]` in terminal output opens the file at that line.
+- SSH connections (Settings > Terminal) connect in one click, never store passwords and can turn on command blocks on the remote shell, per host or for all of them.
 
 </details>
 
