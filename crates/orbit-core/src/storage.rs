@@ -1026,6 +1026,12 @@ pub struct PersistedWorkspace {
     /// Vaults mapped to this project as AI reference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_vaults: Vec<PathBuf>,
+    /// Perfil de ambiente escolhido para este projeto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_profile: Option<String>,
+    /// Ícone do projeto, como em [`crate::Workspace::icon`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl Default for PersistedWorkspace {
@@ -1040,6 +1046,8 @@ impl Default for PersistedWorkspace {
             azure_devops: AzureDevOpsConfig::default(),
             last_opened_at: None,
             linked_vaults: Vec::new(),
+            env_profile: None,
+            icon: None,
         }
     }
 }
@@ -2354,6 +2362,8 @@ theme = "dark"
                     },
                     last_opened_at: None,
                     linked_vaults: Vec::new(),
+                    env_profile: None,
+                    icon: None,
                 },
                 PersistedWorkspace {
                     id: ws2_id,
@@ -2384,6 +2394,8 @@ theme = "dark"
                     azure_devops: AzureDevOpsConfig::default(),
                     last_opened_at: None,
                     linked_vaults: Vec::new(),
+                    env_profile: None,
+                    icon: None,
                 },
             ],
         };
@@ -2594,6 +2606,8 @@ theme = "dark"
                 azure_devops: AzureDevOpsConfig::default(),
                 last_opened_at: None,
                 linked_vaults: Vec::new(),
+                env_profile: None,
+                icon: None,
             }],
         };
 
