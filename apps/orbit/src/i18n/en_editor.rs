@@ -318,4 +318,66 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Juntar as duas",
         "Merge both",
     ),
+    (
+        "Corrigir diagnósticos do arquivo com agente",
+        "Fix file diagnostics with agent",
+    ),
+    (
+        "Revisar arquivo atual com agente",
+        "Review current file with agent",
+    ),
+    (
+        "Gerar testes para o arquivo atual",
+        "Generate tests for current file",
+    ),
+    (
+        "Revisar mudanças Git com agente",
+        "Review Git changes with agent",
+    ),
+    (
+        "Gerar testes para o diff Git",
+        "Generate tests for Git diff",
+    ),
+    ("Revisar arquivo com agente", "Review file with agent"),
+    (
+        "Gerar testes para este arquivo",
+        "Generate tests for this file",
+    ),
+    ("Gerar testes", "Generate tests"),
+    (
+        "Revisar mudanças do escopo atual com agente",
+        "Review changes in current scope with agent",
+    ),
+    (
+        "Gerar testes para o diff atual com agente",
+        "Generate tests for current diff with agent",
+    ),
+    ("Aviso", "Warning"),
+    ("Informação", "Info"),
+    ("Dica", "Hint"),
+    (
+        "Corrija os diagnósticos de LSP em `{path}` preservando o comportamento esperado e valide com os checks/testes do projeto:",
+        "Fix the LSP diagnostics in `{path}` while preserving expected behavior and validate with the project's checks/tests:",
+    ),
+    (
+        "... e mais {n} diagnósticos no mesmo arquivo.",
+        "... and {n} more diagnostics in the same file.",
+    ),
+    (
+        "Revise as mudanças Git no escopo \"{scope}\". Foque em bugs reais, regressões, segurança e edge cases, apontando arquivo e linha:",
+        "Review the Git changes in scope \"{scope}\". Focus on real bugs, regressions, security, and edge cases, citing file and line:",
+    ),
+    ("... e mais {n} arquivos.", "... and {n} more files."),
+    (
+        "Gere testes automatizados cobrindo o diff Git no escopo \"{scope}\", seguindo os padrões de teste existentes no projeto e executando-os ao final:",
+        "Generate automated tests covering the Git diff in scope \"{scope}\", following the project's existing test patterns and running them at the end:",
+    ),
+    (
+        "Revise o arquivo `{path}` focando em bugs, segurança, edge cases e clareza, citando as linhas relevantes.",
+        "Review `{path}` focusing on bugs, security, edge cases, and clarity, citing relevant lines.",
+    ),
+    (
+        "Gere testes automatizados para o arquivo `{path}` cobrindo casos principais e edge cases, seguindo os padrões do projeto e rodando os testes ao final.",
+        "Generate automated tests for `{path}` covering main cases and edge cases, following the project's patterns and running the tests at the end.",
+    ),
 ];

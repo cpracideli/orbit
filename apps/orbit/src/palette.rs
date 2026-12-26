@@ -77,6 +77,11 @@ pub enum Command {
     AiExplainShell,
     AnalyzeBlockOutput,
     AiGenerateShell,
+    LspFixDiagnostics,
+    ReviewFileWithAgent,
+    GenerateTestsForFile,
+    ReviewGitChangesWithAgent,
+    GenerateTestsForGitDiff,
     ClearTerminal,
     SendInterrupt,
     ToggleBroadcastInput,
@@ -169,11 +174,13 @@ pub enum FileAction {
     CopyAbsolutePath,
     RevealInExplorer,
     InsertMention,
+    ReviewWithAgent,
+    GenerateTests,
     OpenDiff,
 }
 
 impl FileAction {
-    pub const ALL: [FileAction; 8] = [
+    pub const ALL: [FileAction; 10] = [
         FileAction::OpenInEditor,
         FileAction::OpenInVsCode,
         FileAction::OpenInCursor,
@@ -181,6 +188,8 @@ impl FileAction {
         FileAction::CopyAbsolutePath,
         FileAction::RevealInExplorer,
         FileAction::InsertMention,
+        FileAction::ReviewWithAgent,
+        FileAction::GenerateTests,
         FileAction::OpenDiff,
     ];
 
@@ -193,6 +202,8 @@ impl FileAction {
             Self::CopyAbsolutePath => "Copiar caminho absoluto",
             Self::RevealInExplorer => "Revelar no explorador",
             Self::InsertMention => "Inserir @caminho no compositor do agente",
+            Self::ReviewWithAgent => "Revisar arquivo com agente",
+            Self::GenerateTests => "Gerar testes para este arquivo",
             Self::OpenDiff => "Abrir diff no painel Git",
         }
     }
@@ -206,6 +217,8 @@ impl FileAction {
             Self::CopyAbsolutePath => "copy absolute full path copiar completo",
             Self::RevealInExplorer => "reveal show explorer arvore files mostrar",
             Self::InsertMention => "mention agent composer agente citar",
+            Self::ReviewWithAgent => "review code agent revisar arquivo agente bug",
+            Self::GenerateTests => "generate tests unit test agent gerar testes arquivo agente",
             Self::OpenDiff => "diff git changes alteracoes mudancas",
         }
     }
@@ -688,6 +701,41 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Blocks",
         shortcut: None,
         keywords: "gerar comando ia ai texto natural generate command claude gemini",
+    },
+    StaticCommand {
+        command: Command::LspFixDiagnostics,
+        title: "Corrigir diagnósticos do arquivo com agente",
+        category: "Editor",
+        shortcut: None,
+        keywords: "lsp diagnosticos erros avisos corrigir agente fix diagnostics problems",
+    },
+    StaticCommand {
+        command: Command::ReviewFileWithAgent,
+        title: "Revisar arquivo atual com agente",
+        category: "Editor",
+        shortcut: None,
+        keywords: "revisar arquivo editor agente review current file code bug",
+    },
+    StaticCommand {
+        command: Command::GenerateTestsForFile,
+        title: "Gerar testes para o arquivo atual",
+        category: "Editor",
+        shortcut: None,
+        keywords: "gerar testes arquivo editor agente generate tests current file unit",
+    },
+    StaticCommand {
+        command: Command::ReviewGitChangesWithAgent,
+        title: "Revisar mudanças Git com agente",
+        category: "Git",
+        shortcut: None,
+        keywords: "git revisar mudancas diff agente review changes code",
+    },
+    StaticCommand {
+        command: Command::GenerateTestsForGitDiff,
+        title: "Gerar testes para o diff Git",
+        category: "Git",
+        shortcut: None,
+        keywords: "git gerar testes diff agente generate tests changes",
     },
     StaticCommand {
         command: Command::RerunBlock,
@@ -2645,14 +2693,18 @@ mod tests {
             .iter()
             .map(|d| d.title.to_string())
             .collect();
-        assert_eq!(titles.len(), 7, "sem alteração Git não oferece diff");
+        assert_eq!(
+            titles.len(),
+            FileAction::ALL.len() - 1,
+            "sem alteração Git não oferece diff"
+        );
         assert!(!titles.contains(&"Abrir diff no painel Git".to_string()));
 
         // O status Git de outro arquivo não muda nada; o do arquivo libera o diff.
         palette.set_file_action_changed(Path::new("/ws/outro.rs"), true);
-        assert_eq!(palette.filtered_commands().len(), 7);
+        assert_eq!(palette.filtered_commands().len(), FileAction::ALL.len() - 1);
         palette.set_file_action_changed(&file, true);
-        assert_eq!(palette.filtered_commands().len(), 8);
+        assert_eq!(palette.filtered_commands().len(), FileAction::ALL.len());
 
         palette.set_query("rel".into());
         assert_eq!(
@@ -2707,16 +2759,7 @@ mod tests {
                 cmd.title
             );
         }
-        for action in [
-            FileAction::OpenInEditor,
-            FileAction::OpenInVsCode,
-            FileAction::OpenInCursor,
-            FileAction::CopyRelativePath,
-            FileAction::CopyAbsolutePath,
-            FileAction::RevealInExplorer,
-            FileAction::InsertMention,
-            FileAction::OpenDiff,
-        ] {
+        for action in FileAction::ALL {
             assert!(
                 crate::i18n::has_english(action.title()),
                 "{:?}",

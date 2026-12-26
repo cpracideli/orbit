@@ -677,6 +677,10 @@ pub enum Msg {
     ToggleLine(usize, usize),
     /// Comentarios nas linhas do diff; tratado pelo app, que conhece os agentes.
     Comment(crate::diff_comments::Msg),
+    /// Envia as alterações locais para o agente revisar; tratado pelo app.
+    ReviewChangesWithAgent,
+    /// Pede ao agente para gerar testes para as alterações locais; tratado pelo app.
+    GenerateTestsForDiff,
     ClearLines,
     Summary(String),
     Description(text_editor::Action),
@@ -2431,7 +2435,10 @@ impl GitView {
                 self.notice = None;
                 Task::none()
             }
-            Msg::OpenTerminal(_) | Msg::Comment(_) => Task::none(),
+            Msg::OpenTerminal(_)
+            | Msg::Comment(_)
+            | Msg::ReviewChangesWithAgent
+            | Msg::GenerateTestsForDiff => Task::none(),
         }
     }
 
@@ -2480,6 +2487,16 @@ impl GitView {
     /// Quantos arquivos tem alteracoes locais (badge da barra lateral e do menu).
     pub fn change_count(&self) -> usize {
         self.status.as_ref().map_or(0, |s| s.entries.len())
+    }
+
+    /// Resumo das alterações locais da área de Git (raiz, rótulo do escopo e caminhos).
+    pub fn changes_summary(&self) -> Option<(PathBuf, String, Vec<String>)> {
+        let root = self.root.clone()?;
+        let status = self.status.as_ref()?;
+        let mut files: Vec<String> = status.entries.iter().map(|e| e.path.clone()).collect();
+        files.sort();
+        files.dedup();
+        Some((root, tr("Alterações").to_string(), files))
     }
 }
 
@@ -2731,5 +2748,19 @@ mod tests {
         view.refs.head_oid = Some("abc".into());
         assert!(view.can_commit());
         assert_eq!(view.commit_message(), "Corrige");
+    }
+
+    #[test]
+    fn changes_summary_returns_root_and_sorted_deduped_paths() {
+        let mut view = GitView::default();
+        assert!(view.changes_summary().is_none());
+        view.root = Some(PathBuf::from("/repo"));
+        view.status = Some(orbit_core::git::parse_status_v2(
+            b"# branch.head main\x001 MM N... 100644 100644 100644 aaa bbb src/z.rs\x00? src/a.rs\x00",
+        ));
+        let (root, scope, files) = view.changes_summary().unwrap();
+        assert_eq!(root, PathBuf::from("/repo"));
+        assert!(!scope.is_empty());
+        assert_eq!(files, vec!["src/a.rs".to_string(), "src/z.rs".to_string()]);
     }
 }

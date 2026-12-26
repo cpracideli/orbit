@@ -73,6 +73,11 @@ pub fn on_remote_tab(command: &Command) -> OnRemoteTab {
         | Command::AiExplainShell
         | Command::AnalyzeBlockOutput
         | Command::AiGenerateShell
+        | Command::LspFixDiagnostics
+        | Command::ReviewFileWithAgent
+        | Command::GenerateTestsForFile
+        | Command::ReviewGitChangesWithAgent
+        | Command::GenerateTestsForGitDiff
         | Command::ClearTerminal
         | Command::ToggleBroadcastInput
         | Command::RenameTab
