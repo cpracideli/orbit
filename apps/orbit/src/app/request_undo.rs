@@ -162,18 +162,27 @@ impl Worker {
         let sources = Sources {
             codex: orbit_core::codex_usage::codex_home(),
             gemini: agent_conversations::gemini_dir(),
+            qwen: agent_conversations::qwen_home(),
             ..Sources::default()
         };
+        self.read_conversation_in(&sources, id)
+    }
+
+    fn read_conversation_in(&self, sources: &Sources, id: Option<String>) -> (Asked, bool) {
         let Some(file) =
-            id.and_then(|id| agent_conversations::conversation_file(&sources, self.kind, &id))
+            id.and_then(|id| agent_conversations::conversation_file(sources, self.kind, &id))
         else {
             return (Asked::Unknown, false);
         };
         let written = std::fs::metadata(&file)
             .and_then(|m| m.modified())
-            .map(DateTime::<Utc>::from);
+            .map(DateTime::<Utc>::from)
+            .ok();
+        let active_file = self.began_at.is_some_and(|began| {
+            written.is_some_and(|at| (began - at).num_milliseconds() <= CLOCK_SLACK_MS)
+        });
         let worked = self.finished_at.is_some_and(|last| {
-            written.is_ok_and(|at| (at - last).num_milliseconds() > WORKED_AFTER_MS)
+            written.is_some_and(|at| (at - last).num_milliseconds() > WORKED_AFTER_MS)
         });
         let asked = match agent_conversations::latest_prompt(self.kind, &file) {
             Some((_, at))
@@ -181,7 +190,11 @@ impl Worker {
                     .began_at
                     .is_some_and(|began| (began - at).num_milliseconds() > CLOCK_SLACK_MS) =>
             {
-                Asked::Same
+                if active_file {
+                    Asked::Same
+                } else {
+                    Asked::Unknown
+                }
             }
             Some((text, _)) => Asked::New(text),
             None => Asked::Unknown,
@@ -241,7 +254,9 @@ impl OrbitApp {
 
     /// O agente da aba parou. `more`: ele mesmo avisou, então o que mudou até aqui é dele.
     pub(super) fn request_finished(&self, sid: SessionId, more: bool) {
-        let conversation = self.session_ref(sid).and_then(|s| s.conversation.clone());
+        let conversation = self
+            .session_ref(sid)
+            .and_then(|s| self.session_conversation(s));
         self.request_undo
             .send(sid, Job::Finish { conversation, more });
     }
@@ -410,6 +425,65 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].record.title.as_deref(), Some("crie um arquivo"));
         assert_eq!((list[0].files, list[0].record.after.is_some()), (1, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qwen_worker_reads_latest_prompt_from_conversation_file() {
+        let dir = std::env::temp_dir().join(format!("orbit-undo-qwen-{}", uuid::Uuid::new_v4()));
+        let sid = SessionId::new_v4();
+        let chats = dir
+            .join("qwen")
+            .join("projects")
+            .join("-work")
+            .join("chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        let now = Utc::now();
+        let line = serde_json::json!({
+            "sessionId": sid.to_string(),
+            "type": "user",
+            "cwd": "/work",
+            "timestamp": now.to_rfc3339(),
+            "message": {"role": "user", "parts": [{"text": "refatore o modulo"}]}
+        });
+        std::fs::write(chats.join(format!("{sid}.jsonl")), format!("{line}\n")).unwrap();
+        let worker = Worker {
+            base: dir.join("fotos"),
+            cwd: dir.clone(),
+            sid,
+            kind: AgentKind::Qwen,
+            repo: None,
+            began_at: Some(now - chrono::Duration::seconds(1)),
+            finished_at: None,
+        };
+        let sources = Sources {
+            qwen: Some(dir.join("qwen")),
+            ..Sources::default()
+        };
+        let (asked, worked) = worker.read_conversation_in(&sources, Some(sid.to_string()));
+        assert!(!worked);
+        assert!(matches!(asked, Asked::New(ref text) if text == "refatore o modulo"));
+
+        // Conversa antiga e parada (ex.: após /clear ou /new no Qwen): não funde como `Same`.
+        let old_time = now - chrono::Duration::seconds(60);
+        let old_line = serde_json::json!({
+            "sessionId": sid.to_string(),
+            "type": "user",
+            "cwd": "/work",
+            "timestamp": old_time.to_rfc3339(),
+            "message": {"role": "user", "parts": [{"text": "pedido velho"}]}
+        });
+        let path = chats.join(format!("{sid}.jsonl"));
+        std::fs::write(&path, format!("{old_line}\n")).unwrap();
+        let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stale)
+            .unwrap();
+        let (asked_stale, _) = worker.read_conversation_in(&sources, Some(sid.to_string()));
+        assert!(matches!(asked_stale, Asked::Unknown));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

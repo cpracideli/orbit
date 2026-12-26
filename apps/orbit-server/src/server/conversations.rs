@@ -32,7 +32,7 @@ impl ServerSession {
     /// Conversa da CLI nesta sessao, se o servidor sabe.
     fn cli_conversation(&self) -> Option<(AgentKind, String)> {
         let kind = self.agent_kind?;
-        let own = (kind == AgentKind::Claude).then(|| self.id.to_string());
+        let own = agent_resume::takes_tab_id(kind).then(|| self.id.to_string());
         Some((kind, self.conversation.clone().or(own)?))
     }
 }

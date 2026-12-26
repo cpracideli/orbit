@@ -77,9 +77,12 @@ impl OrbitApp {
     }
 
     /// Id da conversa da CLI na aba, se o Orbit sabe.
-    fn session_conversation(&self, session: &Session) -> Option<String> {
+    pub(super) fn session_conversation(&self, session: &Session) -> Option<String> {
         session.conversation.clone().or_else(|| {
-            (session.agent_kind == Some(AgentKind::Claude)).then(|| session.id.to_string())
+            session
+                .agent_kind
+                .is_some_and(orbit_core::agent_resume::takes_tab_id)
+                .then(|| session.id.to_string())
         })
     }
 

@@ -20,7 +20,7 @@ Project folders are read from the open folder up to the repository root, as the 
 | Gemini CLI | `.agents/skills`, `.gemini/skills`, `.gemini/agents`, `.gemini/commands`, `GEMINI.md`, `.gemini/settings.json` | `~/.agents/skills` and the same in `~/.gemini` |
 | Antigravity | `.agents/skills`, `.agents/agents`, `.agents/rules`, `AGENTS.md`, `GEMINI.md`, `.agents/mcp_config.json`, `.agents/hooks.json` | `~/.agents/skills`, `~/.gemini/skills`, `~/.gemini/antigravity-cli/skills`, `~/.gemini/config`, `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md` |
 
-GitHub Copilot and OpenCode are not read by this screen yet.
+GitHub Copilot, OpenCode and Qwen Code are not read by this screen yet.
 
 Claude Code is also shown as a reader of `AGENTS.md` when the project has no `CLAUDE.md`. When Claude Code has the same name in both levels, the screen marks the one it leaves out: the user skill wins over the project one, and the project agent wins over the user one.
 

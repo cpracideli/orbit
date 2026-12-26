@@ -23,6 +23,7 @@ pub enum AgentKind {
     Agy,
     Copilot,
     OpenCode,
+    Qwen,
 }
 
 fn is_env_assignment(word: &str) -> bool {
@@ -40,6 +41,7 @@ impl AgentKind {
         AgentKind::Agy,
         AgentKind::Copilot,
         AgentKind::OpenCode,
+        AgentKind::Qwen,
     ];
 
     /// Stable lowercase identifier.
@@ -51,6 +53,7 @@ impl AgentKind {
             Self::Agy => "agy",
             Self::Copilot => "copilot",
             Self::OpenCode => "opencode",
+            Self::Qwen => "qwen",
         }
     }
 
@@ -63,6 +66,7 @@ impl AgentKind {
             Self::Agy => "Antigravity (agy)",
             Self::Copilot => "GitHub Copilot CLI",
             Self::OpenCode => "OpenCode",
+            Self::Qwen => "Qwen Code",
         }
     }
 
@@ -103,6 +107,7 @@ impl AgentKind {
             "agy" => Some(Self::Agy),
             "copilot" => Some(Self::Copilot),
             "opencode" => Some(Self::OpenCode),
+            "qwen" => Some(Self::Qwen),
             _ => None,
         }
     }
@@ -1060,6 +1065,10 @@ mod tests {
         assert_eq!(
             AgentKind::from_command_line("/home/ana/.opencode/bin/opencode"),
             Some(AgentKind::OpenCode)
+        );
+        assert_eq!(
+            AgentKind::from_command_line("qwen --resume 1234"),
+            Some(AgentKind::Qwen)
         );
         assert_eq!(AgentKind::from_command_line("git commit"), None);
         assert_eq!(AgentKind::from_command_line("cat claude.md"), None);

@@ -10,6 +10,9 @@
 //! - **Antigravity**: o arquivo da conversa não é um formato público. O Orbit guarda o que a linha
 //!   de status informa (id, título e pasta) em `<config>/agent-conversations.json`, então só
 //!   conhece as conversas que passaram por ele.
+//! - **GitHub Copilot**: `~/.copilot/session-state/<id>/events.jsonl` (ou `$COPILOT_HOME`).
+//! - **Qwen Code**: `~/.qwen/projects/<projeto>/chats/<id>.jsonl` (ou `$QWEN_RUNTIME_DIR` /
+//!   `$QWEN_HOME`), pulando sidecars `*.ledger.jsonl`.
 //!
 //! Tudo aqui é só leitura dos arquivos das CLIs. Linhas que não se entende são puladas, porque os
 //! formatos mudam entre versões.
@@ -77,6 +80,8 @@ pub struct Sources {
     pub agy: Option<PathBuf>,
     /// `~/.copilot`.
     pub copilot: Option<PathBuf>,
+    /// `~/.qwen`.
+    pub qwen: Option<PathBuf>,
     /// Pasta de configuração do Orbit, com as conversas vistas do Antigravity.
     pub orbit: Option<PathBuf>,
     /// Pastas abertas no Orbit, para reconhecer as do Gemini antigo, que grava só o SHA-256.
@@ -92,6 +97,7 @@ impl Sources {
             gemini: gemini_dir(),
             agy: crate::agent_costs::agy_config_dir(),
             copilot: copilot_home(),
+            qwen: qwen_home(),
             orbit: Some(orbit_config.to_path_buf()),
             folders,
         }
@@ -118,6 +124,15 @@ pub fn copilot_home() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().join(".copilot")))
+}
+
+/// Pasta do Qwen Code CLI: `QWEN_RUNTIME_DIR`, `QWEN_HOME`, ou `.qwen` na pasta do usuário.
+pub fn qwen_home() -> Option<PathBuf> {
+    std::env::var_os("QWEN_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("QWEN_HOME").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+        .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().join(".qwen")))
 }
 
 /// O id vai para a linha de comando da CLI: só letras, números, `-` e `_`, sem começar por `-`.
@@ -147,6 +162,9 @@ pub fn list(sources: &Sources) -> Vec<Conversation> {
     }
     if let Some(dir) = &sources.copilot {
         all.extend(list_copilot(dir));
+    }
+    if let Some(dir) = &sources.qwen {
+        all.extend(list_qwen(dir));
     }
     all.retain(|c| valid_id(&c.id) && !c.title.is_empty());
     all.sort_by_key(|c| std::cmp::Reverse(c.updated));
@@ -780,16 +798,18 @@ pub fn conversation_file(sources: &Sources, agent: AgentKind, id: &str) -> Optio
         AgentKind::Codex => find_codex_file(sources.codex.as_deref()?, id),
         AgentKind::Gemini => find_gemini_file(sources.gemini.as_deref()?, id),
         AgentKind::Copilot => find_copilot_file(sources.copilot.as_deref()?, id),
+        AgentKind::Qwen => find_qwen_file(sources.qwen.as_deref()?, id),
         AgentKind::Claude | AgentKind::Agy | AgentKind::OpenCode => None,
     }
 }
 
-/// O pedido mais recente de uma conversa do Codex ou do Gemini e quando ele foi feito.
+/// O pedido mais recente de uma conversa do Codex, Gemini, Copilot ou Qwen e quando ele foi feito.
 pub fn latest_prompt(agent: AgentKind, file: &Path) -> Option<(String, DateTime<Utc>)> {
     let (values, prompt): (_, fn(&Value) -> Option<String>) = match agent {
         AgentKind::Codex => (tail_values(file), codex_prompt),
         AgentKind::Gemini => (gemini_values(file, true), gemini_prompt),
         AgentKind::Copilot => (tail_values(file), copilot_prompt),
+        AgentKind::Qwen => (tail_values(file), qwen_prompt),
         AgentKind::Claude | AgentKind::Agy | AgentKind::OpenCode => return None,
     };
     values.iter().find_map(|line| {
@@ -918,6 +938,150 @@ fn read_copilot(path: PathBuf, updated: DateTime<Utc>) -> Option<Conversation> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Qwen Code
+// ---------------------------------------------------------------------------------------------
+
+/// Arquivos de sessão do Qwen Code: `projects/<projeto>/chats/<id>.jsonl` (ignora `*.ledger.jsonl`).
+fn qwen_chat_files(home: &Path) -> Vec<PathBuf> {
+    read_dirs(&home.join("projects"))
+        .into_iter()
+        .flat_map(|project| read_files(&project.join("chats")))
+        .filter(|path| {
+            path.extension().is_some_and(|e| e == "jsonl")
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| !n.ends_with(".ledger.jsonl"))
+        })
+        .collect()
+}
+
+pub(crate) fn find_qwen_file(home: &Path, id: &str) -> Option<PathBuf> {
+    if !valid_id(id) {
+        return None;
+    }
+    let name = format!("{id}.jsonl");
+    read_dirs(&home.join("projects"))
+        .into_iter()
+        .map(|project| project.join("chats").join(&name))
+        .find(|file| file.is_file())
+}
+
+/// Texto de um `ChatRecord.message` (`{ parts: [{ text, thought? }] }` ou `content`),
+/// preferindo `systemPayload.displayText` quando o Qwen salvou o texto limpo sem contexto extra.
+pub(crate) fn qwen_message_text(line: &Value) -> Option<String> {
+    if let Some(display) = line
+        .get("systemPayload")
+        .and_then(|p| text_field(p, "displayText"))
+    {
+        return Some(display.to_string());
+    }
+    let msg = line.get("message")?;
+    if let Some(parts) = msg.get("parts").and_then(Value::as_array) {
+        let texts: Vec<&str> = parts
+            .iter()
+            .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect();
+        if !texts.is_empty() {
+            return Some(texts.join("\n"));
+        }
+    }
+    msg.get("content").and_then(content_text)
+}
+
+/// `true` quando a linha `user` do Qwen é um pedido da pessoa (direto ou enviado no meio do turno).
+pub(crate) fn is_qwen_user_record(line: &Value) -> bool {
+    if text_field(line, "type") != Some("user") {
+        return false;
+    }
+    match line.get("subtype") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(sub)) => sub == "mid_turn_user_message",
+        _ => false,
+    }
+}
+
+fn qwen_prompt(line: &Value) -> Option<String> {
+    if !is_qwen_user_record(line) {
+        return None;
+    }
+    as_prompt(&qwen_message_text(line)?)
+}
+
+/// Nome da conversa do Qwen Code (`subtype: "custom_title"`): manual vence o gerado automaticamente.
+fn qwen_title(lines: &[Value]) -> Option<String> {
+    let mut auto = None;
+    for line in lines {
+        if text_field(line, "type") != Some("system")
+            || text_field(line, "subtype") != Some("custom_title")
+        {
+            continue;
+        }
+        let Some(payload) = line.get("systemPayload") else {
+            continue;
+        };
+        let Some(title) = text_field(payload, "customTitle") else {
+            continue;
+        };
+        if text_field(payload, "titleSource") == Some("auto") {
+            auto.get_or_insert_with(|| title.to_string());
+        } else {
+            return Some(title.to_string());
+        }
+    }
+    auto
+}
+
+fn list_qwen(home: &Path) -> Vec<Conversation> {
+    newest(qwen_chat_files(home))
+        .into_iter()
+        .filter_map(|(path, updated)| read_qwen(path, updated))
+        .collect()
+}
+
+fn read_qwen(path: PathBuf, updated: DateTime<Utc>) -> Option<Conversation> {
+    let fallback_id = path.file_stem()?.to_str()?.to_string();
+    let (mut id, mut cwd, mut branch, mut first) = (None, None, None, None);
+    let mut is_subagent = false;
+    visit_head(&path, |line| {
+        if text_field(line, "subtype") == Some("parent_session") {
+            is_subagent = true;
+            return false;
+        }
+        if id.is_none() {
+            id = text_field(line, "sessionId").map(str::to_string);
+        }
+        if cwd.is_none() {
+            cwd = text_field(line, "cwd").map(PathBuf::from);
+        }
+        if branch.is_none() {
+            branch = text_field(line, "gitBranch").map(str::to_string);
+        }
+        if first.is_none() {
+            first = qwen_prompt(line);
+        }
+        first.is_none() || cwd.is_none()
+    });
+    if is_subagent || first.is_none() {
+        return None;
+    }
+    let tail = tail_values(&path);
+    let last = tail.iter().find_map(qwen_prompt);
+    let (title, last_prompt) = display_names(qwen_title(&tail), first, last)?;
+    Some(Conversation {
+        agent: AgentKind::Qwen,
+        id: id.unwrap_or(fallback_id),
+        cwd: cwd?,
+        title,
+        last_prompt,
+        branch,
+        updated,
+        file: Some(path),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
 // Existe? / busca no texto
 // ---------------------------------------------------------------------------------------------
 
@@ -945,6 +1109,10 @@ pub fn exists(sources: &Sources, agent: AgentKind, id: &str) -> bool {
             .copilot
             .as_deref()
             .is_some_and(|dir| find_copilot_file(dir, id).is_some()),
+        AgentKind::Qwen => sources
+            .qwen
+            .as_deref()
+            .is_some_and(|dir| find_qwen_file(dir, id).is_some()),
         // O histórico é um banco SQLite, que o Orbit não lê; quem abre a aba pergunta à
         // CLI, em [`crate::opencode_hooks::can_resume`].
         AgentKind::OpenCode => true,
@@ -976,6 +1144,13 @@ fn spoken(agent: AgentKind, line: &Value) -> Option<String> {
             matches!(kind, "user.message" | "assistant.message")
                 .then(|| content_text(line.get("data")?.get("content")?))
                 .flatten()
+        }
+        AgentKind::Qwen => {
+            if is_qwen_user_record(line) || text_field(line, "type") == Some("assistant") {
+                qwen_message_text(line)
+            } else {
+                None
+            }
         }
         AgentKind::Agy | AgentKind::OpenCode => None,
     }

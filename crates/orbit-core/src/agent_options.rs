@@ -61,7 +61,10 @@ pub fn supports_model(kind: AgentKind) -> bool {
 
 /// Whether the CLI takes a reasoning effort flag.
 pub fn supports_effort(kind: AgentKind) -> bool {
-    !matches!(kind, AgentKind::Gemini | AgentKind::OpenCode)
+    !matches!(
+        kind,
+        AgentKind::Gemini | AgentKind::OpenCode | AgentKind::Qwen
+    )
 }
 
 /// Model names offered for `kind`, from the orchestrator's catalog.
@@ -110,7 +113,7 @@ pub fn option_args(kind: AgentKind, options: &AgentRunOptions) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(model) = options.model {
         let flag = match kind {
-            AgentKind::Claude | AgentKind::Copilot => "--model",
+            AgentKind::Claude | AgentKind::Copilot | AgentKind::Qwen => "--model",
             _ => "-m",
         };
         args.extend([flag.to_string(), model]);
@@ -289,6 +292,14 @@ mod tests {
             option_args(AgentKind::Copilot, &opts(Some("auto"), Some("low"))),
             ["--model", "auto", "--reasoning-effort", "low"]
         );
+        assert_eq!(
+            option_args(
+                AgentKind::Qwen,
+                &opts(Some("qwen3-coder-plus"), Some("high"))
+            ),
+            ["--model", "qwen3-coder-plus"]
+        );
+        assert!(!supports_effort(AgentKind::Qwen));
         assert!(option_args(AgentKind::OpenCode, &both).is_empty());
         assert!(option_args(AgentKind::Claude, &AgentRunOptions::default()).is_empty());
     }

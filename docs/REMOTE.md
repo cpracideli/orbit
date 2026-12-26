@@ -308,7 +308,10 @@ responde com `approval_decision`, dentro do canal cifrado.
 **Limites.**
 
 - Só para abas do Claude Code abertas pelo Orbit, da versão 2.1.80 em diante. Codex,
-  Gemini e Antigravity continuam com o aviso de que esperam você, sem o conteúdo do pedido.
+  Gemini, Antigravity e Qwen Code continuam com o aviso de que esperam você, sem o conteúdo do
+  pedido (o Qwen Code suporta hooks em `settings.json`, mas não aceita hooks temporários por aba
+  via linha de comando sem alterar a configuração do usuário, por isso o estado dele segue lido
+  pela tela).
 - O GitHub Copilot CLI (1.0.51 em diante) avisa quando começa, quando abre um pedido de
   permissão ou uma pergunta e quando termina, mas a resposta é só no terminal da aba. O Orbit
   carrega os avisos com `--plugin-dir`, de uma pasta por aba em `copilot-hooks`, ao lado do
@@ -491,10 +494,13 @@ Numa aba de agente, o celular mostra a conversa como mensagens: o que você pedi
 respondeu e, em uma linha, o que ele fez no meio ("Leu parser.rs · rodou cargo test (falhou)"; toque
 para ver cada passo). O seletor **Conversa | Terminal** troca de visão, e as teclas ficam nas duas.
 
-- **De onde vem:** do histórico que a própria CLI grava no computador (Claude Code, Codex e Gemini),
-  e só o da conversa que está naquela aba. Quando o Orbit não sabe qual é, ou ela ainda está vazia, o
-  celular mostra o terminal, sem o seletor. O Antigravity não publica o formato do histórico dele,
-  e o do GitHub Copilot e o do OpenCode o Orbit ainda não lê aqui: neles é sempre o terminal.
+- **De onde vem:** do histórico que a própria CLI grava no computador (Claude Code, Codex, Gemini
+  e Qwen Code), e só o da conversa que está naquela aba. Quando o Orbit não sabe qual é, ou ela
+  ainda está vazia, o celular mostra o terminal, sem o seletor. No Qwen Code, como o Orbit não
+  instala hooks na aba, trocar de conversa lá dentro (`/clear`, `/new`, `/reset`, `/resume`) não
+  atualiza o id seguido pela visão Conversa; abra a conversa nova pela lista de conversas antigas
+  ou use o terminal. O Antigravity não publica o formato do histórico dele, e o do GitHub Copilot e
+  o do OpenCode o Orbit ainda não lê aqui: neles é sempre o terminal.
 - **Permissões, perguntas e planos** da aba aparecem acima das teclas, com as respostas que o Orbit
   sabe dar ([Pedidos dos agentes](#pedidos-dos-agentes)). Não há "sempre permitir": essa regra só se
   cria no terminal. Os pedidos de outras abas continuam na folha de sempre. Se o agente pede

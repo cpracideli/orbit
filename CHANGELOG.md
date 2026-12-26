@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Qwen Code CLI (`qwen`)**: detecção automática, iniciador de agentes (`Ctrl+Shift+A`), paleta de comandos, modelo (`--model`), orquestrador headless (`-p`), retomada de sessão (`--session-id` / `--resume`), busca de conversas antigas (`~/.qwen/projects/*/chats/*.jsonl`), visão Conversa no celular, `orbit-server` e PWA mobile (ícone neutro).
+
+### Known Limitations
+- O Orbit não injeta hooks por aba no Qwen Code via linha de comando nem altera `~/.qwen/settings.json`; por isso o estado das abas segue lido pela tela (como Codex, Gemini e Antigravity), e trocar de conversa dentro de uma aba aberta (`/clear`, `/new`, `/reset`, `/resume`) não atualiza o id seguido ao reabrir ou na visão Conversa do celular. Custo/uso e Skills e agentes ainda não leem o Qwen Code.
+
 ## [0.98.0] - 2026-12-26
 
 ### Added

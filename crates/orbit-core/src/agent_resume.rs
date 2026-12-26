@@ -1,7 +1,7 @@
 //! Launch arguments that let an agent tab pick its conversation back up after Orbit restarts.
 //!
 //! Each agent tab already has a stable UUID ([`crate::SessionId`]) that survives restarts in
-//! the persisted session. Claude Code and GitHub Copilot accept a caller-chosen conversation id,
+//! the persisted session. Claude Code, GitHub Copilot and Qwen Code accept a caller-chosen conversation id,
 //! so Orbit hands them that UUID when the tab is created. The other CLIs pick their own id; Orbit finds it out
 //! while the tab runs and keeps it in [`crate::Session::conversation`]. The same field is set
 //! when Claude Code moves to another conversation (`/clear`, `/resume`) and when the user opens
@@ -14,6 +14,7 @@
 //! - Antigravity: `--conversation <id>`.
 //! - GitHub Copilot: `--resume <id>` (`--session-id <tab>` starts a new one).
 //! - OpenCode: `--session <id>`, checked first by [`crate::opencode_hooks::can_resume`].
+//! - Qwen Code: `--resume <id>` (`--session-id <tab>` starts a new one).
 
 use std::path::{Path, PathBuf};
 
@@ -48,6 +49,7 @@ pub fn launch_args(
         gemini: agent_conversations::gemini_dir(),
         agy: crate::agent_costs::agy_config_dir(),
         copilot: agent_conversations::copilot_home(),
+        qwen: agent_conversations::qwen_home(),
         ..Sources::default()
     };
     launch_args_in(kind, session_id, mode, conversation, sources)
@@ -82,14 +84,17 @@ fn launch_args_in(
 
 /// Whether a new conversation can be given the tab's UUID (`--session-id`).
 pub fn takes_tab_id(kind: AgentKind) -> bool {
-    matches!(kind, AgentKind::Claude | AgentKind::Copilot)
+    matches!(
+        kind,
+        AgentKind::Claude | AgentKind::Copilot | AgentKind::Qwen
+    )
 }
 
 /// Arguments that make the CLI continue the conversation `id`. They come first on the command
 /// line: for Codex, `resume` is a subcommand.
 pub fn resume_args(kind: AgentKind, id: &str) -> Vec<String> {
     let flag = match kind {
-        AgentKind::Claude | AgentKind::Gemini | AgentKind::Copilot => "--resume",
+        AgentKind::Claude | AgentKind::Gemini | AgentKind::Copilot | AgentKind::Qwen => "--resume",
         AgentKind::Codex => "resume",
         AgentKind::Agy => "--conversation",
         AgentKind::OpenCode => "--session",
@@ -269,6 +274,24 @@ mod tests {
         let session = home.join("session-state").join(TAB);
         std::fs::create_dir_all(&session).unwrap();
         std::fs::write(session.join("events.jsonl"), "{}\n").unwrap();
+        assert_eq!(run(LaunchMode::Restore), ["--resume", TAB]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn qwen_starts_with_the_tab_id_and_resumes_it_later() {
+        let tab = Uuid::parse_str(TAB).unwrap();
+        let home = temp_dir("qwen");
+        let sources = Sources {
+            qwen: Some(home.clone()),
+            ..Sources::default()
+        };
+        let run = |mode| launch_args_in(AgentKind::Qwen, tab, mode, None, || sources.clone());
+        assert_eq!(run(LaunchMode::New), ["--session-id", TAB]);
+        assert_eq!(run(LaunchMode::Restore), ["--session-id", TAB]);
+        let chats = home.join("projects").join("-tmp-demo").join("chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        std::fs::write(chats.join(format!("{TAB}.jsonl")), "{}\n").unwrap();
         assert_eq!(run(LaunchMode::Restore), ["--resume", TAB]);
         let _ = std::fs::remove_dir_all(&home);
     }
