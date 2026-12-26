@@ -553,7 +553,7 @@ pub fn view_section<'a>(
                 horizontal_space(),
                 toggler(agent.claude)
                     .label(tr("É o Claude Code"))
-                    .size(16)
+                    .size(18)
                     .text_size(11)
                     .on_toggle(move |on| Msg::CustomIsClaude(id.clone(), on)),
                 button(
