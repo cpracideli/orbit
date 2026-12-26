@@ -213,6 +213,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Diagnósticos enviados ao agente",
         "Diagnostics sent to agent",
     ),
+    (
+        "Diagnósticos enviados (há alterações não salvas no editor)",
+        "Diagnostics sent (there are unsaved changes in the editor)",
+    ),
     ("Revisão de arquivo enviada", "File review sent"),
     ("Pedido de testes enviado", "Test generation request sent"),
     (
@@ -235,8 +239,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "e.g. whisper-dictate --lang en (prints text to stdout)",
     ),
     (
-        "Abas do Claude Code, Codex e Antigravity continuam usando a voz nativa. O comando abaixo ativa o ditado em qualquer terminal, agente e no compositor (Ctrl+Shift+I), colando o texto sem enviar Enter. No Windows, se ficar vazio, usa Win+H.",
-        "Claude Code, Codex, and Antigravity tabs keep using native voice. The command below enables dictation in any terminal, agent, and the composer (Ctrl+Shift+I), pasting text without pressing Enter. On Windows, if left empty, Win+H is used.",
+        "Abas do Claude Code, Codex e Antigravity continuam usando a voz nativa. O comando abaixo ativa o ditado em qualquer terminal, agente e no compositor (Ctrl+Shift+I), colando o texto sem enviar Enter. O comando deve encerrar ao terminar a fala (ex.: detecção de silêncio); clicar de novo cancela. No Windows, se ficar vazio, usa Win+H.",
+        "Claude Code, Codex, and Antigravity tabs keep using native voice. The command below enables dictation in any terminal, agent, and the composer (Ctrl+Shift+I), pasting text without pressing Enter. The command should exit once speech ends (e.g. silence detection); clicking again cancels. On Windows, if left empty, Win+H is used.",
     ),
     (
         "Ditado por comando local: clique para gravar e inserir o texto no prompt sem enviar Enter. Clique de novo para cancelar. Ctrl+Shift+M",

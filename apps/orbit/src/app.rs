@@ -970,6 +970,10 @@ pub enum Message {
         agent_voice::DictationTarget,
         agent_voice::DictationOutcome,
     ),
+    /// Resultado de acionar o Voice Typing nativo do Windows (`Win+H`) em thread de fundo.
+    WindowsVoiceTypingDone(Result<(), String>),
+    /// Resultado assíncrono de `git status` para Revisar/Gerar testes pela paleta.
+    GitScopeResolvedForAgent(PathBuf, bool, Result<Vec<String>, String>),
     /// Rascunho do comando externo de ditado em Configurações > Terminal.
     VoiceDictationCommandInput(String),
     SaveVoiceDictationCommand,
@@ -1482,9 +1486,14 @@ pub struct OrbitApp {
     /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
     /// Espaço.
     voice_hold: Option<(SessionId, Arc<AtomicBool>)>,
-    /// Captura de ditado unificado em andamento (sequência, destino, sinal de cancelamento).
-    dictation_in_flight: Option<(u64, agent_voice::DictationTarget, Arc<AtomicBool>)>,
+    /// Captura de ditado unificado em andamento (sequência, destino, controle de processo).
+    dictation_in_flight: Option<(
+        u64,
+        agent_voice::DictationTarget,
+        Arc<agent_voice::DictationControl>,
+    )>,
     dictation_seq: u64,
+    voice_shortcut_gate: agent_voice::ShortcutRepeatGate,
     voice_dictation_draft: String,
     /// Última vez que o Orbit digitou `/voice hold` (evita repetir com o atalho segurado).
     voice_enable_sent: Option<Instant>,
@@ -2083,6 +2092,7 @@ impl OrbitApp {
             voice_hold: None,
             dictation_in_flight: None,
             dictation_seq: 0,
+            voice_shortcut_gate: agent_voice::ShortcutRepeatGate::default(),
             voice_dictation_draft,
             voice_enable_sent: None,
             agent_launched_at: HashMap::new(),
@@ -4605,6 +4615,9 @@ impl OrbitApp {
             }
             Message::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;
+                if !modifiers.control() || !modifiers.shift() {
+                    self.voice_shortcut_gate.reset();
+                }
                 // Ctrl solto antes de o listener do alternador assumir (toque rapido).
                 if self.tab_switcher.is_active() && !modifiers.control() {
                     return self.finish_tab_switcher();
@@ -5446,6 +5459,34 @@ impl OrbitApp {
             Message::VoiceDictationDone(id, target, outcome) => {
                 return self.handle_voice_dictation_done(id, target, outcome);
             }
+            Message::WindowsVoiceTypingDone(res) => {
+                match res {
+                    Ok(()) => {
+                        self.block_notice =
+                            Some(tr("Ditado do Windows acionado (Win+H)").to_string());
+                    }
+                    Err(err) => {
+                        self.block_notice = Some(err);
+                    }
+                }
+                return Task::none();
+            }
+            Message::GitScopeResolvedForAgent(root, generate_tests, res) => {
+                match res {
+                    Ok(files) => {
+                        let scope = tr("Alterações").to_string();
+                        return if generate_tests {
+                            self.generate_tests_for_git_diff(&root, &scope, &files)
+                        } else {
+                            self.review_git_changes_with_agent(&root, &scope, &files)
+                        };
+                    }
+                    Err(err) => {
+                        self.block_notice = Some(err);
+                    }
+                }
+                return Task::none();
+            }
             Message::VoiceDictationCommandInput(val) => {
                 self.voice_dictation_draft = val;
             }
@@ -5601,6 +5642,7 @@ impl OrbitApp {
                 return focus_code_editor();
             }
             Message::ComposerClose => {
+                self.cancel_composer_dictation();
                 self.composer.close();
                 self.sync_terminal_focus();
             }
@@ -9641,8 +9683,18 @@ impl OrbitApp {
     }
 
     fn cancel_dictation(&mut self) {
-        if let Some((_, _, cancel)) = self.dictation_in_flight.take() {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some((_, _, control)) = self.dictation_in_flight.take() {
+            control.cancel_and_kill();
+        }
+    }
+
+    fn cancel_composer_dictation(&mut self) {
+        if self
+            .dictation_in_flight
+            .as_ref()
+            .is_some_and(|(_, target, _)| target.is_composer())
+        {
+            self.cancel_dictation();
         }
     }
 
@@ -9679,14 +9731,14 @@ impl OrbitApp {
         {
             self.dictation_seq = self.dictation_seq.wrapping_add(1);
             let id = self.dictation_seq;
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.dictation_in_flight = Some((id, target, Arc::clone(&cancel)));
+            let control = Arc::new(agent_voice::DictationControl::new());
+            self.dictation_in_flight = Some((id, target, Arc::clone(&control)));
             let single_line = target.single_line();
             return Task::perform(
                 git_panel::run_blocking(move || {
                     agent_voice::run_dictation_command(
                         &command,
-                        cancel,
+                        control,
                         agent_voice::DICTATION_TIMEOUT,
                         single_line,
                     )
@@ -9700,14 +9752,18 @@ impl OrbitApp {
                 },
             );
         }
-        match agent_voice::trigger_windows_voice_typing() {
-            Ok(()) => {
-                self.block_notice = Some(tr("Ditado do Windows acionado (Win+H)").to_string());
-            }
-            Err(err) => {
-                self.block_notice = Some(err);
-            }
+        if cfg!(windows) {
+            return Task::perform(
+                git_panel::run_blocking(agent_voice::trigger_windows_voice_typing),
+                |res| {
+                    Message::WindowsVoiceTypingDone(res.unwrap_or_else(|| {
+                        Err(tr("Não foi possível acionar o ditado do Windows (Win+H).").to_string())
+                    }))
+                },
+            );
         }
+        self.block_notice =
+            Some(tr("Configure um comando de ditado em Configurações > Terminal.").to_string());
         Task::none()
     }
 
@@ -9771,7 +9827,11 @@ impl OrbitApp {
     }
 
     fn voice_press(&mut self) -> Task<Message> {
-        if let Some(sid) = self.composer.open_session() {
+        if let Some(sid) = self
+            .composer
+            .open_session()
+            .filter(|_| self.has_unified_dictation())
+        {
             return self.start_unified_dictation(agent_voice::DictationTarget::Composer(sid));
         }
         let Some((sid, kind)) = self.active_agent_voice() else {
@@ -9808,9 +9868,17 @@ impl OrbitApp {
         Task::none()
     }
 
-    /// Ctrl+Shift+M: cada repetição da tecla vira um Espaço no modo segurar do Claude.
+    /// Ctrl+Shift+M: no modo segurar do Claude, cada repetição vira Espaço; no ditado unificado,
+    /// repetições contínuas de tecla segurada são ignoradas até soltar os modificadores.
     fn voice_shortcut(&mut self) -> Task<Message> {
-        if let Some(sid) = self.composer.open_session() {
+        if let Some(sid) = self
+            .composer
+            .open_session()
+            .filter(|_| self.has_unified_dictation())
+        {
+            if !self.voice_shortcut_gate.allow(Instant::now()) {
+                return Task::none();
+            }
             return self.start_unified_dictation(agent_voice::DictationTarget::Composer(sid));
         }
         let Some((sid, kind)) = self.active_agent_voice() else {
@@ -9818,6 +9886,9 @@ impl OrbitApp {
                 .active_session_id()
                 .filter(|id| self.host.contains(*id))
             {
+                if !self.voice_shortcut_gate.allow(Instant::now()) {
+                    return Task::none();
+                }
                 return self.start_unified_dictation(agent_voice::DictationTarget::Terminal(sid));
             }
             self.voice_unavailable_notice();
@@ -9834,7 +9905,11 @@ impl OrbitApp {
 
     /// Pela paleta não dá para segurar: no modo segurar do Claude, só explica como falar.
     fn voice_from_palette(&mut self) -> Task<Message> {
-        if let Some(sid) = self.composer.open_session() {
+        if let Some(sid) = self
+            .composer
+            .open_session()
+            .filter(|_| self.has_unified_dictation())
+        {
             return self.start_unified_dictation(agent_voice::DictationTarget::Composer(sid));
         }
         let Some((sid, kind)) = self.active_agent_voice() else {
@@ -9944,13 +10019,16 @@ impl OrbitApp {
             };
             (recording, label, help, reserve, true)
         } else {
-            let _sid = self
+            let sid = self
                 .active_session_id()
                 .filter(|id| self.host.contains(*id))?;
             if !self.has_unified_dictation() {
                 return None;
             }
-            let recording = self.dictation_in_flight.is_some();
+            let recording = self
+                .dictation_in_flight
+                .as_ref()
+                .is_some_and(|(_, target, _)| target.session_id() == sid);
             let label = if recording {
                 tr("Ouvindo")
             } else {
@@ -13296,7 +13374,11 @@ impl OrbitApp {
             None => hint_text,
         };
         let hint = ui_text(hint_text, tokens).size(12).color(tokens.text_muted);
-        let composer_recording = self.dictation_in_flight.is_some();
+        let composer_recording = self.composer.open_session().is_some_and(|sid| {
+            self.dictation_in_flight
+                .as_ref()
+                .is_some_and(|(_, target, _)| target.is_composer() && target.session_id() == sid)
+        });
         let voice_color = if composer_recording {
             tokens.danger
         } else {
@@ -15676,7 +15758,7 @@ impl OrbitApp {
                 settings_ui::hairline(),
                 column![
                     ui_text(
-                        tr("Abas do Claude Code, Codex e Antigravity continuam usando a voz nativa. O comando abaixo ativa o ditado em qualquer terminal, agente e no compositor (Ctrl+Shift+I), colando o texto sem enviar Enter. No Windows, se ficar vazio, usa Win+H."),
+                        tr("Abas do Claude Code, Codex e Antigravity continuam usando a voz nativa. O comando abaixo ativa o ditado em qualquer terminal, agente e no compositor (Ctrl+Shift+I), colando o texto sem enviar Enter. O comando deve encerrar ao terminar a fala (ex.: detecção de silêncio); clicar de novo cancela. No Windows, se ficar vazio, usa Win+H."),
                         tokens,
                     )
                     .size(11)
@@ -17051,6 +17133,7 @@ impl OrbitApp {
                     return Task::none();
                 };
                 if self.composer.is_open_for(session) {
+                    self.cancel_composer_dictation();
                     self.composer.close();
                     self.sync_terminal_focus();
                     Task::none()
@@ -17364,18 +17447,10 @@ impl OrbitApp {
                 }
             }
             Command::ReviewGitChangesWithAgent => {
-                if let Some((root, scope, files)) = self.resolve_active_git_scope() {
-                    task = self.review_git_changes_with_agent(&root, &scope, &files);
-                } else {
-                    self.block_notice = Some(tr("Nenhum repositório Git aberto").to_string());
-                }
+                task = self.trigger_git_agent_action(false);
             }
             Command::GenerateTestsForGitDiff => {
-                if let Some((root, scope, files)) = self.resolve_active_git_scope() {
-                    task = self.generate_tests_for_git_diff(&root, &scope, &files);
-                } else {
-                    self.block_notice = Some(tr("Nenhum repositório Git aberto").to_string());
-                }
+                task = self.trigger_git_agent_action(true);
             }
             Command::RerunBlock => {
                 if let Some((sid, bid)) = self.active_selected_block_ids() {

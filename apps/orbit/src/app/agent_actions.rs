@@ -13,44 +13,10 @@ const MAX_GIT_FILES: usize = 50;
 
 /// Remove escapes ANSI e caracteres de controle (exceto `\n` e `\t`) antes de colar no PTY.
 pub(crate) fn sanitize_prompt_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    chars.next();
-                    let mut prev_esc = false;
-                    for c in chars.by_ref() {
-                        if c == '\x07' || (prev_esc && c == '\\') {
-                            break;
-                        }
-                        prev_esc = c == '\x1b';
-                    }
-                }
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
-            }
-            continue;
-        }
-        if ch == '\r' {
-            continue;
-        }
-        if ch == '\n' || ch == '\t' || !ch.is_control() {
-            out.push(ch);
-        }
-    }
-    out
+    crate::agent_voice::strip_ansi_sequences(raw)
+        .chars()
+        .filter(|&ch| ch != '\r' && (ch == '\n' || ch == '\t' || !ch.is_control()))
+        .collect()
 }
 
 fn sanitize_single_line(raw: &str) -> String {
@@ -315,9 +281,14 @@ impl OrbitApp {
             return Task::none();
         }
         let path = doc.path.clone();
+        let is_dirty = doc.is_dirty();
         self.lsp_list_open = false;
         let (root, relative) = self.project_root_and_relative(&path);
-        let notice = tr("Diagnósticos enviados ao agente").to_string();
+        let notice = if is_dirty {
+            tr("Diagnósticos enviados (há alterações não salvas no editor)").to_string()
+        } else {
+            tr("Diagnósticos enviados ao agente").to_string()
+        };
         self.send_prompt_to_project_agent(
             &root,
             |agent_dir| build_lsp_fix_prompt(&relative, &items, Some(&root), agent_dir),
@@ -385,22 +356,51 @@ impl OrbitApp {
         )
     }
 
-    /// Coleta o escopo Git disponível no momento (painel Git aberto, área Git ativa ou `git status`
-    /// rápido do repositório atual) para comandos da paleta.
-    pub(super) fn resolve_active_git_scope(&self) -> Option<(PathBuf, String, Vec<String>)> {
-        if self.git.is_open() {
-            return self.git.current_scope_summary();
+    /// Inicia uma ação Git para o agente (revisão ou geração de testes): usa o estado já lido do
+    /// painel/área Git ou lê `git status` em thread de fundo sem bloquear a UI.
+    pub(super) fn trigger_git_agent_action(&mut self, generate_tests: bool) -> Task<Message> {
+        let ready = if self.git.is_open() {
+            self.git.current_scope_summary()
+        } else if self.git_tab_active() {
+            self.git_view.changes_summary()
+        } else {
+            None
+        };
+        if let Some((root, scope, files)) = ready {
+            return if generate_tests {
+                self.generate_tests_for_git_diff(&root, &scope, &files)
+            } else {
+                self.review_git_changes_with_agent(&root, &scope, &files)
+            };
         }
-        if self.git_tab_active() {
-            return self.git_view.changes_summary();
-        }
-        let cwd = self
+        let Some(root) = self
             .active_live_cwd()
-            .or_else(|| self.active_workspace_root())?;
-        let root = repo_root_of(&cwd)?;
-        let status = orbit_core::git::read_status(&root).ok()?;
-        let files: Vec<String> = status.entries.into_iter().map(|e| e.path).collect();
-        Some((root, tr("Alterações").to_string(), files))
+            .or_else(|| self.active_workspace_root())
+            .and_then(|cwd| repo_root_of(&cwd))
+        else {
+            self.block_notice = Some(tr("Nenhum repositório Git aberto").to_string());
+            return Task::none();
+        };
+        let root_bg = root.clone();
+        Task::perform(
+            git_panel::run_blocking(move || {
+                orbit_core::git::read_status(&root_bg).map(|status| {
+                    let mut files: Vec<String> =
+                        status.entries.into_iter().map(|e| e.path).collect();
+                    files.sort();
+                    files.dedup();
+                    files
+                })
+            }),
+            move |res| {
+                let files = match res {
+                    Some(Ok(files)) => Ok(files),
+                    Some(Err(err)) => Err(err.to_string()),
+                    None => Err(tr("o git não respondeu").to_string()),
+                };
+                Message::GitScopeResolvedForAgent(root.clone(), generate_tests, files)
+            },
+        )
     }
 }
 

@@ -3412,4 +3412,21 @@ mod tests {
         ));
         assert_eq!(panel.selected, Some(unstaged("README.md")));
     }
+
+    #[test]
+    fn current_scope_summary_lists_deduped_files_for_active_scope() {
+        let mut panel = GitPanel::default();
+        assert!(panel.current_scope_summary().is_none());
+        panel.root = Some(PathBuf::from("/repo"));
+        panel.status = Some(Ok(sample()));
+        panel.scope = Scope::Changes;
+        let (root, title, files) = panel.current_scope_summary().unwrap();
+        assert_eq!(root, PathBuf::from("/repo"));
+        assert!(!title.is_empty());
+        assert!(!files.is_empty());
+
+        panel.scope = Scope::Staged;
+        let (_, _, staged_files) = panel.current_scope_summary().unwrap();
+        assert!(staged_files.len() <= files.len());
+    }
 }

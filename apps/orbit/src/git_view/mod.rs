@@ -2749,4 +2749,18 @@ mod tests {
         assert!(view.can_commit());
         assert_eq!(view.commit_message(), "Corrige");
     }
+
+    #[test]
+    fn changes_summary_returns_root_and_sorted_deduped_paths() {
+        let mut view = GitView::default();
+        assert!(view.changes_summary().is_none());
+        view.root = Some(PathBuf::from("/repo"));
+        view.status = Some(orbit_core::git::parse_status_v2(
+            b"# branch.head main\x001 MM N... 100644 100644 100644 aaa bbb src/z.rs\x00? src/a.rs\x00",
+        ));
+        let (root, scope, files) = view.changes_summary().unwrap();
+        assert_eq!(root, PathBuf::from("/repo"));
+        assert!(!scope.is_empty());
+        assert_eq!(files, vec!["src/a.rs".to_string(), "src/z.rs".to_string()]);
+    }
 }

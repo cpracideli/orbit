@@ -16,19 +16,115 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use orbit_core::{AgentKind, SessionId};
 
 use crate::i18n::{tr, trf};
 
-/// Tempo máximo de uma captura de ditado externo antes de encerrar o processo.
+/// Tempo máximo de uma captura de ditado externo antes de encerrar a árvore de processos.
 pub const DICTATION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Limite de bytes lidos da saída do comando de ditado (evita consumo excessivo de memória).
 pub const MAX_DICTATION_BYTES: usize = 16 * 1024;
 const MAX_STDERR_BYTES: usize = 2 * 1024;
+/// Tempo máximo aguardando EOF dos leitores de stdout/stderr depois que o processo encerra.
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(200);
+/// Janela de supressão para auto-repeat ao segurar o atalho `Ctrl+Shift+M` no ditado unificado.
+pub const SHORTCUT_REPEAT_WINDOW: Duration = Duration::from_millis(650);
+
+/// Evita que segurar `Ctrl+Shift+M` (auto-repeat do teclado) alterne iniciar/cancelar em rajada
+/// no ditado unificado. Enquanto repetições chegam dentro de [`SHORTCUT_REPEAT_WINDOW`], o carimbo
+/// é renovado e o evento é ignorado; soltar os modificadores chama [`Self::reset`].
+#[derive(Debug, Default)]
+pub struct ShortcutRepeatGate {
+    last_event: Option<Instant>,
+}
+
+impl ShortcutRepeatGate {
+    pub fn allow(&mut self, now: Instant) -> bool {
+        let suppressed = self
+            .last_event
+            .is_some_and(|prev| now.saturating_duration_since(prev) < SHORTCUT_REPEAT_WINDOW);
+        self.last_event = Some(now);
+        !suppressed
+    }
+
+    pub fn reset(&mut self) {
+        self.last_event = None;
+    }
+}
+
+/// Controle compartilhado de cancelamento e encerramento imediato da árvore de processos do ditado.
+#[derive(Debug, Default)]
+pub struct DictationControl {
+    cancel: AtomicBool,
+    pid: AtomicU32,
+}
+
+impl DictationControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn set_pid(&self, pid: u32) {
+        self.pid.store(pid, Ordering::SeqCst);
+    }
+
+    fn take_pid(&self) -> u32 {
+        self.pid.swap(0, Ordering::SeqCst)
+    }
+
+    /// Marca como cancelado e encerra imediatamente (de forma síncrona) toda a árvore de
+    /// processos associada ao comando de ditado. Seguro para chamar tanto no clique de cancelar
+    /// quanto no `Drop` do aplicativo.
+    pub fn cancel_and_kill(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        let pid = self.take_pid();
+        if pid != 0 {
+            kill_process_tree(pid);
+        }
+    }
+}
+
+/// Encerra um processo e toda a sua árvore (grupo de processo no Unix; `/T /F` no Windows).
+fn kill_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
 
 /// Onde inserir o texto transcrito pelo ditado unificado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +144,10 @@ impl DictationTarget {
 
     pub fn single_line(self) -> bool {
         matches!(self, Self::Terminal(_))
+    }
+
+    pub fn is_composer(self) -> bool {
+        matches!(self, Self::Composer(_))
     }
 }
 
@@ -219,7 +319,7 @@ pub fn sanitize_dictation_output(raw: &str, single_line: bool) -> String {
 }
 
 /// Remove sequências ANSI CSI (`ESC [ ... final`), OSC (`ESC ] ... BEL/ST`) e escapes simples.
-fn strip_ansi_sequences(input: &str) -> String {
+pub(crate) fn strip_ansi_sequences(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -268,23 +368,32 @@ pub enum DictationOutcome {
     Error(String),
 }
 
-fn read_capped<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
-    let mut buf = Vec::new();
-    let _ = (&mut reader).take((limit + 1) as u64).read_to_end(&mut buf);
-    // Drena o restante para o processo filho não travar por pipe cheio.
-    let mut sink = [0u8; 512];
-    while reader.read(&mut sink).unwrap_or(0) > 0 {}
-    if buf.len() > limit {
-        buf.truncate(limit);
-    }
-    buf
+fn spawn_capped_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    limit: usize,
+) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("orbit-dictation-pipe".into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let _ = (&mut reader).take((limit + 1) as u64).read_to_end(&mut buf);
+            let mut sink = [0u8; 512];
+            while reader.read(&mut sink).unwrap_or(0) > 0 {}
+            if buf.len() > limit {
+                buf.truncate(limit);
+            }
+            let _ = tx.send(buf);
+        });
+    rx
 }
 
-/// Executa o comando local de ditado configurado pelo usuário, respeitando cancelamento e
-/// timeout, e devolve o texto sanitizado.
+/// Executa o comando local de ditado configurado pelo usuário num grupo de processo isolado,
+/// respeitando cancelamento e timeout (encerrando toda a árvore de filhos/netos), e devolve o
+/// texto sanitizado.
 pub fn run_dictation_command(
     command: &str,
-    cancel: Arc<AtomicBool>,
+    control: Arc<DictationControl>,
     timeout: Duration,
     single_line: bool,
 ) -> DictationOutcome {
@@ -294,7 +403,7 @@ pub fn run_dictation_command(
             tr("Configure um comando de ditado em Configurações > Terminal.").to_string(),
         );
     }
-    if cancel.load(Ordering::Relaxed) {
+    if control.is_cancelled() {
         return DictationOutcome::Cancelled;
     }
 
@@ -306,7 +415,14 @@ pub fn run_dictation_command(
         c.args(["/C", trimmed]).creation_flags(CREATE_NO_WINDOW);
         c
     };
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    let mut cmd = {
+        use std::os::unix::process::CommandExt;
+        let mut c = Command::new("sh");
+        c.args(["-c", trimmed]).process_group(0);
+        c
+    };
+    #[cfg(all(not(unix), not(windows)))]
     let mut cmd = {
         let mut c = Command::new("sh");
         c.args(["-c", trimmed]);
@@ -328,45 +444,42 @@ pub fn run_dictation_command(
         }
     };
 
-    let stdout_handle = child
+    let child_pid = child.id();
+    control.set_pid(child_pid);
+
+    let stdout_rx = child
         .stdout
         .take()
-        .map(|out| std::thread::spawn(move || read_capped(out, MAX_DICTATION_BYTES)));
-    let stderr_handle = child
+        .map(|out| spawn_capped_reader(out, MAX_DICTATION_BYTES));
+    let stderr_rx = child
         .stderr
         .take()
-        .map(|err| std::thread::spawn(move || read_capped(err, MAX_STDERR_BYTES)));
+        .map(|err| spawn_capped_reader(err, MAX_STDERR_BYTES));
 
     let started = Instant::now();
     let status = loop {
-        if cancel.load(Ordering::Relaxed) {
+        if control.is_cancelled() {
+            control.cancel_and_kill();
+            kill_process_tree(child_pid);
             let _ = child.kill();
             let _ = child.wait();
-            if let Some(h) = stdout_handle {
-                let _ = h.join();
-            }
-            if let Some(h) = stderr_handle {
-                let _ = h.join();
-            }
             return DictationOutcome::Cancelled;
         }
         if started.elapsed() >= timeout {
+            let _ = control.take_pid();
+            kill_process_tree(child_pid);
             let _ = child.kill();
             let _ = child.wait();
-            if let Some(h) = stdout_handle {
-                let _ = h.join();
-            }
-            if let Some(h) = stderr_handle {
-                let _ = h.join();
-            }
             return DictationOutcome::Error(
                 tr("Tempo limite do comando de ditado excedido.").into(),
             );
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
             Err(err) => {
+                let _ = control.take_pid();
+                kill_process_tree(child_pid);
                 let _ = child.kill();
                 let _ = child.wait();
                 return DictationOutcome::Error(trf(
@@ -377,12 +490,27 @@ pub fn run_dictation_command(
         }
     };
 
-    let stdout_bytes = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr_bytes = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+    let _ = control.take_pid();
+    if control.is_cancelled() {
+        kill_process_tree(child_pid);
+        return DictationOutcome::Cancelled;
+    }
+
+    let stdout_bytes = match stdout_rx {
+        Some(rx) => match rx.recv_timeout(PIPE_DRAIN_GRACE) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                // Algum neto em segundo plano herdou stdout: encerra o grupo e tenta recolher.
+                kill_process_tree(child_pid);
+                rx.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default()
+            }
+        },
+        None => Vec::new(),
+    };
+    let stderr_bytes = match stderr_rx {
+        Some(rx) => rx.recv_timeout(PIPE_DRAIN_GRACE).unwrap_or_default(),
+        None => Vec::new(),
+    };
 
     if !status.success() {
         let stderr_text = sanitize_dictation_output(&String::from_utf8_lossy(&stderr_bytes), true);
@@ -408,12 +536,15 @@ pub fn run_dictation_command(
 }
 
 /// No Windows, aciona o Voice Typing nativo (`Win+H`) quando nenhum comando externo de ditado
-/// está configurado. Nos outros sistemas, orienta configurar `voice_dictation_command`.
+/// está configurado. Solta modificadores (Ctrl/Shift/Alt) antes para funcionar também via atalho
+/// `Ctrl+Shift+M`. Nos outros sistemas, orienta configurar `voice_dictation_command`.
 pub fn trigger_windows_voice_typing() -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_H, VK_LWIN,
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL,
+            VK_H, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
+            VK_RSHIFT, VK_SHIFT,
         };
         let make_key = |vk: u16, up: bool| INPUT {
             r#type: INPUT_KEYBOARD,
@@ -427,21 +558,42 @@ pub fn trigger_windows_voice_typing() -> Result<(), String> {
                 },
             },
         };
-        let inputs = [
+        let release_mods = [
+            make_key(VK_CONTROL, true),
+            make_key(VK_LCONTROL, true),
+            make_key(VK_RCONTROL, true),
+            make_key(VK_SHIFT, true),
+            make_key(VK_LSHIFT, true),
+            make_key(VK_RSHIFT, true),
+            make_key(VK_MENU, true),
+            make_key(VK_LMENU, true),
+            make_key(VK_RMENU, true),
+        ];
+        // SAFETY: `release_mods` é um array contíguo válido de `INPUT` com tamanho exato.
+        unsafe {
+            SendInput(
+                release_mods.len() as u32,
+                release_mods.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+        std::thread::sleep(Duration::from_millis(30));
+
+        let chord = [
             make_key(VK_LWIN, false),
             make_key(VK_H, false),
             make_key(VK_H, true),
             make_key(VK_LWIN, true),
         ];
-        // SAFETY: `inputs` é um array contíguo válido de `INPUT` com tamanho exato.
+        // SAFETY: `chord` é um array contíguo válido de `INPUT` com tamanho exato.
         let sent = unsafe {
             SendInput(
-                inputs.len() as u32,
-                inputs.as_ptr(),
+                chord.len() as u32,
+                chord.as_ptr(),
                 std::mem::size_of::<INPUT>() as i32,
             )
         };
-        if sent == inputs.len() as u32 {
+        if sent == chord.len() as u32 {
             Ok(())
         } else {
             Err(tr("Não foi possível acionar o ditado do Windows (Win+H).").to_string())
@@ -553,11 +705,32 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_repeat_gate_suppresses_held_repeats_until_reset_or_pause() {
+        let mut gate = ShortcutRepeatGate::default();
+        let t0 = Instant::now();
+        assert!(gate.allow(t0), "primeiro aperto deve passar");
+        // Segurando a tecla por 2 segundos com repetições contínuas de 40 ms: nenhuma passa.
+        for step in 1..=50 {
+            let t = t0 + Duration::from_millis(step * 40);
+            assert!(
+                !gate.allow(t),
+                "repetição {step} enquanto segura deve ser ignorada"
+            );
+        }
+        // Soltando os modificadores (reset), o próximo aperto imediato passa.
+        gate.reset();
+        assert!(gate.allow(t0 + Duration::from_millis(2_020)));
+        // Após uma pausa maior que a janela sem reset, também volta a passar.
+        assert!(gate.allow(t0 + Duration::from_millis(2_020) + SHORTCUT_REPEAT_WINDOW));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
     fn run_dictation_command_captures_and_sanitizes_stdout() {
-        let cancel = Arc::new(AtomicBool::new(false));
+        let control = Arc::new(DictationControl::new());
         let outcome = run_dictation_command(
             "printf '  olá mundo\\nsegunda linha  '",
-            cancel,
+            control,
             Duration::from_secs(5),
             true,
         );
@@ -567,39 +740,56 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
-    fn run_dictation_command_handles_cancel_and_timeout() {
-        let cancel = Arc::new(AtomicBool::new(true));
-        assert_eq!(
-            run_dictation_command("echo oi", cancel, Duration::from_secs(5), true),
-            DictationOutcome::Cancelled
+    fn run_dictation_command_kills_pipeline_tree_promptly_on_timeout_and_cancel() {
+        // Timeout numa pipeline (processos netos `sleep 5 | cat`): precisa retornar em < 1s.
+        let control = Arc::new(DictationControl::new());
+        let started = Instant::now();
+        let outcome =
+            run_dictation_command("sleep 5 | cat", control, Duration::from_millis(150), true);
+        assert!(
+            matches!(outcome, DictationOutcome::Error(_)),
+            "esperava timeout, veio {outcome:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "timeout demorou demais: {:?}",
+            started.elapsed()
         );
 
-        #[cfg(not(windows))]
-        {
-            let cancel = Arc::new(AtomicBool::new(false));
-            let outcome =
-                run_dictation_command("sleep 2", cancel, Duration::from_millis(120), true);
-            assert!(matches!(outcome, DictationOutcome::Error(_)));
-        }
+        // Cancelamento externo durante pipeline `sleep 5 | cat`: precisa retornar em < 1s.
+        let control = Arc::new(DictationControl::new());
+        let killer = Arc::clone(&control);
+        let cancel_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            killer.cancel_and_kill();
+        });
+        let started = Instant::now();
+        let outcome = run_dictation_command("sleep 5 | cat", control, Duration::from_secs(5), true);
+        let _ = cancel_thread.join();
+        assert_eq!(outcome, DictationOutcome::Cancelled);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "cancelamento demorou demais: {:?}",
+            started.elapsed()
+        );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn run_dictation_command_handles_empty_and_failure() {
-        let cancel = Arc::new(AtomicBool::new(false));
+        let control = Arc::new(DictationControl::new());
         assert_eq!(
             run_dictation_command(
                 "printf '   \\n'",
-                cancel.clone(),
+                Arc::clone(&control),
                 Duration::from_secs(5),
                 true
             ),
             DictationOutcome::Empty
         );
-        #[cfg(not(windows))]
-        {
-            let outcome = run_dictation_command("exit 3", cancel, Duration::from_secs(5), true);
-            assert!(matches!(outcome, DictationOutcome::Error(_)));
-        }
+        let outcome = run_dictation_command("exit 3", control, Duration::from_secs(5), true);
+        assert!(matches!(outcome, DictationOutcome::Error(_)));
     }
 }
