@@ -1118,6 +1118,14 @@ pub fn agent_launch_descriptor(kind: AgentKind) -> CommandDescriptor {
             keywords: Cow::Borrowed("open launch agent opencode open code sst ai iniciar"),
             task_source: None,
         },
+        AgentKind::Qwen => CommandDescriptor {
+            command: Command::LaunchAgent(AgentKind::Qwen),
+            title: Cow::Owned(open_agent_title("qwen")),
+            category: Cow::Borrowed("Agents"),
+            shortcut: None,
+            keywords: Cow::Borrowed("open launch agent qwen code alibaba ai iniciar"),
+            task_source: None,
+        },
     }
 }
 

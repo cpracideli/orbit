@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{
-    as_prompt, codex_event_text, content_text, find_codex_file, find_gemini_file, is_zst,
-    text_field, valid_id, Sources, MAX_JSON_BYTES,
+    as_prompt, codex_event_text, content_text, find_codex_file, find_gemini_file, find_qwen_file,
+    is_zst, qwen_message_text, text_field, valid_id, Sources, MAX_JSON_BYTES,
 };
 use crate::agent::AgentKind;
 use crate::remote::{RemoteChatAction, RemoteChatItem, RemoteMessage};
@@ -93,6 +93,7 @@ fn chat_file(sources: &Sources, agent: AgentKind, id: &str) -> Option<PathBuf> {
         // O comprimido é de uma conversa parada há dias, não a de uma aba.
         AgentKind::Codex => find_codex_file(sources.codex.as_deref()?, id).filter(|p| !is_zst(p)),
         AgentKind::Gemini => find_gemini_file(sources.gemini.as_deref()?, id),
+        AgentKind::Qwen => find_qwen_file(sources.qwen.as_deref()?, id),
         // O formato do Antigravity não é público, o OpenCode usa SQLite e o do Copilot ainda não é
         // lido aqui.
         AgentKind::Agy | AgentKind::Copilot | AgentKind::OpenCode => None,
@@ -144,6 +145,7 @@ fn read(agent: AgentKind, path: &Path) -> (Vec<RemoteChatItem>, bool) {
             AgentKind::Claude => chat.claude(&line),
             AgentKind::Codex => chat.codex(&line),
             AgentKind::Gemini => gemini.read(line),
+            AgentKind::Qwen => chat.qwen(&line),
             AgentKind::Agy | AgentKind::Copilot | AgentKind::OpenCode => {}
         }
     }
@@ -395,6 +397,52 @@ impl Chat {
             self.action(None, done);
         }
     }
+
+    fn qwen(&mut self, line: &Value) {
+        match text_field(line, "type") {
+            Some("user") if !line.get("subtype").is_some_and(|s| !s.is_null()) => {
+                if let Some(text) = qwen_message_text(line).filter(|text| written(text)) {
+                    self.user(&text);
+                }
+            }
+            Some("assistant") => {
+                let parts = line
+                    .get("message")
+                    .and_then(|m| m.get("parts"))
+                    .and_then(Value::as_array);
+                if let Some(parts) = parts {
+                    for part in parts {
+                        if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            self.agent(text);
+                        } else if let Some(call) = part.get("functionCall") {
+                            let name = text_field(call, "name").unwrap_or("?");
+                            let input = call.get("args").unwrap_or(&Value::Null);
+                            self.action(text_field(call, "id"), action(name, input));
+                        }
+                    }
+                } else if let Some(text) = qwen_message_text(line) {
+                    self.agent(&text);
+                }
+            }
+            Some("tool_result")
+                if line
+                    .get("toolCallResult")
+                    .and_then(|r| text_field(r, "status"))
+                    == Some("error") =>
+            {
+                if let Some(id) = line
+                    .get("toolCallResult")
+                    .and_then(|r| text_field(r, "callId"))
+                {
+                    self.fail(id);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// O que a pessoa escreveu. Um comando do Claude Code (`/compact`) vem dentro de etiquetas, e o
@@ -514,6 +562,7 @@ mod tests {
                 "claude/projects/p",
                 "codex/sessions/2026/12/24",
                 "gemini/tmp/p/chats",
+                "qwen/projects/p/chats",
             ] {
                 fs::create_dir_all(base.join(dir)).unwrap();
             }
@@ -534,6 +583,7 @@ mod tests {
                 claude: Some(self.0.join("claude")),
                 codex: Some(self.0.join("codex")),
                 gemini: Some(self.0.join("gemini")),
+                qwen: Some(self.0.join("qwen")),
                 ..Sources::default()
             };
             for_phone(
@@ -690,6 +740,27 @@ mod tests {
                 user("Corrige"),
                 agent("Feito"),
                 did(&[("edit", "a.rs", true)])
+            ]
+        );
+
+        lab.write(
+            &format!("qwen/projects/p/chats/{ID}.jsonl"),
+            &[
+                json!({"sessionId": ID, "type": "user", "cwd": "/x", "message": {"role": "user", "parts": [{"text": "Corrige"}]}}),
+                json!({"sessionId": ID, "type": "assistant", "cwd": "/x", "message": {"role": "model", "parts": [
+                    {"text": "pensando", "thought": true},
+                    {"text": "Vou rodar."},
+                    {"functionCall": {"id": "c1", "name": "run_shell_command", "args": {"command": "cargo test"}}}
+                ]}}),
+                json!({"sessionId": ID, "type": "tool_result", "cwd": "/x", "toolCallResult": {"callId": "c1", "status": "error"}}),
+            ],
+        );
+        assert_eq!(
+            lab.items(AgentKind::Qwen),
+            [
+                user("Corrige"),
+                agent("Vou rodar."),
+                did(&[("run", "cargo test", true)])
             ]
         );
     }

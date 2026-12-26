@@ -127,6 +127,7 @@ pub fn agent_name(agent: AgentKind) -> &'static str {
         AgentKind::Agy => "Antigravity",
         AgentKind::Copilot => "GitHub Copilot",
         AgentKind::OpenCode => "OpenCode",
+        AgentKind::Qwen => "Qwen Code",
     }
 }
 

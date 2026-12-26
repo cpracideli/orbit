@@ -38,7 +38,7 @@ No Electron, no telemetry.
 <td width="33%" valign="top">
 
 ### Made for agents
-Launch Claude Code, Codex, Gemini, Antigravity, GitHub Copilot or OpenCode in a tab, see which one is waiting for you, and watch each step of a Claude run as a live graph.
+Launch Claude Code, Codex, Gemini, Antigravity, GitHub Copilot, OpenCode or Qwen Code in a tab, see which one is waiting for you, and watch each step of a Claude run as a live graph.
 
 </td>
 <td width="33%" valign="top">
@@ -98,7 +98,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 ### First steps
 
 1. Open a project folder from the welcome screen, or start straight in a terminal with `Ctrl+T`.
-2. Press `Ctrl+Shift+A` to start an agent. Orbit finds `claude`, `codex`, `gemini`, `agy`, `copilot` and `opencode` on your machine.
+2. Press `Ctrl+Shift+A` to start an agent. Orbit finds `claude`, `codex`, `gemini`, `agy`, `copilot`, `opencode` and `qwen` on your machine.
 3. Press `Ctrl+K` for everything else: commands, files, themes, agents and project tasks.
 
 ## Features
@@ -108,14 +108,14 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 <img src="docs/images/readme/agent-flow.png" alt="Run flow of a Claude Code request: the request, a group of nine tools, a subagent with its own steps and the reply, laid out left to right" width="100%">
 
 - **Claude can drive Orbit**: turn on the local API and MCP server, off by default, and Claude Code, Claude Desktop or your own scripts open terminals, run commands, read the output and use Git, notes, the request queue, worktrees and the rest of the app. See [docs/API.md](docs/API.md).
-- **Agent launcher** (`Ctrl+Shift+A`) for Claude Code, Codex, Gemini, Antigravity, GitHub Copilot CLI and OpenCode, with an optional git worktree per agent.
+- **Agent launcher** (`Ctrl+Shift+A`) for Claude Code, Codex, Gemini, Antigravity, GitHub Copilot CLI, OpenCode and Qwen Code, with an optional git worktree per agent.
 - **Answer your agents from anywhere**: when Claude Code asks for permission, asks a question or wants a plan approved, the whole request shows up on a card, in the agent list and on your paired phones. The first answer wins. Other agents get a card that says they are waiting; GitHub Copilot and OpenCode also tell Orbit why, and you answer them in the tab.
 - **Request queue**: write what comes next and each free agent takes the next request. It waits for open questions and for the Claude Code usage limit to reset. See [docs/QUEUE.md](docs/QUEUE.md).
 - **Undo a request**: take the files back to how they were before one request to an agent, including changes made by commands. Later edits stay, and Git history is not touched. See [docs/UNDO.md](docs/UNDO.md).
 - **Know who needs you**: agent tabs are named after the conversation, finished agents are listed apart from the ones waiting for you, and `Ctrl+Shift+J` jumps to the next one waiting. The sidebar counts the agents of each project.
 - **The same task in several agents**: send one task to 2 to 5 agents, each in its own worktree, compare the results and bring one into your project. See [docs/SAME-TASK.md](docs/SAME-TASK.md).
 - **Orbit map** (`Ctrl+Shift+Y`): the agents of every open project in one tab, as a map and as cards to answer requests, follow each one and send a new request. See [docs/AGENT-MAP.md](docs/AGENT-MAP.md).
-- **Past conversations**: search the Claude Code, Codex, Gemini, Antigravity and GitHub Copilot conversations on this computer and resume one in a tab, also from your phone. See [docs/CONVERSATIONS.md](docs/CONVERSATIONS.md).
+- **Past conversations**: search the Claude Code, Codex, Gemini, Antigravity, GitHub Copilot and Qwen Code conversations on this computer and resume one in a tab, also from your phone. See [docs/CONVERSATIONS.md](docs/CONVERSATIONS.md).
 - **Skills and agents**: one screen with the skills, subagents, commands and instructions that Claude Code, Codex, Gemini and Antigravity read from your project and home folder, to create, edit and trash them, also from your phone. MCP servers and hooks are view only. See [docs/LIBRARY.md](docs/LIBRARY.md).
 - **Ready-to-run worktrees**: a new worktree gets your local files (`.env` and friends) and runs the setup command you choose for the project. One screen shows the pull request and checks of each worktree and cleans it up, and Orbit tells you when the checks finish. See [docs/WORKTREES.md](docs/WORKTREES.md).
 - **Spend warning**: set an amount in dollars and Orbit warns before an agent tab goes over it. See [docs/COSTS.md](docs/COSTS.md).
@@ -133,7 +133,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 <details>
 <summary><b>AI agents and orchestrator: every detail</b></summary>
 
-- Local agent launcher (`Ctrl+Shift+A`) detects `claude`, `codex`, `gemini`, `agy`, `copilot`, and `opencode` on `PATH` and in the usual install folders (`~/.local/bin`, `~/.claude/local`, npm global prefix, nvm, Bun, Volta, `~/.opencode/bin`, `%APPDATA%\npm`), so agents are found even when Orbit is opened from the desktop menu, tracks `Running`, `WaitingInput`, `Idle`, and `Exited`, and surfaces waiting-for-input cards in the corner with an "Open" button.
+- Local agent launcher (`Ctrl+Shift+A`) detects `claude`, `codex`, `gemini`, `agy`, `copilot`, `opencode`, and `qwen` on `PATH` and in the usual install folders (`~/.local/bin`, `~/.claude/local`, npm global prefix, nvm, Bun, Volta, `~/.opencode/bin`, `%APPDATA%\npm`), so agents are found even when Orbit is opened from the desktop menu, tracks `Running`, `WaitingInput`, `Idle`, and `Exited`, and surfaces waiting-for-input cards in the corner with an "Open" button.
 - Model orchestrator: pick a provider, let AUTO mode plan a task into dependent subtasks with Light/Standard/Heavy tiers, or assign tiers manually. Subtasks run headless, up to three in parallel, in isolated git worktrees when they change code. Follow-up messages sent while a run is active join a visible queue and execute automatically once the current run finishes.
 - Advisor mode: a cheap executor plans and runs subtasks while an advisor reviews the plan, guides failing subtasks, and writes the final result, within a call limit; the graph and run history show advisor calls and per-role tokens and cost.
 - Navigable execution graph (zoom, pan, node inspector), waterfall timeline, and a persisted, reopenable run history.

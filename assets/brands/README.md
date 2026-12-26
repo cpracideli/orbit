@@ -13,7 +13,7 @@ nem endossado por essas empresas.
 
 Conferido em 23 de dezembro de 2026.
 
-O GitHub Copilot e o OpenCode aparecem com o ícone neutro de agente. As regras do GitHub
+O GitHub Copilot, o OpenCode e o Qwen Code aparecem com o ícone neutro de agente. As regras do GitHub
 (<https://github.com/logos>, <https://brand.github.com/foundations/logo>) restringem o uso das
 marcas e dizem que o Copilot não tem mais um logo só com o ícone.
 

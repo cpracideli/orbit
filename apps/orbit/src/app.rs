@@ -9031,7 +9031,7 @@ impl OrbitApp {
             Some(
                 AgentKind::Claude | AgentKind::Codex | AgentKind::Copilot | AgentKind::OpenCode,
             ) => "/compact",
-            Some(AgentKind::Gemini) => "/compress",
+            Some(AgentKind::Gemini | AgentKind::Qwen) => "/compress",
             Some(AgentKind::Agy) => {
                 self.block_notice = Some(
                     tr("O Antigravity não tem um comando para compactar a conversa").to_string(),
@@ -9306,7 +9306,7 @@ impl OrbitApp {
                     // Só até descobrir a conversa da aba; o Gemini não tem consumo lido aqui.
                     AgentKind::Gemini => gemini_dir.is_some() && s.conversation.is_none(),
                     // O Orbit ainda não lê o consumo destes.
-                    AgentKind::Copilot | AgentKind::OpenCode => false,
+                    AgentKind::Copilot | AgentKind::OpenCode | AgentKind::Qwen => false,
                 };
                 let launched = self
                     .agent_launched_at

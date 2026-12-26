@@ -438,7 +438,7 @@ impl ConversationSearch {
         } else if self.entries.is_empty() {
             (
                 tr("Nenhuma conversa encontrada neste computador"),
-                tr("As conversas do Claude Code, do Codex, do Gemini e do GitHub Copilot aparecem aqui, também as que começaram fora do Orbit. As do Antigravity aparecem depois de passar por uma aba do Orbit."),
+                tr("As conversas do Claude Code, do Codex, do Gemini, do GitHub Copilot e do Qwen Code aparecem aqui, também as que começaram fora do Orbit. As do Antigravity aparecem depois de passar por uma aba do Orbit."),
             )
         } else if self.reading {
             (tr("Procurando no texto das conversas..."), "")

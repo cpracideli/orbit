@@ -1,6 +1,6 @@
 # Past agent conversations
 
-Orbit finds the conversations that Claude Code, Codex, Gemini, Antigravity and GitHub Copilot keep on this computer and resumes the one you pick. Tabs also come back to the conversation they had when Orbit, or the tab, reopens.
+Orbit finds the conversations that Claude Code, Codex, Gemini, Antigravity, GitHub Copilot and Qwen Code keep on this computer and resumes the one you pick. Tabs also come back to the conversation they had when Orbit, or the tab, reopens.
 
 ## Finding one
 
@@ -33,12 +33,13 @@ A project on the phone app has **Continue a past conversation**, and so do the *
 | Gemini | `~/.gemini/tmp/<project>/chats/session-*` (`.jsonl`, or `.json` in older versions) | The first prompt | `gemini --resume <id>` |
 | Antigravity | The status line of a tab in Orbit, kept in `agent-conversations.json` in the configuration folder | The title in the status line | `agy --conversation <id>` |
 | GitHub Copilot | `~/.copilot/session-state/<id>/events.jsonl` (or `COPILOT_HOME`) | The first prompt | `copilot --resume <id>` |
+| Qwen Code | `~/.qwen/projects/<project>/chats/<id>.jsonl` (or `QWEN_RUNTIME_DIR` / `QWEN_HOME`) | The name you gave, then the generated one, then the first prompt | `qwen --resume <id>` |
 
 Conversations started by scripts (`claude -p`, `codex exec`, the SDKs) and by subagents are left out.
 
 ## Reopening a tab
 
-Claude Code accepts an id chosen by the caller, so a Claude tab and its conversation share one. GitHub Copilot works the same way. The other CLIs choose their own: while the tab runs, Orbit finds which conversation is in it and saves the id in `state.json` (`conversation`). When Claude Code moves to another conversation (`/clear`, `/resume`), Orbit follows it the same way.
+Claude Code accepts an id chosen by the caller, so a Claude tab and its conversation share one. GitHub Copilot and Qwen Code work the same way. The other CLIs choose their own: while the tab runs, Orbit finds which conversation is in it and saves the id in `state.json` (`conversation`). When Claude Code moves to another conversation (`/clear`, `/resume`), Orbit follows it the same way.
 
 On the next start, or with `Ctrl+Shift+T`, Orbit resumes that conversation if it still exists, and starts a new one if not.
 
@@ -48,5 +49,5 @@ On the next start, or with `Ctrl+Shift+T`, Orbit resumes that conversation if it
 - Codex and Gemini do not say which conversation is on screen. Orbit takes the one created in that folder after the tab started, so a new conversation started inside the same tab (`/new` in Codex) may not be the one that comes back.
 - OpenCode keeps its conversations in a database Orbit does not read, so they are not in the list. A tab still comes back to its own conversation (`opencode --session <id>`) when the state plugin is running in it; see the versions in [REMOTE.md](REMOTE.md#pedidos-dos-agentes).
 - The file formats belong to each CLI and may change between versions. What Orbit does not recognize is left out of the list.
-- After an Orbit Server restarts, its tabs come back to their conversation with Claude Code, GitHub Copilot and OpenCode, and with the other agents only when the tab was opened from a past conversation. The search on the computer lists this computer's conversations, not the server's.
+- After an Orbit Server restarts, its tabs come back to their conversation with Claude Code, GitHub Copilot, OpenCode and Qwen Code, and with the other agents only when the tab was opened from a past conversation. The search on the computer lists this computer's conversations, not the server's.
 - Orbit does not know when a conversation is open in a terminal outside it. Continuing it there and here at the same time mixes the two.

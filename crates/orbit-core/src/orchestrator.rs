@@ -74,10 +74,10 @@ mod tests {
         let ids: Vec<_> = list.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["claude", "codex", "gemini", "agy", "copilot", "opencode"]
+            ["claude", "codex", "gemini", "agy", "copilot", "opencode", "qwen"]
         );
         let avail: Vec<_> = list.iter().map(|p| p.available).collect();
-        assert_eq!(avail, [false, true, false, true, false, false]);
+        assert_eq!(avail, [false, true, false, true, false, false, false]);
         assert_eq!(list[0].name, "Claude Code");
         assert!(list[1].resolved_path.is_some());
     }

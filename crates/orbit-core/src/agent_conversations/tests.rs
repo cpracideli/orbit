@@ -423,6 +423,77 @@ fn copilot_conversations_come_from_the_session_folders() {
 }
 
 #[test]
+fn qwen_conversations_come_from_projects_chats_and_skip_ledgers() {
+    let home = Home::new("qwen");
+    let file = home.write(
+        &format!("qwen/projects/-work-loja/chats/{A}.jsonl"),
+        &[
+            json!({"sessionId": A, "type": "user", "cwd": "/work/loja", "gitBranch": "feat/qwen",
+                "timestamp": "2026-12-25T10:00:00.000Z",
+                "message": {"role": "user", "parts": [{"text": "arrume o carrinho"}]}}),
+            json!({"sessionId": A, "type": "user", "subtype": "agent_mention", "cwd": "/work/loja",
+                "timestamp": "2026-12-25T10:00:05.000Z",
+                "message": {"role": "user", "parts": [{"text": "mensagem interna"}]}}),
+            json!({"sessionId": A, "type": "assistant", "cwd": "/work/loja",
+            "message": {"role": "model", "parts": [
+                {"text": "raciocínio interno", "thought": true},
+                {"text": "Ajustei o total do pedido."}
+            ]}}),
+            json!({"sessionId": A, "type": "system", "subtype": "custom_title", "cwd": "/work/loja",
+                "systemPayload": {"customTitle": "Título automático", "titleSource": "auto"}}),
+            json!({"sessionId": A, "type": "system", "subtype": "custom_title", "cwd": "/work/loja",
+                "systemPayload": {"customTitle": "Carrinho corrigido", "titleSource": "manual"}}),
+            json!({"sessionId": A, "type": "user", "cwd": "/work/loja",
+                "timestamp": "2026-12-25T10:05:00.000Z",
+                "message": {"role": "user", "parts": [{"text": "rode os testes"}]}}),
+        ],
+    );
+    // Sidecar ledger deve ser ignorado.
+    home.write(
+        &format!("qwen/projects/-work-loja/chats/{A}.ledger.jsonl"),
+        &[json!({"sessionId": A, "type": "user", "cwd": "/work/loja",
+            "message": {"role": "user", "parts": [{"text": "ledger"}]}})],
+    );
+    // Subagente com `parent_session` fica de fora da lista.
+    home.write(
+        &format!("qwen/projects/-work-loja/chats/{B}.jsonl"),
+        &[
+            json!({"sessionId": B, "type": "system", "subtype": "parent_session", "cwd": "/work/loja",
+                "systemPayload": {"parentSessionId": A}}),
+            json!({"sessionId": B, "type": "user", "cwd": "/work/loja",
+                "message": {"role": "user", "parts": [{"text": "subtarefa"}]}}),
+        ],
+    );
+    // Sessão só com título e sem nenhum pedido não entra.
+    home.write(
+        "qwen/projects/-work-loja/chats/33333333-2222-4333-8444-555555555555.jsonl",
+        &[
+            json!({"sessionId": "33333333-2222-4333-8444-555555555555", "type": "system",
+            "subtype": "custom_title", "cwd": "/work/loja",
+            "systemPayload": {"customTitle": "Vazia"}}),
+        ],
+    );
+    let sources = Sources {
+        qwen: Some(home.0.join("qwen")),
+        ..Sources::default()
+    };
+    let got = list(&sources);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].agent, AgentKind::Qwen);
+    assert_eq!(got[0].id, A);
+    assert_eq!(got[0].cwd, PathBuf::from("/work/loja"));
+    assert_eq!(got[0].title, "Carrinho corrigido");
+    assert_eq!(got[0].last_prompt.as_deref(), Some("rode os testes"));
+    assert_eq!(got[0].branch.as_deref(), Some("feat/qwen"));
+    assert!(find_text(&got[0], &terms("total do pedido"), &|| false).is_some());
+    assert!(find_text(&got[0], &terms("raciocinio interno"), &|| false).is_none());
+    let (text, _) = latest_prompt(AgentKind::Qwen, &file).unwrap();
+    assert_eq!(text, "rode os testes");
+    assert!(exists(&sources, AgentKind::Qwen, A));
+    assert!(!exists(&sources, AgentKind::Qwen, "../fora"));
+}
+
+#[test]
 fn folder_comparison_respects_names() {
     let home = Home::new("dirs");
     for d in ["loja/src", "loja2"] {
