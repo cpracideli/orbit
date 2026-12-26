@@ -88,9 +88,9 @@ pub fn parse_args(args: &[String]) -> Result<Option<AskArgs>, String> {
                     continue;
                 }
                 "-p" | "--provider" => {
-                    let val = args.get(i + 1).ok_or_else(|| {
-                        "falta valor para --provider (claude|codex)".to_string()
-                    })?;
+                    let val = args
+                        .get(i + 1)
+                        .ok_or_else(|| "falta valor para --provider (claude|codex)".to_string())?;
                     provider = Some(parse_provider(val)?);
                     i += 2;
                     continue;
@@ -250,9 +250,8 @@ fn resolve_provider(preferred: Option<AgentKind>) -> Result<(AgentKind, PathBuf)
             .find(|(k, _)| *k == want)
             .ok_or_else(|| format!("CLI '{}' não encontrada no PATH.", want.binary()));
     }
-    block_ai::pick_provider(available.iter().map(|(k, p)| (*k, p.as_path()))).ok_or_else(|| {
-        "nenhuma CLI de IA encontrada (instale claude ou codex).".to_string()
-    })
+    block_ai::pick_provider(available.iter().map(|(k, p)| (*k, p.as_path())))
+        .ok_or_else(|| "nenhuma CLI de IA encontrada (instale claude ou codex).".to_string())
 }
 
 fn load_orbit_runtime_prefs() {

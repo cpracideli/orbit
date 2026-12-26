@@ -198,10 +198,7 @@ mod tests {
 
     #[test]
     fn auto_ignores_profile_and_override() {
-        let ov = ManualEntry::new(
-            AgentKind::Agy,
-            &model_for(AgentKind::Agy, TaskTier::Light),
-        );
+        let ov = ManualEntry::new(AgentKind::Agy, &model_for(AgentKind::Agy, TaskTier::Light));
         let (k, m) = resolve_subtask_model(
             OrchestratorMode::Auto,
             AgentKind::Claude,

@@ -11527,12 +11527,9 @@ impl OrbitApp {
             } else {
                 tooltip(
                     btn,
-                    container(
-                        ui_text(tr("Instale claude, codex ou agy no PATH"), tokens)
-                            .size(11),
-                    )
-                    .padding([4, 8])
-                    .style(theme::tooltip_box),
+                    container(ui_text(tr("Instale claude, codex ou agy no PATH"), tokens).size(11))
+                        .padding([4, 8])
+                        .style(theme::tooltip_box),
                     tooltip::Position::Bottom,
                 )
                 .into()
