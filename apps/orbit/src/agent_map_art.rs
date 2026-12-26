@@ -1,8 +1,6 @@
 //! Arte do mapa da Órbita calculada em código: a esfera de cada projeto e o céu de fundo. Só
 //! contas, sem tipos do iced.
 
-/// Lado da imagem de um planeta, em pixels.
-pub const SPRITE: usize = 256;
 /// Quantas vezes a imagem (com o brilho em volta) é maior que o planeta.
 pub const GLOW: f32 = 1.6;
 
@@ -35,9 +33,15 @@ fn noise(x: f32, y: f32, seed: u32) -> f32 {
     top + (bottom - top) * sy
 }
 
+/// O lado da imagem para desenhar um planeta em `side` pontos. O renderizador não usa mipmaps,
+/// então a imagem não pode ser muito maior que o desenho; a folga cobre telas em 150%.
+pub fn sprite_size(side: f32) -> usize {
+    (((side * 1.5 / 32.0).ceil() as usize) * 32).clamp(64, 256)
+}
+
 /// O planeta em RGBA (sem alfa pré-multiplicado): uma esfera iluminada de cima, à esquerda, com
 /// faixas, borda de atmosfera e um brilho em volta. `light` é o tema claro.
-pub fn planet_sprite(color: [u8; 3], light: bool, seed: u32) -> Vec<u8> {
+pub fn planet_sprite(color: [u8; 3], light: bool, seed: u32, size: usize) -> Vec<u8> {
     let base = color.map(|c| c as f32 / 255.0);
     let white = [1.0; 3];
     let night = if light {
@@ -47,11 +51,11 @@ pub fn planet_sprite(color: [u8; 3], light: bool, seed: u32) -> Vec<u8> {
     };
     let atmosphere = mix(base, white, 0.55);
     let (lx, ly, lz) = (-0.62_f32, -0.55_f32, 0.56_f32);
-    let half = SPRITE as f32 / 2.0;
+    let half = size as f32 / 2.0;
     let radius = half / GLOW;
-    let mut out = Vec::with_capacity(SPRITE * SPRITE * 4);
-    for py in 0..SPRITE {
-        for px in 0..SPRITE {
+    let mut out = Vec::with_capacity(size * size * 4);
+    for py in 0..size {
+        for px in 0..size {
             let x = (px as f32 + 0.5 - half) / radius;
             let y = (py as f32 + 0.5 - half) / radius;
             let d = x.hypot(y);
@@ -61,11 +65,11 @@ pub fn planet_sprite(color: [u8; 3], light: bool, seed: u32) -> Vec<u8> {
             } else {
                 0.5
             };
-            let strength = if light { 0.2 } else { 0.5 };
+            let strength = if light { 0.3 } else { 0.2 };
             let fall = ((GLOW - d.max(1.0)) / (GLOW - 1.0)).clamp(0.0, 1.0);
             let halo = fall.powf(2.4) * strength * (0.3 + 0.7 * facing);
             // Cobertura da esfera no pixel, para a borda não serrilhar.
-            let inside = ((1.0 - d) * radius + 0.5).clamp(0.0, 1.0);
+            let inside = ((1.0 - d) * radius / 1.5 + 0.5).clamp(0.0, 1.0);
             let body = if inside > 0.0 {
                 let k = 1.0 / d.max(1.0);
                 let (x, y) = (x * k, y * k);
@@ -154,10 +158,12 @@ mod tests {
 
     #[test]
     fn a_sprite_is_opaque_in_the_middle_and_clear_in_the_corner() {
-        let sprite = planet_sprite([123, 147, 255], false, 1);
-        assert_eq!(sprite.len(), SPRITE * SPRITE * 4);
-        let alpha = |x: usize, y: usize| sprite[(y * SPRITE + x) * 4 + 3];
-        assert_eq!(alpha(SPRITE / 2, SPRITE / 2), 255);
+        let size = sprite_size(120.0);
+        assert_eq!(size, 192);
+        let sprite = planet_sprite([123, 147, 255], false, 1, size);
+        assert_eq!(sprite.len(), size * size * 4);
+        let alpha = |x: usize, y: usize| sprite[(y * size + x) * 4 + 3];
+        assert_eq!(alpha(size / 2, size / 2), 255);
         assert_eq!(alpha(0, 0), 0);
     }
 

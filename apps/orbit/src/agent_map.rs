@@ -257,8 +257,8 @@ pub struct MapState {
     /// O céu de fundo, refeito quando o tema ou o tamanho mudam.
     sky: canvas::Cache,
     sky_theme: Cell<Option<([u8; 4], [u8; 4])>>,
-    /// A imagem de cada planeta, por cor e tema: um `Handle` novo mandaria a imagem de novo.
-    planets: RefCell<HashMap<([u8; 4], bool), Handle>>,
+    /// A imagem de cada planeta, por cor, tema e tamanho: um `Handle` novo a enviaria de novo.
+    planets: RefCell<HashMap<([u8; 4], bool, usize), Handle>>,
 }
 
 pub struct MapCanvas<Message> {
@@ -326,7 +326,7 @@ impl<Message> MapCanvas<Message> {
     /// As estrelas. Ficam em malhas, que o iced desenha antes das imagens dos planetas.
     fn draw_sky(&self, frame: &mut Frame) {
         let t = &self.tokens;
-        let strength = if t.is_light { 0.3 } else { 1.0 };
+        let strength = if t.is_light { 0.4 } else { 0.5 };
         for star in art::stars(frame.width(), frame.height()) {
             let at = Point::new(star.x, star.y);
             let color = |alpha: f32| with_alpha(t.text_primary, alpha * strength);
@@ -340,16 +340,18 @@ impl<Message> MapCanvas<Message> {
         }
     }
 
-    fn planet_image(&self, state: &MapState, color: Color, seed: usize) -> Handle {
+    fn planet_image(&self, state: &MapState, color: Color, seed: usize, side: f32) -> Handle {
         let light = self.tokens.is_light;
         let key = color.into_rgba8();
+        let size = art::sprite_size(side);
         state
             .planets
             .borrow_mut()
-            .entry((key, light))
+            .entry((key, light, size))
             .or_insert_with(|| {
-                let pixels = art::planet_sprite([key[0], key[1], key[2]], light, seed as u32 % 6);
-                Handle::from_rgba(art::SPRITE as u32, art::SPRITE as u32, pixels)
+                let rgb = [key[0], key[1], key[2]];
+                let pixels = art::planet_sprite(rgb, light, seed as u32 % 6, size);
+                Handle::from_rgba(size as u32, size as u32, pixels)
             })
             .clone()
     }
@@ -363,10 +365,16 @@ impl<Message> MapCanvas<Message> {
     ) {
         let t = &self.tokens;
         let chosen = self.only == Some(planet.id);
-        let dim = if self.only.is_some() && !chosen {
-            0.28
-        } else {
-            1.0
+        // A mistura é em luz linear: no escuro, apagar pede um alfa bem menor.
+        let dim = match self.only {
+            Some(_) if !chosen => {
+                if t.is_light {
+                    0.35
+                } else {
+                    0.1
+                }
+            }
+            _ => 1.0,
         };
         let fade = |color: Color| with_alpha(color, color.a * dim);
         let color = planet_color(planet.hue, t);
@@ -385,12 +393,17 @@ impl<Message> MapCanvas<Message> {
         });
         // Fraca atrás, forte na frente: a órbita ganha profundidade.
         let half = extent().1 * spot.scale;
+        let (back, front) = if t.is_light {
+            (0.3, 0.85)
+        } else {
+            (0.025, 0.5)
+        };
         let depth = gradient::Linear::new(
             Point::new(spot.center.x, spot.center.y - half),
             Point::new(spot.center.x, spot.center.y + half),
         )
-        .add_stop(0.0, fade(with_alpha(color, 0.1)))
-        .add_stop(1.0, fade(with_alpha(color, 0.7)));
+        .add_stop(0.0, fade(with_alpha(color, back)))
+        .add_stop(1.0, fade(with_alpha(color, front)));
         frame.stroke(
             &ring,
             Stroke {
@@ -406,7 +419,7 @@ impl<Message> MapCanvas<Message> {
                 Point::new(spot.center.x - side / 2.0, spot.center.y - side / 2.0),
                 Size::new(side, side),
             ),
-            canvas::Image::new(self.planet_image(state, color, planet.hue)).opacity(dim),
+            canvas::Image::new(self.planet_image(state, color, planet.hue, side)).opacity(dim),
         );
         if chosen {
             frame.stroke(
@@ -489,7 +502,7 @@ impl<Message> MapCanvas<Message> {
             let ring = if self.pulse { 15.0 } else { 12.5 };
             frame.fill(
                 &Path::circle(place.at, ring + 2.0),
-                fade(with_alpha(color, 0.14)),
+                fade(with_alpha(color, 0.06)),
             );
             frame.stroke(
                 &Path::circle(place.at, ring),
@@ -497,8 +510,8 @@ impl<Message> MapCanvas<Message> {
             );
         }
         if !quiet || hovered {
-            glow(frame, 6.0, 0.08);
-            glow(frame, 3.5, if hovered { 0.24 } else { 0.14 });
+            glow(frame, 6.0, 0.035);
+            glow(frame, 3.5, if hovered { 0.12 } else { 0.065 });
         }
         // Um anel na cor do fundo separa o agente da linha da órbita.
         frame.fill(&Path::circle(place.at, radius + 2.0), t.bg_root);
