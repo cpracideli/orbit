@@ -15,7 +15,7 @@ No Electron, no telemetry.
 ![License](https://img.shields.io/badge/license-MIT-34d399)
 ![Stack](https://img.shields.io/badge/Rust-Iced%200.13-orange)
 
-[**Download**](#download) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#building-and-running) · [Docs](#documentation-and-releases)
+[**Website**](https://cpracideli.github.io/orbit/) · [**Download**](#download) · [Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Build from source](#building-and-running) · [Docs](#documentation-and-releases)
 
 <br>
 
