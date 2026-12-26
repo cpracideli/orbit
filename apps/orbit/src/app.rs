@@ -3375,6 +3375,9 @@ impl OrbitApp {
                     self.persist_config();
                     if !on {
                         self.pending_corrections.clear();
+                        for term in self.terminals.values_mut() {
+                            term.set_proactive_correction(None);
+                        }
                     }
                 }
             }
@@ -5246,18 +5249,34 @@ impl OrbitApp {
                         return iced::clipboard::write(text);
                     }
                     block_ai::Outcome::Insert(session, command) => {
-                        // Entra no prompt como colagem: o usuário confere e aperta Enter.
-                        if let Some(term) = self.terminals.get_mut(&session) {
-                            let payload = encode_paste(&command, term.emulator().mode());
-                            term.scroll_to_bottom();
-                            term.clear_selection();
-                            self.write_to_pty(session, &payload);
+                        // Limpa eventual texto no prompt (evita duplicar) e insere sem executar.
+                        let single_line: String =
+                            command.chars().filter(|c| !c.is_control()).collect();
+                        if !single_line.is_empty() {
+                            if self
+                                .terminals
+                                .get(&session)
+                                .and_then(|t| t.prompt_input_text())
+                                .is_some_and(|s| !s.is_empty())
+                            {
+                                self.clear_prompt_line(session);
+                            }
+                            if let Some(term) = self.terminals.get_mut(&session) {
+                                let payload = encode_paste(&single_line, term.emulator().mode());
+                                term.scroll_to_bottom();
+                                term.clear_selection();
+                                self.write_to_pty(session, &payload);
+                            }
                         }
                         self.focus_session_anywhere(session);
                     }
                     block_ai::Outcome::FixWithAgent(session, block) => {
                         self.sync_terminal_focus();
                         self.fix_block_with_agent(session, block);
+                    }
+                    block_ai::Outcome::ContinueWithAgent(session, block) => {
+                        self.sync_terminal_focus();
+                        self.continue_block_with_agent(session, block);
                     }
                 }
                 return Task::none();
@@ -16847,6 +16866,20 @@ impl OrbitApp {
                     }
                 }
             }
+            Command::AiExplainShell => task = self.open_explain_command(),
+            Command::AnalyzeBlockOutput => {
+                let target = self.active_selected_block_ids().or_else(|| {
+                    let sid = self.active_session_id()?;
+                    let block = self.terminals.get(&sid)?.blocks().blocks().last()?;
+                    Some((sid, block.id))
+                });
+                match target {
+                    Some((sid, bid)) => task = self.analyze_block_output(sid, bid),
+                    None => {
+                        self.block_notice = Some(tr("Nenhum bloco para analisar").into());
+                    }
+                }
+            }
             Command::AiGenerateShell => task = self.open_generate_command(),
             Command::RerunBlock => {
                 if let Some((sid, bid)) = self.active_selected_block_ids() {
@@ -19279,7 +19312,7 @@ impl OrbitApp {
         Task::none()
     }
 
-    /// CLI de IA local para as ações de bloco (claude, senão gemini).
+    /// CLI de IA local para as ações de bloco (claude, gemini ou codex).
     fn block_ai_provider(&mut self) -> Option<(AgentKind, PathBuf)> {
         let pick = |agents: &[DetectedAgent]| {
             block_ai::pick_provider(
@@ -19320,6 +19353,104 @@ impl OrbitApp {
         task.map(Message::BlockAi)
     }
 
+    /// Pede à CLI local uma análise/resumo da saída de qualquer bloco.
+    fn analyze_block_output(&mut self, session_id: SessionId, block_id: BlockId) -> Task<Message> {
+        let Some(term) = self.terminals.get(&session_id) else {
+            return Task::none();
+        };
+        let Some(block) = term.blocks().block_by_id(block_id).cloned() else {
+            return Task::none();
+        };
+        let output = term.extract_block_output(block_id).unwrap_or_default();
+        let provider = self.block_ai_provider();
+        let vault_context = self.active_vault_context(Some(&block.command), 2500);
+        self.block_ai.set_vault_context(vault_context);
+        self.palette.close();
+        let task = self.block_ai.open_analyze(
+            provider,
+            session_id,
+            block_id,
+            &block.command,
+            &output,
+            block.exit_code,
+            block.cwd.clone(),
+        );
+        self.sync_terminal_focus();
+        task.map(Message::BlockAi)
+    }
+
+    /// Abre a explicação de um comando: usa o texto atual do prompt, ou o bloco selecionado/último,
+    /// ou abre o campo vazio para colar um comando.
+    fn open_explain_command(&mut self) -> Task<Message> {
+        let Some(sid) = self
+            .active_session_id()
+            .filter(|id| self.active_file_id().is_none() && self.terminals.contains_key(id))
+        else {
+            self.block_notice = Some(tr("Abra um terminal para explicar um comando").into());
+            return Task::none();
+        };
+        let initial = self.terminals.get(&sid).and_then(|t| {
+            t.prompt_input_text()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    t.blocks()
+                        .selected_block()
+                        .or_else(|| t.blocks().blocks().last())
+                        .map(|b| b.command.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+        });
+        self.open_explain_command_for(sid, initial)
+    }
+
+    fn open_explain_command_for(
+        &mut self,
+        sid: SessionId,
+        initial_command: Option<String>,
+    ) -> Task<Message> {
+        let cwd = self
+            .terminals
+            .get(&sid)
+            .and_then(|t| t.blocks().blocks().iter().rev().find_map(|b| b.cwd.clone()))
+            .map(PathBuf::from)
+            .or_else(|| self.active_workspace().map(|ws| ws.cwd.clone()));
+        let shell = block_ai::shell_label(
+            self.session_shells
+                .get(&sid)
+                .map(String::as_str)
+                .or_else(|| self.config.normalized_default_shell()),
+        );
+        let provider = self.block_ai_provider();
+        let vault_context = self.active_vault_context(initial_command.as_deref(), 2500);
+        self.block_ai.set_vault_context(vault_context);
+        self.palette.close();
+        let task = self
+            .block_ai
+            .open_explain_command(provider, sid, cwd, shell, initial_command);
+        self.sync_terminal_focus();
+        task.map(Message::BlockAi)
+    }
+
+    /// Enter on a `#? comando` prompt line: erases the line and explains the command without running it.
+    fn ask_ai_explain_from_prompt(&mut self, sid: SessionId, command: String) -> Task<Message> {
+        self.clear_prompt_line(sid);
+        self.open_explain_command_for(sid, Some(command))
+    }
+
+    fn clear_prompt_line(&mut self, sid: SessionId) {
+        let program = self.session_shells.get(&sid).cloned().unwrap_or_else(|| {
+            orbit_pty::resolve_shell_program(self.config.normalized_default_shell()).0
+        });
+        let clear_line: &[u8] = match orbit_pty::detect_shell_kind(&program) {
+            // PSReadLine: Esc reverts the line on Windows; on Unix pwsh uses Emacs mode by default.
+            orbit_pty::ShellKind::PowerShell if cfg!(windows) => b"\x1b",
+            // End of line, then erase back to its start (bash, zsh, fish, pwsh/Emacs).
+            _ => b"\x05\x15",
+        };
+        self.write_to_pty(sid, clear_line);
+    }
+
     /// Abre o pedido de comando em linguagem natural para o terminal focado.
     fn open_generate_command(&mut self) -> Task<Message> {
         let Some(sid) = self
@@ -19335,14 +19466,7 @@ impl OrbitApp {
     /// Enter on a `# pedido` prompt line: the line is erased and the request goes to the AI,
     /// whose command comes back to the prompt for the user to check and run.
     fn ask_ai_from_prompt(&mut self, sid: SessionId, request: String) -> Task<Message> {
-        let program = orbit_pty::resolve_shell_program(self.config.normalized_default_shell()).0;
-        let clear_line: &[u8] = match orbit_pty::detect_shell_kind(&program) {
-            // PSReadLine: Esc reverts the line.
-            orbit_pty::ShellKind::PowerShell => b"\x1b",
-            // End of line, then erase back to its start (bash, zsh, fish).
-            _ => b"\x05\x15",
-        };
-        self.write_to_pty(sid, clear_line);
+        self.clear_prompt_line(sid);
         let open = self.open_generate_for(sid);
         let _ = self.block_ai.update(block_ai::Msg::Input(request));
         let (_, submit) = self.block_ai.update(block_ai::Msg::Submit);
@@ -19356,7 +19480,12 @@ impl OrbitApp {
             .and_then(|t| t.blocks().blocks().iter().rev().find_map(|b| b.cwd.clone()))
             .map(PathBuf::from)
             .or_else(|| self.active_workspace().map(|ws| ws.cwd.clone()));
-        let shell = block_ai::shell_label(self.config.normalized_default_shell());
+        let shell = block_ai::shell_label(
+            self.session_shells
+                .get(&sid)
+                .map(String::as_str)
+                .or_else(|| self.config.normalized_default_shell()),
+        );
         let provider = self.block_ai_provider();
         let vault_context = self.active_vault_context(None, 2500);
         self.block_ai.set_vault_context(vault_context);
@@ -19364,6 +19493,28 @@ impl OrbitApp {
         let task = self.block_ai.open_generate(provider, sid, cwd, shell);
         self.sync_terminal_focus();
         task.map(Message::BlockAi)
+    }
+
+    /// Opens an agent session in the block's workspace with the command and output for follow-up.
+    fn continue_block_with_agent(&mut self, session_id: SessionId, block_id: BlockId) {
+        let Some(term) = self.terminals.get(&session_id) else {
+            return;
+        };
+        let Some(block) = term.blocks().block_by_id(block_id) else {
+            return;
+        };
+        let output = term.extract_block_output(block_id).unwrap_or_default();
+        let (command, exit_code, block_cwd) =
+            (block.command.clone(), block.exit_code, block.cwd.clone());
+        let vault_context = self.active_vault_context(Some(&command), 2500);
+        let prompt = block_ai::analyze_output_prompt(
+            &command,
+            &output,
+            exit_code,
+            block_cwd.as_deref(),
+            vault_context.as_deref(),
+        );
+        self.launch_agent_for_block_prompt(session_id, prompt);
     }
 
     /// Opens an agent session in the block's workspace with the failing command and its output.
@@ -19385,6 +19536,10 @@ impl OrbitApp {
             block_cwd.as_deref(),
             vault_context.as_deref(),
         );
+        self.launch_agent_for_block_prompt(session_id, prompt);
+    }
+
+    fn launch_agent_for_block_prompt(&mut self, session_id: SessionId, prompt: String) {
         let Some(workspace_id) = self
             .workspaces
             .iter()
@@ -20270,13 +20425,38 @@ impl OrbitApp {
             self.take_size_back(session_id);
         }
         match event {
+            TerminalEvent::ApplyProactiveCorrection { expected, fixed } => {
+                let in_broadcast = self.broadcast_targets_for(session_id).len() > 1;
+                let still_matches = self
+                    .terminals
+                    .get(&session_id)
+                    .and_then(|t| t.prompt_input_at_end())
+                    .is_some_and(|cur| cur == expected);
+                if let Some(term) = self.terminals.get_mut(&session_id) {
+                    term.set_proactive_correction(None);
+                    term.set_ghost_suggestion(None);
+                }
+                if !in_broadcast && still_matches {
+                    self.clear_prompt_line(session_id);
+                    let clean: String = fixed.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty() {
+                        self.write_to_pty(session_id, clean.as_bytes());
+                    }
+                }
+            }
             TerminalEvent::Input(bytes) => {
                 if bytes.as_slice() == b"\r" && self.config.prompt_natural_language {
-                    if let Some(request) = self
+                    let prompt_line = self
                         .terminals
                         .get(&session_id)
-                        .and_then(|t| t.prompt_input_text())
-                        .and_then(|line| block_ai::prompt_request(&line))
+                        .and_then(|t| t.prompt_input_text());
+                    if let Some(cmd) = prompt_line
+                        .as_deref()
+                        .and_then(block_ai::prompt_explain_request)
+                    {
+                        return self.ask_ai_explain_from_prompt(session_id, cmd);
+                    }
+                    if let Some(request) = prompt_line.as_deref().and_then(block_ai::prompt_request)
                     {
                         return self.ask_ai_from_prompt(session_id, request);
                     }
@@ -25121,6 +25301,21 @@ impl OrbitApp {
         self.active_tabs().and_then(TabManager::active_session)
     }
 
+    pub(super) fn cached_path_commands(&mut self) -> Vec<String> {
+        let now = Instant::now();
+        let stale = self
+            .path_commands
+            .as_ref()
+            .is_none_or(|(at, _)| now.duration_since(*at) > StdDuration::from_secs(300));
+        if stale {
+            self.path_commands = Some((now, command_correction::path_executables()));
+        }
+        self.path_commands
+            .as_ref()
+            .map(|(_, names)| names.clone())
+            .unwrap_or_default()
+    }
+
     /// Guarda a correção de um comando que o shell não achou, para escrever no próximo prompt.
     fn prepare_command_correction(&mut self, sid: SessionId) {
         if !self.config.command_corrections || self.is_agent_session(sid) {
@@ -25137,18 +25332,7 @@ impl OrbitApp {
             return;
         };
         let now = Instant::now();
-        let stale = self
-            .path_commands
-            .as_ref()
-            .is_none_or(|(at, _)| now.duration_since(*at) > StdDuration::from_secs(300));
-        if stale {
-            self.path_commands = Some((now, command_correction::path_executables()));
-        }
-        let known = self
-            .path_commands
-            .as_ref()
-            .map(|(_, names)| names.as_slice())
-            .unwrap_or_default();
+        let known = self.cached_path_commands();
         let history: Vec<String> = self
             .terminals
             .values()
@@ -25156,7 +25340,7 @@ impl OrbitApp {
             .filter(|b| b.exit_code == Some(0))
             .map(|b| b.command.clone())
             .collect();
-        if let Some(fixed) = command_correction::suggest(&command, known, &history) {
+        if let Some(fixed) = command_correction::suggest(&command, &known, &history) {
             let fixed: String = fixed.chars().filter(|c| !c.is_control()).collect();
             self.pending_corrections.insert(sid, (fixed, now));
         }
@@ -27438,7 +27622,10 @@ fn command_icon(command: &Command) -> Option<Icon> {
         | Command::CopyBlockMarkdown
         | Command::CopyBlockMarkdownRaw => Icon::Copy,
         Command::RerunBlock => Icon::Refresh,
-        Command::ExplainBlockError | Command::AiGenerateShell => Icon::Zap,
+        Command::ExplainBlockError
+        | Command::AiExplainShell
+        | Command::AnalyzeBlockOutput
+        | Command::AiGenerateShell => Icon::Zap,
         Command::FilterBlockOutput
         | Command::FindInFile
         | Command::HistorySearch
@@ -27684,6 +27871,7 @@ fn uses_terminal(event: &TerminalEvent) -> bool {
     matches!(
         event,
         TerminalEvent::Input(_)
+            | TerminalEvent::ApplyProactiveCorrection { .. }
             | TerminalEvent::Mouse { held: true, .. }
             | TerminalEvent::Paste
             | TerminalEvent::Scroll(_)

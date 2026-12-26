@@ -70,6 +70,8 @@ pub fn on_remote_tab(command: &Command) -> OnRemoteTab {
         | Command::OpenSelectionInEditor
         | Command::RerunBlock
         | Command::ExplainBlockError
+        | Command::AiExplainShell
+        | Command::AnalyzeBlockOutput
         | Command::AiGenerateShell
         | Command::ClearTerminal
         | Command::ToggleBroadcastInput

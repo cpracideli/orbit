@@ -19,6 +19,7 @@ mod block_ai;
 mod block_filter;
 mod block_markdown;
 mod browser;
+mod cli_ask;
 mod close_guard;
 mod code_highlight;
 mod command_correction;
@@ -147,6 +148,14 @@ fn main() -> iced::Result {
     if let Some(result) = app::run_mcp_from_args(&args) {
         if let Err(err) = result {
             eprintln!("orbit mcp: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    // `orbit ask`: lê pipe opcional, mascara segredos e consulta a CLI local sem abrir janela.
+    if let Some(result) = cli_ask::run_from_args(&args) {
+        if let Err(err) = result {
+            eprintln!("orbit ask: {err}");
             std::process::exit(1);
         }
         return Ok(());

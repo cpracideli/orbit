@@ -63,6 +63,11 @@ fn drag_scroll_lines(y: f32, top: f32, bottom: f32, cell_height: f32) -> i32 {
 #[derive(Debug, Clone)]
 pub enum TerminalEvent {
     Input(Vec<u8>),
+    /// Aceitou uma correção proativa no prompt (`→`): `(texto original, comando corrigido)`.
+    ApplyProactiveCorrection {
+        expected: String,
+        fixed: String,
+    },
     /// Relato de mouse para o programa que o pediu. Não é digitação: não limpa avisos nem vai
     /// para os outros painéis. `held` diz que o botão continua apertado.
     Mouse {
@@ -872,14 +877,24 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
                     }
                 }
 
-                // → no fim do prompt aceita a sugestão em cinza.
-                if let Some(ghost) = self.session.ghost_suggestion() {
-                    if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowRight))
-                        && modifiers.is_empty()
-                    {
+                // → no fim do prompt aceita a sugestão em cinza ou a correção proativa.
+                if matches!(key, keyboard::Key::Named(keyboard::key::Named::ArrowRight))
+                    && modifiers.is_empty()
+                {
+                    if let Some(ghost) = self.session.ghost_suggestion() {
                         shell.publish((self.on_event)(
                             session_id,
                             TerminalEvent::Input(ghost.as_bytes().to_vec()),
+                        ));
+                        return event::Status::Captured;
+                    }
+                    if let Some((expected, fixed)) = self.session.proactive_correction() {
+                        shell.publish((self.on_event)(
+                            session_id,
+                            TerminalEvent::ApplyProactiveCorrection {
+                                expected: expected.to_string(),
+                                fixed: fixed.to_string(),
+                            },
                         ));
                         return event::Status::Captured;
                     }
@@ -1587,25 +1602,37 @@ fn draw_terminal(
         }
     }
 
-    // Sugestão em cinza depois do cursor do prompt (histórico do workspace).
-    if let (Some(ghost), Some(vp), 0) = (session.ghost_suggestion(), cursor_vp, display_offset) {
+    // Sugestão em cinza depois do cursor do prompt (histórico do workspace), ou correção proativa.
+    if let (Some(vp), 0) = (cursor_vp, display_offset) {
         let free = usize::from(emu.size().cols).saturating_sub(vp.column.0);
-        let shown: String = ghost.chars().take(free).collect();
-        if !shown.is_empty() && !row_layout.is_hidden_row(vp.line) {
-            frame.fill_text(CanvasText {
-                content: shown,
-                position: Point::new(
-                    TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w,
-                    TERMINAL_PADDING + row_layout.row_y(vp.line),
-                ),
-                color: appearance.tokens.text_muted,
-                size: Pixels(appearance.font_size),
-                line_height: LineHeight::Absolute(Pixels(cell_h)),
-                font: appearance.font_for_style(false, false),
-                horizontal_alignment: alignment::Horizontal::Left,
-                vertical_alignment: alignment::Vertical::Top,
-                shaping: Shaping::Advanced,
-            });
+        let hint = if let Some(ghost) = session.ghost_suggestion() {
+            Some((ghost.to_string(), appearance.tokens.text_muted))
+        } else {
+            session.proactive_correction().map(|(_, fixed)| {
+                (
+                    format!("  → {}", fixed.trim_start()),
+                    appearance.tokens.warning,
+                )
+            })
+        };
+        if let Some((text_hint, color)) = hint {
+            let shown: String = text_hint.chars().take(free).collect();
+            if !shown.is_empty() && !row_layout.is_hidden_row(vp.line) {
+                frame.fill_text(CanvasText {
+                    content: shown,
+                    position: Point::new(
+                        TERMINAL_LEFT_PADDING + vp.column.0 as f32 * cell_w,
+                        TERMINAL_PADDING + row_layout.row_y(vp.line),
+                    ),
+                    color,
+                    size: Pixels(appearance.font_size),
+                    line_height: LineHeight::Absolute(Pixels(cell_h)),
+                    font: appearance.font_for_style(false, false),
+                    horizontal_alignment: alignment::Horizontal::Left,
+                    vertical_alignment: alignment::Vertical::Top,
+                    shaping: Shaping::Advanced,
+                });
+            }
         }
     }
 
