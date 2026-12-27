@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Abertura mais rápida**: a janela aparece antes de reabrir as abas. Os terminais voltam em seguida, um por vez, começando pela aba na tela; a busca de agentes, o Git, as notas, o histórico do Orquestrador, os ícones e os snippets são lidos em segundo plano. `ORBIT_STARTUP_TRACE=1` mostra os tempos de cada fase no terminal.
+
+### Fixed
+- **Orquestrador**: uma tarefa enviada pelo celular para um projeto que não existe mais é recusada, em vez de rodar na pasta do projeto que está na tela.
+- **Notas no agente**: um agente reaberto recebe as notas ligadas ao projeto dele, não as do projeto que está na tela.
+
 ## [0.103.0] - 2026-12-26
 
 Atualize também o relay (`orbit-relay`) para receber o novo terminal em cores reais e o fluxo **Conversa | Terminal** para todos os agentes no celular e na versão web.

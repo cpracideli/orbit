@@ -57,6 +57,14 @@ fn load_thumbnail(path: &Path) -> Option<image::RgbaImage> {
     Some(thumb)
 }
 
+/// Imagem de um projeto já reduzida, com o valor de [`Workspace::icon`] que a pediu.
+#[derive(Debug, Clone)]
+pub struct LoadedImage {
+    workspace_id: WorkspaceId,
+    icon: String,
+    image: Handle,
+}
+
 fn handle(image: image::RgbaImage) -> Handle {
     let (width, height) = image.dimensions();
     Handle::from_rgba(width, height, image.into_raw())
@@ -79,16 +87,52 @@ impl OrbitApp {
         Some(self.storage.config_dir().join(DIR).join(name))
     }
 
-    /// Carrega as imagens dos projetos, uma vez: na abertura do app.
-    pub(super) fn load_project_images(&mut self) {
-        self.project_images = self
+    /// Lê as imagens dos projetos fora da thread da janela, uma vez: na abertura do app.
+    pub(super) fn load_project_images_task(&self) -> Task<Message> {
+        let files: Vec<(WorkspaceId, String, PathBuf)> = self
             .workspaces
             .iter()
             .filter_map(|ws| {
-                let path = self.icon_file(ws.icon.as_deref()?)?;
-                Some((ws.id, handle(load_thumbnail(&path)?)))
+                let icon = ws.icon.clone()?;
+                let path = self.icon_file(&icon)?;
+                Some((ws.id, icon, path))
             })
             .collect();
+        if files.is_empty() {
+            return Task::none();
+        }
+        Task::perform(
+            git_panel::run_blocking(move || {
+                files
+                    .into_iter()
+                    .filter_map(|(workspace_id, icon, path)| {
+                        Some(LoadedImage {
+                            workspace_id,
+                            icon,
+                            image: handle(load_thumbnail(&path)?),
+                        })
+                    })
+                    .collect()
+            }),
+            |images: Option<Vec<LoadedImage>>| {
+                Message::StartupProjectImagesLoaded(images.unwrap_or_default())
+            },
+        )
+    }
+
+    /// Um projeto removido, ou com o ícone trocado enquanto a imagem carregava, fica como está.
+    pub(super) fn apply_project_images(&mut self, images: Vec<LoadedImage>) {
+        for loaded in images {
+            let current = self
+                .workspaces
+                .iter()
+                .any(|w| w.id == loaded.workspace_id && w.icon.as_ref() == Some(&loaded.icon));
+            if current {
+                self.project_images
+                    .entry(loaded.workspace_id)
+                    .or_insert(loaded.image);
+            }
+        }
     }
 
     /// Apaga a cópia da imagem de um projeto (ícone trocado ou projeto removido).
