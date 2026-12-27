@@ -770,7 +770,7 @@ pub enum Message {
     Floating(floating::FloatMsg),
     // Own window chrome (undecorated window, minimal layout v2)
     MainWindowResolved(Option<window::Id>),
-    /// Volta mais uma sessão salva (ver `startup.rs`).
+    /// Restores one more saved session (see `startup.rs`).
     StartupRestoreTick,
     StartupAgentsDetected(Vec<DetectedAgent>),
     StartupWorkspaceLinksReady {
@@ -779,7 +779,7 @@ pub enum Message {
     },
     StartupOrchHistoryLoaded(Vec<orbit_core::orchestrator_history::OrchestratorRunRecord>),
     StartupProjectImagesLoaded(Vec<project_icon::LoadedImage>),
-    /// `None` = o arquivo não pôde ser lido.
+    /// `None` = the file could not be read.
     StartupSnippetsLoaded {
         snippets: Option<Vec<orbit_core::snippets::Snippet>>,
         layouts: Option<Vec<orbit_core::launch_configs::LaunchConfig>>,
@@ -1660,15 +1660,15 @@ pub struct OrbitApp {
     bell_marks: HashSet<SessionId>,
     /// Abas e painéis fechados, para o Ctrl+Shift+T (ver `closed_tabs`).
     closed_tabs: closed_tabs::ClosedStack,
-    /// Sessões salvas que ainda não voltaram desde a abertura.
+    /// Saved sessions not yet restored since startup.
     startup_restore: StartupRestore,
     startup_trace: StartupTrace,
-    /// `snippets.toml` e `layouts.toml` já foram relidos depois da abertura.
+    /// `snippets.toml` and `layouts.toml` were already re-read after startup.
     snippets_read: bool,
     launch_configs_read: bool,
 }
 
-/// O que o Orbit descobre na pasta de um projeto para os links e a paleta.
+/// What Orbit discovers in a project folder for the links and the palette.
 #[derive(Debug, Clone)]
 pub struct WorkspaceLinks {
     remote: Option<GitRemoteInfo>,
@@ -1686,10 +1686,10 @@ impl WorkspaceLinks {
     }
 }
 
-/// Por que uma tarefa não foi entregue ao Orquestrador.
+/// Why a task was not handed to the Orchestrator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct QueueTaskError {
-    /// Um dos `orbit_core::remote::error_codes`.
+    /// One of `orbit_core::remote::error_codes`.
     code: &'static str,
     message: String,
 }
@@ -1703,9 +1703,9 @@ impl QueueTaskError {
     }
 }
 
-/// O projeto pedido para uma tarefa do Orquestrador. `None` quando o pedido não diz qual (vale
-/// o que está na tela). Um id que não existe é erro: rodar no projeto da tela mexeria na pasta
-/// errada.
+/// The project requested for an Orchestrator task. `None` when the request does not name one
+/// (the one on screen applies). An unknown id is an error: running in the on-screen project would
+/// touch the wrong folder.
 fn requested_workspace<'a>(
     workspaces: &'a [Workspace],
     workspace_id: &str,
@@ -1721,7 +1721,7 @@ fn requested_workspace<'a>(
         .map(Some)
         .ok_or_else(|| QueueTaskError {
             code: orbit_core::remote::error_codes::WORKSPACE_NOT_FOUND,
-            message: "O projeto pedido não existe neste computador.".to_string(),
+            message: "The requested workspace does not exist on this machine.".to_string(),
         })
 }
 
@@ -1856,7 +1856,7 @@ fn broadcast_targets(
 }
 
 impl OrbitApp {
-    /// Só o que a primeira tela precisa. O resto roda depois, em `app/startup_tasks.rs`.
+    /// Only what the first screen needs. The rest runs later, in `app/startup_tasks.rs`.
     pub fn new() -> (Self, Task<Message>) {
         let mut startup_trace = StartupTrace::from_env();
         let storage = OrbitStorage::default_store();
@@ -1891,7 +1891,7 @@ impl OrbitApp {
         let config_watcher =
             orbit_core::config_reload::ConfigWatcher::new(storage.config_dir(), &themes_dir);
         let (link_detector, _link_warnings) = LinkDetector::load_or_seed(&storage.links_path());
-        // Fora do Windows a consulta abre outro programa: começa escuro e corrige em seguida
+        // Outside Windows the query spawns another program: start dark and correct it right after
         // (`StartupOsThemeDetected`).
         let os_dark =
             !(config.theme.is_system() && cfg!(windows)) || orbit_core::system_prefers_dark();
@@ -1911,7 +1911,7 @@ impl OrbitApp {
         let appearance = TerminalAppearance::from_config_and_tokens(&config, active_tokens);
         let fallback_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
-        startup_trace.mark("configuração e tema");
+        startup_trace.mark("config and theme");
         let mut palette = CommandPalette::new();
         palette.set_panels(config.panels);
         palette.set_themes(theme_catalog.themes());
@@ -2081,10 +2081,10 @@ impl OrbitApp {
             if let Some(tab) = tabs.active_tab() {
                 startup_restore.prioritize(&tab.session_ids());
             }
-            // O painel com o foco primeiro.
+            // The focused pane first.
             startup_restore.prioritize(&Vec::from_iter(tabs.active_session()));
         }
-        startup_trace.mark("projetos e abas");
+        startup_trace.mark("projects and tabs");
         let workspace_counter = workspaces.len().max(1);
         let session_counter = total_sessions.max(1);
 
@@ -2327,7 +2327,7 @@ impl OrbitApp {
         if !cfg!(test) && std::env::var_os(crate::update_check::DISABLE_ENV).is_none() {
             startup_tasks.push(Self::update_check_task(false));
         }
-        app.startup_trace.mark("app montado");
+        app.startup_trace.mark("app built");
         let startup_task = Task::batch(startup_tasks);
         (app, startup_task)
     }
@@ -2684,7 +2684,7 @@ impl OrbitApp {
                 iced::time::every(StdDuration::from_millis(120)).map(|_| Message::OrchestratorTick),
             );
         }
-        // Quem fala de fora com o Orbit vê todas as abas de uma vez, nunca pela metade.
+        // Outside clients of Orbit see all tabs at once, never a partial set.
         let restored = self.startup_restore.is_done();
         if restored && self.api_enabled() {
             subs.push(api::subscription(self.storage.config_dir().to_path_buf()).map(Message::Api));
@@ -18935,7 +18935,7 @@ impl OrbitApp {
 
     /// Revoga convidados com prazo vencido ou cuja aba fechou.
     fn expire_remote_shares(&mut self) -> Task<Message> {
-        // Uma aba que ainda está voltando não fechou.
+        // A tab that is still being restored has not closed.
         let alive: HashSet<String> = self
             .host
             .ids()
@@ -19365,8 +19365,8 @@ impl OrbitApp {
         }
     }
 
-    /// Entrega uma tarefa ao Orquestrador (celular ou API): entra na fila se ele já trabalha,
-    /// senão começa na pasta de `workspace_id` (vazio = o projeto na tela).
+    /// Hands a task to the Orchestrator (phone or API): it is queued if the Orchestrator is busy,
+    /// otherwise it starts in the folder of `workspace_id` (empty = the project on screen).
     fn queue_orchestrator_task(
         &mut self,
         workspace_id: &str,
@@ -19616,7 +19616,7 @@ impl OrbitApp {
         only_changed: bool,
     ) -> (Vec<(SessionId, String)>, Vec<SessionId>) {
         let mut changed = Vec::new();
-        // Quem ainda não voltou só tem a tela no disco: sem estes ids, a gravação a apagaria.
+        // Sessions not yet restored only have their screen on disk: without these ids, saving would delete it.
         let mut keep = self.startup_restore.pending_session_ids();
         let shell_ids: Vec<SessionId> = self
             .workspaces
@@ -21053,7 +21053,7 @@ impl OrbitApp {
                 .filter_map(|sid| ws.sessions.iter().find(|s| s.id == *sid))
                 .flat_map(|session| match self.terminals.get(&session.id) {
                     Some(term) => term.blocks().blocks(),
-                    // Fechada antes de voltar: os comandos salvos ainda são os da sessão.
+                    // Closed before being restored: the saved commands are still the session's.
                     None if self.startup_restore.contains(session.id) => &session.blocks[..],
                     None => &[],
                 })
@@ -21464,7 +21464,7 @@ impl OrbitApp {
     }
 
     fn sync_terminal_focus(&mut self) {
-        // Durante a abertura, a aba que a pessoa olha volta antes das outras.
+        // During startup, the tab the user is looking at is restored before the others.
         if self.startup_restore.window_ready() {
             let shown = [self.detached_focused_session(), self.active_session_id()];
             for sid in shown.into_iter().flatten() {
@@ -22390,7 +22390,7 @@ impl OrbitApp {
         self.apply_detected_agents(detect_agents());
     }
 
-    /// Guarda os agentes encontrados e mantém no iniciador uma escolha que existe.
+    /// Stores the detected agents and keeps an existing choice selected in the launcher.
     fn apply_detected_agents(&mut self, found: Vec<DetectedAgent>) {
         self.startup_restore.mark_agents_ready();
         self.detected_agents = found;
@@ -22762,7 +22762,7 @@ impl OrbitApp {
             return;
         };
         if self.startup_restore.contains(session_id) {
-            // Ainda não voltou da abertura: já volta com a escolha nova.
+            // Not restored since startup yet: it comes back with the new choice.
             self.ensure_session_live(session_id);
             self.persist_state();
             return;
@@ -24444,7 +24444,7 @@ impl OrbitApp {
         self.apply_workspace_links(ws_id, links);
     }
 
-    /// Guarda o que foi achado na pasta de `ws_id`; a paleta só muda se ele está na tela.
+    /// Stores what was found in the folder of `ws_id`; the palette only changes if it is on screen.
     fn apply_workspace_links(&mut self, ws_id: WorkspaceId, links: WorkspaceLinks) {
         self.workspace_remotes.entry(ws_id).or_insert(links.remote);
         self.workspace_git_branches.insert(ws_id, links.branch);
@@ -24454,7 +24454,7 @@ impl OrbitApp {
         }
     }
 
-    /// Links do projeto na tela com o que já se sabe dele, sem ler o disco.
+    /// Links of the on-screen project from what is already known about it, without reading the disk.
     fn show_workspace_links(&mut self) {
         let Some(ws) = self.active_workspace() else {
             self.active_link_context = WorkspaceLinkContext::default();
@@ -29120,16 +29120,16 @@ mod tests {
     #[test]
     fn queue_orchestrator_rejects_an_unknown_workspace() {
         let workspaces = [
-            Workspace::new("Um", PathBuf::from("um")),
-            Workspace::new("Dois", PathBuf::from("dois")),
+            Workspace::new("One", PathBuf::from("one")),
+            Workspace::new("Two", PathBuf::from("two")),
         ];
         let find = |id: &str| requested_workspace(&workspaces, id).map(|w| w.map(|w| w.id));
         let second = workspaces[1].id;
         assert_eq!(find(&second.to_string()), Ok(Some(second)));
-        // Sem projeto no pedido, vale o da tela.
+        // With no project in the request, the one on screen applies.
         assert_eq!(find(""), Ok(None));
         assert_eq!(find("  "), Ok(None));
-        for unknown in [uuid::Uuid::new_v4().to_string().as_str(), "nao-e-um-id"] {
+        for unknown in [uuid::Uuid::new_v4().to_string().as_str(), "not-an-id"] {
             let err = find(unknown).unwrap_err();
             assert_eq!(
                 err.code,

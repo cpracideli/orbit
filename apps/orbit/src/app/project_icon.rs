@@ -57,7 +57,7 @@ fn load_thumbnail(path: &Path) -> Option<image::RgbaImage> {
     Some(thumb)
 }
 
-/// Imagem de um projeto já reduzida, com o valor de [`Workspace::icon`] que a pediu.
+/// A project image, already downscaled, with the [`Workspace::icon`] value that requested it.
 #[derive(Debug, Clone)]
 pub struct LoadedImage {
     workspace_id: WorkspaceId,
@@ -87,7 +87,7 @@ impl OrbitApp {
         Some(self.storage.config_dir().join(DIR).join(name))
     }
 
-    /// Lê as imagens dos projetos fora da thread da janela, uma vez: na abertura do app.
+    /// Reads the project images off the window thread, once, at app startup.
     pub(super) fn load_project_images_task(&self) -> Task<Message> {
         let files: Vec<(WorkspaceId, String, PathBuf)> = self
             .workspaces
@@ -120,7 +120,7 @@ impl OrbitApp {
         )
     }
 
-    /// Um projeto removido, ou com o ícone trocado enquanto a imagem carregava, fica como está.
+    /// A project removed, or whose icon changed while the image was loading, is left as is.
     pub(super) fn apply_project_images(&mut self, images: Vec<LoadedImage>) {
         for loaded in images {
             let current = self

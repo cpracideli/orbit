@@ -63,8 +63,8 @@ impl NotesPanel {
         panel
     }
 
-    /// Painel sem ler os vaults: o índice chega por `set_initial_index`, ou por `rescan` quando
-    /// a pessoa abre as notas antes disso.
+    /// Panel without reading the vaults: the index arrives through `set_initial_index`, or through
+    /// `rescan` if the user opens the notes before that.
     pub fn unscanned(open: bool) -> Self {
         Self {
             open,
@@ -219,7 +219,7 @@ impl NotesPanel {
             .cloned()
     }
 
-    /// Índice lido em segundo plano na abertura; ignorado se uma leitura mais nova já chegou.
+    /// Index read in the background at startup; ignored if a newer scan already arrived.
     pub fn set_initial_index(&mut self, index: VaultIndex) {
         if self.index.vaults().is_empty() {
             self.replace_index(index);

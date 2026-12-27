@@ -8,11 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Abertura mais rápida**: a janela aparece antes de reabrir as abas. Os terminais voltam em seguida, um por vez, começando pela aba na tela; a busca de agentes, o Git, as notas, o histórico do Orquestrador, os ícones e os snippets são lidos em segundo plano. `ORBIT_STARTUP_TRACE=1` mostra os tempos de cada fase no terminal.
+- **Faster startup**: the window appears before the tabs are reopened. Terminals then come back one at a time, starting with the tab on screen; agent detection, Git, notes, Orchestrator history, icons and snippets are loaded in the background. `ORBIT_STARTUP_TRACE=1` prints the timing of each phase in the terminal.
 
 ### Fixed
-- **Orquestrador**: uma tarefa enviada pelo celular para um projeto que não existe mais é recusada, em vez de rodar na pasta do projeto que está na tela.
-- **Notas no agente**: um agente reaberto recebe as notas ligadas ao projeto dele, não as do projeto que está na tela.
+- **Orchestrator**: a task sent from the phone to a project that no longer exists is rejected instead of running in the folder of the project on screen.
+- **Agent notes**: a reopened agent receives the notes linked to its own project, not those of the project on screen.
 
 ## [0.103.0] - 2026-12-26
 

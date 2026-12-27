@@ -3339,13 +3339,13 @@ mod tests {
         let rec = fresh.history[0].clone();
         // A run of this session wins over the copy read from disk; the others are added.
         let mut stale = rec.clone();
-        stale.summary = Some("antigo".into());
+        stale.summary = Some("stale".into());
         let mut older = rec.clone();
-        older.id = "outra".into();
+        older.id = "other".into();
         fresh.merge_history(vec![stale, older]);
         assert_eq!(fresh.history.len(), 2);
         assert_eq!(fresh.history[0].summary, rec.summary);
-        assert_eq!(fresh.history[1].id, "outra");
+        assert_eq!(fresh.history[1].id, "other");
         assert_eq!(rec.task, "minha tarefa");
         assert_eq!(rec.subtasks[1].depends_on, ["1"]);
         fresh.open_record(&rec, Instant::now());

@@ -118,7 +118,7 @@ impl OrbitApp {
             && !self.agent_trackers.contains_key(&session_id))
         .then(|| match self.terminals.get(&session_id) {
             Some(term) => term.saved_scrollback(),
-            // Fechada antes de voltar da abertura: a tela dela ainda está só no disco.
+            // Closed before being restored at startup: its screen is still only on disk.
             None if self.config.restore_scrollback && self.startup_restore.contains(session_id) => {
                 self.storage.load_scrollback(session_id)
             }

@@ -1,8 +1,8 @@
-//! Abertura do app: a janela aparece primeiro e as sessões salvas voltam em seguida, uma por vez.
+//! App startup: the window appears first and the saved sessions are then restored one at a time.
 //!
-//! [`StartupRestore`] só decide a ordem e o que já pode voltar; quem cria terminais e processos é
-//! o `OrbitApp`. Enquanto uma sessão está aqui, ela existe nas abas mas ainda não tem terminal:
-//! quem apaga ou grava dados por sessão precisa contar com ela (ver `pending_session_ids`).
+//! [`StartupRestore`] only decides the order and what can be restored already; `OrbitApp` creates
+//! terminals and processes. While a session is here, it exists in the tabs but has no terminal yet:
+//! anything that deletes or saves per-session data must account for it (see `pending_session_ids`).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -12,13 +12,13 @@ use orbit_core::{AgentKind, CommandBlock, SessionId, SessionKind};
 
 use crate::tabs::FileId;
 
-/// Intervalo entre duas sessões restauradas: um quadro, para a janela desenhar e responder.
+/// Interval between two restored sessions: one frame, so the window can draw and respond.
 pub const TICK: Duration = Duration::from_millis(16);
 
-/// Variável que liga os tempos de abertura no stderr (`ORBIT_STARTUP_TRACE=1`).
+/// Variable that enables startup timings on stderr (`ORBIT_STARTUP_TRACE=1`).
 const TRACE_ENV: &str = "ORBIT_STARTUP_TRACE";
 
-/// Sessão salva que ainda não tem terminal.
+/// Saved session that has no terminal yet.
 #[derive(Debug, Clone)]
 pub struct PendingSessionRestore {
     pub session_id: SessionId,
@@ -30,21 +30,21 @@ pub struct PendingSessionRestore {
 }
 
 impl PendingSessionRestore {
-    /// Agentes embutidos precisam do caminho achado por `detect_agents`. Shells e agentes
-    /// cadastrados (que resolvem o próprio comando) não esperam.
+    /// Built-in agents need the path found by `detect_agents`. Shells and custom agents (which
+    /// resolve their own command) do not wait.
     fn needs_agent_detection(&self) -> bool {
         self.kind == SessionKind::Agent && self.custom_agent.is_none()
     }
 }
 
-/// Fila do que falta restaurar depois que a janela abre.
+/// Queue of what is left to restore after the window opens.
 #[derive(Debug, Default)]
 pub struct StartupRestore {
     sessions: VecDeque<PendingSessionRestore>,
     lsp: VecDeque<(FileId, PathBuf)>,
     agents_ready: bool,
     window_ready: bool,
-    /// Já há um `StartupRestoreTick` a caminho.
+    /// A `StartupRestoreTick` is already on the way.
     ticking: bool,
 }
 
@@ -57,7 +57,7 @@ impl StartupRestore {
         self.sessions.push_back(item);
     }
 
-    /// Leva `ids` para o começo da fila, nesta ordem. Os demais mantêm a ordem entre si.
+    /// Moves `ids` to the front of the queue, in this order. The others keep their relative order.
     pub fn prioritize(&mut self, ids: &[SessionId]) {
         for id in ids.iter().rev() {
             if let Some(item) = self.remove(*id) {
@@ -86,15 +86,15 @@ impl StartupRestore {
         self.window_ready && (self.agents_ready || !item.needs_agent_detection())
     }
 
-    /// A próxima sessão que já pode voltar. Um agente esperando a detecção não segura os shells
-    /// que vêm depois dele.
+    /// The next session that can be restored. An agent waiting for detection does not hold back the
+    /// shells queued after it.
     pub fn next_ready_session(&mut self) -> Option<PendingSessionRestore> {
         let index = self.sessions.iter().position(|s| self.is_ready(s))?;
         self.sessions.remove(index)
     }
 
-    /// Tira `id` da fila para restaurar agora. `None` se não está na fila ou ainda não pode
-    /// voltar; nesse caso ela continua na fila.
+    /// Takes `id` out of the queue to restore it now. `None` if it is not queued or cannot be
+    /// restored yet; in the latter case it stays queued.
     pub fn take_session(&mut self, id: SessionId) -> Option<PendingSessionRestore> {
         let index = self
             .sessions
@@ -103,7 +103,7 @@ impl StartupRestore {
         self.sessions.remove(index)
     }
 
-    /// O próximo arquivo para o servidor de linguagem, só depois de todas as sessões.
+    /// The next file for the language server, only after all sessions.
     pub fn take_lsp(&mut self) -> Option<(FileId, PathBuf)> {
         if !self.window_ready || !self.sessions.is_empty() {
             return None;
@@ -119,7 +119,7 @@ impl StartupRestore {
         self.sessions.iter().map(|s| s.session_id).collect()
     }
 
-    /// A sessão foi fechada ou já ganhou um terminal por outro caminho.
+    /// The session was closed or already got a terminal some other way.
     pub fn forget(&mut self, id: SessionId) {
         self.remove(id);
     }
@@ -129,12 +129,12 @@ impl StartupRestore {
         self.sessions.remove(index)
     }
 
-    /// Janela aberta, agentes detectados e fila vazia. Depois disso nada volta a entrar na fila.
+    /// Window open, agents detected and queue empty. Nothing is queued again after this.
     pub fn is_done(&self) -> bool {
         self.window_ready && self.agents_ready && self.sessions.is_empty() && self.lsp.is_empty()
     }
 
-    /// Há algo que um tick pode restaurar agora?
+    /// Is there anything a tick can restore now?
     fn has_ready_work(&self) -> bool {
         if self.sessions.is_empty() {
             self.window_ready && !self.lsp.is_empty()
@@ -143,21 +143,21 @@ impl StartupRestore {
         }
     }
 
-    /// `true` quando é preciso agendar um tick: há trabalho pronto e nenhum tick a caminho.
-    /// Parada à espera da detecção, a fila só volta a andar com outra chamada.
+    /// `true` when a tick must be scheduled: there is ready work and no tick on the way. While
+    /// stalled waiting for detection, the queue only resumes on another call.
     pub fn begin_tick(&mut self) -> bool {
         let start = !self.ticking && self.has_ready_work();
         self.ticking |= start;
         start
     }
 
-    /// O tick agendado chegou.
+    /// The scheduled tick arrived.
     pub fn end_tick(&mut self) {
         self.ticking = false;
     }
 }
 
-/// Tempos da abertura no stderr. Desligado, só guarda um `None`.
+/// Startup timings on stderr. When disabled, it only holds a `None`.
 pub struct StartupTrace {
     clock: Option<(Instant, Instant)>,
 }
@@ -174,7 +174,7 @@ impl StartupTrace {
         }
     }
 
-    /// Fim da fase `phase`: imprime o total desde o início e o tempo desde a marca anterior.
+    /// End of `phase`: prints the total since the start and the time since the previous mark.
     pub fn mark(&mut self, phase: &str) {
         if let Some((start, last)) = self.clock.as_mut() {
             let now = Instant::now();
@@ -187,7 +187,7 @@ impl StartupTrace {
         }
     }
 
-    /// Última marca: depois dela nada mais é impresso.
+    /// Last mark: nothing is printed after it.
     pub fn finish(&mut self, phase: &str) {
         self.mark(phase);
         self.clock = None;
@@ -221,12 +221,12 @@ mod tests {
     fn custom_agent() -> PendingSessionRestore {
         PendingSessionRestore {
             kind: SessionKind::Agent,
-            custom_agent: Some("meu".to_string()),
+            custom_agent: Some("mine".to_string()),
             ..shell()
         }
     }
 
-    /// Fila com `items` e os ids deles, na mesma ordem.
+    /// Queue with `items` and their ids, in the same order.
     fn queue(items: Vec<PendingSessionRestore>) -> (StartupRestore, Vec<SessionId>) {
         let ids = items.iter().map(|i| i.session_id).collect();
         let mut restore = StartupRestore::new();
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn active_tab_then_active_workspace_then_the_rest() {
         let (mut restore, ids) = queue((0..6).map(|_| shell()).collect());
-        // Workspace ativo: 2, 3 e 4. Aba ativa: 4 e 3, nesta ordem de painéis.
+        // Active workspace: 2, 3 and 4. Active tab: 4 and 3, in this pane order.
         restore.prioritize(&[ids[2], ids[3], ids[4]]);
         restore.prioritize(&[ids[4], ids[3]]);
         restore.mark_window_ready();
@@ -296,7 +296,7 @@ mod tests {
             Some(ids[2])
         );
         assert!(restore.take_session(ids[2]).is_none());
-        // O agente ainda sem detecção continua na fila.
+        // The agent still without detection stays queued.
         assert!(restore.take_session(ids[1]).is_none());
         assert!(restore.contains(ids[1]));
         restore.mark_agents_ready();
@@ -321,14 +321,14 @@ mod tests {
     fn language_servers_come_after_every_session() {
         let (mut restore, _) = queue(vec![shell(), agent()]);
         let file = Uuid::new_v4();
-        restore.enqueue_lsp(file, PathBuf::from("projeto"));
+        restore.enqueue_lsp(file, PathBuf::from("project"));
         restore.mark_window_ready();
         assert!(restore.next_ready_session().is_some());
         assert!(restore.take_lsp().is_none());
         restore.mark_agents_ready();
         assert!(restore.next_ready_session().is_some());
         assert!(!restore.is_done());
-        assert_eq!(restore.take_lsp(), Some((file, PathBuf::from("projeto"))));
+        assert_eq!(restore.take_lsp(), Some((file, PathBuf::from("project"))));
         assert!(restore.is_done());
     }
 
@@ -350,7 +350,7 @@ mod tests {
         assert!(!restore.begin_tick());
         restore.end_tick();
         assert!(restore.next_ready_session().is_some());
-        // Só resta o agente à espera da detecção: nada de girar em falso.
+        // Only the agent waiting for detection is left: no busy looping.
         assert!(!restore.begin_tick());
         restore.mark_agents_ready();
         assert!(restore.begin_tick());
@@ -359,12 +359,12 @@ mod tests {
     #[test]
     fn trace_is_silent_when_off_and_stops_after_finish() {
         let mut off = StartupTrace::new(false);
-        off.mark("fase");
+        off.mark("phase");
         assert!(off.clock.is_none());
         let mut on = StartupTrace::new(true);
-        on.mark("fase");
+        on.mark("phase");
         assert!(on.clock.is_some());
-        on.finish("fim");
+        on.finish("end");
         assert!(on.clock.is_none());
     }
 }

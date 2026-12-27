@@ -1,21 +1,21 @@
-//! O que o `OrbitApp` faz depois que a janela abre: buscas em segundo plano e a restauração das
-//! sessões salvas, na ordem decidida por [`crate::startup::StartupRestore`].
+//! What `OrbitApp` does after the window opens: background lookups and the restore of the saved
+//! sessions, in the order decided by [`crate::startup::StartupRestore`].
 
 use super::*;
 use crate::git_panel::run_blocking;
 use crate::startup::{PendingSessionRestore, TICK};
 
 impl OrbitApp {
-    /// Trabalho de disco e de processos que a janela não precisa esperar.
+    /// Disk and process work the window does not need to wait for.
     pub(super) fn startup_background_tasks(&self) -> Task<Message> {
         let config_dir = self.storage.config_dir().to_path_buf();
-        // JSON de linhas de status de abas que sumiram há mais de um mês.
+        // Status line JSON files of tabs gone for more than a month.
         std::thread::spawn(move || {
             agent_costs::prune_status_files(&config_dir, StdDuration::from_secs(30 * 24 * 60 * 60));
         });
 
         let mut tasks = vec![
-            // Sem resposta da thread, procura de novo: a fila de agentes depende desta mensagem.
+            // If the thread does not answer, detect again: the agent queue depends on this message.
             Task::perform(run_blocking(detect_agents), |found| {
                 Message::StartupAgentsDetected(found.unwrap_or_else(detect_agents))
             }),
@@ -70,7 +70,7 @@ impl OrbitApp {
             ));
         }
 
-        // No Windows a preferência vem do registro e já foi lida em `new`.
+        // On Windows the preference comes from the registry and was already read in `new`.
         if self.config.theme.is_system() && !cfg!(windows) {
             tasks.push(Task::perform(
                 run_blocking(orbit_core::system_prefers_dark),
@@ -80,12 +80,12 @@ impl OrbitApp {
         Task::batch(tasks)
     }
 
-    /// A janela abriu: começa a restaurar as sessões e a desenhar os PDFs reabertos.
+    /// The window opened: start restoring sessions and rendering the reopened PDFs.
     pub(super) fn startup_window_ready(&mut self) -> Task<Message> {
         if self.startup_restore.window_ready() {
             return Task::none();
         }
-        self.startup_trace.mark("janela aberta");
+        self.startup_trace.mark("window open");
         self.startup_restore.mark_window_ready();
         let mut tasks: Vec<Task<Message>> = self
             .pdf_viewers
@@ -101,11 +101,11 @@ impl OrbitApp {
 
     pub(super) fn startup_agents_detected(&mut self, found: Vec<DetectedAgent>) -> Task<Message> {
         self.apply_detected_agents(found);
-        self.startup_trace.mark("agentes detectados");
+        self.startup_trace.mark("agents detected");
         self.schedule_restore_tick()
     }
 
-    /// Restaura uma sessão (ou abre um arquivo no servidor de linguagem) e agenda a próxima.
+    /// Restores one session (or opens a file in the language server) and schedules the next one.
     pub(super) fn startup_restore_tick(&mut self) -> Task<Message> {
         self.startup_restore.end_tick();
         if let Some(item) = self.startup_restore.next_ready_session() {
@@ -119,7 +119,7 @@ impl OrbitApp {
 
     fn schedule_restore_tick(&mut self) -> Task<Message> {
         if self.startup_restore.is_done() {
-            self.startup_trace.finish("restauração concluída");
+            self.startup_trace.finish("restore finished");
         }
         if !self.startup_restore.begin_tick() {
             return Task::none();
@@ -127,8 +127,8 @@ impl OrbitApp {
         Task::perform(tokio::time::sleep(TICK), |()| Message::StartupRestoreTick)
     }
 
-    /// Restaura `sid` agora, se ela ainda está na fila da abertura. Um agente que ainda depende
-    /// da detecção passa para a frente e volta assim que ela terminar.
+    /// Restores `sid` now if it is still in the startup queue. An agent still waiting for detection
+    /// moves to the front and is restored as soon as detection finishes.
     pub(super) fn ensure_session_live(&mut self, sid: SessionId) {
         if !self.startup_restore.contains(sid) {
             return;
@@ -147,8 +147,8 @@ impl OrbitApp {
         if self.terminals.contains_key(&sid) {
             return;
         }
-        // As notas ligadas que o agente recebe são as do projeto ativo; quem trocou de projeto
-        // durante a abertura não pode passar as notas dele para o agente de outro.
+        // The agent receives the linked notes of the active project; switching projects during
+        // startup must not hand one project's notes to another project's agent.
         let on_screen = std::mem::replace(&mut self.active_workspace, ws_id);
         match item.kind {
             SessionKind::Shell => {
@@ -176,7 +176,7 @@ impl OrbitApp {
         snippets: Option<Vec<orbit_core::snippets::Snippet>>,
         layouts: Option<Vec<orbit_core::launch_configs::LaunchConfig>>,
     ) {
-        // Quem já releu os arquivos nesta sessão tem uma cópia mais nova.
+        // If the files were already re-read in this run, that copy is newer.
         if let Some(list) = snippets.filter(|_| !self.snippets_read) {
             self.palette.set_snippets(&list);
             self.snippets = list;
