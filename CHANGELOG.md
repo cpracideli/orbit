@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Squad mode (engine)**: set `orchestrator_mode = "squad"` to give each Flow step a role, spread the steps over the installed agent CLIs and have another CLI review the code. A review that asks for changes reopens the step, at most twice. The planner also receives a short structural index of the repository. Screens to configure it come later.
+
 ### Changed
 - **English cleanup (first pass of the remaining leftovers)**: the Orchestrator run summary and follow-up context, the server install and uninstall scripts, the `orbit-server` systemd unit and Dockerfile, the sample snippets and layout headers, and several error messages are now in English. `packaging/uninstall-server.sh --purge` asks you to type `DELETE` (it was `APAGAR`), and the regular confirmation takes `y`/`yes` (it was `s`/`sim`).
 
