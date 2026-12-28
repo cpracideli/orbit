@@ -93,6 +93,10 @@ if [[ $UPDATE_HELPER_ONLY -eq 1 ]]; then
     fi
     echo "Update helper units installed at $UPDATE_PATH_UNIT and $UPDATE_SERVICE_UNIT."
     echo "Existing $UNIT_PATH and $CONFIG_PATH were not modified."
+    echo "Current orbit-server builds detect the helper dynamically on the next update check"
+    echo "without a restart. If an older orbit-server build is running, restart it once"
+    echo "sessions are idle (restarting terminates active terminals and agents):"
+    echo "  sudo systemctl restart orbit-server"
     exit 0
 fi
 

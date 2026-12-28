@@ -1,10 +1,11 @@
 //! Update of `orbit-server` asked for by a paired device.
 //!
-//! Two ways to install, chosen at boot. **In place**, when the folder of the program accepts
-//! writes: atomic rename, graceful shutdown and `exec` of the new version, with the previous one
-//! kept until the new one proves that it works. **Helper**, on the documented systemd install,
-//! where the program belongs to root: the verified files are left for `orbit-server apply-update`
-//! ([`crate::update_helper`]), which trusts none of them.
+//! Two ways to install: chosen at boot, and re-evaluated dynamically if the server started in
+//! read-only mode before the systemd update helper was enabled. **In place**, when the folder of
+//! the program accepts writes: atomic rename, graceful shutdown and `exec` of the new version, with
+//! the previous one kept until the new one proves that it works. **Helper**, on the documented
+//! systemd install, where the program belongs to root: the verified files are left for
+//! `orbit-server apply-update` ([`crate::update_helper`]), which trusts none of them.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -340,10 +341,13 @@ pub(crate) enum Next {
     HandOver(Staged),
 }
 
+type HelperDetector = Box<dyn Fn(&Path, &Path) -> Option<HelperPaths> + Send>;
+
 /// The update of the running server.
 pub(crate) struct SelfUpdate {
     options: UpdateOptions,
     mode: Mode,
+    detect_helper: HelperDetector,
     state_dir: PathBuf,
     log: AccessLog,
     machine: SelfUpdater,
@@ -359,6 +363,15 @@ pub(crate) struct SelfUpdate {
 
 impl SelfUpdate {
     pub fn new(options: UpdateOptions, state_dir: &Path, log: AccessLog) -> Option<Self> {
+        Self::with_helper_detector(options, state_dir, log, Box::new(installed_helper))
+    }
+
+    fn with_helper_detector(
+        options: UpdateOptions,
+        state_dir: &Path,
+        log: AccessLog,
+        detect_helper: HelperDetector,
+    ) -> Option<Self> {
         if !options.allowed {
             info!("remote updates disabled");
             return None;
@@ -382,6 +395,7 @@ impl SelfUpdate {
             unconfirmed,
             options,
             mode,
+            detect_helper,
             state_dir: state_dir.to_path_buf(),
             log,
             machine,
@@ -393,6 +407,35 @@ impl SelfUpdate {
         })
     }
 
+    /// Re-checks whether the systemd update helper became active after boot.
+    ///
+    /// Running `install-server.sh --update-helper-only` enables `orbit-server-update.path`
+    /// without restarting `orbit-server`. Re-evaluating on update requests lets a server that
+    /// booted in `read_only` mode transition to helper mode without downtime.
+    fn refresh_mode(&mut self) {
+        if self.mode != Mode::Unsupported(self_update_reasons::READ_ONLY) {
+            return;
+        }
+        let Some(paths) = (self.detect_helper)(&self.options.exe, &self.state_dir) else {
+            return;
+        };
+        self.options.helper = Some(paths);
+        let next = self.options.mode();
+        if next == self.mode {
+            return;
+        }
+        info!(previous = ?self.mode, current = ?next, "remote update mode updated");
+        self.mode = next;
+        if let Mode::Helper(ref helper_paths) = self.mode {
+            if let Some(error) = unseen_helper_failure(helper_paths, &self.state_dir) {
+                warn!(%error, "the last update did not go through");
+                self.log
+                    .record("self_update", &format!("result={}", error.code()));
+                self.machine.report_earlier_failure(error);
+            }
+        }
+    }
+
     pub fn request(&mut self, device: &str, request: SelfUpdateRequest, work: Work) {
         let detail = match request {
             SelfUpdateRequest::Check => format!("device={device} action=check"),
@@ -401,6 +444,7 @@ impl SelfUpdate {
             }
         };
         self.log.record("self_update", &detail);
+        self.refresh_mode();
         if let Mode::Unsupported(reason) = self.mode {
             return self.machine.unsupported(device, reason, None);
         }
@@ -909,5 +953,108 @@ mod tests {
             "0.105.0"
         ));
         assert!(!runs_as(&dir.path().join("missing"), "0.105.0"));
+    }
+
+    #[test]
+    fn read_only_transitions_to_helper_without_restart() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let dir = TempDir::new();
+        let helper_paths = paths(dir.path());
+        let signer = Signer::generate();
+        let target = AssetTarget::ServerLinuxX64;
+        let file = elf(target, b"new");
+        let updater = signer.release("0.105.0", target, &file).updater();
+        let helper_active = Arc::new(AtomicBool::new(false));
+        let detector_flag = Arc::clone(&helper_active);
+        let detector_paths = helper_paths.clone();
+
+        let opts = UpdateOptions {
+            updater,
+            ..options(&dir.path().join("missing/orbit-server"))
+        };
+        let mut updates = SelfUpdate::with_helper_detector(
+            opts,
+            dir.path(),
+            AccessLog::new(dir.path()),
+            Box::new(move |_, _| {
+                detector_flag
+                    .load(Ordering::Relaxed)
+                    .then(|| detector_paths.clone())
+            }),
+        )
+        .unwrap();
+
+        // Initially read-only because the helper is not active yet.
+        updates.request("phone", SelfUpdateRequest::Check, Work::default());
+        let (sent, next) = updates.tick(Work::default, |_| true);
+        assert_eq!(next, Next::Continue);
+        let [(to, RemoteMessage::SelfUpdate { status })] = sent.as_slice() else {
+            panic!("expected read_only answer, got {sent:?}");
+        };
+        assert_eq!(to, "phone");
+        assert_eq!(
+            status.phase,
+            SelfUpdatePhase::Unsupported {
+                reason: self_update_reasons::READ_ONLY.into(),
+                command: None,
+            }
+        );
+
+        // Enable the helper without restarting the server.
+        helper_active.store(true, Ordering::Relaxed);
+        updates.request("phone", SelfUpdateRequest::Check, Work::default());
+        assert_eq!(updates.mode, Mode::Helper(helper_paths));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut observed = None;
+        while Instant::now() < deadline {
+            let (sent, next) = updates.tick(Work::default, |_| true);
+            assert_eq!(next, Next::Continue);
+            for (_, message) in sent {
+                if let RemoteMessage::SelfUpdate { status } = message {
+                    if status.phase == SelfUpdatePhase::Available {
+                        observed = Some(status);
+                    }
+                }
+            }
+            if observed.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = observed.expect("server should report Available once helper is active");
+        assert_eq!(status.target_version.as_deref(), Some("0.105.0"));
+    }
+
+    #[test]
+    fn container_stays_unsupported_even_if_helper_detector_returns_paths() {
+        let dir = TempDir::new();
+        let helper_paths = paths(dir.path());
+        let mut updates = SelfUpdate::with_helper_detector(
+            UpdateOptions {
+                container: true,
+                ..options(&dir.path().join("missing/orbit-server"))
+            },
+            dir.path(),
+            AccessLog::new(dir.path()),
+            Box::new(move |_, _| Some(helper_paths.clone())),
+        )
+        .unwrap();
+
+        updates.request("phone", SelfUpdateRequest::Check, Work::default());
+        let (sent, next) = updates.tick(Work::default, |_| true);
+        assert_eq!(next, Next::Continue);
+        let [(_, RemoteMessage::SelfUpdate { status })] = sent.as_slice() else {
+            panic!("expected container answer, got {sent:?}");
+        };
+        assert_eq!(
+            status.phase,
+            SelfUpdatePhase::Unsupported {
+                reason: self_update_reasons::CONTAINER.into(),
+                command: None,
+            }
+        );
     }
 }

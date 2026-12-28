@@ -54,6 +54,10 @@ mod linux {
         fn restart(&self) -> bool;
         /// Waits for the running server to answer with `version`.
         fn runs(&self, version: &str) -> bool;
+        /// Verifies that the staged binary executes and reports `version`.
+        fn preflight(&self, program: &Path, version: &str) -> bool {
+            runs_as(program, version)
+        }
     }
 
     struct Helper<'a, S: Service> {
@@ -196,7 +200,7 @@ mod linux {
                 let _ = unlinkat(spool, name, AtFlags::empty());
             }
             let runs = install_unix::make_executable(&staged)
-                .is_ok_and(|()| runs_as(staged.path(), version));
+                .is_ok_and(|()| self.service.preflight(staged.path(), version));
             if !runs {
                 staged.discard();
                 return Err(UpdateError::Install);
@@ -235,6 +239,7 @@ mod linux {
         struct FakeService<'a> {
             exe: &'a Path,
             healthy: bool,
+            skip_preflight: bool,
             restarts: RefCell<Vec<Vec<u8>>>,
         }
 
@@ -247,6 +252,10 @@ mod linux {
 
             fn runs(&self, _version: &str) -> bool {
                 self.healthy
+            }
+
+            fn preflight(&self, program: &Path, version: &str) -> bool {
+                self.skip_preflight || runs_as(program, version)
             }
         }
 
@@ -314,6 +323,7 @@ mod linux {
                 let service = FakeService {
                     exe: &self.exe,
                     healthy: true,
+                    skip_preflight: false,
                     restarts: RefCell::default(),
                 };
                 let error = Helper {
@@ -390,6 +400,7 @@ mod linux {
             let service = FakeService {
                 exe: &setup.exe,
                 healthy: true,
+                skip_preflight: false,
                 restarts: RefCell::default(),
             };
             let helper = Helper {
@@ -425,6 +436,78 @@ mod linux {
                 std::fs::write(setup.spool.join(name), big).unwrap();
                 assert_eq!(setup.refused_with(), UpdateError::Install, "{name}");
             }
+        }
+
+        #[test]
+        fn valid_update_installs_restarts_and_records_success() {
+            let setup = Setup::new("0.105.0", "0.105.0");
+            let expected_new = std::fs::read(setup.spool.join(BINARY_FILE)).unwrap();
+            let service = FakeService {
+                exe: &setup.exe,
+                healthy: true,
+                skip_preflight: true,
+                restarts: RefCell::default(),
+            };
+            let helper = Helper {
+                state_dir: &setup.dir.path().join("state"),
+                result: &setup.result,
+                exe: &setup.exe,
+                current_version: "0.104.0",
+                target: target(),
+                updater: setup.signer.updater_without_releases(),
+                service: &service,
+            };
+            assert_eq!(helper.apply(), Ok(()));
+            assert_eq!(std::fs::read(&setup.exe).unwrap(), expected_new);
+            assert_eq!(
+                std::fs::read(install_unix::previous_path(&setup.exe)).unwrap(),
+                b"old"
+            );
+            assert_eq!(std::fs::read_dir(&setup.spool).unwrap().count(), 0);
+            assert_eq!(service.restarts.borrow().len(), 1);
+            assert_eq!(service.restarts.borrow()[0], expected_new);
+            assert_eq!(
+                setup.answer(),
+                Some(HelperResult {
+                    id: setup.id,
+                    error: None,
+                })
+            );
+        }
+
+        #[test]
+        fn unhealthy_new_version_rolls_back_and_records_failure() {
+            let setup = Setup::new("0.105.0", "0.105.0");
+            let expected_new = std::fs::read(setup.spool.join(BINARY_FILE)).unwrap();
+            let service = FakeService {
+                exe: &setup.exe,
+                healthy: false,
+                skip_preflight: true,
+                restarts: RefCell::default(),
+            };
+            let helper = Helper {
+                state_dir: &setup.dir.path().join("state"),
+                result: &setup.result,
+                exe: &setup.exe,
+                current_version: "0.104.0",
+                target: target(),
+                updater: setup.signer.updater_without_releases(),
+                service: &service,
+            };
+            assert_eq!(helper.apply(), Err(UpdateError::RolledBack));
+            assert_eq!(std::fs::read(&setup.exe).unwrap(), b"old");
+            assert!(std::fs::symlink_metadata(setup.spool.join(REQUEST_FILE)).is_err());
+            let restarts = service.restarts.borrow();
+            assert_eq!(restarts.len(), 2);
+            assert_eq!(restarts[0], expected_new);
+            assert_eq!(restarts[1], b"old");
+            assert_eq!(
+                setup.answer(),
+                Some(HelperResult {
+                    id: setup.id,
+                    error: Some("rolled_back".into()),
+                })
+            );
         }
     }
 }
