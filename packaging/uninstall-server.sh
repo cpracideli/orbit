@@ -27,7 +27,7 @@ DRY_RUN=0
 
 usage() {
     echo "Usage: sudo bash packaging/uninstall-server.sh [--purge] [--yes] [--dry-run]"
-    echo "  --purge    also deletes /etc/orbit-server, /var/lib/orbit-server and /var/lib/orbit-server-update"
+    echo "  --purge    also deletes /etc/orbit-server and /var/lib/orbit-server"
     echo "  --yes, -y  does not ask (with --purge, confirms the deletion)"
     echo "  --dry-run  only shows the plan; stops and deletes nothing"
 }

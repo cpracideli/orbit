@@ -214,10 +214,10 @@ pub fn save_run_in(dir: &Path, rec: &OrchestratorRunRecord) -> Result<(), String
     fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let json = serde_json::to_string_pretty(rec).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{}.json.tmp", rec.id));
-    fs::write(&tmp, json).map_err(|e| format!("gravar {}: {e}", tmp.display()))?;
+    fs::write(&tmp, json).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("renomear {}: {e}", path.display())
+        format!("rename {}: {e}", path.display())
     })
 }
 
@@ -432,7 +432,7 @@ mod tests {
         fs::write(d.join("other.txt"), "x").unwrap();
         let ids: Vec<_> = load_runs_in(&d).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, ["new", "old"]);
-        assert!(load_run_in(&d, "lixo").is_none());
+        assert!(load_run_in(&d, "junk").is_none());
         let _ = fs::remove_dir_all(&d);
     }
 
