@@ -283,4 +283,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "O arquivo não está mais no computador. Envie de novo.",
         "The file is no longer on the computer. Send it again.",
     ),
+    ("Não encontrei a pasta do usuário.", "Could not find the user's home folder."),
+    ("HEAD destacado em {commit}", "Detached HEAD at {commit}"),
+    ("HEAD destacado", "Detached HEAD"),
 ];

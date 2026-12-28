@@ -614,7 +614,7 @@ path = "/srv/projects/orbit"
         // toml `Display` carries the snippet).
         let (dir, file) = temp_config(
             "invalid",
-            "relay_url = \"https://user:test-secret@relay.example.com\"\n\
+            "relay_url = \"https://secret-user:test-secret@relay.example.com\"\n\
              allowed_roots = [\n",
         );
         let problems = check_config(&file).unwrap_err();
@@ -622,7 +622,7 @@ path = "/srv/projects/orbit"
         assert!(joined.contains("TOML error"), "{joined}");
         assert!(joined.contains("line"), "{joined}");
         assert!(!joined.contains("test-secret"), "{joined}");
-        assert!(!joined.contains("user:"), "{joined}");
+        assert!(!joined.contains("secret-user"), "{joined}");
 
         let _ = fs::remove_dir_all(&dir);
     }

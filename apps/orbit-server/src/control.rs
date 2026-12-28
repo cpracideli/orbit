@@ -582,13 +582,16 @@ mod tests {
         // Even with a credential embedded in relay_url by mistake, none of it may show up in the
         // output.
         let resp = status_response(
-            "https://user:secret-password@relay.example.com:8443/relay?token=tok-secreto#frag",
+            "https://secret-user:secret-password@relay.example.com:8443/relay?token=secret-token#frag",
             Some("restored"),
         );
         let report = StatusReport::from_response(&resp).unwrap();
         let json = report.to_json().unwrap();
-        for secret in ["secret-password", "tok-secreto", "usuario"] {
-            assert!(!json.contains(secret), "segredo vazou no JSON: {json}");
+        for secret in ["secret-password", "secret-token", "secret-user"] {
+            assert!(
+                !json.contains(secret),
+                "secret leaked into the JSON: {json}"
+            );
         }
 
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -624,7 +627,10 @@ mod tests {
                 "key",
                 "auth",
             ] {
-                assert!(!key.contains(forbidden), "campo suspeito no schema: {key}");
+                assert!(
+                    !key.contains(forbidden),
+                    "suspicious field in the schema: {key}"
+                );
             }
         }
         assert_eq!(value["schema_version"], STATUS_JSON_SCHEMA_VERSION);

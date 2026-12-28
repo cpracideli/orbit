@@ -215,7 +215,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "{} deveria ser 0600", path.display());
+            assert_eq!(mode, 0o600, "{} should be 0600", path.display());
         }
         #[cfg(not(unix))]
         let _ = path;
