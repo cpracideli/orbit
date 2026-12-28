@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Flow icon and name**: the activity rail icon shows a badge when something needs you or a run is active, and the command palette entry is now **Open Flow**.
+- **Remaining Portuguese strings**: core messages (Git, Azure DevOps, agents, notes and remote replies) are now English until a language is chosen, and the whole `orbit-server` command line (help, errors, logs) is in English, so Orbit Server no longer answers in Portuguese; the web app manifest, the release version check and the WinGet workflow messages are in English too.
+
+### Fixed
+- An agent status added by a newer host no longer makes an older client fail to read the whole Flow view; it shows as idle.
 
 ## [0.106.0] - 2026-12-28
 
