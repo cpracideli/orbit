@@ -13,7 +13,7 @@ test-support = ["dep:rand"]
 
 [dependencies]
 orbit-core.workspace = true
-pgp = "0.22"
+pgp = "0.23"
 rand = { version = "0.8", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
 serde.workspace = true
