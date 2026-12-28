@@ -144,8 +144,8 @@ pub use remote::{
     SequencedChunk, DEFAULT_TERMINAL_WINDOW, PROTOCOL_VERSION,
 };
 pub use squad::{
-    review_instructions, squad_ready_batch, with_review_feedback, FlowBudget, FlowSpend,
-    RolePreference, SquadPolicy, SquadPreset, DEFAULT_MAX_REVIEW_ROUNDS,
+    depends_on, review_instructions, squad_ready_batch, with_review_feedback, FlowBudget,
+    FlowSpend, RolePreference, SquadPolicy, SquadPreset, DEFAULT_MAX_REVIEW_ROUNDS,
 };
 pub use storage::{
     atomic_write, atomic_write_private, clamp_window_opacity, persist_blocks, resolve_config_dir,

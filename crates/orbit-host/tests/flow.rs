@@ -612,3 +612,114 @@ fn an_exhausted_budget_stops_new_steps() {
         .unwrap()
         .contains("step budget reached"));
 }
+
+/// Shell line of a reviewer that always asks for changes.
+const REQUEST_CHANGES: &str = r#"printf '<node_outcome>{"summary":"missing test","verdict":"changes_requested"}</node_outcome>\n'"#;
+
+#[test]
+fn a_reopened_step_also_reruns_what_was_built_on_it() {
+    let lab = Lab::new();
+    let plan = r#"{"subtasks":[
+        {"id":"code","prompt":"p","tier":"light","changes_code":true},
+        {"id":"test","prompt":"p","tier":"light","changes_code":true,"depends_on":["code"]},
+        {"id":"review","prompt":"p","tier":"light","reviews":"code","depends_on":["test"]}]}"#;
+    let script = format!(
+        r#"if [ "$ORBIT_SUBTASK_ID" = review ]; then {REQUEST_CHANGES}
+        else echo x >> "$ORBIT_SUBTASK_ID.txt"; fi"#
+    );
+    let mut flow = lab.start_with(plan, &script, |cfg| squad(cfg, FlowBudget::default()));
+    finish(&mut flow);
+    for id in ["code", "test", "review"] {
+        assert_eq!(flow.attempt_count(id), 3, "{id}");
+    }
+    // The last test ran on the last version of the code.
+    lab.git(&[
+        "merge-base",
+        "--is-ancestor",
+        commit(&flow, "code"),
+        commit(&flow, "test"),
+    ]);
+    let code = lab.git(&["show", &format!("{}:code.txt", commit(&flow, "test"))]);
+    assert_eq!(code.lines().count(), 3);
+}
+
+#[test]
+fn requested_changes_count_even_when_another_reviewer_cannot_run() {
+    let plan = r#"{"subtasks":[
+        {"id":"code","prompt":"p","tier":"light","changes_code":true},
+        {"id":"other","prompt":"p","tier":"light","changes_code":true},
+        {"id":"r1","prompt":"p","tier":"light","reviews":"code"},
+        {"id":"r2","prompt":"p","tier":"light","reviews":"code","depends_on":["other"]}]}"#;
+    let cases = [
+        // Both write the same file: the second reviewer stops at the merge conflict.
+        ("echo other > code.txt", SubtaskState::Attention),
+        // Something is in the way of its worktree.
+        ("echo other > other.txt; touch ../r2", SubtaskState::Failed),
+        // It never starts, because a step it needs failed.
+        ("exit 1", SubtaskState::Skipped),
+    ];
+    for (other, state) in cases {
+        let lab = Lab::new();
+        let script = format!(
+            r#"case "$ORBIT_SUBTASK_ID" in
+                code) echo code >> code.txt ;;
+                other) sleep 1; {other} ;;
+                *) {REQUEST_CHANGES} ;;
+            esac"#
+        );
+        let mut flow = lab.start_with(plan, &script, |cfg| squad(cfg, FlowBudget::default()));
+        finish(&mut flow);
+        assert_eq!(run_of(&flow, "r2").state, state);
+        assert_eq!(flow.review_rounds("code"), 2, "{state:?}");
+        assert_eq!(flow.attempt_count("r1"), 3, "{state:?}");
+    }
+}
+
+#[test]
+fn reported_cost_and_tokens_count_towards_the_budget() {
+    let script = r#"printf '{"type":"result","result":"ok","usage":{"input_tokens":50,"output_tokens":10},"total_cost_usd":0.6}\n'"#;
+    let cost = FlowBudget {
+        max_cost_micros: Some(1_000_000),
+        ..FlowBudget::default()
+    };
+    let tokens = FlowBudget {
+        max_tokens: Some(100),
+        ..FlowBudget::default()
+    };
+    for (budget, notice) in [
+        (cost, "cost budget reached ($1.20 of $1.00)"),
+        (tokens, "token budget reached (120 of 100)"),
+    ] {
+        let lab = Lab::new();
+        let mut flow = lab.start_with(SQUAD_PLAN, script, |cfg| squad(cfg, budget));
+        finish(&mut flow);
+        // The first step is under the limit, the second one crosses it.
+        assert_eq!(run_of(&flow, "code").state, SubtaskState::Done);
+        assert_eq!(run_of(&flow, "review").state, SubtaskState::Done);
+        assert_eq!(run_of(&flow, "after").state, SubtaskState::Skipped);
+        assert_eq!(flow.budget_notice(), Some(notice));
+    }
+}
+
+#[test]
+fn a_rerun_keeps_the_cross_review_and_a_stored_run_cannot_be_rerun_in_place() {
+    let lab = Lab::new();
+    let mut flow = lab.start_with(SQUAD_PLAN, "true", |cfg| squad(cfg, FlowBudget::default()));
+    finish(&mut flow);
+    let names = |flow: &FlowRunner| {
+        ["code", "review"].map(|id| flow.subtask_provider_name(id, TaskTier::Light))
+    };
+    let before = names(&flow);
+    assert_ne!(before[0], before[1]);
+    let record = flow.to_record().unwrap();
+    flow.rerun();
+    finish(&mut flow);
+    assert_eq!(names(&flow), before);
+
+    let mut reopened = FlowRunner::new(lab.base.join("history"));
+    reopened.open_record(&record, Instant::now());
+    assert_eq!(names(&reopened), before);
+    assert!(!reopened.can_rerun_node("code"));
+    reopened.rerun();
+    assert!(!reopened.is_active());
+}

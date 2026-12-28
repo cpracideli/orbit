@@ -6,7 +6,7 @@
 //! [`OrchEvent`]s into a queue that the owner drains with [`FlowRunner::poll`] on a short timer
 //! while [`FlowRunner::is_active`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +34,7 @@ use orbit_core::{
     Verdict, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
 };
 use orbit_core::{
-    codebase_map, review_instructions, squad_planning_prompt, squad_ready_batch,
+    codebase_map, depends_on, review_instructions, squad_planning_prompt, squad_ready_batch,
     with_review_feedback, AgentRole, FlowBudget, FlowSpend, SquadPolicy,
 };
 
@@ -938,6 +938,8 @@ pub struct FlowRunner {
     review_rounds: HashMap<String, u8>,
     /// SQUAD mode: review findings per node, added to its next prompt.
     feedback: HashMap<String, Vec<(String, NodeOutcome)>>,
+    /// SQUAD mode: reviewed nodes with a verdict still to be acted on.
+    unsettled: HashSet<String>,
     /// Node attempts started, for the budget.
     dispatched: usize,
     /// Why the budget stopped the run from starting more nodes.
@@ -988,6 +990,7 @@ impl FlowRunner {
             consolidating: false,
             review_rounds: HashMap::new(),
             feedback: HashMap::new(),
+            unsettled: HashSet::new(),
             dispatched: 0,
             budget_notice: None,
         }
@@ -1384,6 +1387,7 @@ impl FlowRunner {
         self.consolidating = false;
         self.review_rounds.clear();
         self.feedback.clear();
+        self.unsettled.clear();
         self.dispatched = 0;
         self.budget_notice = None;
         self.node_usage.clear();
@@ -1846,6 +1850,7 @@ impl FlowRunner {
             self.advice.remove(r);
             self.review_rounds.remove(r);
             self.feedback.remove(r);
+            self.unsettled.remove(r);
         }
         self.budget_notice = None;
         if self.phase == Phase::Stopped {
@@ -1901,70 +1906,75 @@ impl FlowRunner {
         self.review_rounds.get(id).copied().unwrap_or(0)
     }
 
-    /// Cross-review: once every reviewer of a node finished, reopen it when one of them asked
-    /// for changes and the policy still allows a round. The reviewers run again after it.
-    fn apply_review(&mut self, review_id: &str) {
-        let (Some(plan), Some(max)) = (
-            self.plan.as_ref(),
-            self.cfg
-                .as_ref()
-                .and_then(|c| c.squad.as_ref())
-                .map(|s| s.policy.max_review_rounds),
-        ) else {
+    /// Remember that a reviewer answered; [`Self::settle_review`] acts on it.
+    fn note_review(&mut self, reviewer: &str) {
+        if !self.cfg.as_ref().is_some_and(|c| c.squad.is_some()) {
             return;
-        };
-        let Some(target) = plan
-            .subtasks
-            .iter()
-            .find(|t| t.id == review_id)
-            .and_then(|t| t.reviews.clone())
-        else {
-            return;
-        };
-        let reviewers: Vec<PlanSubtask> = plan
-            .subtasks
-            .iter()
-            .filter(|t| t.reviews.as_ref() == Some(&target))
-            .cloned()
-            .collect();
+        }
+        let target = self
+            .plan
+            .as_ref()
+            .and_then(|p| p.subtasks.iter().find(|t| t.id == reviewer))
+            .and_then(|t| t.reviews.clone());
+        self.unsettled.extend(target);
+    }
+
+    /// Cross-review: once every reviewer of `target` ended, however it ended, reopen the node
+    /// when one of them asked for changes and the policy still allows a round. Everything built
+    /// on the old version runs again too.
+    fn settle_review(&mut self, plan: &Plan, max_rounds: u8, target: &str) {
+        let is_reviewer = |t: &PlanSubtask| t.reviews.as_deref() == Some(target);
         let mut findings = Vec::new();
-        for reviewer in &reviewers {
+        for reviewer in plan.subtasks.iter().filter(|t| is_reviewer(t)) {
             let Some(run) = self.runs.iter().find(|r| r.id == reviewer.id) else {
-                return;
+                continue;
             };
             if !run.state.is_terminal() {
                 return;
             }
-            match &run.outcome {
-                Some(o) if o.verdict == Some(Verdict::ChangesRequested) => {
+            if let Some(o) = &run.outcome {
+                if o.verdict == Some(Verdict::ChangesRequested) {
                     findings.push((reviewer.id.clone(), o.clone()));
                 }
-                _ => {}
             }
         }
+        self.unsettled.remove(target);
         if findings.is_empty() {
+            self.feedback.remove(target);
             return;
         }
-        if self.review_rounds(&target) >= max || self.over_budget().is_some() {
-            if let Some(r) = self.runs.iter_mut().find(|r| r.id == review_id) {
-                r.push_output(
-                    "Changes are still requested, but no further review round is allowed.",
-                    OUTPUT_TAIL_LINES,
-                );
+        if self.review_rounds(target) >= max_rounds || self.over_budget().is_some() {
+            for (reviewer, _) in &findings {
+                if let Some(r) = self.runs.iter_mut().find(|r| r.id == *reviewer) {
+                    r.push_output(
+                        "Changes are still requested, but no further review round is allowed.",
+                        OUTPUT_TAIL_LINES,
+                    );
+                }
             }
             return;
         }
-        let plan = plan.clone();
-        if reset_for_rerun(&plan, &mut self.runs, &target).is_empty() {
+        if reset_for_rerun(plan, &mut self.runs, target).is_empty() {
             return;
         }
-        for reviewer in &reviewers {
-            if let Some(r) = self.runs.iter_mut().find(|r| r.id == reviewer.id) {
-                *r = SubtaskRun::from_subtask(reviewer);
+        for t in &plan.subtasks {
+            if !depends_on(plan, &t.id, target) {
+                continue;
             }
+            let Some(r) = self.runs.iter_mut().find(|r| r.id == t.id) else {
+                continue;
+            };
+            if r.state == SubtaskState::Running {
+                if let Some(flag) = self.node_cancels.remove(&t.id) {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                // What it still reports belongs to an old attempt.
+                *self.attempts.entry(t.id.clone()).or_insert(0) += 1;
+            }
+            *r = SubtaskRun::from_subtask(t);
         }
-        *self.review_rounds.entry(target.clone()).or_insert(0) += 1;
-        self.feedback.insert(target, findings);
+        *self.review_rounds.entry(target.to_string()).or_insert(0) += 1;
+        self.feedback.insert(target.to_string(), findings);
     }
 
     /// Launch every ready subtask (respecting the parallelism cap).
@@ -1973,6 +1983,15 @@ impl FlowRunner {
             return;
         };
         mark_skips(&plan, &mut self.runs);
+        if let Some(squad) = &cfg.squad {
+            for t in &plan.subtasks {
+                if self.unsettled.contains(&t.id) {
+                    self.settle_review(&plan, squad.policy.max_review_rounds, &t.id);
+                }
+            }
+            // A reopened reviewer may still depend on a step that failed.
+            mark_skips(&plan, &mut self.runs);
+        }
         let batch = if cfg.squad.is_some() {
             squad_ready_batch(&plan, &self.runs, MAX_PARALLEL_SUBTASKS)
         } else {
@@ -2123,7 +2142,7 @@ impl FlowRunner {
                             Some(FailureStep::GiveUp) | None => {}
                         }
                     }
-                    self.apply_review(&id);
+                    self.note_review(&id);
                     if let Some(tail) = ask {
                         let sub = self
                             .plan

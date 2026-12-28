@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::AgentKind;
 use crate::orchestrator_outcome::NodeOutcome;
 use crate::orchestrator_plan::{AgentRole, Plan, PlanSubtask, TaskTier};
-use crate::orchestrator_run::{ready_batch_where, SubtaskRun};
+use crate::orchestrator_run::{ready_batch, ready_batch_where, SubtaskRun, SubtaskState};
 
 /// Review rounds a node can go through unless the policy says otherwise.
 pub const DEFAULT_MAX_REVIEW_ROUNDS: u8 = 2;
@@ -228,7 +228,7 @@ impl FlowBudget {
 }
 
 /// Whether `id` depends, directly or not, on `on`.
-fn depends_on(plan: &Plan, id: &str, on: &str) -> bool {
+pub fn depends_on(plan: &Plan, id: &str, on: &str) -> bool {
     let mut seen = HashSet::new();
     let mut stack = vec![id];
     while let Some(current) = stack.pop() {
@@ -256,7 +256,7 @@ fn held_for_review(plan: &Plan, runs: &[SubtaskRun], task: &PlanSubtask) -> bool
         };
         review.id != task.id
             && task.reviews.as_ref() != Some(target)
-            && task.depends_on.contains(target)
+            && depends_on(plan, &task.id, target)
             && !depends_on(plan, &review.id, &task.id)
             && runs
                 .iter()
@@ -264,11 +264,16 @@ fn held_for_review(plan: &Plan, runs: &[SubtaskRun], task: &PlanSubtask) -> bool
     })
 }
 
-/// [`crate::ready_batch`] that also waits for pending reviews.
+/// [`crate::ready_batch`] that also waits for pending reviews. Two reviews can end up waiting for
+/// each other's nodes; when that leaves nothing to run, the plain order applies.
 pub fn squad_ready_batch(plan: &Plan, runs: &[SubtaskRun], max_parallel: usize) -> Vec<String> {
-    ready_batch_where(plan, runs, max_parallel, |task| {
+    let batch = ready_batch_where(plan, runs, max_parallel, |task| {
         !held_for_review(plan, runs, task)
-    })
+    });
+    if batch.is_empty() && !runs.iter().any(|r| r.state == SubtaskState::Running) {
+        return ready_batch(plan, runs, max_parallel);
+    }
+    batch
 }
 
 /// Author prompt for the attempt that follows a review. The review goes in as delimited data.
@@ -300,7 +305,7 @@ pub fn review_instructions(target: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestrator_run::{initial_runs, SubtaskState};
+    use crate::orchestrator_run::initial_runs;
     use AgentKind::{Claude, Codex};
 
     fn task(id: &str, deps: &[&str], reviews: Option<&str>) -> PlanSubtask {
@@ -375,5 +380,41 @@ mod tests {
         assert_eq!(squad_ready_batch(&plan, &runs, 4), ["r"]);
         runs[2].state = SubtaskState::Done;
         assert_eq!(squad_ready_batch(&plan, &runs, 4), ["b"]);
+    }
+
+    #[test]
+    fn what_the_reviewer_needs_runs_first_and_its_other_dependents_wait() {
+        // c builds on b, which the reviewer of a needs.
+        let plan = Plan {
+            subtasks: vec![
+                task("a", &[], None),
+                task("b", &["a"], None),
+                task("c", &["b"], None),
+                task("r", &["a", "b"], Some("a")),
+            ],
+        };
+        let mut runs = initial_runs(&plan);
+        runs[0].state = SubtaskState::Done;
+        assert_eq!(squad_ready_batch(&plan, &runs, 4), ["b"]);
+        runs[1].state = SubtaskState::Done;
+        assert_eq!(squad_ready_batch(&plan, &runs, 4), ["r"]);
+    }
+
+    #[test]
+    fn reviews_waiting_for_each_other_do_not_stall_the_run() {
+        let plan = Plan {
+            subtasks: vec![
+                task("a", &[], None),
+                task("b", &[], None),
+                task("x", &["a"], None),
+                task("y", &["b"], None),
+                task("ra", &["a", "y"], Some("a")),
+                task("rb", &["b", "x"], Some("b")),
+            ],
+        };
+        let mut runs = initial_runs(&plan);
+        runs[0].state = SubtaskState::Done;
+        runs[1].state = SubtaskState::Done;
+        assert_eq!(squad_ready_batch(&plan, &runs, 4), ["x", "y"]);
     }
 }
