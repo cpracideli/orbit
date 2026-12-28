@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Continue clean** (`Ctrl+K`, or the context card): opens a new tab of the same agent, in the same folder and with the same model, that starts from a short handover with the goal, files touched, key decisions, remaining steps and Git state. Works with Claude Code, Codex, Antigravity, Copilot, OpenCode and Qwen Code. The previous tab stays open.
 - **Prompt cache in the status bar**: Claude tabs show how long the cache still lasts (`cache 42m`) and when it is cold. Orbit never sends anything to keep it alive.
+- **Flow over Remote** (protocol only, no new screen yet): paired devices can follow one view of what needs you, the Orchestrator runs, the open agents and the queue, updated at most once per second. The desktop also reports the context, prompt cache and cost of each agent. Older clients and hosts keep working, and share links never receive it.
 
 ### Changed
 - **Compact agent context** only runs while the agent is idle. With the agent working, asking something or holding unsent text, Orbit says why instead of typing the command.
