@@ -301,7 +301,7 @@ impl OrbitApp {
             screen: self
                 .terminals
                 .get(&sid)
-                .map(|t| t.emulator().scrollback_text()),
+                .map(|t| t.emulator().unwrapped_text()),
             config_dir: self.storage.config_dir().to_path_buf(),
             start,
         };

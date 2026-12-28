@@ -488,10 +488,19 @@ fn written(text: &str) -> bool {
     path || as_prompt(text).is_some()
 }
 
+/// The first `max` characters and whether anything was left out. A text that has to be cut is
+/// masked first: a secret split by the cut would no longer be recognized later.
 fn clip(text: &str, max: usize) -> (String, bool) {
-    match text.char_indices().nth(max) {
-        Some((at, _)) => (text[..at].to_string(), true),
-        None => (text.to_string(), false),
+    if text.char_indices().nth(max).is_none() {
+        return (text.to_string(), false);
+    }
+    let mut masked = crate::secrets::mask_secrets(text).0;
+    match masked.char_indices().nth(max) {
+        Some((at, _)) => {
+            masked.truncate(at);
+            (masked, true)
+        }
+        None => (masked, false),
     }
 }
 
@@ -658,6 +667,29 @@ mod tests {
 
     fn tool(name: &str, input: Value) -> Value {
         json!([{"type": "tool_use", "id": name, "name": name, "input": input}])
+    }
+
+    #[test]
+    fn a_secret_across_the_text_limit_does_not_reach_the_handover() {
+        let lab = Lab::new();
+        let head = "We decided on postgres://admin:ReplySecretPassw0rd";
+        // The limit falls right before the `@`.
+        let filler = MAX_TEXT_CHARS - head.len() - ". ".len();
+        let reply = format!("{}. {head}@db.internal/app for this.", "a".repeat(filler));
+        lab.claude(&[
+            said("u1", "", "Fix the login"),
+            replied("a1", json!([{ "type": "text", "text": reply }])),
+        ]);
+        let sources = Sources {
+            claude: Some(lab.0.join("claude")),
+            ..Sources::default()
+        };
+        let found = recap(&sources, AgentKind::Claude, ID).unwrap();
+        let text = crate::context_guard::Handover::default()
+            .with_recap(&found, None)
+            .render();
+        assert!(text.contains("We decided on postgres://admin:"), "{text}");
+        assert!(!text.contains("ReplySecret"), "{text}");
     }
 
     #[test]

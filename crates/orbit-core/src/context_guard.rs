@@ -286,6 +286,11 @@ fn decisions(replies: &[&str]) -> Vec<String> {
         "trade-off",
     ];
     let mut seen = HashSet::new();
+    // Masked before splitting: a quoted password may hold a sentence break.
+    let replies: Vec<String> = replies
+        .iter()
+        .map(|reply| crate::secrets::mask_secrets(reply).0)
+        .collect();
     replies
         .iter()
         .rev()
@@ -304,7 +309,8 @@ fn decisions(replies: &[&str]) -> Vec<String> {
 
 /// Open items of a Markdown checklist.
 fn unchecked(reply: &str) -> Vec<String> {
-    reply
+    crate::secrets::mask_secrets(reply)
+        .0
         .lines()
         .filter_map(|line| {
             let item = line.trim_start().strip_prefix(['-', '*'])?;
@@ -573,6 +579,23 @@ mod tests {
         assert!(!text.contains("TopSecretPass99"), "{text}");
         assert!(!text.contains("X9y8X9y8"), "{text}");
         assert!(!text.contains("PathSecret77"), "{text}");
+    }
+
+    #[test]
+    fn secrets_are_masked_before_replies_are_split() {
+        let reply = "We decided on password=\"First part. SplitSecret99\" for now.\n\
+                     - [ ] rotate the token Bearer\nabc123SplitToken456";
+        let recap = Recap {
+            items: vec![RemoteChatItem::Agent {
+                text: reply.into(),
+                cut: false,
+            }],
+            ..Recap::default()
+        };
+        let text = Handover::default().with_recap(&recap, None).render();
+        assert!(!text.contains("First part"), "{text}");
+        assert!(!text.contains("SplitSecret99"), "{text}");
+        assert!(!text.contains("SplitToken456"), "{text}");
     }
 
     #[test]
