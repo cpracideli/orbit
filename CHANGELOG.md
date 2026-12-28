@@ -10,7 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Faster startup**: the window appears before the tabs are reopened. Terminals then come back one at a time, starting with the tab on screen; agent detection, Git, notes, Orchestrator history, icons and snippets are loaded in the background. `ORBIT_STARTUP_TRACE=1` prints the timing of each phase in the terminal.
 
+- **Compact agent context** only runs while the agent is idle. With the agent working, asking something or holding unsent text, Orbit says why instead of typing the command.
+- **Context notice**: now a card on the agent's tab, shown at 60% of the context window (or 250k tokens on larger windows) and again at 80%. *Settings > Agents > Costs and usage* changes the first level.
+
+### Added
+- **Continue clean** (`Ctrl+K`, or the context card): opens a new tab of the same agent, in the same folder and with the same model, that starts from a short handover with the goal, files touched, key decisions, remaining steps and Git state. Works with Claude Code, Codex, Antigravity, Copilot, OpenCode and Qwen Code. The previous tab stays open.
+- **Prompt cache in the status bar**: Claude tabs show how long the cache still lasts (`cache 42m`) and when it is cold. Orbit never sends anything to keep it alive.
+
 ### Fixed
+- **Claude cost estimate**: cache writes kept for 1 hour are priced at 2 times the input, not 1.25. The estimate is used when the Orbit status line is off or blocked, and was too low for those sessions.
 - **Orchestrator**: a task sent from the phone to a project that no longer exists is rejected instead of running in the folder of the project on screen.
 - **Agent notes**: a reopened agent receives the notes linked to its own project, not those of the project on screen.
 
