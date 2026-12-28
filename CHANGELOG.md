@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Committable project config (`.orbit/project.toml`)**: repositories can now commit project links (`https://`, `http://`, `obsidian://open`, `obsidian://search`), `[azure_devops]` settings, repository-scoped `[[link_rules]]`, and proposed `[[vault_links]]`. Orbit loads the file automatically in the background on open, activation, and file changes, preserves comments on edits via `toml_edit`, and badges legacy local-only links with a **Move to repository** action.
+- **Layered Obsidian vault links (Vault, Folder, File)**: link an entire vault, a single folder, or a single Markdown note from the Notes sidebar (either only on this computer or in `.orbit/project.toml`), with **Linked**, **Included**, **Pending**, **Not found**, and **Ambiguous** badges plus a per-computer approval and disambiguation banner.
+- **Multi-provider read-only vault exposure**: agent tabs, Flow runs (planner, advisor, and worktree/code nodes), and `orbit-server` share one `VaultExposure` pipeline exporting `ORBIT_PROJECT_VAULTS`, `ORBIT_PROJECT_VAULT_FOLDERS`, and `ORBIT_PROJECT_VAULT_FILES`, using private read-only staging copies under `<config_dir>/vault-refs/<workspace_id>/` for single-file links on Copilot, OpenCode, Qwen Code, and Antigravity, merged `--settings` read/deny rules for Claude Code, and `OPENCODE_CONFIG_CONTENT` rules for OpenCode V1/V2.
+- **Server opt-in for repo vault links**: `orbit-server` supports `trust_repo_vault_links = true` per `[[workspace]]` (default `false`) and enforces folder/file scope on remote note listing, reading, and saving.
+
+### Security
+- **Untrusted repository protection**: `.orbit/project.toml` enforces strict URL allowlists (rechecked after link-rule expansion), file/entry size caps, regex size limits, and symlink refusal. Repository `[[vault_links]]` require per-computer approval before exposing local notes to AI tools, disable the all-vaults fallback even while pending, and never grant directory access to parent folders when linking a single file.
+
 ## [0.107.0] - 2026-12-28
 
 ### Added
