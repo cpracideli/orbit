@@ -72,7 +72,7 @@ fn lock(tabs: &Tabs) -> std::sync::MutexGuard<'_, HashMap<SessionId, Tab>> {
 }
 
 /// Enter puro no fim do que foi escrito: texto colado com quebras de linha não conta.
-fn is_enter(bytes: &[u8]) -> bool {
+pub(super) fn is_enter(bytes: &[u8]) -> bool {
     bytes.ends_with(b"\r") || bytes.ends_with(b"\x1b[13u")
 }
 
@@ -252,7 +252,8 @@ impl OrbitApp {
     }
 
     /// O agente da aba parou. `more`: ele mesmo avisou, então o que mudou até aqui é dele.
-    pub(super) fn request_finished(&self, sid: SessionId, more: bool) {
+    pub(super) fn request_finished(&mut self, sid: SessionId, more: bool) {
+        self.count_turn(sid);
         let conversation = self
             .session_ref(sid)
             .and_then(|s| self.session_conversation(s));

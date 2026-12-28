@@ -2504,16 +2504,29 @@ pub fn git_workspace_commit(
     message: &str,
     force_with_secrets: bool,
 ) -> Vec<RemoteMessage> {
+    git_workspace_commit_with_oid(cwd, workspace_id, message, force_with_secrets).0
+}
+
+/// Like [`git_workspace_commit`], also returning the repository root and the new commit.
+pub fn git_workspace_commit_with_oid(
+    cwd: &Path,
+    workspace_id: String,
+    message: &str,
+    force_with_secrets: bool,
+) -> (Vec<RemoteMessage>, Option<(PathBuf, String)>) {
     let root = match git_root_or_err(cwd) {
         Ok(r) => r,
         Err(e) => {
-            return vec![RemoteMessage::GitOpResult {
-                workspace_id,
-                op: "commit".to_string(),
-                ok: false,
-                message: e.to_string(),
-                secret_warning: false,
-            }];
+            return (
+                vec![RemoteMessage::GitOpResult {
+                    workspace_id,
+                    op: "commit".to_string(),
+                    ok: false,
+                    message: e.to_string(),
+                    secret_warning: false,
+                }],
+                None,
+            );
         }
     };
     if !force_with_secrets {
@@ -2524,42 +2537,51 @@ pub fn git_workspace_commit(
                 } else {
                     String::new()
                 };
-                return vec![RemoteMessage::GitOpResult {
-                    workspace_id,
-                    op: "commit".to_string(),
-                    ok: false,
-                    message: trf(
-                        "Possível segredo em {path}:{line}{extra}",
-                        &[
-                            ("path", &first.path),
-                            ("line", &first.line),
-                            ("extra", &extra),
-                        ],
-                    ),
-                    secret_warning: true,
-                }];
+                return (
+                    vec![RemoteMessage::GitOpResult {
+                        workspace_id,
+                        op: "commit".to_string(),
+                        ok: false,
+                        message: trf(
+                            "Possível segredo em {path}:{line}{extra}",
+                            &[
+                                ("path", &first.path),
+                                ("line", &first.line),
+                                ("extra", &extra),
+                            ],
+                        ),
+                        secret_warning: true,
+                    }],
+                    None,
+                );
             }
         }
     }
     match crate::git::commit(&root, message) {
-        Ok(short) => vec![
-            RemoteMessage::GitOpResult {
-                workspace_id: workspace_id.clone(),
+        Ok(short) => (
+            vec![
+                RemoteMessage::GitOpResult {
+                    workspace_id: workspace_id.clone(),
+                    op: "commit".to_string(),
+                    ok: true,
+                    message: trf("Commit {hash} criado", &[("hash", &short)]),
+                    secret_warning: false,
+                },
+                git_workspace_status(&root, workspace_id.clone()),
+                git_workspace_log(&root, workspace_id, Some(40)),
+            ],
+            Some((root, short)),
+        ),
+        Err(e) => (
+            vec![RemoteMessage::GitOpResult {
+                workspace_id,
                 op: "commit".to_string(),
-                ok: true,
-                message: trf("Commit {hash} criado", &[("hash", &short)]),
+                ok: false,
+                message: e.to_string(),
                 secret_warning: false,
-            },
-            git_workspace_status(&root, workspace_id.clone()),
-            git_workspace_log(&root, workspace_id, Some(40)),
-        ],
-        Err(e) => vec![RemoteMessage::GitOpResult {
-            workspace_id,
-            op: "commit".to_string(),
-            ok: false,
-            message: e.to_string(),
-            secret_warning: false,
-        }],
+            }],
+            None,
+        ),
     }
 }
 
@@ -4855,5 +4877,34 @@ mod tests {
         };
         assert_eq!(status.phase, SelfUpdatePhase::Unknown);
         assert_eq!((status.target_version, status.unsaved_files), (None, 0));
+    }
+}
+
+#[cfg(test)]
+mod commit_oid_tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_commit_returns_its_oid_only_when_it_succeeds() {
+        let root = std::env::temp_dir().join(format!("orbit-phone-oid-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let status = crate::git::git_command(&root).args(args).status();
+            assert!(status.unwrap().success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&["add", "a.txt"]);
+        let (_, commit) = git_workspace_commit_with_oid(&root, "ws".into(), "add a", false);
+        let (at, oid) = commit.expect("commit");
+        assert_eq!(at.canonicalize().unwrap(), root.canonicalize().unwrap());
+        assert!(!oid.is_empty());
+        // Nothing staged: the commit fails and reports no oid.
+        let (_, none) = git_workspace_commit_with_oid(&root, "ws".into(), "again", false);
+        assert!(none.is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
