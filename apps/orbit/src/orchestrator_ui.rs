@@ -86,6 +86,8 @@ pub struct OrchestratorState {
     pub queued: Vec<QueuedTask>,
     pub selected: Option<String>,
     pub inspector_tab: FlowInspectorTab,
+    /// On a narrow window the inspector replaces the cockpit while this is set.
+    pub details_open: bool,
     pub summary_content: text_editor::Content,
     /// Summary currently in `summary_content`.
     shown_summary: Option<String>,
@@ -129,6 +131,7 @@ impl OrchestratorState {
             queued: Vec::new(),
             selected: None,
             inspector_tab: FlowInspectorTab::Economy,
+            details_open: false,
             summary_content: text_editor::Content::new(),
             shown_summary: None,
             graph_view: GraphView::FIT,
@@ -591,7 +594,7 @@ impl<Message> GraphCanvas<Message> {
                 };
                 GraphNode {
                     id,
-                    title: tr("Conselheiro").to_string(),
+                    title: crate::i18n::from_english("Advisor").to_string(),
                     kind: c.kind,
                     subtitle: format!("{} · {}", tr(c.point.short_name()), short_model(&c.model)),
                     worktree: from_english("advisor · read-only").to_string(),

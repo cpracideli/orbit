@@ -974,6 +974,7 @@ pub enum Message {
     FlowInspectorTab(crate::orchestrator_ui::FlowInspectorTab),
     FlowTick,
     FlowToggleHistory,
+    FlowToggleDetails,
     FlowFocusSession(SessionId),
     CloseAgentPicker,
     RescanAgents,
@@ -3348,6 +3349,7 @@ impl OrbitApp {
             Message::OrchestratorSelect(id) => {
                 self.orchestrator.selected = Some(id);
                 self.orchestrator.inspector_tab = crate::orchestrator_ui::FlowInspectorTab::Step;
+                self.orchestrator.details_open = true;
             }
             Message::OrchestratorGraphView(v) => {
                 self.orchestrator.graph_view = v;
@@ -3398,7 +3400,11 @@ impl OrbitApp {
             Message::FlowTick => {
                 // Triggers a redraw so live prompt-cache countdowns tick once per second.
             }
+            Message::FlowToggleDetails => {
+                self.orchestrator.details_open = !self.orchestrator.details_open;
+            }
             Message::FlowToggleHistory => {
+                self.orchestrator.details_open = false;
                 self.active_activity = ActivityItem::Orchestrator;
                 self.sidebar_visible = !self.sidebar_visible;
             }
@@ -7503,7 +7509,7 @@ impl OrbitApp {
         let top_group = top_group
             .push(activity_slot(
                 Icon::Orbit,
-                tr("Órbita: os agentes de todos os projetos"),
+                crate::i18n::from_english("Orbit map: the agents of every project"),
                 is_active(ActivityItem::AgentMap),
                 Message::ActivitySelect(ActivityItem::AgentMap),
                 self.agent_map_badge(),

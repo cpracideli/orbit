@@ -140,11 +140,28 @@ pub fn from_english(en: &'static str) -> &'static str {
     match language() {
         Language::English => en,
         Language::Portuguese => TABLE
-            .get_or_init(|| english_table().iter().map(|(pt, en)| (*en, *pt)).collect())
+            .get_or_init(portuguese_table)
             .get(en)
             .copied()
             .unwrap_or(en),
     }
+}
+
+/// Keys that win the reverse lookup where the first catalog holds another sense of the word.
+const PREFERRED: &[(&str, &str)] = &[("Compactar", "Compact")];
+
+/// English to Portuguese. Several keys can share one English text, so the first one wins:
+/// [`PREFERRED`], the catalog written for English sources, then [`ENGLISH_CATALOGS`] in order.
+fn portuguese_table() -> HashMap<&'static str, &'static str> {
+    let mut table = HashMap::new();
+    for &(pt, en) in [PREFERRED, en_flow::ENTRIES]
+        .iter()
+        .chain(ENGLISH_CATALOGS)
+        .flat_map(|catalog| catalog.iter())
+    {
+        table.entry(en).or_insert(pt);
+    }
+    table
 }
 
 /// Text in the language in use.
@@ -397,5 +414,16 @@ mod tests {
                 "Olá {nome}, tudo bem".to_string()
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod reverse_lookup_tests {
+    #[test]
+    fn a_shared_english_text_always_maps_to_the_same_portuguese_one() {
+        let table = super::portuguese_table();
+        assert_eq!(table.get("Compact"), Some(&"Compactar"));
+        assert_eq!(table.get("Advisor"), Some(&"Conselheiro"));
+        assert_eq!(table, super::portuguese_table());
     }
 }

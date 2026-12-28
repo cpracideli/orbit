@@ -9,7 +9,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use orbit_core::agent_costs::{start_of_local_day, UsageHistory};
-use orbit_core::agent_hooks::{self, AskKind, Decision};
+use orbit_core::agent_hooks;
 use orbit_core::agent_usage;
 use orbit_core::flow::{
     ContextAlertLevel, FlowAgentSummary, FlowAttentionItem, FlowAttentionKind, FlowNodeSummary,
@@ -20,7 +20,7 @@ use orbit_core::orchestrator_outcome::Verdict;
 use orbit_core::remote::RemoteAgentStatus;
 use orbit_core::{AgentKind, OrchestratorMode, SubtaskState, TaskTier};
 
-use crate::i18n::{from_english, tr, trf};
+use crate::i18n::{from_english, tr};
 use crate::icons::{self, Icon};
 use crate::orchestrator_ui::{
     format_cost_micros, short_provider_name, state_color, truncate_chars, DotGridCanvas,
@@ -31,7 +31,44 @@ use crate::theme::{self, ThemeTokens};
 use super::*;
 
 const INSPECTOR_WIDTH: f32 = 316.0;
+const INSPECTOR_NARROW_WIDTH: f32 = 272.0;
+/// Width of the history drawer ([`OrbitApp::view_orchestrator_sidebar`]).
+const HISTORY_WIDTH: f32 = 248.0;
+/// Below this window height the timeline and summary scroll together under the graph.
+const SHORT_WINDOW_HEIGHT: f32 = 760.0;
 const CACHE_COOLING_SECS: u64 = 60;
+/// Characters per line of a request inside an inspector card.
+const ASK_LINE_CHARS: usize = 34;
+
+/// Width of the inspector beside the cockpit, or `None` when the pane is too narrow for both.
+fn inspector_width(pane_width: f32) -> Option<f32> {
+    if pane_width >= 960.0 {
+        Some(INSPECTOR_WIDTH)
+    } else if pane_width >= 820.0 {
+        Some(INSPECTOR_NARROW_WIDTH)
+    } else {
+        None
+    }
+}
+
+/// What the cockpit has room for at a given width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CockpitFit {
+    /// Title, status and buttons share one line.
+    one_line_header: bool,
+    /// Presets and provider share one line.
+    one_line_presets: bool,
+    /// The summary of the selected preset fits beside the presets.
+    mode_hint: bool,
+}
+
+fn cockpit_fit(width: f32) -> CockpitFit {
+    CockpitFit {
+        one_line_header: width >= 640.0,
+        one_line_presets: width >= 640.0,
+        mode_hint: width >= 860.0,
+    }
+}
 
 /// Flow opens automatically ONLY on a brand-new install (no `config.toml` and no `state.json`).
 /// Existing users' saved tabs and active view are never overridden.
@@ -78,20 +115,15 @@ pub(super) fn primary_cache_session(
 ) -> Option<(&FlowAgentSummary, &SessionMetrics)> {
     agents
         .iter()
+        .filter(|agent| agent.agent_kind.as_deref() == Some("claude"))
         .filter_map(|agent| {
             let m = agent.metrics.as_ref()?;
             (m.cache_ttl_secs.is_some() || m.cached_tokens > 0).then_some((agent, m))
         })
-        .max_by_key(|(agent, m)| {
-            let is_claude = agent.agent_kind.as_deref() == Some("claude");
+        .max_by_key(|(_, m)| {
             let warm = m.cache_expires_at_ms.is_some_and(|exp| exp > now_ms)
                 || (m.cache_expires_at_ms.is_none() && m.cache_warm);
-            (
-                warm,
-                is_claude,
-                m.cache_expires_at_ms.unwrap_or(0),
-                m.cached_tokens,
-            )
+            (warm, m.cache_expires_at_ms.unwrap_or(0), m.cached_tokens)
         })
 }
 
@@ -270,32 +302,85 @@ impl OrbitApp {
         flow_rail_badge(&self.flow_badge_view(), &self.active_tokens)
     }
 
-    /// Main Desktop Flow view: cockpit on the left, persistent 316px Economy/Step inspector on
-    /// the right, matching the approved Flow v2 desktop layout.
+    /// Width left for the Flow screen after the rail, the drawers and the side panels.
+    fn flow_pane_width(&self) -> f32 {
+        let focus = self.focus_mode.is_on();
+        let mut width = self.window_size.width - theme::dim::PANEL_MARGIN_RIGHT;
+        if !focus {
+            width -= theme::dim::RAIL_WIDTH;
+            if self.inspector_visible {
+                width -= 321.0;
+            }
+            if self.sidebar_visible {
+                width -= match self.active_activity {
+                    ActivityItem::Orchestrator => HISTORY_WIDTH,
+                    _ => self.panel_widths().sidebar,
+                } + 1.0;
+            }
+            if self.config.vertical_tabs {
+                width -= super::vertical_tabs::VERTICAL_TABS_WIDTH + 1.0;
+            }
+        }
+        if self.agent_flow_shown() {
+            width -= AGENT_FLOW_WIDTH + 1.0;
+        }
+        width.max(0.0)
+    }
+
+    /// Main Desktop Flow view: cockpit on the left and the Economy/Step inspector on the right.
+    /// A narrow pane shows one of the two at a time.
     pub(super) fn view_flow_tab(&self) -> Element<'_, Message> {
         let flow = self.flow_view();
         let now_utc = Utc::now();
         let now_inst = Instant::now();
+        let pane = self.flow_pane_width();
 
-        let cockpit = self.view_flow_cockpit(&flow, now_utc, now_inst);
-        let inspector = self.view_flow_inspector(&flow, now_utc, now_inst);
-
-        row![
-            cockpit,
-            vertical_rule(1).style(theme::hairline_rule),
-            inspector,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        match inspector_width(pane) {
+            Some(side) => row![
+                self.view_flow_cockpit(&flow, pane - side - 1.0, false, now_inst),
+                vertical_rule(1).style(theme::hairline_rule),
+                container(self.view_flow_inspector(&flow, now_utc, now_inst))
+                    .width(Length::Fixed(side))
+                    .height(Length::Fill),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+            None if self.orchestrator.details_open => {
+                let back = button(
+                    text(from_english("Back to Flow"))
+                        .size(12)
+                        .font(self.active_tokens.font_medium())
+                        .wrapping(Wrapping::None),
+                )
+                .padding([6, 12])
+                .style(theme::secondary_button)
+                .on_press(Message::FlowToggleDetails);
+                column![
+                    container(back).padding(Padding {
+                        top: 12.0,
+                        right: 16.0,
+                        bottom: 0.0,
+                        left: 16.0,
+                    }),
+                    self.view_flow_inspector(&flow, now_utc, now_inst),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            }
+            None => self.view_flow_cockpit(&flow, pane, true, now_inst),
+        }
     }
 
     fn view_flow_cockpit(
         &self,
         flow: &FlowView,
-        _now_utc: DateTime<Utc>,
+        width: f32,
+        details_toggle: bool,
         now: Instant,
     ) -> Element<'_, Message> {
+        let fit = cockpit_fit(width);
         let tokens = self.active_tokens;
         let orch = &self.orchestrator;
         let providers = orchestrator_providers(&self.detected_agents);
@@ -319,11 +404,16 @@ impl OrbitApp {
 
         let mode_seg = |m: OrchestratorMode| -> Element<'_, Message> {
             let on = mode == m;
-            button(text(m.display_name()).size(12).font(if on {
-                tokens.font_medium()
-            } else {
-                tokens.font_regular()
-            }))
+            button(
+                text(m.display_name())
+                    .size(12)
+                    .font(if on {
+                        tokens.font_medium()
+                    } else {
+                        tokens.font_regular()
+                    })
+                    .wrapping(Wrapping::None),
+            )
             .padding([5, 11])
             .style(theme::settings_segment_button(on))
             .on_press_maybe((!busy).then_some(Message::OrchestratorSetMode(m)))
@@ -348,7 +438,8 @@ impl OrbitApp {
                         icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
                         text(from_english("Stop"))
                             .size(12)
-                            .font(tokens.font_medium()),
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -364,7 +455,8 @@ impl OrbitApp {
                         icons::icon(Icon::Plus, 12.0, tokens.text_primary),
                         text(from_english("New"))
                             .size(12)
-                            .font(tokens.font_medium()),
+                            .font(tokens.font_medium())
+                            .wrapping(Wrapping::None),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -395,36 +487,71 @@ impl OrbitApp {
             );
         }
 
-        let header = container(
-            row![
-                text("Flow")
-                    .size(18)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_primary)
-                    .wrapping(Wrapping::None),
-                row![
-                    container(Space::new(7, 7)).style(theme::status_dot(dot_color, 7.0)),
-                    text(truncate_chars(&status_line, 76))
-                        .size(13)
-                        .font(tokens.font_regular())
-                        .color(tokens.text_secondary)
+        if details_toggle {
+            let waiting = flow.attention.len();
+            let label = if waiting > 0 {
+                format!("{} ({waiting})", from_english("Details"))
+            } else {
+                from_english("Details").to_string()
+            };
+            header_right = header_right.push(
+                button(
+                    text(label)
+                        .size(12)
+                        .font(tokens.font_medium())
                         .wrapping(Wrapping::None),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                horizontal_space(),
-                header_right,
+                )
+                .padding([6, 12])
+                .style(if waiting > 0 {
+                    theme::primary_button
+                } else {
+                    theme::secondary_button
+                })
+                .on_press(Message::FlowToggleDetails),
+            );
+        }
+
+        let title = text("Flow")
+            .size(18)
+            .font(tokens.font_semibold())
+            .color(tokens.text_primary)
+            .wrapping(Wrapping::None);
+        // Clipped, so a long status never pushes the buttons out.
+        let status = container(
+            row![
+                container(Space::new(7, 7)).style(theme::status_dot(dot_color, 7.0)),
+                text(truncate_chars(&status_line, 76))
+                    .size(13)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_secondary)
+                    .wrapping(Wrapping::None),
             ]
-            .spacing(14)
+            .spacing(8)
             .align_y(Alignment::Center),
         )
-        .padding(Padding {
-            top: 18.0,
-            right: 24.0,
-            bottom: 14.0,
-            left: 24.0,
-        })
-        .width(Length::Fill);
+        .width(Length::Fill)
+        .clip(true);
+        let header: Element<'_, Message> = if fit.one_line_header {
+            row![title, status, header_right]
+                .spacing(14)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            column![
+                row![title, status].spacing(14).align_y(Alignment::Center),
+                header_right,
+            ]
+            .spacing(10)
+            .into()
+        };
+        let header = container(header)
+            .padding(Padding {
+                top: 18.0,
+                right: 24.0,
+                bottom: 14.0,
+                left: 24.0,
+            })
+            .width(Length::Fill);
 
         // 2. Command card (`.cmd`): two rows inside a rounded raised card.
         let reviewing = orch.phase == Phase::Review;
@@ -533,7 +660,10 @@ impl OrbitApp {
             button(
                 row![
                     icons::icon(icon, 13.0, icon_color),
-                    text(label).size(12).font(tokens.font_medium()),
+                    text(label)
+                        .size(12)
+                        .font(tokens.font_medium())
+                        .wrapping(Wrapping::None),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -547,10 +677,11 @@ impl OrbitApp {
             Some(p) => button(
                 row![
                     icons::icon(icons::agent_icon(p.kind), 13.0, tokens.text_secondary),
-                    text(p.name.clone())
+                    text(truncate_chars(&p.name, 24))
                         .size(12)
                         .font(tokens.font_regular())
-                        .color(tokens.text_secondary),
+                        .color(tokens.text_secondary)
+                        .wrapping(Wrapping::None),
                     icons::icon(Icon::ChevronDown, 11.0, tokens.text_muted),
                 ]
                 .spacing(5)
@@ -586,7 +717,7 @@ impl OrbitApp {
             }
         };
 
-        let mut row2 = row![
+        let presets = row![
             preset_btn(
                 Icon::Zap,
                 from_english("Auto Parallel"),
@@ -602,19 +733,19 @@ impl OrbitApp {
                 from_english("Manual"),
                 OrchestratorMode::Manual
             ),
-            container(Space::new(1, 14)).style(theme::vertical_separator),
-            provider_btn,
         ]
         .spacing(6)
         .align_y(Alignment::Center);
 
+        let mut provider_row = row![provider_btn].spacing(6).align_y(Alignment::Center);
         if mode == OrchestratorMode::Advisor {
-            row2 = row2.push(
+            provider_row = provider_row.push(
                 button(
                     text(from_english("Models"))
                         .size(12)
                         .font(tokens.font_medium())
-                        .color(tokens.accent),
+                        .color(tokens.accent)
+                        .wrapping(Wrapping::None),
                 )
                 .padding([4, 7])
                 .style(theme::chrome_ghost_button)
@@ -622,13 +753,34 @@ impl OrbitApp {
             );
         }
 
-        row2 = row2.push(horizontal_space()).push(
-            text(truncate_chars(&mode_hint, 48))
-                .size(12)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted)
-                .wrapping(Wrapping::None),
-        );
+        let row2: Element<'_, Message> = if fit.one_line_presets {
+            let hint: Element<'_, Message> = if fit.mode_hint {
+                container(
+                    text(truncate_chars(&mode_hint, 48))
+                        .size(12)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .clip(true)
+                .into()
+            } else {
+                horizontal_space().into()
+            };
+            row![
+                presets,
+                container(Space::new(1, 14)).style(theme::vertical_separator),
+                provider_row,
+                hint,
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            column![presets, provider_row].spacing(6).into()
+        };
 
         let command_card = container(
             column![
@@ -790,19 +942,24 @@ impl OrbitApp {
             Message::OrchestratorGraphView,
         );
 
+        let window_height = self.window_size.height;
+        let short = window_height < SHORT_WINDOW_HEIGHT;
         let canvas_area: Element<'_, Message> = match graph {
             Some(g) => {
                 let waterfall = g.waterfall();
+                let h_lanes = waterfall.is_some();
                 let mut col = column![iced::widget::Canvas::new(g)
                     .width(Length::Fill)
                     .height(Length::Fill)]
                 .width(Length::Fill)
                 .height(Length::Fill);
 
+                let mut lower = column![].width(Length::Fill);
+
                 if let Some(w) = waterfall {
                     let h = w.visible_height();
                     let ch = w.content_height();
-                    col = col
+                    lower = lower
                         .push(horizontal_rule(1).style(theme::hairline_rule))
                         .push(
                             container(
@@ -832,7 +989,7 @@ impl OrbitApp {
                 }
 
                 if orch.summary.is_some() {
-                    col = col
+                    lower = lower
                         .push(horizontal_rule(1).style(theme::hairline_rule))
                         .push(
                             container(
@@ -854,6 +1011,18 @@ impl OrbitApp {
                             .width(Length::Fill),
                         );
                 }
+
+                // On a short window the graph keeps its room and the rest scrolls.
+                col = if short && (orch.summary.is_some() || h_lanes) {
+                    let height = if window_height < 620.0 { 84.0 } else { 150.0 };
+                    col.push(
+                        scrollable(lower)
+                            .height(Length::Fixed(height))
+                            .style(theme::subtle_scrollbar),
+                    )
+                } else {
+                    col.push(lower)
+                };
 
                 col.into()
             }
@@ -1307,7 +1476,7 @@ impl OrbitApp {
             .width(Length::Fill)
             .height(Length::Fill),
         )
-        .width(Length::Fixed(INSPECTOR_WIDTH))
+        .width(Length::Fill)
         .height(Length::Fill)
         .into()
     }
@@ -1438,89 +1607,11 @@ impl OrbitApp {
                 .spacing(9)
                 .align_y(Alignment::Center);
 
-                let snippet_text = if !item.detail.is_empty() {
-                    item.detail.as_str()
-                } else {
-                    pending.ask.summary.as_str()
-                };
-                let code_box = container(
-                    text(truncate_chars(snippet_text, 120))
-                        .size(12)
-                        .font(crate::terminal::FONT_REGULAR)
-                        .color(tokens.text_primary),
-                )
-                .padding([7, 9])
-                .width(Length::Fill)
-                .style(theme::flow_code_box);
+                // Same body as the corner card: the whole request, and no approval when it
+                // does not fit.
+                let body = self.ask_body(pending, ASK_LINE_CHARS);
 
-                let actions: Element<'_, Message> = if pending.ask.cut
-                    || pending.ask.kind == AskKind::Question
-                {
-                    row![
-                        button(
-                            container(
-                                text(from_english("Deny"))
-                                    .size(12)
-                                    .font(tokens.font_medium()),
-                            )
-                            .width(Length::Fill)
-                            .center_x(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .padding([6, 10])
-                        .style(theme::secondary_button)
-                        .on_press(Message::DecideAsk(pending.id, Decision::Deny(None))),
-                        button(
-                            container(
-                                text(from_english("Open tab"))
-                                    .size(12)
-                                    .font(tokens.font_semibold()),
-                            )
-                            .width(Length::Fill)
-                            .center_x(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .padding([6, 10])
-                        .style(theme::primary_button)
-                        .on_press(Message::FlowFocusSession(pending.session)),
-                    ]
-                    .spacing(6)
-                    .into()
-                } else {
-                    let approve_label = if pending.ask.kind == AskKind::Plan {
-                        from_english("Approve plan")
-                    } else {
-                        from_english("Approve once")
-                    };
-                    row![
-                        button(
-                            container(
-                                text(from_english("Reject"))
-                                    .size(12)
-                                    .font(tokens.font_medium()),
-                            )
-                            .width(Length::Fill)
-                            .center_x(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .padding([6, 10])
-                        .style(theme::secondary_button)
-                        .on_press(Message::DecideAsk(pending.id, Decision::Deny(None))),
-                        button(
-                            container(text(approve_label).size(12).font(tokens.font_semibold()),)
-                                .width(Length::Fill)
-                                .center_x(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .padding([6, 10])
-                        .style(theme::primary_button)
-                        .on_press(Message::DecideAsk(pending.id, Decision::Allow)),
-                    ]
-                    .spacing(6)
-                    .into()
-                };
-
-                return container(column![header, code_box, actions].spacing(9))
+                return container(column![header, body].spacing(9))
                     .padding(12)
                     .width(Length::Fill)
                     .style(theme::flow_ask_card)
@@ -2318,10 +2409,8 @@ impl OrbitApp {
         let reason = if orch.is_advisor() {
             from_english("Advisor mode: every step runs on the configured executor.").to_string()
         } else if sub.reason.trim().is_empty() {
-            trf(
-                "Tier {tier} definido pelo planejador.",
-                &[("tier", &tr(sub.tier.display_name()))],
-            )
+            from_english("Tier {tier} set by the planner.")
+                .replace("{tier}", tr(sub.tier.display_name()))
         } else {
             sub.reason.clone()
         };
@@ -2465,7 +2554,7 @@ impl OrbitApp {
             row![
                 brand_badge(Some(call.kind), tokens),
                 column![
-                    text(tr("Conselheiro"))
+                    text(from_english("Advisor"))
                         .size(15)
                         .font(tokens.font_semibold())
                         .color(tokens.text_primary),
@@ -2607,6 +2696,19 @@ mod tests {
     }
 
     #[test]
+    fn narrow_panes_drop_the_inspector_and_stack_the_controls() {
+        assert_eq!(inspector_width(1220.0), Some(INSPECTOR_WIDTH));
+        assert_eq!(inspector_width(900.0), Some(INSPECTOR_NARROW_WIDTH));
+        // Minimum window, and 1024 wide with the history drawer open.
+        assert_eq!(inspector_width(780.0), None);
+        assert_eq!(inspector_width(715.0), None);
+        let narrow = cockpit_fit(531.0);
+        assert!(!narrow.one_line_header && !narrow.one_line_presets && !narrow.mode_hint);
+        let wide = cockpit_fit(903.0);
+        assert!(wide.one_line_header && wide.one_line_presets && wide.mode_hint);
+    }
+
+    #[test]
     fn flow_opens_by_default_only_on_new_installs() {
         assert!(should_open_flow_on_startup(true));
         assert!(!should_open_flow_on_startup(false));
@@ -2628,7 +2730,7 @@ mod tests {
     }
 
     #[test]
-    fn primary_cache_session_prefers_warm_claude_then_newest_cache() {
+    fn primary_cache_session_picks_the_warm_claude_cache_and_ignores_others() {
         let now_ms = 1_000_000;
         let cold_claude = sample_agent(
             "1",

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Flow on desktop**: the Orchestrator tab is now **Flow**, one screen with the task input, the step graph with its timeline, open agents and recent runs, and a side inspector with what needs you, the prompt cache countdown, context health (with **Compact** and **Continue clean**), spend and the selected step. It opens by default on new installs and is one click away on existing ones, without changing your open tabs.
+- **Flow on desktop**: the Orchestrator tab is now **Flow**, one screen with the task input, the step graph with its timeline, open agents and recent runs, and a side inspector with what needs you, the prompt cache countdown, context health (with **Compact** and **Continue clean**), spend and the selected step. It opens by default on new installs and is one click away on existing ones, without changing your open tabs. On narrow windows the inspector moves behind **Details** and the controls wrap, and a request is only approved from a card that shows it whole.
 - **Flow view in the Relay web app** (read-only): paired devices connected to a host with the `flow` capability now show the live Flow screen with pending attention items, Orchestrator runs with parallel step grouping and read-only step inspection, open agents with live context/prompt-cache/cost metrics (`session_metrics`), and the request queue. Flow is the default home on new installs and one tap away on existing installs; hosts without the `flow` capability keep the previous interface.
 
 ### Changed

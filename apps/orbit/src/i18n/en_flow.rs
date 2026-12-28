@@ -84,4 +84,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("etapas", "steps"),
     ("hoje", "today"),
     ("quente", "warm"),
+    ("Detalhes", "Details"),
+    ("Voltar ao Flow", "Back to Flow"),
 ];
