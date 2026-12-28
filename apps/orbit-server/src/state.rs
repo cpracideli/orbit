@@ -233,7 +233,7 @@ mod tests {
     fn push_target(endpoint: &str) -> RemotePushTarget {
         RemotePushTarget {
             endpoint: endpoint.to_string(),
-            p256dh: "chave-publica".to_string(),
+            p256dh: "public-key".to_string(),
             auth: "segredo".to_string(),
             vapid_key: "vapid".to_string(),
         }
@@ -250,7 +250,7 @@ mod tests {
                 sessions: vec![
                     PersistedSession {
                         id: SessionId::new_v4(),
-                        title: "agente".to_string(),
+                        title: "agent".to_string(),
                         kind: SessionKind::Agent,
                         agent_kind: Some(AgentKind::Codex),
                         conversation: Some("conversa-1".to_string()),
@@ -295,12 +295,12 @@ mod tests {
     fn corrupt_identity_is_an_error_and_the_file_is_left_in_place() {
         let tmp = TempState::new("identity-corrupt");
         let path = tmp.path().join(IDENTITY_FILE);
-        write_private(&path, "{ nao e json");
+        write_private(&path, "{ not json");
 
         let err = load_or_create_identity(tmp.path()).unwrap_err();
         assert!(err.contains("Invalid identity"), "{err}");
         // Does not generate another identity over the one that could not be read.
-        assert_eq!(fs::read_to_string(&path).unwrap(), "{ nao e json");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
     }
 
     #[cfg(unix)]
@@ -348,7 +348,7 @@ mod tests {
         let tmp = TempState::new("devices-corrupt");
         let path = tmp.path().join(DEVICES_FILE);
 
-        write_private(&path, "isto nao e uma lista");
+        write_private(&path, "this is not a list");
         let err = load_devices(tmp.path()).unwrap_err();
         assert!(err.contains("Invalid device list"), "{err}");
 
@@ -490,18 +490,18 @@ mod tests {
     fn corrupt_queue_file_is_moved_aside_and_loads_default() {
         let tmp = TempState::new("queue-corrupt");
         let path = tmp.path().join(QUEUE_FILE);
-        write_private(&path, "{ fila quebrada");
+        write_private(&path, "{ broken queue");
 
         let loaded = load_queue(tmp.path());
 
         // The unreadable file is kept aside, not deleted or overwritten by the next save.
         assert!(!path.exists());
         let aside = tmp.path().join(format!("{QUEUE_FILE}.bad"));
-        assert_eq!(fs::read_to_string(&aside).unwrap(), "{ fila quebrada");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "{ broken queue");
 
         save_queue(tmp.path(), &loaded).unwrap();
         assert!(path.exists());
-        assert_eq!(fs::read_to_string(&aside).unwrap(), "{ fila quebrada");
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "{ broken queue");
     }
 
     #[test]

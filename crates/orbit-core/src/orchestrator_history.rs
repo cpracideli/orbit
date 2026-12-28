@@ -210,9 +210,8 @@ pub fn save_run(rec: &OrchestratorRunRecord) -> Result<(), String> {
 
 /// Write `<dir>/<id>.json` atomically (tmp file + rename).
 pub fn save_run_in(dir: &Path, rec: &OrchestratorRunRecord) -> Result<(), String> {
-    let path =
-        run_path(dir, &rec.id).ok_or_else(|| format!("id de execucao invalido: {}", rec.id))?;
-    fs::create_dir_all(dir).map_err(|e| format!("criar {}: {e}", dir.display()))?;
+    let path = run_path(dir, &rec.id).ok_or_else(|| format!("invalid run id: {}", rec.id))?;
+    fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let json = serde_json::to_string_pretty(rec).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{}.json.tmp", rec.id));
     fs::write(&tmp, json).map_err(|e| format!("gravar {}: {e}", tmp.display()))?;

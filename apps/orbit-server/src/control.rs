@@ -639,7 +639,7 @@ mod tests {
         assert_eq!(value["connected_to_relay"], true);
         assert_eq!(value["uptime_secs"], 42);
 
-        // Round-trip: o JSON emitido volta a ser o mesmo relatorio.
+        // Round-trip: the emitted JSON parses back into the same report.
         let parsed: StatusReport = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, report);
     }

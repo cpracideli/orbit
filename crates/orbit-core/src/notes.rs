@@ -1005,9 +1005,9 @@ pub fn build_ai_vault_context(
         return None;
     }
 
-    let mut out = String::from("## Anotações de referência (Obsidian)\n\n");
+    let mut out = String::from("## Reference notes (Obsidian)\n\n");
     out.push_str(&format!(
-        "Vaults mapeados ao projeto \"{}\" (abra qualquer arquivo completo pelo caminho):\n",
+        "Vaults mapped to project \"{}\" (open any full file by its path):\n",
         workspace_name.trim()
     ));
     for vault in index.vaults() {
@@ -1016,7 +1016,7 @@ pub fn build_ai_vault_context(
 
     // Índice: no máximo 50 notas e um terço do orçamento.
     let index_budget = max_chars / 3;
-    let mut listing = String::from("\nÍndice de notas:\n");
+    let mut listing = String::from("\nNote index:\n");
     let total = index.notes().len();
     for note in index.notes().iter().take(50) {
         let mut line = format!("- {} - {}", note.relative_path, note.title);
@@ -2099,7 +2099,7 @@ Link [[Arquitetura|Arch]], [[Roadmap#M11]], e `[[ignorado]]`.
         let missing = v.path.join("nao-existe");
         let ctx = build_ai_vault_context(&[v.path.clone(), missing], "Orbit", Some("proxy"), 4000)
             .unwrap();
-        assert!(ctx.starts_with("## Anotações de referência (Obsidian)"));
+        assert!(ctx.starts_with("## Reference notes (Obsidian)"));
         let root = canonicalize_or_clone(&v.path);
         assert!(ctx.contains(&root.display().to_string()));
         assert!(!ctx.contains("nao-existe"));

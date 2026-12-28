@@ -373,8 +373,8 @@ mod tests {
         let (_, mut tail) = AccessLogTail::open(&path, 50);
 
         // copytruncate: same file, content smaller than the offset.
-        fs::write(&path, "depois\n").unwrap();
-        assert_eq!(tail.poll(), ["depois"]);
+        fs::write(&path, "after\n").unwrap();
+        assert_eq!(tail.poll(), ["after"]);
         append(&path, "seguinte\n");
         assert_eq!(tail.poll(), ["seguinte"]);
 
@@ -385,14 +385,14 @@ mod tests {
     fn tail_survives_rotation_and_missing_file() {
         let dir = tail_dir("rotate");
         let path = dir.join("access.log");
-        fs::write(&path, "antes da rotacao\n").unwrap();
+        fs::write(&path, "before rotation\n").unwrap();
         let (_, mut tail) = AccessLogTail::open(&path, 50);
 
         // Rotation: rename and recreate; only the lines of the new file go out, even if it is
         // larger than the old offset.
         fs::rename(&path, dir.join("access.log.1")).unwrap();
-        fs::write(&path, "arquivo novo um\narquivo novo dois\n").unwrap();
-        assert_eq!(tail.poll(), ["arquivo novo um", "arquivo novo dois"]);
+        fs::write(&path, "new file one\nnew file two\n").unwrap();
+        assert_eq!(tail.poll(), ["new file one", "new file two"]);
 
         // Window without a file: empty poll, and the recreated file is read from the beginning.
         fs::remove_file(&path).unwrap();
