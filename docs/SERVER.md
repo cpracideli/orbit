@@ -188,14 +188,11 @@ helper existed, install only the helper units without touching `orbit-server.ser
 sudo bash packaging/install-server.sh --update-helper-only
 ```
 
-Current `orbit-server` builds detect the helper dynamically on the next update check without a
-restart. If an older `orbit-server` build is still running (or the PWA continues reporting a
-read-only install), restart the service once sessions are idle (restarting terminates active
-terminals and agents):
-
-```bash
-sudo systemctl restart orbit-server
-```
+No published release up to v0.108.0 includes `apply-update`, so on those versions you must update
+the `orbit-server` binary first (see [Manual update](#manual-update)); only then can
+`--update-helper-only` take effect without a restart. Restarting an older published build does not
+enable remote updates and only drops active sessions (terminals and agents). A build that supports
+remote updates detects the helper on the next update check, without a restart.
 
 **Other deployment modes:**
 

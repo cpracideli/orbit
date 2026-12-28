@@ -118,10 +118,12 @@ documents; if anything differs, those documents and the code take precedence.
 - **PGP + SHA-256 verification:** both Orbit Desktop and `orbit-server` verify
   downloaded releases fail-closed using the project's embedded PGP public key
   ([docs/release-key.asc](docs/release-key.asc)) over `SHA256SUMS.asc` and
-  `SHA256SUMS`, require the downloaded binary's SHA-256 to match both the
-  signed checksum line and GitHub's asset digest, enforce a 256 MiB size cap,
-  and validate the executable header (ELF + target architecture on Linux, PE on
-  Windows).
+  `SHA256SUMS`, require the binary's SHA-256 to match the signed checksum
+  line, enforce a 256 MiB size cap, and validate the executable header (ELF +
+  target architecture on Linux, PE on Windows). The process that downloads the
+  release also requires the SHA-256 to match GitHub's asset digest; the root
+  helper (`orbit-server apply-update`, below) verifies only against the
+  PGP-signed `SHA256SUMS`.
 - **Fixed HTTPS origin:** the repository (`cpracideli/orbit`) and release
   download prefix (`https://github.com/cpracideli/orbit/releases/download/v<version>/`)
   are compile-time constants, and redirects must remain HTTPS. Paired devices

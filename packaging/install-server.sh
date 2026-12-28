@@ -93,10 +93,11 @@ if [[ $UPDATE_HELPER_ONLY -eq 1 ]]; then
     fi
     echo "Update helper units installed at $UPDATE_PATH_UNIT and $UPDATE_SERVICE_UNIT."
     echo "Existing $UNIT_PATH and $CONFIG_PATH were not modified."
-    echo "Current orbit-server builds detect the helper dynamically on the next update check"
-    echo "without a restart. If an older orbit-server build is running, restart it once"
-    echo "sessions are idle (restarting terminates active terminals and agents):"
-    echo "  sudo systemctl restart orbit-server"
+    echo "No published release up to v0.108.0 includes apply-update: on those versions, update the"
+    echo "orbit-server binary first (docs/SERVER.md, Manual update). Restarting an older published"
+    echo "build does not enable remote updates and drops active sessions."
+    echo "A build that supports remote updates detects the helper on the next update check,"
+    echo "without a restart."
     exit 0
 fi
 

@@ -552,7 +552,7 @@ mod tests {
     }
 
     fn default_socket() -> PathBuf {
-        PathBuf::from("/padrao/orbit-server.sock")
+        PathBuf::from("/default/orbit-server.sock")
     }
 
     #[test]
@@ -569,7 +569,7 @@ mod tests {
         let args = args(&["status"]);
         assert_eq!(
             resolve_socket_path(&args, default_socket),
-            PathBuf::from("/padrao/orbit-server.sock")
+            PathBuf::from("/default/orbit-server.sock")
         );
     }
 
@@ -579,7 +579,7 @@ mod tests {
         let args = args(&["status", "--socket"]);
         assert_eq!(
             resolve_socket_path(&args, default_socket),
-            PathBuf::from("/padrao/orbit-server.sock")
+            PathBuf::from("/default/orbit-server.sock")
         );
     }
 
@@ -590,7 +590,7 @@ mod tests {
         let args = args(&["status", "--socket=/tmp/custom.sock"]);
         assert_eq!(
             resolve_socket_path(&args, default_socket),
-            PathBuf::from("/padrao/orbit-server.sock")
+            PathBuf::from("/default/orbit-server.sock")
         );
     }
 
@@ -609,13 +609,13 @@ mod tests {
         let args = args(&[
             "status",
             "--socket",
-            "/tmp/primeiro.sock",
+            "/tmp/first.sock",
             "--socket",
-            "/tmp/segundo.sock",
+            "/tmp/second.sock",
         ]);
         assert_eq!(
             resolve_socket_path(&args, default_socket),
-            PathBuf::from("/tmp/primeiro.sock")
+            PathBuf::from("/tmp/first.sock")
         );
     }
 

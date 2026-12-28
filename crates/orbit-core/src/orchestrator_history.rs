@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::orchestrator_advisor::{AdvisorPoint, Usage};
 use crate::orchestrator_outcome::NodeOutcome;
-use crate::orchestrator_plan::TaskTier;
+use crate::orchestrator_plan::{AgentRole, TaskTier};
 use crate::orchestrator_run::SubtaskState;
 use crate::storage::resolve_config_dir;
 
@@ -54,6 +54,23 @@ pub struct SubtaskRecord {
     /// Bounded result of the node; absent in runs saved by older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<NodeOutcome>,
+    /// Squad role of the node. A role written by a newer version reads as none.
+    #[serde(
+        default,
+        deserialize_with = "crate::orchestrator_plan::known_role",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub role: Option<AgentRole>,
+    /// Id of the node this one reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<String>,
+    /// Times the node was reopened by a review.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub review_rounds: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// One persisted advisor call (ADVISOR mode).
@@ -210,15 +227,14 @@ pub fn save_run(rec: &OrchestratorRunRecord) -> Result<(), String> {
 
 /// Write `<dir>/<id>.json` atomically (tmp file + rename).
 pub fn save_run_in(dir: &Path, rec: &OrchestratorRunRecord) -> Result<(), String> {
-    let path =
-        run_path(dir, &rec.id).ok_or_else(|| format!("id de execucao invalido: {}", rec.id))?;
-    fs::create_dir_all(dir).map_err(|e| format!("criar {}: {e}", dir.display()))?;
+    let path = run_path(dir, &rec.id).ok_or_else(|| format!("invalid run id: {}", rec.id))?;
+    fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let json = serde_json::to_string_pretty(rec).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{}.json.tmp", rec.id));
-    fs::write(&tmp, json).map_err(|e| format!("gravar {}: {e}", tmp.display()))?;
+    fs::write(&tmp, json).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, &path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("renomear {}: {e}", path.display())
+        format!("rename {}: {e}", path.display())
     })
 }
 
@@ -285,6 +301,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_role_from_a_newer_version_reads_as_none_instead_of_losing_the_run() {
+        let text = r#"{"id":"r1","task":"t","provider":"claude","started_at":"2026-12-01T10:00:00Z",
+            "subtasks":[{"id":"1","title":"a","tier":"light","model":"haiku","state":"done","role":"auditor"},
+                {"id":"2","title":"b","tier":"light","model":"haiku","state":"done","role":"critic"}]}"#;
+        let rec: OrchestratorRunRecord = serde_json::from_str(text).unwrap();
+        assert_eq!(rec.subtasks[0].role, None);
+        assert_eq!(rec.subtasks[1].role, Some(AgentRole::Critic));
+    }
+
+    #[test]
     fn outcome_is_optional_in_older_files_and_round_trips() {
         let old = r#"{"id":"r1","task":"t","provider":"claude","started_at":"2026-12-01T10:00:00Z",
             "subtasks":[{"id":"1","title":"a","tier":"light","model":"haiku","state":"done"}]}"#;
@@ -331,13 +357,16 @@ mod tests {
             provider: None,
             usage: None,
             outcome: None,
+            role: None,
+            reviews: None,
+            review_rounds: 0,
         }
     }
 
     fn rec(id: &str, started: &str, states: &[SubtaskState]) -> OrchestratorRunRecord {
         OrchestratorRunRecord {
             id: id.into(),
-            task: "tarefa".into(),
+            task: "task".into(),
             provider: "claude".into(),
             started_at: started.into(),
             finished_at: Some("2026-12-01T10:05:00-03:00".into()),
@@ -428,12 +457,12 @@ mod tests {
             &rec("new", "2026-12-02T10:00:00-03:00", &[SubtaskState::Done]),
         )
         .unwrap();
-        fs::write(d.join("lixo.json"), "{ nao e json").unwrap();
-        fs::write(d.join("vazio.json"), "").unwrap();
-        fs::write(d.join("outro.txt"), "x").unwrap();
+        fs::write(d.join("junk.json"), "{ not json").unwrap();
+        fs::write(d.join("empty.json"), "").unwrap();
+        fs::write(d.join("other.txt"), "x").unwrap();
         let ids: Vec<_> = load_runs_in(&d).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, ["new", "old"]);
-        assert!(load_run_in(&d, "lixo").is_none());
+        assert!(load_run_in(&d, "junk").is_none());
         let _ = fs::remove_dir_all(&d);
     }
 
