@@ -1243,6 +1243,7 @@ function hasSessionMetrics() {
 
 /** Whether the Flow view is currently visible on screen. */
 function flowVisible() {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return false;
   if (!hasFlow() || state.locked || state.screen === "pairing") return false;
   return wideShell() ? state.widePanel === "flow" : state.screen === "flow";
 }
@@ -3945,7 +3946,7 @@ function renderLockScreen() {
 
 function renderNav(active) {
   const hasAttention = state.approvals.size > 0 || flattenSessions(state.workspaces, state.statuses, state.activity).some((r) => r.info.attention);
-  const flowAttention = state.flow.view.attention.length > 0 || hasAttention;
+  const flowAttention = (flowVisible() && state.flow.watching && state.flow.view.attention.length > 0) || hasAttention;
   const hasUpdate = versionSummary().some((row) => row.status === "update");
   const item = (screen, name, label, dot = false, dotLabel = "") => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""} ${dot ? `aria-label="${dotLabel || t("{0}: precisa de você", label)}"` : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot" aria-hidden="true"></span>' : ""}</button>`;
   return `<nav class="tab-bar" aria-label="${t("Navegação principal")}"><div>
@@ -4292,6 +4293,9 @@ function render() {
   if (noteNewBodyDraft) state.noteNewBody = noteNewBodyDraft.value;
 
   const diffScroll = { left: $("#diff-scroll")?.scrollLeft, top: $(".ds-panel-scroll")?.scrollTop, path: state.gitDiff?.path };
+  const flowWideScroll = $(".flow-wide-scroll")?.scrollTop;
+  const flowOutEl = $(".flow-out");
+  const flowOutScroll = flowOutEl ? { top: flowOutEl.scrollTop, node: flowOutEl.dataset.flowOutNode } : null;
   const pastOpen = Boolean($("#conversations"));
   if ($("#conversation-list")) state.conversations.scroll = $("#conversation-list").scrollTop;
   app.innerHTML = content + sheetOverlay + approvalOverlay;
@@ -4342,6 +4346,13 @@ function render() {
   if ($("#diff-scroll") && diffScroll.path && diffScroll.left !== undefined) {
     $("#diff-scroll").scrollLeft = diffScroll.left;
     if ($(".ds-panel-scroll")) $(".ds-panel-scroll").scrollTop = diffScroll.top;
+  }
+  if ($(".flow-wide-scroll") && flowWideScroll !== undefined) {
+    $(".flow-wide-scroll").scrollTop = flowWideScroll;
+  }
+  const nextFlowOut = $(".flow-out");
+  if (nextFlowOut && flowOutScroll && nextFlowOut.dataset.flowOutNode === flowOutScroll.node) {
+    nextFlowOut.scrollTop = flowOutScroll.top;
   }
 
   attachScan();

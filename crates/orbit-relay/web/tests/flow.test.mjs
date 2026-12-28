@@ -213,3 +213,75 @@ test("renderFlowView escapes untrusted host strings and stays read-only", () => 
   const detail = renderFlowNodeDetail(ctrl.activeRun(), ctrl.activeRun().nodes[0], { escapeHtml, icon, agentMark });
   assert.doesNotMatch(detail, /<img src=x/);
 });
+
+test("onSessionMetrics preserves omitted agents when truncated and clears them when complete", () => {
+  const ctrl = new FlowController();
+  const now = 1_700_000_000_000;
+  ctrl.onFlowState({
+    view: {
+      attention: [],
+      runs: [],
+      agents: [
+        {
+          session_id: "s1",
+          workspace_id: "ws-1",
+          title: "Claude",
+          status: "running",
+          finished: false,
+          metrics: { session_id: "s1", context_percent: 40, cost_micros: 100_000, cache_expires_at_ms: now + 60_000 },
+        },
+        {
+          session_id: "s2",
+          workspace_id: "ws-1",
+          title: "Codex",
+          status: "running",
+          finished: false,
+          metrics: { session_id: "s2", context_percent: 72, cost_micros: 350_000, cache_expires_at_ms: now + 90_000 },
+        },
+      ],
+      queue: [],
+    },
+    truncated: false,
+  });
+
+  // Truncated frame with only s1 must keep s2's existing metrics intact.
+  const changedTrunc = ctrl.onSessionMetrics({
+    sessions: [{ session_id: "s1", context_percent: 45, cost_micros: 120_000 }],
+    truncated: true,
+  });
+  assert.equal(changedTrunc, true);
+  assert.equal(ctrl.metricsTruncated, true);
+  assert.equal(ctrl.view.agents[0].metrics.context_percent, 45);
+  assert.equal(ctrl.view.agents[1].metrics.context_percent, 72);
+  assert.equal(ctrl.view.agents[1].metrics.cost_micros, 350_000);
+
+  // Non-truncated frame with only s1 clears omitted s2 metrics.
+  const changedFull = ctrl.onSessionMetrics({
+    sessions: [{ session_id: "s1", context_percent: 45, cost_micros: 120_000 }],
+    truncated: false,
+  });
+  assert.equal(changedFull, true);
+  assert.equal(ctrl.metricsTruncated, false);
+  assert.equal(ctrl.view.agents[0].metrics.context_percent, 45);
+  assert.equal(ctrl.view.agents[1].metrics, null);
+});
+
+test("renderFlowView coerces non-numeric previous-run counts safely", () => {
+  const ctrl = new FlowController();
+  ctrl.onFlowState({
+    view: {
+      attention: [],
+      runs: [
+        { id: "r1", task: "Active run", provider: "claude", status: "running", nodes_done: 1, nodes_total: 2, nodes: [] },
+        { id: "r2", task: "Past run", provider: "codex", status: "completed", nodes_done: "<script>", nodes_total: "NaN", nodes: [] },
+      ],
+      agents: [],
+      queue: [],
+    },
+    truncated: false,
+  });
+  const html = renderFlowView(ctrl, { escapeHtml, icon, agentMark, workspaces: [], hasMetrics: false, wide: false });
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /class="session-row run-row"/);
+  assert.match(html, /0 de 0/);
+});

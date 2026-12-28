@@ -219,10 +219,12 @@ export class FlowController {
   /** Applies an incremental `session_metrics` message to open agents without replacing the whole view. */
   onSessionMetrics(message) {
     const sessions = Array.isArray(message?.sessions) ? message.sessions : [];
-    this.metricsTruncated = Boolean(message?.truncated);
+    const truncated = Boolean(message?.truncated);
+    this.metricsTruncated = truncated;
     const byId = new Map(sessions.map((item) => [item.session_id, item]));
     let changed = false;
     this.view.agents = this.view.agents.map((agent) => {
+      if (truncated && !byId.has(agent.session_id)) return agent;
       const next = byId.get(agent.session_id) ?? null;
       if (JSON.stringify(agent.metrics ?? null) !== JSON.stringify(next)) {
         changed = true;
@@ -495,7 +497,7 @@ export function renderFlowNodeDetail(run, node, { escapeHtml, icon, agentMark })
       ${node.commit ? `<dt>Commit</dt><dd class="mono">${escapeHtml(String(node.commit).slice(0, 12))}</dd>` : ""}
       <dt>${t("Depende de")}</dt><dd>${escapeHtml(deps)}</dd>
     </dl>
-    ${node.summary ? `<div class="flow-detail-summary"><h5>${t("Resumo")}</h5><pre class="flow-out">${escapeHtml(node.summary)}</pre></div>` : ""}
+    ${node.summary ? `<div class="flow-detail-summary"><h5>${t("Resumo")}</h5><pre class="flow-out" data-flow-out-node="${escapeHtml(node.id)}">${escapeHtml(node.summary)}</pre></div>` : ""}
   </section>`;
 }
 
@@ -539,9 +541,9 @@ export function renderFlowView(controller, {
           <div class="list-group">${others.map((r) => {
             const st = flowRunStatusInfo(r.status);
             const cost = formatMicrosUsd(r.cost_micros);
-            return `<button type="button" class="session-row" data-flow-run-select="${escapeHtml(r.id)}" aria-label="${escapeHtml(`${r.task || r.id} · ${st.label}`)}">
+            return `<button type="button" class="session-row run-row" data-flow-run-select="${escapeHtml(r.id)}" aria-label="${escapeHtml(`${r.task || r.id} · ${st.label}`)}">
               <span class="flow-dot ${st.tone}" aria-hidden="true"></span>
-              <span class="session-copy"><strong>${escapeHtml(r.task || r.id)}</strong><small>${t("{0} · {1} de {2}", escapeHtml(providerLabel(r.provider) || r.provider), r.nodes_done || 0, r.nodes_total || 0)}</small></span>
+              <span class="session-copy"><strong>${escapeHtml(r.task || r.id)}</strong><small>${t("{0} · {1} de {2}", escapeHtml(providerLabel(r.provider) || r.provider), Number(r.nodes_done) || 0, Number(r.nodes_total) || 0)}</small></span>
               ${cost ? `<span class="flow-cost">${escapeHtml(cost)}</span>` : ""}
             </button>`;
           }).join("")}</div>
