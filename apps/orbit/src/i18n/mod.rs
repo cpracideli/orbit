@@ -26,6 +26,7 @@ mod en_chrome;
 mod en_diff_comments;
 mod en_editor;
 mod en_env;
+mod en_flow;
 mod en_git;
 mod en_git_view;
 mod en_library;
@@ -62,6 +63,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_messages::ENTRIES,
     en_misc::ENTRIES,
     en_env::ENTRIES,
+    en_flow::ENTRIES,
     en_usage::ENTRIES,
     en_diff_comments::ENTRIES,
     en_whats_new::ENTRIES,
