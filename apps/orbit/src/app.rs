@@ -41,6 +41,7 @@ mod spend;
 mod startup_tasks;
 mod suggestions;
 mod tab_reveal;
+mod vault_jobs;
 mod vertical_tabs;
 mod whats_new;
 mod worktree_settings;
@@ -75,25 +76,26 @@ use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspServerRegistry,
 use orbit_core::orchestrator_advisor::{AdvisorSettings, Usage};
 use orbit_core::project_config::ProjectEdit;
 use orbit_core::{
-    build_ai_vault_context, decode_orbit_note_url, delete_user_theme, detect_agents,
-    detect_git_remote_in_dir, duplicate_theme, export_theme, import_themes_from_path,
-    import_themes_from_str, normalize_theme_id, orchestrator_providers, persist_blocks,
-    rename_user_theme, resolve_active_provider, resolve_existing_dir, save_as_new_theme,
-    save_user_theme, suggested_github_links, ActiveCredentialPrompt, AgentKind, AgentStateMachine,
-    AgentStatus, AppConfig, AzureDevOpsConfig, BackgroundScope, BlockDensity, BlockId,
-    CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector,
-    LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage, OrchestratorMode,
-    ParsedPathLink, PasteConfirmMode, PersistedSession, PersistedState, PersistedTab,
-    PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage,
-    ResolvedTheme, Session, SessionId, SessionKind, TaskTier, TerminalCursorStyle, ThemeCatalog,
-    ThemeExportFormat, ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace, WorkspaceId,
-    WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME,
-    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
+    decode_orbit_note_url, delete_user_theme, detect_agents, detect_git_remote_in_dir,
+    duplicate_theme, export_theme, import_themes_from_path, import_themes_from_str,
+    normalize_theme_id, orchestrator_providers, persist_blocks, rename_user_theme,
+    resolve_active_provider, resolve_existing_dir, save_as_new_theme, save_user_theme,
+    suggested_github_links, ActiveCredentialPrompt, AgentKind, AgentStateMachine, AgentStatus,
+    AppConfig, AzureDevOpsConfig, BackgroundScope, BlockDensity, BlockId, CommandBlock,
+    DetectedAgent, DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector, LinkTarget,
+    ManualEntry, ManualProfile, ModelChoice, OrbitStorage, OrchestratorMode, ParsedPathLink,
+    PasteConfirmMode, PersistedSession, PersistedState, PersistedTab, PersistedTabKind,
+    PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session,
+    SessionId, SessionKind, TaskTier, TerminalCursorStyle, ThemeCatalog, ThemeExportFormat,
+    ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace, WorkspaceId, WorkspaceLinkContext,
+    DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION,
+    SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_host::SessionHost;
 use orbit_pty::{Osc133Event, PtyEvent, PtyWaker};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use self::vault_jobs::{PromptAction, WaitingAgent};
 use crate::agent_flow;
 use crate::agent_inbox;
 use crate::agent_look::AgentLook;
@@ -780,8 +782,10 @@ pub enum Message {
     /// Restores one more saved session (see `startup.rs`).
     StartupRestoreTick,
     StartupAgentsDetected(Vec<DetectedAgent>),
-    StartupWorkspaceLinksReady {
+    WorkspaceLinksReady {
         workspace_id: WorkspaceId,
+        /// Read this result belongs to; an older one is discarded.
+        seq: u64,
         links: WorkspaceLinks,
     },
     StartupOrchHistoryLoaded(Vec<orbit_core::orchestrator_history::OrchestratorRunRecord>),
@@ -1206,8 +1210,13 @@ pub enum Message {
         access: orbit_core::VaultAccess,
         context: Option<String>,
     },
+    /// Notes for one AI prompt are ready: run the action that asked for them.
+    VaultPromptReady {
+        action: vault_jobs::PromptAction,
+        context: Option<String>,
+    },
     FlowVaultContextReady {
-        task: String,
+        seq: u64,
         planner_task: Option<String>,
         target: RunTarget,
         context: Option<String>,
@@ -1424,8 +1433,8 @@ pub struct OrbitApp {
     project_file_mtimes: HashMap<WorkspaceId, Option<std::time::SystemTime>>,
     /// Vault links of the project on screen, for the notes panel.
     vault_state: orbit_core::vault_links::Resolution,
-    /// Cached general reference-notes block built off the UI thread.
-    vault_context_cache: Option<(WorkspaceId, orbit_core::VaultAccess, Option<String>)>,
+    /// Project files and vault notes read off the UI thread, and what waits for them.
+    vault_jobs: vault_jobs::VaultJobs,
     active_workspace: WorkspaceId,
     workspace_tabs: HashMap<WorkspaceId, TabManager>,
     editors: HashMap<FileId, EditorDocument>,
@@ -1723,6 +1732,20 @@ impl WorkspaceLinks {
             project_mtime: orbit_core::project_config::file_mtime(cwd),
         }
     }
+
+    /// Stands in for a folder that could not be read.
+    fn unreadable(root: PathBuf) -> Self {
+        Self {
+            remote: None,
+            branch: None,
+            tasks: Vec::new(),
+            project: orbit_core::project_config::ProjectFile {
+                root,
+                ..Default::default()
+            },
+            project_mtime: None,
+        }
+    }
 }
 
 /// Why a task was not handed to the Orchestrator.
@@ -1897,16 +1920,22 @@ fn broadcast_targets(
 impl OrbitApp {
     /// Only what the first screen needs. The rest runs later, in `app/startup_tasks.rs`.
     pub fn new() -> (Self, Task<Message>) {
+        Self::with_storage(OrbitStorage::default_store())
+    }
+
+    fn with_storage(storage: OrbitStorage) -> (Self, Task<Message>) {
         let mut startup_trace = StartupTrace::from_env();
-        let storage = OrbitStorage::default_store();
         let first_run = storage.is_new_install();
         let mut config = storage.load_config();
         if first_run {
             // Modo essencial: os painéis menos usados ligam em Configurações > Aparência.
             config.panels = orbit_core::PanelVisibility::ESSENTIAL;
         }
-        crate::i18n::apply_preference(config.language);
-        crate::shortcuts::set_overrides(&config.keybindings);
+        // Both are global to the process: a test that builds the app must not change the others.
+        if !cfg!(test) {
+            crate::i18n::apply_preference(config.language);
+            crate::shortcuts::set_overrides(&config.keybindings);
+        }
         let mut remote = RemoteState::load(storage.config_dir());
         let servers = crate::servers::ServersState::load(storage.config_dir());
         let usage_history = UsageHistory::load(&agent_costs::history_path(storage.config_dir()));
@@ -2330,7 +2359,7 @@ impl OrbitApp {
             project_files: Default::default(),
             project_file_mtimes: Default::default(),
             vault_state: Default::default(),
-            vault_context_cache: None,
+            vault_jobs: Default::default(),
             workspace_remotes: HashMap::new(),
             workspace_git_branches: HashMap::new(),
             active_link_context: WorkspaceLinkContext::default(),
@@ -2357,7 +2386,7 @@ impl OrbitApp {
         app.queue.list =
             orbit_core::agent_queue::AgentQueue::load(app.storage.config_dir(), &projects);
 
-        app.show_workspace_links();
+        app.refresh_active_workspace_links_state();
         app.config.custom_agents =
             orbit_core::custom_agents::sanitize(std::mem::take(&mut app.config.custom_agents));
         app.refresh_custom_agents();
@@ -2389,7 +2418,7 @@ impl OrbitApp {
                 orbit_core::vault_exposure::prune_orphans(&config_dir, &live);
             });
         }
-        let startup_task = Task::batch(startup_tasks);
+        let startup_task = app.with_background_jobs(Task::batch(startup_tasks));
         (app, startup_task)
     }
 
@@ -2793,6 +2822,11 @@ impl OrbitApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle_message(message);
+        self.with_background_jobs(task)
+    }
+
+    fn handle_message(&mut self, message: Message) -> Task<Message> {
         // Choosing a local workspace, tab or session leaves the remote tab view.
         if matches!(
             message,
@@ -3149,13 +3183,11 @@ impl OrbitApp {
             }
             Message::StartupRestoreTick => return self.startup_restore_tick(),
             Message::StartupAgentsDetected(found) => return self.startup_agents_detected(found),
-            Message::StartupWorkspaceLinksReady {
+            Message::WorkspaceLinksReady {
                 workspace_id,
+                seq,
                 links,
-            } => {
-                self.startup_workspace_links_ready(workspace_id, links);
-                return self.schedule_vault_context_refresh();
-            }
+            } => self.workspace_links_ready(workspace_id, seq, links),
             Message::StartupOrchHistoryLoaded(runs) => self.orchestrator.merge_history(runs),
             Message::StartupProjectImagesLoaded(images) => self.apply_project_images(images),
             Message::StartupSnippetsLoaded { snippets, layouts } => {
@@ -3164,8 +3196,8 @@ impl OrbitApp {
             Message::StartupVaultIndexLoaded { vaults, index } => {
                 if vaults == self.config.vaults {
                     self.notes.set_initial_index(index);
-                    self.vault_context_cache = None;
-                    return self.schedule_vault_context_refresh();
+                    self.vault_jobs.forget_contexts();
+                    self.queue_vault_context(self.active_workspace);
                 }
             }
             Message::TitleBarPressed => {
@@ -3377,7 +3409,7 @@ impl OrbitApp {
                 if task.is_empty() || self.orchestrator.phase == Phase::Review {
                     return Task::none();
                 }
-                if self.orchestrator.is_active() {
+                if self.orchestrator.is_active() || self.vault_jobs.flow_task().is_some() {
                     // Ocupado: a mensagem entra na fila e roda ao terminar.
                     let target = self.active_run_target();
                     self.orchestrator.enqueue(&task, target);
@@ -3385,7 +3417,11 @@ impl OrbitApp {
                     return Task::none();
                 }
                 let target = self.active_run_target();
-                return self.dispatch_orchestrator_run(task, None, target);
+                // Pressing Enter again while the notes are read must not queue the same text.
+                self.orchestrator.task_input.clear();
+                if !self.dispatch_orchestrator_run(task.clone(), None, target) {
+                    self.restore_flow_input(task);
+                }
             }
             Message::OrchestratorUnqueue(idx) => {
                 if idx < self.orchestrator.queued.len() {
@@ -3394,12 +3430,14 @@ impl OrbitApp {
             }
             Message::OrchestratorTick => {
                 self.orchestrator.poll(Instant::now());
-                if let Some(next) = self.orchestrator.take_next_followup() {
-                    return self.dispatch_orchestrator_run(
-                        next.task,
-                        Some(next.planner_task),
-                        next.target,
-                    );
+                if self.vault_jobs.flow_task().is_none() {
+                    if let Some(next) = self.orchestrator.take_next_followup() {
+                        self.dispatch_orchestrator_run(
+                            next.task,
+                            Some(next.planner_task),
+                            next.target,
+                        );
+                    }
                 }
             }
             Message::OrchestratorSelect(id) => {
@@ -3411,7 +3449,7 @@ impl OrbitApp {
                 self.orchestrator.graph_view = v;
             }
             Message::OrchestratorStop => {
-                self.orchestrator.stop();
+                self.stop_orchestrator();
             }
             Message::OrchestratorRerun => {
                 if self.orchestrator.is_viewing() {
@@ -5174,28 +5212,28 @@ impl OrbitApp {
             }
             Message::VaultLink(action) => {
                 self.apply_vault_link_action(action);
-                return self.schedule_vault_context_refresh();
+                self.queue_vault_context(self.active_workspace);
             }
             Message::VaultContextReady {
                 workspace_id,
                 access,
                 context,
             } => {
-                if self.active_workspace == workspace_id && self.vault_state.access == access {
-                    self.vault_context_cache = Some((workspace_id, access, context));
-                }
+                self.vault_jobs.context_ready(workspace_id, access, context);
+                self.resume_waiting_agents(workspace_id);
+            }
+            Message::VaultPromptReady { action, context } => {
+                return self.run_prompt_action(action, context);
             }
             Message::FlowVaultContextReady {
-                task,
+                seq,
                 planner_task,
                 target,
                 context,
-            } => {
-                self.start_orchestrator_run_with_context(task, planner_task, target, context);
-            }
+            } => self.flow_context_ready(seq, planner_task, target, context),
             Message::NotesToggleLinkVault(idx) => {
                 self.toggle_link_vault(idx);
-                return self.schedule_vault_context_refresh();
+                self.queue_vault_context(self.active_workspace);
             }
             Message::NotesClearTagFilter => {
                 self.notes.selected_tag = None;
@@ -5349,12 +5387,12 @@ impl OrbitApp {
             }
             Message::NotesRescan => {
                 self.notes.rescan(&self.config.vaults);
-                self.vault_context_cache = None;
+                self.vault_jobs.forget_contexts();
                 self.notes.notice = Some(trf(
                     "{count} nota(s) indexada(s)",
                     &[("count", &self.notes.index().notes().len())],
                 ));
-                return self.schedule_vault_context_refresh();
+                self.queue_vault_context(self.active_workspace);
             }
             Message::BrowserAddressChanged(val) => {
                 self.browser.address_input = val;
@@ -18611,7 +18649,10 @@ impl OrbitApp {
                     return self.send_workspace_not_found(device_id);
                 };
                 self.run_remote_background(device_id, move || {
-                    vec![orbit_core::remote::list_vault_notes(&vaults, workspace_id)]
+                    vec![orbit_core::remote::list_vault_notes(
+                        &vaults.note_scope(),
+                        workspace_id,
+                    )]
                 })
             }
             RemoteMessage::ReadNote {
@@ -18624,7 +18665,7 @@ impl OrbitApp {
                 };
                 self.run_remote_background(device_id, move || {
                     vec![orbit_core::remote::read_vault_note(
-                        &vaults,
+                        &vaults.note_scope(),
                         workspace_id,
                         vault_index,
                         &path,
@@ -18644,7 +18685,7 @@ impl OrbitApp {
                 };
                 self.run_remote_background(device_id, move || {
                     orbit_core::remote::save_vault_note(
-                        &vaults,
+                        &vaults.note_scope(),
                         workspace_id,
                         vault_index,
                         &path,
@@ -18704,23 +18745,19 @@ impl OrbitApp {
     }
 
     /// The notes a paired device or the API may reach. A project that declares no link uses
-    /// every configured vault.
-    fn remote_workspace_vaults(&self, workspace_id: &str) -> Option<orbit_core::remote::NoteScope> {
-        use orbit_core::remote::NoteScope;
+    /// every configured vault. The result may read the project file: resolve it off the UI thread.
+    fn remote_workspace_vaults(&self, workspace_id: &str) -> Option<vault_jobs::VaultSnapshot> {
         let ws = workspace_id
             .parse::<WorkspaceId>()
             .ok()
             .and_then(|id| self.workspaces.iter().find(|w| w.id == id))?;
-        let resolution = self.vault_resolution(ws);
-        Some(if resolution.declares_links() {
-            NoteScope::linked(resolution.access, &self.config.vaults)
-        } else {
-            NoteScope::all(self.config.vaults.clone())
-        })
+        Some(self.vault_snapshot(ws))
     }
 
     fn remote_orchestrator_state_message(&self) -> RemoteMessage {
+        let starting = self.vault_jobs.flow_task();
         let phase = match &self.orchestrator.phase {
+            _ if starting.is_some() => "planning",
             crate::orchestrator_ui::Phase::Idle => "idle",
             crate::orchestrator_ui::Phase::Planning => "planning",
             crate::orchestrator_ui::Phase::Review => "review",
@@ -18731,9 +18768,9 @@ impl OrbitApp {
         }
         .to_string();
         RemoteMessage::OrchestratorStateUpdate {
-            active: self.orchestrator.is_active(),
+            active: self.orchestrator.is_active() || starting.is_some(),
             phase,
-            task: self.orchestrator.task.clone(),
+            task: starting.unwrap_or(&self.orchestrator.task).to_string(),
             queued: self
                 .orchestrator
                 .queued
@@ -18770,11 +18807,11 @@ impl OrbitApp {
             },
             None => self.active_run_target(),
         };
-        if self.orchestrator.is_active() {
+        if self.orchestrator.is_active() || self.vault_jobs.flow_task().is_some() {
             self.orchestrator.enqueue(task, target);
             return Ok(());
         }
-        if !self.start_orchestrator_run(task.to_string(), None, target) {
+        if !self.dispatch_orchestrator_run(task.to_string(), None, target) {
             return Err(QueueTaskError::invalid(
                 "Nenhum agente do Orquestrador instalado neste computador.",
             ));
@@ -18922,7 +18959,7 @@ impl OrbitApp {
         let on_screen = std::mem::replace(&mut self.active_workspace, workspace_id);
         self.init_agent_runtime(session_id, kind, binary_path, cwd, LaunchMode::New);
         self.active_workspace = on_screen;
-        if !self.host.contains(session_id) {
+        if !self.host.contains(session_id) && !self.vault_jobs.is_waiting(session_id) {
             self.agent_trackers.remove(&session_id);
             self.notifier.forget(session_id);
             self.session_display_modes.remove(&session_id);
@@ -19525,7 +19562,13 @@ impl OrbitApp {
         };
         let output = term.extract_block_output(block_id).unwrap_or_default();
         let provider = self.block_ai_provider();
-        let vault_context = self.active_vault_context(Some(&block.command), 2500);
+        let Some(vault_context) = self.vault_context_for(
+            session_id,
+            Some(&block.command),
+            PromptAction::ExplainError(session_id, block_id),
+        ) else {
+            return Task::none();
+        };
         self.block_ai.set_vault_context(vault_context);
         self.block_ai.set_session_env(self.session_env(session_id));
         self.palette.close();
@@ -19552,7 +19595,13 @@ impl OrbitApp {
         };
         let output = term.extract_block_output(block_id).unwrap_or_default();
         let provider = self.block_ai_provider();
-        let vault_context = self.active_vault_context(Some(&block.command), 2500);
+        let Some(vault_context) = self.vault_context_for(
+            session_id,
+            Some(&block.command),
+            PromptAction::AnalyzeOutput(session_id, block_id),
+        ) else {
+            return Task::none();
+        };
         self.block_ai.set_vault_context(vault_context);
         self.palette.close();
         let task = self.block_ai.open_analyze(
@@ -19611,7 +19660,13 @@ impl OrbitApp {
                 .or_else(|| self.config.normalized_default_shell()),
         );
         let provider = self.block_ai_provider();
-        let vault_context = self.active_vault_context(initial_command.as_deref(), 2500);
+        let Some(vault_context) = self.vault_context_for(
+            sid,
+            initial_command.as_deref(),
+            PromptAction::ExplainCommand(sid, initial_command.clone()),
+        ) else {
+            return Task::none();
+        };
         self.block_ai.set_vault_context(vault_context);
         self.palette.close();
         let task = self
@@ -19649,20 +19704,18 @@ impl OrbitApp {
             self.block_notice = Some(tr("Abra um terminal para gerar um comando").into());
             return Task::none();
         };
-        self.open_generate_for(sid)
+        self.open_generate_for(sid, None)
     }
 
     /// Enter on a `# pedido` prompt line: the line is erased and the request goes to the AI,
     /// whose command comes back to the prompt for the user to check and run.
     fn ask_ai_from_prompt(&mut self, sid: SessionId, request: String) -> Task<Message> {
         self.clear_prompt_line(sid);
-        let open = self.open_generate_for(sid);
-        let _ = self.block_ai.update(block_ai::Msg::Input(request));
-        let (_, submit) = self.block_ai.update(block_ai::Msg::Submit);
-        Task::batch([open, submit.map(Message::BlockAi)])
+        self.open_generate_for(sid, Some(request))
     }
 
-    fn open_generate_for(&mut self, sid: SessionId) -> Task<Message> {
+    /// With a `request`, it is sent right away.
+    fn open_generate_for(&mut self, sid: SessionId, request: Option<String>) -> Task<Message> {
         let cwd = self
             .terminals
             .get(&sid)
@@ -19676,13 +19729,25 @@ impl OrbitApp {
                 .or_else(|| self.config.normalized_default_shell()),
         );
         let provider = self.block_ai_provider();
-        let vault_context = self.active_vault_context(None, 2500);
+        let Some(vault_context) = self.vault_context_for(
+            sid,
+            request.as_deref(),
+            PromptAction::GenerateCommand(sid, request.clone()),
+        ) else {
+            return Task::none();
+        };
         self.block_ai.set_vault_context(vault_context);
         self.block_ai.set_session_env(self.session_env(sid));
         self.palette.close();
-        let task = self.block_ai.open_generate(provider, sid, cwd, shell);
+        let open = self.block_ai.open_generate(provider, sid, cwd, shell);
         self.sync_terminal_focus();
-        task.map(Message::BlockAi)
+        let open = open.map(Message::BlockAi);
+        let Some(request) = request else {
+            return open;
+        };
+        let _ = self.block_ai.update(block_ai::Msg::Input(request));
+        let (_, submit) = self.block_ai.update(block_ai::Msg::Submit);
+        Task::batch([open, submit.map(Message::BlockAi)])
     }
 
     /// Opens an agent session in the block's workspace with the command and output for follow-up.
@@ -19696,7 +19761,13 @@ impl OrbitApp {
         let output = term.extract_block_output(block_id).unwrap_or_default();
         let (command, exit_code, block_cwd) =
             (block.command.clone(), block.exit_code, block.cwd.clone());
-        let vault_context = self.active_vault_context(Some(&command), 2500);
+        let Some(vault_context) = self.vault_context_for(
+            session_id,
+            Some(&command),
+            PromptAction::ContinueWithAgent(session_id, block_id),
+        ) else {
+            return;
+        };
         let prompt = block_ai::analyze_output_prompt(
             &command,
             &output,
@@ -19718,7 +19789,13 @@ impl OrbitApp {
         let output = term.extract_block_output(block_id).unwrap_or_default();
         let (command, exit_code, block_cwd) =
             (block.command.clone(), block.exit_code, block.cwd.clone());
-        let vault_context = self.active_vault_context(Some(&command), 2500);
+        let Some(vault_context) = self.vault_context_for(
+            session_id,
+            Some(&command),
+            PromptAction::FixWithAgent(session_id, block_id),
+        ) else {
+            return;
+        };
         let prompt = build_fix_prompt(
             &command,
             &output,
@@ -20031,13 +20108,7 @@ impl OrbitApp {
         );
         self.project_files.remove(&workspace_id);
         self.project_file_mtimes.remove(&workspace_id);
-        if self
-            .vault_context_cache
-            .as_ref()
-            .is_some_and(|(id, _, _)| *id == workspace_id)
-        {
-            self.vault_context_cache = None;
-        }
+        self.vault_jobs.forget_workspace(workspace_id);
         if self.workspaces.len() <= 1 {
             return;
         }
@@ -20481,6 +20552,7 @@ impl OrbitApp {
         self.save_closed_session_history(session_ids);
         for &sid in session_ids {
             self.startup_restore.forget(sid);
+            self.vault_jobs.forget_session(sid);
             self.cancel_dictation_for_session(sid);
             self.host.close(sid);
             self.terminals.remove(&sid);
@@ -21747,6 +21819,20 @@ impl OrbitApp {
         self.startup_restore.forget(session_id);
         let size = self.last_grid_size;
         let mut term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
+        let workspace_id = self
+            .workspace_of(session_id)
+            .unwrap_or(self.active_workspace);
+        let waiting = WaitingAgent::Custom {
+            id: id.to_string(),
+            cwd: cwd.clone(),
+        };
+        if self
+            .launch_vault_context(session_id, workspace_id, waiting, false)
+            .is_none()
+        {
+            self.terminals.insert(session_id, term);
+            return;
+        }
         let agent = self
             .config
             .custom_agents
@@ -21759,7 +21845,8 @@ impl OrbitApp {
         let failure = match (&agent, launch) {
             (Some(agent), Some((path, args))) => {
                 let mut env = self.session_env(session_id);
-                env.extend(self.vault_scope(self.active_workspace()).custom_agent_env());
+                let workspace = self.workspaces.iter().find(|w| w.id == workspace_id);
+                env.extend(self.vault_scope(workspace).custom_agent_env());
                 let spec = orbit_host::custom_agent_spec(
                     &agent.id,
                     path,
@@ -22035,6 +22122,22 @@ impl OrbitApp {
         let term = TerminalSession::new(session_id, size.cols, size.rows, &self.appearance);
         self.terminals.insert(session_id, term);
 
+        let workspace_id = self
+            .workspace_of(session_id)
+            .unwrap_or(self.active_workspace);
+        let launch = WaitingAgent::Builtin {
+            kind,
+            binary_path: binary_path.clone(),
+            cwd: cwd.clone(),
+            mode,
+        };
+        // Only a new conversation receives the notes context.
+        let Some(vault_context) =
+            self.launch_vault_context(session_id, workspace_id, launch, mode == LaunchMode::New)
+        else {
+            return;
+        };
+
         let now = Utc::now();
         self.agent_launched_at.insert(session_id, now);
         let mut tracker = AgentStateMachine::new(kind, now);
@@ -22071,13 +22174,7 @@ impl OrbitApp {
             status_line_args.extend(self.agy_status_line_args(session_id));
             self.session_billing.insert(session_id, Billing::Unknown);
         }
-        let scope = self.vault_scope(self.active_workspace());
-        // Only a new conversation receives the notes context, which means reading the notes.
-        let vault_context = if mode == LaunchMode::New {
-            self.active_vault_context(None, 2000)
-        } else {
-            None
-        };
+        let scope = self.vault_scope(self.workspaces.iter().find(|w| w.id == workspace_id));
         let vaults = scope.expose(kind, vault_context.as_deref(), mode, Some(&binary_path));
         let current_path = std::env::var("PATH").ok();
         let conversation = self
@@ -22328,7 +22425,7 @@ impl OrbitApp {
             .pending_agent_input
             .keys()
             .copied()
-            .filter(|sid| self.agent_asks_choice(*sid))
+            .filter(|sid| self.agent_asks_choice(*sid) || self.vault_jobs.is_waiting(*sid))
             .collect::<Vec<_>>();
         for sid in asking {
             if let Some((_, queued_at)) = self.pending_agent_input.get_mut(&sid) {
@@ -23654,66 +23751,8 @@ impl OrbitApp {
         }
     }
 
-    /// Start a Flow run after building its reference-notes context off the UI thread.
-    fn dispatch_orchestrator_run(
-        &mut self,
-        task: String,
-        planner_task: Option<String>,
-        target: RunTarget,
-    ) -> Task<Message> {
-        if target.vaults.access.is_empty() {
-            self.start_orchestrator_run_with_context(task, planner_task, target, None);
-            return Task::none();
-        }
-        let access = target.vaults.access.clone();
-        let ws_name = target.workspace_name.clone();
-        let query = task.clone();
-        Task::perform(
-            crate::git_panel::run_blocking(move || {
-                let ctx = build_ai_vault_context(&access, &ws_name, Some(&query), 6000);
-                (task, planner_task, target, ctx)
-            }),
-            |res| match res {
-                Some((task, planner_task, target, context)) => Message::FlowVaultContextReady {
-                    task,
-                    planner_task,
-                    target,
-                    context,
-                },
-                None => Message::Noop,
-            },
-        )
-    }
-
     /// Dispara uma rodada do orquestrador (a mensagem nova ou a proxima da fila). `false`
     /// quando nao ha CLI de agente para rodar.
-    fn start_orchestrator_run(
-        &mut self,
-        task: String,
-        planner_task: Option<String>,
-        target: RunTarget,
-    ) -> bool {
-        let context = if target.vaults.access.is_empty() {
-            None
-        } else {
-            self.vault_context_cache
-                .as_ref()
-                .filter(|(id, cached, _)| {
-                    *id == target.vaults.workspace_id && *cached == target.vaults.access
-                })
-                .and_then(|(_, _, ctx)| ctx.clone())
-                .or_else(|| {
-                    build_ai_vault_context(
-                        &target.vaults.access,
-                        &target.workspace_name,
-                        Some(&task),
-                        6000,
-                    )
-                })
-        };
-        self.start_orchestrator_run_with_context(task, planner_task, target, context)
-    }
-
     fn start_orchestrator_run_with_context(
         &mut self,
         task: String,
@@ -23894,23 +23933,14 @@ impl OrbitApp {
         }
     }
 
+    /// Show what is already known about the project on screen and read its folder again in the
+    /// background (see [`Message::WorkspaceLinksReady`]).
     fn refresh_active_workspace_links_state(&mut self) {
-        let Some((ws_id, cwd)) = self.active_workspace().map(|w| (w.id, w.cwd.clone())) else {
-            self.palette.set_project_tasks(&[]);
-            self.show_workspace_links();
-            return;
-        };
-        let links = WorkspaceLinks {
-            remote: match self.workspace_remotes.get(&ws_id) {
-                Some(known) => known.clone(),
-                None => detect_git_remote_in_dir(&cwd),
-            },
-            branch: detect_git_branch_in_dir(&cwd),
-            tasks: orbit_core::detect_tasks(&cwd),
-            project: orbit_core::project_config::load(&cwd),
-            project_mtime: orbit_core::project_config::file_mtime(&cwd),
-        };
-        self.apply_workspace_links(ws_id, links);
+        self.palette.set_project_tasks(&[]);
+        self.show_workspace_links();
+        if self.active_workspace().is_some() {
+            self.queue_workspace_links_load(self.active_workspace);
+        }
     }
 
     /// Stores what was found in the folder of `ws_id`; the palette only changes if it is on screen.
@@ -25738,26 +25768,6 @@ impl OrbitApp {
         self.workspaces
             .iter()
             .find(|w| w.id == self.active_workspace)
-    }
-
-    /// Reference-notes block for AI prompts of the active project (`None` when nothing is
-    /// linked or nothing was found). Uses the background-built cache when no query is given.
-    fn active_vault_context(&self, query: Option<&str>, max_chars: usize) -> Option<String> {
-        let ws = self.active_workspace()?;
-        let access = self.vault_scope(Some(ws)).access;
-        if access.is_empty() {
-            return None;
-        }
-        if query.is_none() {
-            if let Some((id, cached_access, cached_ctx)) = &self.vault_context_cache {
-                if *id == ws.id && *cached_access == access {
-                    return cached_ctx
-                        .as_deref()
-                        .map(|ctx| crate::orchestrator_ui::truncate_chars(ctx, max_chars));
-                }
-            }
-        }
-        build_ai_vault_context(&access, &ws.name, query, max_chars)
     }
 
     fn active_workspace_mut(&mut self) -> Option<&mut Workspace> {

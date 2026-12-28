@@ -43,6 +43,7 @@ path = "Projects/Portal"  # omitted for scope = "vault"
 ## Loading, merging, and saving
 
 - **Auto-load:** Orbit loads `.orbit/project.toml` in the background when a project opens, activates, or when the file's modification time changes on disk. Opening a project never writes to the repository.
+- **Never on the UI thread:** loading the file and scanning linked notes happen in the background. An agent tab opens at once and its agent starts when both are ready; Flow runs (desktop, phone, and API) and AI prompts about a terminal block wait the same way.
 - **Merging:**
   - Links are merged by URL; repository link names take precedence over local duplicates.
   - Complete repository `[azure_devops]` settings take precedence over local ones.

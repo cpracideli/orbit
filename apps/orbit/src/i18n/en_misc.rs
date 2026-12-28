@@ -190,6 +190,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Open a project to link vault content.",
     ),
     (
+        "As configurações do projeto ainda estão carregando. Tente de novo.",
+        "Project settings are still loading. Try again.",
+    ),
+    (
         "Este item não pode ser vinculado.",
         "This item cannot be linked.",
     ),

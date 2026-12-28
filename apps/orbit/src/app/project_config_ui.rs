@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 
 use iced::widget::{button, column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
-use orbit_core::project_config::{self, MergedLink, ProjectEdit, ProjectFile};
+use orbit_core::project_config::{self, MergedLink, ProjectEdit};
 use orbit_core::vault_exposure;
 use orbit_core::vault_links::{
     LinkOrigin, LinkStatus, Resolution, VaultLink, VaultName, VaultRelPath, VaultTarget,
 };
-use orbit_core::{build_ai_vault_context, AzureDevOpsConfig, VaultApproval, VaultScope, Workspace};
+use orbit_core::{AzureDevOpsConfig, VaultApproval, VaultScope, Workspace};
 
 use super::{Message, OrbitApp, WorkspaceLinks};
 use crate::git_panel::run_blocking;
@@ -36,20 +36,14 @@ pub enum VaultLinkAction {
 }
 
 impl OrbitApp {
-    /// The project file of `ws`, read now when it was not loaded yet.
-    pub(super) fn project_file(&self, ws: &Workspace) -> ProjectFile {
-        self.project_files
-            .get(&ws.id)
-            .cloned()
-            .unwrap_or_else(|| project_config::load(&ws.cwd))
-    }
-
+    /// Vault links of `ws` from what is already in memory. Until the project file has been read
+    /// in the background, only the links kept on this computer are known.
     pub(super) fn vault_resolution(&self, ws: &Workspace) -> Resolution {
-        let file = self.project_file(ws);
+        let file = self.project_files.get(&ws.id);
         ws.resolve_vaults(
             &self.config.vaults,
-            &file.config.vault_links,
-            Some(&file.root),
+            file.map_or(&[][..], |f| &f.config.vault_links),
+            file.map(|f| f.root.as_path()),
         )
     }
 
@@ -99,6 +93,8 @@ impl OrbitApp {
                 self.project_file_mtimes
                     .insert(id, project_config::file_mtime(&cwd));
                 self.project_files.insert(id, loaded);
+                // Also discards a read started before this edit.
+                self.queue_workspace_links_load(id);
                 true
             }
             Err(error) => {
@@ -114,54 +110,14 @@ impl OrbitApp {
             .active_workspace()
             .map(|ws| self.vault_resolution(ws))
             .unwrap_or_default();
-        if let Some(ws) = self.active_workspace() {
+        // Before the project file is read, its approved links are unknown and must keep their copies.
+        if let Some(ws) = self
+            .active_workspace()
+            .filter(|ws| self.project_files.contains_key(&ws.id))
+        {
             vault_exposure::prune_workspace(self.storage.config_dir(), ws.id, &resolution.access);
-            if self
-                .vault_context_cache
-                .as_ref()
-                .is_some_and(|(id, cached, _)| *id != ws.id || *cached != resolution.access)
-            {
-                self.vault_context_cache = None;
-            }
-        } else {
-            self.vault_context_cache = None;
         }
         self.vault_state = resolution;
-    }
-
-    /// Precompute the general reference-notes block off the UI thread so new agent tabs never
-    /// scan vaults synchronously.
-    pub(super) fn schedule_vault_context_refresh(&self) -> Task<Message> {
-        let Some(ws) = self.active_workspace() else {
-            return Task::none();
-        };
-        let access = self.vault_state.access.clone();
-        if access.is_empty() {
-            return Task::none();
-        }
-        if self
-            .vault_context_cache
-            .as_ref()
-            .is_some_and(|(id, cached, _)| *id == ws.id && *cached == access)
-        {
-            return Task::none();
-        }
-        let workspace_id = ws.id;
-        let name = ws.name.clone();
-        Task::perform(
-            run_blocking(move || {
-                let ctx = build_ai_vault_context(&access, &name, None, 2500);
-                (access, ctx)
-            }),
-            move |res| match res {
-                Some((access, context)) => Message::VaultContextReady {
-                    workspace_id,
-                    access,
-                    context,
-                },
-                None => Message::Noop,
-            },
-        )
     }
 
     /// Reload `.orbit/project.toml` off the UI thread if its mtime changed on disk.
@@ -171,6 +127,7 @@ impl OrbitApp {
             return Task::none();
         };
         let known = self.project_file_mtimes.get(&workspace_id).copied();
+        let seq = self.vault_jobs.links_seq(workspace_id);
         Task::perform(
             run_blocking(move || {
                 let current = project_config::file_mtime(&cwd);
@@ -180,8 +137,9 @@ impl OrbitApp {
                 Some((current, WorkspaceLinks::detect(&cwd)))
             }),
             move |res| match res.flatten() {
-                Some((_, links)) => Message::StartupWorkspaceLinksReady {
+                Some((_, links)) => Message::WorkspaceLinksReady {
                     workspace_id,
+                    seq,
                     links,
                 },
                 None => Message::Noop,
@@ -205,7 +163,11 @@ impl OrbitApp {
                 Some(from_english("Open a project to link vault content.").to_string());
             return;
         };
-        let file = self.project_file(ws);
+        let Some(file) = self.project_files.get(&ws.id).cloned() else {
+            self.notes.error =
+                Some(from_english("Project settings are still loading. Try again.").to_string());
+            return;
+        };
         match action {
             VaultLinkAction::Link {
                 path,
