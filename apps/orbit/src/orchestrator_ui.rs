@@ -1469,7 +1469,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut st = state_in(dir.clone());
         let cfg =
-            fake_cfg(r#"echo "feito $ORBIT_SUBTASK_ID""#, &plan).with_manual(manual_profile(), &[]);
+            fake_cfg(r#"echo "done $ORBIT_SUBTASK_ID""#, &plan).with_manual(manual_profile(), &[]);
         st.start(cfg, "task".into(), Vec::new());
         wait_until(&mut st, |s| s.phase == Phase::Review);
         // Nothing is dispatched before the user confirms.
@@ -1557,7 +1557,7 @@ mod tests {
             "hist",
             r#"{"subtasks":[
                 {"id":"1","title":"One","prompt":"p1","tier":"light"},
-                {"id":"2","title":"Two","prompt":"p2","tier":"heavy","depends_on":["1"],"reason":"porque"}
+                {"id":"2","title":"Two","prompt":"p2","tier":"heavy","depends_on":["1"],"reason":"because"}
             ]}"#,
         );
         let dir = std::env::temp_dir().join(format!("orbit-orch-hist-ui-{}", std::process::id()));
@@ -1565,7 +1565,7 @@ mod tests {
         let mut st = state_in(dir.clone());
         assert!(st.history.is_empty());
         st.start(
-            fake_cfg(r#"echo "feito $ORBIT_SUBTASK_ID""#, &plan),
+            fake_cfg(r#"echo "done $ORBIT_SUBTASK_ID""#, &plan),
             "my task".into(),
             Vec::new(),
         );
@@ -1600,7 +1600,7 @@ mod tests {
         assert!(!fresh.is_active());
         assert_eq!(fresh.runs.len(), 2);
         assert_eq!(fresh.runs[0].state, SubtaskState::Done);
-        assert!(fresh.runs[0].output_tail.contains("feito 1"));
+        assert!(fresh.runs[0].output_tail.contains("done 1"));
         assert_eq!(fresh.selected_subtask().unwrap().id, "1");
         assert_eq!(fresh.progress(), (2, 2));
         assert!(fresh.summary.is_some());
@@ -1641,8 +1641,8 @@ mod tests {
             r#"{"subtasks":[
                 {"id":"1","title":"One","prompt":"p1","tier":"light"},
                 {"id":"2","title":"Two","prompt":"p2","tier":"heavy","depends_on":["1"]},
-                {"id":"3","title":"Tres","prompt":"p3","tier":"standard","depends_on":["2"]},
-                {"id":"4","title":"Quatro","prompt":"p4","tier":"light"}
+                {"id":"3","title":"Three","prompt":"p3","tier":"standard","depends_on":["2"]},
+                {"id":"4","title":"Four","prompt":"p4","tier":"light"}
             ]}"#,
         );
         let cmd =
@@ -1930,7 +1930,9 @@ mod tests {
         assert!(summary.starts_with("advice: consolidate"), "{summary}");
         assert!(summary.contains("Usage by role"));
         assert!(summary.contains("3 of 4"));
-        assert!(st.runs[0].output_tail.contains("nova tentativa"));
+        assert!(st.runs[0].output_tail.contains(crate::i18n::from_english(
+            "retrying with the advisor guidance"
+        )));
         assert_eq!(st.usage_of("2").output_tokens, 20);
         assert_eq!(st.usage_for(Role::Executor).input_tokens, 100);
 
@@ -1949,7 +1951,10 @@ mod tests {
         assert_eq!(graph.nodes.len(), 5);
         assert_eq!(graph.levels, [1, 2, 0, 0, 3]);
         assert!(graph.nodes[2..].iter().all(|n| n.advisor));
-        assert_eq!(graph.nodes[3].subtitle, "falha · opus");
+        assert_eq!(
+            graph.nodes[3].subtitle,
+            format!("{} · opus", tr(AdvisorPoint::Failure.short_name()))
+        );
         assert!(graph.edges.contains(&(1, 4)) && graph.edges.contains(&(3, 0)));
         let wf = graph.waterfall().unwrap();
         assert_eq!(wf.rows[0].id, advisor_node_id(0));
@@ -2005,8 +2010,8 @@ mod tests {
         let plan = write_plan(
             "stop-node",
             r#"{"subtasks":[
-                {"id":"1","title":"Lenta","prompt":"p1","tier":"light"},
-                {"id":"2","title":"Rapida","prompt":"p2","tier":"light"},
+                {"id":"1","title":"Slow","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Fast","prompt":"p2","tier":"light"},
                 {"id":"3","title":"After","prompt":"p3","tier":"light","depends_on":["1"]}
             ]}"#,
         );
@@ -2027,12 +2032,16 @@ mod tests {
         assert_eq!(st.runs[0].state, SubtaskState::Failed);
         assert_eq!(st.runs[2].state, SubtaskState::Skipped);
         assert_eq!(st.phase, Phase::Finished);
-        assert!(st.runs[0].output_tail.contains("etapa interrompida"));
+        assert!(st.runs[0]
+            .output_tail
+            .contains(crate::i18n::from_english("step interrupted by the user")));
         // The killed process reports back; that old attempt must not change anything.
         std::thread::sleep(Duration::from_millis(400));
         st.poll(Instant::now());
         assert_eq!(st.runs[0].state, SubtaskState::Failed);
-        assert!(!st.runs[0].output_tail.ends_with("interrompido"));
+        assert!(!st.runs[0]
+            .output_tail
+            .ends_with(crate::i18n::from_english("interrupted")));
         assert!(t0.elapsed() < Duration::from_secs(10));
         // A stopped node can be run again; stopping is not an extra attempt.
         assert!(st.can_rerun_node("1"));
@@ -2075,7 +2084,7 @@ mod tests {
     fn target(cwd: &str) -> RunTarget {
         RunTarget {
             cwd: PathBuf::from(cwd),
-            workspace_name: "projeto".into(),
+            workspace_name: "project".into(),
             vaults: Vec::new(),
             session_env: Vec::new(),
         }
@@ -2090,25 +2099,25 @@ mod tests {
             cwd: PathBuf::from("/api"),
             ..fake_cfg("true", Path::new("plan.json"))
         });
-        st.enqueue("no mesmo projeto", target("/api"));
-        st.enqueue("em outro projeto", target("/site"));
+        st.enqueue("in the same project", target("/api"));
+        st.enqueue("in another project", target("/site"));
         let same = st.take_next_followup().expect("follow-up");
         assert_eq!(same.target.cwd, PathBuf::from("/api"));
         assert!(same.planner_task.contains("first request"));
         // The context of the previous project does not come along.
         let other = st.take_next_followup().expect("follow-up");
         assert_eq!(other.target.cwd, PathBuf::from("/site"));
-        assert_eq!(other.planner_task, "em outro projeto");
+        assert_eq!(other.planner_task, "in another project");
     }
 
     #[test]
     fn queued_messages_wait_for_a_finished_run_and_carry_its_context() {
         let mut st = state_in(std::env::temp_dir());
         st.task = "first request".into();
-        st.enqueue("  segunda  ", target("/project"));
+        st.enqueue("  second  ", target("/project"));
         st.enqueue("   ", target("/project"));
         assert_eq!(st.queued.len(), 1);
-        assert_eq!(st.queued[0].text, "segunda");
+        assert_eq!(st.queued[0].text, "second");
 
         st.phase = Phase::Running;
         assert!(st.take_next_followup().is_none());
@@ -2117,10 +2126,10 @@ mod tests {
         st.summary = Some("first summary".into());
         let next = st.take_next_followup().expect("follow-up");
         let planner = next.planner_task;
-        assert_eq!(next.task, "segunda");
+        assert_eq!(next.task, "second");
         assert_eq!(next.target, target("/project"));
         assert!(planner.contains("first request") && planner.contains("first summary"));
-        assert!(planner.ends_with("segunda"));
+        assert!(planner.ends_with("second"));
         assert!(st.queued.is_empty());
         assert!(st.take_next_followup().is_none());
     }
@@ -2129,7 +2138,7 @@ mod tests {
     fn stopping_or_resetting_drops_the_queue() {
         let mut st = state_in(std::env::temp_dir());
         st.phase = Phase::Running;
-        st.enqueue("outra", target("/project"));
+        st.enqueue("another", target("/project"));
         st.stop();
         assert!(st.queued.is_empty());
         st.enqueue("one more", target("/project"));

@@ -336,7 +336,7 @@ mod tests {
     fn rec(id: &str, started: &str, states: &[SubtaskState]) -> OrchestratorRunRecord {
         OrchestratorRunRecord {
             id: id.into(),
-            task: "tarefa".into(),
+            task: "task".into(),
             provider: "claude".into(),
             started_at: started.into(),
             finished_at: Some("2026-12-01T10:05:00-03:00".into()),
@@ -427,9 +427,9 @@ mod tests {
             &rec("new", "2026-12-02T10:00:00-03:00", &[SubtaskState::Done]),
         )
         .unwrap();
-        fs::write(d.join("lixo.json"), "{ nao e json").unwrap();
-        fs::write(d.join("vazio.json"), "").unwrap();
-        fs::write(d.join("outro.txt"), "x").unwrap();
+        fs::write(d.join("junk.json"), "{ not json").unwrap();
+        fs::write(d.join("empty.json"), "").unwrap();
+        fs::write(d.join("other.txt"), "x").unwrap();
         let ids: Vec<_> = load_runs_in(&d).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, ["new", "old"]);
         assert!(load_run_in(&d, "lixo").is_none());

@@ -497,7 +497,7 @@ pub fn display_output_line(line: &str) -> Option<String> {
                             Some("tool_use") => it
                                 .get("name")
                                 .and_then(|n| n.as_str())
-                                .map(|n| format!("> ferramenta: {n}")),
+                                .map(|n| format!("> tool: {n}")),
                             _ => None,
                         })
                         .filter(|s| !s.is_empty())
@@ -910,22 +910,22 @@ mod tests {
 
     #[test]
     fn stream_json_lines_are_reduced() {
-        let a = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Ola"},{"type":"tool_use","name":"Bash"}]}}"#;
+        let a = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"},{"type":"tool_use","name":"Bash"}]}}"#;
         assert_eq!(
             display_output_line(a).as_deref(),
-            Some("Ola\n> ferramenta: Bash")
+            Some("Hello\n> tool: Bash")
         );
         assert_eq!(
             display_output_line(r#"{"type":"system","subtype":"init"}"#),
             None
         );
         assert_eq!(
-            display_output_line(r#"{"type":"result","result":"fim"}"#).as_deref(),
-            Some("fim")
+            display_output_line(r#"{"type":"result","result":"end"}"#).as_deref(),
+            Some("end")
         );
         assert_eq!(
-            display_output_line("texto puro").as_deref(),
-            Some("texto puro")
+            display_output_line("plain text").as_deref(),
+            Some("plain text")
         );
         assert_eq!(display_output_line("   "), None);
         let raw =

@@ -234,7 +234,7 @@ mod tests {
         RemotePushTarget {
             endpoint: endpoint.to_string(),
             p256dh: "public-key".to_string(),
-            auth: "segredo".to_string(),
+            auth: "secret".to_string(),
             vapid_key: "vapid".to_string(),
         }
     }
@@ -246,15 +246,15 @@ mod tests {
                 id: WorkspaceId::new_v4(),
                 name: "orbit".to_string(),
                 path: PathBuf::from("/srv/orbit"),
-                linked_vaults: vec![PathBuf::from("/srv/notas")],
+                linked_vaults: vec![PathBuf::from("/srv/notes")],
                 sessions: vec![
                     PersistedSession {
                         id: SessionId::new_v4(),
                         title: "agent".to_string(),
                         kind: SessionKind::Agent,
                         agent_kind: Some(AgentKind::Codex),
-                        conversation: Some("conversa-1".to_string()),
-                        model: Some("modelo-x".to_string()),
+                        conversation: Some("conversation-1".to_string()),
+                        model: Some("model-x".to_string()),
                         skip_permissions: true,
                         cwd: PathBuf::from("/srv/orbit"),
                         cols: 120,
@@ -322,7 +322,10 @@ mod tests {
         let tmp = TempState::new("devices-missing");
         assert_eq!(load_devices(tmp.path()).unwrap(), Vec::new());
         // A state directory that does not exist is also just "no devices".
-        assert_eq!(load_devices(&tmp.path().join("nada")).unwrap(), Vec::new());
+        assert_eq!(
+            load_devices(&tmp.path().join("nothing")).unwrap(),
+            Vec::new()
+        );
     }
 
     #[test]
@@ -380,7 +383,7 @@ mod tests {
     fn corrupt_push_targets_load_empty_instead_of_failing() {
         let tmp = TempState::new("push-corrupt");
         let path = tmp.path().join(PUSH_FILE);
-        write_private(&path, "{ quebrado");
+        write_private(&path, "{ broken");
 
         // Losing the notices does not stop the server from starting.
         assert!(load_push_targets(tmp.path()).unwrap().is_empty());
@@ -467,7 +470,7 @@ mod tests {
         let tmp = TempState::new("queue-roundtrip");
         let workspace_id = WorkspaceId::new_v4();
         let raw = format!(
-            r#"{{"queue":{{"tasks":[[{{"id":3,"workspace":"{workspace_id}","text":"rodar os testes"}},"waiting"]],"next_id":3}},"received":[["dev-1","req-1"],["dev-1","req-2"]]}}"#
+            r#"{{"queue":{{"tasks":[[{{"id":3,"workspace":"{workspace_id}","text":"run the tests"}},"waiting"]],"next_id":3}},"received":[["dev-1","req-1"],["dev-1","req-2"]]}}"#
         );
         write_private(&tmp.path().join(QUEUE_FILE), &raw);
 
@@ -478,7 +481,7 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(tmp.path().join(QUEUE_FILE)).unwrap())
                 .unwrap();
         assert_eq!(saved["queue"]["next_id"], 3);
-        assert_eq!(saved["queue"]["tasks"][0][0]["text"], "rodar os testes");
+        assert_eq!(saved["queue"]["tasks"][0][0]["text"], "run the tests");
         assert_eq!(saved["queue"]["tasks"][0][1], "waiting");
         assert_eq!(
             saved["received"],
@@ -515,25 +518,25 @@ mod tests {
         save_scrollbacks(
             tmp.path(),
             &[
-                (kept, "tela que fica".to_string()),
-                (dropped, "tela que sai".to_string()),
+                (kept, "screen that stays".to_string()),
+                (dropped, "screen that goes".to_string()),
             ],
             &[kept, dropped],
         );
         assert_eq!(
             load_scrollback(tmp.path(), kept).as_deref(),
-            Some("tela que fica")
+            Some("screen that stays")
         );
         assert_eq!(
             load_scrollback(tmp.path(), dropped).as_deref(),
-            Some("tela que sai")
+            Some("screen that goes")
         );
 
         // Overwrites the saved screen and deletes the one of whoever is no longer alive.
-        save_scrollbacks(tmp.path(), &[(kept, "tela nova".to_string())], &[kept]);
+        save_scrollbacks(tmp.path(), &[(kept, "new screen".to_string())], &[kept]);
         assert_eq!(
             load_scrollback(tmp.path(), kept).as_deref(),
-            Some("tela nova")
+            Some("new screen")
         );
         assert_eq!(load_scrollback(tmp.path(), dropped), None);
     }
