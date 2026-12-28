@@ -255,10 +255,30 @@ replica (in-memory state).
 | `ORBIT_RELAY_MAX_DEVICES` | `8` | Devices connected simultaneously per desktop. |
 | `ORBIT_VAPID_PRIVATE_KEY` | ephemeral | 32-byte P-256 private scalar in base64url (no padding) for Web Push. If absent, the relay generates a key on each start and warns in the log. |
 | `ORBIT_VAPID_SUBJECT` | `mailto:orbit-relay@localhost` | VAPID `sub` claim (`mailto:you@example.com` or an https URL). Some push services (Apple) require a real contact. |
+| `ORBIT_RELAY_DISABLE_UPDATE_CHECK` | unset | Set to `1` to turn off the update check. The relay then never contacts GitHub, and versions show **Not checked**. |
+| `ORBIT_RELAY_UPDATE_URL` | GitHub latest release of `cpracideli/orbit` | Address of the latest-release JSON (`tag_name`, `html_url`), for a mirror or a fork. |
 | `RUST_LOG` | `orbit_relay=info` | Log level (`tracing`). |
 
 Fixed in code: 5 attempts per code, ping every 30s, 60s timeout without a response, 15s
 handshake, up to 1024 pending codes on the relay.
+
+### Versions and updates
+
+**Settings → Versions** in the web app lists Orbit Desktop, Orbit Server and Orbit
+Relay, each as **Up to date**, **Update vX.Y.Z** (links to the release) or
+**Unknown**. Nothing is updated automatically.
+
+- Desktop and server send their version inside the end-to-end encrypted `hello`,
+  so the relay does not see it. Hosts that predate this show **Version not
+  reported**. A host that is not connected shows the last version it reported.
+- The relay asks GitHub for the latest release, at most once every 30 minutes
+  (**Check** allows one request per minute), and serves it at `GET /api/version`.
+  The phone never contacts GitHub for this, and the request carries only the
+  relay version in its `User-Agent`. If GitHub cannot be reached, the last known
+  answer is kept.
+
+To update the relay, pull the new code or binary, then rebuild and restart it. The
+web directory must come from the same version.
 
 <a id="pedidos-dos-agentes"></a>
 
