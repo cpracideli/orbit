@@ -322,6 +322,18 @@ fn secrets_block_the_commit_and_the_dependents() {
             "b.txt:1",
         ),
         ("git add -f .env; git commit -qm x".to_string(), ".env"),
+        (
+            format!("git config color.diff always; echo 'k = \"{key}\"' > c.rs"),
+            "c.rs:1",
+        ),
+        (
+            "git checkout -qb side; git add -f .env; git commit -qm side; git checkout -q -; git merge --no-ff -qm m side".to_string(),
+            ".env",
+        ),
+        (
+            format!("git checkout -qb side; echo 'k = \"{key}\"' > m.rs; git add m.rs; git commit -qm side; git checkout -q -; git merge --no-ff -qm m side"),
+            "m.rs:1",
+        ),
     ];
     for (script, place) in cases {
         let lab = Lab::new();

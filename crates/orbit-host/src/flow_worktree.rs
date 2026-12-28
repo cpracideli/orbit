@@ -472,11 +472,17 @@ fn check_changes(worktree: &NodeWorktree) -> Result<(), String> {
     let dir = worktree.path.as_path();
     let range = format!("{}..HEAD", worktree.base);
     let staged = ["diff", "--cached"];
-    let committed = ["log", "--format=", range.as_str()];
+    let committed = [
+        "log",
+        "--format=",
+        "--diff-merges=first-parent",
+        range.as_str(),
+    ];
     let names = ["--name-only", "--no-renames", "--diff-filter=d", "-z"];
     let patch = [
         "-p",
         "-U0",
+        "--no-color",
         "--no-ext-diff",
         "--no-textconv",
         "--src-prefix=a/",
