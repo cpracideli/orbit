@@ -15,6 +15,7 @@ import {
   clampRemoteSize,
   computeTerminalSize,
   hasCapability,
+  isNewerVersion,
   isWideViewport,
   orbitXtermTheme,
   clampTermFontSize,
@@ -55,6 +56,7 @@ import {
   statusOf,
   offlineNotice,
   subtaskStateInfo,
+  summarizeVersions,
   terminalViewMode,
   themeMode,
   tierLabel,
@@ -618,4 +620,84 @@ test("icon-only buttons in app.js and index.html carry an aria-label", async () 
     }
   }
   assert.deepEqual(missing, []);
+});
+
+test("isNewerVersion matches Rust semver comparison and rejects malformed inputs", () => {
+  assert.equal(isNewerVersion("0.103.0", "0.104.0"), true);
+  assert.equal(isNewerVersion("0.9.9", "0.10.0"), true);
+  assert.equal(isNewerVersion("v1.2.3", "V1.2.4"), true);
+  assert.equal(isNewerVersion("1.9.9", "2.0.0"), true);
+  assert.equal(isNewerVersion("1.2.3+build", "1.2.4-rc.1"), true);
+  assert.equal(isNewerVersion("1.2.3", "1.2.3"), false);
+  assert.equal(isNewerVersion("1.2.4", "1.2.3"), false);
+  assert.equal(isNewerVersion("1.2.3", "1.2.3-rc.1"), false);
+  for (const invalid of ["", "v", "1.2", "1.2.3.4", "a.b.c", "1..3", "1.+2.3", "latest", null, undefined, 123]) {
+    assert.equal(isNewerVersion("1.0.0", invalid), false);
+    assert.equal(isNewerVersion(invalid, "9.0.0"), false);
+  }
+});
+
+test("summarizeVersions builds desktop, server, and relay rows safely", () => {
+  const rows = summarizeVersions({
+    relayInfo: {
+      relay_version: "0.104.0",
+      latest_version: "0.104.0",
+      latest_url: "https://github.com/cpracideli/orbit/releases/tag/v0.104.0",
+    },
+    desktops: [
+      { id: "d1", name: "MacBook", appVersion: "0.103.0", hostKind: "desktop" },
+      { id: "s1", name: "VPS", appVersion: "v0.102.0", hostKind: "server" },
+    ],
+    activeDesktopId: "d1",
+    activeCapabilities: ["files"],
+  });
+  assert.deepEqual(rows, [
+    {
+      kind: "desktop",
+      version: "0.103.0",
+      latestVersion: "0.104.0",
+      latestUrl: "https://github.com/cpracideli/orbit/releases/tag/v0.104.0",
+      updateAvailable: true,
+      hostName: "MacBook",
+      paired: true,
+    },
+    {
+      kind: "server",
+      version: "0.102.0",
+      latestVersion: "0.104.0",
+      latestUrl: "https://github.com/cpracideli/orbit/releases/tag/v0.104.0",
+      updateAvailable: true,
+      hostName: "VPS",
+      paired: true,
+    },
+    {
+      kind: "relay",
+      version: "0.104.0",
+      latestVersion: "0.104.0",
+      latestUrl: "https://github.com/cpracideli/orbit/releases/tag/v0.104.0",
+      updateAvailable: false,
+      hostName: null,
+      paired: true,
+    },
+  ]);
+
+  // Infers host kind from activeCapabilities when hostKind is missing and rejects non-https URLs.
+  const inferred = summarizeVersions({
+    relayInfo: {
+      relay_version: "0.100.0",
+      latest_version: "0.104.0",
+      latest_url: "javascript:alert(1)",
+    },
+    desktops: [{ id: "s2", name: "Linux Box", appVersion: "0.104.0" }],
+    activeDesktopId: "s2",
+    activeCapabilities: ["server"],
+  });
+  assert.equal(inferred[0].paired, false);
+  assert.equal(inferred[0].version, null);
+  assert.equal(inferred[1].paired, true);
+  assert.equal(inferred[1].version, "0.104.0");
+  assert.equal(inferred[1].updateAvailable, false);
+  assert.equal(inferred[1].latestUrl, null);
+  assert.equal(inferred[2].updateAvailable, true);
+  assert.equal(inferred[2].latestUrl, null);
 });

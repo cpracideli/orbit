@@ -488,6 +488,15 @@ export const EN = {
   "Nenhum registro ainda.": "No entries yet.",
   "Atualizar aplicativo": "Update the app",
   "Recarrega a versão mais recente do relay": "Reloads the latest version from the relay",
+  "Versões": "Versions",
+  "Verificar": "Check",
+  "Verificando…": "Checking…",
+  "Não conectado": "Not connected",
+  "Não pareado": "Not paired",
+  "Indisponível": "Unavailable",
+  "Atualizado": "Up to date",
+  "Atualizar v{0}": "Update v{0}",
+  "{0}: atualização disponível": "{0}: update available",
 
   // Trava local
   "Trava local do navegador": "Local browser lock",

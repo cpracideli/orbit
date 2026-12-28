@@ -59,6 +59,7 @@ import {
   hasCapability,
   highlightCodeLine,
   inputChunks,
+  isNewerVersion,
   isWideViewport,
   layoutGraph,
   normalizeAccent,
@@ -80,6 +81,7 @@ import {
   statusInfo,
   statusOf,
   subtaskStateInfo,
+  summarizeVersions,
   terminalViewMode,
   themeMode,
   tierLabel,
@@ -131,6 +133,8 @@ const state = {
   pendingOpen: null,
   /** O computador desta conexão já se apresentou (os antigos não respondem ao hello). */
   hostGreeted: false,
+  releaseInfo: null,
+  releaseChecking: false,
   queue: new PhoneQueue({
     send: (message) => {
       if (!connected()) return false;
@@ -1247,9 +1251,30 @@ function handleRemoteMessage(message) {
       if (!hasConversations() && state.sheet === "conversations") state.sheet = null;
       if (!hasAgentOptions()) state.agentChoices.clear();
       if (!hasChat()) state.chat.clear();
-      if (state.desktop && message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
-        state.desktop.name = message.device_name;
+      if (state.desktop) {
+        let desktopChanged = false;
+        if (message.device_name && state.desktop.name === hostName(state.desktop.relayUrl)) {
+          state.desktop.name = message.device_name;
+          desktopChanged = true;
+        }
+        const reportedVersion = typeof message.app_version === "string" ? message.app_version.trim() : "";
+        if (reportedVersion && state.desktop.appVersion !== reportedVersion) {
+          state.desktop.appVersion = reportedVersion;
+          desktopChanged = true;
+        }
+        const reportedKind = message.host_kind === "desktop" || message.host_kind === "server"
+          ? message.host_kind
+          : (desktopOnlyAreas(state.hostCapabilities) ? "desktop" : "server");
+        if (state.desktop.hostKind !== reportedKind) {
+          state.desktop.hostKind = reportedKind;
+          desktopChanged = true;
+        }
+        if (desktopChanged) {
+          state.desktops = state.desktops.map((item) => (item.id === state.desktop.id ? { ...item, ...state.desktop } : item));
+          saveDesktop().catch(() => {});
+        }
       }
+      if (!state.releaseInfo) fetchVersionInfo();
       if (canUpload()) {
         uploads.resume();
         submitWhenReady();
@@ -3268,9 +3293,60 @@ function connectionStatus() {
   return connectionLabel({ connected: connected(), reconnecting: state.reconnecting, revoked: state.revoked });
 }
 
+function versionSummary() {
+  return summarizeVersions({
+    relayInfo: state.releaseInfo,
+    desktops: state.desktops,
+    activeDesktopId: state.desktop?.id ?? null,
+    activeCapabilities: state.hostCapabilities,
+  });
+}
+
+async function fetchVersionInfo({ refresh = false } = {}) {
+  const base = state.desktop?.relayUrl ? relayHttpBase(state.desktop.relayUrl) : location.origin;
+  if (!base) return;
+  state.releaseChecking = true;
+  if (refresh) render();
+  try {
+    const query = refresh ? "?refresh=1" : "";
+    const response = await fetch(`${base}/api/version${query}`, { cache: "no-store" });
+    if (response.ok) {
+      const data = await response.json();
+      if (data && typeof data === "object") {
+        state.releaseInfo = data;
+        return;
+      }
+    }
+    const health = await fetch(`${base}/healthz`, { cache: "no-store" });
+    if (health.ok) {
+      const data = await health.json();
+      if (data && typeof data.version === "string" && data.version.trim()) {
+        state.releaseInfo = {
+          relay_version: data.version.trim(),
+          latest_version: null,
+          latest_url: null,
+          relay_update_available: false,
+        };
+      }
+    }
+  } catch {
+    // Ignore transient network failures when checking version info.
+  } finally {
+    state.releaseChecking = false;
+    render();
+  }
+}
+
 function renderDesktopRow(desktop) {
   const current = state.desktop?.id === desktop.id;
   const status = current ? connectionStatus() : hostName(desktop.relayUrl);
+  const rawVersion = typeof desktop.appVersion === "string" ? desktop.appVersion.trim().replace(/^[vV]/, "") : "";
+  const subtitle = rawVersion ? `${status} · v${rawVersion}` : status;
+  const latestVersion = typeof state.releaseInfo?.latest_version === "string"
+    ? state.releaseInfo.latest_version.trim().replace(/^[vV]/, "")
+    : "";
+  const outdated = Boolean(rawVersion && latestVersion && isNewerVersion(rawVersion, latestVersion));
+  const versionHint = outdated ? ` · <span class="ver-hint">${t("Atualizar v{0}", escapeHtml(latestVersion))}</span>` : "";
   let action;
   if (state.forgetPending === desktop.id) {
     action = `<button class="text-button" data-forget-cancel="${escapeHtml(desktop.id)}">${t("Cancelar")}</button><button class="text-button danger" data-forget-confirm="${escapeHtml(desktop.id)}">${t("Esquecer")}</button>`;
@@ -3284,7 +3360,7 @@ function renderDesktopRow(desktop) {
     ? `<button class="safety-line mono${safety.verified ? " ok" : ""}" data-safety="${escapeHtml(desktop.id)}" aria-expanded="${state.safetyOpen === desktop.id}">${escapeHtml(safety.text)}</button>`
     : "";
   const nameButton = `<button class="name-button" data-rename="${escapeHtml(desktop.id)}" aria-label="${t("Renomear {0}", escapeHtml(desktop.name))}">${escapeHtml(desktop.name)}</button>`;
-  const row = `<div class="setting-row">${icon("monitor")}<span class="session-copy">${nameButton}<small>${escapeHtml(status)}</small>${safetyButton}</span>${current ? `<span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>` : ""}${action}</div>`;
+  const row = `<div class="setting-row">${icon("monitor")}<span class="session-copy">${nameButton}<small>${escapeHtml(subtitle)}${versionHint}</small>${safetyButton}</span>${current ? `<span class="dot ${connected() ? "ok" : ""} ${state.reconnecting ? "pulse" : ""}"></span>` : ""}${action}</div>`;
   if (state.renamePending === desktop.id) {
     return `${row}<form class="rename-form" data-rename-form="${escapeHtml(desktop.id)}"><input class="field" name="name" maxlength="40" autocomplete="off" enterkeyhint="done" aria-label="${t("Nome do computador")}" value="${escapeHtml(desktop.name)}"><div class="safety-actions"><button type="button" class="text-button" data-rename-cancel>${t("Cancelar")}</button><button class="text-button accent">${t("Salvar")}</button></div></form>`;
   }
@@ -3316,6 +3392,43 @@ function renderAccentControl() {
   return `<div class="setting-row"><span class="session-copy"><strong>${t("Cor de destaque")}</strong><small>${t("Mesma paleta do Orbit desktop")}</small></span><div class="swatches" role="group" aria-label="${t("Cor de destaque")}">${ORBIT_ACCENTS.map((hex) => `<button class="swatch${state.accent === hex ? " active" : ""}" data-accent-set="${hex}" style="background:${hex}" aria-label="${t("Cor {0}", hex)}" aria-pressed="${state.accent === hex}"></button>`).join("")}</div></div>`;
 }
 
+function renderVersionsSection() {
+  const rows = versionSummary();
+  const meta = {
+    desktop: { label: "Orbit Desktop", iconName: "monitor" },
+    server: { label: "Orbit Server", iconName: "terminal" },
+    relay: { label: "Orbit Relay", iconName: "orbit" },
+  };
+  const items = rows.map((row) => {
+    const { label, iconName } = meta[row.kind];
+    let detail;
+    if (row.version) {
+      detail = row.hostName ? `v${row.version} · ${row.hostName}` : `v${row.version}`;
+    } else if (row.kind === "relay") {
+      detail = t("Indisponível");
+    } else {
+      detail = row.paired ? t("Não conectado") : t("Não pareado");
+    }
+    let pill = "";
+    if (row.updateAvailable && row.latestVersion) {
+      const pillText = t("Atualizar v{0}", escapeHtml(row.latestVersion));
+      pill = row.latestUrl
+        ? `<a class="ver-pill update" href="${escapeHtml(row.latestUrl)}" target="_blank" rel="noopener noreferrer">${pillText}</a>`
+        : `<span class="ver-pill update">${pillText}</span>`;
+    } else if (row.version && row.latestVersion) {
+      pill = `<span class="ver-pill ok">${t("Atualizado")}</span>`;
+    }
+    return `<div class="setting-row" data-version-row="${row.kind}">${icon(iconName)}<span class="session-copy"><strong>${label}</strong><small class="mono">${escapeHtml(detail)}</small></span>${pill}</div>`;
+  }).join("");
+  return `<section class="section" data-section="versions">
+      <div class="section-head">
+        <p class="label">${t("Versões")}</p>
+        <button class="text-button accent ver-check-btn" data-action="check-versions" ${state.releaseChecking ? "disabled" : ""}>${state.releaseChecking ? t("Verificando…") : t("Verificar")}</button>
+      </div>
+      <div class="list-group">${items}</div>
+    </section>`;
+}
+
 function renderSettings() {
   return `<main class="page">
     <header class="page-head"><h1>${t("Ajustes")}</h1></header>
@@ -3340,6 +3453,7 @@ function renderSettings() {
         <div class="setting-row">${icon("refresh")}<span class="session-copy"><strong>${t("Atualizar aplicativo")}</strong><small>${t("Recarrega a versão mais recente do relay")}</small></span><button class="text-button accent" data-action="force-reload">${t("Atualizar")}</button></div>
       </div>
     </section>
+    ${renderVersionsSection()}
   </main>
   ${renderNav("settings")}`;
 }
@@ -3637,9 +3751,10 @@ function renderLockScreen() {
 
 function renderNav(active) {
   const hasAttention = state.approvals.size > 0 || flattenSessions(state.workspaces, state.statuses, state.activity).some((r) => r.info.attention);
-  const item = (screen, name, label, dot = false) => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""} ${dot ? `aria-label="${t("{0}: precisa de você", label)}"` : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot" aria-hidden="true"></span>' : ""}</button>`;
+  const hasUpdate = versionSummary().some((row) => row.updateAvailable);
+  const item = (screen, name, label, dot = false, dotLabel = "") => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""} ${dot ? `aria-label="${dotLabel || t("{0}: precisa de você", label)}"` : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot" aria-hidden="true"></span>' : ""}</button>`;
   return `<nav class="tab-bar" aria-label="${t("Navegação principal")}"><div>
-    ${item("home", "home", t("Início"), hasAttention)}${readOnly() ? "" : item("new-agent", "bot", t("Agentes"))}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", t("Uso"))}${item("settings", "sliders", t("Ajustes"))}
+    ${item("home", "home", t("Início"), hasAttention)}${readOnly() ? "" : item("new-agent", "bot", t("Agentes"))}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", t("Uso"))}${item("settings", "sliders", t("Ajustes"), hasUpdate, t("{0}: atualização disponível", t("Ajustes")))}
   </div></nav>`;
 }
 
@@ -4452,6 +4567,11 @@ function bindEvents() {
     sendTerminalText(text);
     render();
     showToast(t("Mensagem enviada"));
+  });
+  app.querySelectorAll('[data-action="check-versions"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      if (!state.releaseChecking) fetchVersionInfo({ refresh: true });
+    });
   });
   app.querySelectorAll('[data-action="force-reload"]').forEach((button) => {
     button.addEventListener("click", async () => {
@@ -5341,6 +5461,7 @@ async function start() {
       state.pasteValue = initialPairUrl;
     }
     render();
+    fetchVersionInfo();
     if (state.locked) return;
     // Open straight on the computer used last (not when a pairing link was opened).
     const auto = initialPairUrl ? null : pickAutoDesktop(state.desktops, state.pendingOpen?.host ?? (await dbGet("last-desktop"))?.value);
