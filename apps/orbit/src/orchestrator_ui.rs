@@ -1433,6 +1433,8 @@ mod tests {
     }
 
     fn state_in(history_dir: PathBuf) -> OrchestratorState {
+        // Registered here too, so that no test depends on another one having run first.
+        orbit_host::flow_text::set_localizer(crate::i18n::from_english);
         OrchestratorState::with_history(history_dir)
     }
 
