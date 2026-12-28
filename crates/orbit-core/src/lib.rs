@@ -47,6 +47,7 @@ pub mod orchestrator_run;
 pub mod os_theme;
 pub mod output_cards;
 pub mod pr_watch;
+pub mod project_config;
 pub mod project_tasks;
 pub mod quick_select;
 pub mod remote;
@@ -65,6 +66,7 @@ pub mod theme_from_image;
 pub mod theme_import;
 pub mod ui_language;
 pub mod usage_stop;
+pub mod vault_links;
 pub mod worktree_close;
 pub mod worktree_setup;
 
@@ -173,6 +175,9 @@ pub use theme_import::{
     ThemeImportResult, ALL_EXPORT_FORMATS,
 };
 pub use ui_language::{system_locale, Language, UiLanguage};
+pub use vault_links::{
+    VaultAccess, VaultApproval, VaultLink, VaultLinkSet, VaultName, VaultRelPath, VaultTarget,
+};
 
 use std::path::{Path, PathBuf};
 
