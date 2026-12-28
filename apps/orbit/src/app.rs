@@ -30,6 +30,7 @@ mod launch_configs;
 mod output_cards;
 mod phone_agent;
 mod pr_notices;
+mod project_config_ui;
 mod project_icon;
 mod prompt_chips;
 mod queue;
@@ -72,20 +73,22 @@ use orbit_core::command_history;
 use orbit_core::context_guard::ContextHealth;
 use orbit_core::lsp::{LspDiagnostic, LspLanguage, LspManager, LspServerRegistry, LspSeverity};
 use orbit_core::orchestrator_advisor::{AdvisorSettings, Usage};
+use orbit_core::project_config::ProjectEdit;
 use orbit_core::{
     build_ai_vault_context, decode_orbit_note_url, delete_user_theme, detect_agents,
     detect_git_remote_in_dir, duplicate_theme, export_theme, import_themes_from_path,
     import_themes_from_str, normalize_theme_id, orchestrator_providers, persist_blocks,
     rename_user_theme, resolve_active_provider, resolve_existing_dir, save_as_new_theme,
     save_user_theme, suggested_github_links, ActiveCredentialPrompt, AgentKind, AgentStateMachine,
-    AgentStatus, AppConfig, BackgroundScope, BlockDensity, BlockId, CommandBlock, DetectedAgent,
-    DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry,
-    ManualProfile, ModelChoice, OrbitStorage, OrchestratorMode, ParsedPathLink, PasteConfirmMode,
-    PersistedSession, PersistedState, PersistedTab, PersistedTabKind, PersistedWorkspace,
-    ProjectLink, RemoteAgentStatus, RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind,
-    TaskTier, TerminalCursorStyle, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher,
-    VaultTreeKind, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, ORBIT_NOTE_SCHEME, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
+    AgentStatus, AppConfig, AzureDevOpsConfig, BackgroundScope, BlockDensity, BlockId,
+    CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector,
+    LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage, OrchestratorMode,
+    ParsedPathLink, PasteConfirmMode, PersistedSession, PersistedState, PersistedTab,
+    PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage,
+    ResolvedTheme, Session, SessionId, SessionKind, TaskTier, TerminalCursorStyle, ThemeCatalog,
+    ThemeExportFormat, ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace, WorkspaceId,
+    WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE, ORBIT_NOTE_SCHEME,
+    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_host::SessionHost;
 use orbit_pty::{Osc133Event, PtyEvent, PtyWaker};
@@ -125,11 +128,12 @@ use crate::git_panel::{self, GitPanel};
 use crate::git_view;
 use crate::global_search;
 use crate::history_search;
+use crate::i18n::from_english;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::link_peek;
 use crate::links::{
-    file_in_workspace, file_uri_path, is_blocked_link_scheme, normalize_web_url, open_url,
+    file_in_workspace, file_uri_path, is_blocked_link_scheme, normalize_project_link_url, open_url,
     open_url_after_confirmation, suspicious_hyperlink, suspicious_link, SuspiciousLink,
 };
 use crate::note_cells;
@@ -1161,6 +1165,7 @@ pub enum Message {
 
     // Smart Links & Project Links
     OpenProjectLinksModal,
+    ProjectLinkMoveToRepository(uuid::Uuid),
     CloseProjectLinksModal,
     /// Tab/Shift+Tab entre os campos de um diálogo.
     FocusMove(crate::keyboard_focus::FocusMove),
@@ -1195,6 +1200,18 @@ pub enum Message {
     NotesToggleFolder(PathBuf),
     NotesSelectVault(Option<usize>),
     NotesToggleLinkVault(usize),
+    VaultLink(project_config_ui::VaultLinkAction),
+    VaultContextReady {
+        workspace_id: WorkspaceId,
+        access: orbit_core::VaultAccess,
+        context: Option<String>,
+    },
+    FlowVaultContextReady {
+        task: String,
+        planner_task: Option<String>,
+        target: RunTarget,
+        context: Option<String>,
+    },
     NotesClearTagFilter,
     NotesBeginTagRename,
     NotesTagRenameFromChanged(String),
@@ -1401,6 +1418,14 @@ pub struct OrbitApp {
     window_alpha_applied: HashMap<window::Id, f32>,
     appearance: TerminalAppearance,
     workspaces: Vec<Workspace>,
+    /// `.orbit/project.toml` of each project opened in this run.
+    project_files: HashMap<WorkspaceId, orbit_core::project_config::ProjectFile>,
+    /// Last observed mtime of `.orbit/project.toml` per project, to reload on external edits.
+    project_file_mtimes: HashMap<WorkspaceId, Option<std::time::SystemTime>>,
+    /// Vault links of the project on screen, for the notes panel.
+    vault_state: orbit_core::vault_links::Resolution,
+    /// Cached general reference-notes block built off the UI thread.
+    vault_context_cache: Option<(WorkspaceId, orbit_core::VaultAccess, Option<String>)>,
     active_workspace: WorkspaceId,
     workspace_tabs: HashMap<WorkspaceId, TabManager>,
     editors: HashMap<FileId, EditorDocument>,
@@ -1684,14 +1709,18 @@ pub struct WorkspaceLinks {
     remote: Option<GitRemoteInfo>,
     branch: Option<String>,
     tasks: Vec<orbit_core::ProjectTask>,
+    project: orbit_core::project_config::ProjectFile,
+    project_mtime: Option<std::time::SystemTime>,
 }
 
 impl WorkspaceLinks {
-    fn detect(cwd: &Path) -> Self {
+    pub(super) fn detect(cwd: &Path) -> Self {
         Self {
             remote: detect_git_remote_in_dir(cwd),
             branch: detect_git_branch_in_dir(cwd),
             tasks: orbit_core::detect_tasks(cwd),
+            project: orbit_core::project_config::load(cwd),
+            project_mtime: orbit_core::project_config::file_mtime(cwd),
         }
     }
 }
@@ -1959,6 +1988,9 @@ impl OrbitApp {
                     created_at: Utc::now(),
                     last_opened_at: pws.last_opened_at,
                     linked_vaults: pws.linked_vaults,
+                    local_vault_links: pws.local_vault_links,
+                    approved_vault_links: pws.approved_vault_links,
+                    vault_choices: pws.vault_choices,
                     env_profile: pws.env_profile,
                     icon: pws.icon,
                 };
@@ -2295,6 +2327,10 @@ impl OrbitApp {
             new_workspace_error: None,
             new_workspace_name_input_id: text_input::Id::unique(),
             link_detector,
+            project_files: Default::default(),
+            project_file_mtimes: Default::default(),
+            vault_state: Default::default(),
+            vault_context_cache: None,
             workspace_remotes: HashMap::new(),
             workspace_git_branches: HashMap::new(),
             active_link_context: WorkspaceLinkContext::default(),
@@ -2345,6 +2381,14 @@ impl OrbitApp {
             startup_tasks.push(Self::update_check_task(false));
         }
         app.startup_trace.mark("app built");
+        {
+            // Copies of notes of projects that no longer exist.
+            let config_dir = app.storage.config_dir().to_path_buf();
+            let live: Vec<WorkspaceId> = app.workspaces.iter().map(|w| w.id).collect();
+            std::thread::spawn(move || {
+                orbit_core::vault_exposure::prune_orphans(&config_dir, &live);
+            });
+        }
         let startup_task = Task::batch(startup_tasks);
         (app, startup_task)
     }
@@ -3070,6 +3114,9 @@ impl OrbitApp {
                     self.tab_switcher.cancel();
                 }
                 self.sync_terminal_focus();
+                if focused {
+                    return self.schedule_project_file_reload_if_changed();
+                }
             }
             Message::WindowResized(window, size) => {
                 if self.detached.get(window).is_some() {
@@ -3105,7 +3152,10 @@ impl OrbitApp {
             Message::StartupWorkspaceLinksReady {
                 workspace_id,
                 links,
-            } => self.startup_workspace_links_ready(workspace_id, links),
+            } => {
+                self.startup_workspace_links_ready(workspace_id, links);
+                return self.schedule_vault_context_refresh();
+            }
             Message::StartupOrchHistoryLoaded(runs) => self.orchestrator.merge_history(runs),
             Message::StartupProjectImagesLoaded(images) => self.apply_project_images(images),
             Message::StartupSnippetsLoaded { snippets, layouts } => {
@@ -3114,6 +3164,8 @@ impl OrbitApp {
             Message::StartupVaultIndexLoaded { vaults, index } => {
                 if vaults == self.config.vaults {
                     self.notes.set_initial_index(index);
+                    self.vault_context_cache = None;
+                    return self.schedule_vault_context_refresh();
                 }
             }
             Message::TitleBarPressed => {
@@ -3333,7 +3385,7 @@ impl OrbitApp {
                     return Task::none();
                 }
                 let target = self.active_run_target();
-                self.start_orchestrator_run(task, None, target);
+                return self.dispatch_orchestrator_run(task, None, target);
             }
             Message::OrchestratorUnqueue(idx) => {
                 if idx < self.orchestrator.queued.len() {
@@ -3343,7 +3395,11 @@ impl OrbitApp {
             Message::OrchestratorTick => {
                 self.orchestrator.poll(Instant::now());
                 if let Some(next) = self.orchestrator.take_next_followup() {
-                    self.start_orchestrator_run(next.task, Some(next.planner_task), next.target);
+                    return self.dispatch_orchestrator_run(
+                        next.task,
+                        Some(next.planner_task),
+                        next.target,
+                    );
                 }
             }
             Message::OrchestratorSelect(id) => {
@@ -4936,11 +4992,12 @@ impl OrbitApp {
                 self.project_link_error = None;
             }
             Message::ProjectLinkStartEdit(link_id) => {
-                if let Some(link) = self
-                    .active_workspace()
-                    .and_then(|ws| ws.project_links.iter().find(|l| l.id == link_id))
-                    .cloned()
-                {
+                if let Some(link) = self.active_workspace().and_then(|ws| {
+                    self.effective_links(ws)
+                        .into_iter()
+                        .map(|m| m.link)
+                        .find(|l| l.id == link_id)
+                }) {
                     self.project_link_editing_id = Some(link.id);
                     self.project_link_name_input = link.name;
                     self.project_link_url_input = link.url;
@@ -4957,8 +5014,20 @@ impl OrbitApp {
                 self.save_project_link_form();
             }
             Message::ProjectLinkRemove(link_id) => {
-                if let Some(ws) = self.active_workspace_mut() {
-                    ws.project_links.retain(|l| l.id != link_id);
+                let target = self.active_workspace().and_then(|ws| {
+                    self.effective_links(ws)
+                        .into_iter()
+                        .find(|m| m.link.id == link_id)
+                });
+                if let Some(target) = target {
+                    let url = target.link.url;
+                    if target.in_repository {
+                        self.edit_project_file(ProjectEdit::RemoveLink { url: url.clone() });
+                    }
+                    if let Some(ws) = self.active_workspace_mut() {
+                        ws.project_links
+                            .retain(|l| !l.url.eq_ignore_ascii_case(&url));
+                    }
                 }
                 if self.project_link_editing_id == Some(link_id) {
                     self.project_link_editing_id = None;
@@ -4967,6 +5036,28 @@ impl OrbitApp {
                 }
                 self.refresh_active_workspace_links_state();
                 self.persist_state();
+            }
+            Message::ProjectLinkMoveToRepository(link_id) => {
+                let link = self
+                    .active_workspace()
+                    .and_then(|ws| ws.project_links.iter().find(|l| l.id == link_id))
+                    .cloned();
+                if let Some(link) = link {
+                    let url = link.url.clone();
+                    let moved = self.edit_project_file(ProjectEdit::SaveLink {
+                        name: link.name,
+                        url: link.url,
+                        replaces: None,
+                    });
+                    if moved {
+                        if let Some(ws) = self.active_workspace_mut() {
+                            ws.project_links
+                                .retain(|l| !l.url.eq_ignore_ascii_case(&url));
+                        }
+                        self.refresh_active_workspace_links_state();
+                        self.persist_state();
+                    }
+                }
             }
             Message::ProjectLinkApplyGitHubSuggestions => {
                 self.apply_github_suggested_links();
@@ -4980,9 +5071,16 @@ impl OrbitApp {
             Message::ProjectLinkSaveAzureConfig => {
                 let org = self.azure_org_input.trim().to_string();
                 let project = self.azure_project_input.trim().to_string();
-                if let Some(ws) = self.active_workspace_mut() {
-                    ws.azure_devops.org = org;
-                    ws.azure_devops.project = project;
+                let azure = AzureDevOpsConfig {
+                    org: org.clone(),
+                    project: project.clone(),
+                };
+                let saved = self.edit_project_file(ProjectEdit::SetAzureDevOps(azure));
+                if !saved || (org.is_empty() && project.is_empty()) {
+                    if let Some(ws) = self.active_workspace_mut() {
+                        ws.azure_devops.org = org;
+                        ws.azure_devops.project = project;
+                    }
                 }
                 self.refresh_active_workspace_links_state();
                 self.mark_all_terminals_dirty();
@@ -5074,8 +5172,30 @@ impl OrbitApp {
             Message::NotesSelectVault(vault) => {
                 self.notes.select_vault(vault);
             }
+            Message::VaultLink(action) => {
+                self.apply_vault_link_action(action);
+                return self.schedule_vault_context_refresh();
+            }
+            Message::VaultContextReady {
+                workspace_id,
+                access,
+                context,
+            } => {
+                if self.active_workspace == workspace_id && self.vault_state.access == access {
+                    self.vault_context_cache = Some((workspace_id, access, context));
+                }
+            }
+            Message::FlowVaultContextReady {
+                task,
+                planner_task,
+                target,
+                context,
+            } => {
+                self.start_orchestrator_run_with_context(task, planner_task, target, context);
+            }
             Message::NotesToggleLinkVault(idx) => {
                 self.toggle_link_vault(idx);
+                return self.schedule_vault_context_refresh();
             }
             Message::NotesClearTagFilter => {
                 self.notes.selected_tag = None;
@@ -5229,10 +5349,12 @@ impl OrbitApp {
             }
             Message::NotesRescan => {
                 self.notes.rescan(&self.config.vaults);
+                self.vault_context_cache = None;
                 self.notes.notice = Some(trf(
                     "{count} nota(s) indexada(s)",
                     &[("count", &self.notes.index().notes().len())],
                 ));
+                return self.schedule_vault_context_refresh();
             }
             Message::BrowserAddressChanged(val) => {
                 self.browser.address_input = val;
@@ -7509,7 +7631,7 @@ impl OrbitApp {
         let top_group = top_group
             .push(activity_slot(
                 Icon::Orbit,
-                crate::i18n::from_english("Orbit map: the agents of every project"),
+                from_english("Orbit map: the agents of every project"),
                 is_active(ActivityItem::AgentMap),
                 Message::ActivitySelect(ActivityItem::AgentMap),
                 self.agent_map_badge(),
@@ -18581,16 +18703,20 @@ impl OrbitApp {
             .map(|w| w.cwd.clone())
     }
 
-    fn remote_workspace_vaults(&self, workspace_id: &str) -> Option<Vec<PathBuf>> {
+    /// The notes a paired device or the API may reach. A project that declares no link uses
+    /// every configured vault.
+    fn remote_workspace_vaults(&self, workspace_id: &str) -> Option<orbit_core::remote::NoteScope> {
+        use orbit_core::remote::NoteScope;
         let ws = workspace_id
             .parse::<WorkspaceId>()
             .ok()
             .and_then(|id| self.workspaces.iter().find(|w| w.id == id))?;
-        if !ws.linked_vaults.is_empty() {
-            Some(ws.linked_vaults.clone())
+        let resolution = self.vault_resolution(ws);
+        Some(if resolution.declares_links() {
+            NoteScope::linked(resolution.access, &self.config.vaults)
         } else {
-            Some(self.config.vaults.clone())
-        }
+            NoteScope::all(self.config.vaults.clone())
+        })
     }
 
     fn remote_orchestrator_state_message(&self) -> RemoteMessage {
@@ -18639,7 +18765,7 @@ impl OrbitApp {
             Some(w) => RunTarget {
                 cwd: w.cwd.clone(),
                 workspace_name: w.name.clone(),
-                vaults: w.linked_vaults.clone(),
+                vaults: self.vault_scope(Some(w)),
                 session_env: self.workspace_env(Some(w)),
             },
             None => self.active_run_target(),
@@ -19070,6 +19196,9 @@ impl OrbitApp {
                 azure_devops: ws.azure_devops.clone(),
                 last_opened_at: ws.last_opened_at,
                 linked_vaults: ws.linked_vaults.clone(),
+                local_vault_links: ws.local_vault_links.clone(),
+                approved_vault_links: ws.approved_vault_links.clone(),
+                vault_choices: ws.vault_choices.clone(),
                 env_profile: ws.env_profile.clone(),
                 icon: ws.icon.clone(),
             });
@@ -19896,6 +20025,19 @@ impl OrbitApp {
     }
 
     fn remove_workspace(&mut self, workspace_id: WorkspaceId) {
+        orbit_core::vault_exposure::remove_workspace_copies(
+            self.storage.config_dir(),
+            workspace_id,
+        );
+        self.project_files.remove(&workspace_id);
+        self.project_file_mtimes.remove(&workspace_id);
+        if self
+            .vault_context_cache
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == workspace_id)
+        {
+            self.vault_context_cache = None;
+        }
         if self.workspaces.len() <= 1 {
             return;
         }
@@ -21616,12 +21758,14 @@ impl OrbitApp {
             .and_then(|a| Some((a.resolve()?, a.launch_args(&self.config.claude_defaults)?)));
         let failure = match (&agent, launch) {
             (Some(agent), Some((path, args))) => {
+                let mut env = self.session_env(session_id);
+                env.extend(self.vault_scope(self.active_workspace()).custom_agent_env());
                 let spec = orbit_host::custom_agent_spec(
                     &agent.id,
                     path,
                     args,
                     cwd,
-                    self.session_env(session_id),
+                    env,
                     (size.cols, size.rows),
                 )
                 .with_waker(self.make_pty_waker());
@@ -21927,12 +22071,14 @@ impl OrbitApp {
             status_line_args.extend(self.agy_status_line_args(session_id));
             self.session_billing.insert(session_id, Billing::Unknown);
         }
-        let vaults = self.active_linked_vaults();
-        let vault_context = if vaults.is_empty() {
-            None
-        } else {
+        let scope = self.vault_scope(self.active_workspace());
+        // Only a new conversation receives the notes context, which means reading the notes.
+        let vault_context = if mode == LaunchMode::New {
             self.active_vault_context(None, 2000)
+        } else {
+            None
         };
+        let vaults = scope.expose(kind, vault_context.as_deref(), mode, Some(&binary_path));
         let current_path = std::env::var("PATH").ok();
         let conversation = self
             .session_ref(session_id)
@@ -21959,7 +22105,6 @@ impl OrbitApp {
             claude_defaults: &self.config.claude_defaults,
             status_line_args,
             vaults: &vaults,
-            vault_context: vault_context.as_deref(),
             session_env,
             current_path: current_path.as_deref(),
             size: (size.cols, size.rows),
@@ -23504,9 +23649,40 @@ impl OrbitApp {
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(|| PathBuf::from(".")),
             workspace_name: workspace.map(|w| w.name.clone()).unwrap_or_default(),
-            vaults: self.active_linked_vaults(),
+            vaults: self.vault_scope(workspace),
             session_env: self.workspace_env(workspace),
         }
+    }
+
+    /// Start a Flow run after building its reference-notes context off the UI thread.
+    fn dispatch_orchestrator_run(
+        &mut self,
+        task: String,
+        planner_task: Option<String>,
+        target: RunTarget,
+    ) -> Task<Message> {
+        if target.vaults.access.is_empty() {
+            self.start_orchestrator_run_with_context(task, planner_task, target, None);
+            return Task::none();
+        }
+        let access = target.vaults.access.clone();
+        let ws_name = target.workspace_name.clone();
+        let query = task.clone();
+        Task::perform(
+            crate::git_panel::run_blocking(move || {
+                let ctx = build_ai_vault_context(&access, &ws_name, Some(&query), 6000);
+                (task, planner_task, target, ctx)
+            }),
+            |res| match res {
+                Some((task, planner_task, target, context)) => Message::FlowVaultContextReady {
+                    task,
+                    planner_task,
+                    target,
+                    context,
+                },
+                None => Message::Noop,
+            },
+        )
     }
 
     /// Dispara uma rodada do orquestrador (a mensagem nova ou a proxima da fila). `false`
@@ -23517,9 +23693,37 @@ impl OrbitApp {
         planner_task: Option<String>,
         target: RunTarget,
     ) -> bool {
+        let context = if target.vaults.access.is_empty() {
+            None
+        } else {
+            self.vault_context_cache
+                .as_ref()
+                .filter(|(id, cached, _)| {
+                    *id == target.vaults.workspace_id && *cached == target.vaults.access
+                })
+                .and_then(|(_, _, ctx)| ctx.clone())
+                .or_else(|| {
+                    build_ai_vault_context(
+                        &target.vaults.access,
+                        &target.workspace_name,
+                        Some(&task),
+                        6000,
+                    )
+                })
+        };
+        self.start_orchestrator_run_with_context(task, planner_task, target, context)
+    }
+
+    fn start_orchestrator_run_with_context(
+        &mut self,
+        task: String,
+        planner_task: Option<String>,
+        target: RunTarget,
+        vault_context: Option<String>,
+    ) -> bool {
         let RunTarget {
             cwd,
-            workspace_name,
+            workspace_name: _,
             vaults,
             session_env,
         } = target;
@@ -23544,9 +23748,8 @@ impl OrbitApp {
                     .unwrap_or_else(|| AdvisorSettings::default_for(cfg.kind));
                 cfg = cfg.with_advisor(settings, &providers);
             }
-            if !vaults.is_empty() {
-                let context = build_ai_vault_context(&vaults, &workspace_name, Some(&task), 6000);
-                cfg = cfg.with_vault_context(context, vaults);
+            if !vaults.access.is_empty() {
+                cfg = cfg.with_vault_context(vault_context, vaults);
             }
             cfg.worktree_setup = self.worktree_setup_for(&cfg.cwd);
             match planner_task {
@@ -23704,6 +23907,8 @@ impl OrbitApp {
             },
             branch: detect_git_branch_in_dir(&cwd),
             tasks: orbit_core::detect_tasks(&cwd),
+            project: orbit_core::project_config::load(&cwd),
+            project_mtime: orbit_core::project_config::file_mtime(&cwd),
         };
         self.apply_workspace_links(ws_id, links);
     }
@@ -23712,28 +23917,46 @@ impl OrbitApp {
     fn apply_workspace_links(&mut self, ws_id: WorkspaceId, links: WorkspaceLinks) {
         self.workspace_remotes.entry(ws_id).or_insert(links.remote);
         self.workspace_git_branches.insert(ws_id, links.branch);
+        if let Some(warning) = links.project.warnings.first() {
+            self.block_notice = Some(warning.to_string());
+        }
+        self.project_file_mtimes.insert(ws_id, links.project_mtime);
+        self.project_files.insert(ws_id, links.project);
         if self.active_workspace == ws_id {
             self.palette.set_project_tasks(&links.tasks);
             self.show_workspace_links();
         }
     }
 
-    /// Links of the on-screen project from what is already known about it, without reading the disk.
+    /// Links of the on-screen project from what is already known about it.
     fn show_workspace_links(&mut self) {
+        self.refresh_vault_state();
         let Some(ws) = self.active_workspace() else {
             self.active_link_context = WorkspaceLinkContext::default();
             self.palette.set_project_links(&[]);
+            self.link_detector.set_repo_rules(&[]);
             return;
         };
         let remote = self.workspace_remotes.get(&ws.id).and_then(Option::as_ref);
-        let context = WorkspaceLinkContext::from_workspace(&ws.azure_devops, remote);
-        // Saved workspace links, or automatic GitHub suggestions when there are none yet.
-        let links = match remote {
-            Some(info) if ws.project_links.is_empty() => suggested_github_links(info),
-            _ => ws.project_links.clone(),
-        };
+        let context = WorkspaceLinkContext::from_workspace(&self.effective_azure(ws), remote);
+        let mut links: Vec<ProjectLink> = self
+            .effective_links(ws)
+            .into_iter()
+            .map(|m| m.link)
+            .collect();
+        // Automatic GitHub suggestions when there are no saved links yet.
+        if let Some(info) = remote.filter(|_| links.is_empty()) {
+            links = suggested_github_links(info);
+        }
+        let rules = self
+            .project_files
+            .get(&ws.id)
+            .map(|f| f.config.link_rules.clone())
+            .unwrap_or_default();
         self.active_link_context = context;
         self.palette.set_project_links(&links);
+        self.link_detector.set_repo_rules(&rules);
+        self.mark_all_terminals_dirty();
     }
 
     fn mark_all_terminals_dirty(&mut self) {
@@ -23760,7 +23983,8 @@ impl OrbitApp {
 
         let (azure_org, azure_project) = self
             .active_workspace()
-            .map(|ws| (ws.azure_devops.org.clone(), ws.azure_devops.project.clone()))
+            .map(|ws| self.effective_azure(ws))
+            .map(|azure| (azure.org, azure.project))
             .unwrap_or_default();
         self.azure_org_input = azure_org;
         self.azure_project_input = azure_project;
@@ -23774,7 +23998,7 @@ impl OrbitApp {
             self.project_link_error = Some(tr("Informe um nome para o link").to_string());
             return;
         }
-        let url = match normalize_web_url(&self.project_link_url_input) {
+        let url = match normalize_project_link_url(&self.project_link_url_input) {
             Ok(u) => u,
             Err(err) => {
                 self.project_link_error = Some(err);
@@ -23782,17 +24006,34 @@ impl OrbitApp {
             }
         };
 
-        let editing_id = self.project_link_editing_id.take();
-        if let Some(ws) = self.active_workspace_mut() {
-            if let Some(id) = editing_id {
-                if let Some(existing) = ws.project_links.iter_mut().find(|l| l.id == id) {
-                    existing.name = name;
-                    existing.url = url;
-                } else {
-                    ws.project_links.push(ProjectLink::new(name, url));
+        let editing = self.project_link_editing_id.take().and_then(|id| {
+            let ws = self.active_workspace()?;
+            self.effective_links(ws)
+                .into_iter()
+                .find(|m| m.link.id == id)
+        });
+        // A link kept only here stays here; new and repository links go to the project file.
+        let local_only = editing.as_ref().is_some_and(|m| !m.in_repository);
+        let saved_in_file = !local_only
+            && self.edit_project_file(ProjectEdit::SaveLink {
+                name: name.clone(),
+                url: url.clone(),
+                replaces: editing.as_ref().map(|m| m.link.url.clone()),
+            });
+        if !saved_in_file {
+            if let Some(ws) = self.active_workspace_mut() {
+                let existing = editing.as_ref().and_then(|m| {
+                    ws.project_links
+                        .iter_mut()
+                        .find(|l| l.url.eq_ignore_ascii_case(&m.link.url))
+                });
+                match existing {
+                    Some(existing) => {
+                        existing.name = name;
+                        existing.url = url;
+                    }
+                    None => ws.project_links.push(ProjectLink::new(name, url)),
                 }
-            } else {
-                ws.project_links.push(ProjectLink::new(name, url));
             }
         }
 
@@ -23816,17 +24057,24 @@ impl OrbitApp {
 
         let suggestions = suggested_github_links(&remote);
         let mut added = 0usize;
-        if let Some(ws) = self.active_workspace_mut() {
-            for sug in suggestions {
-                let exists = ws
-                    .project_links
+        for sug in suggestions {
+            let exists = self.active_workspace().is_some_and(|ws| {
+                self.effective_links(ws)
                     .iter()
-                    .any(|existing| existing.url.eq_ignore_ascii_case(&sug.url));
-                if !exists {
-                    ws.project_links.push(sug);
-                    added += 1;
-                }
+                    .any(|m| m.link.url.eq_ignore_ascii_case(&sug.url))
+            });
+            if exists {
+                continue;
             }
+            let saved_in_file = self.edit_project_file(ProjectEdit::SaveLink {
+                name: sug.name.clone(),
+                url: sug.url.clone(),
+                replaces: None,
+            });
+            if let Some(ws) = self.active_workspace_mut().filter(|_| !saved_in_file) {
+                ws.project_links.push(sug);
+            }
+            added += 1;
         }
         if added > 0 {
             self.refresh_active_workspace_links_state();
@@ -23863,10 +24111,14 @@ impl OrbitApp {
             .active_workspace()
             .map(|w| w.name.as_str())
             .unwrap_or("Workspace");
-        let saved_links: &[ProjectLink] = self
+        let saved_links = self
             .active_workspace()
-            .map(|w| w.project_links.as_slice())
-            .unwrap_or(&[]);
+            .map(|w| self.effective_links(w))
+            .unwrap_or_default();
+        let can_move = self
+            .project_files
+            .get(&self.active_workspace)
+            .is_some_and(|f| f.accepts_edits());
         let remote = self
             .workspace_remotes
             .get(&self.active_workspace)
@@ -23908,21 +24160,30 @@ impl OrbitApp {
                 .color(tokens.text_muted),
             );
         } else {
-            for link in saved_links {
+            for merged in saved_links {
+                let in_repository = merged.in_repository;
+                let link = merged.link;
                 let is_editing = self.project_link_editing_id == Some(link.id);
-                let row_content = row![
+                let mut row_content = row![
                     button(
                         column![
                             row![
                                 icons::icon(Icon::Link, 12.0, tokens.accent),
-                                text(&link.name)
+                                text(link.name.clone())
                                     .size(12)
                                     .font(tokens.font_medium())
                                     .color(tokens.text_primary),
                             ]
                             .spacing(6)
                             .align_y(Alignment::Center),
-                            ui_text(&link.url, tokens).size(11).color(tokens.text_muted),
+                            text(link.url.clone()).size(11).color(tokens.text_muted),
+                            text(if in_repository {
+                                from_english("In the repository")
+                            } else {
+                                from_english("Only on this computer")
+                            })
+                            .size(10)
+                            .color(tokens.text_muted),
                         ]
                         .spacing(2),
                     )
@@ -23941,6 +24202,14 @@ impl OrbitApp {
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center);
+                if can_move && !in_repository {
+                    row_content = row_content.push(
+                        button(text(from_english("Move to repository")).size(10))
+                            .padding([3, 7])
+                            .style(theme::choice_button(false))
+                            .on_press(Message::ProjectLinkMoveToRepository(link.id)),
+                    );
+                }
                 links_list = links_list.push(row_content);
             }
         }
@@ -24202,10 +24471,13 @@ impl OrbitApp {
 
     /// Vault where new notes go (sidebar filter, project mapping, then primary vault).
     fn notes_target_vault(&self) -> Option<PathBuf> {
-        let linked = self
-            .active_workspace()
-            .map(|w| w.linked_vaults.as_slice())
-            .unwrap_or(&[]);
+        let linked = if !self.vault_state.access.vaults.is_empty() {
+            self.vault_state.access.vaults.as_slice()
+        } else {
+            self.active_workspace()
+                .map(|w| w.linked_vaults.as_slice())
+                .unwrap_or(&[])
+        };
         self.notes.target_vault(&self.config.vaults, linked)
     }
 
@@ -24235,6 +24507,7 @@ impl OrbitApp {
         if !ws.unlink_vault(&vault) {
             ws.link_vault(&vault);
         }
+        self.refresh_vault_state();
         self.persist_state();
     }
 
@@ -24601,7 +24874,7 @@ impl OrbitApp {
             .spacing(4)
             .align_y(Alignment::Center);
             for (idx, vault) in vaults.iter().enumerate() {
-                let linked = ws.is_some_and(|w| w.has_linked_vault(vault));
+                let linked = self.has_any_link_in_vault(vault);
                 let mut label = row![ui_text(vault_label(vault), tokens).size(10)]
                     .spacing(4)
                     .align_y(Alignment::Center);
@@ -24642,51 +24915,24 @@ impl OrbitApp {
             .selected_vault
             .or((vaults.len() == 1).then_some(0))
             .filter(|&i| i < vaults.len());
-        if let (Some(idx), Some(ws)) = (in_scope, ws) {
-            let linked = ws.has_linked_vault(&vaults[idx]);
-            let btn = button(
-                row![
-                    icons::icon(
-                        Icon::Link,
-                        11.0,
-                        if linked {
-                            tokens.accent
-                        } else {
-                            tokens.text_secondary
-                        },
-                    ),
-                    ui_text(
-                        if linked {
-                            tr("Na IA do projeto")
-                        } else {
-                            tr("Usar na IA do projeto")
-                        },
-                        tokens,
-                    )
-                    .size(10),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([3, 7])
-            .style(theme::choice_button(linked))
-            .on_press(Message::NotesToggleLinkVault(idx));
-            bar = bar.push(tooltip(
-                btn,
-                container(
-                    ui_text(
-                        trf(
-                            "Referência de notas para a IA em {name}",
-                            &[("name", &ws.name)],
-                        ),
-                        tokens,
-                    )
-                    .size(11),
-                )
-                .padding([4, 8])
-                .style(theme::tooltip_box),
-                tooltip::Position::Bottom,
-            ));
+        let in_git = ws
+            .and_then(|w| self.project_files.get(&w.id))
+            .is_some_and(|f| f.accepts_edits());
+        if let (Some(idx), Some(_ws)) = (in_scope, ws) {
+            if let Some(link_controls) = self.view_vault_row_link(&vaults[idx], true, in_git) {
+                bar = bar.push(
+                    row![
+                        icons::icon(Icon::Link, 11.0, tokens.text_muted),
+                        ui_text(vault_label(&vaults[idx]), tokens)
+                            .size(10)
+                            .color(tokens.text_secondary),
+                        horizontal_space(),
+                        link_controls,
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                );
+            }
         }
         Some(bar.into())
     }
@@ -24698,6 +24944,13 @@ impl OrbitApp {
         let active_path = self.notes.active_note_path();
         let row_height = DensityMetrics::for_density(self.config.block_density).tree_row_height;
         let mut col = column![].spacing(2);
+        if let Some(banner) = self.view_vault_approval() {
+            col = col.push(banner);
+        }
+        let in_git = self
+            .active_workspace()
+            .and_then(|ws| self.project_files.get(&ws.id))
+            .is_some_and(|f| f.accepts_edits());
         if rows.is_empty() {
             return col.push(
                 ui_text(tr("Nenhuma nota neste vault."), tokens)
@@ -24778,14 +25031,19 @@ impl OrbitApp {
             } else {
                 Message::NotesToggleFolder(item.path.clone())
             };
-            col = col.push(
-                button(content)
-                    .width(Length::Fill)
-                    .height(Length::Fixed(row_height))
-                    .padding([0, 6])
-                    .style(theme::explorer_row_button(is_active))
-                    .on_press(on_click),
-            );
+            let entry = button(content)
+                .width(Length::Fill)
+                .height(Length::Fixed(row_height))
+                .padding([0, 6])
+                .style(theme::explorer_row_button(is_active))
+                .on_press(on_click);
+            let link = self
+                .active_workspace()
+                .and_then(|_| self.view_vault_row_link(&item.path, !is_note, in_git));
+            col = col.push(match link {
+                Some(link) => Element::from(row![entry, link].align_y(Alignment::Center)),
+                None => entry.into(),
+            });
         }
         col
     }
@@ -25482,28 +25740,24 @@ impl OrbitApp {
             .find(|w| w.id == self.active_workspace)
     }
 
-    /// Vaults mapped to the active project that still exist on disk.
-    fn active_linked_vaults(&self) -> Vec<PathBuf> {
-        self.active_workspace()
-            .map(|w| {
-                w.linked_vaults
-                    .iter()
-                    .filter(|v| v.is_dir())
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Reference-notes block for AI prompts of the active project (`None` when no vault is
-    /// mapped or nothing was found).
+    /// Reference-notes block for AI prompts of the active project (`None` when nothing is
+    /// linked or nothing was found). Uses the background-built cache when no query is given.
     fn active_vault_context(&self, query: Option<&str>, max_chars: usize) -> Option<String> {
-        let vaults = self.active_linked_vaults();
-        if vaults.is_empty() {
+        let ws = self.active_workspace()?;
+        let access = self.vault_scope(Some(ws)).access;
+        if access.is_empty() {
             return None;
         }
-        let name = self.active_workspace().map(|w| w.name.clone())?;
-        build_ai_vault_context(&vaults, &name, query, max_chars)
+        if query.is_none() {
+            if let Some((id, cached_access, cached_ctx)) = &self.vault_context_cache {
+                if *id == ws.id && *cached_access == access {
+                    return cached_ctx
+                        .as_deref()
+                        .map(|ctx| crate::orchestrator_ui::truncate_chars(ctx, max_chars));
+                }
+            }
+        }
+        build_ai_vault_context(&access, &ws.name, query, max_chars)
     }
 
     fn active_workspace_mut(&mut self) -> Option<&mut Workspace> {

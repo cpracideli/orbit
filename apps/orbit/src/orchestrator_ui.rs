@@ -56,7 +56,7 @@ const FOLLOWUP_CONTEXT_CHARS: usize = 4000;
 pub struct RunTarget {
     pub cwd: PathBuf,
     pub workspace_name: String,
-    pub vaults: Vec<PathBuf>,
+    pub vaults: orbit_core::VaultScope,
     /// Variáveis do perfil de ambiente do projeto.
     pub session_env: Vec<(String, String)>,
 }
@@ -1403,7 +1403,7 @@ mod tests {
             manual: None,
             advisor: None,
             vault_context: None,
-            linked_vaults: Vec::new(),
+            vaults: Default::default(),
             session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
@@ -2082,7 +2082,7 @@ mod tests {
         RunTarget {
             cwd: PathBuf::from(cwd),
             workspace_name: "projeto".into(),
-            vaults: Vec::new(),
+            vaults: Default::default(),
             session_env: Vec::new(),
         }
     }

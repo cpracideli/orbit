@@ -1680,7 +1680,7 @@ impl OrbitApp {
     fn api_notes(&self, tool: &str, args: Args<'_>, ws: String) -> Outcome {
         use orbit_core::remote as r;
         let vaults = self.remote_workspace_vaults(&ws).unwrap_or_default();
-        if vaults.is_empty() {
+        if vaults.roots.is_empty() {
             return Err(ApiError::not_found(
                 "No notes vault is set up. The person can add one in Settings > Notes.",
             ));
