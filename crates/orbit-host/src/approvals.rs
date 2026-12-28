@@ -223,9 +223,9 @@ mod tests {
         let p = pending(SessionId::new_v4(), "Bash", r#"{"command":"npm test"}"#);
         let RemoteMessage::ApprovalRequest { summary, ask, .. } = request_message(&p, "loja")
         else {
-            panic!("mensagem");
+            panic!("expected an approval request");
         };
-        assert_eq!(summary, "loja quer rodar um comando: npm test");
+        assert_eq!(summary, "loja wants to run a command: npm test");
         let ask = ask.unwrap();
         assert_eq!(
             (ask.tab.as_str(), ask.subject.as_str()),

@@ -14,15 +14,29 @@ use crate::ui_language::Language;
 
 mod en_core;
 
-static CURRENT: AtomicU8 = AtomicU8::new(0);
+/// Language before [`set_language`] runs: English, so that hosts without a language setting
+/// (Orbit Server) speak English. Unit tests start in Portuguese instead, so that they read
+/// the source keys as written.
+const fn initial_language(test_build: bool) -> Language {
+    if test_build {
+        Language::Portuguese
+    } else {
+        Language::English
+    }
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(language_code(initial_language(cfg!(test))));
+
+const fn language_code(language: Language) -> u8 {
+    match language {
+        Language::Portuguese => 0,
+        Language::English => 1,
+    }
+}
 
 /// Troca o idioma das mensagens do núcleo.
 pub fn set_language(language: Language) {
-    let code = match language {
-        Language::Portuguese => 0,
-        Language::English => 1,
-    };
-    CURRENT.store(code, Ordering::Relaxed);
+    CURRENT.store(language_code(language), Ordering::Relaxed);
 }
 
 /// Idioma em uso pelas mensagens do núcleo.
@@ -113,6 +127,11 @@ mod tests {
             assert_ne!(pt, en, "tradução igual ao original: {pt:?}");
             assert_eq!(placeholders(pt), placeholders(en), "campos em {pt:?}");
         }
+    }
+
+    #[test]
+    fn release_builds_start_in_english() {
+        assert_eq!(initial_language(false), Language::English);
     }
 
     #[test]

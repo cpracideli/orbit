@@ -217,7 +217,10 @@ impl From<SessionKind> for RemoteSessionKind {
 }
 
 /// Lifecycle state of a remote session / AI agent.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Decoding is tolerant: a value this version does not know (from a newer host) reads as
+/// [`RemoteAgentStatus::Idle`], so it never fails the whole message that carries it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteAgentStatus {
     #[default]
@@ -227,6 +230,20 @@ pub enum RemoteAgentStatus {
     AwaitingApproval,
     Done,
     Error,
+}
+
+impl<'de> Deserialize<'de> for RemoteAgentStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "running" => Self::Running,
+            "awaiting_input" => Self::AwaitingInput,
+            "awaiting_approval" => Self::AwaitingApproval,
+            "done" => Self::Done,
+            "error" => Self::Error,
+            // "idle" and anything added by a newer version.
+            _ => Self::Idle,
+        })
+    }
 }
 
 impl From<AgentStatus> for RemoteAgentStatus {
