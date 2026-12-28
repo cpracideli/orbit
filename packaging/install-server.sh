@@ -55,7 +55,7 @@ if command -v curl >/dev/null; then
 elif command -v wget >/dev/null; then
     download() { wget -q -O "$2" "$1"; }
 else
-    download() { die "nem curl nem wget encontrados; instale um dos dois para baixar a release."; }
+    download() { die "neither curl nor wget was found; install one of them to download the release."; }
 fi
 
 # Arquivos do repositorio: usa os locais quando o script roda de um clone;
@@ -112,7 +112,7 @@ fi
 command -v gpg >/dev/null || die "gpg nao encontrado; instale o gnupg para conferir a assinatura da release."
 command -v sha256sum >/dev/null || die "sha256sum nao encontrado; instale o coreutils."
 if ! command -v curl >/dev/null && ! command -v wget >/dev/null; then
-    die "nem curl nem wget encontrados; instale um dos dois para baixar a release."
+    die "neither curl nor wget was found; install one of them to download the release."
 fi
 
 echo "Baixando $ASSET de $BASE_URL ..."

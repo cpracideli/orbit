@@ -11,7 +11,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "Assinatura da atualização inválida; instalação cancelada",
-        "Invalid update signature; installation cancelled",
+        "Invalid update signature; installation canceled",
     ),
     (
         "Atualização sem assinatura publicada; baixe manualmente",
@@ -19,7 +19,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "Checksum da atualização não confere; instalação cancelada",
-        "Update checksum mismatch; installation cancelled",
+        "Update checksum mismatch; installation canceled",
     ),
     (
         "Tudo salvo, sem agentes ativos",

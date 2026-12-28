@@ -254,7 +254,7 @@ else
 fi
 
 remove_dir_purge() {
-    # $1 = caminho exato esperado, $2 = descricao. rm -rf so nestes tres.
+    # $1 = exact expected path, $2 = description. rm -rf only on these three.
     case "$1" in
         "$ROOT/etc/orbit-server" | "$ROOT/var/lib/orbit-server" | "$ROOT/var/lib/orbit-server-update") ;;
         *) die "caminho inesperado para --purge: $1" ;;

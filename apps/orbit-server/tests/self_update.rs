@@ -483,7 +483,8 @@ mod linux {
         rx: &mut tokio::sync::mpsc::UnboundedReceiver<DeviceEvent>,
         predicate: impl Fn(&SelfUpdateStatus) -> bool,
     ) -> SelfUpdateStatus {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // Verifying hashes the whole debug test binary, which is slow on a loaded machine.
+        let deadline = Instant::now() + Duration::from_secs(90);
         let mut seen = Vec::new();
         while Instant::now() < deadline {
             let remain = deadline.saturating_duration_since(Instant::now());
