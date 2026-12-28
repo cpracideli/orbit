@@ -5471,7 +5471,7 @@ dependencies = [
  "libc",
  "orbit-core",
  "pgp",
- "rand 0.8.8",
+ "rand 0.10.5",
  "reqwest",
  "serde",
  "serde_json",
