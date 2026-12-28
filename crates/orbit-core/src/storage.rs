@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use crate::{
     ManualProfile, OrchestratorMode, ProjectLink, SessionId, SessionKind, ThemeSelection,
     WorkspaceId, LINKS_FILE_NAME,
 };
+use crate::{VaultApproval, VaultLink};
 
 /// Optional environment variable overriding Orbit's configuration and state directory.
 pub const CONFIG_DIR_ENV: &str = "ORBIT_CONFIG_DIR";
@@ -1026,6 +1028,15 @@ pub struct PersistedWorkspace {
     /// Vaults mapped to this project as AI reference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked_vaults: Vec<PathBuf>,
+    /// Vault, folder or file links kept only on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_vault_links: Vec<VaultLink>,
+    /// Vault links declared by the repository and approved on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_vault_links: Vec<VaultApproval>,
+    /// Vault chosen for a name that several configured vaults share.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vault_choices: BTreeMap<String, PathBuf>,
     /// Perfil de ambiente escolhido para este projeto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_profile: Option<String>,
@@ -1046,6 +1057,9 @@ impl Default for PersistedWorkspace {
             azure_devops: AzureDevOpsConfig::default(),
             last_opened_at: None,
             linked_vaults: Vec::new(),
+            local_vault_links: Vec::new(),
+            approved_vault_links: Vec::new(),
+            vault_choices: Default::default(),
             env_profile: None,
             icon: None,
         }
@@ -2363,6 +2377,9 @@ theme = "dark"
                     },
                     last_opened_at: None,
                     linked_vaults: Vec::new(),
+                    local_vault_links: Vec::new(),
+                    approved_vault_links: Vec::new(),
+                    vault_choices: Default::default(),
                     env_profile: None,
                     icon: None,
                 },
@@ -2395,6 +2412,9 @@ theme = "dark"
                     azure_devops: AzureDevOpsConfig::default(),
                     last_opened_at: None,
                     linked_vaults: Vec::new(),
+                    local_vault_links: Vec::new(),
+                    approved_vault_links: Vec::new(),
+                    vault_choices: Default::default(),
                     env_profile: None,
                     icon: None,
                 },
@@ -2607,6 +2627,9 @@ theme = "dark"
                 azure_devops: AzureDevOpsConfig::default(),
                 last_opened_at: None,
                 linked_vaults: Vec::new(),
+                local_vault_links: Vec::new(),
+                approved_vault_links: Vec::new(),
+                vault_choices: Default::default(),
                 env_profile: None,
                 icon: None,
             }],
@@ -2664,15 +2687,34 @@ theme = "dark"
         let legacy = r#"{"id":"00000000-0000-0000-0000-000000000001","name":"Orbit","root_path":"/o","active_tab_index":null,"tabs":[]}"#;
         let ws: PersistedWorkspace = serde_json::from_str(legacy).unwrap();
         assert!(ws.linked_vaults.is_empty());
-        assert!(!serde_json::to_string(&ws)
-            .unwrap()
-            .contains("linked_vaults"));
+        assert!(ws.local_vault_links.is_empty());
+        assert!(ws.approved_vault_links.is_empty());
+        assert!(ws.vault_choices.is_empty());
+        let empty_json = serde_json::to_string(&ws).unwrap();
+        assert!(!empty_json.contains("linked_vaults"));
+        assert!(!empty_json.contains("local_vault_links"));
+        assert!(!empty_json.contains("approved_vault_links"));
+        assert!(!empty_json.contains("vault_choices"));
 
         let mut ws = ws;
         ws.linked_vaults = vec![PathBuf::from("/notes/Vault")];
+        let link = VaultLink {
+            vault: crate::VaultName::new("Work").unwrap(),
+            target: crate::VaultTarget::Folder(crate::VaultRelPath::new("Projects/Orbit").unwrap()),
+        };
+        ws.local_vault_links = vec![link.clone()];
+        ws.approved_vault_links = vec![VaultApproval::new(Path::new("/o"), link.clone())];
+        ws.vault_choices
+            .insert("Work".to_string(), PathBuf::from("/notes/Work"));
         let json = serde_json::to_string(&ws).unwrap();
         let back: PersistedWorkspace = serde_json::from_str(&json).unwrap();
         assert_eq!(back.linked_vaults, vec![PathBuf::from("/notes/Vault")]);
+        assert_eq!(back.local_vault_links, vec![link]);
+        assert_eq!(back.approved_vault_links.len(), 1);
+        assert_eq!(
+            back.vault_choices.get("Work"),
+            Some(&PathBuf::from("/notes/Work"))
+        );
         assert_eq!(back.sanitized().linked_vaults.len(), 1);
     }
 }

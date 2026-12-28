@@ -179,3 +179,37 @@ fn repository_links_win_over_local_duplicates() {
     assert_eq!(merged[0].link.name, "Team");
     assert!(merged[0].in_repository && !merged[1].in_repository);
 }
+
+#[test]
+fn expanded_repo_link_rules_recheck_host_and_chars() {
+    use crate::links::{LinkDetector, LinkTarget, WorkspaceLinkContext};
+
+    let mut detector = LinkDetector::default();
+    detector.set_repo_rules(&[
+        LinkRuleConfig {
+            name: "Jira".into(),
+            pattern: r"\b(PORT-\d+)\b".into(),
+            url: "https://acme.atlassian.net/browse/{1}".into(),
+        },
+        LinkRuleConfig {
+            name: "HostInjection".into(),
+            pattern: r"INJ:(\S+)".into(),
+            url: "https://acme.atlassian.net{1}".into(),
+        },
+    ]);
+    let ctx = WorkspaceLinkContext::default();
+    let ok = detector.detect_in_line("See PORT-42 today", &ctx);
+    assert_eq!(ok.len(), 1);
+    assert_eq!(
+        ok[0].target,
+        LinkTarget::Url("https://acme.atlassian.net/browse/PORT-42".into())
+    );
+
+    // A capture that changes the authority (via `@evil.com` or `.evil.com`) is rejected.
+    let bad = detector.detect_in_line("INJ:@evil.com/x INJ:.evil.com/x", &ctx);
+    assert!(
+        bad.iter()
+            .all(|d| !matches!(&d.target, LinkTarget::Url(u) if u.contains("evil.com"))),
+        "{bad:?}"
+    );
+}

@@ -113,7 +113,7 @@ fn a_name_shared_by_two_vaults_needs_a_choice() {
     assert_eq!(resolve(&set).states[0].status, LinkStatus::Ambiguous);
     let choices = BTreeMap::from([("Work".to_string(), b.0.clone())]);
     set.choices = Some(&choices);
-    assert_eq!(resolve(&set).access.vaults, [b.0.clone()]);
+    assert_eq!(resolve(&set).access.vaults, std::slice::from_ref(&b.0));
 }
 
 #[cfg(unix)]

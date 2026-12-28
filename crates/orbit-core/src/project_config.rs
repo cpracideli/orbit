@@ -83,6 +83,13 @@ pub fn file_path(root: &Path) -> PathBuf {
     root.join(PROJECT_DIR).join(PROJECT_FILE)
 }
 
+/// Last modification time of `.orbit/project.toml` for `folder`, when present and not a symlink.
+pub fn file_mtime(folder: &Path) -> Option<std::time::SystemTime> {
+    let (root, _) = project_root(folder);
+    refuse_symlinks(&root).ok()?;
+    fs::metadata(file_path(&root)).ok()?.modified().ok()
+}
+
 /// Web URLs, plus the two Obsidian actions that only show something.
 pub fn check_link_url(url: &str) -> Result<(), String> {
     if url.len() > MAX_URL_LEN {
@@ -124,15 +131,40 @@ pub fn check_link_rule(rule: &LinkRuleConfig) -> Result<(), String> {
         .build()
         .map_err(|_| "the pattern is not a valid or small enough expression".to_string())?;
     check_link_url(&rule.url)?;
-    let host = rule
-        .url
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
-        .unwrap_or_default();
-    if !rule.url.to_ascii_lowercase().starts_with("http") || host.contains(['{', '}', '@']) {
+    let host = url_authority(&rule.url);
+    if !is_http_url(&rule.url) || host.is_empty() || host.contains(['{', '}', '@']) {
         return Err("a rule URL needs a literal http or https host".to_string());
     }
     Ok(())
+}
+
+/// Recheck a repository link rule URL after placeholders are expanded so captures cannot inject
+/// spaces, control characters, another scheme, userinfo, or a different host.
+pub fn check_expanded_rule_url(template: &str, expanded: &str) -> Result<(), String> {
+    check_link_url(expanded)?;
+    if !is_http_url(expanded) {
+        return Err("expanded rule URL must stay http or https".to_string());
+    }
+    let expected_host = url_authority(template);
+    let actual_host = url_authority(expanded);
+    if actual_host.is_empty()
+        || actual_host.contains('@')
+        || !actual_host.eq_ignore_ascii_case(expected_host)
+    {
+        return Err("expanded rule URL changed host".to_string());
+    }
+    Ok(())
+}
+
+fn is_http_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+fn url_authority(url: &str) -> &str {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .unwrap_or_default()
 }
 
 /// `.orbit` or the file being a symlink could redirect reads and writes anywhere.
