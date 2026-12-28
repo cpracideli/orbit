@@ -2445,10 +2445,14 @@ mod saved_text_tests {
         let dir = std::env::temp_dir().join(format!("orbit-saved-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
-        let mut doc = EditorDocument::from_virtual("out".to_string(), "um\n");
+        let mut doc = EditorDocument::from_virtual("out".to_string(), "one\n");
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('!')));
         let before = doc.save_as(path.clone()).unwrap();
-        assert_eq!(before, doc.saved_text());
-        assert_eq!(doc.save().unwrap(), doc.saved_text());
+        assert_eq!(before, "one\n");
+        assert_eq!(doc.saved_text(), "!one\n");
+        doc.perform(text_editor::Action::Edit(text_editor::Edit::Insert('?')));
+        assert_eq!(doc.save().unwrap(), "!one\n");
+        assert_eq!(doc.saved_text(), "!?one\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

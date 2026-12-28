@@ -403,6 +403,9 @@ fn dirty_paths(root: &Path) -> HashSet<String> {
 
 /// Applies the path rules and the `linguist-generated` attribute.
 fn mark_generated(root: &Path, files: &mut [CommittedFile]) {
+    if files.is_empty() {
+        return;
+    }
     for file in files.iter_mut() {
         file.generated = is_generated_path(&file.path);
     }

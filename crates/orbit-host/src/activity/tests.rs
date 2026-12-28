@@ -237,12 +237,12 @@ fn saves_outside_a_repository_belong_to_the_folder() {
     let folder = lab.dir.join("notes");
     std::fs::create_dir_all(folder.join("sub")).unwrap();
     let path = folder.join("sub/a.md");
-    std::fs::write(&path, "um\n").unwrap();
+    std::fs::write(&path, "one\n").unwrap();
     recorder.record(ActivityFact::EditorSave {
         path,
         folder: Some(folder),
         before: String::new(),
-        after: "um\n".to_string(),
+        after: "one\n".to_string(),
     });
     let store = recorder.snapshot().unwrap();
     assert_eq!(store.projects.values().collect::<Vec<_>>(), ["notes"]);
