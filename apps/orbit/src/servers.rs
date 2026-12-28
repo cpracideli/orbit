@@ -1072,6 +1072,7 @@ pub(super) mod e2e {
                         state_dir,
                         socket_path: sock,
                         skip_root_check: true,
+                        update: None,
                     },
                     server_rx,
                 )

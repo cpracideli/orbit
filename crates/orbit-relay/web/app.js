@@ -39,6 +39,7 @@ import {
   renderFlowView,
   resolveInitialHome,
 } from "./flow.js";
+import { FlowControl, MAX_TASK_BYTES, taskBytes } from "./flow-control.js";
 import { announcedSize, gridFor, nextFit, sameSize } from "./fit.js";
 import { TerminalScreen, outputDecoder } from "./term.js";
 import {
@@ -102,6 +103,7 @@ import { PhoneWorktrees, fixRequest, renderWorktrees } from "./worktrees.js";
 import { PhoneLibrary, renderDeleteSheet, renderLibrary, renderLibraryGroups } from "./library.js";
 import { PhoneConversations, renderConversationResults, renderConversations } from "./conversations.js";
 import { DiffReview, renderCommentSheet, renderDiffLines, renderReviewBar, renderSendSheet } from "./review.js";
+import { SelfUpdateController, renderSelfUpdatePanel } from "./self-update.js";
 import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -150,6 +152,14 @@ const state = {
   releaseReadAt: 0,
   releaseRequest: 0,
   releaseChecking: false,
+  selfUpdate: new SelfUpdateController({
+    send: (message) => {
+      if (!connected() || !hasRemoteUpdate()) return false;
+      sendApp(message);
+      return true;
+    },
+    onChange: () => render(),
+  }),
   queue: new PhoneQueue({
     send: (message) => {
       if (!connected()) return false;
@@ -254,6 +264,7 @@ const state = {
   orchestratorRuns: [],
   orchestratorLoaded: false,
   flow: new FlowController(),
+  flowControl: new FlowControl({ onChange: () => render() }),
   defaultHome: "home",
   userNavigatedHome: false,
   userSelectedWidePanel: false,
@@ -914,6 +925,8 @@ function dropSocket(socket) {
   state.socket = null;
   state.session = null;
   state.offlineAt = Date.now();
+  state.selfUpdate?.onDisconnect();
+  state.flowControl.disconnected();
   return true;
 }
 
@@ -935,6 +948,7 @@ function disconnect() {
   state.reconnecting = false;
   state.pushRegistered = false;
   state.flow.watching = false;
+  state.flowControl.disconnected();
   syncFlowCacheTimer();
   socket?.close();
 }
@@ -950,6 +964,8 @@ async function switchDesktop(desktop) {
   state.conversations.clear();
   state.chat.clear();
   state.flow.clear();
+  state.flowControl.clear();
+  state.selfUpdate?.clear(false);
   state.workspaces = [];
   selectProject(null);
   clearStarting();
@@ -977,6 +993,8 @@ async function forgetDesktop(id) {
     state.library.clear();
     state.conversations.clear();
     state.flow.clear();
+    state.flowControl.clear();
+    state.selfUpdate?.clear(false);
     state.desktop = null;
     state.workspaces = [];
     selectProject(null);
@@ -1236,9 +1254,47 @@ function hasFlow() {
   return !readOnly() && hasCapability(state.hostCapabilities, "flow");
 }
 
+/** Starting and steering Flow runs (`flow_control`); owner sessions only, never a share link. */
+function hasFlowControl() {
+  return hasFlow() && hasCapability(state.hostCapabilities, "flow_control");
+}
+
+/** What the Flow view needs to show its controls, or nothing for a read-only host. */
+function flowControlView() {
+  return hasFlowControl() ? { control: state.flowControl, online: connected() } : {};
+}
+
+function sendFlow(message) {
+  if (!connected()) return;
+  try {
+    sendApp(message);
+  } catch {
+    // The connection closed under us: the request times out and can be retried.
+  }
+}
+
+function closeFlowSheet() {
+  if (state.sheet !== "flow-start" && state.sheet !== "flow-node") return;
+  state.flowControl.closeNode();
+  state.sheet = null;
+}
+
+function openFlowStart(prefill = {}) {
+  state.flowControl.openStart(state.workspaces, prefill);
+  state.flowControl.closeNode();
+  state.sheet = "flow-start";
+  state.menuOpen = false;
+  render();
+}
+
 /** Per-session context, prompt cache, and cost metrics (`session_metrics` capability). */
 function hasSessionMetrics() {
   return !readOnly() && hasCapability(state.hostCapabilities, "session_metrics");
+}
+
+/** Host remote self-update support (`remote_update` capability, owner sessions only). */
+function hasRemoteUpdate() {
+  return !readOnly() && hasCapability(state.hostCapabilities, "remote_update");
 }
 
 /** Whether the Flow view is currently visible on screen. */
@@ -1370,6 +1426,10 @@ function handleRemoteMessage(message) {
       if (!hasConversations() && state.sheet === "conversations") state.sheet = null;
       if (!hasAgentOptions()) state.agentChoices.clear();
       if (!hasChat()) state.chat.clear();
+      if (!hasFlowControl()) {
+        closeFlowSheet();
+        state.flowControl.clear();
+      }
       if (!hasFlow()) {
         state.flow.clear();
         if (state.screen === "flow") state.screen = "home";
@@ -1405,6 +1465,9 @@ function handleRemoteMessage(message) {
         if (desktopChanged) {
           state.desktops = state.desktops.map((item) => (item.id === state.desktop.id ? { ...item, ...state.desktop } : item));
           saveDesktop().catch(() => {});
+        }
+        if (!readOnly()) {
+          state.selfUpdate?.onHello({ appVersion: reportedVersion, capable: hasRemoteUpdate() });
         }
       }
       refreshVersionInfo();
@@ -1464,6 +1527,9 @@ function handleRemoteMessage(message) {
         render();
       }
       break;
+    case "self_update":
+      if (!readOnly()) state.selfUpdate?.onStatus(message);
+      break;
     case "workspaces": {
       state.workspaces = message.workspaces ?? [];
       greetHost();
@@ -1520,6 +1586,10 @@ function handleRemoteMessage(message) {
     case "error":
       if (message.code === "approval_not_found") {
         showToast(t("Esse pedido já foi respondido"));
+        break;
+      }
+      if (message.code === "remote_update_disabled") {
+        if (!readOnly()) state.selfUpdate?.onDisabled();
         break;
       }
       state.error = message.code === "note_changed"
@@ -1702,8 +1772,35 @@ function handleRemoteMessage(message) {
       if (changed && (state.screen === "home" || state.screen === "graph" || showingTab("graph"))) render();
       break;
     }
+    case "flow_started": {
+      const result = state.flowControl.onStarted(message);
+      if (!result) break;
+      if (result.ok) {
+        closeFlowSheet();
+        showToast(t("Execução criada. O plano vai esperar a sua aprovação."));
+        state.screen = "flow";
+        state.widePanel = "flow";
+        state.userSelectedWidePanel = true;
+      }
+      render();
+      break;
+    }
+    case "flow_control_ack":
+      if (state.flowControl.onControlAck(message)) render();
+      break;
+    case "flow_node_details":
+      if (state.flowControl.onNodeDetails(message)) render();
+      break;
+    case "flow_diff":
+      if (state.flowControl.onDiff(message)) render();
+      break;
     case "flow_state":
       state.flow.onFlowState(message);
+      if (state.flow.view.runs.some((run) => run.id === state.flowControl.expectedRunId)) {
+        state.flow.selectRun(state.flowControl.expectedRunId);
+        state.flowControl.expectedRunId = "";
+      }
+      state.flowControl.onView(state.flow.view, { send: sendFlow, nodeOpen: state.sheet === "flow-node" });
       if (hasFlow()) render();
       syncFlowCacheTimer();
       break;
@@ -2798,8 +2895,8 @@ function renderProjectGraph() {
     </div>
     ${active && live?.task ? `<p class="note-p" style="margin:0;font-size:13px">${escapeHtml(live.task)}</p>` : ""}
     <form class="git-commit-row" id="orch-task-form">
-      <input id="orch-task-input" class="field" placeholder="${active ? t("Enfileirar próxima mensagem…") : t("Nova tarefa para o Orquestrador…")}" value="${escapeHtml(state.orchTaskDraft)}" autocomplete="off">
-      <button type="submit" class="button primary" ${state.orchSending || !connected() ? "disabled" : ""}>${active ? t("Fila") : t("Rodar")}</button>
+      <input id="orch-task-input" class="field" placeholder="${active && !hasFlowControl() ? t("Enfileirar próxima mensagem…") : t("Nova tarefa para o Orquestrador…")}" value="${escapeHtml(state.orchTaskDraft)}" autocomplete="off">
+      <button type="submit" class="button primary" ${state.orchSending || !connected() ? "disabled" : ""}>${active && !hasFlowControl() ? t("Fila") : t("Rodar")}</button>
     </form>
     ${queueHtml}
   </div>`;
@@ -3280,6 +3377,7 @@ function renderFlow() {
       hasMetrics: hasSessionMetrics(),
       onServer: isServer,
       wide: false,
+      ...flowControlView(),
     })}
   </main>
   ${renderNav("flow")}`;
@@ -3582,27 +3680,74 @@ function renderVersionsSection() {
     server: { label: "Orbit Server", iconName: "terminal" },
     relay: { label: "Orbit Relay", iconName: "orbit" },
   };
+  const activeKind = state.desktop
+    ? (state.desktop.hostKind === "server" || !desktopOnlyAreas(state.hostCapabilities) ? "server" : "desktop")
+    : null;
+  const su = state.selfUpdate;
+  const guest = readOnly();
+  const remoteCapable = connected() && hasRemoteUpdate();
+
   const items = rows.map((row) => {
     const { label, iconName } = meta[row.kind];
+    const isActiveHost = Boolean(!guest && state.desktop && row.kind === activeKind);
+    const isRestarting = Boolean(isActiveHost && su?.isRestarting());
+    const effectiveVersion = isActiveHost && su?.updatedVersion ? su.updatedVersion : row.version;
+
     let detail;
-    if (row.version) detail = `v${row.version}`;
+    if (effectiveVersion) detail = `v${effectiveVersion}`;
     else if (row.kind === "relay") detail = t("Indisponível");
     else if (!row.paired) detail = t("Não pareado");
     else detail = row.live ? t("Versão não informada") : t("Não conectado");
     if (row.hostName) detail += ` · ${row.hostName}`;
-    if (row.version && !row.live) detail += ` · ${t("última conhecida")}`;
-    let pill = "";
-    if (row.status === "update") {
-      const pillText = t("Atualizar v{0}", escapeHtml(row.latestVersion));
-      pill = row.latestUrl
-        ? `<a class="ver-pill update" href="${escapeHtml(row.latestUrl)}" target="_blank" rel="noopener noreferrer">${pillText}</a>`
-        : `<span class="ver-pill update">${pillText}</span>`;
-    } else if (row.status === "current") {
-      pill = `<span class="ver-pill ok">${t("Atualizado")}</span>`;
-    } else if (row.paired) {
-      pill = `<span class="ver-pill unknown">${row.version ? t("Não verificado") : t("Desconhecida")}</span>`;
+    if (effectiveVersion && (!row.live || isRestarting)) detail += ` · ${t("última conhecida")}`;
+
+    let right = "";
+    let extra = "";
+    let panelHtml = "";
+
+    const renderPassivePill = () => {
+      if (row.status === "update") {
+        const pillText = t("Atualizar v{0}", escapeHtml(row.latestVersion));
+        return row.latestUrl
+          ? `<a class="ver-pill update" href="${escapeHtml(row.latestUrl)}" target="_blank" rel="noopener noreferrer">${pillText}</a>`
+          : `<span class="ver-pill update">${pillText}</span>`;
+      }
+      if (row.status === "current") return `<span class="ver-pill ok">${t("Atualizado")}</span>`;
+      if (row.paired) return `<span class="ver-pill unknown">${effectiveVersion ? t("Não verificado") : t("Desconhecida")}</span>`;
+      return "";
+    };
+
+    if (isActiveHost && su && (isRestarting || remoteCapable || su.disabled || su.updatedVersion)) {
+      panelHtml = renderSelfUpdatePanel({
+        controller: su,
+        hostName: row.hostName,
+        hostKind: row.kind,
+        latestUrl: row.latestUrl,
+        fallbackVersion: row.latestVersion,
+      });
+      const target = su.targetVersion || row.latestVersion;
+      const hasUpdate = row.status === "update" || su.phase.kind === "available" || su.phase.kind === "blocked";
+      if (su.updatedVersion) {
+        right = `<span class="ver-pill ok">${t("Atualizado")}</span>`;
+      } else if (isRestarting || su.isBusy() || su.confirmOpen || su.phase.kind === "unsupported" || su.disabled) {
+        right = "";
+      } else if (su.phase.kind === "up_to_date") {
+        right = `<span class="ver-pill ok">${t("Atualizado")}</span>`;
+      } else if (hasUpdate || su.phase.kind === "checking" || su.phase.kind === "failed") {
+        const checking = su.phase.kind === "checking";
+        right = `<button class="text-button accent upd-go" data-action="self-update-ask"${checking ? " disabled" : ""}>${checking ? t("Verificando…") : t("Atualizar agora")}</button>`;
+        if (target) extra = `<span class="upd-avail ver-hint">${t("v{0} disponível", escapeHtml(target))}</span>`;
+      } else {
+        right = renderPassivePill();
+      }
+    } else {
+      right = renderPassivePill();
+      if (isActiveHost && row.live && state.hostGreeted && !remoteCapable) {
+        extra = `<span class="upd-avail upd-sub" data-upd-unavailable>${row.kind === "server" ? t("Atualizações remotas indisponíveis neste servidor.") : t("Atualizações remotas indisponíveis neste computador.")}</span>`;
+      }
     }
-    return `<div class="setting-row" data-version-row="${row.kind}">${icon(iconName)}<span class="session-copy"><strong>${label}</strong><small class="mono">${escapeHtml(detail)}</small></span>${pill}</div>`;
+
+    return `<div class="setting-row" data-version-row="${row.kind}">${icon(iconName)}<span class="session-copy"><strong>${label}</strong><small class="mono">${escapeHtml(detail)}</small>${extra}</span>${right}</div>${panelHtml}`;
   }).join("");
   return `<section class="section" data-section="versions">
       <div class="section-head">
@@ -3848,6 +3993,7 @@ function renderWideShell() {
       hasMetrics: hasSessionMetrics(),
       onServer: isServer,
       wide: true,
+      ...flowControlView(),
     })}</div>`;
   } else if (state.widePanel === "files" && activeWs) {
     mainBody = `<div class="ds-panel-scroll">${renderProjectFiles(activeWs.name)}</div>`;
@@ -3981,6 +4127,29 @@ function renderSheet() {
     </div></div>`;
   }
   if (!state.sheet) return "";
+  if (state.sheet === "flow-start") {
+    if (!hasFlowControl()) return "";
+    return state.flowControl.renderStartSheet({
+      escapeHtml,
+      icon,
+      workspaces: state.workspaces,
+      busy: state.flow.view.runs.some((run) => ["planning", "review", "running"].includes(run.status)),
+      online: connected(),
+    });
+  }
+  if (state.sheet === "flow-node") {
+    const open = state.flowControl.node;
+    if (!hasFlowControl() || !open) return "";
+    const run = state.flow.view.runs.find((item) => item.id === open.runId);
+    return state.flowControl.renderNodeSheet({
+      escapeHtml,
+      icon,
+      run,
+      // The host only moves the run it has open, which is the first of the view.
+      isCurrent: state.flow.view.runs[0]?.id === open.runId,
+      online: connected(),
+    });
+  }
   if (state.sheet === "hosts") {
     return `<div class="approval-overlay" data-action="sheet-close"><div class="approval-sheet" role="dialog" aria-label="${t("Trocar computador")}">
       <div class="sheet-grabber"></div>
@@ -4199,7 +4368,7 @@ document.addEventListener("pointerdown", (event) => {
 }, true);
 
 // Fields with no copy in `state`: a status update must not empty them half-way.
-const PLAIN_FIELDS = ["#review-text", "#snippet-label", "#snippet-cmd", "#create-ws-name", "#create-ws-path", "#library-search", "#library-name", "#library-description", "#conversation-search"];
+const PLAIN_FIELDS = ["#fc-workspace", "#fc-task", "#fc-agent", "#fc-cost", "#fc-tokens", "#fc-nodes", "#review-text", "#snippet-label", "#snippet-cmd", "#create-ws-name", "#create-ws-path", "#library-search", "#library-name", "#library-description", "#conversation-search"];
 
 function render() {
   if (state.locked && state.lockConfig) {
@@ -4297,9 +4466,32 @@ function render() {
   const flowOutEl = $(".flow-out");
   const flowOutScroll = flowOutEl ? { top: flowOutEl.scrollTop, node: flowOutEl.dataset.flowOutNode } : null;
   const pastOpen = Boolean($("#conversations"));
+  const flowSheet = $("#flow-sheet .fc-sheet");
+  // Which patch, step or form is on screen, to keep its scroll only for the same one.
+  const flowSheetKey = flowSheet ? $("#flow-sheet").dataset.key : "";
+  const flowSheetScroll = flowSheet && {
+    sheet: flowSheet.scrollTop,
+    diffTop: $("#flow-sheet .fc-diff")?.scrollTop ?? 0,
+    diffLeft: $("#flow-sheet .fc-diff")?.scrollLeft ?? 0,
+    out: $("#flow-sheet pre.fc-out")?.scrollTop ?? 0,
+  };
   if ($("#conversation-list")) state.conversations.scroll = $("#conversation-list").scrollTop;
   app.innerHTML = content + sheetOverlay + approvalOverlay;
   if (pastOpen) $("#conversations")?.classList.add("still");
+  const nextFlowSheet = $("#flow-sheet");
+  if (nextFlowSheet) {
+    const open = state.flowControl.node;
+    nextFlowSheet.dataset.key = state.sheet === "flow-node" ? `${open.runId}/${open.nodeId}/${open.tab}` : "start";
+    if (flowSheet) {
+      nextFlowSheet.classList.add("still");
+      if (nextFlowSheet.dataset.key === flowSheetKey) {
+        nextFlowSheet.querySelector(".fc-sheet").scrollTop = flowSheetScroll.sheet;
+        nextFlowSheet.querySelector(".fc-diff")?.scrollTo(flowSheetScroll.diffLeft, flowSheetScroll.diffTop);
+        const out = nextFlowSheet.querySelector("pre.fc-out");
+        if (out) out.scrollTop = flowSheetScroll.out;
+      }
+    }
+  }
   $("#conversation-list")?.scrollTo(0, state.conversations.scroll);
   if (asksScroll && !state.approvalsLater) $("#approvals .approval-sheet")?.scrollTo(0, asksScroll);
   bindEvents();
@@ -4625,10 +4817,12 @@ function bindEvents() {
         else state.review.draft = null;
       }
       if (state.sheet === "library-delete" && !state.library.deleting?.busy) state.library.deleting = null;
+      state.flowControl.closeNode();
       state.sheet = null;
       render();
     });
   });
+  bindFlowControl();
   app.querySelectorAll('[data-action="clear"]').forEach((button) => {
     button.addEventListener("click", () => {
       state.term.clearHistory();
@@ -4781,6 +4975,35 @@ function bindEvents() {
   app.querySelectorAll('[data-action="check-versions"]').forEach((button) => {
     button.addEventListener("click", () => {
       if (!state.releaseChecking) fetchVersionInfo({ refresh: true });
+      if (connected() && hasRemoteUpdate() && !state.selfUpdate?.isBusy()) {
+        state.selfUpdate.check({ openConfirm: false });
+      }
+    });
+  });
+  app.querySelectorAll('[data-action="self-update-ask"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      if (connected() && hasRemoteUpdate()) state.selfUpdate?.check({ openConfirm: true });
+    });
+  });
+  app.querySelectorAll('[data-action="self-update-cancel"]').forEach((button) => {
+    button.addEventListener("click", () => state.selfUpdate?.cancelConfirm());
+  });
+  app.querySelectorAll('[data-action="self-update-interrupt"]').forEach((input) => {
+    input.addEventListener("change", (event) => {
+      state.selfUpdate?.setInterruptChecked(Boolean(event.target.checked));
+    });
+  });
+  app.querySelectorAll('[data-action="self-update-start"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      if (connected() && hasRemoteUpdate()) state.selfUpdate?.start();
+    });
+  });
+  app.querySelectorAll('[data-action="self-update-copy"]').forEach((button) => {
+    button.addEventListener("click", () => {
+      const cmd = state.selfUpdate?.phase?.command;
+      if (!cmd) return;
+      // Report "Copied" only when the clipboard really took the command.
+      navigator.clipboard?.writeText(cmd).then(() => state.selfUpdate?.markCopied()).catch(() => {});
     });
   });
   app.querySelectorAll('[data-action="force-reload"]').forEach((button) => {
@@ -4834,6 +5057,14 @@ function bindEvents() {
     event.preventDefault();
     const message = ($("#orch-task-input")?.value ?? "").trim();
     if (!message || !state.projectId || !connected()) return;
+    // With `flow_control` every launch from a device waits for plan approval (`flow_start`).
+    // `send_orchestrator_task` follows the computer's setting, so it is only for older hosts.
+    if (hasFlowControl()) {
+      state.orchTaskDraft = "";
+      $("#orch-task-input").value = "";
+      openFlowStart({ workspaceId: state.projectId, task: message });
+      return;
+    }
     state.error = "";
     state.orchSending = true;
     sendApp({ type: "send_orchestrator_task", workspace_id: state.projectId, message });
@@ -5173,6 +5404,13 @@ function bindEvents() {
     button.addEventListener("click", () => {
       const runId = button.dataset.flowRun;
       const nodeId = button.dataset.flowNode;
+      if (hasFlowControl()) {
+        state.flow.selectRun(runId);
+        state.flowControl.openNode(runId, nodeId, sendFlow);
+        state.sheet = "flow-node";
+        render();
+        return;
+      }
       if (state.flow.selectedNodeId === nodeId && state.flow.selectedRunId === runId) {
         state.flow.closeNode();
       } else {
@@ -5746,6 +5984,68 @@ async function start() {
     state.error = t("Não foi possível abrir o armazenamento local: {0}", error.message);
     render();
   }
+}
+
+function bindFlowControl() {
+  const control = state.flowControl;
+  const on = (selector, event, handler) => {
+    app.querySelectorAll(selector).forEach((el) => el.addEventListener(event, () => handler(el)));
+  };
+  on("[data-fc-new]", "click", () => openFlowStart());
+  on("[data-fc-confirm]", "click", (el) => {
+    control.confirmStop = `${el.dataset.fcConfirm}\n${el.dataset.fcRun}`;
+    render();
+  });
+  on("[data-fc-keep]", "click", () => {
+    control.confirmStop = "";
+    render();
+  });
+  on("[data-fc-action]", "click", (el) => {
+    if (!connected() || !hasFlowControl()) return;
+    control.sendControl(el.dataset.fcRun, el.dataset.fcAction, el.dataset.fcNode, sendFlow);
+    render();
+  });
+  on("[data-fc-tab]", "click", (el) => {
+    control.setTab(el.dataset.fcTab, sendFlow);
+    render();
+  });
+  on("[data-fc-retry]", "click", () => {
+    if (!control.node) return;
+    control.read(control.node.tab, sendFlow);
+    render();
+  });
+  on("[data-fc-mode]", "click", (el) => {
+    control.draft.mode = el.dataset.fcMode;
+    render();
+  });
+  on("[data-fc-budget]", "click", (el) => {
+    control.draft.cost = control.draft.cost === el.dataset.fcBudget ? "" : el.dataset.fcBudget;
+    const input = $("#fc-cost");
+    if (input) input.value = control.draft.cost;
+    render();
+  });
+  // `toggle` fires late, after a re-render may have replaced the element: follow the click.
+  on("#fc-budget > summary", "click", (el) => {
+    control.draft.budgetOpen = !el.parentElement.open;
+  });
+  for (const [id, field] of [["workspace", "workspaceId"], ["task", "task"], ["agent", "agent"], ["cost", "cost"], ["tokens", "tokens"], ["nodes", "nodes"]]) {
+    on(`#fc-${id}`, id === "workspace" || id === "agent" ? "change" : "input", (el) => {
+      control.draft[field] = el.value;
+      control.start.error = "";
+      if (field === "task") {
+        const bytes = taskBytes(el.value);
+        const count = $("#fc-task-count");
+        count.textContent = t("{0} de {1} bytes", bytes, MAX_TASK_BYTES);
+        count.classList.toggle("over", bytes > MAX_TASK_BYTES);
+      }
+    });
+  }
+  $("#flow-start-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!connected() || !hasFlowControl()) return;
+    control.submitStart(sendFlow);
+    render();
+  });
 }
 
 let swRegistration = null;

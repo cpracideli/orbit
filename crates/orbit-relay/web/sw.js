@@ -1,6 +1,6 @@
 importScripts("./notices.js");
 
-const CACHE = "orbit-remote-shell-v45";
+const CACHE = "orbit-remote-shell-v47";
 const SHELL = [
   "./",
   "./index.html",
@@ -12,6 +12,7 @@ const SHELL = [
   "./crypto.js",
   "./en.js",
   "./fit.js",
+  "./flow-control.js",
   "./flow.js",
   "./i18n.js",
   "./library.js",
@@ -19,6 +20,7 @@ const SHELL = [
   "./push.js",
   "./queue.js",
   "./review.js",
+  "./self-update.js",
   "./worktrees.js",
   "./ui.js",
   "./uploads.js",

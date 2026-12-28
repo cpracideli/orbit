@@ -11,7 +11,7 @@ use orbit_core::remote::NoteScope;
 use orbit_core::vault_links::Resolution;
 use orbit_core::{
     build_ai_vault_context, orchestrator_providers, resolve_active_provider, AgentKind, BlockId,
-    SessionId, VaultAccess, Workspace, WorkspaceId,
+    SessionId, VaultAccess, VaultScope, Workspace, WorkspaceId,
 };
 
 use super::{Message, OrbitApp, WorkspaceLinks};
@@ -463,6 +463,26 @@ impl OrbitApp {
         true
     }
 
+    /// Whether a Flow start is still waiting for its notes.
+    pub(super) fn flow_start_pending(&self) -> bool {
+        self.vault_jobs.flow.is_some()
+    }
+
+    /// Vault content and notes for a run a paired device starts. The device waits for the run id,
+    /// so unlike [`Self::dispatch_orchestrator_run`] this reads on the calling thread. The project
+    /// file is read here when it was not yet, so that its links always apply.
+    pub(super) fn remote_flow_vaults(
+        &self,
+        ws: &Workspace,
+        task: &str,
+    ) -> (VaultScope, Option<String>) {
+        let mut scope = self.vault_scope(Some(ws));
+        scope.access = self.vault_snapshot(ws).resolve().access;
+        let context =
+            build_ai_vault_context(&scope.access, &ws.name, Some(task), FLOW_CONTEXT_CHARS);
+        (scope, context)
+    }
+
     pub(super) fn flow_context_ready(
         &mut self,
         seq: u64,
@@ -702,6 +722,20 @@ mod tests {
         // The repository declares a link that nobody approved here.
         assert!(snapshot.resolve().declares_links());
         assert!(!lists_the_note(&snapshot));
+    }
+
+    #[test]
+    fn a_device_started_flow_honors_the_unread_project_file() {
+        let mut f = fixture();
+        let ws = f.app.workspaces.last_mut().unwrap();
+        let vault = ws.linked_vaults[0].clone();
+        ws.unlink_vault(&vault);
+        assert!(!f.app.project_files.contains_key(&f.project));
+        let ws = f.app.workspace_by_id(f.project).unwrap();
+        let (scope, context) = f.app.remote_flow_vaults(ws, "billing");
+        // The repository link is not approved here: no fallback to every vault.
+        assert!(scope.access.is_empty());
+        assert!(context.is_none());
     }
 
     fn lists_the_note(snapshot: &VaultSnapshot) -> bool {

@@ -16,14 +16,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **Untrusted repository protection**: `.orbit/project.toml` enforces strict URL allowlists (rechecked after link-rule expansion), file/entry size caps, regex size limits, and symlink refusal. Repository `[[vault_links]]` require per-computer approval before exposing local notes to AI tools, disable the all-vaults fallback even while pending, and never grant directory access to parent folders when linking a single file.
 
-## [0.107.0] - 2026-12-28
+## [0.110.0] - 2026-12-28
+
+### Added
+- **Flow and Squad control from your phone**: on hosts with the `flow_control` capability, paired owners can start a run in a project with an optional budget, approve its plan, stop it, rerun a step and read the details and diff of each step from the web app. Runs started this way always wait for plan approval and never skip agent permissions.
+
+### Changed
+- On `flow_control` hosts, the task field in the web app's Graph tab opens the new run form, so the phone no longer queues a follow-up while a run is active. Older hosts keep the previous behavior.
+
+## [0.109.0] - 2026-12-28
+
+### Added
+- **Remote self-update for the desktop app and Orbit Server**: paired owners can check for and install a new release from another device. Downloads are verified against the signed `SHA256SUMS`, including the release version. On Linux, `orbit-server` applies the update through a root systemd helper (`orbit-server-update.path` and `.service`) and restores the previous binary if the new version does not run; existing installs add the helper with `install-server.sh --update-helper-only`. No published release up to v0.108.0 includes `apply-update`, so on those versions update the `orbit-server` binary first: restarting an older published build does not enable remote updates and only closes active sessions. Once the binary supports it, the helper is detected without a restart.
+- **Remote self-update in the Relay web app** (*Settings > Versions*): paired owners connected to a host with the `remote_update` capability can check for updates, confirm before restarting, review active agent/command counts with an explicit interruption opt-in, see a hard block when files have unsaved changes, follow live downloading/verifying/restarting progress with automatic completion detection on reconnect, copy manual update commands for unsupported installs, and view clear error/disabled states. Guest share sessions hide and block all remote update controls.
+- **Flow control over Remote**: a host with the `flow_control` capability lets paired devices start a run in a project with an optional budget, approve its plan, stop it, rerun a step and read the details and patch of each step. Runs started from a device always wait for plan approval and never skip agent permissions, and share links are refused.
+- **Flow and Squad control in the Relay web app**: with a host that announces `flow_control`, paired owners can start a run (project, task, mode, planning agent and optional budget caps), approve its plan, stop it after a confirmation, rerun a finished step and read each step's details and unified diff from the phone. Runs started there always wait for plan approval and never skip agent permissions. On these hosts the Graph tab task field opens the same form instead of sending `send_orchestrator_task`, so it no longer queues a follow-up while a run is active. Share links and hosts without the capability stay read-only.
+
+## [0.108.0] - 2026-12-28
 
 ### Added
 - **Flow on desktop**: the Orchestrator tab is now **Flow**, one screen with the task input, the step graph with its timeline, open agents and recent runs, and a side inspector with what needs you, the prompt cache countdown, context health (with **Compact** and **Continue clean**), spend and the selected step. It opens by default on new installs and is one click away on existing ones, without changing your open tabs. On narrow windows the inspector moves behind **Details** and the controls wrap, and a request is only approved from a card that shows it whole.
-- **Flow view in the Relay web app** (read-only): paired devices connected to a host with the `flow` capability now show the live Flow screen with pending attention items, Orchestrator runs with parallel step grouping and read-only step inspection, open agents with live context/prompt-cache/cost metrics (`session_metrics`), and the request queue. Flow is the default home on new installs and one tap away on existing installs; hosts without the `flow` capability keep the previous interface.
+- **Squad mode (engine)**: set `orchestrator_mode = "squad"` to give each Flow step a role, spread the steps over the installed agent CLIs and have another CLI review the code. A review that asks for changes reopens the step and reruns stale dependents (up to two rounds by default). Includes Flow budgets (steps, tokens and cost) enforced before each step and a bounded structural index of the repository cached by `HEAD` for the planner. Screens to configure it come later.
 
 ### Changed
 - **Flow icon and name**: the activity rail icon shows a badge when something needs you or a run is active, and the command palette entry is now **Open Flow**.
+
+### Fixed
+- **Website**: prevented sunrise glare from washing out text in the download section.
+
+### Changed
+- **English cleanup (first pass of the remaining leftovers)**: the Orchestrator run summary and follow-up context, the server install and uninstall scripts, the `orbit-server` systemd unit and Dockerfile, the sample snippets and layout headers, and several error messages are now in English. `packaging/uninstall-server.sh --purge` asks you to type `DELETE` (it was `APAGAR`), and the regular confirmation takes `y`/`yes` (it was `s`/`sim`).
+
+## [0.107.0] - 2026-12-28
+
+### Added
+- **Flow view in the Relay web app** (read-only): paired devices connected to a host with the `flow` capability now show the live Flow screen with pending attention items, Orchestrator runs with parallel step grouping and read-only step inspection, open agents with live context/prompt-cache/cost metrics (`session_metrics`), and the request queue. Flow is the default home on new installs and one tap away on existing installs; hosts without the `flow` capability keep the previous interface.
+
+### Changed
 - **Remaining Portuguese strings**: core messages (Git, Azure DevOps, agents, notes and remote replies) are now English until a language is chosen, and the whole `orbit-server` command line (help, errors, logs) is in English, so Orbit Server no longer answers in Portuguese; the web app manifest, the release version check and the WinGet workflow messages are in English too.
 
 ### Fixed

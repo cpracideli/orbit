@@ -306,6 +306,12 @@ class MockRelay {
       if (remote.type === "watch_flow" && this.flowView) {
         this.sendRemote({ type: "flow_state", view: this.flowView, truncated: false });
       }
+      if (/^(flow_start|flow_control|read_flow_node|read_flow_diff|send_orchestrator_task)$/.test(remote.type) && this.onFlowControl) {
+        this.onFlowControl(remote);
+      }
+      if ((remote.type === "check_self_update" || remote.type === "start_self_update") && this.onSelfUpdate) {
+        this.onSelfUpdate(remote);
+      }
       if (remote.type === "request_session_metrics" && this.flowView) {
         const sessions = (this.flowView.agents ?? []).map((a) => a.metrics).filter(Boolean);
         this.sendRemote({ type: "session_metrics", sessions, truncated: false });
@@ -473,6 +479,25 @@ class MockRelay {
     });
     return find();
   }
+}
+
+async function seedDeviceIdentity(page, baseUrl) {
+  await page.goto(baseUrl);
+  await page.evaluate(async (savedIdentity) => {
+    const database = await new Promise((resolveDb, rejectDb) => {
+      const request = indexedDB.open("orbit-remote", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+      request.onsuccess = () => resolveDb(request.result);
+      request.onerror = () => rejectDb(request.error);
+    });
+    await new Promise((resolveTx, rejectTx) => {
+      const tx = database.transaction("records", "readwrite");
+      tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+      tx.oncomplete = resolveTx;
+      tx.onerror = () => rejectTx(tx.error);
+    });
+    database.close();
+  }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
 }
 
 test("paired phone UI operates the encrypted remote protocol", { timeout: 60000 }, async () => {
@@ -2891,6 +2916,484 @@ test("flow preserves scroll on rerenders, clears stale attention dot off-tab, an
 
     assert.deepEqual(mobErrors, []);
     await mobCtx.close();
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("remote self-update confirms, enforces unsaved block and active-session opt-in, and completes on reconnect", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["files", "git", "remote_update"];
+  relay.helloMeta = {
+    device_name: "Mac Studio",
+    app_version: "0.106.0",
+    host_kind: "desktop",
+  };
+  relay.versionInfo = {
+    relay_version: "0.107.0",
+    protocol_version: 2,
+    latest_version: "0.107.0",
+    latest_url: "https://github.com/cpracideli/orbit/releases/tag/v0.107.0",
+    relay_update_available: false,
+    checked_at: "2026-12-28T08:00:00Z",
+  };
+  let nextCheckStatus = null;
+  relay.onSelfUpdate = (remote) => {
+    if (remote.type === "check_self_update" && nextCheckStatus) {
+      relay.sendRemote({ type: "self_update", status: nextCheckStatus });
+    }
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    });
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator(".tab-bar").waitFor();
+    await page.locator('.tab-bar button[data-screen="settings"]').click();
+    await page.locator('[data-section="versions"]').waitFor();
+
+    const desktopRow = page.locator('[data-version-row="desktop"]');
+    await desktopRow.getByText("v0.107.0 available").waitFor();
+    const updateNowBtn = desktopRow.locator('[data-action="self-update-ask"]');
+    assert.equal(await updateNowBtn.textContent(), "Update now");
+
+    // 1. Unsaved files hard-block starting the update.
+    nextCheckStatus = {
+      current_version: "0.106.0",
+      target_version: "0.107.0",
+      active_agents: 1,
+      active_commands: 1,
+      unsaved_files: 3,
+      phase: { kind: "available" },
+    };
+    await updateNowBtn.click();
+    await page.locator('[data-upd-panel="unsaved"]').waitFor();
+    await page.locator('[data-upd-panel="unsaved"]').getByText("Save 3 files on the computer first.").waitFor();
+    assert.equal(await page.locator('[data-action="self-update-start"]').count(), 0);
+    await page.locator('[data-action="self-update-cancel"]').click();
+    await page.waitForFunction(() => !document.querySelector("[data-upd-panel]"));
+
+    // 2. Active sessions require explicit opt-in checkbox before sending interrupt_sessions: true.
+    nextCheckStatus = {
+      current_version: "0.106.0",
+      target_version: "0.107.0",
+      active_agents: 2,
+      active_commands: 1,
+      unsaved_files: 0,
+      phase: { kind: "available" },
+    };
+    await desktopRow.locator('[data-action="self-update-ask"]').click();
+    const activePanel = page.locator('[data-upd-panel="confirm-active"]');
+    await activePanel.waitFor();
+    await activePanel.getByText("2 agents and 1 command will be interrupted.").waitFor();
+    const startBtn = activePanel.locator('[data-action="self-update-start"]');
+    assert.equal(await startBtn.isDisabled(), true);
+    await activePanel.locator('[data-action="self-update-interrupt"]').check();
+    assert.equal(await startBtn.isDisabled(), false);
+
+    const markActive = relay.received.length;
+    await startBtn.click();
+    await page.waitForTimeout(80);
+    const activeStartMsg = relay.received.slice(markActive).find((m) => m.type === "start_self_update");
+    assert.deepEqual(activeStartMsg, { type: "start_self_update", interrupt_sessions: true });
+
+    // 3. Clean confirm sends interrupt_sessions: false, then live progress -> reconnect completion.
+    relay.sendRemote({
+      type: "self_update",
+      status: {
+        current_version: "0.106.0",
+        target_version: "0.107.0",
+        active_agents: 0,
+        active_commands: 0,
+        unsaved_files: 0,
+        phase: { kind: "available" },
+      },
+    });
+    // The refreshed status keeps the confirmation open, now without the active-work warning.
+    const confirmPanel = page.locator('[data-upd-panel="confirm"]');
+    await confirmPanel.waitFor();
+    await confirmPanel.getByText("Update Mac Studio to v0.107.0? Orbit will restart.").waitFor();
+    const markClean = relay.received.length;
+    await confirmPanel.locator('[data-action="self-update-start"]').click();
+    await page.waitForTimeout(80);
+    const cleanStartMsg = relay.received.slice(markClean).find((m) => m.type === "start_self_update");
+    assert.deepEqual(cleanStartMsg, { type: "start_self_update", interrupt_sessions: false });
+
+    // Downloading -> Verifying -> Restarting -> Reconnect on updated Hello.
+    relay.sendRemote({
+      type: "self_update",
+      status: {
+        current_version: "0.106.0",
+        target_version: "0.107.0",
+        phase: { kind: "downloading", percent: 42 },
+      },
+    });
+    const dlPanel = page.locator('[data-upd-panel="downloading"]');
+    await dlPanel.waitFor();
+    await dlPanel.getByText("Downloading v0.107.0…").waitFor();
+    assert.equal(await dlPanel.locator("[data-upd-pct]").textContent(), "42%");
+    assert.equal(await dlPanel.locator('[role="progressbar"]').getAttribute("aria-valuenow"), "42");
+
+    relay.sendRemote({
+      type: "self_update",
+      status: {
+        current_version: "0.106.0",
+        target_version: "0.107.0",
+        phase: { kind: "verifying" },
+      },
+    });
+    await page.locator('[data-upd-panel="verifying"]').getByText("Verifying v0.107.0…").waitFor();
+
+    relay.sendRemote({
+      type: "self_update",
+      status: {
+        current_version: "0.106.0",
+        target_version: "0.107.0",
+        phase: { kind: "restarting" },
+      },
+    });
+    await page.locator('[data-upd-panel="restarting"]').getByText("Restarting…").waitFor();
+
+    // Simulate host restart: update Hello version and drop the socket.
+    relay.helloMeta = { ...relay.helloMeta, app_version: "0.107.0" };
+    relay.peer.socket.destroy();
+
+    // Client reconnects automatically and detects completion from the new Hello.
+    await page.locator('[data-upd-panel="updated"]').getByText("Updated to v0.107.0").waitFor({ timeout: 10000 });
+    await desktopRow.locator(".ver-pill.ok").getByText("Up to date").waitFor();
+    await desktopRow.getByText("v0.107.0 · Mac Studio").waitFor();
+
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("remote self-update handles unsupported commands, failed codes, unknown, disabled, missing capability, and guest isolation", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["files", "git", "remote_update"];
+  relay.helloMeta = {
+    device_name: "Mac Studio",
+    app_version: "0.106.0",
+    host_kind: "desktop",
+  };
+  relay.versionInfo = {
+    relay_version: "0.107.0",
+    protocol_version: 2,
+    latest_version: "0.107.0",
+    latest_url: "https://github.com/cpracideli/orbit/releases/tag/v0.107.0",
+    relay_update_available: false,
+    checked_at: "2026-12-28T08:00:00Z",
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ locale: "en-US", viewport: { width: 390, height: 844 } });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    });
+    await page.goto(baseUrl);
+    await page.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+
+    const pairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`;
+    await page.goto(pairingUrl);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator(".tab-bar").waitFor();
+    await page.locator('.tab-bar button[data-screen="settings"]').click();
+    await page.locator('[data-section="versions"]').waitFor();
+
+    // Unsupported with copyable command.
+    relay.sendRemote({
+      type: "self_update",
+      status: {
+        current_version: "0.106.0",
+        target_version: "0.107.0",
+        phase: { kind: "unsupported", reason: "winget", command: "winget upgrade --id cpracideli.Orbit --exact" },
+      },
+    });
+    const unsupPanel = page.locator('[data-upd-panel="unsupported"]');
+    await unsupPanel.waitFor();
+    assert.equal(await unsupPanel.locator("code").textContent(), "winget upgrade --id cpracideli.Orbit --exact");
+    await unsupPanel.locator('[data-action="self-update-copy"]').click();
+    await unsupPanel.locator('[data-action="self-update-copy"]').getByText("Copied").waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "winget upgrade --id cpracideli.Orbit --exact");
+
+    // Failed codes (including rolled_back and signature).
+    for (const [codeName, expectedText] of [
+      ["offline", "Could not reach the update server"],
+      ["no_asset", "No update package was found"],
+      ["signature", "failed signature verification"],
+      ["checksum", "failed checksum verification"],
+      ["version_mismatch", "did not match the expected version"],
+      ["disk", "Not enough disk space"],
+      ["install", "The update did not complete. Still on v0.106.0."],
+      ["rolled_back", "The new version did not start, so the previous one was restored."],
+    ]) {
+      relay.sendRemote({
+        type: "self_update",
+        status: {
+          current_version: "0.106.0",
+          target_version: "0.107.0",
+          phase: { kind: "failed", code: codeName },
+        },
+      });
+      await page.locator('[data-upd-panel="failed"]').getByText(expectedText).waitFor();
+    }
+
+    // Forward-compatible unknown phase.
+    relay.sendRemote({
+      type: "self_update",
+      status: {
+        current_version: "0.106.0",
+        phase: { kind: "some_future_phase" },
+      },
+    });
+    await page.locator('[data-upd-panel="unknown"]').waitFor();
+
+    // remote_update_disabled error renders inline disabled panel without raw error banner.
+    relay.sendRemote({ type: "error", code: "remote_update_disabled", message: "disabled by owner" });
+    await page.locator('[data-upd-panel="disabled"]').getByText("Remote updates are turned off on this computer.").waitFor();
+    assert.equal(await page.locator(".notice").count(), 0);
+
+    // Host without remote_update capability shows clear unavailable note.
+    relay.capabilities = ["files", "git"];
+    relay.sendRemote({
+      type: "hello",
+      version: 2,
+      device_name: "Mac Studio",
+      capabilities: ["files", "git"],
+      app_version: "0.106.0",
+      host_kind: "desktop",
+    });
+    await page.locator("[data-upd-unavailable]").getByText("Remote updates are not available on this computer.").waitFor();
+    assert.equal(await page.locator('[data-action="self-update-ask"]').count(), 0);
+
+    // Guest (ro=1) session completely hides/blocks remote update controls and ignores self_update.
+    const guestCtx = await browser.newContext({ locale: "en-US", viewport: { width: 390, height: 844 } });
+    const guestPage = await guestCtx.newPage();
+    guestPage.setDefaultTimeout(5000);
+    guestPage.on("pageerror", (error) => errors.push(error.message));
+    await guestPage.goto(baseUrl);
+    await guestPage.evaluate(async (savedIdentity) => {
+      const database = await new Promise((resolveDb, rejectDb) => {
+        const request = indexedDB.open("orbit-remote", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "key" });
+        request.onsuccess = () => resolveDb(request.result);
+        request.onerror = () => rejectDb(request.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = database.transaction("records", "readwrite");
+        tx.objectStore("records").put({ key: "identity", value: savedIdentity });
+        tx.oncomplete = resolveTx;
+        tx.onerror = () => rejectTx(tx.error);
+      });
+      database.close();
+    }, { secret: b64url(deviceSecret), publicKey: b64url(devicePublic), id: deviceId });
+
+    relay.capabilities = ["files", "git", "remote_update"];
+    relay.sessions = [
+      { id: "session-1", title: "Shell 1", kind: "shell", status: "idle" },
+      { id: "session-2", title: "Shell 2", kind: "shell", status: "idle" },
+    ];
+    const guestPairingUrl = `${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}&ro=1`;
+    await guestPage.goto(guestPairingUrl);
+    await guestPage.getByRole("button", { name: "Connect", exact: true }).click();
+    await guestPage.locator(".tab-bar").waitFor();
+    await guestPage.locator('.tab-bar button[data-screen="settings"]').click();
+    await guestPage.locator('[data-section="versions"]').waitFor();
+
+    relay.sendRemote({
+      type: "self_update",
+      status: {
+        current_version: "0.106.0",
+        target_version: "0.107.0",
+        phase: { kind: "available" },
+      },
+    });
+    const markGuest = relay.received.length;
+    await guestPage.locator('[data-action="check-versions"]').click();
+    await guestPage.waitForTimeout(150);
+    assert.equal(await guestPage.locator('[data-action="self-update-ask"]').count(), 0);
+    assert.equal(await guestPage.locator("[data-upd-panel]").count(), 0);
+    assert.equal(await guestPage.locator("[data-upd-unavailable]").count(), 0);
+    assert.equal(relay.received.slice(markGuest).some((m) => m.type === "check_self_update"), false);
+
+    assert.deepEqual(errors, []);
+    await guestCtx.close();
+  } finally {
+    await browser.close();
+    await relay.close();
+  }
+});
+
+test("phone starts, approves, stops and reruns a Flow run and reads a step diff", { timeout: 60000 }, async () => {
+  const relay = new MockRelay();
+  relay.capabilities = ["flow", "flow_control"];
+  relay.helloMeta = { device_name: "Office PC", host_kind: "desktop" };
+  relay.versionInfo = { relay_version: "0.108.0", protocol_version: 2, latest_version: "0.108.0", relay_update_available: false };
+  const node = (id, state, depends_on = []) => ({ id, title: `Step ${id}`, state, depends_on });
+  const run = {
+    id: "run-1",
+    task: "Implement idempotent webhook",
+    provider: "claude",
+    status: "review",
+    nodes_done: 0,
+    nodes_total: 2,
+    nodes: [node("plan", "pending"), node("code", "pending", ["plan"])],
+  };
+  const publish = () => relay.sendRemote({
+    type: "flow_state",
+    view: {
+      attention: run.status === "review" ? [{ id: "run:run-1", kind: "run_plan", title: run.task, run_id: run.id }] : [],
+      runs: [run],
+    },
+    truncated: false,
+  });
+  relay.flowView = { attention: [{ id: "run:run-1", kind: "run_plan", title: run.task, run_id: run.id }], runs: [run] };
+  relay.onFlowControl = (remote) => {
+    const reply = { request_id: remote.request_id, run_id: remote.run_id, node_id: remote.node_id };
+    if (remote.type === "flow_control") {
+      relay.sendRemote({ type: "flow_control_ack", ...reply, ok: true });
+      if (remote.action === "approve_plan") Object.assign(run, { status: "running", nodes: [node("plan", "done"), node("code", "running", ["plan"])] });
+      if (remote.action === "stop") run.status = "stopped";
+      publish();
+    } else if (remote.type === "read_flow_node") {
+      relay.sendRemote({
+        type: "flow_node_details", ...reply, title: `Step ${remote.node_id}`, status: "done", role: "coder", agent: "codex",
+        summary: "Claims the event id before crediting.", files: [{ path: "src/pix.rs", additions: 12, deletions: 3 }],
+        tests: "passed: 14 tests", output: "test result: ok", truncated: true,
+      });
+    } else if (remote.type === "read_flow_diff") {
+      relay.sendRemote({
+        type: "flow_diff", ...reply, commit: "a1b2c3d4e5f60718",
+        diff: `diff --git a/src/pix.rs b/src/pix.rs\n@@ -1,2 +1,2 @@\n-credit(&event).await?;\n+if !events.claim(event.id).await? { return Ok(Ack::Duplicate); } // ${"long ".repeat(40)}\n`,
+      });
+    } else if (remote.type === "flow_start") {
+      relay.sendRemote({ type: "flow_started", request_id: remote.request_id, ok: false, error: "ORCHESTRATOR_BUSY" });
+    }
+  };
+  const baseUrl = await relay.listen();
+  const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "en-US" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    });
+    await seedDeviceIdentity(page, baseUrl);
+    await page.goto(`${baseUrl}/pair#v=1&code=${encodeURIComponent(code)}&dpk=${encodeURIComponent(b64url(desktopPublic))}&ps=${encodeURIComponent(b64url(pairingSecret))}`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator("[data-flow-root]").waitFor();
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    const sentOf = (type) => relay.received.filter((m) => m.type === type);
+    const card = page.locator(".flow-card").first();
+
+    // A refused start keeps what was typed; the plan notice is on the form.
+    await page.getByRole("button", { name: "New run" }).click();
+    await page.getByText("The plan always waits for your approval").waitFor();
+    assert.equal(await page.locator("#fc-workspace").inputValue(), "workspace-1");
+    await page.locator("#fc-task").fill("Add retries to the webhook");
+    await page.getByRole("button", { name: "Squad", exact: true }).click();
+    await page.locator("#fc-budget > summary").click();
+    await page.getByRole("button", { name: "US$ 2", exact: true }).click();
+    await page.locator("#fc-tokens").fill("500000");
+    await page.getByRole("button", { name: "Plan run" }).click();
+    await page.getByRole("alert").getByText("Another run is active. Finish or stop it first.").waitFor();
+    assert.equal(await page.locator("#fc-task").inputValue(), "Add retries to the webhook");
+    const [start] = sentOf("flow_start");
+    assert.deepEqual({ ...start, request_id: "" }, {
+      type: "flow_start", request_id: "", workspace_id: "workspace-1", task: "Add retries to the webhook",
+      mode: "squad", max_cost_micros: 2000000, max_tokens: 500000,
+    });
+    assert.ok(start.request_id);
+    assert.ok(await overflow() <= 0);
+    await page.locator('#flow-sheet .sheet-head [data-action="sheet-close"]').click();
+
+    // Approve the plan with one tap.
+    await card.getByRole("button", { name: "Approve plan" }).click();
+    await card.getByText("Plan approved.").waitFor();
+    await card.getByRole("button", { name: "Approve plan" }).waitFor({ state: "detached" });
+
+    // Step details, then its diff; the long line scrolls inside the sheet only.
+    await page.locator('[data-flow-node="plan"]').click();
+    await page.getByText("Claims the event id before crediting.").waitFor();
+    await page.getByText("Part of the content was cut").waitFor();
+    await page.getByRole("tab", { name: "Diff" }).click();
+    await page.locator(".fc-line.add").waitFor();
+    await page.getByText("a1b2c3d4e5f6").waitFor();
+    assert.ok(await overflow() <= 0);
+    assert.ok(await page.locator(".fc-diff").evaluate((el) => el.scrollWidth > el.clientWidth));
+    await page.locator(".fc-diff").evaluate((el) => { el.scrollLeft = 120; });
+    publish();
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator(".fc-diff").evaluate((el) => el.scrollLeft), 120, "a new view keeps the scroll");
+    await page.getByRole("button", { name: "Rerun step" }).click();
+    await page.locator("#flow-sheet").getByText("Step queued to run again.").waitFor();
+    assert.equal(sentOf("flow_control").at(-1).node_id, "plan");
+    await page.locator('#flow-sheet .sheet-head [data-action="sheet-close"]').click();
+
+    // Stopping takes two taps.
+    await card.getByRole("button", { name: "Stop", exact: true }).click();
+    assert.equal(sentOf("flow_control").filter((m) => m.action === "stop").length, 0);
+    await card.getByRole("button", { name: "Keep running" }).click();
+    await card.getByRole("button", { name: "Stop", exact: true }).click();
+    await card.getByRole("button", { name: "Stop run" }).click();
+    await card.getByText("Run stopped.").waitFor();
+    assert.equal(sentOf("flow_control").filter((m) => m.action === "stop").length, 1);
+
+    assert.ok(relay.received.every((m) => !("skip_permissions" in m)));
+    assert.equal(sentOf("send_orchestrator_task").length, 0);
+    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
     await relay.close();

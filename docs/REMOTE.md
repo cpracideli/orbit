@@ -266,16 +266,32 @@ handshake, up to 1024 pending codes on the relay.
 
 **Settings → Versions** in the web app lists Orbit Desktop, Orbit Server and Orbit
 Relay, each as **Up to date**, **Update vX.Y.Z** (links to the release) or
-**Unknown**. Nothing is updated automatically.
+**Unknown**. Nothing updates automatically on its own, without explicit owner
+action, but a paired owner connected to a host that advertises `remote_update`
+can start a verified remote self-update directly from **Settings → Versions**.
+Read-only guest share sessions never see remote update controls and are blocked
+by the host.
 
-- Desktop and server send their version inside the end-to-end encrypted `hello`,
-  so the relay does not see it. Hosts that predate this show **Version not
-  reported**. A host that is not connected shows the last version it reported.
+- Desktop and server send their version and capabilities inside the end-to-end
+  encrypted `hello`, so the relay does not see them. Hosts that predate this
+  show **Version not reported**. A host that is not connected shows the last
+  version it reported.
 - The relay asks GitHub for the latest release, at most once every 30 minutes
-  (**Check** allows one request per minute), and serves it at `GET /api/version`.
-  The phone never contacts GitHub for this, and the request carries only the
-  relay version in its `User-Agent`. If GitHub cannot be reached, the last known
-  answer is kept.
+  (**Check** allows one request per minute, and also asks the connected host to
+  run a direct update check), and serves it at `GET /api/version`. The phone
+  never contacts GitHub for this, and the request carries only the relay version
+  in its `User-Agent`. If GitHub cannot be reached, the last known answer is
+  kept.
+- Starting a remote update requires confirmation in the web app. If agents or
+  commands are active, the owner must explicitly opt in to interrupt them. On
+  Orbit Desktop, unsaved editor files always block the remote update until saved
+  locally. Installs that cannot update themselves (`winget`, system packages,
+  macOS, containers, or read-only server installs without the systemd helper)
+  show the manual update command or documentation link instead.
+- To opt out on a desktop or server host, set `ORBIT_NO_REMOTE_UPDATE=1` (turns
+  off remote self-updates only) or `ORBIT_NO_UPDATE_CHECK=1` (turns off all
+  GitHub release checks and remote updates). See [docs/SERVER.md](SERVER.md) for
+  the Linux `orbit-server` systemd helper setup.
 
 To update the relay, pull the new code or binary, then rebuild and restart it. The
 web directory must come from the same version.
@@ -579,8 +595,59 @@ With `session_metrics`, which only the desktop announces, `request_session_metri
 context, prompt cache and cost of each agent. A client that puts `session_metrics` in its own `hello`
 gets this shorter message instead of a whole `flow_state` when only the metrics changed.
 
-`flow_control` is a reserved name: no host announces it yet. Orbit Server runs no Orchestrator, so its
-`runs` is always empty. The types are in `crates/orbit-core/src/flow.rs`.
+Orbit Server runs no Orchestrator, so its `runs` is always empty. The types are in
+`crates/orbit-core/src/flow.rs`.
+
+### Flow control
+
+A host that announces `flow_control` (today only the desktop) lets a paired device drive the
+Orchestrator. The web app shows the controls in the Flow view only for such a host and only to
+paired owners: with any other host, and in a share link, the view stays read-only.
+
+In the web app:
+
+- **New run** asks for the project, the task (up to 8 KiB), the mode, the planning agent and optional
+  budget caps. The cost cap is typed in US dollars and sent as whole micro-dollars. A form sent again
+  before the reply keeps its `request_id`.
+- A plan waiting for review has **Approve plan** and **Stop**, on the attention card and on the run.
+  A running run has **Stop**. Stopping asks for a second tap.
+- Tapping a step opens its details and its diff. **Rerun step** appears for a finished step of the
+  current run whose dependencies succeeded.
+- Once the host answers `SKIPS_PERMISSIONS` for a run, the app offers only **Stop** for it.
+
+Budgets are best effort. `max_nodes`, `max_tokens` and `max_cost_micros` are checked before each
+step is dispatched, so steps already running are not cut and token and cost totals can end above the cap. Token
+and cost totals only include what the agent CLIs report.
+
+| Message | Reply | What it does |
+| --- | --- | --- |
+| `flow_start` (`workspace_id`, `task`, optional `mode`, `agent`, `max_cost_micros`, `max_tokens`, `max_nodes`) | `flow_started` (`run_id`, `ok`, `error`) | Plans a new run in that project |
+| `flow_control` (`run_id`, `action`, optional `node_id`) | `flow_control_ack` (`ok`, `error`) | `approve_plan`, `stop` or `rerun` (of `node_id`) |
+| `read_flow_node` (`run_id`, `node_id`) | `flow_node_details` | Result, files, tests and end of the output of a step |
+| `read_flow_diff` (`run_id`, `node_id`) | `flow_diff` | Patch of a step |
+
+Every message carries a `request_id` that the reply echoes; a repeated `flow_start` with the same id
+returns the run already started instead of starting another. `mode` is `sequential` (one step at a
+time), `parallel` or `squad`; without it the mode set on the computer applies. The task takes at most
+8 KiB. `error` is a code from `orbit_core::remote::flow_errors`, such as `WORKSPACE_NOT_FOUND`,
+`ORCHESTRATOR_BUSY` or `CANNOT_RERUN`; a refused `flow_node_details` also has an empty `status`.
+Long details and patches are cut to fit one relay frame and marked `truncated`.
+
+Security guarantees:
+
+- Share links are refused (`read_only`) for all four messages.
+- A run started from a device **always waits for plan approval**, whatever the computer is set to.
+- No message can skip agent permissions: the protocol has no such field, the run is started without
+  them, and a run that does skip them can be stopped from a device but not approved or rerun.
+- The project must be named. An unknown `workspace_id` is an error, never the project on screen.
+- A step is found only by `run_id` and `node_id` among the runs the host knows. No path or git
+  revision comes from the device.
+- Patches have secrets masked and leave out the content of credential files such as `.env`.
+
+The older `send_orchestrator_task` message is unchanged on the host: it follows the mode set on the
+computer and does not force plan approval. The web app sends it only to hosts without `flow_control`.
+With `flow_control`, the Orchestrator task field on the project's **Graph** tab opens the **New run**
+form instead, and it no longer queues a follow-up while a run is active.
 
 ### Worktrees from the phone
 

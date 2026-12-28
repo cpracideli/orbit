@@ -66,6 +66,10 @@ pub enum ControlResponse {
         /// Why the request queue stopped (`asked`, `restored`, `interrupted`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         queue_pause: Option<String>,
+        /// Version of the running server, which may differ from the one of the installed file.
+        /// `apply-update` waits for it. Not part of `status --json`, whose fields are fixed.
+        #[serde(default)]
+        version: String,
     },
     Log {
         lines: Vec<String>,
@@ -119,6 +123,7 @@ impl StatusReport {
                 uptime_secs,
                 queue_waiting,
                 queue_pause,
+                version: _,
             } => Some(Self {
                 schema_version: STATUS_JSON_SCHEMA_VERSION,
                 server_name: server_name.clone(),
@@ -540,6 +545,7 @@ mod tests {
             uptime_secs: 42,
             queue_waiting: 5,
             queue_pause: queue_pause.map(str::to_string),
+            version: "0.105.0".to_string(),
         }
     }
 
@@ -639,7 +645,7 @@ mod tests {
         assert_eq!(value["connected_to_relay"], true);
         assert_eq!(value["uptime_secs"], 42);
 
-        // Round-trip: o JSON emitido volta a ser o mesmo relatorio.
+        // Round-trip: the emitted JSON parses back into the same report.
         let parsed: StatusReport = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, report);
     }
@@ -791,7 +797,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("access.log");
-        std::fs::write(&path, "um\ndois\n").unwrap();
+        std::fs::write(&path, "one\ntwo\n").unwrap();
 
         let (client, server) = tokio::io::duplex(4096);
         let (server_reader, server_writer) = tokio::io::split(server);
@@ -816,20 +822,20 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(log_lines_from_response(&initial).unwrap(), ["dois"]);
+        assert_eq!(log_lines_from_response(&initial).unwrap(), ["two"]);
 
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .unwrap();
-        writeln!(file, "tres").unwrap();
+        writeln!(file, "three").unwrap();
         drop(file);
         let next = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(log_lines_from_response(&next).unwrap(), ["tres"]);
+        assert_eq!(log_lines_from_response(&next).unwrap(), ["three"]);
 
         // The client disconnects (Ctrl-C): the server task ends.
         drop(lines);

@@ -17,6 +17,7 @@ use iced::{
 use orbit_core::flow::FlowRunSummary;
 use orbit_core::orchestrator_advisor::{advisor_graph, AdvisorPoint};
 use orbit_core::orchestrator_history::{history_dir, OrchestratorRunRecord};
+use orbit_core::remote::{flow_errors, FlowControlAction};
 use orbit_core::{
     format_duration, AgentKind, OrchestratorProvider, PlanSubtask, SubtaskRun, SubtaskState,
     TaskTier,
@@ -48,32 +49,32 @@ impl std::fmt::Display for ProviderPick {
     }
 }
 
-/// Quanto do resumo anterior entra como contexto de uma mensagem em fila.
+/// How much of the previous summary goes in as context for a queued message.
 const FOLLOWUP_CONTEXT_CHARS: usize = 4000;
 
-/// Projeto em que uma rodada trabalha.
+/// Project a run works on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunTarget {
     pub cwd: PathBuf,
     pub workspace_name: String,
     pub vaults: orbit_core::VaultScope,
-    /// Variáveis do perfil de ambiente do projeto.
+    /// Variables of the project environment profile.
     pub session_env: Vec<(String, String)>,
 }
 
-/// Mensagem na fila, com o projeto em que estava quem a enviou: ela pode rodar bem depois,
-/// com outro projeto na tela.
+/// Queued message with the project its sender was on: it may run much later, with another
+/// project on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedTask {
     pub text: String,
     pub target: RunTarget,
 }
 
-/// Próxima mensagem da fila, pronta para virar uma rodada.
+/// Next queued message, ready to become a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Followup {
     pub task: String,
-    /// Texto do planejador: o pedido, com o contexto da rodada anterior quando é do mesmo projeto.
+    /// Planner text: the request, with the previous run as context when it is the same project.
     pub planner_task: String,
     pub target: RunTarget,
 }
@@ -97,7 +98,6 @@ pub struct OrchestratorState {
 
 impl Default for OrchestratorState {
     fn default() -> Self {
-        orbit_host::flow_text::set_localizer(crate::i18n::from_english);
         // Unit tests never touch the user's real history.
         Self::with_history(if cfg!(test) {
             std::env::temp_dir().join(format!("orbit-orch-hist-{}", std::process::id()))
@@ -125,6 +125,9 @@ impl DerefMut for OrchestratorState {
 
 impl OrchestratorState {
     fn with_history(dir: PathBuf) -> Self {
+        // Registered here so that every state, including the ones tests build, translates the
+        // runner messages the same way regardless of which one was created first.
+        orbit_host::flow_text::set_localizer(crate::i18n::from_english);
         Self {
             runner: FlowRunner::new(dir),
             task_input: String::new(),
@@ -228,6 +231,64 @@ impl OrchestratorState {
         self.update(FlowRunner::stop);
     }
 
+    /// The run `run_id`: the live one, or a stored one.
+    pub fn run_record(&self, run_id: &str) -> Option<OrchestratorRunRecord> {
+        let live = self.is_live_run(run_id).then(|| self.to_record()).flatten();
+        live.or_else(|| self.history.iter().find(|r| r.id == run_id).cloned())
+    }
+
+    fn is_live_run(&self, run_id: &str) -> bool {
+        self.viewing.is_none() && self.phase != Phase::Idle && self.run_id() == run_id
+    }
+
+    /// What a paired device may do with the live run. A run that skips permissions only moves
+    /// forward from this computer.
+    pub fn remote_control(
+        &mut self,
+        run_id: &str,
+        action: FlowControlAction,
+        node_id: Option<&str>,
+    ) -> Result<(), &'static str> {
+        if !self.is_live_run(run_id) {
+            return Err(flow_errors::RUN_NOT_FOUND);
+        }
+        let skips = self.cfg.as_ref().is_some_and(|cfg| cfg.skip_permissions);
+        match action {
+            FlowControlAction::Stop => {
+                if !self.is_active() {
+                    return Err(flow_errors::NOT_RUNNING);
+                }
+                // Discarding a plan puts its task in the input; keep what is being typed.
+                let draft = std::mem::take(&mut self.task_input);
+                self.stop();
+                if !draft.is_empty() {
+                    self.task_input = draft;
+                }
+            }
+            _ if skips => return Err(flow_errors::SKIPS_PERMISSIONS),
+            FlowControlAction::ApprovePlan => {
+                if self.phase != Phase::Review {
+                    return Err(flow_errors::NOT_AWAITING_APPROVAL);
+                }
+                self.confirm_run();
+            }
+            FlowControlAction::Rerun => {
+                let id = node_id
+                    .filter(|id| {
+                        let plan = self.plan.as_ref();
+                        plan.is_some_and(|p| p.subtasks.iter().any(|t| t.id == *id))
+                    })
+                    .ok_or(flow_errors::NODE_NOT_FOUND)?;
+                if !self.can_rerun_node(id) {
+                    return Err(flow_errors::CANNOT_RERUN);
+                }
+                self.rerun_node(id);
+            }
+            FlowControlAction::Unknown => return Err(flow_errors::UNKNOWN_ACTION),
+        }
+        Ok(())
+    }
+
     /// Apply what the workers reported. Called on every tick while a run is active.
     pub fn poll(&mut self, now: Instant) {
         self.update(|r| r.poll(now));
@@ -264,8 +325,8 @@ impl OrchestratorState {
         let summary = self.summary.as_deref().unwrap_or("").trim();
         let summary: String = summary.chars().take(FOLLOWUP_CONTEXT_CHARS).collect();
         let planner_task = format!(
-            "Contexto: pedido anterior do usuario:\n{}\n\nResultado da rodada anterior:\n{summary}\n\n\
-             Novo pedido do usuario (continue a partir do que ja foi feito):\n{next}",
+            "Context: previous user request:\n{}\n\nResult of the previous run:\n{summary}\n\n\
+             New user request (continue from what has already been done):\n{next}",
             self.task
         );
         Some(Followup {
@@ -1396,17 +1457,19 @@ mod tests {
         RunnerConfig {
             kind: AgentKind::Claude,
             provider_name: "Claude Code".into(),
-            program: PathBuf::from("claude-nao-usado"),
+            program: PathBuf::from("claude-unused"),
             cwd: std::env::temp_dir(),
             fake_plan: Some(plan.to_path_buf()),
             fake_cmd: Some(cmd.to_string()),
             manual: None,
             advisor: None,
+            squad: None,
             vault_context: None,
             vaults: Default::default(),
             session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
+            limits: Default::default(),
         }
     }
 
@@ -1432,6 +1495,8 @@ mod tests {
     }
 
     fn state_in(history_dir: PathBuf) -> OrchestratorState {
+        // Registered here too, so that no test depends on another one having run first.
+        orbit_host::flow_text::set_localizer(crate::i18n::from_english);
         OrchestratorState::with_history(history_dir)
     }
 
@@ -1459,16 +1524,16 @@ mod tests {
         let plan = write_plan(
             "manual",
             r#"{"subtasks":[
-                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
-                {"id":"2","title":"Dois","prompt":"p2","tier":"heavy","depends_on":["1"]}
+                {"id":"1","title":"One","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Two","prompt":"p2","tier":"heavy","depends_on":["1"]}
             ]}"#,
         );
         let dir = std::env::temp_dir().join(format!("orbit-orch-manual-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut st = state_in(dir.clone());
         let cfg =
-            fake_cfg(r#"echo "feito $ORBIT_SUBTASK_ID""#, &plan).with_manual(manual_profile(), &[]);
-        st.start(cfg, "tarefa".into(), Vec::new());
+            fake_cfg(r#"echo "done $ORBIT_SUBTASK_ID""#, &plan).with_manual(manual_profile(), &[]);
+        st.start(cfg, "task".into(), Vec::new());
         wait_until(&mut st, |s| s.phase == Phase::Review);
         // Nothing is dispatched before the user confirms.
         assert!(st.is_active());
@@ -1531,20 +1596,20 @@ mod tests {
     fn discarding_a_reviewed_plan_returns_to_idle_keeping_the_task() {
         let plan = write_plan(
             "discard",
-            r#"{"subtasks":[{"id":"1","title":"Um","prompt":"p","tier":"light"}]}"#,
+            r#"{"subtasks":[{"id":"1","title":"One","prompt":"p","tier":"light"}]}"#,
         );
         let dir = std::env::temp_dir().join(format!("orbit-orch-disc-{}", std::process::id()));
         let mut st = state_in(dir.clone());
         st.start(
             fake_cfg("true", &plan).with_manual(manual_profile(), &[]),
-            "minha tarefa".into(),
+            "my task".into(),
             Vec::new(),
         );
         wait_until(&mut st, |s| s.phase == Phase::Review);
         st.stop();
         assert_eq!(st.phase, Phase::Idle);
         assert!(st.plan.is_none() && st.runs.is_empty());
-        assert_eq!(st.task_input, "minha tarefa");
+        assert_eq!(st.task_input, "my task");
         assert!(st.history.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1554,8 +1619,8 @@ mod tests {
         let plan = write_plan(
             "hist",
             r#"{"subtasks":[
-                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
-                {"id":"2","title":"Dois","prompt":"p2","tier":"heavy","depends_on":["1"],"reason":"porque"}
+                {"id":"1","title":"One","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Two","prompt":"p2","tier":"heavy","depends_on":["1"],"reason":"because"}
             ]}"#,
         );
         let dir = std::env::temp_dir().join(format!("orbit-orch-hist-ui-{}", std::process::id()));
@@ -1563,8 +1628,8 @@ mod tests {
         let mut st = state_in(dir.clone());
         assert!(st.history.is_empty());
         st.start(
-            fake_cfg(r#"echo "feito $ORBIT_SUBTASK_ID""#, &plan),
-            "minha tarefa".into(),
+            fake_cfg(r#"echo "done $ORBIT_SUBTASK_ID""#, &plan),
+            "my task".into(),
             Vec::new(),
         );
         wait_until(&mut st, |s| !s.is_active());
@@ -1572,7 +1637,7 @@ mod tests {
         // Saved on a background thread.
         let t0 = Instant::now();
         while orbit_core::orchestrator_history::load_runs_in(&dir).is_empty() {
-            assert!(t0.elapsed() < Duration::from_secs(5), "arquivo nao gravado");
+            assert!(t0.elapsed() < Duration::from_secs(5), "file not written");
             std::thread::sleep(Duration::from_millis(20));
         }
 
@@ -1590,7 +1655,7 @@ mod tests {
         assert_eq!(fresh.history.len(), 2);
         assert_eq!(fresh.history[0].summary, rec.summary);
         assert_eq!(fresh.history[1].id, "other");
-        assert_eq!(rec.task, "minha tarefa");
+        assert_eq!(rec.task, "my task");
         assert_eq!(rec.subtasks[1].depends_on, ["1"]);
         fresh.open_record(&rec, Instant::now());
         assert!(fresh.is_viewing());
@@ -1598,7 +1663,7 @@ mod tests {
         assert!(!fresh.is_active());
         assert_eq!(fresh.runs.len(), 2);
         assert_eq!(fresh.runs[0].state, SubtaskState::Done);
-        assert!(fresh.runs[0].output_tail.contains("feito 1"));
+        assert!(fresh.runs[0].output_tail.contains("done 1"));
         assert_eq!(fresh.selected_subtask().unwrap().id, "1");
         assert_eq!(fresh.progress(), (2, 2));
         assert!(fresh.summary.is_some());
@@ -1626,7 +1691,7 @@ mod tests {
 
     #[test]
     fn empty_history_loads_empty() {
-        let mut st = state_in(std::env::temp_dir().join("orbit-orch-nao-existe-xyz"));
+        let mut st = state_in(std::env::temp_dir().join("orbit-orch-missing-xyz"));
         st.load_history();
         assert!(st.history.is_empty());
         assert!(st.current_run_id().is_none());
@@ -1637,16 +1702,16 @@ mod tests {
         let plan = write_plan(
             "e2e",
             r#"{"subtasks":[
-                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
-                {"id":"2","title":"Dois","prompt":"p2","tier":"heavy","depends_on":["1"]},
-                {"id":"3","title":"Tres","prompt":"p3","tier":"standard","depends_on":["2"]},
-                {"id":"4","title":"Quatro","prompt":"p4","tier":"light"}
+                {"id":"1","title":"One","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Two","prompt":"p2","tier":"heavy","depends_on":["1"]},
+                {"id":"3","title":"Three","prompt":"p3","tier":"standard","depends_on":["2"]},
+                {"id":"4","title":"Four","prompt":"p4","tier":"light"}
             ]}"#,
         );
         let cmd =
-            r#"echo "rodando $ORBIT_SUBTASK_ID"; [ "$ORBIT_SUBTASK_ID" = 2 ] && exit 5; exit 0"#;
+            r#"echo "running $ORBIT_SUBTASK_ID"; [ "$ORBIT_SUBTASK_ID" = 2 ] && exit 5; exit 0"#;
         let mut st = OrchestratorState::default();
-        st.start(fake_cfg(cmd, &plan), "tarefa".into(), Vec::new());
+        st.start(fake_cfg(cmd, &plan), "task".into(), Vec::new());
         assert_eq!(st.phase, Phase::Planning);
         wait_until(&mut st, |s| !s.is_active());
         assert_eq!(st.phase, Phase::Finished);
@@ -1661,9 +1726,9 @@ mod tests {
             ]
         );
         assert_eq!(st.runs[1].exit_code, Some(5));
-        assert!(st.runs[0].output_tail.contains("rodando 1"));
+        assert!(st.runs[0].output_tail.contains("running 1"));
         let md = st.summary.clone().unwrap();
-        assert!(md.contains("Concluido com falhas"));
+        assert!(md.contains("Done with failures"));
         assert_eq!(st.summary_content.text().trim_end(), md.trim_end());
 
         // Rerun the same plan.
@@ -1702,6 +1767,60 @@ mod tests {
     }
 
     #[test]
+    fn a_device_approves_stops_and_reruns_only_the_live_run() {
+        use FlowControlAction::{ApprovePlan, Rerun, Stop};
+        let dir = std::env::temp_dir().join(format!("orbit-remote-ctl-{}", std::process::id()));
+        let plan = write_plan(
+            "remote-ctl",
+            r#"{"subtasks":[{"id":"a","title":"A","prompt":"p","tier":"light"}]}"#,
+        );
+        let mut st = state_in(dir.clone());
+        let mut cfg = fake_cfg("true", &plan);
+        cfg.limits.require_approval = true;
+        st.start(cfg, "task".into(), Vec::new());
+        let run = st.run_id().to_string();
+        assert_eq!(
+            st.remote_control(&run, ApprovePlan, None),
+            Err(flow_errors::NOT_AWAITING_APPROVAL)
+        );
+        wait_until(&mut st, |st| st.phase == Phase::Review);
+        // Nothing ran before the approval.
+        assert!(st.runs.iter().all(|r| r.state == SubtaskState::Pending));
+        for action in [ApprovePlan, Stop] {
+            assert_eq!(
+                st.remote_control("other", action, None),
+                Err(flow_errors::RUN_NOT_FOUND)
+            );
+        }
+        st.task_input = "draft".into();
+        assert_eq!(st.remote_control(&run, ApprovePlan, None), Ok(()));
+        wait_until(&mut st, |st| st.phase == Phase::Finished);
+        assert_eq!(
+            st.remote_control(&run, Stop, None),
+            Err(flow_errors::NOT_RUNNING)
+        );
+        assert_eq!(
+            st.remote_control(&run, Rerun, Some("zz")),
+            Err(flow_errors::NODE_NOT_FOUND)
+        );
+        assert_eq!(st.run_record(&run).map(|r| r.id), Some(run.clone()));
+        assert!(st.run_record("other").is_none());
+
+        st.cfg.as_mut().expect("cfg").skip_permissions = true;
+        assert_eq!(
+            st.remote_control(&run, Rerun, Some("a")),
+            Err(flow_errors::SKIPS_PERMISSIONS)
+        );
+        st.cfg.as_mut().expect("cfg").skip_permissions = false;
+        assert_eq!(st.remote_control(&run, Rerun, Some("a")), Ok(()));
+        assert_eq!(st.phase, Phase::Running);
+        assert_eq!(st.remote_control(&run, Stop, None), Ok(()));
+        assert_eq!(st.phase, Phase::Stopped);
+        assert_eq!(st.task_input, "draft");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn stop_kills_running_and_skips_pending() {
         let plan = write_plan(
             "stop",
@@ -1730,7 +1849,7 @@ mod tests {
 
     #[test]
     fn invalid_plan_reports_error() {
-        let plan = write_plan("bad", "nao e json");
+        let plan = write_plan("bad", "not json");
         let mut st = OrchestratorState::default();
         st.start(fake_cfg("true", &plan), "t".into(), Vec::new());
         wait_until(&mut st, |s| !s.is_active());
@@ -1843,33 +1962,33 @@ mod tests {
             short_model("claude-sonnet-4-5-20250929"),
             "claude-sonnet-4-5"
         );
-        assert!(!short_model("modelo-com-nome-extremamente-longo (high)").contains('('));
+        assert!(!short_model("model-with-an-extremely-long-name (high)").contains('('));
     }
     #[test]
     fn rerun_node_retries_failure_and_resumes_skipped_dependents() {
         let plan = write_plan(
             "rerun-node",
             r#"{"subtasks":[
-                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
-                {"id":"2","title":"Dois","prompt":"p2","tier":"light","depends_on":["1"]}
+                {"id":"1","title":"One","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Two","prompt":"p2","tier":"light","depends_on":["1"]}
             ]}"#,
         );
         let marker = std::env::temp_dir().join(format!("orbit-orch-marker-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let script = format!(
-            r#"if [ "$ORBIT_SUBTASK_ID" = 1 ] && [ ! -f '{}' ]; then echo falhou; exit 1; fi; echo ok"#,
+            r#"if [ "$ORBIT_SUBTASK_ID" = 1 ] && [ ! -f '{}' ]; then echo failed; exit 1; fi; echo ok"#,
             marker.display()
         );
         let dir = std::env::temp_dir().join(format!("orbit-orch-rerun-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut st = state_in(dir);
-        st.start(fake_cfg(&script, &plan), "tarefa".into(), Vec::new());
+        st.start(fake_cfg(&script, &plan), "task".into(), Vec::new());
         wait_until(&mut st, |s| s.phase == Phase::Finished);
         assert_eq!(st.runs[0].state, SubtaskState::Failed);
         assert_eq!(st.runs[1].state, SubtaskState::Skipped);
         assert!(st.can_rerun_node("1"));
         assert!(!st.can_rerun_node("2"));
-        assert!(st.skipped_hint("2").unwrap().contains("Um"));
+        assert!(st.skipped_hint("2").unwrap().contains("One"));
         let run_id = st.run_id().to_string();
 
         std::fs::write(&marker, "").unwrap();
@@ -1894,16 +2013,16 @@ mod tests {
         let plan = write_plan(
             "advisor",
             r#"{"subtasks":[
-                {"id":"1","title":"Um","prompt":"p1","tier":"light"},
-                {"id":"2","title":"Dois","prompt":"p2","tier":"light","depends_on":["1"]}
+                {"id":"1","title":"One","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Two","prompt":"p2","tier":"light","depends_on":["1"]}
             ]}"#,
         );
         // Subtask 1 only succeeds once the advisor's guidance is in its prompt.
-        let script = r#"case "$ORBIT_SUBTASK_PROMPT" in *"Advisor guidance"*) echo ok;; *) if [ "$ORBIT_SUBTASK_ID" = 1 ]; then echo erro; exit 1; fi; echo '{"type":"result","usage":{"input_tokens":100,"output_tokens":20},"total_cost_usd":0.01}';; esac"#;
+        let script = r#"case "$ORBIT_SUBTASK_PROMPT" in *"Advisor guidance"*) echo ok;; *) if [ "$ORBIT_SUBTASK_ID" = 1 ]; then echo error; exit 1; fi; echo '{"type":"result","usage":{"input_tokens":100,"output_tokens":20},"total_cost_usd":0.01}';; esac"#;
         let dir = std::env::temp_dir().join(format!("orbit-orch-adv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut st = state_in(dir);
-        st.start(advisor_cfg(script, &plan, 4), "tarefa".into(), Vec::new());
+        st.start(advisor_cfg(script, &plan, 4), "task".into(), Vec::new());
         assert!(st.is_advisor());
         wait_until(&mut st, |s| s.phase == Phase::Finished);
         assert!(st.runs.iter().all(|r| r.state == SubtaskState::Done));
@@ -1928,7 +2047,9 @@ mod tests {
         assert!(summary.starts_with("advice: consolidate"), "{summary}");
         assert!(summary.contains("Usage by role"));
         assert!(summary.contains("3 of 4"));
-        assert!(st.runs[0].output_tail.contains("nova tentativa"));
+        assert!(st.runs[0].output_tail.contains(crate::i18n::from_english(
+            "retrying with the advisor guidance"
+        )));
         assert_eq!(st.usage_of("2").output_tokens, 20);
         assert_eq!(st.usage_for(Role::Executor).input_tokens, 100);
 
@@ -1947,7 +2068,10 @@ mod tests {
         assert_eq!(graph.nodes.len(), 5);
         assert_eq!(graph.levels, [1, 2, 0, 0, 3]);
         assert!(graph.nodes[2..].iter().all(|n| n.advisor));
-        assert_eq!(graph.nodes[3].subtitle, "falha · opus");
+        assert_eq!(
+            graph.nodes[3].subtitle,
+            format!("{} · opus", tr(AdvisorPoint::Failure.short_name()))
+        );
         assert!(graph.edges.contains(&(1, 4)) && graph.edges.contains(&(3, 0)));
         let wf = graph.waterfall().unwrap();
         assert_eq!(wf.rows[0].id, advisor_node_id(0));
@@ -1976,7 +2100,7 @@ mod tests {
     fn advisor_mode_without_calls_left_gives_up_after_two_failures() {
         let plan = write_plan(
             "advisor-budget",
-            r#"{"subtasks":[{"id":"1","title":"Um","prompt":"p1","tier":"light"}]}"#,
+            r#"{"subtasks":[{"id":"1","title":"One","prompt":"p1","tier":"light"}]}"#,
         );
         let dir = std::env::temp_dir().join(format!("orbit-orch-advb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1984,8 +2108,8 @@ mod tests {
         // One call: it goes to the plan review, none is left for the failure
         // or the consolidation.
         st.start(
-            advisor_cfg("echo erro; exit 1", &plan, 1),
-            "tarefa".into(),
+            advisor_cfg("echo error; exit 1", &plan, 1),
+            "task".into(),
             Vec::new(),
         );
         wait_until(&mut st, |s| s.phase == Phase::Finished);
@@ -2003,16 +2127,16 @@ mod tests {
         let plan = write_plan(
             "stop-node",
             r#"{"subtasks":[
-                {"id":"1","title":"Lenta","prompt":"p1","tier":"light"},
-                {"id":"2","title":"Rapida","prompt":"p2","tier":"light"},
-                {"id":"3","title":"Depois","prompt":"p3","tier":"light","depends_on":["1"]}
+                {"id":"1","title":"Slow","prompt":"p1","tier":"light"},
+                {"id":"2","title":"Fast","prompt":"p2","tier":"light"},
+                {"id":"3","title":"After","prompt":"p3","tier":"light","depends_on":["1"]}
             ]}"#,
         );
         let script = r#"if [ "$ORBIT_SUBTASK_ID" = 1 ]; then sleep 30; fi; echo ok"#;
         let dir = std::env::temp_dir().join(format!("orbit-orch-stopn-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut st = state_in(dir);
-        st.start(fake_cfg(script, &plan), "tarefa".into(), Vec::new());
+        st.start(fake_cfg(script, &plan), "task".into(), Vec::new());
         wait_until(&mut st, |s| {
             s.runs.len() == 3
                 && s.runs[0].state == SubtaskState::Running
@@ -2025,12 +2149,16 @@ mod tests {
         assert_eq!(st.runs[0].state, SubtaskState::Failed);
         assert_eq!(st.runs[2].state, SubtaskState::Skipped);
         assert_eq!(st.phase, Phase::Finished);
-        assert!(st.runs[0].output_tail.contains("etapa interrompida"));
+        assert!(st.runs[0]
+            .output_tail
+            .contains(crate::i18n::from_english("step interrupted by the user")));
         // The killed process reports back; that old attempt must not change anything.
         std::thread::sleep(Duration::from_millis(400));
         st.poll(Instant::now());
         assert_eq!(st.runs[0].state, SubtaskState::Failed);
-        assert!(!st.runs[0].output_tail.ends_with("interrompido"));
+        assert!(!st.runs[0]
+            .output_tail
+            .ends_with(crate::i18n::from_english("interrupted")));
         assert!(t0.elapsed() < Duration::from_secs(10));
         // A stopped node can be run again; stopping is not an extra attempt.
         assert!(st.can_rerun_node("1"));
@@ -2040,21 +2168,13 @@ mod tests {
     #[test]
     fn orchestrator_labels_have_english() {
         use orbit_core::orchestrator_advisor::{AdvisorPoint, Role};
-        use orbit_core::{PlanStatus, SubtaskState, TaskTier as Tier};
+        use orbit_core::{SubtaskState, TaskTier as Tier};
         let mut labels = Vec::new();
         for s in SubtaskState::ALL {
             labels.push(s.display_name());
         }
         for t in [Tier::Light, Tier::Standard, Tier::Heavy] {
             labels.push(t.display_name());
-        }
-        for p in [
-            PlanStatus::Running,
-            PlanStatus::Done,
-            PlanStatus::DoneWithFailures,
-            PlanStatus::Failed,
-        ] {
-            labels.push(p.display_name());
         }
         for p in [
             AdvisorPoint::Plan,
@@ -2081,7 +2201,7 @@ mod tests {
     fn target(cwd: &str) -> RunTarget {
         RunTarget {
             cwd: PathBuf::from(cwd),
-            workspace_name: "projeto".into(),
+            workspace_name: "project".into(),
             vaults: Default::default(),
             session_env: Vec::new(),
         }
@@ -2094,27 +2214,27 @@ mod tests {
         st.phase = Phase::Finished;
         st.cfg = Some(RunnerConfig {
             cwd: PathBuf::from("/api"),
-            ..fake_cfg("true", Path::new("plano.json"))
+            ..fake_cfg("true", Path::new("plan.json"))
         });
-        st.enqueue("no mesmo projeto", target("/api"));
-        st.enqueue("em outro projeto", target("/site"));
+        st.enqueue("in the same project", target("/api"));
+        st.enqueue("in another project", target("/site"));
         let same = st.take_next_followup().expect("follow-up");
         assert_eq!(same.target.cwd, PathBuf::from("/api"));
         assert!(same.planner_task.contains("first request"));
-        // O contexto do projeto anterior não vai junto.
+        // The context of the previous project does not come along.
         let other = st.take_next_followup().expect("follow-up");
         assert_eq!(other.target.cwd, PathBuf::from("/site"));
-        assert_eq!(other.planner_task, "em outro projeto");
+        assert_eq!(other.planner_task, "in another project");
     }
 
     #[test]
     fn queued_messages_wait_for_a_finished_run_and_carry_its_context() {
         let mut st = state_in(std::env::temp_dir());
         st.task = "first request".into();
-        st.enqueue("  segunda  ", target("/projeto"));
-        st.enqueue("   ", target("/projeto"));
+        st.enqueue("  second  ", target("/project"));
+        st.enqueue("   ", target("/project"));
         assert_eq!(st.queued.len(), 1);
-        assert_eq!(st.queued[0].text, "segunda");
+        assert_eq!(st.queued[0].text, "second");
 
         st.phase = Phase::Running;
         assert!(st.take_next_followup().is_none());
@@ -2123,10 +2243,10 @@ mod tests {
         st.summary = Some("first summary".into());
         let next = st.take_next_followup().expect("follow-up");
         let planner = next.planner_task;
-        assert_eq!(next.task, "segunda");
-        assert_eq!(next.target, target("/projeto"));
+        assert_eq!(next.task, "second");
+        assert_eq!(next.target, target("/project"));
         assert!(planner.contains("first request") && planner.contains("first summary"));
-        assert!(planner.ends_with("segunda"));
+        assert!(planner.ends_with("second"));
         assert!(st.queued.is_empty());
         assert!(st.take_next_followup().is_none());
     }
@@ -2135,10 +2255,10 @@ mod tests {
     fn stopping_or_resetting_drops_the_queue() {
         let mut st = state_in(std::env::temp_dir());
         st.phase = Phase::Running;
-        st.enqueue("outra", target("/projeto"));
+        st.enqueue("another", target("/project"));
         st.stop();
         assert!(st.queued.is_empty());
-        st.enqueue("mais uma", target("/projeto"));
+        st.enqueue("one more", target("/project"));
         st.reset();
         assert!(st.queued.is_empty());
     }

@@ -79,6 +79,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
                 state_dir: state_clone,
                 socket_path: sock_clone,
                 skip_root_check: true,
+                update: None,
             },
             srv_shutdown_rx,
         )
@@ -227,7 +228,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
         let end = (sent + 96 * 1024).min(photo.len());
         device
             .send(RemoteMessage::UploadChunk {
-                upload_id: "foto-1".into(),
+                upload_id: "photo-1".into(),
                 name: "../Error on screen.png".into(),
                 size: photo.len() as u64,
                 offset: sent as u64,
@@ -251,7 +252,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
         .send(RemoteMessage::InputWithFiles {
             session_id: session_id.clone(),
             text: "wc -c <".into(),
-            uploads: vec!["foto-1".into()],
+            uploads: vec!["photo-1".into()],
         })
         .await
         .unwrap();
