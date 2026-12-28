@@ -43,6 +43,7 @@ import {
   clampRemoteSize,
   clampTermFontSize,
   cleanDesktopName,
+  cleanVersion,
   computeTerminalSize,
   connectionLabel,
   offlineNotice,
@@ -99,6 +100,9 @@ import { MAX_FILES, Uploads, preparePhoto, renderUploads } from "./uploads.js";
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $("#app");
 const dbName = "orbit-remote";
+/** Age after which Settings reads the relay version again. */
+const RELEASE_INFO_MAX_AGE_MS = 30 * 60 * 1000;
+
 const state = {
   identity: null,
   desktops: [],
@@ -133,7 +137,11 @@ const state = {
   pendingOpen: null,
   /** O computador desta conexão já se apresentou (os antigos não respondem ao hello). */
   hostGreeted: false,
+  /** Last answer of `/api/version`, the relay it came from and when it was read. */
   releaseInfo: null,
+  releaseBase: null,
+  releaseReadAt: 0,
+  releaseRequest: 0,
   releaseChecking: false,
   queue: new PhoneQueue({
     send: (message) => {
@@ -1258,7 +1266,8 @@ function handleRemoteMessage(message) {
           desktopChanged = true;
         }
         const reportedVersion = typeof message.app_version === "string" ? message.app_version.trim() : "";
-        if (reportedVersion && state.desktop.appVersion !== reportedVersion) {
+        // A host that stops reporting its version must not keep the old one.
+        if ((state.desktop.appVersion ?? "") !== reportedVersion) {
           state.desktop.appVersion = reportedVersion;
           desktopChanged = true;
         }
@@ -1274,7 +1283,7 @@ function handleRemoteMessage(message) {
           saveDesktop().catch(() => {});
         }
       }
-      if (!state.releaseInfo) fetchVersionInfo();
+      refreshVersionInfo();
       if (canUpload()) {
         uploads.resume();
         submitWhenReady();
@@ -3299,53 +3308,64 @@ function versionSummary() {
     desktops: state.desktops,
     activeDesktopId: state.desktop?.id ?? null,
     activeCapabilities: state.hostCapabilities,
+    activeConnected: connected(),
   });
 }
 
-async function fetchVersionInfo({ refresh = false } = {}) {
-  const base = state.desktop?.relayUrl ? relayHttpBase(state.desktop.relayUrl) : location.origin;
-  if (!base) return;
-  state.releaseChecking = true;
-  if (refresh) render();
+function relayBase() {
+  return state.desktop?.relayUrl ? relayHttpBase(state.desktop.relayUrl) : location.origin;
+}
+
+/** Reads the relay version again when it is missing, old, or from another relay. */
+function refreshVersionInfo() {
+  const fresh = state.releaseInfo
+    && state.releaseBase === relayBase()
+    && Date.now() - state.releaseReadAt < RELEASE_INFO_MAX_AGE_MS;
+  if (!fresh) fetchVersionInfo();
+}
+
+async function readVersionInfo(base, refresh) {
   try {
-    const query = refresh ? "?refresh=1" : "";
-    const response = await fetch(`${base}/api/version${query}`, { cache: "no-store" });
+    const response = await fetch(`${base}/api/version${refresh ? "?refresh=1" : ""}`, { cache: "no-store" });
     if (response.ok) {
       const data = await response.json();
-      if (data && typeof data === "object") {
-        state.releaseInfo = data;
-        return;
-      }
+      if (data && typeof data === "object") return data;
     }
+    // Relays older than /api/version still report their own version here.
     const health = await fetch(`${base}/healthz`, { cache: "no-store" });
-    if (health.ok) {
-      const data = await health.json();
-      if (data && typeof data.version === "string" && data.version.trim()) {
-        state.releaseInfo = {
-          relay_version: data.version.trim(),
-          latest_version: null,
-          latest_url: null,
-          relay_update_available: false,
-        };
-      }
-    }
+    const version = health.ok ? (await health.json())?.version : null;
+    return typeof version === "string" ? { relay_version: version } : null;
   } catch {
-    // Ignore transient network failures when checking version info.
-  } finally {
-    state.releaseChecking = false;
-    render();
+    return null;
   }
+}
+
+async function fetchVersionInfo({ refresh = false } = {}) {
+  const base = relayBase();
+  if (!base) return;
+  const request = ++state.releaseRequest;
+  if (state.releaseBase !== base) state.releaseInfo = null;
+  state.releaseBase = base;
+  state.releaseChecking = true;
+  if (refresh) render();
+  const info = await readVersionInfo(base, refresh);
+  if (request !== state.releaseRequest) return;
+  state.releaseChecking = false;
+  if (info) {
+    state.releaseInfo = info;
+    state.releaseReadAt = Date.now();
+  }
+  // The pairing screen shows no versions and may have a field in use.
+  if (state.screen !== "pairing") render();
 }
 
 function renderDesktopRow(desktop) {
   const current = state.desktop?.id === desktop.id;
   const status = current ? connectionStatus() : hostName(desktop.relayUrl);
-  const rawVersion = typeof desktop.appVersion === "string" ? desktop.appVersion.trim().replace(/^[vV]/, "") : "";
+  const rawVersion = cleanVersion(desktop.appVersion);
   const subtitle = rawVersion ? `${status} · v${rawVersion}` : status;
-  const latestVersion = typeof state.releaseInfo?.latest_version === "string"
-    ? state.releaseInfo.latest_version.trim().replace(/^[vV]/, "")
-    : "";
-  const outdated = Boolean(rawVersion && latestVersion && isNewerVersion(rawVersion, latestVersion));
+  const latestVersion = cleanVersion(state.releaseInfo?.latest_version);
+  const outdated = isNewerVersion(rawVersion, latestVersion);
   const versionHint = outdated ? ` · <span class="ver-hint">${t("Atualizar v{0}", escapeHtml(latestVersion))}</span>` : "";
   let action;
   if (state.forgetPending === desktop.id) {
@@ -3402,21 +3422,22 @@ function renderVersionsSection() {
   const items = rows.map((row) => {
     const { label, iconName } = meta[row.kind];
     let detail;
-    if (row.version) {
-      detail = row.hostName ? `v${row.version} · ${row.hostName}` : `v${row.version}`;
-    } else if (row.kind === "relay") {
-      detail = t("Indisponível");
-    } else {
-      detail = row.paired ? t("Não conectado") : t("Não pareado");
-    }
+    if (row.version) detail = `v${row.version}`;
+    else if (row.kind === "relay") detail = t("Indisponível");
+    else if (!row.paired) detail = t("Não pareado");
+    else detail = row.live ? t("Versão não informada") : t("Não conectado");
+    if (row.hostName) detail += ` · ${row.hostName}`;
+    if (row.version && !row.live) detail += ` · ${t("última conhecida")}`;
     let pill = "";
-    if (row.updateAvailable && row.latestVersion) {
+    if (row.status === "update") {
       const pillText = t("Atualizar v{0}", escapeHtml(row.latestVersion));
       pill = row.latestUrl
         ? `<a class="ver-pill update" href="${escapeHtml(row.latestUrl)}" target="_blank" rel="noopener noreferrer">${pillText}</a>`
         : `<span class="ver-pill update">${pillText}</span>`;
-    } else if (row.version && row.latestVersion) {
+    } else if (row.status === "current") {
       pill = `<span class="ver-pill ok">${t("Atualizado")}</span>`;
+    } else if (row.paired) {
+      pill = `<span class="ver-pill unknown">${row.version ? t("Não verificado") : t("Desconhecida")}</span>`;
     }
     return `<div class="setting-row" data-version-row="${row.kind}">${icon(iconName)}<span class="session-copy"><strong>${label}</strong><small class="mono">${escapeHtml(detail)}</small></span>${pill}</div>`;
   }).join("");
@@ -3751,7 +3772,7 @@ function renderLockScreen() {
 
 function renderNav(active) {
   const hasAttention = state.approvals.size > 0 || flattenSessions(state.workspaces, state.statuses, state.activity).some((r) => r.info.attention);
-  const hasUpdate = versionSummary().some((row) => row.updateAvailable);
+  const hasUpdate = versionSummary().some((row) => row.status === "update");
   const item = (screen, name, label, dot = false, dotLabel = "") => `<button class="tab-item ${active === screen ? "active" : ""}" data-screen="${screen}" ${active === screen ? 'aria-current="page"' : ""} ${dot ? `aria-label="${dotLabel || t("{0}: precisa de você", label)}"` : ""}>${icon(name)}<span>${label}</span>${dot ? '<span class="tab-badge-dot" aria-hidden="true"></span>' : ""}</button>`;
   return `<nav class="tab-bar" aria-label="${t("Navegação principal")}"><div>
     ${item("home", "home", t("Início"), hasAttention)}${readOnly() ? "" : item("new-agent", "bot", t("Agentes"))}${readOnly() || !desktopOnlyAreas(state.hostCapabilities) ? "" : item("usage", "chart", t("Uso"))}${item("settings", "sliders", t("Ajustes"), hasUpdate, t("{0}: atualização disponível", t("Ajustes")))}
@@ -4933,6 +4954,7 @@ function bindEvents() {
       const target = button.dataset.screen;
       setScreen(target);
       if (target === "usage") requestUsage();
+      if (target === "settings") refreshVersionInfo();
     });
   });
   app.querySelectorAll("[data-run]").forEach((button) => {

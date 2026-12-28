@@ -1040,11 +1040,9 @@ export function isNewerVersion(current, latest) {
   return false;
 }
 
-function cleanVersionString(value) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  const stripped = /^[vV]/.test(trimmed) ? trimmed.slice(1) : trimmed;
-  return stripped || null;
+// Version without the leading `v`, or null when it is not a valid version.
+export function cleanVersion(value) {
+  return parseSemver(value) ? value.trim().replace(/^[vV]/, "") : null;
 }
 
 function safeHttpsUrl(value) {
@@ -1069,14 +1067,22 @@ function inferHostKind(desktop, activeDesktopId, activeCapabilities) {
   return null;
 }
 
+function versionStatus(version, latestVersion) {
+  if (!version || !latestVersion) return "unknown";
+  return isNewerVersion(version, latestVersion) ? "update" : "current";
+}
+
 // Summarizes Desktop, Server, and Relay versions and update availability.
+// `status` is "update", "current" or "unknown"; `live` tells whether the version
+// comes from the current connection or is the last one the host reported.
 export function summarizeVersions({
   relayInfo = null,
   desktops = [],
   activeDesktopId = null,
   activeCapabilities = [],
+  activeConnected = false,
 } = {}) {
-  const latestVersion = cleanVersionString(relayInfo?.latest_version);
+  const latestVersion = cleanVersion(relayInfo?.latest_version);
   const latestUrl = safeHttpsUrl(relayInfo?.latest_url);
   const list = Array.isArray(desktops) ? desktops : [];
 
@@ -1087,30 +1093,32 @@ export function summarizeVersions({
     if (!matches.length) return null;
     const active = matches.find((desktop) => desktop.id === activeDesktopId);
     if (active) return active;
-    return matches.find((desktop) => cleanVersionString(desktop.appVersion)) ?? matches[0];
+    return matches.find((desktop) => cleanVersion(desktop.appVersion)) ?? matches[0];
   };
 
   const makeHostRow = (kind) => {
     const host = pickHost(kind);
-    const version = cleanVersionString(host?.appVersion);
+    const version = cleanVersion(host?.appVersion);
     return {
       kind,
       version,
       latestVersion,
       latestUrl,
-      updateAvailable: Boolean(version && latestVersion && isNewerVersion(version, latestVersion)),
+      status: versionStatus(version, latestVersion),
+      live: Boolean(host && activeConnected && host.id === activeDesktopId),
       hostName: host?.name ? String(host.name) : null,
       paired: Boolean(host),
     };
   };
 
-  const relayVersion = cleanVersionString(relayInfo?.relay_version);
+  const relayVersion = cleanVersion(relayInfo?.relay_version);
   const relayRow = {
     kind: "relay",
     version: relayVersion,
     latestVersion,
     latestUrl,
-    updateAvailable: Boolean(relayVersion && latestVersion && isNewerVersion(relayVersion, latestVersion)),
+    status: versionStatus(relayVersion, latestVersion),
+    live: Boolean(relayVersion),
     hostName: null,
     paired: true,
   };

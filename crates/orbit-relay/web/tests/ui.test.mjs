@@ -650,6 +650,7 @@ test("summarizeVersions builds desktop, server, and relay rows safely", () => {
     ],
     activeDesktopId: "d1",
     activeCapabilities: ["files"],
+    activeConnected: true,
   });
   assert.deepEqual(rows, [
     {
@@ -657,7 +658,8 @@ test("summarizeVersions builds desktop, server, and relay rows safely", () => {
       version: "0.103.0",
       latestVersion: "0.104.0",
       latestUrl: "https://github.com/cpracideli/orbit/releases/tag/v0.104.0",
-      updateAvailable: true,
+      status: "update",
+      live: true,
       hostName: "MacBook",
       paired: true,
     },
@@ -666,7 +668,8 @@ test("summarizeVersions builds desktop, server, and relay rows safely", () => {
       version: "0.102.0",
       latestVersion: "0.104.0",
       latestUrl: "https://github.com/cpracideli/orbit/releases/tag/v0.104.0",
-      updateAvailable: true,
+      status: "update",
+      live: false,
       hostName: "VPS",
       paired: true,
     },
@@ -675,7 +678,8 @@ test("summarizeVersions builds desktop, server, and relay rows safely", () => {
       version: "0.104.0",
       latestVersion: "0.104.0",
       latestUrl: "https://github.com/cpracideli/orbit/releases/tag/v0.104.0",
-      updateAvailable: false,
+      status: "current",
+      live: true,
       hostName: null,
       paired: true,
     },
@@ -696,8 +700,29 @@ test("summarizeVersions builds desktop, server, and relay rows safely", () => {
   assert.equal(inferred[0].version, null);
   assert.equal(inferred[1].paired, true);
   assert.equal(inferred[1].version, "0.104.0");
-  assert.equal(inferred[1].updateAvailable, false);
+  assert.equal(inferred[1].status, "current");
   assert.equal(inferred[1].latestUrl, null);
-  assert.equal(inferred[2].updateAvailable, true);
+  assert.equal(inferred[2].status, "update");
   assert.equal(inferred[2].latestUrl, null);
+});
+
+test("summarizeVersions never claims a state for missing or malformed versions", () => {
+  const desktops = [
+    { id: "d1", name: "Old host", hostKind: "desktop" },
+    { id: "s1", name: "Odd host", hostKind: "server", appVersion: "nightly" },
+  ];
+  const [desktop, server, relay] = summarizeVersions({
+    relayInfo: { relay_version: "0.104.0", latest_version: null },
+    desktops,
+    activeDesktopId: "d1",
+    activeConnected: true,
+  });
+  assert.deepEqual([desktop.version, desktop.status, desktop.live, desktop.paired], [null, "unknown", true, true]);
+  assert.deepEqual([server.version, server.status, server.live], [null, "unknown", false]);
+  assert.deepEqual([relay.version, relay.status], ["0.104.0", "unknown"]);
+
+  const offline = summarizeVersions();
+  assert.ok(offline.every((row) => row.version === null && row.status === "unknown" && !row.live));
+  const odd = summarizeVersions({ relayInfo: { relay_version: "0.104.0", latest_version: "latest" } });
+  assert.deepEqual([odd[2].latestVersion, odd[2].status], [null, "unknown"]);
 });

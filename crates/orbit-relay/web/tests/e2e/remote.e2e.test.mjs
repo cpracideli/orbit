@@ -2362,7 +2362,7 @@ test("settings versions section shows desktop, server, and relay versions and up
     assert.equal(await desktopLink.getAttribute("target"), "_blank");
     assert.equal(await desktopLink.getAttribute("rel"), "noopener noreferrer");
 
-    await serverRow.getByText("v0.102.0 · prod-vps").waitFor();
+    await serverRow.getByText("v0.102.0 · prod-vps · last known").waitFor();
     assert.equal(await serverRow.locator("a.ver-pill.update").textContent(), "Update v0.104.0");
 
     await relayRow.getByText("v0.104.0").waitFor();
@@ -2386,6 +2386,17 @@ test("settings versions section shows desktop, server, and relay versions and up
     assert.equal(await serverRow.locator(".ver-pill.ok").textContent(), "Up to date");
     assert.equal(await relayRow.locator(".ver-pill.ok").textContent(), "Up to date");
     assert.equal(await settingsTab.locator(".tab-badge-dot").count(), 0);
+
+    // A host that does not report a version drops the stored one and shows as unknown.
+    relay.sendRemote({ type: "hello", version: 2, device_name: "MacBook Pro", capabilities: ["files", "git"] });
+    await desktopRow.getByText("Version not reported · MacBook Pro").waitFor();
+    assert.equal(await desktopRow.locator(".ver-pill").textContent(), "Unknown");
+
+    // Without a release to compare with, no version is called up to date.
+    relay.versionInfo = { ...relay.versionInfo, latest_version: null, latest_url: null };
+    await page.locator('[data-action="check-versions"]').click();
+    await relayRow.getByText("Not checked").waitFor();
+    assert.equal(await page.locator(".ver-pill.ok").count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
