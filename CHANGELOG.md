@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Remote self-update for the desktop app and Orbit Server**: paired owners can check for and install a new release from another device. Downloads are verified against the signed `SHA256SUMS`, including the release version. On Linux, `orbit-server` applies the update through a root systemd helper (`orbit-server-update.path` and `.service`) and restores the previous binary if the new version does not run; existing installs add the helper with `install-server.sh --update-helper-only`.
 - **Remote self-update in the Relay web app** (*Settings > Versions*): paired owners connected to a host with the `remote_update` capability can check for updates, confirm before restarting, review active agent/command counts with an explicit interruption opt-in, see a hard block when files have unsaved changes, follow live downloading/verifying/restarting progress with automatic completion detection on reconnect, copy manual update commands for unsupported installs, and view clear error/disabled states. Guest share sessions hide and block all remote update controls.
 
+### Changed
+- **Server install and uninstall scripts are now fully in English**: `packaging/uninstall-server.sh --purge` asks you to type `DELETE` (it was `APAGAR`), and the regular confirmation takes `y`/`yes` (it was `s`/`sim`). `--yes` works as before.
+
 ## [0.107.0] - 2026-12-28
 
 ### Added
