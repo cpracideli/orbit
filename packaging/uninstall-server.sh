@@ -69,12 +69,17 @@ fi
 # Nada aqui vem de argumento: o script so apaga estes lugares conhecidos.
 BIN_PATH="$ROOT/usr/local/bin/orbit-server"
 BIN_BACKUP="$ROOT/usr/local/bin/orbit-server.anterior"
+BIN_PREVIOUS="$ROOT/usr/local/bin/orbit-server.previous"
 UNIT_PATH="$ROOT/etc/systemd/system/orbit-server.service"
+UPDATE_PATH_UNIT="$ROOT/etc/systemd/system/orbit-server-update.path"
+UPDATE_SERVICE_UNIT="$ROOT/etc/systemd/system/orbit-server-update.service"
 DROPIN_DIR="$ROOT/etc/systemd/system/orbit-server.service.d"
 DROPIN_PATH="$DROPIN_DIR/claude.conf"
 WANTS_LINK="$ROOT/etc/systemd/system/multi-user.target.wants/orbit-server.service"
+UPDATE_WANTS_LINK="$ROOT/etc/systemd/system/multi-user.target.wants/orbit-server-update.path"
 CONFIG_DIR="$ROOT/etc/orbit-server"
 STATE_DIR="$ROOT/var/lib/orbit-server"
+UPDATE_STATE_DIR="$ROOT/var/lib/orbit-server-update"
 RUNTIME_DIR="$ROOT/run/orbit-server"
 
 [[ "$(uname -s)" == "Linux" ]] || die "este desinstalador e so para Linux."
@@ -101,6 +106,7 @@ fi
 if [[ $PURGE -eq 1 ]]; then
     refuse_symlink "$CONFIG_DIR" "a pasta de configuracao"
     refuse_symlink "$STATE_DIR" "a pasta de estado"
+    refuse_symlink "$UPDATE_STATE_DIR" "the update helper state directory"
 fi
 refuse_symlink "$RUNTIME_DIR" "a pasta de runtime"
 
@@ -122,13 +128,17 @@ else
     echo "  systemctl nao encontrado; so os arquivos serao removidos"
 fi
 show_path "$UNIT_PATH" "remove a unidade"
+show_path "$UPDATE_PATH_UNIT" "remove update helper path unit"
+show_path "$UPDATE_SERVICE_UNIT" "remove update helper service unit"
 show_path "$DROPIN_PATH" "remove o drop-in conhecido"
 show_path "$BIN_PATH" "remove o binario"
 show_path "$BIN_BACKUP" "remove o binario anterior (rollback)"
+show_path "$BIN_PREVIOUS" "remove previous binary backup (self-update rollback)"
 show_path "$RUNTIME_DIR" "remove a pasta de runtime (socket)"
 if [[ $PURGE -eq 1 ]]; then
     show_path "$CONFIG_DIR" "APAGA a configuracao (--purge)"
     show_path "$STATE_DIR" "APAGA o estado (--purge): identidade, aparelhos, push, fila"
+    show_path "$UPDATE_STATE_DIR" "DELETE update helper state (--purge)"
 else
     echo "  mantem: $CONFIG_DIR (configuracao; use --purge para apagar)"
     echo "  mantem: $STATE_DIR (estado; use --purge para apagar)"
@@ -159,6 +169,8 @@ fi
 
 # Para e desabilita o servico antes de tirar a unidade e o binario.
 if [[ -z "$ROOT" ]] && command -v systemctl >/dev/null; then
+    systemctl stop orbit-server-update.path orbit-server-update.service >/dev/null 2>&1 || true
+    systemctl disable orbit-server-update.path >/dev/null 2>&1 || true
     if systemctl is-active --quiet orbit-server; then
         echo "Parando o servico orbit-server ..."
         systemctl stop orbit-server || die "nao consegui parar o servico; nada foi removido."
@@ -187,6 +199,8 @@ remove_file() {
 }
 
 remove_file "$UNIT_PATH" "a unidade"
+remove_file "$UPDATE_PATH_UNIT" "update helper path unit"
+remove_file "$UPDATE_SERVICE_UNIT" "update helper service unit"
 remove_file "$DROPIN_PATH" "o drop-in"
 # A pasta de drop-ins so sai se ficar vazia: drop-in de outra pessoa fica.
 if [[ -d "$DROPIN_DIR" && ! -L "$DROPIN_DIR" ]]; then
@@ -209,13 +223,26 @@ if [[ -L "$WANTS_LINK" ]]; then
     esac
 fi
 
+if [[ -L "$UPDATE_WANTS_LINK" ]]; then
+    case "$(readlink "$UPDATE_WANTS_LINK")" in
+        "$UPDATE_PATH_UNIT" | ../orbit-server-update.path | /etc/systemd/system/orbit-server-update.path)
+            rm -f -- "$UPDATE_WANTS_LINK"
+            echo "Removed: $UPDATE_WANTS_LINK"
+            ;;
+        *)
+            echo "Kept (points elsewhere): $UPDATE_WANTS_LINK -> $(readlink "$UPDATE_WANTS_LINK")"
+            ;;
+    esac
+fi
+
 if [[ -z "$ROOT" ]] && command -v systemctl >/dev/null; then
     systemctl daemon-reload || true
-    systemctl reset-failed orbit-server >/dev/null 2>&1 || true
+    systemctl reset-failed orbit-server orbit-server-update.path orbit-server-update.service >/dev/null 2>&1 || true
 fi
 
 remove_file "$BIN_PATH" "o binario"
 remove_file "$BIN_BACKUP" "o binario anterior"
+remove_file "$BIN_PREVIOUS" "previous binary backup"
 
 # Runtime e efemero (socket): o systemd ja remove ao parar; sobra so se o
 # servico rodava fora dele. Link simbolico ja foi recusado acima.
@@ -227,9 +254,9 @@ else
 fi
 
 remove_dir_purge() {
-    # $1 = caminho exato esperado, $2 = descricao. rm -rf so nestes dois.
+    # $1 = caminho exato esperado, $2 = descricao. rm -rf so nestes tres.
     case "$1" in
-        "$ROOT/etc/orbit-server" | "$ROOT/var/lib/orbit-server") ;;
+        "$ROOT/etc/orbit-server" | "$ROOT/var/lib/orbit-server" | "$ROOT/var/lib/orbit-server-update") ;;
         *) die "caminho inesperado para --purge: $1" ;;
     esac
     refuse_symlink "$1" "$2"
@@ -246,6 +273,7 @@ remove_dir_purge() {
 if [[ $PURGE -eq 1 ]]; then
     remove_dir_purge "$CONFIG_DIR" "a pasta de configuracao"
     remove_dir_purge "$STATE_DIR" "a pasta de estado"
+    remove_dir_purge "$UPDATE_STATE_DIR" "the update helper state directory"
 else
     echo "Mantidos: $CONFIG_DIR e $STATE_DIR (reinstalar reaproveita; --purge apaga)."
 fi
