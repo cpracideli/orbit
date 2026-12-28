@@ -244,8 +244,9 @@ pub fn continue_prompt(handover: &str, copy: Option<&str>) -> String {
 
 /// The last lines with text on the screen of an agent whose transcript Orbit cannot read.
 pub fn screen_excerpt(screen: &str) -> Option<String> {
+    let masked = crate::secrets::mask_secrets(screen).0;
     let mut words = 0;
-    let mut lines: Vec<String> = screen
+    let mut lines: Vec<String> = masked
         .lines()
         .rev()
         .map(|line| {
@@ -346,7 +347,8 @@ fn one_line(text: &str) -> String {
 }
 
 fn clip(text: &str, max_words: usize) -> String {
-    let line = one_line(text);
+    let masked = crate::secrets::mask_secrets(text).0;
+    let line = one_line(&masked);
     let words = line
         .split(' ')
         .take(max_words)
@@ -362,7 +364,8 @@ fn clip(text: &str, max_words: usize) -> String {
 }
 
 fn clip_path(path: &str) -> String {
-    let path = one_line(path);
+    let masked = crate::secrets::mask_secrets(path).0;
+    let path = one_line(&masked);
     let count = path.chars().count();
     if count <= MAX_PATH_CHARS {
         return path;
@@ -549,6 +552,27 @@ mod tests {
         assert_eq!(text.matches("\n## Git").count(), 1);
         assert!(!text.contains('\u{1b}'));
         assert!(!text.contains("a1B2a1B2"), "{text}");
+    }
+
+    #[test]
+    fn secrets_are_masked_before_clipping() {
+        let ghp = format!("ghp_{}", "X9y8".repeat(9));
+        let pad = "word ".repeat(REQUEST_WORDS - 1);
+        let dsn = "postgres://admin:TopSecretPass99@db.internal:5432/app";
+        let path_secret = format!("{}/postgres://admin:PathSecret77@host/db", "a/".repeat(60));
+        let text = Handover {
+            goal: Some(format!("{pad}{dsn}")),
+            latest_request: Some(format!(
+                "{} {ghp}",
+                "x".repeat(REQUEST_WORDS * CHARS_PER_WORD - 12)
+            )),
+            folder: path_secret,
+            ..Handover::default()
+        }
+        .render();
+        assert!(!text.contains("TopSecretPass99"), "{text}");
+        assert!(!text.contains("X9y8X9y8"), "{text}");
+        assert!(!text.contains("PathSecret77"), "{text}");
     }
 
     #[test]
