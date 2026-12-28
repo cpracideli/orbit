@@ -34,6 +34,7 @@ mod prompt_chips;
 mod queue;
 mod remote_flow;
 mod request_undo;
+mod self_update;
 mod send_comments;
 mod spend;
 mod startup_tasks;
@@ -166,6 +167,7 @@ use crate::trace_flow;
 use crate::window_chrome::{self, ClickTracker, DragArm, PanelFrame, ResizeEdge, ResizeSession};
 use orbit_core::SubtaskState;
 use orbit_remote_client::DesktopEvent;
+use self_update::{reset_update_after_error, UpdatePhase};
 
 pub use api::run_mcp_from_args;
 
@@ -677,27 +679,6 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     ]
 };
 
-/// Fase do download/instalacao da atualizacao.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum UpdatePhase {
-    Idle,
-    Downloading(u8),
-    Ready(PathBuf),
-}
-
-/// Volta a atualizacao ao estado inicial depois de um erro de instalacao, para o
-/// botao nunca ficar preso em "Reiniciar para atualizar".
-fn reset_update_after_error(
-    phase: &mut UpdatePhase,
-    download: &mut Option<crate::update_check::DownloadInfo>,
-) {
-    if let UpdatePhase::Ready(path) = phase {
-        let _ = std::fs::remove_file(path);
-    }
-    *phase = UpdatePhase::Idle;
-    *download = None;
-}
-
 /// Agente escolhido no iniciador: um embutido ou o id de um cadastrado.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickedAgent {
@@ -1069,9 +1050,15 @@ pub enum Message {
     UpdateOpenRelease,
     /// Clique no aviso: baixa, instala ou abre a release conforme o estado.
     UpdateAction,
-    UpdateDownloadProgress(u8),
-    UpdateDownloadDone(PathBuf),
-    UpdateDownloadFailed(String),
+    UpdateDownloadProgress(orbit_update::Progress),
+    UpdateDownloadDone(orbit_update::Staged),
+    UpdateDownloadFailed(orbit_update::UpdateError),
+    /// Answer to a check asked for by a paired device.
+    RemoteUpdateChecked(Result<orbit_update::Latest, orbit_update::UpdateError>),
+    /// The paired devices know about the restart: install and close.
+    RemoteUpdateInstall,
+    /// A paired device asked to check or to update.
+    RemoteUpdateRequest(String, orbit_host::remote::SelfUpdateRequest),
     UpdateNoticeClear(u64),
     /// The Enter sent from the phone for this session waited long enough to be written.
     RemoteEnterDue(SessionId),
@@ -1371,6 +1358,10 @@ enum DirtyCloseAction {
         window_id: window::Id,
         dirty_files: Vec<FileId>,
     },
+    /// Restart into the downloaded version.
+    InstallUpdate {
+        dirty_files: Vec<FileId>,
+    },
 }
 
 pub struct OrbitApp {
@@ -1601,9 +1592,10 @@ pub struct OrbitApp {
     broadcast_tab: Option<TabId>,
     /// Nova versao detectada: (versao, url da release).
     update_available: Option<(String, String)>,
-    /// Asset do executavel Windows da release detectada.
-    update_download: Option<crate::update_check::DownloadInfo>,
+    /// File of the detected release for this installation.
+    update_download: Option<orbit_update::Release>,
     update_phase: UpdatePhase,
+    self_update: self_update::RemoteUpdates,
     /// Retorno temporario da verificacao manual na barra de status.
     update_notice: Option<String>,
     update_notice_gen: u64,
@@ -2249,6 +2241,7 @@ impl OrbitApp {
             update_available: None,
             update_download: None,
             update_phase: UpdatePhase::Idle,
+            self_update: self_update::RemoteUpdates::new(),
             update_notice: None,
             update_notice_gen: 0,
             palette,
@@ -4362,12 +4355,18 @@ impl OrbitApp {
                         url,
                         download,
                     } => {
-                        // Nao reinicia um download em andamento nem descarta um pronto.
-                        if matches!(self.update_phase, UpdatePhase::Idle)
-                            || self.update_available.as_ref().map(|(v, _)| v) != Some(&version)
-                        {
-                            self.update_phase = UpdatePhase::Idle;
-                            self.update_download = download;
+                        // Leaves a running download alone and keeps a finished one, unless the
+                        // new version is another.
+                        match &self.update_phase {
+                            UpdatePhase::Downloading(_) => return Task::none(),
+                            UpdatePhase::Ready(staged) if staged.version() == version => {}
+                            _ => {
+                                reset_update_after_error(
+                                    &mut self.update_phase,
+                                    &mut self.update_download,
+                                );
+                                self.update_download = download;
+                            }
                         }
                         self.update_available = Some((version, url));
                         self.update_notice = None;
@@ -4392,9 +4391,9 @@ impl OrbitApp {
                 self.open_web_url(&url, false);
             }
             Message::UpdateAction => {
-                let Some((version, _)) = self.update_available.clone() else {
+                if self.update_available.is_none() {
                     return Task::none();
-                };
+                }
                 // Instalado pelo winget: quem troca o executavel e o winget, senao ele
                 // perde o controle do pacote. Copia o comando em vez de baixar.
                 if crate::update_install::installed_by_winget() {
@@ -4429,73 +4428,21 @@ impl OrbitApp {
                 }
                 match (&self.update_phase, self.update_download.clone()) {
                     (UpdatePhase::Downloading(_), _) => {}
-                    (UpdatePhase::Ready(_), _) => {
-                        let UpdatePhase::Ready(path) = &self.update_phase else {
-                            return Task::none();
-                        };
-                        match crate::update_install::install_on_windows(path) {
-                            Ok(()) => {
-                                if let Some(id) = self.main_window_id {
-                                    return self.finalize_window_close(id);
-                                }
-                                return iced::exit();
-                            }
-                            Err(err) => {
-                                reset_update_after_error(
-                                    &mut self.update_phase,
-                                    &mut self.update_download,
-                                );
-                                return self.flash_update_notice(&err);
-                            }
-                        }
-                    }
-                    (UpdatePhase::Idle, Some(info)) => {
-                        self.update_phase = UpdatePhase::Downloading(0);
-                        let stream = crate::update_install::download_stream(
-                            info.url,
-                            version,
-                            info.size,
-                            info.sha256,
-                            info.checksums,
-                        );
-                        return Task::run(stream, |event| match event {
-                            crate::update_install::DownloadEvent::Progress(p) => {
-                                Message::UpdateDownloadProgress(p)
-                            }
-                            crate::update_install::DownloadEvent::Done(path) => {
-                                Message::UpdateDownloadDone(path)
-                            }
-                            crate::update_install::DownloadEvent::Failed(err) => {
-                                Message::UpdateDownloadFailed(err)
-                            }
-                        });
+                    (UpdatePhase::Ready(_), _) => return self.install_update_checking_dirty(),
+                    (UpdatePhase::Idle, Some(release)) => {
+                        return self.start_local_download(release);
                     }
                     _ => return self.update(Message::UpdateOpenRelease),
                 }
             }
-            Message::UpdateDownloadProgress(pct) => {
-                if let UpdatePhase::Downloading(p) = &mut self.update_phase {
-                    *p = pct;
-                }
+            Message::UpdateDownloadProgress(progress) => return self.on_update_progress(progress),
+            Message::UpdateDownloadDone(staged) => return self.on_update_downloaded(staged),
+            Message::UpdateDownloadFailed(error) => return self.on_update_download_failed(error),
+            Message::RemoteUpdateRequest(device, request) => {
+                return self.on_self_update_request(&device, request);
             }
-            Message::UpdateDownloadDone(path) => {
-                if crate::update_check::platform_asset_name().is_some() {
-                    self.update_phase = UpdatePhase::Ready(path);
-                } else {
-                    self.update_phase = UpdatePhase::Idle;
-                    self.update_download = None;
-                    let name = path.display().to_string();
-                    return self.flash_update_notice(&trf(
-                        "Atualização baixada em {name}; instalação automática só no Windows",
-                        &[("name", &name)],
-                    ));
-                }
-            }
-            Message::UpdateDownloadFailed(err) => {
-                self.update_phase = UpdatePhase::Idle;
-                return self
-                    .flash_update_notice(&trf("Falha na atualização: {err}", &[("err", &err)]));
-            }
+            Message::RemoteUpdateChecked(result) => return self.on_remote_update_checked(result),
+            Message::RemoteUpdateInstall => return self.on_remote_update_install(),
             Message::UpdateNoticeClear(generation) => {
                 if generation == self.update_notice_gen {
                     self.update_notice = None;
@@ -14295,7 +14242,8 @@ impl OrbitApp {
                     ),
                 )
             }
-            DirtyCloseAction::CloseWindow { dirty_files, .. } => {
+            DirtyCloseAction::CloseWindow { dirty_files, .. }
+            | DirtyCloseAction::InstallUpdate { dirty_files } => {
                 let names: Vec<String> = dirty_files
                     .iter()
                     .filter_map(|id| self.editors.get(id).map(EditorDocument::file_name))
@@ -23371,13 +23319,16 @@ impl OrbitApp {
         out
     }
 
-    fn close_window_checking_dirty(&mut self, window_id: window::Id) -> Task<Message> {
-        let dirty_files: Vec<FileId> = self
-            .editors
+    fn dirty_files(&self) -> Vec<FileId> {
+        self.editors
             .values()
             .filter(|doc| doc.is_dirty())
             .map(|doc| doc.id)
-            .collect();
+            .collect()
+    }
+
+    fn close_window_checking_dirty(&mut self, window_id: window::Id) -> Task<Message> {
+        let dirty_files = self.dirty_files();
         if !dirty_files.is_empty() && self.pending_dirty_close.is_none() {
             self.pending_dirty_close = Some(DirtyCloseAction::CloseWindow {
                 window_id,
@@ -23528,12 +23479,17 @@ impl OrbitApp {
         }
     }
 
-    fn finalize_window_close(&mut self, window_id: window::Id) -> Task<Message> {
-        self.pending_dirty_close = None;
+    /// Settings, open tabs and terminal history, on disk when this returns.
+    fn save_before_exit(&mut self) {
         self.persist_config();
         self.persist_state();
         self.save_scrollbacks_now();
         self.saver.flush();
+    }
+
+    fn finalize_window_close(&mut self, window_id: window::Id) -> Task<Message> {
+        self.pending_dirty_close = None;
+        self.save_before_exit();
         self.host.close_all();
         for (_, mut manager) in self.lsp.drain() {
             manager.shutdown();
@@ -23570,20 +23526,30 @@ impl OrbitApp {
                 window_id,
                 dirty_files,
             } => {
-                if save {
-                    for id in &dirty_files {
-                        if let Some(doc) = self.editors.get_mut(id) {
-                            if let Err(err) = doc.save() {
-                                self.block_notice = Some(err);
-                                self.sync_terminal_focus();
-                                return Task::none();
-                            }
-                        }
-                    }
+                if save && !self.save_files(&dirty_files) {
+                    return Task::none();
                 }
                 self.finalize_window_close(window_id)
             }
+            DirtyCloseAction::InstallUpdate { dirty_files } => {
+                if save && !self.save_files(&dirty_files) {
+                    return Task::none();
+                }
+                self.install_update()
+            }
         }
+    }
+
+    /// `false` when one of them could not be saved; the notice says which error.
+    fn save_files(&mut self, files: &[FileId]) -> bool {
+        for id in files {
+            if let Some(Err(err)) = self.editors.get_mut(id).map(EditorDocument::save) {
+                self.block_notice = Some(err);
+                self.sync_terminal_focus();
+                return false;
+            }
+        }
+        true
     }
 
     /// Sessões paradas há mais de dez minutos e fora da aba visível têm as
@@ -28878,6 +28844,26 @@ fn agent_report(tracker: &AgentStateMachine, name: Option<&String>) -> crate::re
 }
 
 impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
+    fn host_kind(&self) -> &'static str {
+        "desktop"
+    }
+
+    fn self_update(
+        &mut self,
+        device_id: &str,
+        request: orbit_host::remote::SelfUpdateRequest,
+    ) -> Option<Vec<(String, RemoteMessage)>> {
+        if !self.app.self_update.allowed {
+            return None;
+        }
+        self.pending_tasks
+            .push(Task::done(Message::RemoteUpdateRequest(
+                device_id.to_string(),
+                request,
+            )));
+        Some(Vec::new())
+    }
+
     fn device_name(&self) -> String {
         self.app
             .config
@@ -28888,7 +28874,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
     }
 
     fn capabilities(&self) -> Vec<String> {
-        vec![
+        let mut capabilities = vec![
             orbit_core::remote::capabilities::UPLOADS.to_string(),
             orbit_core::remote::capabilities::PUSH.to_string(),
             orbit_core::remote::capabilities::QUEUE.to_string(),
@@ -28902,7 +28888,11 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
             orbit_core::remote::capabilities::RESIZE.to_string(),
             orbit_core::remote::capabilities::RELEASE_SIZE.to_string(),
-        ]
+        ];
+        if self.app.self_update.allowed {
+            capabilities.push(orbit_core::remote::capabilities::REMOTE_UPDATE.to_string());
+        }
+        capabilities
     }
 
     fn workspaces(&self) -> Vec<orbit_core::remote::RemoteWorkspaceSummary> {
@@ -29149,21 +29139,6 @@ mod tests {
             );
             assert!(!err.message.is_empty());
         }
-    }
-
-    #[test]
-    fn install_error_resets_update_phase_from_ready() {
-        let file = std::env::temp_dir().join(format!("orbit-upd-{}", std::process::id()));
-        std::fs::write(&file, b"x").unwrap();
-        let mut phase = UpdatePhase::Ready(file.clone());
-        let mut download = None;
-        reset_update_after_error(&mut phase, &mut download);
-        assert_eq!(phase, UpdatePhase::Idle);
-        assert!(download.is_none());
-        assert!(!file.exists());
-        let mut phase = UpdatePhase::Idle;
-        reset_update_after_error(&mut phase, &mut download);
-        assert_eq!(phase, UpdatePhase::Idle);
     }
 
     #[test]
