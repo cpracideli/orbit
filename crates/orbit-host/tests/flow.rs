@@ -12,6 +12,7 @@ use orbit_core::worktree_setup::WorktreeSetup;
 use orbit_core::{
     AgentKind, NodeOutcome, PlanSubtask, SubtaskRun, SubtaskState, TaskTier, Verdict,
 };
+use orbit_core::{FlowBudget, SquadPolicy};
 use orbit_host::flow_process::OnLine;
 use orbit_host::flow_runner::{FlowRunner, Phase, RunnerConfig};
 use orbit_host::flow_worktree::{prepare, NodeError, NodeRequest, NodeWorkspace};
@@ -68,6 +69,15 @@ impl Lab {
 
     /// Runner in the middle of `plan`, where `script` plays every agent.
     fn start(&self, plan: &str, script: &str) -> FlowRunner {
+        self.start_with(plan, script, |cfg| cfg)
+    }
+
+    fn start_with(
+        &self,
+        plan: &str,
+        script: &str,
+        setup: impl FnOnce(RunnerConfig) -> RunnerConfig,
+    ) -> FlowRunner {
         let path = self.base.join("plan.json");
         std::fs::write(&path, plan).unwrap();
         let mut flow = FlowRunner::new(self.base.join("history"));
@@ -80,13 +90,14 @@ impl Lab {
             fake_cmd: Some(script.into()),
             manual: None,
             advisor: None,
+            squad: None,
             vault_context: None,
             linked_vaults: Vec::new(),
             session_env: Vec::new(),
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
         };
-        flow.start(cfg, "task".into(), Vec::new());
+        flow.start(setup(cfg), "task".into(), Vec::new());
         flow
     }
 
@@ -488,6 +499,7 @@ fn setup_runs_once_and_again_after_an_interruption() {
         reason: String::new(),
         depends_on: Vec::new(),
         changes_code,
+        ..PlanSubtask::default()
     };
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink = lines.clone();
@@ -539,4 +551,64 @@ fn setup_runs_once_and_again_after_an_interruption() {
         start(&node("s1", true)),
         Err(NodeError::Failed(_))
     ));
+}
+
+const SQUAD_PLAN: &str = r#"{"subtasks":[
+    {"id":"code","prompt":"p","tier":"light","role":"coder","changes_code":true},
+    {"id":"review","prompt":"p","tier":"light","role":"critic","reviews":"code"},
+    {"id":"after","prompt":"p","tier":"light","depends_on":["code"]}]}"#;
+
+fn squad(cfg: RunnerConfig, budget: FlowBudget) -> RunnerConfig {
+    cfg.with_squad(SquadPolicy::default(), budget, &[])
+}
+
+#[test]
+fn a_review_that_requests_changes_reopens_the_author_a_limited_number_of_times() {
+    let lab = Lab::new();
+    // The reviewer is never satisfied; every author attempt appends to the same file.
+    let script = r#"if [ "$ORBIT_SUBTASK_ID" = review ]; then
+            printf '<node_outcome>{"summary":"missing test","verdict":"changes_requested"}</node_outcome>\n'
+        else
+            echo "$ORBIT_SUBTASK_ID" >> work.txt
+            printf '%s\n' "$ORBIT_SUBTASK_PROMPT" > prompt-"$ORBIT_SUBTASK_ID".log
+        fi"#;
+    let mut flow = lab.start_with(SQUAD_PLAN, script, |cfg| squad(cfg, FlowBudget::default()));
+    finish(&mut flow);
+    assert_eq!(flow.review_rounds("code"), 2);
+    assert_eq!(flow.attempt_count("code"), 3);
+    assert_eq!(flow.attempt_count("review"), 3);
+    // Dependents start once, after the last review.
+    assert_eq!(flow.attempt_count("after"), 1);
+    assert_eq!(run_of(&flow, "after").state, SubtaskState::Done);
+    // Author and reviewer are different providers.
+    assert_ne!(
+        flow.subtask_provider_name("code", TaskTier::Light),
+        flow.subtask_provider_name("review", TaskTier::Light)
+    );
+    let prompt = std::fs::read_to_string(lab.worktree(&flow, "code").join("prompt-code.log"));
+    assert!(prompt
+        .unwrap()
+        .contains("<dependency_outcome node_id=\"review\">"));
+    lab.assert_checkout_untouched();
+}
+
+#[test]
+fn an_exhausted_budget_stops_new_steps() {
+    let lab = Lab::new();
+    let budget = FlowBudget {
+        max_nodes: Some(1),
+        ..FlowBudget::default()
+    };
+    let mut flow = lab.start_with(SQUAD_PLAN, "true", |cfg| squad(cfg, budget));
+    finish(&mut flow);
+    assert_eq!(flow.phase, Phase::Finished);
+    assert_eq!(run_of(&flow, "code").state, SubtaskState::Done);
+    assert_eq!(run_of(&flow, "review").state, SubtaskState::Skipped);
+    assert_eq!(run_of(&flow, "after").state, SubtaskState::Skipped);
+    assert_eq!(flow.budget_notice(), Some("step budget reached (1 of 1)"));
+    assert!(flow
+        .summary
+        .as_deref()
+        .unwrap()
+        .contains("step budget reached"));
 }

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::orchestrator_advisor::{AdvisorPoint, Usage};
 use crate::orchestrator_outcome::NodeOutcome;
-use crate::orchestrator_plan::TaskTier;
+use crate::orchestrator_plan::{AgentRole, TaskTier};
 use crate::orchestrator_run::SubtaskState;
 use crate::storage::resolve_config_dir;
 
@@ -54,6 +54,19 @@ pub struct SubtaskRecord {
     /// Bounded result of the node; absent in runs saved by older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<NodeOutcome>,
+    /// Squad role of the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<AgentRole>,
+    /// Id of the node this one reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<String>,
+    /// Times the node was reopened by a review.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub review_rounds: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// One persisted advisor call (ADVISOR mode).
@@ -331,6 +344,9 @@ mod tests {
             provider: None,
             usage: None,
             outcome: None,
+            role: None,
+            reviews: None,
+            review_rounds: 0,
         }
     }
 

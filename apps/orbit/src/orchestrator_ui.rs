@@ -1402,6 +1402,7 @@ mod tests {
             fake_cmd: Some(cmd.to_string()),
             manual: None,
             advisor: None,
+            squad: None,
             vault_context: None,
             linked_vaults: Vec::new(),
             session_env: Vec::new(),
