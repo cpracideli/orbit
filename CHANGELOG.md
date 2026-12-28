@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Remote self-update in the Relay web app** (*Settings > Versions*): paired owners connected to a host with the `remote_update` capability can check for updates, confirm before restarting, review active agent/command counts with an explicit interruption opt-in, see a hard block when files have unsaved changes, follow live downloading/verifying/restarting progress with automatic completion detection on reconnect, copy manual update commands for unsupported installs, and view clear error/disabled states. Guest share sessions hide and block all remote update controls.
+
 ## [0.107.0] - 2026-12-28
 
 ### Added
