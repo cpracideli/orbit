@@ -334,6 +334,15 @@ fn secrets_block_the_commit_and_the_dependents() {
             format!("git checkout -qb side; echo 'k = \"{key}\"' > m.rs; git add m.rs; git commit -qm side; git checkout -q -; git merge --no-ff -qm m side"),
             "m.rs:1",
         ),
+        // Introduced by the merge commit itself, so only its first-parent diff shows it.
+        (
+            "git checkout -qb side; echo s > s.txt; git add s.txt; git commit -qm side; git checkout -q -; git merge --no-ff --no-commit -q side; git add -f .env; git commit -qm m".to_string(),
+            ".env",
+        ),
+        (
+            format!("git checkout -qb side; echo s > s.txt; git add s.txt; git commit -qm side; git checkout -q -; git merge --no-ff --no-commit -q side; echo 'k = \"{key}\"' > e.rs; git add e.rs; git commit -qm m; echo clean > e.rs"),
+            "e.rs:1",
+        ),
     ];
     for (script, place) in cases {
         let lab = Lab::new();
