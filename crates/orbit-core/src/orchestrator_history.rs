@@ -54,8 +54,12 @@ pub struct SubtaskRecord {
     /// Bounded result of the node; absent in runs saved by older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<NodeOutcome>,
-    /// Squad role of the node.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Squad role of the node. A role written by a newer version reads as none.
+    #[serde(
+        default,
+        deserialize_with = "crate::orchestrator_plan::known_role",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub role: Option<AgentRole>,
     /// Id of the node this one reviewed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,6 +300,16 @@ pub fn prune_runs_in(dir: &Path, max: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_role_from_a_newer_version_reads_as_none_instead_of_losing_the_run() {
+        let text = r#"{"id":"r1","task":"t","provider":"claude","started_at":"2026-12-01T10:00:00Z",
+            "subtasks":[{"id":"1","title":"a","tier":"light","model":"haiku","state":"done","role":"auditor"},
+                {"id":"2","title":"b","tier":"light","model":"haiku","state":"done","role":"critic"}]}"#;
+        let rec: OrchestratorRunRecord = serde_json::from_str(text).unwrap();
+        assert_eq!(rec.subtasks[0].role, None);
+        assert_eq!(rec.subtasks[1].role, Some(AgentRole::Critic));
+    }
 
     #[test]
     fn outcome_is_optional_in_older_files_and_round_trips() {

@@ -111,7 +111,9 @@ impl AgentRole {
 }
 
 /// A role the planner invented is dropped instead of rejecting the whole plan.
-fn known_role<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AgentRole>, D::Error> {
+pub(crate) fn known_role<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<AgentRole>, D::Error> {
     Ok(Option::<String>::deserialize(d)?.and_then(|id| AgentRole::from_id(&id)))
 }
 

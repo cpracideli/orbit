@@ -208,6 +208,13 @@ pub struct FlowSpend {
 }
 
 impl FlowBudget {
+    /// Whether `more` node attempts still fit in the step limit. Cost and tokens cannot be
+    /// predicted, so only [`Self::exceeded`] covers them.
+    pub fn fits_nodes(&self, spent: usize, more: usize) -> bool {
+        self.max_nodes
+            .is_none_or(|max| spent.saturating_add(more) <= max)
+    }
+
     /// Why no further node may start, if a limit was reached.
     pub fn exceeded(&self, spend: FlowSpend) -> Option<String> {
         let dollars = |micros: u64| format!("${:.2}", micros as f64 / 1_000_000.0);
@@ -342,6 +349,17 @@ mod tests {
         suggested.role = Some(AgentRole::Architect);
         let squad = SquadPolicy::default();
         assert_eq!(squad.route(&suggested, Claude, &both, None).0, Claude);
+    }
+
+    #[test]
+    fn step_limit_tells_how_many_attempts_still_fit() {
+        let budget = FlowBudget {
+            max_nodes: Some(5),
+            ..FlowBudget::default()
+        };
+        assert!(budget.fits_nodes(2, 3));
+        assert!(!budget.fits_nodes(3, 3));
+        assert!(FlowBudget::default().fits_nodes(usize::MAX, 1));
     }
 
     #[test]

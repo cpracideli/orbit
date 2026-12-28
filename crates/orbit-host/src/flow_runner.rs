@@ -1763,6 +1763,8 @@ impl FlowRunner {
                 self.phase,
                 Phase::Running | Phase::Finished | Phase::Stopped
             )
+            // Resetting a step that the budget cannot start again would lose its result.
+            && self.over_budget().is_none()
             && self
                 .plan
                 .as_ref()
@@ -1796,7 +1798,12 @@ impl FlowRunner {
     /// Why a skipped subtask cannot be rerun by itself, when that is the case.
     pub fn skipped_hint(&self, id: &str) -> Option<String> {
         let run = self.runs.iter().find(|r| r.id == id)?;
-        if run.state != SubtaskState::Skipped || self.can_rerun_node(id) || self.viewing.is_some() {
+        // Over budget nothing can be rerun, so there is no step to point the user to.
+        if run.state != SubtaskState::Skipped
+            || self.can_rerun_node(id)
+            || self.viewing.is_some()
+            || self.over_budget().is_some()
+        {
             return None;
         }
         let plan = self.plan.as_ref()?;
@@ -1845,6 +1852,14 @@ impl FlowRunner {
         if reset.is_empty() {
             return;
         }
+        if self.cfg.as_ref().is_some_and(|c| c.squad.is_some()) {
+            // A review of the old version says nothing about the new one.
+            for t in &plan.subtasks {
+                if t.reviews.as_ref().is_some_and(|r| reset.contains(r)) && !reset.contains(&t.id) {
+                    self.restart_node(t);
+                }
+            }
+        }
         for r in &reset {
             self.failures.remove(r);
             self.advice.remove(r);
@@ -1864,6 +1879,39 @@ impl FlowRunner {
             self.set_summary(None);
         }
         self.dispatch(Instant::now());
+    }
+
+    /// Put a node back to Pending, cancelling the attempt that is running.
+    fn restart_node(&mut self, t: &PlanSubtask) {
+        let Some(r) = self.runs.iter_mut().find(|r| r.id == t.id) else {
+            return;
+        };
+        if r.state == SubtaskState::Running {
+            if let Some(flag) = self.node_cancels.remove(&t.id) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            // What it still reports belongs to an old attempt.
+            *self.attempts.entry(t.id.clone()).or_insert(0) += 1;
+        }
+        *r = SubtaskRun::from_subtask(t);
+    }
+
+    /// Whether the step budget covers reopening `target`: what is still pending, `target`
+    /// itself and everything already started on top of it.
+    fn can_afford_rework(&self, plan: &Plan, target: &str) -> bool {
+        let Some(squad) = self.cfg.as_ref().and_then(|c| c.squad.as_ref()) else {
+            return true;
+        };
+        let needed = self
+            .runs
+            .iter()
+            .filter(|r| match r.state {
+                SubtaskState::Pending => true,
+                SubtaskState::Skipped => false,
+                _ => r.id == target || depends_on(plan, &r.id, target),
+            })
+            .count();
+        squad.budget.fits_nodes(self.dispatched, needed)
     }
 
     fn set_summary(&mut self, md: Option<String>) {
@@ -1943,7 +1991,10 @@ impl FlowRunner {
             self.feedback.remove(target);
             return;
         }
-        if self.review_rounds(target) >= max_rounds || self.over_budget().is_some() {
+        if self.review_rounds(target) >= max_rounds
+            || self.over_budget().is_some()
+            || !self.can_afford_rework(plan, target)
+        {
             for (reviewer, _) in &findings {
                 if let Some(r) = self.runs.iter_mut().find(|r| r.id == *reviewer) {
                     r.push_output(
@@ -1958,20 +2009,9 @@ impl FlowRunner {
             return;
         }
         for t in &plan.subtasks {
-            if !depends_on(plan, &t.id, target) {
-                continue;
+            if depends_on(plan, &t.id, target) {
+                self.restart_node(t);
             }
-            let Some(r) = self.runs.iter_mut().find(|r| r.id == t.id) else {
-                continue;
-            };
-            if r.state == SubtaskState::Running {
-                if let Some(flag) = self.node_cancels.remove(&t.id) {
-                    flag.store(true, Ordering::SeqCst);
-                }
-                // What it still reports belongs to an old attempt.
-                *self.attempts.entry(t.id.clone()).or_insert(0) += 1;
-            }
-            *r = SubtaskRun::from_subtask(t);
         }
         *self.review_rounds.entry(target.to_string()).or_insert(0) += 1;
         self.feedback.insert(target.to_string(), findings);

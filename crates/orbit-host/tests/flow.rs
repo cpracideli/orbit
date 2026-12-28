@@ -702,6 +702,77 @@ fn reported_cost_and_tokens_count_towards_the_budget() {
 }
 
 #[test]
+fn a_rerun_over_budget_keeps_the_finished_steps() {
+    let lab = Lab::new();
+    let budget = FlowBudget {
+        max_nodes: Some(3),
+        ..FlowBudget::default()
+    };
+    let mut flow = lab.start_with(SQUAD_PLAN, "true", |cfg| squad(cfg, budget));
+    finish(&mut flow);
+    assert!(!flow.can_rerun_node("code"));
+    flow.rerun_node("code");
+    assert_eq!(flow.phase, Phase::Finished);
+    for id in ["code", "review", "after"] {
+        assert_eq!(run_of(&flow, id).state, SubtaskState::Done, "{id}");
+        assert_eq!(flow.attempt_count(id), 1, "{id}");
+    }
+}
+
+#[test]
+fn a_review_round_that_does_not_fit_the_budget_keeps_the_finished_steps() {
+    // `test` is already done when the review asks for changes.
+    let plan = r#"{"subtasks":[
+        {"id":"code","prompt":"p","tier":"light","changes_code":true},
+        {"id":"test","prompt":"p","tier":"light","depends_on":["code"]},
+        {"id":"review","prompt":"p","tier":"light","reviews":"code","depends_on":["test"]}]}"#;
+    let script = format!(
+        r#"if [ "$ORBIT_SUBTASK_ID" = review ]; then {REQUEST_CHANGES}
+        else echo x >> "$ORBIT_SUBTASK_ID.txt"; fi"#
+    );
+    // Three steps ran; a round needs three more. One or two left are not enough.
+    for max in [4, 5] {
+        let lab = Lab::new();
+        let budget = FlowBudget {
+            max_nodes: Some(max),
+            ..FlowBudget::default()
+        };
+        let mut flow = lab.start_with(plan, &script, |cfg| squad(cfg, budget));
+        finish(&mut flow);
+        assert_eq!(flow.review_rounds("code"), 0, "{max}");
+        for id in ["code", "test", "review"] {
+            assert_eq!(run_of(&flow, id).state, SubtaskState::Done, "{max} {id}");
+            assert_eq!(flow.attempt_count(id), 1, "{max} {id}");
+        }
+    }
+    let lab = Lab::new();
+    let budget = FlowBudget {
+        max_nodes: Some(6),
+        ..FlowBudget::default()
+    };
+    let mut flow = lab.start_with(plan, &script, |cfg| squad(cfg, budget));
+    finish(&mut flow);
+    assert_eq!(flow.review_rounds("code"), 1);
+    assert_eq!(flow.attempt_count("review"), 2);
+}
+
+#[test]
+fn rerunning_a_reviewed_step_drops_the_old_verdict() {
+    let lab = Lab::new();
+    let script = format!(r#"if [ "$ORBIT_SUBTASK_ID" = review ]; then {REQUEST_CHANGES}; fi"#);
+    let mut flow = lab.start_with(SQUAD_PLAN, &script, |cfg| squad(cfg, FlowBudget::default()));
+    finish(&mut flow);
+    assert!(run_of(&flow, "review").outcome.is_some());
+    flow.rerun_node("code");
+    let review = run_of(&flow, "review");
+    assert_eq!(review.state, SubtaskState::Pending);
+    assert_eq!(review.outcome, None);
+    finish(&mut flow);
+    // The new version was reviewed again.
+    assert_eq!(flow.attempt_count("review"), 6);
+}
+
+#[test]
 fn a_rerun_keeps_the_cross_review_and_a_stored_run_cannot_be_rerun_in_place() {
     let lab = Lab::new();
     let mut flow = lab.start_with(SQUAD_PLAN, "true", |cfg| squad(cfg, FlowBudget::default()));
