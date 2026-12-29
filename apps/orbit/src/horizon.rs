@@ -15,6 +15,9 @@ const MAX_WIDTH: u32 = 1600;
 /// Painting in steps keeps a window being resized from asking for a new picture at every pixel.
 const STEP: u32 = 160;
 
+/// Height the home screen needs with a few recent projects.
+const HOME_CONTENT: f32 = 560.0;
+
 /// Everything the picture depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key {
@@ -23,6 +26,8 @@ pub struct Key {
     light: bool,
     width: u32,
     height: u32,
+    /// Where the globe starts, in percent of the height.
+    edge: u8,
 }
 
 impl Key {
@@ -36,6 +41,9 @@ impl Key {
             light: tokens.is_light,
             width,
             height,
+            // Under the list of recents in a low window, so the light never crosses the text.
+            edge: ((HOME_CONTENT / area.height.max(1.0)).clamp(0.80, 1.05) * 20.0).round() as u8
+                * 5,
         }
     }
 }
@@ -113,7 +121,7 @@ fn pixels(key: Key) -> Vec<u8> {
     // A globe much wider than the window, so its edge crosses the screen as a long arc. The
     // light comes from the upper right.
     let radius = w * 0.98;
-    let (cx, cy) = (w * 0.5, h * 0.80 + radius);
+    let (cx, cy) = (w * 0.5, h * f32::from(key.edge) / 100.0 + radius);
     let sun = 0.30_f32;
 
     let mut out = Vec::with_capacity((w * h) as usize * 4);
@@ -197,6 +205,14 @@ mod tests {
         assert!(horizon
             .wants(Key::new(&LIGHT, Size::new(1380.0, 820.0)))
             .is_some());
+    }
+
+    #[test]
+    fn a_low_window_keeps_the_globe_under_the_text() {
+        let edge = |height: f32| Key::new(&DARK, Size::new(1000.0, height)).edge;
+        assert_eq!(edge(820.0), 80);
+        assert_eq!(edge(600.0), 95);
+        assert_eq!(edge(450.0), 105);
     }
 
     #[test]

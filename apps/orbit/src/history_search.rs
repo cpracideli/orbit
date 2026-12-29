@@ -221,7 +221,7 @@ impl HistorySearch {
         Outcome::Insert(target, command)
     }
 
-    pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+    pub fn view(&self, tokens: ThemeTokens, mono: Font, room: f32) -> Element<'_, Msg> {
         let field = crate::ui::command_field(
             Icon::Search,
             tr("Buscar no histórico de comandos..."),
@@ -340,7 +340,7 @@ impl HistorySearch {
         .spacing(14)
         .align_y(Alignment::Center);
 
-        crate::ui::command_card(field, list, footer, (680.0, 480.0))
+        crate::ui::command_card(field, list, footer, (680.0, room.min(480.0)))
     }
 }
 

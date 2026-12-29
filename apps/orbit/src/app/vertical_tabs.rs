@@ -28,10 +28,7 @@ impl OrbitApp {
         .on_press(Message::NewTab);
 
         let header = row![
-            text(tr("ABAS"))
-                .size(10)
-                .font(tokens.font_semibold())
-                .color(tokens.text_muted),
+            crate::ui::group_label(tr("Abas"), tokens),
             horizontal_space(),
             new_tab,
         ]

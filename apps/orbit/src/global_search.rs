@@ -405,7 +405,7 @@ impl GlobalSearch {
         outcome
     }
 
-    pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
+    pub fn view(&self, tokens: ThemeTokens, mono: Font, room: f32) -> Element<'_, Msg> {
         let field = crate::ui::command_field(
             Icon::Search,
             tr("Buscar em arquivos, notas e blocos do workspace..."),
@@ -560,7 +560,7 @@ impl GlobalSearch {
         .spacing(14)
         .align_y(Alignment::Center);
 
-        crate::ui::command_card(field, list, footer, (760.0, 560.0))
+        crate::ui::command_card(field, list, footer, (760.0, room.min(560.0)))
     }
 }
 

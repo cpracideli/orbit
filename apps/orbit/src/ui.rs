@@ -188,7 +188,7 @@ pub fn command_card<'a, M: 'a>(
                 .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar)
         )
-        .max_height(size.1 - 52.0 - 40.0 - 4.0),
+        .max_height((size.1 - 52.0 - 40.0 - 4.0).max(80.0)),
         line(),
         container(foot)
             .height(Length::Fixed(40.0))

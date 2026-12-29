@@ -6856,6 +6856,7 @@ impl OrbitApp {
                 .view(
                     self.active_tokens,
                     self.appearance.font_for_style(false, false),
+                    self.command_room(),
                 )
                 .map(Message::History);
             self.modal(
@@ -6867,7 +6868,7 @@ impl OrbitApp {
         } else if self.conversations.is_open() {
             let card = self
                 .conversations
-                .view(self.active_tokens)
+                .view(self.active_tokens, self.command_room())
                 .map(Message::Conversations);
             self.modal(
                 base,
@@ -6919,6 +6920,7 @@ impl OrbitApp {
                 .view(
                     self.active_tokens,
                     self.appearance.font_for_style(false, false),
+                    self.command_room(),
                 )
                 .map(Message::Global);
             self.modal(
@@ -7060,6 +7062,11 @@ impl OrbitApp {
     /// Where the lists that run something open: palette, files, history, search.
     fn command_top(&self) -> f32 {
         ui::command_top(self.window_size.height)
+    }
+
+    /// Height those lists can take in this window.
+    fn command_room(&self) -> f32 {
+        self.window_size.height - self.command_top() - theme::space::XL
     }
 
     /// Com a area de Git na tela, aponta para o repositorio do workspace ativo quando ela
@@ -12702,7 +12709,7 @@ impl OrbitApp {
         .spacing(14)
         .align_y(Alignment::Center);
 
-        let card = ui::command_card(head, list, footer, (600.0, 460.0));
+        let card = ui::command_card(head, list, footer, (600.0, self.command_room().min(460.0)));
 
         mouse_area(card).on_press(Message::Noop).into()
     }
@@ -13111,7 +13118,8 @@ impl OrbitApp {
                     .width(Length::Fill)
                     .style(theme::subtle_scrollbar)
             )
-            .max_height(420.0),
+            // What is left of a low window after the field and the keys.
+            .max_height((self.command_room() - 136.0).clamp(120.0, 420.0)),
             horizontal_rule(1).style(theme::subtle_rule),
             footer,
         ])

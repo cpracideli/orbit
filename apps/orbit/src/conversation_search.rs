@@ -277,7 +277,7 @@ impl ConversationSearch {
         Outcome::Resume(entry.conversation.clone())
     }
 
-    pub fn view(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
+    pub fn view(&self, tokens: ThemeTokens, room: f32) -> Element<'_, Msg> {
         let small = |value: String| {
             text(value)
                 .size(11)
@@ -411,7 +411,7 @@ impl ConversationSearch {
                 .padding([8, 10]),
             );
         }
-        crate::ui::command_card(head, list, footer, (760.0, 540.0))
+        crate::ui::command_card(head, list, footer, (760.0, room.min(540.0)))
     }
 
     fn view_empty(&self, tokens: ThemeTokens) -> Element<'_, Msg> {

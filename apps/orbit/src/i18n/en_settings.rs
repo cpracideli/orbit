@@ -51,7 +51,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nome de qualquer fonte monoespaçada instalada.", "Name of any installed monospace font."),
     ("Confortável", "Comfortable"),
     ("Compacta", "Compact"),
-    ("ABAS", "TABS"),
+    ("Abas", "Tabs"),
     ("Barra de abas vertical", "Vertical tab bar"),
     ("Painéis", "Panels"),
     ("Vault do Obsidian na barra de atividades e comandos de notas na paleta.", "Obsidian vault in the activity bar and note commands in the palette."),
