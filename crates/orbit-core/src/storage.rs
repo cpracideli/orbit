@@ -287,7 +287,11 @@ pub struct AppConfig {
     #[serde(default, skip_serializing_if = "ApiAccess::is_default")]
     pub api_access: ApiAccess,
     /// Secondary destinations the user pinned to the primary rail.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_pinned_rail_items"
+    )]
     pub pinned: Vec<RailItem>,
 }
 
@@ -321,6 +325,31 @@ pub enum RailItem {
 
 impl RailItem {
     pub const ALL: [Self; 3] = [Self::Notes, Self::Browser, Self::Remote];
+}
+
+/// Ignores unknown or future `pinned` entries so a newer or hand-edited `config.toml`
+/// never fails the whole `AppConfig` load.
+fn deserialize_pinned_rail_items<'de, D>(deserializer: D) -> Result<Vec<RailItem>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Known(RailItem),
+        Unknown(serde::de::IgnoredAny),
+    }
+
+    let entries = Vec::<Entry>::deserialize(deserializer)?;
+    let mut items = Vec::new();
+    for entry in entries {
+        if let Entry::Known(item) = entry {
+            if !items.contains(&item) {
+                items.push(item);
+            }
+        }
+    }
+    Ok(items)
 }
 
 /// Quais painéis menos usados aparecem (Configurações > Aparência > Painéis).
@@ -1522,6 +1551,16 @@ mod tests {
 
         let pinned: AppConfig = toml::from_str("pinned = [\"notes\", \"remote\"]\n").unwrap();
         assert_eq!(pinned.pinned, vec![RailItem::Notes, RailItem::Remote]);
+    }
+
+    #[test]
+    fn unknown_pinned_rail_items_are_ignored_on_load() {
+        let cfg: AppConfig = toml::from_str(
+            "font_size = 15.0\npinned = [\"notes\", \"future_panel\", \"remote\", \"notes\", 42]\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.font_size, 15.0);
+        assert_eq!(cfg.pinned, vec![RailItem::Notes, RailItem::Remote]);
     }
 
     #[test]
