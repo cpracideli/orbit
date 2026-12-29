@@ -469,7 +469,7 @@ pub const DARK: ThemeTokens = ThemeTokens {
     line: overlay_tokens(false).line,
     line2: overlay_tokens(false).line2,
     fg4: rgb(75, 77, 87),
-    accent_tint: Color::from_rgba(139.0 / 255.0, 157.0 / 255.0, 255.0 / 255.0, 0.14),
+    accent_tint: Color::from_rgba(139.0 / 255.0, 157.0 / 255.0, 1.0, 0.14),
     syntax_string: rgb(163, 207, 160),
     syntax_number: rgb(224, 179, 91),
 };
