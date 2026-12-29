@@ -1386,6 +1386,8 @@ impl RuntimeCore {
                 self.note_conversation(session, id);
                 None
             }
+            // Só o app divide pedidos; aqui ninguém fica com um.
+            HookEvent::Taken { .. } => None,
             HookEvent::Prompt { session, .. } => {
                 self.trackers.get_mut(&session)?.on_prompt(now);
                 self.queue_resumed(session);

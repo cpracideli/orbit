@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use orbit_core::auto_tasks::{
+    auto_planning_prompt, final_task, is_model_error, parse_auto_plan, with_scope,
+    AutoTasksSettings, Route,
+};
 use orbit_core::flow::{FlowRunStatus, FlowRunSummary};
 use orbit_core::orchestrator_advisor::{
     after_failure, consolidate_prompt, failure_prompt, parse_usage_line, plan_review_prompt,
@@ -39,6 +43,7 @@ use orbit_core::{
 };
 
 use crate::activity::{ActivityFact, ActivityHandle};
+use crate::flow_auto::{self, AutoResult, AutoSetup};
 use crate::flow_process::{run_process, OnLine};
 use crate::flow_text::{tr, trf};
 use crate::flow_worktree::{self, NodeError, NodeRequest};
@@ -95,6 +100,11 @@ pub enum OrchEvent {
         attempt: u64,
         end: NodeEnd,
     },
+    /// Commit that a request split automatically starts from; `None` outside a repository.
+    Base {
+        generation: u64,
+        commit: Option<String>,
+    },
     /// Tokens/cost reported by a CLI run.
     Usage {
         generation: u64,
@@ -132,6 +142,8 @@ pub struct RunnerConfig {
     pub advisor: Option<AdvisorSetup>,
     /// SQUAD mode: roles, cross-review and budget. `None` = not in SQUAD.
     pub squad: Option<SquadSetup>,
+    /// Request split automatically, outside the Orchestrator screen. `None` = a normal Flow.
+    pub auto: Option<AutoSetup>,
     /// Reference notes from the vaults mapped to the project (opt-in), appended to prompts.
     pub vault_context: Option<String>,
     /// Vault content linked to the project, the same for planner, advisor and every node.
@@ -274,6 +286,19 @@ impl RunnerConfig {
         self
     }
 
+    /// Run a request that Orbit split by itself: each task gets a model by its complexity and
+    /// `default` is the reserve.
+    pub fn with_auto(
+        mut self,
+        settings: AutoTasksSettings,
+        default: Route,
+        providers: &[OrchestratorProvider],
+    ) -> Self {
+        let programs = self.usable_programs(providers);
+        self.auto = Some(AutoSetup::new(settings, default, programs));
+        self
+    }
+
     /// Program of every usable provider. In fake mode every provider counts as
     /// available so the tables can be exercised without installed CLIs.
     fn usable_programs(&self, providers: &[OrchestratorProvider]) -> HashMap<AgentKind, PathBuf> {
@@ -323,6 +348,7 @@ impl RunnerConfig {
                 manual: None,
                 advisor: None,
                 squad: None,
+                auto: None,
                 vault_context: None,
                 vaults: VaultScope::default(),
                 session_env: Vec::new(),
@@ -340,6 +366,7 @@ impl RunnerConfig {
                 manual: None,
                 advisor: None,
                 squad: None,
+                auto: None,
                 vault_context: None,
                 vaults: VaultScope::default(),
                 session_env: Vec::new(),
@@ -357,6 +384,9 @@ impl RunnerConfig {
     /// Provider and model of a subtask: AUTO tier default, or in MANUAL the
     /// override / profile entry.
     pub fn resolve_model(&self, id: &str, tier: TaskTier) -> (AgentKind, ModelChoice) {
+        if let Some(auto) = &self.auto {
+            return auto.route(id, tier);
+        }
         if let Some(squad) = &self.squad {
             let (kind, tier) = squad
                 .assignments
@@ -406,6 +436,9 @@ impl RunnerConfig {
 
     /// Provider and model of the planner: the executor in ADVISOR mode.
     fn planner_model(&self) -> (AgentKind, ModelChoice) {
+        if let Some(auto) = &self.auto {
+            return auto.route("", TaskTier::Standard);
+        }
         if let Some(squad) = &self.squad {
             let architect = PlanSubtask {
                 role: Some(AgentRole::Architect),
@@ -429,6 +462,7 @@ impl RunnerConfig {
             .and_then(|m| m.programs.get(&kind))
             .or_else(|| self.advisor.as_ref().and_then(|a| a.programs.get(&kind)))
             .or_else(|| self.squad.as_ref().and_then(|s| s.programs.get(&kind)))
+            .or_else(|| self.auto.as_ref().and_then(|a| a.programs.get(&kind)))
             .cloned()
             .unwrap_or_else(|| {
                 if kind == self.kind {
@@ -541,6 +575,22 @@ fn spawn_planner(
     cancel: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
+        // Before the planner, so that the tasks see the files as they were when the request was
+        // sent.
+        let base = cfg
+            .auto
+            .is_some()
+            .then(|| flow_worktree::working_copy(&cfg.cwd).ok());
+        let in_repo = matches!(base, Some(Some(_)));
+        if let Some(commit) = base {
+            push(&queue, OrchEvent::Base { generation, commit });
+        }
+        let parse = |raw: &str| match &cfg.auto {
+            Some(_) => parse_auto_plan(raw)
+                .map_err(|why| flow_auto::why_whole(&why))
+                .and_then(|plan| flow_auto::check_plan(plan, in_repo)),
+            None => parse_plan(raw).map_err(|e| e.to_string()),
+        };
         let result = if let Some(path) = &cfg.fake_plan {
             std::fs::read_to_string(path)
                 .map_err(|e| {
@@ -549,56 +599,94 @@ fn spawn_planner(
                         &[("path", &path.display()), ("err", &e)],
                     )
                 })
-                .and_then(|raw| parse_plan(&raw).map_err(|e| e.to_string()))
+                .and_then(|raw| parse(&raw))
         } else {
-            let base = match &cfg.squad {
-                Some(squad) => {
+            let base = match (&cfg.squad, &cfg.auto) {
+                (Some(squad), _) => {
                     let map = squad.codebase_map.then(|| codebase_map(&cfg.cwd)).flatten();
                     squad_planning_prompt(&task, &providers, map.as_deref())
                 }
-                None => planning_prompt(&task, &providers),
+                (None, Some(_)) => auto_planning_prompt(&task, &providers),
+                (None, None) => planning_prompt(&task, &providers),
             };
             let prompt = cfg.prompt_with_vaults(&base, 6000);
-            let (kind, model) = cfg.planner_model();
-            let cmd = cfg.agent_command(kind, &model, &prompt, HeadlessAccess::ReadOnly);
-            let stdout = Arc::new(Mutex::new(String::new()));
-            let stderr = Arc::new(Mutex::new(String::new()));
-            let (o, e) = (stdout.clone(), stderr.clone());
-            let code = run_process(
-                cmd,
-                &cfg.cwd,
-                PROCESS_TIMEOUT,
-                &cancel,
-                Arc::new(move |is_err, line| {
-                    let buf = if is_err { &e } else { &o };
-                    if let Ok(mut b) = buf.lock() {
-                        b.push_str(&line);
-                        b.push('\n');
-                    }
-                }),
-            );
-            let out = stdout.lock().map(|s| s.clone()).unwrap_or_default();
-            for usage in out.lines().filter_map(parse_usage_line) {
-                push(
-                    &queue,
-                    OrchEvent::Usage {
-                        generation,
-                        role: Role::Executor,
-                        node: None,
-                        usage,
-                    },
-                );
+            let model = cfg.planner_model();
+            let mut answer = ask_planner(&cfg, &model, &prompt, generation, &queue, &cancel);
+            if let Some(auto) = &cfg.auto {
+                let refused = answer
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| is_model_error(&e.output));
+                if refused && model != auto.default && !cancel.load(Ordering::SeqCst) {
+                    answer = ask_planner(&cfg, &auto.default, &prompt, generation, &queue, &cancel);
+                }
             }
-            if code != Some(0) && out.trim().is_empty() {
-                let err = stderr.lock().map(|s| s.clone()).unwrap_or_default();
-                let last = err.lines().last().unwrap_or(tr("no output")).to_string();
-                Err(trf("the planner failed ({last})", &[("last", &last)]))
-            } else {
-                parse_plan(&headless_result_text(&out)).map_err(|e| e.to_string())
-            }
+            answer.map_err(|e| e.message).and_then(|out| parse(&out))
         };
         push(&queue, OrchEvent::Planned { generation, result });
     });
+}
+
+/// Why the planner gave no answer.
+struct PlannerFailure {
+    message: String,
+    /// What it printed.
+    output: String,
+}
+
+/// Run the planner once and return its answer. Blocks.
+fn ask_planner(
+    cfg: &RunnerConfig,
+    (kind, model): &(AgentKind, ModelChoice),
+    prompt: &str,
+    generation: u64,
+    queue: &Queue,
+    cancel: &AtomicBool,
+) -> Result<String, PlannerFailure> {
+    let cmd = cfg.agent_command(*kind, model, prompt, HeadlessAccess::ReadOnly);
+    let stdout = Arc::new(Mutex::new(String::new()));
+    let stderr = Arc::new(Mutex::new(String::new()));
+    let (o, e) = (stdout.clone(), stderr.clone());
+    let timeout = match &cfg.auto {
+        Some(_) => flow_auto::PLANNER_TIMEOUT,
+        None => PROCESS_TIMEOUT,
+    };
+    let code = run_process(
+        cmd,
+        &cfg.cwd,
+        timeout,
+        cancel,
+        Arc::new(move |is_err, line| {
+            let buf = if is_err { &e } else { &o };
+            if let Ok(mut b) = buf.lock() {
+                b.push_str(&line);
+                b.push('\n');
+            }
+        }),
+    );
+    let out = stdout.lock().map(|s| s.clone()).unwrap_or_default();
+    for usage in out.lines().filter_map(parse_usage_line) {
+        push(
+            queue,
+            OrchEvent::Usage {
+                generation,
+                role: Role::Executor,
+                node: None,
+                usage,
+            },
+        );
+    }
+    let err = stderr.lock().map(|s| s.clone()).unwrap_or_default();
+    // A split request does not guess from half an answer: it goes to the agent whole.
+    let unusable = out.trim().is_empty() || cfg.auto.is_some();
+    if code != Some(0) && unusable {
+        let last = err.lines().last().unwrap_or(tr("no output")).to_string();
+        return Err(PlannerFailure {
+            message: trf("the planner failed ({last})", &[("last", &last)]),
+            output: format!("{err}\n{}", headless_result_text(&out)),
+        });
+    }
+    Ok(headless_result_text(&out))
 }
 
 fn spawn_advisor(
@@ -977,6 +1065,8 @@ pub struct FlowRunner {
     dispatched: usize,
     /// Why the budget stopped the run from starting more nodes.
     budget_notice: Option<String>,
+    /// Request split automatically: commit with the files as they were when it was sent.
+    auto_base: Option<String>,
 }
 
 impl Default for FlowRunner {
@@ -1027,6 +1117,7 @@ impl FlowRunner {
             unsettled: HashSet::new(),
             dispatched: 0,
             budget_notice: None,
+            auto_base: None,
         }
     }
 
@@ -1229,6 +1320,7 @@ impl FlowRunner {
                     role: s.role,
                     agent: None,
                     reviews: s.reviews.clone(),
+                    context: Vec::new(),
                 })
                 .collect(),
         };
@@ -1332,7 +1424,7 @@ impl FlowRunner {
                     title: run.map_or_else(|| t.title.clone(), |r| r.title.clone()),
                     tier: t.tier,
                     model: cfg.model_label(&t.id, t.tier),
-                    provider: (cfg.manual.is_some() || cfg.squad.is_some())
+                    provider: (cfg.manual.is_some() || cfg.squad.is_some() || cfg.auto.is_some())
                         .then(|| cfg.resolve_model(&t.id, t.tier).0.id().to_string()),
                     changes_code: t.changes_code,
                     state: run.map_or(SubtaskState::Pending, |r| r.state),
@@ -1348,7 +1440,7 @@ impl FlowRunner {
                     depends_on: t.depends_on.clone(),
                     reason: t.reason.clone(),
                     usage: Some(self.usage_of(&t.id))
-                        .filter(|u| self.is_advisor() && !u.is_empty()),
+                        .filter(|u| (self.is_advisor() || self.is_auto()) && !u.is_empty()),
                     outcome: run.and_then(|r| r.outcome.clone()),
                     role: t.role,
                     reviews: t.reviews.clone(),
@@ -1466,6 +1558,7 @@ impl FlowRunner {
         self.phase = Phase::Planning;
         self.started_at = Some(Instant::now());
         self.finished_at = None;
+        self.auto_base = None;
         self.cfg = Some(cfg.clone());
         self.reset_budget();
         spawn_planner(
@@ -1549,6 +1642,45 @@ impl FlowRunner {
     /// True when the live run is in ADVISOR mode.
     pub fn is_advisor(&self) -> bool {
         self.cfg.as_ref().is_some_and(|c| c.advisor.is_some()) || self.view_advisor_limit.is_some()
+    }
+
+    /// True when the live run is a request that Orbit split by itself.
+    pub fn is_auto(&self) -> bool {
+        self.cfg.as_ref().is_some_and(|c| c.auto.is_some())
+    }
+
+    /// What a finished automatic run leaves to bring into the project. `None` when it changed no
+    /// file.
+    pub fn auto_result(&self) -> Option<AutoResult> {
+        let cfg = self.cfg.as_ref().filter(|c| c.auto.is_some())?;
+        AutoResult::of(
+            &cfg.cwd,
+            &self.run_id,
+            self.auto_base.as_deref()?,
+            &self.runs,
+        )
+    }
+
+    /// Answer of the task that closes an automatic run, for the person.
+    pub fn auto_answer(&self) -> Option<&str> {
+        let last = final_task(self.plan.as_ref().filter(|_| self.is_auto())?)?;
+        let run = self.runs.iter().find(|r| r.id == last.id)?;
+        let summary = run.outcome.as_ref()?.summary.trim();
+        (!summary.is_empty()).then_some(summary)
+    }
+
+    /// The model of `id` cannot be used here: move the task to the default one. False when it is
+    /// already there or when it failed for another reason.
+    fn fall_back(&mut self, id: &str) -> bool {
+        let Some(tier) = self.subtask_tier(id) else {
+            return false;
+        };
+        let refused = self
+            .runs
+            .iter()
+            .any(|r| r.id == id && is_model_error(&r.output_tail));
+        let auto = self.cfg.as_mut().and_then(|c| c.auto.as_mut());
+        refused && auto.is_some_and(|auto| auto.fall_back(id, tier))
     }
 
     /// Advisor call shown by a graph node id.
@@ -1671,7 +1803,8 @@ impl FlowRunner {
     fn finish_run(&mut self, now: Instant, advisor_text: Option<&str>) {
         self.phase = Phase::Finished;
         self.finished_at = Some(now);
-        let md = self.summary_markdown(advisor_text);
+        let answer = self.auto_answer().map(str::to_string);
+        let md = self.summary_markdown(advisor_text.or(answer.as_deref()));
         self.set_summary(Some(md));
         self.finalize();
     }
@@ -2101,6 +2234,9 @@ impl FlowRunner {
             let Some(mut t) = plan.subtasks.iter().find(|t| t.id == id).cloned() else {
                 continue;
             };
+            if cfg.auto.is_some() {
+                t.prompt = with_scope(&t.prompt, &t.context);
+            }
             if let Some(advice) = self.advice.get(&id) {
                 t.prompt = with_advice(&t.prompt, advice);
             }
@@ -2119,6 +2255,10 @@ impl FlowRunner {
             *self.starts.entry(id.clone()).or_insert(0) += 1;
             let cancel = Arc::new(AtomicBool::new(false));
             self.node_cancels.insert(id.clone(), cancel.clone());
+            let mut commits = dependency_commits(&plan, &self.runs, &id);
+            if commits.is_empty() && t.changes_code {
+                commits.extend(self.auto_base.clone());
+            }
             let job = NodeJob {
                 cfg: cfg.clone(),
                 run_id: self.run_id.clone(),
@@ -2128,7 +2268,7 @@ impl FlowRunner {
                     t.title.clone()
                 },
                 dependencies: dependency_outcomes(&plan, &self.runs, &id),
-                commits: dependency_commits(&plan, &self.runs, &id),
+                commits,
                 multi_node: plan.subtasks.len() > 1,
                 generation: self.generation,
                 attempt,
@@ -2176,6 +2316,9 @@ impl FlowRunner {
                         }
                     }
                 }
+                OrchEvent::Base { generation, commit } if generation == self.generation => {
+                    self.auto_base = commit;
+                }
                 OrchEvent::Output {
                     generation,
                     id,
@@ -2216,6 +2359,16 @@ impl FlowRunner {
                         }
                     };
                     self.record_node(&id, outcome.as_ref());
+                    if code != Some(0) && self.fall_back(&id) {
+                        if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
+                            r.state = SubtaskState::Pending;
+                            r.push_output(
+                                tr("this model cannot be used here; trying the default one"),
+                                OUTPUT_TAIL_LINES,
+                            );
+                        }
+                        continue;
+                    }
                     let step = (self.is_advisor() && code != Some(0)).then(|| {
                         let n = self.failures.entry(id.clone()).or_insert(0);
                         *n += 1;
@@ -2341,6 +2494,7 @@ mod tests {
             manual: None,
             advisor: None,
             squad: None,
+            auto: None,
             vault_context: None,
             vaults: VaultScope::default(),
             session_env: Vec::new(),

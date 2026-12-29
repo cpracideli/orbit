@@ -225,7 +225,7 @@ impl OrbitApp {
             let events = Arc::clone(&self.approvals.events);
             let wake = self.make_pty_waker();
             let requests = self.request_undo.link();
-            self.approvals.server = HookServer::start(Arc::new(move |event| {
+            let on_event = Arc::new(move |event| {
                 // O agente só segue depois da resposta: dá tempo de guardar os arquivos.
                 if let HookEvent::Prompt { session, text } = &event {
                     requests.begin_and_wait(*session, text);
@@ -234,9 +234,10 @@ impl OrbitApp {
                     events.push(event);
                 }
                 wake();
-            }))
-            .map_err(|err| eprintln!("orbit: agent hooks: {err}"))
-            .ok();
+            });
+            self.approvals.server = HookServer::start_with(on_event, Some(self.splits.gate()))
+                .map_err(|err| eprintln!("orbit: agent hooks: {err}"))
+                .ok();
         }
         self.approvals.server.as_ref()
     }
@@ -321,6 +322,10 @@ impl OrbitApp {
         match event {
             HookEvent::Conversation { session, id } => {
                 self.note_conversation(session, Some(id), None);
+                None
+            }
+            HookEvent::Taken { session, text } => {
+                self.split_taken(session, text);
                 None
             }
             HookEvent::Prompt { session, text } => {
@@ -433,7 +438,12 @@ impl OrbitApp {
         self.api_publish_agent(session);
     }
 
-    fn notify_agent_wait(&mut self, session: SessionId, reason: WaitReason, detail: Option<&str>) {
+    pub(super) fn notify_agent_wait(
+        &mut self,
+        session: SessionId,
+        reason: WaitReason,
+        detail: Option<&str>,
+    ) {
         let enabled = self.config.notify_agent_events && !self.session_in_view(session);
         let title = self.session_tab_title(session);
         let body = match detail {

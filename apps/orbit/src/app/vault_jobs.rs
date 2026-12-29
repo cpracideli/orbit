@@ -72,6 +72,8 @@ impl PromptAction {
 struct FlowStart {
     seq: u64,
     task: String,
+    /// A request sent to an agent, being split.
+    auto: bool,
 }
 
 #[derive(Default)]
@@ -422,8 +424,11 @@ impl OrbitApp {
         mut target: RunTarget,
     ) -> bool {
         let providers = orchestrator_providers(&self.detected_agents);
-        let provider =
-            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref());
+        let saved = self.config.orchestrator_provider.as_deref();
+        let provider = match &target.auto {
+            Some(auto) => split_provider(&providers, auto),
+            None => resolve_active_provider(&providers, saved),
+        };
         if RunnerConfig::resolve(provider, target.cwd.clone()).is_none() {
             return false;
         }
@@ -442,6 +447,7 @@ impl OrbitApp {
         self.vault_jobs.flow = Some(FlowStart {
             seq,
             task: task.clone(),
+            auto: target.auto.is_some(),
         });
         let mut resolved = target.clone();
         self.vault_jobs.tasks.push(Task::perform(
@@ -475,6 +481,11 @@ impl OrbitApp {
         self.vault_jobs.flow.is_some()
     }
 
+    /// Drop the start of a split that is still reading notes.
+    pub(super) fn cancel_split_start(&mut self) {
+        self.vault_jobs.flow.take_if(|start| start.auto);
+    }
+
     /// Vault content and notes for a run a paired device starts. The device waits for the run id,
     /// so unlike [`Self::dispatch_orchestrator_run`] this reads on the calling thread. The project
     /// file is read here when it was not yet, so that its links always apply.
@@ -501,6 +512,15 @@ impl OrbitApp {
         let Some(start) = self.vault_jobs.flow.take_if(|f| f.seq == seq) else {
             return;
         };
+        if target.auto.is_some() {
+            // Whoever sent it waits in the tab of the agent, not in the queue of the Orchestrator.
+            if self.orchestrator.is_active()
+                || !self.start_orchestrator_run_with_context(start.task, None, target, context)
+            {
+                self.give_split_back();
+            }
+            return;
+        }
         if self.orchestrator.is_active() {
             self.orchestrator.enqueue(&start.task, target);
             return;
@@ -515,7 +535,10 @@ impl OrbitApp {
     pub(super) fn stop_orchestrator(&mut self) -> bool {
         if let Some(start) = self.vault_jobs.flow.take() {
             self.orchestrator.queued.clear();
-            self.restore_flow_input(start.task);
+            // A split keeps its text in the tab of the agent.
+            if !start.auto {
+                self.restore_flow_input(start.task);
+            }
             return true;
         }
         let active = self.orchestrator.is_active();

@@ -337,6 +337,25 @@ impl ComposerState {
         }
     }
 
+    /// A mensagem como texto, para quem cuida dela no lugar do agente, se `wants` a quiser. Um
+    /// comando `!` e uma mensagem que leva a saída de um seguem o caminho normal.
+    pub fn take_message(
+        &mut self,
+        wants: impl FnOnce(SessionId, &str) -> bool,
+    ) -> Option<(SessionId, String)> {
+        let session = self.open?;
+        let text = trim_text(&self.content.text());
+        let ComposerInput::Message(message) = bang_command::parse_composer_input(&text) else {
+            return None;
+        };
+        if self.local_runs.contains_key(&session) || !wants(session, &message) {
+            return None;
+        }
+        self.clear_draft(session);
+        self.open = None;
+        Some((session, message))
+    }
+
     /// Comandos `!` pendentes de `session` (rodando ou aguardando a proxima mensagem).
     pub fn local_runs(&self, session: SessionId) -> &[LocalRun] {
         self.local_runs.get(&session).map_or(&[], Vec::as_slice)
