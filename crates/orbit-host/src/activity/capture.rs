@@ -1,6 +1,7 @@
 //! The recorder thread: git and diff measurements, and the file on disk.
 
 use super::*;
+use orbit_core::activity_metrics::{PathKey, HUGE_FILE_LINES};
 
 /// Modification time and size, to notice writes by another process.
 type Stamp = (SystemTime, u64);
@@ -162,6 +163,18 @@ impl Worker {
                 };
                 self.cumulative(&id, &cwd, total, day, today)
             }
+            ActivityFact::FlowNode {
+                run,
+                node,
+                root,
+                files,
+            } => self.flow_node(&format!("flow:{run}:{node}"), &root, files, day, today),
+            ActivityFact::FlowUsage {
+                run,
+                cwd,
+                tokens,
+                cost_micros,
+            } => self.flow_usage(&run, &cwd, tokens, cost_micros, day, today),
             ActivityFact::AgentDelta {
                 session,
                 root,
@@ -256,6 +269,57 @@ impl Worker {
         entry.stats.turns = 1;
         let id = format!("agent:{session}:{day}:{}", self.writer);
         self.store.record(&id, entry, WriteMode::Add, today)
+    }
+
+    fn flow_node(
+        &mut self,
+        source: &str,
+        root: &Path,
+        changes: Vec<FileStat>,
+        day: NaiveDate,
+        today: NaiveDate,
+    ) -> bool {
+        let Some(project) = repository(root) else {
+            return false;
+        };
+        let mut files: Vec<CommittedFile> = changes
+            .into_iter()
+            .map(|change| CommittedFile {
+                added: change.additions.into(),
+                removed: change.deletions.into(),
+                path: change.path,
+                ..CommittedFile::default()
+            })
+            .collect();
+        mark_generated(&project.root, &mut files);
+        let mut entry = self.entry(&project, day);
+        entry.stats.commits = 1;
+        entry.stats.flow_nodes = 1;
+        for file in &files {
+            entry.touch(PathKey::new(&file.path));
+            let huge = file.added.saturating_add(file.removed) > HUGE_FILE_LINES;
+            entry.count_lines(file.added, file.removed, file.generated || huge);
+        }
+        self.store.record(source, entry, WriteMode::Replace, today)
+    }
+
+    fn flow_usage(
+        &mut self,
+        run: &str,
+        cwd: &Path,
+        tokens: u64,
+        cost_micros: u64,
+        day: NaiveDate,
+        today: NaiveDate,
+    ) -> bool {
+        let Some(project) = repository(cwd).or_else(|| folder_project(cwd)) else {
+            return false;
+        };
+        let mut entry = self.entry(&project, day);
+        entry.stats.tokens = tokens;
+        entry.stats.cost_micros = cost_micros;
+        let source = format!("flowuse:{run}:{day}:{}", self.writer);
+        self.store.record(&source, entry, WriteMode::Add, today)
     }
 
     fn conversation(

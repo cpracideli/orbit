@@ -461,3 +461,31 @@ fn transcripts_are_absolute_and_running_totals_count_only_increases() {
     let tokens: u64 = store.days().values().map(|stats| stats.tokens).sum();
     assert_eq!(tokens, 180);
 }
+
+#[test]
+fn a_flow_rerun_replaces_its_node_and_usage_adds_up() {
+    let lab = Lab::new();
+    let recorder = lab.recorder();
+    for additions in [3, 5] {
+        recorder.record(ActivityFact::FlowNode {
+            run: "run".to_string(),
+            node: "n1".to_string(),
+            root: lab.repo.clone(),
+            files: vec![orbit_core::orchestrator_outcome::FileStat {
+                path: "a.txt".to_string(),
+                additions,
+                deletions: 0,
+            }],
+        });
+        recorder.record(ActivityFact::FlowUsage {
+            run: "run".to_string(),
+            cwd: lab.repo.clone(),
+            tokens: 10,
+            cost_micros: 1,
+        });
+    }
+    let store = recorder.snapshot().unwrap();
+    let stats = on(&store, today());
+    assert_eq!((stats.commits, stats.added, stats.files), (1, 5, 1));
+    assert_eq!(store.days().values().map(|s| s.tokens).sum::<u64>(), 20);
+}

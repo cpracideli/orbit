@@ -2322,6 +2322,7 @@ impl OrbitApp {
         };
         app.git.activity = app.activity.handle();
         app.git_view.activity = app.activity.handle();
+        app.orchestrator.activity = app.activity.handle();
         let projects: Vec<WorkspaceId> = app.workspaces.iter().map(|w| w.id).collect();
         app.queue.list =
             orbit_core::agent_queue::AgentQueue::load(app.storage.config_dir(), &projects);

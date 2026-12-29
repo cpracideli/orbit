@@ -20,6 +20,7 @@ use orbit_core::activity_metrics::{
     ProjectKey, SourceEntry, WriteMode,
 };
 use orbit_core::git::git_command;
+use orbit_core::orchestrator_outcome::FileStat;
 use orbit_core::request_undo::FileChange;
 use orbit_core::SessionId;
 
@@ -48,6 +49,20 @@ pub enum ActivityFact {
     /// Running totals of an agent that does not date its usage: only increases count.
     Cumulative {
         id: String,
+        cwd: PathBuf,
+        tokens: u64,
+        cost_micros: u64,
+    },
+    /// A Flow node committed. `files` is measured from the run's base, so a rerun replaces.
+    FlowNode {
+        run: String,
+        node: String,
+        root: PathBuf,
+        files: Vec<FileStat>,
+    },
+    /// Tokens one call of a Flow run just spent.
+    FlowUsage {
+        run: String,
         cwd: PathBuf,
         tokens: u64,
         cost_micros: u64,
