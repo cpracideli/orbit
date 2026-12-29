@@ -9,9 +9,9 @@ const TEXT: f32 = theme::type_scale::META;
 const EDGE: f32 = 12.0;
 const GAP: f32 = 6.0;
 // Fixed widths for the right-hand pills, so each popover can be anchored without measuring.
-const AGENTS_WIDTH: f32 = 128.0;
-const AI_WIDTH: f32 = 168.0;
-const SYSTEM_WIDTH: f32 = 96.0;
+const AGENTS_WIDTH: f32 = 112.0;
+const AI_WIDTH: f32 = 160.0;
+const SYSTEM_WIDTH: f32 = 80.0;
 const POPOVER_WIDTH: f32 = 280.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +62,13 @@ impl OrbitApp {
             content = content.push(icon);
         }
         content = content.push(self.strip_text(label, tokens.text_muted));
-        button(container(content).clip(true))
+        // Fixed-width pills center their content; the Project pill hugs it.
+        let content = container(content).clip(true);
+        let content = match width {
+            Length::Fixed(_) => content.center_x(Length::Fill),
+            _ => content,
+        };
+        button(content)
             .width(width)
             .padding([3, 8])
             .style(move |theme: &Theme, status| {
@@ -93,7 +99,7 @@ impl OrbitApp {
             Some(branch) => format!(
                 "{} · {}",
                 truncate_single_line(name, 20),
-                truncate_single_line(branch, 24)
+                truncate_single_line(branch, 32)
             ),
             None => truncate_single_line(name, 32),
         };
