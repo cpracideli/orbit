@@ -416,6 +416,9 @@ impl OrbitApp {
                 {
                     list = list.push(container(item).padding([0, 2]));
                 }
+                if let Some(label) = self.semantic_saving_label() {
+                    list = list.push(self.popover_row(icon(Icon::Zap), label, muted, None));
+                }
                 let agent_tab = self
                     .active_session_id()
                     .and_then(|sid| self.session_ref(sid))

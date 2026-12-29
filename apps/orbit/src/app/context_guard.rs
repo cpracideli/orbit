@@ -10,6 +10,8 @@ use orbit_core::agent_conversations::{self, Sources};
 use orbit_core::agent_costs::CacheState;
 use orbit_core::agent_usage::ContextUse;
 use orbit_core::context_guard::{continue_prompt, screen_excerpt, Handover};
+use orbit_core::semantic_context::PREPARE_DEADLINE;
+use orbit_host::flow_runner::SemanticSetup;
 use orbit_host::queue::Hold;
 
 /// Handover copies older than this are deleted when a new one is written.
@@ -133,6 +135,8 @@ struct Gather {
     screen: Option<String>,
     config_dir: PathBuf,
     start: CleanStart,
+    /// Adds the signatures of the files touched, so the clean session need not read them whole.
+    semantic: Option<SemanticSetup>,
 }
 
 impl Gather {
@@ -169,6 +173,18 @@ impl Gather {
         let copy = save_copy(&self.config_dir, start.from, &text);
         let copy = copy.as_ref().map(|path| path.display().to_string());
         start.prompt = continue_prompt(&text, copy.as_deref());
+        let described = self.semantic.and_then(|semantic| {
+            semantic.engine.describe_files(
+                &start.cwd,
+                &handover.files,
+                semantic.diagnostics,
+                PREPARE_DEADLINE,
+            )
+        });
+        if let Some(described) = described {
+            start.prompt.push_str("\n\n");
+            start.prompt.push_str(&described);
+        }
         start
     }
 }
@@ -311,6 +327,7 @@ impl OrbitApp {
                 .map(|t| t.emulator().unwrapped_text()),
             config_dir: self.storage.config_dir().to_path_buf(),
             start,
+            semantic: self.semantic_setup(),
         };
         if !self.context_guard.preparing.insert(sid) {
             return Task::none();
@@ -559,6 +576,7 @@ mod tests {
                     topic: Some("Port the parser".into()),
                     prompt: String::new(),
                 },
+                semantic: None,
             }
             .run();
             let copy = config_dir.join("handovers").join(format!("{from}.md"));

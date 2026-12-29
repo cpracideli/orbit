@@ -295,8 +295,8 @@ impl<'a> Source<'a> {
                     });
                 }
             }
-            for at in start..end {
-                match self.code[at] {
+            for (at, byte) in self.code.iter().enumerate().take(end).skip(start) {
+                match byte {
                     b'{' => open.push(groups.get(&at).copied().unwrap_or(false)),
                     b'}' => {
                         open.pop();

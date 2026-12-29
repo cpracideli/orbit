@@ -145,15 +145,24 @@ pub struct SemanticEngine {
     inner: Arc<Inner>,
 }
 
+impl std::fmt::Debug for SemanticEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SemanticEngine")
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     /// Folder of each running language server.
     servers: Mutex<Vec<(PathBuf, LspQuery)>>,
     files: Mutex<HashMap<PathBuf, Cached>>,
-    answers: Mutex<HashMap<(PathBuf, u64, String), (Instant, Vec<String>)>>,
+    answers: Mutex<HashMap<Question, (Instant, Vec<String>)>>,
     /// What each conversation got: file version and which part of it.
     sent: Mutex<HashMap<(String, PathBuf, u64, String), Instant>>,
 }
+
+/// File, version of it and what was asked.
+type Question = (PathBuf, u64, String);
 
 /// Modification time and size.
 type Stamp = (SystemTime, u64);
@@ -749,7 +758,7 @@ impl SemanticEngine {
                         .find(|line| source.column_of(*line, name).is_some())?;
                     let column = source.column_of(line, name)?;
                     let found = document.definition(line - 1, column, clock.left(LSP_CALL))?;
-                    let path = place.from_server(&found.path)?;
+                    let path = place.reported(&found.path)?;
                     // Only its text is needed: no new question to the server.
                     let (view, _) = self.load(place, &path, &Clock(Instant::now()))?;
                     let signature = view.source().signature_at(found.line + 1);
@@ -778,7 +787,7 @@ impl SemanticEngine {
                     found
                         .iter()
                         .filter_map(|l| {
-                            let path = place.from_server(&l.path)?;
+                            let path = place.reported(&l.path)?;
                             Some(format!("{}:{}", place.show(&path), l.line + 1))
                         })
                         .collect::<Vec<_>>(),
@@ -909,7 +918,7 @@ impl Place {
     }
 
     /// A path answered by a language server, in the folder of the agent.
-    fn from_server(&self, path: &Path) -> Option<PathBuf> {
+    fn reported(&self, path: &Path) -> Option<PathBuf> {
         let path = canonical(path);
         let here = match self.project.as_ref().map(|p| path.strip_prefix(p)) {
             Some(Ok(relative)) => self.folder.join(relative),
