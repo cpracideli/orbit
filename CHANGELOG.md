@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Notes save themselves** about a second after you stop writing, and when you leave the note, the window or the app. If Obsidian, Git or an agent changes the open note, Orbit shows the change, joins it with yours when they are in different lines, and asks which one to keep when they are not.
 
 ### Changed
+
+- Refined Flow graph canvas: a soft dot grid with faint orbital arcs, neutral cards with a state accent bar on the left, a typed border only on the selected card, a calmer running aura and thinner edges with a travelling dot on running steps.
 - Desktop v3 primary rail: Flow, Terminal, Files, Git and Activity, with Settings at the bottom. Notes, the browser and Remote access moved to the command palette; each one appears in the rail while active, and can be pinned with a right-click or the "Pin or unpin" palette commands.
 - Desktop v3 status strip: four calm pills (Project, Agents, AI, System) with popovers that close on Esc or an outside click. Dictation, broadcast and focus mode indicators stay visible while active. With only queued work, the Agents pill shows a hollow ring and the queued count.
 - **Vault links in the notes tree**: a linked item now shows an icon with its state in a tooltip, and the link, link in repo and unlink actions appear as icons while the pointer is over the row.
