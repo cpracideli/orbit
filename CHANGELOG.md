@@ -14,18 +14,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Picture of each agent**: replace the official mark of an agent with a planet, a ball or a picture of yours in the tabs, cards and lists of the desktop app. The phone app keeps the official marks.
 - **Notes edited already formatted**: a vault note no longer has separate edit and view modes. You write in the formatted text, as in Obsidian's live preview, and the Markdown marks show only where the cursor is. Headings, lists, tasks you can check with a click, quotes, callouts, tables, code blocks, properties, tags and links are drawn in place. `Enter` continues a list, `Tab` indents it, and a link to `[[note#section]]` goes to the section.
 - **Notes save themselves** about a second after you stop writing, and when you leave the note, the window or the app. If Obsidian, Git or an agent changes the open note, Orbit shows the change, joins it with yours when they are in different lines, and asks which one to keep when they are not.
-- **Desktop Activity export and clear**: the Activity tab can export the recorded history as CSV (one row per day and workspace) or JSON, and **Clear activity** erases it after a confirmation.
-- **Orbit Aurora theme**: a new built-in dark theme with indigo surfaces and a violet accent, available in Settings next to Obsidian and Paper. Existing theme folders are not rewritten to add it.
 
 ### Changed
-- **Desktop shell refresh**: the workspace is now a floating canvas with a thin outline and a small gap above and below it, and tabs are borderless pills without the accent line.
-- **Orbit Dark is now Orbit Obsidian and Orbit Light is now Orbit Paper**, with new palettes whose text, accent and status colors meet WCAG AA. Saved selections keep working; theme files you edited are kept as they are, and untouched ones are upgraded.
 - **Vault links in the notes tree**: a linked item now shows an icon with its state in a tooltip, and the link, link in repo and unlink actions appear as icons while the pointer is over the row.
 
 ### Fixed
 - Saving a note keeps its line endings and file permissions.
 - The notes tree shows the names of folders and notes again. Since 0.111.0 the link buttons of each row took all the space of the sidebar, and the header lost its last button.
 - With the vertical tab bar on, screens that adapt to the width of the main pane no longer count the tab column as free space.
+
+## [0.114.0] - 2026-12-29
+
+### Added
+- **Desktop Activity export and clear**: the Activity tab can export the recorded history as CSV (one row per day and workspace) or JSON, and **Clear activity** erases it after a confirmation.
+- **Orbit Aurora theme**: a new built-in dark theme with indigo surfaces and a violet accent, available in Settings next to Obsidian and Paper. Existing theme folders are not rewritten to add it.
+
+### Changed
+- **Desktop shell refresh**: the workspace is now a floating canvas with a thin outline and a small gap above and below it, and tabs are borderless pills without the accent line.
+- **Orbit Dark is now Orbit Obsidian and Orbit Light is now Orbit Paper**, with new palettes whose text, accent and status colors meet WCAG AA. Saved selections keep working; theme files you edited are kept as they are, and untouched ones are upgraded.
 
 ## [0.113.0] - 2026-12-29
 
