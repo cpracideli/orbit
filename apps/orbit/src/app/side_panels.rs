@@ -123,7 +123,10 @@ impl OrbitApp {
     pub(super) fn side_layout(&self) -> SideLayout {
         let focus = self.focus_mode.is_on();
         let mut content = self.window_size.width - theme::dim::PANEL_MARGIN_RIGHT;
-        if !focus {
+        if focus {
+            // The rail is replaced by the same margin the canvas has on the right.
+            content -= theme::dim::PANEL_MARGIN_RIGHT;
+        } else {
             content -= ACTIVITY_BAR_WIDTH;
             if self.config.vertical_tabs {
                 content -= super::vertical_tabs::VERTICAL_TABS_WIDTH + DIVIDER;

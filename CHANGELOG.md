@@ -13,8 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Customize the Orbit map**: agents can be a ball, a planet or the picture of their provider, and each project gets its own planet, with nine ready-made textures (bands, rings, storm, ocean, craters, dunes, ice, volcano and smooth), eleven colors or a picture of yours. **Customize**, at the top of the map, shows every choice live; the same options are in *Settings > Appearance*.
 - **Picture of each agent**: replace the official mark of an agent with a planet, a ball or a picture of yours in the tabs, cards and lists of the desktop app. The phone app keeps the official marks.
 - **Desktop Activity export and clear**: the Activity tab can export the recorded history as CSV (one row per day and workspace) or JSON, and **Clear activity** erases it after a confirmation.
+- **Orbit Aurora theme**: a new built-in dark theme with indigo surfaces and a violet accent, available in Settings next to Obsidian and Paper. Existing theme folders are not rewritten to add it.
 
 ### Changed
+- **Desktop shell refresh**: the workspace is now a floating canvas with a thin outline and a small gap above and below it, and tabs are borderless pills without the accent line.
+- **Orbit Dark is now Orbit Obsidian and Orbit Light is now Orbit Paper**, with new palettes whose text, accent and status colors meet WCAG AA. Saved selections keep working; theme files you edited are kept as they are, and untouched ones are upgraded.
 - **Vault links in the notes tree**: a linked item now shows an icon with its state in a tooltip, and the link, link in repo and unlink actions appear as icons while the pointer is over the row.
 
 ### Fixed
