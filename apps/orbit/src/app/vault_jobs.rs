@@ -14,6 +14,7 @@ use orbit_core::{
     SessionId, VaultAccess, VaultScope, Workspace, WorkspaceId,
 };
 
+use super::auto_tasks::split_provider;
 use super::{Message, OrbitApp, WorkspaceLinks};
 use crate::git_panel::run_blocking;
 use crate::orchestrator_ui::{truncate_chars, RunTarget, RunnerConfig};
