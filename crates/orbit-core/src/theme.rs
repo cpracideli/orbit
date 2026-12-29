@@ -1715,8 +1715,8 @@ pub const ACCENT_PRESETS: [AccentPreset; 6] = [
     AccentPreset {
         id: "indigo",
         label: "Índigo",
-        dark: HexColor::rgb(0x7B, 0x93, 0xFF),
-        light: HexColor::rgb(0x45, 0x60, 0xE6),
+        dark: HexColor::rgb(0x8B, 0x9D, 0xFF),
+        light: HexColor::rgb(0x3D, 0x55, 0xCC),
     },
     AccentPreset {
         id: "teal",
@@ -1752,6 +1752,11 @@ pub const ACCENT_PRESETS: [AccentPreset; 6] = [
 
 /// Find an accent preset by ID (case-insensitive) or by its dark/light hex value.
 pub fn accent_preset(raw: &str) -> Option<&'static AccentPreset> {
+    // Indigo hex values used before the Obsidian and Paper palettes, still in saved configs.
+    let raw = match raw.trim().to_ascii_lowercase().as_str() {
+        "#7b93ff" | "#4560e6" => "indigo",
+        _ => raw,
+    };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -2626,10 +2631,16 @@ bright_white = "#ffffff"
     #[test]
     fn accent_presets_resolve_per_appearance_and_custom_hex() {
         assert_eq!(ACCENT_PRESETS.len(), 6);
-        assert_eq!(ACCENT_PRESETS[0].dark.to_hex(), "#7b93ff");
+        assert_eq!(ACCENT_PRESETS[0].dark.to_hex(), "#8b9dff");
         assert_eq!(resolve_accent("teal", false).unwrap().to_hex(), "#5eb1a6");
         assert_eq!(resolve_accent("TEAL", true).unwrap().to_hex(), "#2e8478");
-        assert_eq!(resolve_accent("#7B93FF", true).unwrap().to_hex(), "#4560e6");
+        assert_eq!(resolve_accent("#8B9DFF", true).unwrap().to_hex(), "#3d55cc");
+        // Pre-v3 indigo hex values keep selecting the preset.
+        assert_eq!(resolve_accent("#7B93FF", true).unwrap().to_hex(), "#3d55cc");
+        assert_eq!(
+            resolve_accent("#4560e6", false).unwrap().to_hex(),
+            "#8b9dff"
+        );
         assert_eq!(resolve_accent("#123456", true).unwrap().to_hex(), "#123456");
         assert!(resolve_accent("nope", false).is_none());
         assert_eq!(accent_preset("#c58af9").unwrap().id, "violet");
