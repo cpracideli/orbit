@@ -199,18 +199,18 @@ impl<Message> Overlay<Message, Theme, Renderer> for BlockMenuOverlay<'_, Message
                     keyboard::Key::Named(Named::ArrowDown) => menu.step(true),
                     keyboard::Key::Named(Named::ArrowUp) => menu.step(false),
                     keyboard::Key::Named(Named::Escape) => self.close(shell),
-                    keyboard::Key::Named(Named::Enter) if menu.highlighted.is_some() => {
-                        let row = menu.highlighted.unwrap_or_default();
-                        self.choose(row, shell);
+                    keyboard::Key::Named(Named::Enter) => {
+                        if let Some(row) = menu.highlighted {
+                            self.choose(row, shell);
+                        } else {
+                            self.close(shell);
+                        }
                     }
                     keyboard::Key::Named(
                         Named::Shift | Named::Control | Named::Alt | Named::Super,
                     ) => return event::Status::Ignored,
-                    // Any other key goes on to the terminal, as if there were no menu.
-                    _ => {
-                        self.close(shell);
-                        return event::Status::Ignored;
-                    }
+                    // Dismiss on any other key without leaking the keystroke to the PTY.
+                    _ => self.close(shell),
                 }
                 event::Status::Captured
             }
@@ -484,11 +484,20 @@ mod tests {
         assert!(harness.menu.is_none());
         assert_eq!(harness.chosen(), None);
 
-        // Other keys close the menu and still reach the terminal.
+        // Enter without a highlighted row closes the menu without leaking to the PTY.
+        let mut harness = Harness::new();
+        assert_eq!(
+            harness.send(press(Named::Enter), away),
+            event::Status::Captured
+        );
+        assert!(harness.menu.is_none());
+        assert_eq!(harness.chosen(), None);
+
+        // Other keys close the menu and are captured so they never leak to the PTY.
         let mut harness = Harness::new();
         assert_eq!(
             harness.send(press(Named::Tab), away),
-            event::Status::Ignored
+            event::Status::Captured
         );
         assert!(harness.menu.is_none());
     }
