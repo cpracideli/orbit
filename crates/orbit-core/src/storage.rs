@@ -286,6 +286,9 @@ pub struct AppConfig {
     /// Local API and MCP for programs outside Orbit. Off until the user turns it on.
     #[serde(default, skip_serializing_if = "ApiAccess::is_default")]
     pub api_access: ApiAccess,
+    /// Secondary destinations the user pinned to the primary rail.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<RailItem>,
 }
 
 impl AppConfig {
@@ -304,6 +307,20 @@ impl AppConfig {
         self.lsp_trusted_folders.push(root);
         true
     }
+}
+
+/// Secondary destination of the primary rail. It normally lives in the command palette,
+/// shows up in the rail while active and stays there when pinned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RailItem {
+    Notes,
+    Browser,
+    Remote,
+}
+
+impl RailItem {
+    pub const ALL: [Self; 3] = [Self::Notes, Self::Browser, Self::Remote];
 }
 
 /// Quais painéis menos usados aparecem (Configurações > Aparência > Painéis).
@@ -622,6 +639,7 @@ impl Default for AppConfig {
             panels: PanelVisibility::default(),
             lsp_trusted_folders: Vec::new(),
             api_access: ApiAccess::default(),
+            pinned: Vec::new(),
         }
     }
 }
@@ -1496,6 +1514,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn configs_without_pinned_rail_items_still_load() {
+        let old: AppConfig = toml::from_str("font_size = 15.0\n").unwrap();
+        assert!(old.pinned.is_empty());
+        assert_eq!(old.font_size, 15.0);
+        assert!(!toml::to_string(&old).unwrap().contains("pinned"));
+
+        let pinned: AppConfig = toml::from_str("pinned = [\"notes\", \"remote\"]\n").unwrap();
+        assert_eq!(pinned.pinned, vec![RailItem::Notes, RailItem::Remote]);
+    }
+
+    #[test]
     fn lsp_trust_covers_the_folder_and_its_subfolders_only() {
         let mut cfg = AppConfig::default();
         let root = PathBuf::from("/home/caio/orbit");
@@ -1981,6 +2010,7 @@ host = "-oProxyCommand=x"
         let store = OrbitStorage::new(&dir);
 
         let cfg = AppConfig {
+            pinned: Vec::new(),
             font_family: "Fira Code".to_string(),
             font_size: 16.0,
             theme: ThemeSelection::new("nordic-frost"),
@@ -2104,6 +2134,7 @@ host = "-oProxyCommand=x"
 
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
+            pinned: Vec::new(),
             font_family: "   ".to_string(),
             font_size: 4.0,
             theme: ThemeSelection::new("   "),
