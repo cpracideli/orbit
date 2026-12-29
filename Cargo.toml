@@ -9,6 +9,7 @@ members = [
     "crates/orbit-relay",
     "crates/orbit-api",
     "crates/orbit-update",
+    "crates/orbit-plugins",
     "apps/orbit",
     "apps/orbit-server",
 ]
