@@ -1019,6 +1019,43 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         });
         perf::record_frame(rebuilt);
 
+        let action_bar_overlay = effective_blocks
+            .then(|| {
+                let target = bar_target_block(
+                    self.session,
+                    hover.block,
+                    appearance.always_show_block_actions,
+                )?;
+                let row_layout = BlockRowLayout::for_session(self.session, &appearance);
+                let visible = visible_blocks(self.session, &row_layout)
+                    .into_iter()
+                    .find(|visible| visible.block.id == target)?;
+                let actions = block_actions(visible.block.status);
+                let bar = action_bar_rect(
+                    bounds.width,
+                    visible.y_top,
+                    appearance.cell_height,
+                    actions.len(),
+                );
+                if bar.x <= TERMINAL_LEFT_PADDING + 80.0 {
+                    return None;
+                }
+                let hovered = hover.block.and(hover.action);
+                let card = row_layout.card_bottom(target).is_some();
+                let mut frame = Frame::new(renderer, bounds.size());
+                draw_action_bar(
+                    &mut frame,
+                    bar,
+                    actions,
+                    appearance,
+                    hovered,
+                    hover.menu_open,
+                    card,
+                );
+                Some(frame.into_geometry())
+            })
+            .flatten();
+
         let hyperlink_overlay = state.hovered_hyperlink.as_ref().map(|link| {
             let mut frame = Frame::new(renderer, bounds.size());
             let row_layout = if effective_blocks {
@@ -1033,10 +1070,15 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalWidget<'_, Message> {
         renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
             renderer.draw_geometry(geometry);
         });
-        // Camada própria: o texto do terminal não pode vazar por cima da dica.
-        // A camada existe sempre (vazia sem hover) para o número de camadas não
-        // mudar entre quadros, o que confunde o cálculo de dano do tiny-skia.
+        // Separate layer above terminal text so the floating action bar and hyperlink
+        // tooltips are never overpainted by terminal glyphs. The layer is always emitted
+        // (even when empty) so the layer count stays constant for tiny-skia damage tracking.
         renderer.with_layer(bounds, |renderer| {
+            if let Some(overlay) = action_bar_overlay {
+                renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
+                    renderer.draw_geometry(overlay);
+                });
+            }
             if let Some(overlay) = hyperlink_overlay {
                 renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
                     renderer.draw_geometry(overlay);
@@ -2926,17 +2968,8 @@ fn draw_block_overlay(
                 actions.len(),
             );
             if bar.x > TERMINAL_LEFT_PADDING + 80.0 {
-                let hovered = hover.block.and(hover.action);
-                let card = row_layout.card_bottom(block.id).is_some();
-                draw_action_bar(
-                    frame,
-                    bar,
-                    actions,
-                    appearance,
-                    hovered,
-                    hover.menu_open,
-                    card,
-                );
+                // Drawn in the dedicated overlay layer in `TerminalWidget::draw` so terminal
+                // text never paints over the bar on narrow panes.
                 continue;
             }
         }
