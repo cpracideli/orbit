@@ -747,4 +747,46 @@ mod tests {
         assert!(import_picture(&dir.join("text.png"), &dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn choices_show_are_saved_and_leave_no_file_behind() {
+        let dir = std::env::temp_dir().join(format!("orbit-look-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = OrbitStorage::new(dir.join("config"));
+        let (mut app, _startup) = OrbitApp::with_storage(storage.clone());
+        let project = Subject::Project(app.workspaces[0].id);
+        let agent = Subject::Agent(AgentKind::Claude);
+
+        // A texture picked while it would not show brings the planets back.
+        let _ = app.handle_look(Msg::Projects(ProjectShape::Ball));
+        let _ = app.handle_look(Msg::Texture(project, PlanetTexture::Ocean));
+        assert_eq!(app.config.look.projects, ProjectShape::Planet);
+        let _ = app.handle_look(Msg::Texture(agent, PlanetTexture::Ice));
+        assert_eq!(app.config.look.agents, AgentShape::Planet);
+
+        let photo = dir.join("photo.png");
+        image::RgbImage::from_pixel(40, 40, image::Rgb([10, 120, 200]))
+            .save(&photo)
+            .unwrap();
+        let files = || std::fs::read_dir(app_dir(&dir)).map_or(0, |d| d.count());
+        for subject in [project, project, agent] {
+            let picture = import_picture(&photo, &app.look_dir()).unwrap();
+            let _ = app.handle_look(Msg::ImageReady(subject, Ok(picture)));
+        }
+        // The first picture of the project was replaced.
+        assert_eq!(files(), 2);
+        let saved = storage.load_config().look;
+        assert_eq!(saved, app.config.look);
+        assert_eq!(saved.images().count(), 2);
+
+        let _ = app.handle_look(Msg::Reset(project));
+        assert_eq!(files(), 1);
+        app.drop_look_pictures();
+        assert_eq!(files(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn app_dir(root: &Path) -> PathBuf {
+        root.join("config").join(DIR)
+    }
 }
