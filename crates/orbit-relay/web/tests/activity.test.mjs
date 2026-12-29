@@ -239,4 +239,70 @@ test("renderActivityView handles unsupported, guest, loading, empty, and populat
   assert.match(linesHtml, /act-plot-split/);
   assert.match(linesHtml, /act-split-pos/);
   assert.match(linesHtml, /act-split-neg/);
+  // Edge X-axis labels flush left/right on both normal and split bar plots.
+  assert.match(populated, /style="left:0;transform:none"/);
+  assert.match(populated, /style="right:0;transform:none"/);
+  assert.match(linesHtml, /style="left:0;transform:none"/);
+  assert.match(linesHtml, /style="right:0;transform:none"/);
+});
+
+test("switching metric or project never renders previous data under the new label (loading, offline, error)", () => {
+  const ctrl = new ActivityController();
+  const sent = [];
+  const send = (msg) => sent.push(msg);
+  const viewOpts = { capable: true, readOnly: false, escapeHtml, icon, lang: "en" };
+
+  // Load initial contributions data (all projects).
+  ctrl.request({ connected: true, capable: true, send });
+  ctrl.onResult(sampleReply({ metric: "contributions", project: null, days: 30 }));
+  assert.equal(ctrl.hasMatchingData(), true);
+
+  // 1) Switch metric to cost while online -> waiting for reply (loading state, no stale KPIs/cost format).
+  ctrl.setMetric("cost", { connected: true, capable: true, send });
+  assert.equal(ctrl.loading, true);
+  assert.equal(ctrl.hasMatchingData(), false);
+  const loadingCost = renderActivityView(ctrl, { ...viewOpts, connected: true });
+  assert.match(loadingCost, /act-state/);
+  assert.match(loadingCost, /data-act-metric="cost" aria-pressed="true"/);
+  assert.doesNotMatch(loadingCost, /act-kpis/);
+  assert.doesNotMatch(loadingCost, /<\$0\.01/);
+
+  // 2) Error arrives for the cost request -> error shown, still no stale contributions rendered as cost.
+  ctrl.onError({ code: "internal", message: "Host busy" });
+  assert.equal(ctrl.loading, false);
+  assert.equal(ctrl.hasMatchingData(), false);
+  const erroredCost = renderActivityView(ctrl, { ...viewOpts, connected: true });
+  assert.match(erroredCost, /Host busy/);
+  assert.doesNotMatch(erroredCost, /act-kpis/);
+  assert.doesNotMatch(erroredCost, /<\$0\.01/);
+
+  // 3) Switch metric to tokens while offline -> offline notice shown, no stale numbers as tokens.
+  ctrl.setMetric("tokens", { connected: false, capable: true, send });
+  assert.equal(ctrl.loading, false);
+  assert.equal(ctrl.hasMatchingData(), false);
+  const offlineTokens = renderActivityView(ctrl, { ...viewOpts, connected: false });
+  assert.match(offlineTokens, /act-state/);
+  assert.doesNotMatch(offlineTokens, /act-kpis/);
+
+  // Switching back to the already-loaded metric while offline restores matching data cleanly.
+  ctrl.setMetric("contributions", { connected: false, capable: true, send });
+  assert.equal(ctrl.hasMatchingData(), true);
+  const restored = renderActivityView(ctrl, { ...viewOpts, connected: false });
+  assert.match(restored, /act-kpis/);
+
+  // 4) Switch project while online -> waiting for reply, no old project data shown under new project name.
+  ctrl.setProject("p1", { connected: true, capable: true, send });
+  assert.equal(ctrl.loading, true);
+  assert.equal(ctrl.hasMatchingData(), false);
+  const loadingProject = renderActivityView(ctrl, { ...viewOpts, connected: true });
+  assert.match(loadingProject, /act-state/);
+  assert.match(loadingProject, /act-wsbtn-name">orbit</);
+  assert.doesNotMatch(loadingProject, /act-kpis/);
+
+  // Project switch while offline also refuses to display old project's data.
+  ctrl.setProject("p2", { connected: false, capable: true, send });
+  assert.equal(ctrl.hasMatchingData(), false);
+  const offlineProject = renderActivityView(ctrl, { ...viewOpts, connected: false });
+  assert.match(offlineProject, /act-state/);
+  assert.doesNotMatch(offlineProject, /act-kpis/);
 });

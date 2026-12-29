@@ -985,4 +985,6 @@ export const EN = {
   "1 dia": "1 day",
   "{0} dias": "{0} days",
   "Melhor dia": "Best Day",
+  "Sem conexão para esta seleção": "Offline for this selection",
+  "Reconecte para carregar esta métrica ou projeto, ou volte para a seleção já carregada.": "Reconnect to load this metric or project, or switch back to the loaded selection.",
 };

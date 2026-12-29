@@ -248,6 +248,7 @@ export class ActivityController {
     this.metric = "contributions";
     this.days = 30;
     this.data = null;
+    this.projects = [];
     this.loading = false;
     this.error = "";
     this.selectedDay = null;
@@ -259,12 +260,24 @@ export class ActivityController {
   reset() {
     this.project = null;
     this.data = null;
+    this.projects = [];
     this.loading = false;
     this.error = "";
     this.selectedDay = null;
     this.selectedDaily = null;
     this.selectedMonth = null;
     this.menuOpen = false;
+  }
+
+  /** True only when `this.data` matches the currently selected project, metric, and daily range. */
+  hasMatchingData() {
+    if (!this.data) return false;
+    const dataProject = this.data.project ?? null;
+    const dataMetric = normalizeMetric(this.data.metric);
+    if (dataProject !== this.project || dataMetric !== this.metric) return false;
+    const dailyLen = this.data.daily?.commits?.length ?? 0;
+    if (dailyLen > 0 && dailyLen !== this.days) return false;
+    return true;
   }
 
   /** Pulls `get_activity_metrics` when connected and the host advertises `activity_metrics`. */
@@ -286,26 +299,29 @@ export class ActivityController {
 
   setMetric(metric, opts) {
     const next = normalizeMetric(metric);
-    if (next === this.metric && this.data && !this.error) return false;
+    if (next === this.metric && this.hasMatchingData() && !this.error) return false;
     this.metric = next;
+    this.error = "";
     return this.request(opts);
   }
 
   setDays(days, opts) {
     const next = normalizeDays(days);
-    if (next === this.days && this.data && !this.error) return false;
+    if (next === this.days && this.hasMatchingData() && !this.error) return false;
     this.days = next;
     this.selectedDaily = null;
+    this.error = "";
     return this.request(opts);
   }
 
   setProject(projectId, opts) {
     const next = projectId ? String(projectId) : null;
     this.menuOpen = false;
-    if (next === this.project && this.data && !this.error) return false;
+    if (next === this.project && this.hasMatchingData() && !this.error) return false;
     this.project = next;
     this.selectedDaily = null;
     this.selectedMonth = null;
+    this.error = "";
     return this.request(opts);
   }
 
@@ -319,6 +335,7 @@ export class ActivityController {
     if (dailyLen > 0 && dailyLen !== this.days) return false;
 
     this.data = message;
+    if (Array.isArray(message.projects)) this.projects = message.projects;
     this.loading = false;
     this.error = "";
     const n = message.heatmap?.values?.length ?? 0;
@@ -346,7 +363,7 @@ export class ActivityController {
   }
 
   isEmpty() {
-    if (!this.data) return false;
+    if (!this.hasMatchingData()) return false;
     const values = this.data.heatmap?.values ?? [];
     const active = Number(this.data.heatmap?.active_days) || 0;
     return active === 0 && sumValues(values) === 0;
@@ -369,6 +386,7 @@ function renderBreakdown(title, row, metric, { escapeHtml }) {
 
 function renderHeatmap(ctrl, { escapeHtml, lang }) {
   const data = ctrl.data;
+  const metric = normalizeMetric(data.metric);
   const hm = data.heatmap ?? {};
   const values = hm.values ?? [];
   const levelsStr = String(hm.levels ?? "");
@@ -406,8 +424,8 @@ function renderHeatmap(ctrl, { escapeHtml, lang }) {
       const iso = addIsoDays(start, idx);
       const isSel = idx === sel;
       const isToday = idx === n - 1;
-      const valText = formatMetricValue(ctrl.metric, val, { compact: false });
-      const unit = metricUnit(ctrl.metric, val);
+      const valText = formatMetricValue(metric, val, { compact: false });
+      const unit = metricUnit(metric, val);
       const aria = `${formatDayLong(iso, lang)}: ${valText}${unit ? ` ${unit}` : ""}`;
       cells += `<button type="button" class="act-cell l${lvl}${isSel ? " sel" : ""}${isToday ? " today" : ""}" data-act-day="${idx}" tabindex="${isSel ? 0 : -1}" aria-pressed="${isSel}" aria-label="${escapeHtml(aria)}"></button>`;
     }
@@ -415,8 +433,8 @@ function renderHeatmap(ctrl, { escapeHtml, lang }) {
 
   const total = sumValues(values);
   const activeDays = Number(hm.active_days) || 0;
-  const totalText = formatMetricValue(ctrl.metric, total, { compact: true });
-  const unitAll = metricUnit(ctrl.metric, total);
+  const totalText = formatMetricValue(metric, total, { compact: true });
+  const unitAll = metricUnit(metric, total);
   const sub = unitAll
     ? t("{0} {1} em {2} dias ativos · {3} semanas", totalText, unitAll, activeDays, weeks)
     : t("{0} em {1} dias ativos · {2} semanas", totalText, activeDays, weeks);
@@ -425,8 +443,8 @@ function renderHeatmap(ctrl, { escapeHtml, lang }) {
   if (sel >= 0 && sel < n) {
     const selIso = addIsoDays(start, sel);
     const selVal = Number(values[sel]) || 0;
-    const selValText = formatMetricValue(ctrl.metric, selVal, { compact: false });
-    const selUnit = metricUnit(ctrl.metric, selVal);
+    const selValText = formatMetricValue(metric, selVal, { compact: false });
+    const selUnit = metricUnit(metric, selVal);
     // If the selected heatmap day falls inside the daily series, show its full breakdown too.
     const dailyStart = data.daily?.start;
     const dailyLen = data.daily?.commits?.length ?? 0;
@@ -439,13 +457,13 @@ function renderHeatmap(ctrl, { escapeHtml, lang }) {
         }
       }
     }
-    inspector = `<p class="act-hfoot">${t("Selecionado:")} <strong>${escapeHtml(formatDayLong(selIso, lang))}</strong> · <span class="mono">${escapeHtml(selValText)}</span>${selUnit ? ` ${escapeHtml(selUnit)}` : ""}</p>${dailyRow ? renderBreakdown(formatDayLong(selIso, lang), dailyRow, ctrl.metric, { escapeHtml }) : ""}`;
+    inspector = `<p class="act-hfoot">${t("Selecionado:")} <strong>${escapeHtml(formatDayLong(selIso, lang))}</strong> · <span class="mono">${escapeHtml(selValText)}</span>${selUnit ? ` ${escapeHtml(selUnit)}` : ""}</p>${dailyRow ? renderBreakdown(formatDayLong(selIso, lang), dailyRow, metric, { escapeHtml }) : ""}`;
   }
 
   return `<section class="act-block">
     <div class="act-bh">
       <div class="act-bh-copy">
-        <h2>${escapeHtml(metricLabel(ctrl.metric))}</h2>
+        <h2>${escapeHtml(metricLabel(metric))}</h2>
         <p>${escapeHtml(sub)}</p>
       </div>
       <div class="act-legend" aria-label="${t("Escala de intensidade")}">
@@ -459,6 +477,22 @@ function renderHeatmap(ctrl, { escapeHtml, lang }) {
     </div>
     ${inspector}
   </section>`;
+}
+
+function renderXAxis(items, escapeHtml) {
+  return items.map((x, i) => {
+    if (!x.label) return "";
+    const pct = ((i + 0.5) / items.length) * 100;
+    let style;
+    if (pct < 12) {
+      style = "left:0;transform:none";
+    } else if (pct > 88) {
+      style = "right:0;transform:none";
+    } else {
+      style = `left:${pct}%`;
+    }
+    return `<span style="${style}">${escapeHtml(x.label)}</span>`;
+  }).join("");
 }
 
 function renderBarPlot(items, metric, { avg = null, splitLines = false, dataAttr, selectedIndex, escapeHtml }) {
@@ -477,12 +511,7 @@ function renderBarPlot(items, metric, { avg = null, splitLines = false, dataAttr
         <span class="act-split-neg"><i style="height:${remH}%;${item.removed ? "min-height:2px" : ""}"></i></span>
       </button>`;
     }).join("");
-    const xaxis = items.map((x, i) => {
-      if (!x.label) return "";
-      const pct = ((i + 0.5) / items.length) * 100;
-      const style = x.label.length > 3 && pct > 90 ? "right:0;transform:none" : `left:${pct}%`;
-      return `<span style="${style}">${escapeHtml(x.label)}</span>`;
-    }).join("");
+    const xaxis = renderXAxis(items, escapeHtml);
     return `<div class="act-plot act-plot-split">
       <div class="act-grid" style="bottom:100%"><span>+${escapeHtml(formatCompactNumber(topPos))}</span></div>
       <div class="act-grid act-grid-zero" style="bottom:50%"><span>0</span></div>
@@ -506,22 +535,18 @@ function renderBarPlot(items, metric, { avg = null, splitLines = false, dataAttr
   const avgLine = avg !== null && avg > 0
     ? `<div class="act-avg" style="bottom:${Math.min(100, (avg / top) * 100)}%"></div>`
     : "";
-  const xaxis = items.map((x, i) => {
-    if (!x.label) return "";
-    const pct = ((i + 0.5) / items.length) * 100;
-    const style = x.label.length > 3 && pct > 90 ? "right:0;transform:none" : `left:${pct}%`;
-    return `<span style="${style}">${escapeHtml(x.label)}</span>`;
-  }).join("");
+  const xaxis = renderXAxis(items, escapeHtml);
   return `<div class="act-plot">${grid}<div class="act-bars">${bars}</div>${avgLine}</div><div class="act-xaxis">${xaxis}</div>`;
 }
 
 function renderDailyChart(ctrl, { escapeHtml, lang }) {
+  const metric = normalizeMetric(ctrl.data.metric);
   const daily = ctrl.data.daily;
-  const values = seriesMetricValues(daily, ctrl.metric);
+  const values = seriesMetricValues(daily, metric);
   const len = values.length;
   const start = daily?.start || ctrl.data.today || "";
   const avg = len ? sumValues(values) / len : 0;
-  const step = ctrl.days === 14 ? 3 : 7;
+  const step = len <= 14 ? 3 : 7;
 
   const items = values.map((v, idx) => {
     const iso = addIsoDays(start, idx);
@@ -535,17 +560,17 @@ function renderDailyChart(ctrl, { escapeHtml, lang }) {
     };
   });
 
-  const avgText = formatMetricValue(ctrl.metric, avg, { compact: true });
+  const avgText = formatMetricValue(metric, avg, { compact: true });
   const detail = ctrl.selectedDaily !== null && ctrl.selectedDaily < len
     ? renderBreakdown(
       formatDayLong(addIsoDays(start, ctrl.selectedDaily), lang),
       seriesRow(daily, ctrl.selectedDaily),
-      ctrl.metric,
+      metric,
       { escapeHtml },
     )
     : "";
 
-  const splitLines = ctrl.metric === "lines";
+  const splitLines = metric === "lines";
   const subtitle = splitLines
     ? `<span class="act-plus">+${t("adicionadas")}</span> · <span class="act-minus">−${t("removidas")}</span> · ${t("Média de {0}/dia", escapeHtml(avgText))}`
     : `<span class="act-avgkey"></span>${t("Média de {0}/dia", escapeHtml(avgText))}`;
@@ -553,14 +578,14 @@ function renderDailyChart(ctrl, { escapeHtml, lang }) {
   return `<section class="act-block">
     <div class="act-bh">
       <div class="act-bh-copy">
-        <h2>${t("{0} por dia", escapeHtml(metricLabel(ctrl.metric)))}</h2>
+        <h2>${t("{0} por dia", escapeHtml(metricLabel(metric)))}</h2>
         <p>${subtitle}</p>
       </div>
       <div class="seg act-range-seg" role="group" aria-label="${t("Período diário")}">
         ${ACTIVITY_DAYS.map((d) => `<button type="button" class="seg-option${ctrl.days === d ? " active" : ""}" data-act-days="${d}" aria-pressed="${ctrl.days === d}">${d}d</button>`).join("")}
       </div>
     </div>
-    ${renderBarPlot(items, ctrl.metric, {
+    ${renderBarPlot(items, metric, {
       avg: splitLines ? null : avg,
       splitLines,
       dataAttr: "data-act-daily",
@@ -572,8 +597,9 @@ function renderDailyChart(ctrl, { escapeHtml, lang }) {
 }
 
 function renderMonthlyChart(ctrl, { escapeHtml, lang }) {
+  const metric = normalizeMetric(ctrl.data.metric);
   const monthly = ctrl.data.monthly;
-  const values = seriesMetricValues(monthly, ctrl.metric);
+  const values = seriesMetricValues(monthly, metric);
   const len = values.length;
   const start = monthly?.start || ctrl.data.today || "";
 
@@ -601,7 +627,7 @@ function renderMonthlyChart(ctrl, { escapeHtml, lang }) {
     ? renderBreakdown(
       items[ctrl.selectedMonth].title,
       seriesRow(monthly, ctrl.selectedMonth),
-      ctrl.metric,
+      metric,
       { escapeHtml },
     )
     : "";
@@ -609,12 +635,12 @@ function renderMonthlyChart(ctrl, { escapeHtml, lang }) {
   return `<section class="act-block">
     <div class="act-bh">
       <div class="act-bh-copy">
-        <h2>${t("{0} por mês", escapeHtml(metricLabel(ctrl.metric)))}</h2>
+        <h2>${t("{0} por mês", escapeHtml(metricLabel(metric)))}</h2>
         <p>${escapeHtml(sub)}</p>
       </div>
     </div>
-    ${renderBarPlot(items, ctrl.metric, {
-      splitLines: ctrl.metric === "lines",
+    ${renderBarPlot(items, metric, {
+      splitLines: metric === "lines",
       dataAttr: "data-act-month",
       selectedIndex: ctrl.selectedMonth,
       escapeHtml,
@@ -624,7 +650,7 @@ function renderMonthlyChart(ctrl, { escapeHtml, lang }) {
 }
 
 function renderProjectPicker(ctrl, { escapeHtml, icon }) {
-  const projects = ctrl.data?.projects ?? [];
+  const projects = ctrl.projects?.length ? ctrl.projects : (ctrl.data?.projects ?? []);
   if (!projects.length) return "";
   const active = projects.find((p) => p.id === ctrl.project);
   const label = active ? active.name : t("Todos os projetos");
@@ -671,25 +697,40 @@ export function renderActivityView(ctrl, { capable, readOnly, connected, escapeH
   }
 
   const errorBanner = ctrl.error
-    ? `<div class="notice act-error" role="alert"><span>${escapeHtml(ctrl.error)}</span><button type="button" class="button compact subtle" data-action="activity-refresh">${t("Tentar de novo")}</button></div>`
+    ? `<div class="notice act-error" role="alert"><span>${escapeHtml(ctrl.error)}</span><button type="button" class="button compact subtle" data-action="activity-refresh" ${!connected ? "disabled" : ""}>${t("Tentar de novo")}</button></div>`
     : "";
 
-  if (ctrl.loading && !ctrl.data) {
-    return `${header}${errorBanner}<div class="list-group"><div class="act-state">
-      <p>${t("Carregando atividade…")}</p>
-    </div></div>`;
-  }
+  const pills = `<div class="act-toolbar" role="group" aria-label="${t("Métrica")}">
+    ${ACTIVITY_METRICS.map((m) => `<button type="button" class="act-pill" data-act-metric="${m}" aria-pressed="${ctrl.metric === m}">${escapeHtml(metricLabel(m))}</button>`).join("")}
+  </div>`;
 
-  if (!ctrl.data) {
+  const matches = ctrl.hasMatchingData();
+
+  if (!matches) {
+    if (ctrl.loading) {
+      return `${header}${errorBanner}${ctrl.data ? pills : ""}<div class="list-group"><div class="act-state">
+        <p>${t("Carregando atividade…")}</p>
+      </div></div>`;
+    }
+    if (ctrl.error) {
+      return `${header}${errorBanner}${ctrl.data ? pills : ""}<div class="list-group"><div class="act-state">
+        <strong>${t("Sem dados de atividade")}</strong>
+        <p>${t("Toque em atualizar para buscar as métricas do computador.")}</p>
+      </div></div>`;
+    }
+    if (!connected && ctrl.data) {
+      return `${header}${pills}<div class="list-group"><div class="act-state">
+        <strong>${t("Sem conexão para esta seleção")}</strong>
+        <p>${t("Reconecte para carregar esta métrica ou projeto, ou volte para a seleção já carregada.")}</p>
+      </div></div>`;
+    }
     return `${header}${errorBanner}<div class="list-group"><div class="act-state">
       <strong>${t("Sem dados de atividade")}</strong>
       <p>${t("Toque em atualizar para buscar as métricas do computador.")}</p>
     </div></div>`;
   }
 
-  const pills = `<div class="act-toolbar" role="group" aria-label="${t("Métrica")}">
-    ${ACTIVITY_METRICS.map((m) => `<button type="button" class="act-pill" data-act-metric="${m}" aria-pressed="${ctrl.metric === m}">${escapeHtml(metricLabel(m))}</button>`).join("")}
-  </div>`;
+  const dataMetric = normalizeMetric(ctrl.data.metric);
 
   const footerBits = [];
   if (ctrl.data.tracked_since) {
@@ -707,10 +748,10 @@ export function renderActivityView(ctrl, { capable, readOnly, connected, escapeH
     </div></div>${footer}`;
   }
 
-  const k = computeActivityKpis(ctrl.data, ctrl.metric);
-  const unitToday = metricUnit(ctrl.metric, k.todayVal);
-  const unitTotal = metricUnit(ctrl.metric, k.total30);
-  const unitBest = metricUnit(ctrl.metric, k.bestValue);
+  const k = computeActivityKpis(ctrl.data, dataMetric);
+  const unitToday = metricUnit(dataMetric, k.todayVal);
+  const unitTotal = metricUnit(dataMetric, k.total30);
+  const unitBest = metricUnit(dataMetric, k.bestValue);
   const pctSub = k.pctVsPrior30 === null
     ? t("Últimos 30 dias")
     : `${k.pctVsPrior30 >= 0 ? "+" : "−"}${Math.abs(k.pctVsPrior30)}% ${t("vs 30 dias anteriores")}`;
@@ -721,12 +762,12 @@ export function renderActivityView(ctrl, { capable, readOnly, connected, escapeH
   const kpis = `<dl class="act-kpis">
     <div class="act-kpi">
       <dt>${t("Hoje")}</dt>
-      <dd class="mono">${escapeHtml(formatMetricValue(ctrl.metric, k.todayVal))}${unitToday ? `<small>${escapeHtml(unitToday)}</small>` : ""}</dd>
-      <p>${t("Média 30d:")} <strong>${escapeHtml(formatMetricValue(ctrl.metric, k.dailyAvg))}</strong></p>
+      <dd class="mono">${escapeHtml(formatMetricValue(dataMetric, k.todayVal))}${unitToday ? `<small>${escapeHtml(unitToday)}</small>` : ""}</dd>
+      <p>${t("Média 30d:")} <strong>${escapeHtml(formatMetricValue(dataMetric, k.dailyAvg))}</strong></p>
     </div>
     <div class="act-kpi">
       <dt>${t("Total 30 dias")}</dt>
-      <dd class="mono">${escapeHtml(formatMetricValue(ctrl.metric, k.total30))}${unitTotal ? `<small>${escapeHtml(unitTotal)}</small>` : ""}</dd>
+      <dd class="mono">${escapeHtml(formatMetricValue(dataMetric, k.total30))}${unitTotal ? `<small>${escapeHtml(unitTotal)}</small>` : ""}</dd>
       <p>${escapeHtml(pctSub)}</p>
     </div>
     <div class="act-kpi">
@@ -736,7 +777,7 @@ export function renderActivityView(ctrl, { capable, readOnly, connected, escapeH
     </div>
     <div class="act-kpi">
       <dt>${t("Melhor dia")}</dt>
-      <dd class="mono">${escapeHtml(formatMetricValue(ctrl.metric, k.bestValue))}${unitBest ? `<small>${escapeHtml(unitBest)}</small>` : ""}</dd>
+      <dd class="mono">${escapeHtml(formatMetricValue(dataMetric, k.bestValue))}${unitBest ? `<small>${escapeHtml(unitBest)}</small>` : ""}</dd>
       <p><strong>${escapeHtml(bestSub)}</strong></p>
     </div>
   </dl>`;
