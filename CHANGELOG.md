@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
 - **Hide projects you are not using**: point at a project in the sidebar and click the crossed-out eye, use its right-click menu, or run **Hide current project** from the Command Palette. The folder, tabs, links, vaults, queue and history all stay. Hidden projects wait in a closed **Hidden** section at the end of the list, and in the palette as **Hidden project: name**; opening one, or adding its folder again, brings back the same project. One with something running, waiting for you or just finished stays in sight under **Hidden**. The welcome screen, the agent list and the Orbit map leave idle hidden projects out, the phone app groups them the same way, and Orbit Server projects can be hidden per computer. See [docs/HIDDEN-PROJECTS.md](docs/HIDDEN-PROJECTS.md).
 - **Resizable side panels**: drag the border of the left sidebar, the Context panel, the live agent flow or the Flow inspector to change its width, and double-click the border to go back to the default. The left sidebar keeps one width for everything it shows. Widths are saved in `state.json` and give room back to the main pane when the window shrinks.
 - **Customize the Orbit map**: agents can be a ball, a planet or the picture of their provider, and each project gets its own planet, with nine ready-made textures (bands, rings, storm, ocean, craters, dunes, ice, volcano and smooth), eleven colors or a picture of yours. **Customize**, at the top of the map, shows every choice live; the same options are in *Settings > Appearance*.
@@ -17,15 +18,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Refined Flow graph canvas: a soft dot grid with faint orbital arcs, neutral cards with a state accent bar on the left, a typed border only on the selected card, a calmer running aura and thinner edges with a travelling dot on running steps.
-- Desktop v3 primary rail: Flow, Terminal, Files, Git and Activity, with Settings at the bottom. Notes, the browser and Remote access moved to the command palette; each one appears in the rail while active, and can be pinned with a right-click or the "Pin or unpin" palette commands.
-- Desktop v3 status strip: four calm pills (Project, Agents, AI, System) with popovers that close on Esc or an outside click. Dictation, broadcast and focus mode indicators stay visible while active. With only queued work, the Agents pill shows a hollow ring and the queued count.
 - **Vault links in the notes tree**: a linked item now shows an icon with its state in a tooltip, and the link, link in repo and unlink actions appear as icons while the pointer is over the row.
 
 ### Fixed
+
 - Saving a note keeps its line endings and file permissions.
 - The notes tree shows the names of folders and notes again. Since 0.111.0 the link buttons of each row took all the space of the sidebar, and the header lost its last button.
 - With the vertical tab bar on, screens that adapt to the width of the main pane no longer count the tab column as free space.
+
+## [0.115.0] - 2026-12-29
+
+### Changed
+
+- Refined Flow graph canvas: a soft dot grid with faint orbital arcs, neutral cards with a state accent bar on the left, a typed border only on the selected card, a calmer running aura and thinner edges with a travelling dot on running steps.
+- Desktop v3 primary rail: Flow, Terminal, Files, Git and Activity, with Settings at the bottom. Notes, the browser and Remote access moved to the command palette; each one appears in the rail while active, and can be pinned with a right-click or the "Pin or unpin" palette commands.
+- Desktop v3 status strip: four calm pills (Project, Agents, AI, System) with popovers that close on Esc or an outside click. Dictation, broadcast and focus mode indicators stay visible while active. With only queued work, the Agents pill shows a hollow ring and the queued count.
 
 ## [0.114.0] - 2026-12-29
 
