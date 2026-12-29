@@ -539,7 +539,7 @@ impl OrbitApp {
         ]
         .width(Length::Fill);
 
-        let width = self.panel_widths().main_pane;
+        let width = self.side_layout().main;
         let side_by_side = width >= SIDE_BY_SIDE;
         let list_width = (width * 0.48).clamp(LIST_MIN, LIST_MAX);
         let side: Element<'_, Message> = if customizing {

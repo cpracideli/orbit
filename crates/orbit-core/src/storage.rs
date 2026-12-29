@@ -1139,6 +1139,26 @@ pub struct PersistedState {
     /// Última edição da tela de Novidades que a pessoa viu; 0 em quem vem de antes dela.
     #[serde(default)]
     pub news_seen: u32,
+    #[serde(default)]
+    pub side_widths: SidePanelWidths,
+}
+
+/// Width, in pixels, the person gave each side panel. `None` follows the panel's default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidePanelWidths {
+    /// Left sidebar, whatever it shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<u16>,
+    /// Live flow of the agent in the active tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_flow: Option<u16>,
+    /// Context panel (project links).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u16>,
+    /// Inspector inside the Flow screen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_inspector: Option<u16>,
 }
 
 impl Default for PersistedState {
@@ -1150,6 +1170,7 @@ impl Default for PersistedState {
             explorer_open: false,
             notes_open: false,
             news_seen: 0,
+            side_widths: SidePanelWidths::default(),
         }
     }
 }
@@ -2363,6 +2384,10 @@ theme = "dark"
             explorer_open: false,
             notes_open: false,
             news_seen: 1,
+            side_widths: SidePanelWidths {
+                left: Some(312),
+                ..SidePanelWidths::default()
+            },
             workspaces: vec![
                 PersistedWorkspace {
                     id: ws1_id,
@@ -2595,6 +2620,10 @@ theme = "dark"
             explorer_open: false,
             notes_open: false,
             news_seen: 1,
+            side_widths: SidePanelWidths {
+                left: Some(312),
+                ..SidePanelWidths::default()
+            },
         };
         store.save_state(&empty_state).expect("save empty state");
 
@@ -2618,6 +2647,10 @@ theme = "dark"
             explorer_open: true,
             notes_open: true,
             news_seen: 1,
+            side_widths: SidePanelWidths {
+                left: Some(312),
+                ..SidePanelWidths::default()
+            },
             workspaces: vec![PersistedWorkspace {
                 id: ws_id,
                 name: "Orbit".to_string(),
