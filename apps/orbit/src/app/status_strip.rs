@@ -43,20 +43,20 @@ impl OrbitApp {
             .into()
     }
 
-    /// One pill of the strip. `dot` tints it when something inside needs attention.
+    /// One pill of the strip. `dot` marks it when something inside needs attention.
     fn status_pill<'a>(
         &'a self,
         pill: StatusPill,
         icon: Option<Element<'a, Message>>,
-        dot: Option<Color>,
+        dot: Option<Element<'a, Message>>,
         label: String,
         width: Length,
     ) -> Element<'a, Message> {
         let tokens = self.active_tokens;
         let open = self.status_popover == Some(pill);
         let mut content = row![].spacing(6).align_y(Alignment::Center);
-        if let Some(color) = dot {
-            content = content.push(status_dot(color, 6.0));
+        if let Some(dot) = dot {
+            content = content.push(dot);
         }
         if let Some(icon) = icon {
             content = content.push(icon);
@@ -157,27 +157,32 @@ impl OrbitApp {
         }
 
         let counts = self.agent_counts();
+        let queued = self.queue.list.waiting_count();
         let (dot, label) = if counts.waiting > 0 {
             let label = if counts.waiting == 1 {
                 tr("1 aguardando").to_string()
             } else {
                 trf("{count} aguardando", &[("count", &counts.waiting)])
             };
-            (Some(tokens.warning), label)
+            (Some(status_dot(tokens.warning, 6.0)), label)
         } else if counts.running > 0 {
             let label = if counts.running == 1 {
                 tr("1 rodando").to_string()
             } else {
                 trf("{count} rodando", &[("count", &counts.running)])
             };
-            (Some(tokens.accent), label)
+            (Some(status_dot(tokens.accent, 6.0)), label)
         } else if counts.finished > 0 {
             let label = if counts.finished == 1 {
                 tr("1 terminou").to_string()
             } else {
                 trf("{count} terminaram", &[("count", &counts.finished)])
             };
-            (Some(tokens.success), label)
+            (Some(status_dot(tokens.success, 6.0)), label)
+        } else if queued > 0 {
+            // Nothing is running yet: a hollow ring, as in the prototype.
+            let label = trf("{n} na fila", &[("n", &queued)]);
+            (Some(queued_dot(tokens.text_muted)), label)
         } else {
             (None, tr("Agentes").to_string())
         };
@@ -193,13 +198,16 @@ impl OrbitApp {
             .active_tab()
             .and_then(|tab| self.tab_active_agent(tab))
             .map_or(Icon::Agent, icons::agent_icon);
-        bar = bar.push(self.status_pill(
-            StatusPill::Ai,
-            Some(icons::icon(ai_icon, 12.0, tokens.text_muted)),
-            self.ai_needs_attention().then_some(tokens.warning),
-            truncate_single_line(&self.status_bar_ai_label(), 20),
-            Length::Fixed(AI_WIDTH),
-        ));
+        bar = bar.push(
+            self.status_pill(
+                StatusPill::Ai,
+                Some(icons::icon(ai_icon, 12.0, tokens.text_muted)),
+                self.ai_needs_attention()
+                    .then(|| status_dot(tokens.warning, 6.0)),
+                truncate_single_line(&self.status_bar_ai_label(), 20),
+                Length::Fixed(AI_WIDTH),
+            ),
+        );
 
         let remote_error = self.remote.is_enabled()
             && matches!(
@@ -216,7 +224,7 @@ impl OrbitApp {
         bar = bar.push(self.status_pill(
             StatusPill::System,
             None,
-            system_dot,
+            system_dot.map(|color| status_dot(color, 6.0)),
             tr("Sistema").to_string(),
             Length::Fixed(SYSTEM_WIDTH),
         ));
@@ -529,6 +537,20 @@ impl OrbitApp {
     }
 }
 
+/// Hollow ring: work that is queued and not started.
+fn queued_dot<'a>(color: Color) -> Element<'a, Message> {
+    container(Space::new(Length::Fixed(7.0), Length::Fixed(7.0)))
+        .style(move |_: &Theme| container::Style {
+            border: iced::Border {
+                color,
+                width: 1.5,
+                radius: 3.5.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,5 +560,53 @@ mod tests {
         assert!(StatusPill::System.inset() < StatusPill::Ai.inset());
         assert!(StatusPill::Ai.inset() < StatusPill::Agents.inset());
         assert_eq!(StatusPill::Project.inset(), EDGE);
+    }
+
+    fn test_app() -> OrbitApp {
+        let dir = std::env::temp_dir().join(format!("orbit-status-strip-{}", uuid::Uuid::new_v4()));
+        let (app, _startup) = OrbitApp::with_storage(OrbitStorage::new(dir.join("config")));
+        app
+    }
+
+    #[test]
+    fn toggling_a_pill_opens_switches_and_closes_its_popover() {
+        let mut app = test_app();
+        let _ = app.update(Message::StatusPillToggle(StatusPill::Ai));
+        assert_eq!(app.status_popover, Some(StatusPill::Ai));
+        let _ = app.update(Message::StatusPillToggle(StatusPill::System));
+        assert_eq!(app.status_popover, Some(StatusPill::System));
+        let _ = app.update(Message::StatusPillToggle(StatusPill::System));
+        assert_eq!(app.status_popover, None);
+    }
+
+    #[test]
+    fn closing_dismisses_the_popover_and_padding_clicks_keep_it() {
+        let mut app = test_app();
+        let _ = app.update(Message::StatusPillToggle(StatusPill::Project));
+        let _ = app.update(Message::StatusPopoverNoop);
+        assert_eq!(app.status_popover, Some(StatusPill::Project));
+        let _ = app.update(Message::StatusPopoverClose);
+        assert_eq!(app.status_popover, None);
+    }
+
+    #[test]
+    fn picking_from_a_popover_closes_it_and_runs_the_message() {
+        let mut app = test_app();
+        let _ = app.update(Message::StatusPillToggle(StatusPill::System));
+        let _ = app.update(Message::StatusPopoverPick(Box::new(Message::OpenSettings)));
+        assert_eq!(app.status_popover, None);
+        assert!(app.settings_open);
+    }
+
+    #[test]
+    fn an_open_popover_counts_as_an_input_overlay() {
+        let mut app = test_app();
+        app.first_run_open = false;
+        app.whats_new.open = false;
+        assert!(!app.input_overlay_active());
+        let _ = app.update(Message::StatusPillToggle(StatusPill::Agents));
+        assert!(app.input_overlay_active());
+        let _ = app.update(Message::StatusPopoverClose);
+        assert!(!app.input_overlay_active());
     }
 }
