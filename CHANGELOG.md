@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Customize the Orbit map**: agents can be a ball, a planet or the picture of their provider, and each project gets its own planet, with nine ready-made textures (bands, rings, storm, ocean, craters, dunes, ice, volcano and smooth), eleven colors or a picture of yours. **Customize**, at the top of the map, shows every choice live; the same options are in *Settings > Appearance*.
 - **Picture of each agent**: replace the official mark of an agent with a planet, a ball or a picture of yours in the tabs, cards and lists of the desktop app. The phone app keeps the official marks.
 - Plugin foundation (`orbit-plugins` crate): strict `plugin.json` validation, approvals bound to the plugin content and capabilities, Safe Mode rules and discovery of installed plugins. Orbit does not load or run plugins yet.
+- **Notes edited already formatted**: a vault note no longer has separate edit and view modes. You write in the formatted text, as in Obsidian's live preview, and the Markdown marks show only where the cursor is. Headings, lists, tasks you can check with a click, quotes, callouts, tables, code blocks, properties, tags and links are drawn in place. `Enter` continues a list, `Tab` indents it, and a link to `[[note#section]]` goes to the section.
+- **Notes save themselves** about a second after you stop writing, and when you leave the note, the window or the app. If Obsidian, Git or an agent changes the open note, Orbit shows the change, joins it with yours when they are in different lines, and asks which one to keep when they are not.
 
 ### Changed
 
@@ -21,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Saving a note keeps its line endings and file permissions.
 - The notes tree shows the names of folders and notes again. Since 0.111.0 the link buttons of each row took all the space of the sidebar, and the header lost its last button.
 - With the vertical tab bar on, screens that adapt to the width of the main pane no longer count the tab column as free space.
 
