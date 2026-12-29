@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Desktop Activity Insights bar charts**: the Activity tab now shows daily bars (14 or 30 days, with the daily average) and monthly bars for the last 12 months, with the current month striped as partial. They follow the selected metric and workspace, show exact values on hover, and draw lines added above and removed below the baseline.
 - **Customize the Orbit map**: agents can be a ball, a planet or the picture of their provider, and each project gets its own planet, with nine ready-made textures (bands, rings, storm, ocean, craters, dunes, ice, volcano and smooth), eleven colors or a picture of yours. **Customize**, at the top of the map, shows every choice live; the same options are in *Settings > Appearance*.
 - **Picture of each agent**: replace the official mark of an agent with a planet, a ball or a picture of yours in the tabs, cards and lists of the desktop app. The phone app keeps the official marks.
 
