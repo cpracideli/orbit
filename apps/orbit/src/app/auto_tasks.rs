@@ -8,6 +8,7 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use iced::widget::column;
 use orbit_api::hooks::Gate;
 use orbit_core::auto_tasks::{assess, default_route};
 use orbit_core::orchestrator::OrchestratorProvider;
