@@ -43,7 +43,7 @@ Persisted files include:
 - `request-undo/` — copies of repository files taken before each request to an agent, so the request can be undone; kept for 7 days.
 - `uploads/` — photos and files sent from a paired phone or browser; kept for 7 days.
 - `themes/`, `links.toml`, `snippets.toml`, and orchestrator run history files.
-- `activity.json` — a local daily record of commits made through Orbit, agent turns and lines changed by editor saves and commits, per project. It stores project folder names (plus the parent folder name when two projects share one) and truncated SHA-256 hashes of paths; no plain file paths, file contents, commit messages, prompts, branches or e-mail addresses. The hashes are pseudonyms, not anonymization, because a path can be guessed. It is never sent anywhere, keeps up to 800 days, and is created with `0600` permissions on Unix.
+- `activity.json` — a local daily record of commits made through Orbit, agent turns, lines changed by editor saves, commits and agent requests, and agent token counts with estimated cost, per project. It stores project folder names (plus the parent folder name when two projects share one) and truncated SHA-256 hashes of paths; no plain file paths, file contents, commit messages, prompts, branches or e-mail addresses. The hashes are pseudonyms, not anonymization, because a path can be guessed. It leaves the computer only when one of your paired devices asks for the daily totals (end-to-end encrypted, never to guests). It keeps up to 800 days, and is created with `0600` permissions on Unix.
 
 When using the optional Orbit Remote mobile web app (PWA), the mobile device's X25519 identity and paired desktop entries are stored locally in the browser's **IndexedDB**.
 
