@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 pub use orbit_core::Language;
 use orbit_core::UiLanguage;
 
+mod en_activity;
 mod en_agent_conversations;
 mod en_agent_map;
 mod en_agent_race;
@@ -65,6 +66,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_env::ENTRIES,
     en_flow::ENTRIES,
     en_usage::ENTRIES,
+    en_activity::ENTRIES,
     en_diff_comments::ENTRIES,
     en_whats_new::ENTRIES,
     en_library::ENTRIES,

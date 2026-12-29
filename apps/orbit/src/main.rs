@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod about_settings;
+mod activity_charts;
+mod activity_panel;
 mod advisor_settings;
 mod agent_flow;
 mod agent_inbox;
