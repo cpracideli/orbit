@@ -1071,6 +1071,9 @@ pub struct PersistedWorkspace {
     /// Ícone do projeto, como em [`crate::Workspace::icon`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Out of the project list, as in [`crate::Workspace::hidden`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Default for PersistedWorkspace {
@@ -1090,6 +1093,7 @@ impl Default for PersistedWorkspace {
             vault_choices: Default::default(),
             env_profile: None,
             icon: None,
+            hidden: false,
         }
     }
 }
@@ -1183,13 +1187,17 @@ impl PersistedState {
             .into_iter()
             .map(PersistedWorkspace::sanitized)
             .collect();
-        if let Some(active) = self.active_workspace_id {
-            if !self.workspaces.iter().any(|w| w.id == active) {
-                self.active_workspace_id = self.workspaces.first().map(|w| w.id);
-            }
-        } else {
-            self.active_workspace_id = self.workspaces.first().map(|w| w.id);
-        }
+        let saved = self
+            .active_workspace_id
+            .and_then(|active| self.workspaces.iter().position(|w| w.id == active));
+        // The project on screen is never a hidden one.
+        let on_screen = saved
+            .or_else(|| self.workspaces.iter().position(|w| !w.hidden))
+            .unwrap_or(0);
+        self.active_workspace_id = self.workspaces.get_mut(on_screen).map(|w| {
+            w.hidden = false;
+            w.id
+        });
         self
     }
 }
@@ -2448,6 +2456,7 @@ theme = "dark"
                     vault_choices: Default::default(),
                     env_profile: None,
                     icon: None,
+                    hidden: false,
                 },
                 PersistedWorkspace {
                     id: ws2_id,
@@ -2483,6 +2492,7 @@ theme = "dark"
                     vault_choices: Default::default(),
                     env_profile: None,
                     icon: None,
+                    hidden: false,
                 },
             ],
         };
@@ -2635,6 +2645,42 @@ theme = "dark"
     }
 
     #[test]
+    fn hidden_projects_are_saved_and_the_active_one_is_never_hidden() {
+        let project = |hidden| PersistedWorkspace {
+            hidden,
+            ..PersistedWorkspace::default()
+        };
+        let state = PersistedState {
+            workspaces: vec![project(true), project(false), project(true)],
+            ..PersistedState::default()
+        };
+        let hidden = |s: &PersistedState| s.workspaces.iter().map(|w| w.hidden).collect::<Vec<_>>();
+
+        // No saved project on screen: the first one in sight.
+        let loaded = state.clone().sanitized();
+        assert_eq!(loaded.active_workspace_id, Some(state.workspaces[1].id));
+        assert_eq!(hidden(&loaded), [true, false, true]);
+
+        let json = serde_json::to_string(&loaded).unwrap();
+        assert_eq!(json.matches("\"hidden\"").count(), 2);
+        assert_eq!(
+            serde_json::from_str::<PersistedState>(&json).unwrap(),
+            loaded
+        );
+
+        let mut on_screen = state.clone();
+        on_screen.active_workspace_id = Some(state.workspaces[2].id);
+        let loaded = on_screen.sanitized();
+        assert_eq!(loaded.active_workspace_id, Some(state.workspaces[2].id));
+        assert_eq!(hidden(&loaded), [true, false, false]);
+
+        // Every project hidden: one has to come back.
+        let mut all = state;
+        all.workspaces[1].hidden = true;
+        assert_eq!(hidden(&all.sanitized()), [false, true, true]);
+    }
+
+    #[test]
     fn round_trips_mixed_terminal_and_file_tabs_and_loads_legacy_state_json() {
         let dir = temp_test_dir("mixed-file-tabs");
         let store = OrbitStorage::new(&dir);
@@ -2706,6 +2752,7 @@ theme = "dark"
                 vault_choices: Default::default(),
                 env_profile: None,
                 icon: None,
+                hidden: false,
             }],
         };
 

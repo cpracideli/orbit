@@ -614,6 +614,9 @@ pub struct Workspace {
     /// Ícone do projeto: `icon:<nome>` ou `image:<arquivo>`; sem valor, a pasta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Kept out of the project list, with everything it has, until it is opened again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Workspace {
@@ -633,6 +636,7 @@ impl Workspace {
             vault_choices: Default::default(),
             env_profile: None,
             icon: None,
+            hidden: false,
         }
     }
 

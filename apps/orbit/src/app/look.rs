@@ -388,6 +388,11 @@ impl OrbitApp {
         let mut projects = row![].spacing(8);
         for (hue, workspace) in self.workspaces.iter().enumerate() {
             let subject = Subject::Project(workspace.id);
+            // A hidden project still shows on the map while an agent works, and a click there
+            // brings it here.
+            if workspace.hidden && self.look.editing != Some(subject) {
+                continue;
+            }
             projects = projects.push(tile(
                 planet_preview(&self.project_skin(workspace.id, hue), tokens),
                 truncate_single_line(&workspace.name, 22),
