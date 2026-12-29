@@ -608,6 +608,8 @@ mod tests {
         let sid = f.app.workspaces[1].add_agent_session(AgentKind::Claude);
         let now = Utc::now();
         let mut agent = AgentStateMachine::new(AgentKind::Claude, now);
+        agent.on_prompt(now);
+        agent.on_finished(now);
         agent.on_focus();
         f.app.agent_trackers.insert(sid, agent);
         f.hide(1);
