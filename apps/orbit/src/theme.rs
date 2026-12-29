@@ -917,8 +917,10 @@ pub fn switch(theme: &Theme, status: toggler::Status) -> toggler::Style {
     let track = match (on, reached) {
         (true, false) => t.accent,
         (true, true) => t.accent_hover,
+        // The pressed fill of a light theme is close to the paper: the track would vanish.
+        (false, false) if t.is_light => t.border_strong,
         (false, false) => t.bg_surface_pressed,
-        (false, true) => t.border_strong,
+        (false, true) => with_alpha(t.text_muted, if t.is_light { 0.6 } else { 0.35 }),
     };
     let knob = if on || t.is_light {
         Color::WHITE
