@@ -81,6 +81,8 @@ struct Done {
     steps: Vec<Step>,
     stopped: bool,
     answer: Option<String>,
+    /// `answer` ready to draw.
+    page: Vec<markdown::Item>,
     result: Option<AutoResult>,
     bring: Bring,
 }
@@ -118,6 +120,8 @@ pub enum Msg {
     Brought(SessionId, String, Option<Result<Brought, String>>),
     /// Contar o resultado ao agente.
     Tell(SessionId),
+    /// Um link do resultado.
+    Link(String),
 }
 
 /// O agente que recebeu o pedido, se dá para usá-lo fora da aba.
@@ -345,6 +349,8 @@ impl OrbitApp {
             Done {
                 steps: self.steps_now(),
                 stopped: self.orchestrator.phase == Phase::Stopped,
+                page: markdown::parse(self.orchestrator.auto_answer().unwrap_or_default())
+                    .collect(),
                 answer: self.orchestrator.auto_answer().map(str::to_string),
                 result: self.orchestrator.auto_result(),
                 bring: Bring::No,
@@ -354,6 +360,7 @@ impl OrbitApp {
                 steps: Vec::new(),
                 stopped: true,
                 answer: None,
+                page: Vec::new(),
                 result: None,
                 bring: Bring::No,
             }
@@ -465,6 +472,7 @@ impl OrbitApp {
                     self.explorer.refresh_git_status();
                 }
             }
+            Msg::Link(url) => self.open_web_url(&url, true),
             Msg::Tell(sid) => {
                 let Some(split) = self.splits.runs.get(&sid) else {
                     return Task::none();
@@ -742,9 +750,9 @@ fn view_done<'a>(sid: SessionId, done: &'a Done, tokens: ThemeTokens) -> Element
         .on_press_maybe(m.map(Message::AutoTasks))
     };
     let mut col = column![].spacing(8).width(Length::Fill);
-    if let Some(answer) = &done.answer {
+    if done.answer.is_some() {
         col = col.push(
-            container(scrollable(line(answer.clone(), tokens.text_secondary)).width(Length::Fill))
+            container(scrollable(view_page(&done.page, tokens)).width(Length::Fill))
                 .max_height(ANSWER_HEIGHT),
         );
     }
@@ -799,6 +807,31 @@ fn view_done<'a>(sid: SessionId, done: &'a Done, tokens: ThemeTokens) -> Element
             left: 34.0,
         })
         .into()
+}
+
+fn view_page(page: &[markdown::Item], tokens: ThemeTokens) -> Element<'_, Message> {
+    let title = Pixels(theme::type_scale::BODY);
+    markdown::view(
+        page,
+        markdown::Settings {
+            h1_size: title,
+            h2_size: title,
+            h3_size: title,
+            h4_size: title,
+            code_size: Pixels(theme::type_scale::META),
+            ..markdown::Settings::with_text_size(theme::type_scale::META)
+        },
+        markdown::Style {
+            inline_code_highlight: markdown::Highlight {
+                background: tokens.bg_surface_alt.into(),
+                border: iced::border::rounded(3),
+            },
+            inline_code_padding: Padding::from([0, 3]),
+            inline_code_color: tokens.text_primary,
+            link_color: tokens.accent,
+        },
+    )
+    .map(|url| Message::AutoTasks(Msg::Link(url.to_string())))
 }
 
 fn brought_text(brought: &Brought) -> String {
@@ -899,7 +932,12 @@ mod tests {
         session.agent_kind = Some(AgentKind::Codex);
         let sid = session.id;
         ws.sessions.push(session);
+        let id = ws.id;
         app.workspaces.push(ws);
+        // The project has no file of its own and no vault, so a run starts at once.
+        app.queue_workspace_links_load(id);
+        let links = WorkspaceLinks::detect(&dir.join("project"));
+        app.workspace_links_ready(id, app.vault_jobs.links_seq(id), links);
         Fixture { app, sid, dir }
     }
 
@@ -936,6 +974,21 @@ mod tests {
 
         let _ = f.app.update(Message::AutoTasks(Msg::Dismiss(f.sid)));
         assert!(f.app.splits.runs.is_empty() && f.app.can_split(f.sid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_before_the_notes_are_read_starts_nothing() {
+        let mut f = fixture("sleep 20");
+        f.app.config.auto_tasks.enabled = true;
+        f.app.project_files.clear();
+        assert!(f.app.start_split(f.sid, LARGE));
+        assert!(f.app.flow_start_pending() && !f.app.orchestrator.is_active());
+        let _ = f.app.update(Message::AutoTasks(Msg::Stop(f.sid)));
+        assert!(!f.app.flow_start_pending());
+        let split = &f.app.splits.runs[&f.sid];
+        assert!(split.done.as_ref().is_some_and(|d| d.stopped));
+        assert!(f.app.orchestrator.task_input.is_empty());
     }
 
     #[cfg(unix)]
