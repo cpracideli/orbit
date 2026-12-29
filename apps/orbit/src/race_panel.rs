@@ -4,6 +4,7 @@
 //! comparação. Nada muda no projeto até a pessoa trazer um resultado, e fechar os agentes é um
 //! passo à parte, também confirmado. As regras ficam em [`orbit_core::agent_race`].
 
+use orbit_host::activity::{ActivityFact, ActivityHandle};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -103,6 +104,8 @@ pub enum Outcome {
 
 #[derive(Default)]
 pub struct RacePanel {
+    /// Where brought files are reported, so their lines are not counted twice.
+    pub(crate) activity: ActivityHandle,
     open: bool,
     /// Muda a cada abertura: respostas de outra janela são ignoradas.
     ticket: Uuid,
@@ -535,10 +538,20 @@ impl RacePanel {
         else {
             return Task::none();
         };
-        let (api, race, ticket) = (self.api(), race.id, self.ticket);
+        let (api, ticket) = (self.api(), self.ticket);
+        let (race, root, activity) = (race.clone(), race.root.clone(), self.activity.clone());
         self.bringing = true;
         Task::perform(
-            run_blocking(move || api.bring(race, id, &plan)),
+            run_blocking(move || {
+                let report = api.bring(race.id, id, &plan)?;
+                if activity.enabled() {
+                    match api.carried(&race, &report) {
+                        Ok(files) => activity.record(ActivityFact::Carry { root, files }),
+                        Err(err) => eprintln!("orbit: activity of the brought files: {err}"),
+                    }
+                }
+                Ok(report)
+            }),
             move |report| Msg::Brought(ticket, report.unwrap_or(Err(UndoError::NotFound))),
         )
     }
