@@ -7,7 +7,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Injetar diagnósticos do LSP automaticamente", "Inject LSP diagnostics automatically"),
     ("Inclui os erros e avisos do compilador nos arquivos citados. Vale nos projetos com um arquivo aberto no editor e o servidor de linguagem ligado.", "Includes the compiler errors and warnings of the files mentioned. Works in projects with a file open in the editor and the language server running."),
     ("Enviado só com as assinaturas de {files}: cerca de {n} tokens a menos", "Sent with only the signatures of {files}: about {n} fewer tokens"),
-    ("Contexto semântico: ~{n} tokens a menos", "Semantic context: ~{n} fewer tokens"),
+    ("Contexto: ~{n} tokens a menos", "Context: ~{n} fewer tokens"),
     ("Contexto semântico: {files} em assinaturas, cerca de {saved} tokens a menos", "Semantic context: {files} sent as signatures, about {saved} tokens less"),
     ("Contexto semântico: cerca de {added} tokens a mais", "Semantic context: about {added} tokens added"),
 ];

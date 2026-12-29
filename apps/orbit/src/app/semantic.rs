@@ -258,7 +258,7 @@ impl OrbitApp {
     pub(super) fn semantic_saving_label(&self) -> Option<String> {
         let saved = *self.semantic.saved.get(&self.active_session_id()?)?;
         Some(trf(
-            "Contexto semântico: ~{n} tokens a menos",
+            "Contexto: ~{n} tokens a menos",
             &[("n", &agent_usage::compact_count(saved))],
         ))
     }
