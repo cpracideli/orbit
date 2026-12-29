@@ -9,12 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Hide projects you are not using**: point at a project in the sidebar and click the crossed-out eye, use its right-click menu, or run **Hide current project** from the Command Palette. The folder, tabs, links, vaults, queue and history all stay. Hidden projects wait in a closed **Hidden** section at the end of the list, and in the palette as **Hidden project: name**; opening one, or adding its folder again, brings back the same project. One with something running, waiting for you or just finished stays in sight under **Hidden**. The welcome screen, the agent list and the Orbit map leave idle hidden projects out, the phone app groups them the same way, and Orbit Server projects can be hidden per computer. See [docs/HIDDEN-PROJECTS.md](docs/HIDDEN-PROJECTS.md).
+
+## [0.113.0] - 2026-12-29
+
+### Added
+- **Desktop Activity Insights**: the Usage & Activity overlay now has **Activity** and **Costs** tabs plus a **Show activity** palette command. Activity data loads off the UI thread and displays 4 summary KPIs (Today, 30-day Total, Current Streak, Best Day), metric and workspace switching (Contributions, Lines, Tokens, Cost), a cached 52-week heatmap canvas with hover/click day inspection, and explicit loading, empty, and error states.
 - **Desktop Activity Insights bar charts**: the Activity tab now shows daily bars (14 or 30 days, with the daily average) and monthly bars for the last 12 months, with the current month striped as partial. They follow the selected metric and workspace, show exact values on hover, and draw lines added above and removed below the baseline.
 
 ## [0.112.0] - 2026-12-29
 
 ### Added
-- **Desktop Activity Insights (slice 1)**: the Usage & Activity overlay now has **Activity** and **Costs** tabs plus a **Show activity** palette command. Activity data loads off the UI thread and displays 4 summary KPIs (Today, 30-day Total, Current Streak, Best Day), metric and workspace switching (Contributions, Lines, Tokens, Cost), a cached 52-week heatmap canvas with hover/click day inspection, and explicit loading, empty, and error states.
 - **Activity Insights screen in the Relay web app**: paired owners connected to a host with the `activity_metrics` capability can view a 52-week contribution heatmap, 14-day/30-day daily bars, 12-month monthly bars, metric switching (Contributions, Lines, Tokens, Cost), and project filtering, with host-clock dates and explicit empty, loading, and unsupported states.
 
 ### Fixed
