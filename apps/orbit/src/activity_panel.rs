@@ -12,15 +12,24 @@ use iced::widget::{
     button, canvas::Canvas, column, container, horizontal_rule, horizontal_space, pick_list, row,
     scrollable, text,
 };
-use iced::{Alignment, Border, Color, Element, Font, Length};
+use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Size};
 use orbit_core::activity_metrics::{
     ActivityStore, DailyRange, DayStats, Insights, Metric, ProjectKey, Query,
 };
 
-use crate::activity_charts::{format_grouped, format_short_date, level_color, HeatmapCanvas};
-use crate::i18n::{from_english, Language};
+use crate::activity_charts::{
+    format_cost_micros, format_grouped, format_short_date, level_color, HeatmapCanvas,
+};
+use crate::i18n::{self, from_english, Language};
 use crate::icons::{self, Icon};
 use crate::theme::{self, ThemeTokens};
+
+/// Maximum characters shown in the project picker label before appending an ellipsis.
+const MAX_PROJECT_LABEL_CHARS: usize = 24;
+/// Fixed width of the project picker control so long project names never clip sibling controls.
+const PROJECT_PICKER_WIDTH: f32 = 196.0;
+/// Window width below which KPIs switch to a 2x2 grid and toolbars stack/wrap.
+const NARROW_WINDOW_WIDTH: f32 = 880.0;
 
 /// Active tab inside the Usage & Activity overlay.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +50,17 @@ impl fmt::Display for ProjectChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.label)
     }
+}
+
+/// Truncates a project display label to `max_chars` characters with an ellipsis so long
+/// workspace names stay compact inside the picker button and menu.
+pub fn truncate_project_label(name: &str, max_chars: usize) -> String {
+    let count = name.chars().count();
+    if count <= max_chars || max_chars < 2 {
+        return name.to_string();
+    }
+    let kept: String = name.chars().take(max_chars - 1).collect();
+    format!("{}…", kept.trim_end())
 }
 
 #[derive(Debug, Clone)]
@@ -131,8 +151,13 @@ impl ActivityPanel {
         match msg {
             Msg::Close => Outcome::Closed,
             Msg::SelectTab(tab) => {
+                let entering = tab == UsageTab::Activity && self.tab != UsageTab::Activity;
                 self.tab = tab;
-                if tab == UsageTab::Activity && self.store.is_none() && !self.loading {
+                // Always refresh when entering Activity so Today and recent counts never go stale
+                // while keeping the previous snapshot visible until the new load finishes.
+                if tab == UsageTab::Activity
+                    && (entering || (self.store.is_none() && !self.loading))
+                {
                     Outcome::Load(self.begin_load())
                 } else {
                     Outcome::None
@@ -151,7 +176,11 @@ impl ActivityPanel {
                 match store {
                     Some(store) => {
                         self.error = None;
+                        let day_changed = self.today != Some(today);
                         self.today = Some(today);
+                        if day_changed {
+                            self.selected_day = None;
+                        }
                         if let Some(ref key) = self.project {
                             if !store.projects.contains_key(key) {
                                 self.project = None;
@@ -232,10 +261,10 @@ impl ActivityPanel {
                 .map(|(k, name)| (k.clone(), name.clone()))
                 .collect();
             entries.sort_by_key(|a| a.1.to_lowercase());
-            for (key, label) in entries {
+            for (key, name) in entries {
                 choices.push(ProjectChoice {
                     key: Some(key),
-                    label,
+                    label: truncate_project_label(&name, MAX_PROJECT_LABEL_CHARS),
                 });
             }
         }
@@ -357,17 +386,20 @@ fn is_empty_insights(insights: &Insights) -> bool {
 }
 
 /// Renders the shared Usage & Activity overlay card, hosting both the **Activity** and **Costs**
-/// tabs in one clean modal surface.
+/// tabs in one responsive modal surface.
 #[allow(clippy::too_many_arguments)]
 pub fn view_overlay<'a, M: Clone + 'a>(
     panel: &'a ActivityPanel,
     costs_body: Element<'a, M>,
     activity_enabled: bool,
     request_undo_enabled: bool,
+    window_size: Size,
     tokens: ThemeTokens,
     mono: Font,
     map_activity: fn(Msg) -> M,
 ) -> Element<'a, M> {
+    let narrow = window_size.width < NARROW_WINDOW_WIDTH;
+
     let tab_button = |label: &'static str, tab: UsageTab| {
         let active = panel.tab == tab;
         button(
@@ -406,53 +438,85 @@ pub fn view_overlay<'a, M: Clone + 'a>(
         ..container::Style::default()
     });
 
-    let mut header = row![
-        text(from_english("Usage & Activity"))
-            .size(15)
-            .font(tokens.font_semibold())
-            .color(tokens.text_primary),
-        tab_switcher,
-        horizontal_space(),
-    ]
-    .spacing(14)
-    .align_y(Alignment::Center);
-
+    let mut controls = row![].spacing(4).align_y(Alignment::Center);
     if panel.tab == UsageTab::Activity {
-        header = header.push(
+        controls = controls.push(
             button(icons::icon(Icon::Refresh, 14.0, tokens.text_muted))
                 .padding([6, 6])
                 .style(theme::icon_ghost_button)
                 .on_press_maybe((!panel.loading).then(|| map_activity(Msg::Refresh))),
         );
     }
-
-    header = header.push(
+    controls = controls.push(
         button(icons::icon(Icon::Close, 14.0, tokens.text_muted))
             .padding([6, 6])
             .style(theme::icon_ghost_button)
             .on_press(map_activity(Msg::Close)),
     );
 
+    let header: Element<'a, M> = if window_size.width < 560.0 {
+        column![
+            row![
+                text(from_english("Usage & Activity"))
+                    .size(15)
+                    .font(tokens.font_semibold())
+                    .color(tokens.text_primary),
+                horizontal_space(),
+                controls,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            tab_switcher,
+        ]
+        .spacing(8)
+        .into()
+    } else {
+        row![
+            text(from_english("Usage & Activity"))
+                .size(15)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+            tab_switcher,
+            horizontal_space(),
+            controls,
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+    };
+
     let content: Element<'a, M> = match panel.tab {
         UsageTab::Costs => costs_body,
-        UsageTab::Activity => {
-            view_activity_body(panel, activity_enabled, request_undo_enabled, tokens, mono)
-                .map(map_activity)
-        }
+        UsageTab::Activity => view_activity_body(
+            panel,
+            activity_enabled,
+            request_undo_enabled,
+            narrow,
+            tokens,
+            mono,
+        )
+        .map(map_activity),
     };
 
     let card_max_width = match panel.tab {
         UsageTab::Activity => 920.0,
         UsageTab::Costs => 760.0,
     };
+    let card_max_height = (window_size.height - 96.0).clamp(320.0, 720.0);
 
-    let body = column![header, content].spacing(14);
+    let scroll_content = container(content).padding(Padding {
+        top: 0.0,
+        right: 12.0,
+        bottom: 2.0,
+        left: 0.0,
+    });
+    let body = column![header, scrollable(scroll_content).height(Length::Shrink)].spacing(14);
 
-    container(scrollable(body).height(Length::Shrink))
-        .padding(18)
+    container(body)
+        .padding(if narrow { 14 } else { 18 })
         .width(Length::Fill)
         .max_width(card_max_width)
-        .max_height(720.0)
+        .max_height(card_max_height)
         .style(theme::palette_card)
         .into()
 }
@@ -461,12 +525,14 @@ fn view_activity_body<'a>(
     panel: &'a ActivityPanel,
     activity_enabled: bool,
     request_undo_enabled: bool,
+    narrow: bool,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
     let mut col = column![].spacing(14);
 
-    // Toolbar: metric pills on the left, project switcher on the right.
+    // Toolbar: wrapping metric pills + fixed-width project selector so neither clips on narrow
+    // windows or long workspace names.
     let metric_pill = |label: &'static str, metric: Metric| {
         let active = panel.metric == metric;
         button(
@@ -520,23 +586,31 @@ fn view_activity_body<'a>(
         .on_press(Msg::SelectMetric(metric))
     };
 
+    let pills = row![
+        metric_pill("Contributions", Metric::Contributions),
+        metric_pill("Lines", Metric::Lines),
+        metric_pill("Tokens", Metric::Tokens),
+        metric_pill("Cost", Metric::Cost),
+    ]
+    .spacing(6)
+    .wrap();
+
     let choices = panel.project_choices();
     let selected_choice = panel.selected_project_choice(&choices);
     let project_picker = pick_list(choices, Some(selected_choice), Msg::SelectProject)
         .text_size(12)
         .padding([5, 10])
+        .width(Length::Fixed(PROJECT_PICKER_WIDTH))
         .style(theme::settings_pick_list);
 
-    let toolbar = row![
-        metric_pill("Contributions", Metric::Contributions),
-        metric_pill("Lines", Metric::Lines),
-        metric_pill("Tokens", Metric::Tokens),
-        metric_pill("Cost", Metric::Cost),
-        horizontal_space(),
-        project_picker,
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
+    let toolbar: Element<'a, Msg> = if narrow {
+        column![pills, project_picker].spacing(8).into()
+    } else {
+        row![pills, horizontal_space(), project_picker]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
+    };
 
     col = col.push(toolbar);
 
@@ -604,18 +678,19 @@ fn view_activity_body<'a>(
         return col.into();
     }
 
-    // KPI row (4 cards matching the approved prototype).
+    // KPI cards (4-up on desktop, 2x2 on narrow windows).
     let kpis = compute_kpis(insights);
     col = col.push(view_kpi_row(
         &kpis,
         panel.metric,
         insights.tracked_since,
+        narrow,
         tokens,
         mono,
     ));
 
     // 52-week heatmap block.
-    col = col.push(view_heatmap_block(panel, insights, tokens, mono));
+    col = col.push(view_heatmap_block(panel, insights, narrow, tokens, mono));
 
     // Footer status line.
     let mut footer_parts = Vec::new();
@@ -648,6 +723,7 @@ fn view_kpi_row<'a>(
     kpis: &ActivityKpis,
     metric: Metric,
     tracked_since: Option<NaiveDate>,
+    narrow: bool,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
@@ -728,40 +804,48 @@ fn view_kpi_row<'a>(
         })
     };
 
-    row![
-        card(
-            "Today",
-            format_metric_compact(metric, kpis.today_value),
-            metric_unit(metric, kpis.today_value).to_string(),
-            today_sub,
-        ),
-        card(
-            "30-day Total",
-            format_metric_compact(metric, kpis.total_30d),
-            metric_unit(metric, kpis.total_30d).to_string(),
-            total_sub,
-        ),
-        card(
-            "Current Streak",
-            kpis.current_streak.to_string(),
-            streak_unit.to_string(),
-            streak_sub,
-        ),
-        card(
-            "Best Day",
-            format_metric_compact(metric, kpis.best_value),
-            metric_unit(metric, kpis.best_value).to_string(),
-            best_sub,
-        ),
-    ]
-    .spacing(8)
-    .width(Length::Fill)
-    .into()
+    let c1 = card(
+        "Today",
+        format_metric_compact(metric, kpis.today_value),
+        metric_unit(metric, kpis.today_value).to_string(),
+        today_sub,
+    );
+    let c2 = card(
+        "30-day Total",
+        format_metric_compact(metric, kpis.total_30d),
+        metric_unit(metric, kpis.total_30d).to_string(),
+        total_sub,
+    );
+    let c3 = card(
+        "Current Streak",
+        kpis.current_streak.to_string(),
+        streak_unit.to_string(),
+        streak_sub,
+    );
+    let c4 = card(
+        "Best Day",
+        format_metric_compact(metric, kpis.best_value),
+        metric_unit(metric, kpis.best_value).to_string(),
+        best_sub,
+    );
+
+    if narrow {
+        column![
+            row![c1, c2].spacing(8).width(Length::Fill),
+            row![c3, c4].spacing(8).width(Length::Fill),
+        ]
+        .spacing(8)
+        .width(Length::Fill)
+        .into()
+    } else {
+        row![c1, c2, c3, c4].spacing(8).width(Length::Fill).into()
+    }
 }
 
 fn view_heatmap_block<'a>(
     panel: &'a ActivityPanel,
     insights: &'a Insights,
+    narrow: bool,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
@@ -806,23 +890,26 @@ fn view_heatmap_block<'a>(
             .color(tokens.text_muted),
     );
 
-    let block_header = row![
-        column![
-            text(from_english(metric_title(panel.metric)))
-                .size(13)
-                .font(tokens.font_semibold())
-                .color(tokens.text_primary),
-            text(summary)
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
-        ]
-        .spacing(2),
-        horizontal_space(),
-        legend,
+    let title_col = column![
+        text(from_english(metric_title(panel.metric)))
+            .size(13)
+            .font(tokens.font_semibold())
+            .color(tokens.text_primary),
+        text(summary)
+            .size(11)
+            .font(tokens.font_regular())
+            .color(tokens.text_muted),
     ]
-    .spacing(12)
-    .align_y(Alignment::Center);
+    .spacing(2);
+
+    let block_header: Element<'a, Msg> = if narrow {
+        column![title_col, legend].spacing(6).into()
+    } else {
+        row![title_col, horizontal_space(), legend]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+    };
 
     let heatmap_canvas = Canvas::new(HeatmapCanvas {
         start: insights.heatmap.start,
@@ -839,10 +926,10 @@ fn view_heatmap_block<'a>(
         on_select: Msg::SelectDay,
     })
     .width(Length::Fill)
-    .height(Length::Fixed(132.0));
+    .height(Length::Fixed(if narrow { 112.0 } else { 132.0 }));
 
     let inspected_idx = panel.hovered_day.or(panel.selected_day);
-    let inspector = view_day_inspector(panel, insights, inspected_idx, tokens, mono);
+    let inspector = view_day_inspector(panel, insights, inspected_idx, narrow, tokens, mono);
 
     container(
         column![
@@ -871,6 +958,7 @@ fn view_day_inspector<'a>(
     panel: &'a ActivityPanel,
     insights: &'a Insights,
     day_index: Option<usize>,
+    narrow: bool,
     tokens: ThemeTokens,
     mono: Font,
 ) -> Element<'a, Msg> {
@@ -930,12 +1018,7 @@ fn view_day_inspector<'a>(
     .spacing(4)
     .align_y(Alignment::Center);
 
-    row![
-        text(date_label)
-            .size(12)
-            .font(tokens.font_semibold())
-            .color(tokens.text_primary),
-        horizontal_space(),
+    let stats_wrap = row![
         stat(
             "Commits",
             format_grouped(u64::from(d.commits)),
@@ -960,8 +1043,21 @@ fn view_day_inspector<'a>(
         ),
     ]
     .spacing(12)
-    .align_y(Alignment::Center)
-    .into()
+    .wrap();
+
+    let date_widget = text(date_label)
+        .size(12)
+        .font(tokens.font_semibold())
+        .color(tokens.text_primary);
+
+    if narrow {
+        column![date_widget, stats_wrap].spacing(6).into()
+    } else {
+        row![date_widget, horizontal_space(), stats_wrap]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+    }
 }
 
 fn state_card<'a>(
@@ -1055,7 +1151,12 @@ fn format_metric_compact_f64(metric: Metric, value: f64) -> String {
         Metric::Cost => format_cost_micros(value.round().max(0.0) as u64),
         _ => {
             if value < 10.0 && value > 0.0 && value.fract() != 0.0 {
-                format!("{value:.1}")
+                let s = format!("{value:.1}");
+                if i18n::language() == Language::Portuguese {
+                    s.replace('.', ",")
+                } else {
+                    s
+                }
             } else {
                 format_compact_u64(value.round().max(0.0) as u64)
             }
@@ -1064,28 +1165,19 @@ fn format_metric_compact_f64(metric: Metric, value: f64) -> String {
 }
 
 pub fn format_compact_u64(v: u64) -> String {
-    if v >= 1_000_000_000 {
+    let raw = if v >= 1_000_000_000 {
         format!("{:.1}B", v as f64 / 1e9)
     } else if v >= 1_000_000 {
         format!("{:.1}M", v as f64 / 1e6)
     } else if v >= 10_000 {
         format!("{:.1}k", v as f64 / 1e3)
     } else {
-        format_grouped(v)
-    }
-}
-
-pub fn format_cost_micros(micros: u64) -> String {
-    let usd = micros as f64 / 1_000_000.0;
-    let formatted = if usd >= 100.0 {
-        format!("${usd:.0}")
-    } else {
-        format!("${usd:.2}")
+        return format_grouped(v);
     };
-    if crate::i18n::language() == Language::Portuguese {
-        formatted.replace('.', ",")
+    if i18n::language() == Language::Portuguese {
+        raw.replace('.', ",")
     } else {
-        formatted
+        raw
     }
 }
 
@@ -1176,6 +1268,52 @@ mod tests {
     }
 
     #[test]
+    fn switching_back_to_activity_reloads_while_keeping_visible_data() {
+        let day1 = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let day2 = NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+
+        let mut panel = ActivityPanel::default();
+        let gen1 = panel.open_activity();
+        panel.update(Msg::Loaded {
+            store: Some(sample_store(day1)),
+            today: day1,
+            generation: gen1,
+        });
+        assert_eq!(panel.today, Some(day1));
+        let v1 = panel.heatmap_version;
+
+        // Leave Activity for Costs, then come back (e.g. after midnight).
+        assert_eq!(panel.update(Msg::SelectTab(UsageTab::Costs)), Outcome::None);
+        let gen2 = match panel.update(Msg::SelectTab(UsageTab::Activity)) {
+            Outcome::Load(g) => g,
+            other => panic!("expected reload on re-entering Activity tab, got {other:?}"),
+        };
+        assert_ne!(gen1, gen2);
+        assert!(panel.loading);
+        // Existing insights stay rendered while the fresh snapshot is loading.
+        assert!(panel.insights.is_some());
+
+        // Deliver the post-midnight snapshot.
+        let mut store2 = sample_store(day1);
+        let proj = ProjectKey("proj1".to_string());
+        let mut entry = SourceEntry::new(day2, proj);
+        entry.stats.commits = 9;
+        entry.stats.turns = 1;
+        store2.record("agent:s:day2", entry, WriteMode::Add, day2);
+
+        panel.update(Msg::Loaded {
+            store: Some(store2),
+            today: day2,
+            generation: gen2,
+        });
+        assert!(!panel.loading);
+        assert_eq!(panel.today, Some(day2));
+        assert!(panel.heatmap_version > v1);
+        let kpis = compute_kpis(panel.insights.as_ref().unwrap());
+        assert_eq!(kpis.today_value, 10);
+    }
+
+    #[test]
     fn metric_and_project_switching_updates_heatmap_version() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
         let mut panel = ActivityPanel::default();
@@ -1194,6 +1332,31 @@ mod tests {
         assert_eq!(choices.len(), 2);
         panel.update(Msg::SelectProject(choices[1].clone()));
         assert!(panel.heatmap_version > v2);
+    }
+
+    #[test]
+    fn long_project_name_is_truncated_without_losing_key() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        let mut store = sample_store(today);
+        let long_key = ProjectKey("longproj".to_string());
+        let long_name = "extremely-long-monorepo-workspace-name-for-layout-stress-testing";
+        store.name_project(&long_key, long_name, None);
+
+        let mut panel = ActivityPanel::default();
+        let gen = panel.open_activity();
+        panel.update(Msg::Loaded {
+            store: Some(store),
+            today,
+            generation: gen,
+        });
+
+        let choices = panel.project_choices();
+        let found = choices
+            .iter()
+            .find(|c| c.key.as_ref() == Some(&long_key))
+            .expect("long project must be present");
+        assert!(found.label.ends_with('…'));
+        assert!(found.label.chars().count() <= MAX_PROJECT_LABEL_CHARS);
     }
 
     #[test]

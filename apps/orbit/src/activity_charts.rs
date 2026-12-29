@@ -1,9 +1,9 @@
 //! Cached Iced canvas visualizations for Activity Insights (slice 1: 52-week heatmap).
 //!
 //! Static cell geometry and axis labels live in a [`canvas::Cache`] that is cleared only when
-//! the data generation, theme, or canvas bounds change. Hover/selection highlights and the
-//! floating value tooltip are drawn in a lightweight second layer so moving the pointer never
-//! rebuilds the 371-cell grid.
+//! the data generation, theme, language, or canvas bounds change. Hover/selection highlights
+//! and the floating value tooltip are drawn in a lightweight second layer so moving the
+//! pointer never rebuilds the 371-cell grid.
 
 use std::cell::Cell;
 
@@ -12,7 +12,7 @@ use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text};
 use iced::{alignment, mouse, Color, Font, Pixels, Point, Rectangle, Renderer, Size, Theme};
 use orbit_core::activity_metrics::{DayStats, Metric};
 
-use crate::i18n::from_english;
+use crate::i18n::{self, from_english, Language};
 use crate::theme::{with_alpha, ThemeTokens};
 
 const DAY_LABEL_WIDTH: f32 = 30.0;
@@ -163,7 +163,7 @@ pub fn month_labels(start: NaiveDate, num_days: usize) -> Vec<(usize, &'static s
     labels
 }
 
-type CacheKey = (u64, [u8; 4], [u8; 4], bool);
+type CacheKey = (u64, [u8; 4], [u8; 4], bool, bool);
 
 #[derive(Debug, Default)]
 pub struct HeatmapState {
@@ -399,6 +399,7 @@ impl<Message> canvas::Program<Message> for HeatmapCanvas<'_, Message> {
             self.tokens.bg_root.into_rgba8(),
             self.tokens.text_muted.into_rgba8(),
             self.tokens.is_light,
+            i18n::language() == Language::Portuguese,
         );
         if state.cached_key.replace(Some(key)) != Some(key) {
             state.grid_cache.clear();
@@ -415,42 +416,107 @@ impl<Message> canvas::Program<Message> for HeatmapCanvas<'_, Message> {
     }
 }
 
-/// Formats a date as `"Dec 27, 2026"`.
+/// Formats a date in the active interface language (`"Dec 27, 2026"` in English, `"27 Dez 2026"`
+/// in Portuguese).
 pub fn format_short_date(date: NaiveDate) -> String {
+    format_short_date_in(i18n::language(), date)
+}
+
+fn format_short_date_in(language: Language, date: NaiveDate) -> String {
     let month = MONTHS
         .get(date.month().saturating_sub(1) as usize)
         .copied()
         .unwrap_or("");
-    format!("{month} {}, {}", date.day(), date.year())
-}
-
-/// Formats an exact tooltip string for a day cell according to the active metric.
-pub fn format_metric_exact(metric: Metric, value: u64, stats: &DayStats) -> String {
-    match metric {
-        Metric::Contributions => {
-            if value == 1 {
-                "1 contribution".to_string()
-            } else {
-                format!("{} contributions", format_grouped(value))
-            }
-        }
-        Metric::Lines => format!(
-            "+{} / -{}",
-            format_grouped(stats.added),
-            format_grouped(stats.removed)
-        ),
-        Metric::Tokens => format!("{} tokens", format_grouped(value)),
-        Metric::Cost => format!("${:.2}", value as f64 / 1_000_000.0),
+    match language {
+        Language::English => format!("{month} {}, {}", date.day(), date.year()),
+        Language::Portuguese => format!("{} {} {}", date.day(), word(language, month), date.year()),
     }
 }
 
-/// Formats an integer with ASCII thousands separators (`12,345`).
+/// Catalog lookup for an explicit language, so formatting stays pure and testable without
+/// touching the process-wide language.
+fn word(language: Language, en: &'static str) -> &'static str {
+    match language {
+        Language::English => en,
+        Language::Portuguese => i18n::portuguese(en),
+    }
+}
+
+fn localize_decimal(language: Language, formatted: String) -> String {
+    match language {
+        Language::English => formatted,
+        Language::Portuguese => formatted.replace('.', ","),
+    }
+}
+
+/// Formats USD from micro-dollars using the decimal separator of the active language.
+pub fn format_cost_micros(micros: u64) -> String {
+    format_cost_micros_in(i18n::language(), micros)
+}
+
+fn format_cost_micros_in(language: Language, micros: u64) -> String {
+    let usd = micros as f64 / 1_000_000.0;
+    let formatted = if usd >= 100.0 {
+        format!("${usd:.0}")
+    } else {
+        format!("${usd:.2}")
+    };
+    localize_decimal(language, formatted)
+}
+
+/// Formats an exact tooltip string for a day cell in the active interface language.
+pub fn format_metric_exact(metric: Metric, value: u64, stats: &DayStats) -> String {
+    format_metric_exact_in(i18n::language(), metric, value, stats)
+}
+
+fn format_metric_exact_in(
+    language: Language,
+    metric: Metric,
+    value: u64,
+    stats: &DayStats,
+) -> String {
+    match metric {
+        Metric::Contributions => {
+            let unit = if value == 1 {
+                "contribution"
+            } else {
+                "contributions"
+            };
+            format!(
+                "{} {}",
+                format_grouped_in(language, value),
+                word(language, unit)
+            )
+        }
+        Metric::Lines => format!(
+            "+{} / -{}",
+            format_grouped_in(language, stats.added),
+            format_grouped_in(language, stats.removed)
+        ),
+        Metric::Tokens => format!(
+            "{} {}",
+            format_grouped_in(language, value),
+            word(language, "tokens")
+        ),
+        Metric::Cost => format_cost_micros_in(language, value),
+    }
+}
+
+/// Formats an integer with locale-appropriate thousands separators (`12,345` in EN, `12.345` in PT).
 pub fn format_grouped(n: u64) -> String {
+    format_grouped_in(i18n::language(), n)
+}
+
+fn format_grouped_in(language: Language, n: u64) -> String {
+    let sep = match language {
+        Language::English => ',',
+        Language::Portuguese => '.',
+    };
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
         if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
+            out.push(sep);
         }
         out.push(ch);
     }
@@ -537,10 +603,52 @@ mod tests {
     }
 
     #[test]
-    fn format_grouped_inserts_commas() {
-        assert_eq!(format_grouped(0), "0");
-        assert_eq!(format_grouped(999), "999");
-        assert_eq!(format_grouped(1_234), "1,234");
-        assert_eq!(format_grouped(12_345_678), "12,345,678");
+    fn tooltip_dates_and_metrics_follow_active_language() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+        let stats = DayStats {
+            added: 1_234,
+            removed: 56,
+            ..DayStats::default()
+        };
+
+        let en = Language::English;
+        assert_eq!(format_short_date_in(en, date), "Dec 27, 2026");
+        assert_eq!(format_grouped_in(en, 12_345), "12,345");
+        assert_eq!(
+            format_metric_exact_in(en, Metric::Contributions, 1, &stats),
+            "1 contribution"
+        );
+        assert_eq!(
+            format_metric_exact_in(en, Metric::Contributions, 12, &stats),
+            "12 contributions"
+        );
+        assert_eq!(
+            format_metric_exact_in(en, Metric::Tokens, 1_500, &stats),
+            "1,500 tokens"
+        );
+        assert_eq!(
+            format_metric_exact_in(en, Metric::Cost, 1_500_000, &stats),
+            "$1.50"
+        );
+
+        let pt = Language::Portuguese;
+        assert_eq!(format_short_date_in(pt, date), "27 Dez 2026");
+        assert_eq!(format_grouped_in(pt, 12_345), "12.345");
+        assert_eq!(
+            format_metric_exact_in(pt, Metric::Contributions, 1, &stats),
+            "1 contribuição"
+        );
+        assert_eq!(
+            format_metric_exact_in(pt, Metric::Contributions, 12, &stats),
+            "12 contribuições"
+        );
+        assert_eq!(
+            format_metric_exact_in(pt, Metric::Tokens, 1_500, &stats),
+            "1.500 tokens"
+        );
+        assert_eq!(
+            format_metric_exact_in(pt, Metric::Cost, 1_500_000, &stats),
+            "$1,50"
+        );
     }
 }

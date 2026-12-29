@@ -78,4 +78,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Sex", "Fri"),
     ("Sáb", "Sat"),
     ("Dom", "Sun"),
+    ("Fev", "Feb"),
+    ("Abr", "Apr"),
+    ("Mai", "May"),
+    ("Ago", "Aug"),
+    ("Set", "Sep"),
+    ("Out", "Oct"),
+    ("Dez", "Dec"),
 ];

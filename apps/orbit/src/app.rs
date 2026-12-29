@@ -2300,7 +2300,7 @@ impl OrbitApp {
             session_display_modes,
             session_inner_bounds: HashMap::new(),
             last_grid_size: GridSize::new(115, 36),
-            window_size: Size::new(1280.0, 800.0),
+            window_size: crate::main_window_settings(false).size,
             window_focused: true,
             main_window_id: None,
             window_hidden: false,
@@ -2420,6 +2420,11 @@ impl OrbitApp {
         ];
         if !cfg!(test) && std::env::var_os(crate::update_check::DISABLE_ENV).is_none() {
             startup_tasks.push(Self::update_check_task(false));
+        }
+        #[cfg(debug_assertions)]
+        if !cfg!(test) && std::env::var_os("ORBIT_DEBUG_OPEN_ACTIVITY").is_some() {
+            app.whats_new.open = false;
+            startup_tasks.push(app.open_activity());
         }
         app.startup_trace.mark("app built");
         {
@@ -6865,6 +6870,7 @@ impl OrbitApp {
                 costs_body,
                 self.config.activity.enabled,
                 self.config.request_undo,
+                self.window_size,
                 self.active_tokens,
                 self.appearance.font_for_style(false, false),
                 Message::Activity,
