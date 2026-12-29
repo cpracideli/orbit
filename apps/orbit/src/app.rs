@@ -12773,7 +12773,7 @@ impl OrbitApp {
                 head("CPU", 58.0),
                 head(tr("Memória"), 78.0),
                 head(tr("Tempo"), 64.0),
-                container(horizontal_space()).width(Length::Fixed(112.0)),
+                container(horizontal_space()).width(Length::Fixed(108.0)),
             ]
             .spacing(8)
             .padding([0, 8]),
@@ -12843,7 +12843,7 @@ impl OrbitApp {
                                     .align_x(alignment::Horizontal::Right),
                             )
                             .padding([3, 8])
-                            .width(Length::Fixed(112.0))
+                            .width(Length::Fixed(108.0))
                             .style(theme::icon_ghost_button)
                             .on_press(Message::ProcessesEnd(group.session, r.pid)),
                         ]
@@ -14393,7 +14393,7 @@ impl OrbitApp {
 
         let themes = self.theme_catalog.themes();
         let thumb_ids: Vec<&str> = vec!["orbit-dark", "orbit-aurora", "orbit-light"];
-        let mut thumbs = row![].spacing(12);
+        let mut thumbs = row![].spacing(10);
         for id in &thumb_ids {
             if let Some(entry) = themes.iter().find(|t| t.id == *id) {
                 thumbs = thumbs.push(self.view_theme_thumb(entry, tokens));
@@ -16090,7 +16090,7 @@ impl OrbitApp {
         ];
         let frame = container(preview)
             .padding(3)
-            .width(Length::Fixed(112.0))
+            .width(Length::Fixed(108.0))
             .height(Length::Fixed(72.0))
             .clip(true)
             .style(theme::settings_theme_thumb(
@@ -16171,7 +16171,7 @@ impl OrbitApp {
         };
         let frame = container(row![half("orbit-dark", true), half("orbit-light", false)])
             .padding(3)
-            .width(Length::Fixed(112.0))
+            .width(Length::Fixed(108.0))
             .height(Length::Fixed(72.0))
             .clip(true)
             .style(theme::settings_theme_thumb(

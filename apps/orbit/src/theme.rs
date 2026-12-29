@@ -901,6 +901,18 @@ pub fn topbar_tab(active: bool, hovered: bool) -> impl Fn(&Theme) -> container::
     }
 }
 
+/// Pill of the vertical tab list. It sits on the canvas instead of the chrome, where the light
+/// canvas color would not stand out, so the active tab uses the selection overlay.
+pub fn vertical_tab(active: bool, hovered: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let mut style = topbar_tab(active, hovered)(theme);
+        if active {
+            style.background = Some(Background::Color(tokens_from_theme(theme).sel));
+        }
+        style
+    }
+}
+
 /// Marca da secao ativa na barra lateral: 3px de acento colados na borda esquerda.
 pub fn rail_marker(active: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {

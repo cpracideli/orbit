@@ -1091,6 +1091,6 @@ mod tests {
         let preview = draft.resolve_preview();
         assert!(!preview.is_light);
         assert_eq!(preview.bg_root, HexColor::rgb(0x11, 0x12, 0x16));
-        assert_eq!(preview.accent, HexColor::rgb(0x7B, 0x93, 0xFF));
+        assert_eq!(preview.accent, HexColor::rgb(0x8B, 0x9D, 0xFF));
     }
 }
