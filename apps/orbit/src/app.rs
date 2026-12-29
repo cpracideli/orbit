@@ -261,7 +261,7 @@ impl SettingsSection {
                 tr("O que avisa quando você está em outra aba ou em outro programa.")
             }
             SettingsSection::Notes => tr("Vaults Obsidian usados em notas e daily notes."),
-            SettingsSection::Orchestrator => tr("Modelos do modo Advisor e limite de chamadas."),
+            SettingsSection::Orchestrator => tr("Tasks automáticas e modelos do modo Advisor."),
             SettingsSection::Shortcuts => tr("Clique em Alterar e pressione a nova combinação."),
             SettingsSection::Remote => {
                 tr("Celular, servidores e programas que podem usar este Orbit.")
