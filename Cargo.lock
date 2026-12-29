@@ -5795,12 +5795,14 @@ dependencies = [
 name = "orbit-plugins"
 version = "0.115.0"
 dependencies = [
+ "rustix 1.1.7",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.27",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
