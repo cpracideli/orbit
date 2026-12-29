@@ -204,10 +204,20 @@ fn count_label(agents: usize, projects: usize) -> String {
 }
 
 impl OrbitApp {
-    /// A Órbita está na tela. Os cartões de aviso do canto não aparecem por cima dela: ela já
-    /// mostra os mesmos pedidos.
+    /// A Órbita está na tela.
     pub(super) fn agent_map_shown(&self) -> bool {
         self.remote_tabs.active.is_none() && self.tool_tab_active(ToolTabKind::AgentMap)
+    }
+
+    /// Os cartões de aviso do canto não aparecem por cima da Órbita: ela já mostra os mesmos
+    /// pedidos, menos enquanto o editor da aparência está no lugar da lista.
+    pub(super) fn agent_map_lists_requests(&self) -> bool {
+        self.agent_map_shown() && !self.look_editor_in_map()
+    }
+
+    /// Com as Configurações abertas por cima, o editor é o de lá.
+    fn look_editor_in_map(&self) -> bool {
+        self.agent_map.customizing && !self.settings_open
     }
 
     /// Abre uma aba que fala de todos os projetos. Ela é uma só: a que ficou aberta em outro sai
@@ -235,6 +245,7 @@ impl OrbitApp {
 
     /// Abre a aba da Órbita, ou a traz para a frente.
     pub(super) fn open_agent_map(&mut self) -> Task<Message> {
+        self.agent_map.customizing = false;
         self.open_shared_tool_tab(ToolTabKind::AgentMap);
         // Os botões de resposta acabaram de aparecer: um clique que já vinha não vale.
         self.approvals.pending.moved();
@@ -447,9 +458,10 @@ impl OrbitApp {
             return Task::batch([open, go]);
         }
         self.active_activity = ActivityItem::AgentMap;
+        let open = self.open_agent_map();
         self.agent_map.customizing = true;
         self.agent_map.only = None;
-        self.open_agent_map()
+        open
     }
 
     pub(super) fn view_agent_map(&self) -> Element<'_, Message> {
@@ -489,7 +501,7 @@ impl OrbitApp {
         ]
         .spacing(3)
         .width(Length::Fill);
-        let customizing = self.agent_map.customizing;
+        let customizing = self.look_editor_in_map();
         let customize = map_button(
             if customizing {
                 tr("Voltar aos agentes")
