@@ -17,14 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Vault links in the notes tree**: a linked item now shows an icon with its state in a tooltip, and the link, link in repo and unlink actions appear as icons while the pointer is over the row.
-- Refined Flow graph canvas: a soft dot grid with faint orbital arcs, neutral cards with a state accent bar on the left, a typed border only on the selected card, a calmer running aura and thinner edges with a travelling dot on running steps.
-- Desktop v3 primary rail: Flow, Terminal, Files, Git and Activity, with Settings at the bottom. Notes, the browser and Remote access moved to the command palette; each one appears in the rail while active, and can be pinned with a right-click or the "Pin or unpin" palette commands.
-- Desktop v3 status strip: four calm pills (Project, Agents, AI, System) with popovers that close on Esc or an outside click. Dictation, broadcast and focus mode indicators stay visible while active. With only queued work, the Agents pill shows a hollow ring and the queued count.
 
 ### Fixed
 
 - The notes tree shows the names of folders and notes again. Since 0.111.0 the link buttons of each row took all the space of the sidebar, and the header lost its last button.
 - With the vertical tab bar on, screens that adapt to the width of the main pane no longer count the tab column as free space.
+
+## [0.115.0] - 2026-12-29
+
+### Changed
+
+- Refined Flow graph canvas: a soft dot grid with faint orbital arcs, neutral cards with a state accent bar on the left, a typed border only on the selected card, a calmer running aura and thinner edges with a travelling dot on running steps.
+- Desktop v3 primary rail: Flow, Terminal, Files, Git and Activity, with Settings at the bottom. Notes, the browser and Remote access moved to the command palette; each one appears in the rail while active, and can be pinned with a right-click or the "Pin or unpin" palette commands.
+- Desktop v3 status strip: four calm pills (Project, Agents, AI, System) with popovers that close on Esc or an outside click. Dictation, broadcast and focus mode indicators stay visible while active. With only queued work, the Agents pill shows a hollow ring and the queued count.
 
 ## [0.114.0] - 2026-12-29
 
