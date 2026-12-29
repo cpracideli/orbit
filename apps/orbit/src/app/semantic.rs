@@ -12,6 +12,10 @@ use orbit_core::semantic_context::{
     attaches_mentioned_files, Prepared, Request, SemanticEngine, PREPARE_DEADLINE,
 };
 use orbit_host::flow_runner::SemanticSetup;
+use orbit_term::TermMode;
+
+/// Pastes closer than this may be read as one.
+const PASTE_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -19,6 +23,8 @@ pub enum Msg {
     Diagnostics(bool),
     /// A message can go to its agent.
     Ready(Box<Outgoing>),
+    /// The block that follows what the user wrote.
+    Block(SessionId, String),
 }
 
 /// How a message is typed for the agent.
@@ -26,7 +32,7 @@ pub enum Msg {
 pub enum Route {
     /// From the prompt composer: text and Enter at once.
     Composer,
-    /// Pasted, with Enter a moment later.
+    /// Pasted, with Enter a moment later and after what is still on its way.
     Paste,
 }
 
@@ -44,7 +50,7 @@ pub(super) struct Semantic {
     /// Tokens that were not sent in each tab.
     saved: HashMap<SessionId, u64>,
     /// Tabs with a message being prepared, and what was sent to them meanwhile.
-    preparing: HashMap<SessionId, VecDeque<(String, Route)>>,
+    preparing: HashMap<SessionId, VecDeque<String>>,
 }
 
 impl Semantic {
@@ -65,6 +71,10 @@ impl OrbitApp {
                 self.persist_config();
             }
             Msg::Ready(ready) => return self.message_ready(*ready),
+            Msg::Block(session, block) => {
+                let sent = self.submit_to_agent(session, &block);
+                return Task::batch([sent, self.send_waiting(session)]);
+            }
         }
         Task::none()
     }
@@ -100,7 +110,7 @@ impl OrbitApp {
     ) -> Task<Message> {
         // Messages keep their order.
         if let Some(waiting) = self.semantic.preparing.get_mut(&session) {
-            waiting.push_back((text, route));
+            waiting.push_back(text);
             return Task::none();
         }
         let Some((engine, request)) = self.semantic_request(session, &text) else {
@@ -170,33 +180,64 @@ impl OrbitApp {
 
     fn message_ready(&mut self, ready: Outgoing) -> Task<Message> {
         let session = ready.session;
+        let Some(prepared) = ready.prepared else {
+            let sent = self.deliver_message(session, &ready.text, ready.route);
+            return Task::batch([sent, self.send_waiting(session)]);
+        };
+        let report = &prepared.report;
+        if report.saved_tokens > 0 {
+            let open: HashSet<SessionId> = self
+                .workspaces
+                .iter()
+                .flat_map(|w| w.sessions.iter().map(|s| s.id))
+                .collect();
+            self.semantic
+                .saved
+                .retain(|sid, _| *sid == session || open.contains(sid));
+            *self.semantic.saved.entry(session).or_default() += report.saved_tokens;
+            self.block_notice = Some(trf(
+                "Enviado só com as assinaturas de {files}: cerca de {n} tokens a menos",
+                &[
+                    ("files", &report.replaced.join(", ")),
+                    ("n", &agent_usage::compact_count(report.saved_tokens)),
+                ],
+            ));
+        }
+        let mode = self
+            .terminals
+            .get(&session)
+            .map(|t| t.emulator().mode())
+            .unwrap_or_default();
+        if !mode.contains(TermMode::BRACKETED_PASTE) {
+            let sent = self.submit_to_agent(session, &prepared.message);
+            return Task::batch([sent, self.send_waiting(session)]);
+        }
+        // Two pastes: Claude Code marks a long one as text the user did not write, which is
+        // right for the block and wrong for the request.
+        let (written, block) = prepared.parts();
+        let written = encode_paste(written, mode);
+        let block = block.to_string();
+        if let Some(term) = self.terminals.get_mut(&session) {
+            term.scroll_to_bottom();
+            term.clear_selection();
+        }
+        // Behind the Enter of the message before it.
+        let written = String::from_utf8_lossy(&written);
+        let plan = self.remote_input.input(session, &written, Instant::now());
+        let sent = self.run_remote_input_plan(session, plan);
+        let rest = Task::perform(async { tokio::time::sleep(PASTE_GAP).await }, move |()| {
+            Message::Semantic(Msg::Block(session, block.clone()))
+        });
+        Task::batch([sent, rest])
+    }
+
+    /// The messages that waited for the one just sent.
+    fn send_waiting(&mut self, session: SessionId) -> Task<Message> {
         let waiting = self.semantic.preparing.remove(&session).unwrap_or_default();
-        let mut text = ready.text;
-        if let Some(Prepared { message, report }) = ready.prepared {
-            text = message;
-            if report.saved_tokens > 0 {
-                let open: HashSet<SessionId> = self
-                    .workspaces
-                    .iter()
-                    .flat_map(|w| w.sessions.iter().map(|s| s.id))
-                    .collect();
-                self.semantic
-                    .saved
-                    .retain(|sid, _| *sid == session || open.contains(sid));
-                *self.semantic.saved.entry(session).or_default() += report.saved_tokens;
-                self.block_notice = Some(trf(
-                    "Enviado só com as assinaturas de {files}: cerca de {n} tokens a menos",
-                    &[
-                        ("files", &report.replaced.join(", ")),
-                        ("n", &agent_usage::compact_count(report.saved_tokens)),
-                    ],
-                ));
-            }
-        }
-        let mut tasks = vec![self.deliver_message(session, &text, ready.route)];
-        for (text, route) in waiting {
-            tasks.push(self.send_message_to_agent(session, text, route));
-        }
+        let tasks: Vec<_> = waiting
+            .into_iter()
+            .map(|text| self.send_message_to_agent(session, text, Route::Paste))
+            .collect();
         Task::batch(tasks)
     }
 

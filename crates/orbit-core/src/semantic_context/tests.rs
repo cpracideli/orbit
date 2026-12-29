@@ -81,6 +81,9 @@ fn without_a_server_unchanged_files_go_as_signatures() {
     let done = engine.prepare(&request).unwrap();
 
     let (first, block) = done.message.split_once("\n\n<semantic_context>").unwrap();
+    let (written, added) = done.parts();
+    assert_eq!(written, format!("{first}\n\n"));
+    assert_eq!(added, format!("<semantic_context>{block}"));
     // The edited file still goes whole: the agent must see the changes.
     assert_eq!(first, "Revise src/store.rs e @src/edited.rs, por favor");
     assert!(

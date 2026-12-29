@@ -139,6 +139,14 @@ pub struct Prepared {
     pub report: Report,
 }
 
+impl Prepared {
+    /// What the user wrote and the block, apart. The first keeps the blank line between them.
+    pub fn parts(&self) -> (&str, &str) {
+        self.message
+            .split_at(self.message.rfind(OPEN_TAG).unwrap_or(self.message.len()))
+    }
+}
+
 /// Remembers files and answers between messages. Clones share the same memory.
 #[derive(Clone, Default)]
 pub struct SemanticEngine {
