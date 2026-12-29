@@ -8,7 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Desktop Activity Insights bar charts**: the Activity tab now shows daily bars (14 or 30 days, with the daily average) and monthly bars for the last 12 months, with the current month striped as partial. They follow the selected metric and workspace, show exact values on hover, and draw lines added above and removed below the baseline.
 - **Resizable side panels**: drag the border of the left sidebar, the Context panel, the live agent flow or the Flow inspector to change its width, and double-click the border to go back to the default. The left sidebar keeps one width for everything it shows. Widths are saved in `state.json` and give room back to the main pane when the window shrinks.
 - **Customize the Orbit map**: agents can be a ball, a planet or the picture of their provider, and each project gets its own planet, with nine ready-made textures (bands, rings, storm, ocean, craters, dunes, ice, volcano and smooth), eleven colors or a picture of yours. **Customize**, at the top of the map, shows every choice live; the same options are in *Settings > Appearance*.
 - **Picture of each agent**: replace the official mark of an agent with a planet, a ball or a picture of yours in the tabs, cards and lists of the desktop app. The phone app keeps the official marks.
@@ -20,10 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The notes tree shows the names of folders and notes again. Since 0.111.0 the link buttons of each row took all the space of the sidebar, and the header lost its last button.
 - With the vertical tab bar on, screens that adapt to the width of the main pane no longer count the tab column as free space.
 
+## [0.113.0] - 2026-12-29
+
+### Added
+- **Desktop Activity Insights**: the Usage & Activity overlay now has **Activity** and **Costs** tabs plus a **Show activity** palette command. Activity data loads off the UI thread and displays 4 summary KPIs (Today, 30-day Total, Current Streak, Best Day), metric and workspace switching (Contributions, Lines, Tokens, Cost), a cached 52-week heatmap canvas with hover/click day inspection, and explicit loading, empty, and error states.
+- **Desktop Activity Insights bar charts**: the Activity tab now shows daily bars (14 or 30 days, with the daily average) and monthly bars for the last 12 months, with the current month striped as partial. They follow the selected metric and workspace, show exact values on hover, and draw lines added above and removed below the baseline.
+
 ## [0.112.0] - 2026-12-29
 
 ### Added
-- **Desktop Activity Insights (slice 1)**: the Usage & Activity overlay now has **Activity** and **Costs** tabs plus a **Show activity** palette command. Activity data loads off the UI thread and displays 4 summary KPIs (Today, 30-day Total, Current Streak, Best Day), metric and workspace switching (Contributions, Lines, Tokens, Cost), a cached 52-week heatmap canvas with hover/click day inspection, and explicit loading, empty, and error states.
 - **Activity Insights screen in the Relay web app**: paired owners connected to a host with the `activity_metrics` capability can view a 52-week contribution heatmap, 14-day/30-day daily bars, 12-month monthly bars, metric switching (Contributions, Lines, Tokens, Cost), and project filtering, with host-clock dates and explicit empty, loading, and unsupported states.
 
 ### Fixed
