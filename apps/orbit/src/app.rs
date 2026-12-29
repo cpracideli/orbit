@@ -10135,12 +10135,16 @@ impl OrbitApp {
                 .selected
                 .as_deref()
                 .and_then(|id| trace_flow::find_step(steps, id).map(|s| (id, s)));
-            let mut columns = row![].height(Length::Fill);
-            if flow_runs_fit(self.window_size.width, detail.is_some()) {
-                columns = columns
-                    .push(self.view_flow_runs(panel, current, now))
-                    .push(vertical_rule(1).style(theme::hairline_rule));
+            // Without the list, empty widgets hold its slots so the graph keeps its pan and zoom.
+            let mut columns = if flow_runs_fit(self.window_size.width, detail.is_some()) {
+                row![
+                    self.view_flow_runs(panel, current, now),
+                    vertical_rule(1).style(theme::hairline_rule),
+                ]
+            } else {
+                row![Space::new(0, 0), Space::new(0, 0)]
             }
+            .height(Length::Fill);
             columns = columns.push(self.view_flow_center(
                 panel,
                 steps,
@@ -25657,7 +25661,6 @@ fn decimal_comma() -> bool {
     crate::i18n::language() == crate::i18n::Language::Portuguese
 }
 
-/// Selo do estado de um pedido: Rodando, Concluído, Erro, Interrompido.
 /// Width of the request list in the run flow.
 const FLOW_RUNS_WIDTH: f32 = 260.0;
 /// Width of the step details in the run flow.
@@ -25675,19 +25678,7 @@ fn flow_runs_fit(window_width: f32, detail_open: bool) -> bool {
             >= FLOW_CENTER_MIN_WIDTH
 }
 
-#[cfg(test)]
-mod flow_layout_tests {
-    use super::flow_runs_fit;
-
-    #[test]
-    fn request_list_yields_to_the_graph_only_in_narrow_windows_with_details() {
-        assert!(flow_runs_fit(840.0, false));
-        assert!(!flow_runs_fit(840.0, true));
-        assert!(!flow_runs_fit(900.0, true));
-        assert!(flow_runs_fit(1280.0, true));
-    }
-}
-
+/// Selo do estado de um pedido: Rodando, Concluído, Erro, Interrompido.
 fn run_badge<'a>(state: trace_flow::RunState, tokens: ThemeTokens) -> Element<'a, Message> {
     let color = state.color(&tokens);
     container(
@@ -28821,5 +28812,18 @@ mod tests {
         assert_eq!(detect_git_branch_in_dir(&plain), None);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod flow_layout_tests {
+    use super::flow_runs_fit;
+
+    #[test]
+    fn request_list_yields_to_the_graph_only_in_narrow_windows_with_details() {
+        assert!(flow_runs_fit(840.0, false));
+        assert!(!flow_runs_fit(840.0, true));
+        assert!(!flow_runs_fit(900.0, true));
+        assert!(flow_runs_fit(1280.0, true));
     }
 }
