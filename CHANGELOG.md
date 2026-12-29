@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Plugin foundation (`orbit-plugins` crate): strict `plugin.json` validation, approvals bound to the plugin content and capabilities, Safe Mode rules and discovery of installed plugins. Orbit does not load or run plugins yet.
 
+## [0.115.0] - 2026-12-29
+
 ### Changed
 
 - Refined Flow graph canvas: a soft dot grid with faint orbital arcs, neutral cards with a state accent bar on the left, a typed border only on the selected card, a calmer running aura and thinner edges with a travelling dot on running steps.
