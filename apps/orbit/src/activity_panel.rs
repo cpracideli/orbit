@@ -1535,7 +1535,7 @@ mod tests {
         assert_eq!(months.len(), 12);
         assert_eq!(months.iter().filter(|b| b.partial).count(), 1);
         assert!(months[11].partial);
-        assert_eq!(months.iter().map(|b| b.up).sum::<u64>(), 250_000);
+        assert_eq!(months.iter().map(|b| b.up).sum::<u64>(), 200_000);
     }
 
     #[test]

@@ -439,12 +439,13 @@ pub fn nice_ceil(max: u64) -> u64 {
     if max <= 2 {
         return 2;
     }
-    let power = 10f64.powf((max as f64 / 2.0).log10().floor());
+    let power = 10f64.powf((max as f64).log10().floor());
     [1.0, 2.0, 2.5, 5.0, 10.0]
         .iter()
-        .map(|m| m * power * 2.0)
-        .find(|top| *top >= max as f64)
-        .map_or(max, |top| top.round() as u64)
+        .map(|m| (m * power).round() as u64)
+        // Even tops keep the middle gridline label exact.
+        .find(|top| *top >= max && top.is_multiple_of(2))
+        .unwrap_or_else(|| (power * 20.0).round() as u64)
 }
 
 /// Plot geometry of a bar chart: equal slots across the width, one baseline.
@@ -1042,6 +1043,8 @@ mod tests {
         assert_eq!(nice_ceil(0), 2);
         assert_eq!(nice_ceil(7), 10);
         assert_eq!(nice_ceil(14), 20);
+        assert_eq!(nice_ceil(5), 10);
+        assert_eq!(nice_ceil(23), 50);
         assert_eq!(nice_ceil(2_100), 2_500);
         for max in [3, 99, 101, 12_345, 987_654_321] {
             assert!(nice_ceil(max) >= max);
