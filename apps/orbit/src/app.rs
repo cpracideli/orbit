@@ -18535,6 +18535,26 @@ impl OrbitApp {
                 let msg = orbit_core::remote::agent_usage_message(&self.usage_history, Utc::now());
                 self.send_remote_message(device_id, msg)
             }
+            RemoteMessage::GetActivityMetrics {
+                project,
+                metric,
+                days,
+            } => {
+                let activity = self.activity.handle();
+                // The first query may read the file.
+                self.run_remote_background(device_id, move || {
+                    let today = chrono::Local::now().date_naive();
+                    activity
+                        .snapshot()
+                        .map(|store| {
+                            orbit_core::remote::activity_metrics_message(
+                                &store, project, &metric, days, today,
+                            )
+                        })
+                        .into_iter()
+                        .collect()
+                })
+            }
             _ => Task::none(),
         }
     }
@@ -28212,6 +28232,7 @@ impl orbit_host::remote::HostBackend for DesktopHostBackend<'_> {
             orbit_core::remote::capabilities::CHAT.to_string(),
             orbit_core::remote::capabilities::FLOW.to_string(),
             orbit_core::remote::capabilities::FLOW_CONTROL.to_string(),
+            orbit_core::remote::capabilities::ACTIVITY_METRICS.to_string(),
             orbit_core::remote::capabilities::SESSION_METRICS.to_string(),
             orbit_core::remote::capabilities::CLOSE_SESSION.to_string(),
             orbit_core::remote::capabilities::RESIZE.to_string(),
