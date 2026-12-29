@@ -877,7 +877,7 @@ fn view_data_actions<'a>(panel: &ActivityPanel, tokens: ThemeTokens) -> Element<
                 .color(tokens.text_secondary),
                 row![
                     secondary("Cancel", Msg::CancelClear),
-                    button(label("Clear activity"))
+                    button(label("Clear activity").color(tokens.danger))
                         .padding([5, 12])
                         .style(theme::danger_ghost_button)
                         .on_press(Msg::ConfirmClear),
