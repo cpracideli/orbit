@@ -4185,6 +4185,7 @@ impl OrbitApp {
             Message::ResetSettingsDefaults => {
                 let defaults = AppConfig::default();
                 let size_changed = (self.config.font_size - defaults.font_size).abs() >= 0.01;
+                self.drop_look_pictures();
                 self.config = defaults;
                 self.preview_theme_id = None;
                 let default_theme = self

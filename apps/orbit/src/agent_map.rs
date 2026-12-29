@@ -29,16 +29,26 @@ const LABEL_GAP: f32 = 15.0;
 /// Distância mínima, na vertical, entre dois nomes do mesmo lado.
 const LINE: f32 = 18.0;
 /// Raio de um agente mostrado como planeta ou imagem, e a distância mínima entre dois deles.
-const BIG_MOON: f32 = 11.0;
-const BIG_LINE: f32 = 28.0;
+const BIG_MOON: f32 = 13.0;
+const BIG_LINE: f32 = 34.0;
+/// Até onde vai o anel que pulsa em volta de um agente desses.
+const BIG_RING: f32 = BIG_MOON + 7.0;
 const MARGIN: f32 = 16.0;
 const MAX_SCALE: f32 = 1.1;
 /// Menor que isso, os nomes passam por cima das órbitas: os projetos que sobram ficam só na lista.
 const MIN_SCALE: f32 = 0.34;
 /// Largura média de uma letra dos nomes, para cortar o que não cabe.
 const CHAR: f32 = 6.5;
-/// Raio do clique em volta de um agente.
+/// Raio do clique em volta de um agente desenhado como bolinha.
 const HIT: f32 = 14.0;
+
+/// Do centro de um agente até onde o clique vale e os nomes dos projetos não chegam.
+fn reach_of(shape: AgentShape) -> f32 {
+    match shape {
+        AgentShape::Ball => HIT,
+        AgentShape::Planet | AgentShape::Provider => BIG_RING,
+    }
+}
 
 /// Distância mínima, na vertical, entre dois agentes do mesmo lado.
 fn line_of(shape: AgentShape) -> f32 {
@@ -225,13 +235,13 @@ fn place(planets: &[Planet], size: Size, line: f32) -> Vec<PlacedPlanet> {
 
 /// Largura para o nome do projeto, centrado na altura `y`: sem passar por cima da órbita nem de um
 /// agente que esteja ao lado.
-fn name_width(spot: &PlacedPlanet, y: f32) -> f32 {
+fn name_width(spot: &PlacedPlanet, y: f32, reach: f32) -> f32 {
     let (half_w, _) = extent();
     let half = spot
         .moons
         .iter()
         .filter(|moon| (moon.at.y - y).abs() < LINE)
-        .map(|moon| (moon.at.x - spot.center.x).abs() - HIT)
+        .map(|moon| (moon.at.x - spot.center.x).abs() - reach)
         .fold(half_w * spot.scale * 0.65, f32::min);
     2.0 * half
 }
@@ -290,7 +300,7 @@ impl<Message> MapCanvas<Message> {
             .iter()
             .zip(&placed)
             .flat_map(|(planet, spot)| planet.moons.iter().zip(&spot.moons))
-            .filter(|(_, spot)| near(spot.at, HIT))
+            .filter(|(_, spot)| near(spot.at, reach_of(self.agents_as)))
             .min_by(|(_, a), (_, b)| {
                 let far = |p: Point| (p.x - at.x).hypot(p.y - at.y);
                 far(a.at).total_cmp(&far(b.at))
@@ -406,7 +416,7 @@ impl<Message> MapCanvas<Message> {
                 );
             }
             ProjectShape::Ball => {
-                look_art::draw_ball(frame, spot.center, radius * 0.72, fade(color));
+                frame.fill(&Path::circle(spot.center, radius * 0.72), fade(color));
             }
         }
         if chosen {
@@ -419,7 +429,10 @@ impl<Message> MapCanvas<Message> {
         let under = spot.center.y + radius + 14.0;
         self.text(
             frame,
-            fit(&planet.name, name_width(spot, under)),
+            fit(
+                &planet.name,
+                name_width(spot, under, reach_of(self.agents_as)),
+            ),
             Point::new(spot.center.x, under),
             fade(t.text_primary),
             true,
@@ -531,8 +544,8 @@ impl<Message> MapCanvas<Message> {
         if moon.look.needs_you() {
             // Um anel claro em volta de quem espera você, que pulsa.
             let ring = match (big, self.pulse) {
-                (true, true) => BIG_MOON + 8.0,
-                (true, false) => BIG_MOON + 5.5,
+                (true, true) => BIG_RING,
+                (true, false) => BIG_RING - 2.0,
                 (false, true) => 15.0,
                 (false, false) => 12.5,
             };
@@ -542,7 +555,9 @@ impl<Message> MapCanvas<Message> {
             );
             frame.stroke(
                 &Path::circle(place.at, ring),
-                Stroke::default().with_width(2.0).with_color(fade(color)),
+                Stroke::default()
+                    .with_width(if big { 1.5 } else { 2.0 })
+                    .with_color(fade(color)),
             );
         }
         if !big && (!quiet || hovered) {
@@ -559,7 +574,7 @@ impl<Message> MapCanvas<Message> {
 
         let gap = match self.agents_as {
             AgentShape::Ball => LABEL_GAP,
-            AgentShape::Planet | AgentShape::Provider => BIG_MOON + 10.0,
+            AgentShape::Planet | AgentShape::Provider => BIG_RING + 5.0,
         };
         let (x, room, align) = if place.label_right {
             let x = place.at.x + gap;
@@ -821,9 +836,9 @@ mod tests {
         let list = planets(&[2, 2, 1]);
         let small = &place(&list, Size::new(820.0, 260.0), LINE)[0];
         let moon = small.moons[1].at;
-        let width = name_width(small, moon.y);
+        let width = name_width(small, moon.y, HIT);
         assert!(small.center.x + width / 2.0 < moon.x);
-        assert!(name_width(small, small.center.y - 200.0) > width);
+        assert!(name_width(small, small.center.y - 200.0, HIT) > width);
     }
 
     #[test]

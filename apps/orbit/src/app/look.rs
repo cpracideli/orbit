@@ -157,6 +157,14 @@ impl OrbitApp {
         }
     }
 
+    /// Deletes every picture in use, before the settings go back to the defaults.
+    pub(super) fn drop_look_pictures(&mut self) {
+        let names: Vec<String> = self.config.look.images().map(str::to_string).collect();
+        for name in names {
+            self.drop_picture(&name);
+        }
+    }
+
     /// Forgets the look of a removed project, picture included.
     pub(super) fn forget_project_look(&mut self, id: WorkspaceId) {
         if self.look.editing == Some(Subject::Project(id)) {
