@@ -16521,7 +16521,7 @@ impl OrbitApp {
     fn view_agent_notifications(&self) -> Option<Element<'_, Message>> {
         // A lista de agentes abre no mesmo canto e já mostra os mesmos pedidos; a Órbita e o
         // resumo da volta também.
-        if self.agent_inbox_open || self.agent_map_lists_requests() || self.away_shown() {
+        if self.agent_inbox_open || self.agent_map_shown() || self.away_shown() {
             return None;
         }
         let tokens = self.active_tokens;

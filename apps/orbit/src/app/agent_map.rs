@@ -204,15 +204,10 @@ fn count_label(agents: usize, projects: usize) -> String {
 }
 
 impl OrbitApp {
-    /// A Órbita está na tela.
+    /// A Órbita está na tela. Os cartões de aviso do canto não aparecem por cima dela: ela já
+    /// mostra os mesmos pedidos ou, com o editor da aparência aberto, quantos são.
     pub(super) fn agent_map_shown(&self) -> bool {
         self.remote_tabs.active.is_none() && self.tool_tab_active(ToolTabKind::AgentMap)
-    }
-
-    /// Os cartões de aviso do canto não aparecem por cima da Órbita: ela já mostra os mesmos
-    /// pedidos, menos enquanto o editor da aparência está no lugar da lista.
-    pub(super) fn agent_map_lists_requests(&self) -> bool {
-        self.agent_map_shown() && !self.look_editor_in_map()
     }
 
     /// Com as Configurações abertas por cima, o editor é o de lá.
@@ -547,10 +542,14 @@ impl OrbitApp {
             let density = DensityMetrics::for_density(self.config.block_density);
             // 40 das margens e 32 dos cartões.
             let editor = self.view_look_editor(room - 72.0 < settings_ui::STACK_BELOW, density);
-            scrollable(container(editor).padding([18, 20]))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(theme::subtle_scrollbar)
+            column![]
+                .push_maybe(self.view_waiting_while_customizing())
+                .push(
+                    scrollable(container(editor).padding([18, 20]))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(theme::subtle_scrollbar),
+                )
                 .into()
         } else {
             self.view_map_list(entries, only, &projects, now)
@@ -574,6 +573,42 @@ impl OrbitApp {
             .height(Length::Fill)
             .into()
         }
+    }
+
+    /// Com o editor no lugar da lista, uma linha diz quantos agentes esperam e volta a eles.
+    fn view_waiting_while_customizing(&self) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let line = match self.agent_counts().waiting {
+            0 => return None,
+            1 => tr("1 agente precisa de você").to_string(),
+            n => trf("{count} agentes precisam de você", &[("count", &n)]),
+        };
+        let content = row![
+            status_dot(tokens.warning, 7.0),
+            ui_text(line, tokens)
+                .size(type_scale::META)
+                .font(tokens.font_medium())
+                .color(tokens.text_primary)
+                .width(Length::Fill),
+            map_button(tr("Responder"), Msg::Customize, tokens),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let border = theme::with_alpha(tokens.warning, 0.55);
+        let card = container(content)
+            .padding([8, 14])
+            .width(Length::Fill)
+            .style(theme::agent_map_card(border));
+        Some(
+            container(card)
+                .padding(Padding {
+                    top: 18.0,
+                    right: 20.0,
+                    bottom: 0.0,
+                    left: 20.0,
+                })
+                .into(),
+        )
     }
 
     /// Os cartões dos agentes, por seção, com o campo do próximo pedido embaixo.
