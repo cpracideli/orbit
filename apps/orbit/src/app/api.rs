@@ -1981,6 +1981,10 @@ impl OrbitApp {
     // --- Tela --------------------------------------------------------------------------
 
     /// Item da barra de status enquanto a API está ligada.
+    pub(super) fn api_failed(&self) -> bool {
+        self.api.error.is_some()
+    }
+
     pub(super) fn view_api_status_item(&self, size: f32) -> Option<Element<'_, Message>> {
         if !self.api_enabled() {
             return None;
