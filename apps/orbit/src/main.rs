@@ -64,6 +64,7 @@ mod links;
 mod live_note;
 mod look_art;
 mod markdown_paste;
+mod mermaid;
 mod note_cells;
 mod notes_panel;
 mod notify;
@@ -200,6 +201,7 @@ fn main() -> iced::Result {
                 app.sync_window_alpha(),
                 app.prune_orphans(),
                 app.apply_released_sizes(),
+                app.preview_theme_task(),
             ]);
             app.sync_embedded_browser();
             app.track_tab_mru();

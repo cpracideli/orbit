@@ -1150,6 +1150,8 @@ pub enum Message {
     /// Liga ou desliga a prévia (Markdown, JSON, CSV) do arquivo ativo.
     EditorTogglePreview,
     EditorPreview(FileId, crate::file_preview::Msg),
+    /// A `mermaid` diagram of the preview is ready (or failed), drawn off the interface thread.
+    EditorPreviewDiagram(FileId, crate::mermaid::Done),
     /// Visualizador de imagem numa aba de arquivo.
     ImageView(FileId, crate::image_viewer::Msg),
     EditorCloseFind,
@@ -1495,6 +1497,8 @@ pub struct OrbitApp {
     git_blame: git_blame::GitBlame,
     /// Prévias ligadas por arquivo (o editor de texto volta quando sai daqui).
     previews: HashMap<FileId, crate::file_preview::FilePreview>,
+    /// Variant (light or dark) of the preview pictures; follows the active theme.
+    preview_light: bool,
     /// Abas de arquivo que mostram uma imagem em vez do editor de texto.
     image_viewers: HashMap<FileId, crate::image_viewer::ImageViewer>,
     /// Abas de arquivo que mostram um PDF (somente leitura) em vez do editor de texto.
@@ -1826,6 +1830,20 @@ impl QueueTaskError {
             code: orbit_core::remote::error_codes::INVALID_PAYLOAD,
             message: message.to_string(),
         }
+    }
+}
+
+/// Draws the preview's missing diagrams on the background worker; each arrives when it is ready.
+fn preview_work(
+    file_id: FileId,
+    preview: &mut crate::file_preview::FilePreview,
+    light: bool,
+) -> Task<Message> {
+    match preview.start_drawing(light) {
+        Some(results) => Task::run(results, move |done| {
+            Message::EditorPreviewDiagram(file_id, done)
+        }),
+        None => Task::none(),
     }
 }
 
@@ -2262,6 +2280,7 @@ impl OrbitApp {
             editors,
             git_blame: git_blame::GitBlame::default(),
             previews: HashMap::new(),
+            preview_light: active_tokens.is_light,
             image_viewers,
             pdf_viewers,
             file_finder: FileFinder::new(),
@@ -4737,7 +4756,7 @@ impl OrbitApp {
             Message::EditorToggleFind => {
                 return self.open_find_in_active_editor();
             }
-            Message::EditorTogglePreview => self.toggle_editor_preview(),
+            Message::EditorTogglePreview => return self.toggle_editor_preview(),
             Message::GitBlameTick => return self.refresh_git_blame(),
             Message::GitBlameLoaded(request, lines) => {
                 self.git_blame.finish(request, lines);
@@ -4758,6 +4777,11 @@ impl OrbitApp {
                     if let crate::file_preview::Outcome::OpenUrl(url) = preview.update(msg) {
                         self.open_web_url(&url, self.modifiers.shift());
                     }
+                }
+            }
+            Message::EditorPreviewDiagram(file_id, done) => {
+                if let Some(preview) = self.previews.get_mut(&file_id) {
+                    preview.apply_done(done);
                 }
             }
             Message::LspTick => self.lsp_tick(),
@@ -22626,21 +22650,38 @@ impl OrbitApp {
         self.close_tab(tab_id);
     }
 
-    fn toggle_editor_preview(&mut self) {
+    fn toggle_editor_preview(&mut self) -> Task<Message> {
         let Some(file_id) = self.active_file_id() else {
-            return;
+            return Task::none();
         };
         if self.previews.remove(&file_id).is_some() {
-            return;
+            return Task::none();
         }
         let Some(doc) = self.editors.get(&file_id) else {
-            return;
+            return Task::none();
         };
         let Some(kind) = crate::file_preview::PreviewKind::for_path(&doc.path) else {
-            return;
+            return Task::none();
         };
-        let preview = crate::file_preview::FilePreview::new(kind, &doc.content.text());
+        let mut preview = crate::file_preview::FilePreview::new(kind, &doc.content.text());
+        let task = preview_work(file_id, &mut preview, self.active_tokens.is_light);
         self.previews.insert(file_id, preview);
+        task
+    }
+
+    /// Light/dark theme switch: every open preview asks for the new variant. The old picture stays
+    /// on screen until the new one arrives; results for the other variant are ignored.
+    pub(crate) fn preview_theme_task(&mut self) -> Task<Message> {
+        let light = self.active_tokens.is_light;
+        if self.preview_light == light {
+            return Task::none();
+        }
+        self.preview_light = light;
+        let mut tasks = Vec::new();
+        for (file_id, preview) in self.previews.iter_mut() {
+            tasks.push(preview_work(*file_id, preview, light));
+        }
+        Task::batch(tasks)
     }
 
     fn drop_closed_files(&mut self, file_ids: &[FileId]) {
