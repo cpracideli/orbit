@@ -227,12 +227,13 @@ impl FilePreview {
         }))
         .width(Length::Fill)
         .height(Length::Fill)
+        .direction(theme::thin_scroll())
         .style(theme::subtle_scrollbar);
         if horizontal {
             scroll
                 .direction(scrollable::Direction::Both {
-                    vertical: scrollable::Scrollbar::default(),
-                    horizontal: scrollable::Scrollbar::default(),
+                    vertical: crate::theme::thin_bar(),
+                    horizontal: crate::theme::thin_bar(),
                 })
                 .into()
         } else {
@@ -350,8 +351,8 @@ impl FilePreview {
                         .padding(16),
                     )
                     .direction(scrollable::Direction::Both {
-                        vertical: scrollable::Scrollbar::default(),
-                        horizontal: scrollable::Scrollbar::default(),
+                        vertical: crate::theme::thin_bar(),
+                        horizontal: crate::theme::thin_bar(),
                     })
                     .width(Length::Fill)
                     .height(Length::Fill)

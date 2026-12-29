@@ -851,6 +851,7 @@ impl RacePanel {
                 container(
                     scrollable(list)
                         .height(Length::Fill)
+                        .direction(theme::thin_scroll())
                         .style(theme::subtle_scrollbar)
                 )
                 .width(Length::Fixed(270.0)),
@@ -996,6 +997,7 @@ impl RacePanel {
         col.push(
             scrollable(files)
                 .height(Length::FillPortion(2))
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar),
         )
         .push(horizontal_rule(1).style(theme::subtle_rule))

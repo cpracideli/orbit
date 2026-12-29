@@ -782,6 +782,7 @@ impl OrbitApp {
         scrollable(container(page).center_x(Length::Fill).padding([36, 24]))
             .width(Length::Fill)
             .height(Length::Fill)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .into()
     }

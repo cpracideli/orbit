@@ -2,8 +2,11 @@
 //! destinations (Notes, Browser, Remote access) while they are active or pinned.
 
 use super::*;
+use crate::motion;
 use iced::widget::column;
+use iced::{Point, Rectangle};
 use orbit_core::RailItem;
+use theme::dim;
 
 impl OrbitApp {
     /// Whether the destination is on screen (or, for Remote, connected).
@@ -60,17 +63,26 @@ impl OrbitApp {
         };
 
         let btn = button(
-            container(icons::icon(icon, 18.0, icon_color))
+            container(icons::icon(icon, dim::RAIL_ICON, icon_color))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .center_x(Length::Fill)
                 .center_y(Length::Fill),
         )
-        .width(Length::Fixed(36.0))
-        .height(Length::Fixed(36.0))
+        .width(Length::Fixed(dim::RAIL_BUTTON))
+        .height(Length::Fixed(dim::RAIL_BUTTON))
         .padding(0)
         .style(theme::activity_bar_button(active))
         .on_press(message);
+        let btn = motion::hover(
+            btn,
+            if active {
+                Color::TRANSPARENT
+            } else {
+                tokens.hover
+            },
+            theme::radius::RAIL_BUTTON,
+        );
 
         let btn: Element<'a, Message> = if let Some(badge) = badge {
             let dot = container(Space::new(Length::Fixed(6.0), Length::Fixed(6.0)))
@@ -82,28 +94,20 @@ impl OrbitApp {
             stack![
                 btn,
                 container(ring)
-                    .width(Length::Fixed(36.0))
-                    .height(Length::Fixed(36.0))
+                    .width(Length::Fixed(dim::RAIL_BUTTON))
+                    .height(Length::Fixed(dim::RAIL_BUTTON))
                     .align_x(alignment::Horizontal::Right)
                     .align_y(alignment::Vertical::Bottom)
                     .padding([2, 2]),
             ]
             .into()
         } else {
-            btn.into()
+            btn
         };
 
-        // The accent bar on the left edge marks the open section, besides the background.
-        let marker = container(Space::new(Length::Fixed(3.0), Length::Fixed(18.0)))
-            .style(theme::rail_marker(active));
-        let slot = stack![
-            container(btn)
-                .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
-                .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH)),
-            container(marker)
-                .height(Length::Fixed(36.0))
-                .center_y(Length::Fixed(36.0)),
-        ];
+        let slot = container(btn)
+            .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
+            .center_x(Length::Fixed(ACTIVITY_BAR_WIDTH));
         let slot: Element<'a, Message> = match pin {
             Some(item) => mouse_area(slot)
                 .on_right_press(Message::ToggleRailPin(item))
@@ -151,6 +155,15 @@ impl OrbitApp {
             )
         };
 
+        let fixed = [
+            ActivityItem::Orchestrator,
+            ActivityItem::Sessions,
+            ActivityItem::Files,
+            ActivityItem::Git,
+            ActivityItem::AgentMap,
+        ];
+        let mut current = fixed.iter().position(|item| is_active(*item));
+
         let mut top = column![
             primary(
                 Icon::Flow,
@@ -173,7 +186,7 @@ impl OrbitApp {
                 self.agent_map_badge(),
             ),
         ]
-        .spacing(6)
+        .spacing(dim::RAIL_GAP)
         .align_x(Alignment::Center);
 
         let extras = self.rail_extras();
@@ -183,7 +196,7 @@ impl OrbitApp {
                     .style(theme::status_dot(tokens.border_subtle, 0.0)),
             );
         }
-        for item in extras {
+        for (index, item) in extras.into_iter().enumerate() {
             let (icon, label, active, message, badge) = match item {
                 RailItem::Notes => (
                     Icon::FileText,
@@ -208,6 +221,9 @@ impl OrbitApp {
                         .then_some(tokens.success),
                 ),
             };
+            if active {
+                current = Some(fixed.len() + index);
+            }
             top = top.push(self.rail_button(
                 icon,
                 label.to_string(),
@@ -217,25 +233,58 @@ impl OrbitApp {
                 Some(item),
             ));
         }
+        // One highlight for the whole rail, which slides to the open section.
+        let spot = current.map(|index| {
+            let mut y = index as f32 * (dim::RAIL_BUTTON + dim::RAIL_GAP);
+            if index >= fixed.len() {
+                y += 1.0 + dim::RAIL_GAP;
+            }
+            Rectangle::new(
+                Point::new((dim::RAIL_WIDTH - dim::RAIL_BUTTON) / 2.0, y),
+                Size::new(dim::RAIL_BUTTON, dim::RAIL_BUTTON),
+            )
+        });
+        let top = motion::glide(
+            top.width(Length::Fixed(ACTIVITY_BAR_WIDTH)),
+            spot,
+            motion::Marker {
+                fill: tokens.sel,
+                edge: tokens.line,
+                radius: theme::radius::RAIL_BUTTON,
+            },
+        );
 
         let settings_message = if settings_active {
             Message::CloseSettings
         } else {
             Message::OpenSettings
         };
-        let settings = self.rail_button(
-            Icon::Settings,
-            tr("Configurações e Temas").to_string(),
-            settings_active && !self.remote_settings_shown(),
-            settings_message,
-            None,
-            None,
+        let settings_current = settings_active && !self.remote_settings_shown();
+        let settings = motion::glide(
+            self.rail_button(
+                Icon::Settings,
+                tr("Configurações e Temas").to_string(),
+                settings_current,
+                settings_message,
+                None,
+                None,
+            ),
+            settings_current.then(|| {
+                Rectangle::new(
+                    Point::new((dim::RAIL_WIDTH - dim::RAIL_BUTTON) / 2.0, 0.0),
+                    Size::new(dim::RAIL_BUTTON, dim::RAIL_BUTTON),
+                )
+            }),
+            motion::Marker {
+                fill: tokens.sel,
+                edge: tokens.line,
+                radius: theme::radius::RAIL_BUTTON,
+            },
         );
 
         let bar = column![top, vertical_space(), settings]
             .width(Length::Fixed(ACTIVITY_BAR_WIDTH))
             .height(Length::Fill)
-            .padding([4, 0])
             .align_x(Alignment::Center);
 
         container(bar)

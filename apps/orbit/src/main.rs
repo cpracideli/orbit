@@ -52,6 +52,7 @@ mod git_view;
 mod global_hotkey;
 mod global_search;
 mod history_search;
+mod horizon;
 mod i18n;
 mod icons;
 mod image_viewer;
@@ -63,6 +64,7 @@ mod links;
 mod live_note;
 mod look_art;
 mod markdown_paste;
+mod motion;
 mod note_cells;
 mod notes_panel;
 mod notify;
@@ -93,6 +95,7 @@ mod theme_compare;
 mod theme_editor;
 mod title_settle;
 mod trace_flow;
+mod ui;
 mod undo_panel;
 mod update_check;
 mod update_install;
@@ -147,7 +150,7 @@ pub(crate) fn main_window_settings(transparent: bool) -> window::Settings {
         min_size: Some(window_chrome::MIN_WINDOW_SIZE),
         icon: load_window_icon(),
         exit_on_close_request: false,
-        // Minimal layout v2: Orbit draws its own 40px title bar and window controls.
+        // Minimal layout v2: Orbit draws its own title bar and window controls.
         decorations: false,
         platform_specific: linux_platform_specific(),
         ..Default::default()
@@ -202,7 +205,12 @@ fn main() -> iced::Result {
             ]);
             app.sync_embedded_browser();
             app.track_tab_mru();
-            iced::Task::batch([task, app.reveal_active_tab(), app.keep_editor_place()])
+            iced::Task::batch([
+                task,
+                app.reveal_active_tab(),
+                app.keep_editor_place(),
+                app.sync_home_art(),
+            ])
         })
     };
     iced::daemon(OrbitApp::title, update, timed_view)

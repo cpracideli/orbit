@@ -4,7 +4,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Desfazer um pedido do agente", "Undo an agent request"),
     ("Desfazer um pedido", "Undo a request"),
     ("Desfazer pedido", "Undo request"),
-    ("DESFAZER PEDIDOS", "UNDO REQUESTS"),
     ("Guardar antes de cada pedido", "Save before each request"),
     ("Apagar o que está guardado", "Delete what is saved"),
     ("Apaguei os arquivos guardados dos pedidos", "Deleted the files saved from requests"),

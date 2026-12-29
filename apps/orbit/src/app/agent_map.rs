@@ -548,6 +548,7 @@ impl OrbitApp {
                     scrollable(container(editor).padding([18, 20]))
                         .width(Length::Fill)
                         .height(Length::Fill)
+                        .direction(theme::thin_scroll())
                         .style(theme::subtle_scrollbar),
                 )
                 .into()
@@ -665,6 +666,7 @@ impl OrbitApp {
         column![scrollable(list)
             .width(Length::Fill)
             .height(Length::Fill)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)]
         .push_maybe(self.view_map_reply())
         .height(Length::Fill)
@@ -673,33 +675,22 @@ impl OrbitApp {
 
     fn view_agent_map_empty(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        container(
-            column![
-                icons::icon(Icon::Orbit, 40.0, tokens.text_muted),
-                ui_text(tr("Nenhum agente aberto"), tokens)
-                    .size(type_scale::FIELD)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_primary),
-                ui_text(
-                    tr("Os agentes de todos os seus projetos aparecem aqui, e você responde a eles sem trocar de aba."),
-                    tokens
-                )
-                .size(type_scale::META)
-                .color(tokens.text_muted),
-                button(
-                    text(tr("Abrir agente"))
-                        .size(type_scale::META)
-                        .font(tokens.font_medium())
-                )
-                .padding([6, 14])
-                .style(theme::primary_button)
-                .on_press(Message::AgentMap(Msg::NewAgent)),
-            ]
-            .spacing(12)
-            .align_x(Alignment::Center),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        container(crate::ui::empty_state(
+            Icon::Orbit,
+            tr("Nenhum agente aberto"),
+            tr("Os agentes de todos os seus projetos aparecem aqui, e você responde a eles sem trocar de aba."),
+            vec![button(
+                text(tr("Abrir agente"))
+                    .size(type_scale::META)
+                    .font(tokens.font_medium()),
+            )
+            .padding([7, 14])
+            .style(theme::primary_button)
+            .on_press(Message::AgentMap(Msg::NewAgent))
+            .into()],
+            tokens,
+        ))
+        .center(Length::Fill)
         .into()
     }
 

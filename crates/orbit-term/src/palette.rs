@@ -2,118 +2,118 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
-/// Default Orbit Obsidian terminal background (`#111216`).
+/// Default Orbit Obsidian terminal background (`#111217`).
 pub const DEFAULT_BG: Rgb = Rgb {
     r: 17,
     g: 18,
-    b: 22,
+    b: 23,
 };
 
-/// Default Orbit Obsidian terminal foreground (`#ededf0`).
+/// Default Orbit Obsidian terminal foreground (`#f2f3f6`).
 pub const DEFAULT_FG: Rgb = Rgb {
-    r: 237,
-    g: 237,
-    b: 240,
+    r: 242,
+    g: 243,
+    b: 246,
 };
 
-/// Default Orbit Obsidian cursor color (`#8b9dff`).
+/// Default Orbit Obsidian cursor color (`#7390ff`).
 pub const DEFAULT_CURSOR: Rgb = Rgb {
-    r: 139,
-    g: 157,
+    r: 115,
+    g: 144,
     b: 255,
 };
 
-/// Default Orbit Obsidian selection highlight RGB (`#2a3050`).
+/// Default Orbit Obsidian selection highlight RGB (`#273052`).
 pub const SELECTION_BG: Rgb = Rgb {
-    r: 42,
+    r: 39,
     g: 48,
-    b: 80,
+    b: 82,
 };
 
 /// 16-color ANSI palette tailored for Orbit Obsidian (high contrast for shells, vim, htop, claude CLI).
 const ANSI_16: [Rgb; 16] = [
     // Normal 0..8
     Rgb {
-        r: 27,
-        g: 29,
-        b: 36,
-    }, // Black (#1b1d24)
+        r: 31,
+        g: 33,
+        b: 40,
+    }, // Black (#1f2128)
     Rgb {
-        r: 242,
-        g: 97,
-        b: 109,
-    }, // Red (#f2616d)
+        r: 251,
+        g: 100,
+        b: 112,
+    }, // Red (#fb6470)
     Rgb {
-        r: 76,
-        g: 195,
-        b: 138,
-    }, // Green (#4cc38a)
+        r: 66,
+        g: 203,
+        b: 142,
+    }, // Green (#42cb8e)
     Rgb {
-        r: 224,
-        g: 179,
-        b: 91,
-    }, // Yellow (#e0b35b)
+        r: 239,
+        g: 182,
+        b: 85,
+    }, // Yellow (#efb655)
     Rgb {
-        r: 139,
-        g: 157,
+        r: 115,
+        g: 144,
         b: 255,
-    }, // Blue (#8b9dff)
+    }, // Blue (#7390ff)
     Rgb {
         r: 197,
         g: 138,
         b: 249,
     }, // Magenta (#c58af9)
     Rgb {
-        r: 94,
-        g: 177,
-        b: 166,
-    }, // Cyan (#5eb1a6)
+        r: 86,
+        g: 194,
+        b: 198,
+    }, // Cyan (#56c2c6)
     Rgb {
-        r: 161,
-        g: 163,
-        b: 169,
-    }, // White (#a1a3a9)
+        r: 180,
+        g: 183,
+        b: 193,
+    }, // White (#b4b7c1)
     // Bright 8..16
     Rgb {
-        r: 108,
-        g: 111,
-        b: 122,
-    }, // Bright Black (#6c6f7a)
+        r: 110,
+        g: 114,
+        b: 126,
+    }, // Bright Black (#6e727e)
     Rgb {
-        r: 245,
-        g: 127,
-        b: 137,
-    }, // Bright Red (#f57f89)
+        r: 255,
+        g: 138,
+        b: 146,
+    }, // Bright Red (#ff8a92)
     Rgb {
         r: 111,
-        g: 211,
-        b: 162,
-    }, // Bright Green (#6fd3a2)
+        g: 221,
+        b: 172,
+    }, // Bright Green (#6fddac)
     Rgb {
-        r: 234,
-        g: 196,
-        b: 122,
-    }, // Bright Yellow (#eac47a)
+        r: 245,
+        g: 199,
+        b: 120,
+    }, // Bright Yellow (#f5c778)
     Rgb {
-        r: 169,
-        g: 182,
+        r: 166,
+        g: 184,
         b: 255,
-    }, // Bright Blue (#a9b6ff)
+    }, // Bright Blue (#a6b8ff)
     Rgb {
         r: 213,
         g: 168,
         b: 251,
     }, // Bright Magenta (#d5a8fb)
     Rgb {
-        r: 127,
-        g: 198,
-        b: 189,
-    }, // Bright Cyan (#7fc6bd)
+        r: 132,
+        g: 216,
+        b: 219,
+    }, // Bright Cyan (#84d8db)
     Rgb {
-        r: 237,
-        g: 237,
-        b: 240,
-    }, // Bright White (#ededf0)
+        r: 242,
+        g: 243,
+        b: 246,
+    }, // Bright White (#f2f3f6)
 ];
 
 /// Default Orbit Paper terminal background (`#fffdf9`).

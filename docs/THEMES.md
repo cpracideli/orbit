@@ -12,7 +12,7 @@ On first launch, if `themes/` does not exist or contains no `.toml` files, Orbit
 
 | File | Name | Tone | Inspiration |
 | --- | --- | --- | --- |
-| `orbit-dark.toml` | Orbit Obsidian | Dark | Near-black neutrals + periwinkle accent (default) |
+| `orbit-dark.toml` | Orbit Obsidian | Dark | Graphite and obsidian neutrals + ion blue accent (default) |
 | `orbit-aurora.toml` | Orbit Aurora | Dark | Indigo night surfaces + violet accent |
 | `orbit-light.toml` | Orbit Paper | Light | Warm paper surfaces + deep indigo accent |
 | `nordic-frost.toml` | Nordic Frost | Dark | Arctic slate & glacier cyan palette |

@@ -101,20 +101,15 @@ pub fn view<'a>(
         let is_recording = recording == Some(entry.action);
         let changed = chord != entry.default;
 
-        let cap_label = if is_recording {
-            tr("Pressione a combinação...").to_string()
+        let key_cap: Element<'a, Msg> = if is_recording {
+            text(tr("Pressione a combinação..."))
+                .size(12)
+                .font(tokens.font_medium())
+                .color(tokens.accent)
+                .into()
         } else {
-            chord.to_string()
+            crate::ui::keys(&chord.to_string(), tokens)
         };
-        let key_cap = container(text(cap_label).size(11).font(tokens.font_medium()).color(
-            if is_recording {
-                tokens.accent
-            } else {
-                tokens.text_secondary
-            },
-        ))
-        .padding([3, 8])
-        .style(theme::shortcut_badge);
 
         let mut line = row![
             text(tr(entry.label))
@@ -150,25 +145,19 @@ pub fn view<'a>(
         rows = rows.push(container(line).padding([5, 8]).width(Length::Fill));
     }
 
-    let mut header = row![text(tr("Atalhos do Orbit"))
-        .size(12)
-        .font(tokens.font_medium())
-        .color(tokens.text_muted)]
-    .align_y(Alignment::Center);
-    if has_overrides {
-        header = header.push(horizontal_space()).push(
-            button(
-                text(tr("Restaurar todos"))
-                    .size(11)
-                    .font(tokens.font_regular()),
-            )
-            .padding([3, 8])
-            .style(theme::icon_ghost_button)
-            .on_press(Msg::ResetAll),
-        );
-    }
+    let reset = has_overrides.then(|| {
+        button(
+            text(tr("Restaurar todos"))
+                .size(11)
+                .font(tokens.font_regular()),
+        )
+        .padding([3, 8])
+        .style(theme::icon_ghost_button)
+        .on_press(Msg::ResetAll)
+        .into()
+    });
 
-    let mut col = column![header].spacing(8);
+    let mut col = column![].spacing(8);
     if let Some(notice) = notice {
         col = col.push(text(notice).size(11).color(tokens.warning));
     }
@@ -181,11 +170,7 @@ pub fn view<'a>(
         .color(tokens.text_muted),
     );
 
-    container(col)
-        .padding(12)
-        .width(Length::Fill)
-        .style(theme::settings_section_card)
-        .into()
+    crate::settings_ui::panel(tr("Atalhos do Orbit"), reset, col, tokens)
 }
 
 #[cfg(test)]

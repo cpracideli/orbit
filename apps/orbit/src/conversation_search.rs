@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
-use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, scrollable, text, text_input,
-};
+use iced::widget::{button, column, container, horizontal_space, row, text, text_input};
 use iced::{event, Alignment, Element, Event, Length, Task};
 use orbit_core::agent_conversations::{self, Conversation, Sources};
 use orbit_core::text_fold::fold;
@@ -286,25 +284,23 @@ impl ConversationSearch {
                 .font(tokens.font_regular())
                 .color(tokens.text_muted)
         };
-        let mut search_row = row![
-            icons::icon(Icon::Search, 15.0, tokens.accent),
-            text_input(tr("Buscar nas conversas dos agentes..."), &self.query)
-                .id(text_input::Id::new(INPUT_ID))
-                .on_input(Msg::Query)
-                .on_submit(Msg::Accept)
-                .font(tokens.font_regular())
-                .padding([9, 12])
-                .size(14)
-                .style(theme::command_input_style),
-        ]
-        .spacing(10)
+        let mut head = row![crate::ui::command_field(
+            Icon::Search,
+            tr("Buscar nas conversas dos agentes..."),
+            &self.query,
+            text_input::Id::new(INPUT_ID),
+            Msg::Query,
+            Msg::Accept,
+            tokens,
+        )]
+        .spacing(4)
         .align_y(Alignment::Center);
         if let Some(project) = &self.project {
             for (label, only) in [
                 (project.clone(), true),
                 (tr("Todas as pastas").to_string(), false),
             ] {
-                search_row = search_row.push(
+                head = head.push(
                     button(
                         text(label)
                             .size(12)
@@ -392,44 +388,30 @@ impl ConversationSearch {
             .selected_entry()
             .map(|e| e.conversation.cwd.display().to_string())
             .unwrap_or_default();
-        let mut footer = row![small(tr("Enter: Retomar").to_string())]
+        let mut footer = row![crate::ui::hints(tr("Enter: Retomar"), tokens)]
             .spacing(14)
             .align_y(Alignment::Center);
         if self.project.is_some() {
-            footer = footer.push(small(tr("Tab: Trocar pastas").to_string()));
+            footer = footer.push(crate::ui::hints(tr("Tab: Trocar pastas"), tokens));
         }
         footer = footer
-            .push(small(tr("Esc: Fechar").to_string()))
+            .push(crate::ui::hints(tr("Esc: Fechar"), tokens))
             .push(horizontal_space())
             .push(small(path).wrapping(text::Wrapping::None))
             .push(small(status));
 
-        let mut card = column![
-            search_row,
-            horizontal_rule(1).style(theme::subtle_rule),
-            scrollable(list)
-                .height(Length::Shrink)
-                .width(Length::Fill)
-                .style(theme::subtle_scrollbar),
-        ]
-        .spacing(10);
         if let Some(error) = &self.error {
-            card = card.push(
-                text(error)
-                    .size(12)
-                    .font(tokens.font_regular())
-                    .color(tokens.danger),
+            list = list.push(
+                container(
+                    text(error)
+                        .size(12)
+                        .font(tokens.font_regular())
+                        .color(tokens.danger),
+                )
+                .padding([8, 10]),
             );
         }
-        card = card
-            .push(horizontal_rule(1).style(theme::subtle_rule))
-            .push(footer);
-        container(card)
-            .padding(14)
-            .width(Length::Fixed(760.0))
-            .max_height(540.0)
-            .style(theme::palette_card)
-            .into()
+        crate::ui::command_card(head, list, footer, (760.0, 540.0))
     }
 
     fn view_empty(&self, tokens: ThemeTokens) -> Element<'_, Msg> {

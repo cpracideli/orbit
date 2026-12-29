@@ -207,11 +207,49 @@ impl OrbitApp {
             ProjectRef::Local(_) => self.can_hide_projects(),
             ProjectRef::Server { .. } => true,
         };
-        if can_hide && self.hidden_projects.hovered.as_ref() == Some(&project) {
-            self.eye_button(Icon::EyeOff, tr("Ocultar projeto"), Msg::Hide(project))
-        } else {
-            idle
+        if self.hidden_projects.hovered.as_ref() != Some(&project) {
+            return idle;
         }
+        // Removing sits next to hiding, and both only show under the pointer.
+        let remove = match project {
+            ProjectRef::Local(id) if self.workspaces.len() > 1 => Some(self.remove_button(id)),
+            _ => None,
+        };
+        if !can_hide && remove.is_none() {
+            return idle;
+        }
+        row![]
+            .push_maybe(
+                can_hide.then(|| {
+                    self.eye_button(Icon::EyeOff, tr("Ocultar projeto"), Msg::Hide(project))
+                }),
+            )
+            .push_maybe(remove)
+            .spacing(2)
+            .align_y(Alignment::Center)
+            .into()
+    }
+
+    /// Takes a project out of the list. Its folder stays on the disk.
+    fn remove_button<'a>(&self, id: WorkspaceId) -> Element<'a, Message> {
+        let tokens = self.active_tokens;
+        tooltip(
+            button(icons::icon(Icon::Close, 12.0, tokens.text_secondary))
+                .padding([2, 4])
+                .style(theme::danger_ghost_button)
+                .on_press(Message::RemoveWorkspace(id)),
+            container(
+                text(tr("Remover da lista"))
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_primary),
+            )
+            .padding([4, 8])
+            .style(theme::tooltip_box),
+            tooltip::Position::Bottom,
+        )
+        .gap(6)
+        .into()
     }
 
     /// Tells the row that the mouse is on it.
@@ -324,21 +362,13 @@ impl OrbitApp {
             tr("Mostrar na lista"),
             Msg::Show(ProjectRef::Local(ws.id)),
         ))
+        .push(self.remove_button(ws.id))
         .spacing(8)
         .align_y(Alignment::Center);
-        let open = button(line)
-            .width(Length::Fill)
-            .padding([7, 10])
-            .style(theme::nav_item_button(false))
-            .on_press(Message::SelectWorkspace(ws.id));
-        let open = mouse_area(open).on_right_press(Message::ProjectIcon(
+        let open = ui::list_row(line, false, Some(Message::SelectWorkspace(ws.id)), tokens);
+        let item = mouse_area(open).on_right_press(Message::ProjectIcon(
             project_icon::ProjectIconMsg::Menu(ws.id),
         ));
-        let remove = button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
-            .padding([6, 6])
-            .style(theme::danger_ghost_button)
-            .on_press(Message::RemoveWorkspace(ws.id));
-        let item = row![open, remove].spacing(4).align_y(Alignment::Center);
         if self.icon_menu == Some(ws.id) {
             column![item, self.view_icon_menu(ws.id)].spacing(4).into()
         } else {

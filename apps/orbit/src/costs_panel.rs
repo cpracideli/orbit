@@ -661,7 +661,11 @@ pub fn view_body<'a>(
     }
     body = body.push(section(
         tr("Sessões recentes"),
-        scrollable(rows).height(Length::Shrink).into(),
+        scrollable(rows)
+            .height(Length::Shrink)
+            .direction(theme::thin_scroll())
+            .style(theme::subtle_scrollbar)
+            .into(),
         tokens,
     ));
 
@@ -937,25 +941,19 @@ pub fn view_settings<'a>(
     } else {
         tr("Digite um valor maior que zero, como 5 ou 2,50.")
     };
-    container(
+    let open = button(
+        text(tr("Ver custos"))
+            .size(12)
+            .font(tokens.font_regular())
+            .color(tokens.text_primary),
+    )
+    .padding([5, 10])
+    .style(theme::secondary_button)
+    .on_press(SettingsMsg::Open);
+    crate::settings_ui::panel(
+        tr("Custos e uso"),
+        Some(open.into()),
         column![
-            row![
-                text(tr("Custos e uso"))
-                    .size(12)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_muted),
-                horizontal_space(),
-                button(
-                    text(tr("Ver custos"))
-                        .size(12)
-                        .font(tokens.font_regular())
-                        .color(tokens.text_primary)
-                )
-                .padding([5, 10])
-                .style(theme::secondary_button)
-                .on_press(SettingsMsg::Open),
-            ]
-            .align_y(Alignment::Center),
             row![name(tr("Cobrança")), billing]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -975,7 +973,7 @@ pub fn view_settings<'a>(
             row![
                 name(tr("Ler pelo Claude Code")),
                 iced::widget::toggler(settings.read_status_line)
-                    .size(18)
+                    .size(18).style(crate::theme::switch).spacing(0)
                     .on_toggle(SettingsMsg::ReadStatusLine),
             ]
             .spacing(10)
@@ -986,7 +984,7 @@ pub fn view_settings<'a>(
             row![
                 name(tr("Pedidos dos agentes")),
                 iced::widget::toggler(settings.follow_agent)
-                    .size(18)
+                    .size(18).style(crate::theme::switch).spacing(0)
                     .on_toggle(SettingsMsg::FollowAgent),
             ]
             .spacing(10)
@@ -996,11 +994,8 @@ pub fn view_settings<'a>(
             )),
         ]
         .spacing(8),
+        tokens,
     )
-    .padding(12)
-    .width(Length::Fill)
-    .style(theme::settings_section_card)
-    .into()
 }
 
 /// A percentage in the context notice picker.

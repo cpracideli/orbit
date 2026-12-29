@@ -61,6 +61,7 @@ impl OrbitApp {
                 scrollable(list)
                     .id(tab_reveal::strip_id())
                     .height(Length::Fill)
+                    .direction(theme::thin_scroll())
                     .style(theme::subtle_scrollbar),
             ]
             .height(Length::Fill),

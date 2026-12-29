@@ -620,7 +620,14 @@ pub fn view_overlay<'a, M: Clone + 'a>(
         bottom: 2.0,
         left: 0.0,
     });
-    let body = column![header, scrollable(scroll_content).height(Length::Shrink)].spacing(14);
+    let body = column![
+        header,
+        scrollable(scroll_content)
+            .height(Length::Shrink)
+            .direction(crate::theme::thin_scroll())
+            .style(crate::theme::subtle_scrollbar)
+    ]
+    .spacing(14);
 
     container(body)
         .padding(if narrow { 14 } else { 18 })
