@@ -58,6 +58,7 @@ pub mod remote_conversations;
 pub mod remote_library;
 pub mod request_undo;
 pub mod secrets;
+pub mod semantic_context;
 pub mod snippets;
 pub mod spend_alert;
 pub mod squad;
@@ -113,7 +114,7 @@ pub use look::{
     ProviderPicture,
 };
 pub use lsp::{
-    LspDiagnostic, LspLanguage, LspManager, LspServerCommand, LspServerRegistry, LspServerState,
+    LspDiagnostic, LspLanguage, LspManager, LspQuery, LspServerCommand, LspServerRegistry, LspServerState,
     LspSeverity, DEFAULT_LSP_DEBOUNCE,
 };
 pub use notes::{
