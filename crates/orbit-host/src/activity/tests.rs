@@ -424,3 +424,40 @@ fn an_agent_delta_counts_its_terminal_commit_and_lines_once() {
     let stats = on(&recorder.snapshot().unwrap(), today());
     assert_eq!((stats.commits, stats.added, stats.files), (1, 3, 1));
 }
+
+#[test]
+fn transcripts_are_absolute_and_running_totals_count_only_increases() {
+    let lab = Lab::new();
+    let recorder = lab.recorder();
+    let talk = |tokens| ActivityFact::Conversation {
+        id: "one".to_string(),
+        cwd: lab.repo.clone(),
+        days: [(
+            today(),
+            DayUsage {
+                tokens,
+                cost_micros: 1,
+            },
+        )]
+        .into(),
+    };
+    let total = |tokens| ActivityFact::Cumulative {
+        id: "two".to_string(),
+        cwd: lab.repo.clone(),
+        tokens,
+        cost_micros: 0,
+    };
+    for fact in [
+        talk(100),
+        talk(150),
+        talk(40),
+        total(500),
+        total(530),
+        total(530),
+    ] {
+        recorder.record(fact);
+    }
+    let store = recorder.snapshot().unwrap();
+    let tokens: u64 = store.days().values().map(|stats| stats.tokens).sum();
+    assert_eq!(tokens, 180);
+}

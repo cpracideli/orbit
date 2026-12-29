@@ -4,7 +4,7 @@
 //! from a UI thread. The store is loaded on the first fact, not at startup, and written at most
 //! once per debounce period.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{Local, NaiveDate};
 use orbit_core::activity_metrics::{
-    self as metrics, is_generated_path, worktree_key, ActivityStore, CommittedFile, Loaded,
+    self as metrics, is_generated_path, worktree_key, ActivityStore, CommittedFile, Cursor, Loaded,
     ProjectKey, SourceEntry, WriteMode,
 };
 use orbit_core::git::git_command;
@@ -39,6 +39,19 @@ pub enum ActivityFact {
     },
     /// An agent finished answering a request.
     TurnFinished { session: SessionId, cwd: PathBuf },
+    /// Usage of one transcript so far, as absolute values per day.
+    Conversation {
+        id: String,
+        cwd: PathBuf,
+        days: BTreeMap<NaiveDate, DayUsage>,
+    },
+    /// Running totals of an agent that does not date its usage: only increases count.
+    Cumulative {
+        id: String,
+        cwd: PathBuf,
+        tokens: u64,
+        cost_micros: u64,
+    },
     /// What an agent changed and committed in its worktree since it was last counted.
     AgentDelta {
         session: SessionId,
@@ -53,6 +66,13 @@ pub enum ActivityFact {
         before: String,
         after: String,
     },
+}
+
+/// Tokens and estimated cost of one day.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DayUsage {
+    pub tokens: u64,
+    pub cost_micros: u64,
 }
 
 #[derive(Debug)]

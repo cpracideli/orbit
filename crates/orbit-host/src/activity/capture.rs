@@ -147,6 +147,21 @@ impl Worker {
                 amended_from,
             } => self.commit(&root, &oid, amended_from.as_deref(), day, today),
             ActivityFact::TurnFinished { session, cwd } => self.turn(session, &cwd, day, today),
+            ActivityFact::Conversation { id, cwd, days } => {
+                self.conversation(&id, &cwd, days, today)
+            }
+            ActivityFact::Cumulative {
+                id,
+                cwd,
+                tokens,
+                cost_micros,
+            } => {
+                let total = Cursor {
+                    tokens,
+                    cost_micros,
+                };
+                self.cumulative(&id, &cwd, total, day, today)
+            }
             ActivityFact::AgentDelta {
                 session,
                 root,
@@ -241,6 +256,61 @@ impl Worker {
         entry.stats.turns = 1;
         let id = format!("agent:{session}:{day}:{}", self.writer);
         self.store.record(&id, entry, WriteMode::Add, today)
+    }
+
+    fn conversation(
+        &mut self,
+        id: &str,
+        cwd: &Path,
+        days: BTreeMap<NaiveDate, DayUsage>,
+        today: NaiveDate,
+    ) -> bool {
+        let Some(project) = repository(cwd).or_else(|| folder_project(cwd)) else {
+            return false;
+        };
+        let mut changed = false;
+        for (day, usage) in days {
+            let source = format!("conv:{id}:{day}");
+            // A transcript still being read again must not lower what was recorded.
+            if self.store.open.get(&source).is_some_and(|old| {
+                old.stats.tokens >= usage.tokens && old.stats.cost_micros >= usage.cost_micros
+            }) {
+                continue;
+            }
+            let mut entry = self.entry(&project, day);
+            entry.stats.tokens = usage.tokens;
+            entry.stats.cost_micros = usage.cost_micros;
+            changed |= self.store.record(&source, entry, WriteMode::Replace, today);
+        }
+        changed
+    }
+
+    fn cumulative(
+        &mut self,
+        id: &str,
+        cwd: &Path,
+        total: Cursor,
+        day: NaiveDate,
+        today: NaiveDate,
+    ) -> bool {
+        // The first sighting only sets the baseline: it may be a resumed conversation.
+        let Some(seen) = self.store.cursors.insert(id.to_string(), total.clone()) else {
+            return true;
+        };
+        let tokens = total.tokens.saturating_sub(seen.tokens);
+        let cost_micros = total.cost_micros.saturating_sub(seen.cost_micros);
+        if tokens == 0 && cost_micros == 0 {
+            return seen != total;
+        }
+        let Some(project) = repository(cwd).or_else(|| folder_project(cwd)) else {
+            return true;
+        };
+        let mut entry = self.entry(&project, day);
+        entry.stats.tokens = tokens;
+        entry.stats.cost_micros = cost_micros;
+        let source = format!("cum:{id}:{day}:{}", self.writer);
+        self.store.record(&source, entry, WriteMode::Add, today);
+        true
     }
 
     fn agent_edits(

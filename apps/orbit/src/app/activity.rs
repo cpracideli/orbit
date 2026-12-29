@@ -1,7 +1,9 @@
 //! What the desktop app tells the activity recorder. Only facts leave the UI thread: git, diffs
 //! and the file on disk belong to the recorder.
 
-use orbit_host::activity::ActivityFact;
+use orbit_core::agent_costs::{estimate, estimate_by_model, price_for};
+use orbit_core::agent_usage::{SessionUsage, TokenUsage};
+use orbit_host::activity::{ActivityFact, DayUsage};
 
 use super::*;
 
@@ -15,6 +17,68 @@ impl OrbitApp {
             self.activity.record(ActivityFact::TurnFinished {
                 session: sid,
                 cwd: session.cwd.clone(),
+            });
+        }
+    }
+
+    /// Records the daily tokens of an agent tab when its usage changed.
+    pub(super) fn record_usage(
+        &mut self,
+        sid: SessionId,
+        reader: &UsageReader,
+        usage: &SessionUsage,
+        conversation: Option<&str>,
+    ) {
+        if !self.activity.enabled() || self.agent_usage.get(&sid) == Some(usage) {
+            return;
+        }
+        let Some(session) = self.session_ref(sid) else {
+            return;
+        };
+        let cwd = session.cwd.clone();
+        let transcript = match reader {
+            UsageReader::Claude(reader) => reader.path().and_then(|p| p.file_stem()),
+            _ => None,
+        };
+        if let Some(transcript) = transcript {
+            // Days before the tab opened are the past of a resumed conversation.
+            let opened = session
+                .created_at
+                .with_timezone(&chrono::Local)
+                .date_naive();
+            let days = usage
+                .by_day
+                .range(opened..)
+                .map(|(day, models)| {
+                    let tokens = models.values().map(TokenUsage::total).sum();
+                    let cost = estimate_by_model(models).0;
+                    let cost_micros = (cost * 1e6) as u64;
+                    (
+                        *day,
+                        DayUsage {
+                            tokens,
+                            cost_micros,
+                        },
+                    )
+                })
+                .collect();
+            self.activity.record(ActivityFact::Conversation {
+                id: transcript.to_string_lossy().into_owned(),
+                cwd,
+                days,
+            });
+        } else {
+            // Codex and Antigravity report running totals.
+            let cost = self.usage_history.tab_cost(sid).map(|(usd, _)| usd);
+            let cost = cost.or_else(|| {
+                let price = price_for(usage.model.as_deref()?)?;
+                Some(estimate(&usage.totals, price))
+            });
+            self.activity.record(ActivityFact::Cumulative {
+                id: conversation.map_or_else(|| sid.to_string(), str::to_string),
+                cwd,
+                tokens: usage.totals.total(),
+                cost_micros: (cost.unwrap_or(0.0) * 1e6) as u64,
             });
         }
     }

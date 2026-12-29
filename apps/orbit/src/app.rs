@@ -4183,8 +4183,13 @@ impl OrbitApp {
                         let update = self.cost_update(sid, usage.as_ref(), status);
                         history_changed |= self.usage_history.apply(&update, now);
                     }
+                    let talk = conversation.clone();
                     self.note_conversation(sid, conversation, seen.as_ref());
                     if let Some(usage) = usage {
+                        if let Some(reader) = self.usage_readers.remove(&sid) {
+                            self.record_usage(sid, &reader, &usage, talk.as_deref());
+                            self.usage_readers.insert(sid, reader);
+                        }
                         self.agent_usage.insert(sid, usage);
                     }
                 }
