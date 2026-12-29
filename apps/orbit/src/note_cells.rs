@@ -57,6 +57,8 @@ pub fn is_closing_fence(line: &str, fence: &str) -> bool {
 /// lines typed after a `$ ` / `> ` prompt (the output lines in between are dropped).
 pub fn clean_code(lang: &str, body: &str) -> String {
     let lang = lang.to_ascii_lowercase();
+    // The body comes as it is in the file; a `\r` sent to the shell would be another Enter.
+    let body = body.replace("\r\n", "\n");
     let body = body.trim_end_matches(['\n', '\r', ' ']);
     if matches!(lang.as_str(), "console" | "shell-session") {
         let typed: Vec<&str> = body
@@ -86,6 +88,7 @@ mod tests {
         assert!(!is_shell("rust") && !is_shell(""));
         assert_eq!(clean_code("sh", "\nls -la\npwd\n\n"), "ls -la\npwd");
         assert_eq!(clean_code("bash", " \n"), "");
+        assert_eq!(clean_code("bash", "ls\r\npwd\r\n"), "ls\npwd");
     }
 
     #[test]

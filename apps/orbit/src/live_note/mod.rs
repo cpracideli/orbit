@@ -563,7 +563,9 @@ impl<Message> LiveNote<'_, Message> {
                     block,
                     body,
                 } => {
+                    // A block with no closing fence takes the rest of the note: it does not run.
                     let runs = *open
+                        && body.end < block.end
                         && !text[body.clone()].trim().is_empty()
                         && crate::note_cells::is_shell(lang);
                     (
@@ -1631,6 +1633,18 @@ mod tests {
             .filter(|(row, old)| !Rc::ptr_eq(&row.shape, old))
             .count();
         assert_eq!(fresh, 1);
+    }
+
+    #[test]
+    fn only_a_closed_shell_block_can_run() {
+        let runs = |text: &str| {
+            let state = arranged(&Buffer::new(text.to_string()));
+            state.rows.iter().any(|row| row.command.is_some())
+        };
+        assert!(runs("```bash\nls\n```\n"));
+        assert!(runs("```bash\r\nls\r\npwd\r\n```"));
+        assert!(!runs("```bash\nrm -rf build\n\nprose\n"));
+        assert!(!runs("```bash\n```\n"));
     }
 
     #[test]
