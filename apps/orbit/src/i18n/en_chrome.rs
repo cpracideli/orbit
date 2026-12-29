@@ -29,6 +29,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{count} terminaram", "{count} finished"),
     ("{count} aguardando", "{count} waiting"),
     ("Mantendo ativo", "Keeping awake"),
+    ("Abrir a lista de agentes", "Open agent list"),
     ("Transmitindo", "Broadcasting"),
     ("Transmitindo · {panes} painéis", "Broadcasting · {panes} panes"),
     ("contexto {percent}%", "context {percent}%"),
@@ -187,4 +188,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Configurações e temas", "Settings and themes"),
     ("Abrir Flow", "Open Flow"),
     ("Restaurando…", "Restoring…"),
+    ("Fixar ou desafixar Notas na barra", "Pin or unpin Notes in the rail"),
+    ("Fixar ou desafixar o navegador na barra", "Pin or unpin the browser in the rail"),
+    ("Fixar ou desafixar o acesso remoto na barra", "Pin or unpin remote access in the rail"),
+    ("Clique direito para fixar", "Right-click to pin"),
+    ("Clique direito para desafixar", "Right-click to unpin"),
 ];
