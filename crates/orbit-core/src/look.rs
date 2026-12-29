@@ -187,6 +187,7 @@ pub struct LookConfig {
     #[serde(skip_serializing_if = "ProjectShape::is_default")]
     pub projects: ProjectShape,
     /// Stars behind the Orbit map.
+    #[serde(skip_serializing_if = "is_true")]
     pub stars: bool,
     /// Planet of each project, by workspace id. Only the ones the user changed.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -194,6 +195,10 @@ pub struct LookConfig {
     /// Look of each agent, by [`AgentKind::id`]. Only the ones the user changed.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub provider: BTreeMap<String, ProviderLook>,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl Default for LookConfig {
