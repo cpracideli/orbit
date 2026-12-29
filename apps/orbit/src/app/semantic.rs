@@ -175,6 +175,14 @@ impl OrbitApp {
         if let Some(Prepared { message, report }) = ready.prepared {
             text = message;
             if report.saved_tokens > 0 {
+                let open: HashSet<SessionId> = self
+                    .workspaces
+                    .iter()
+                    .flat_map(|w| w.sessions.iter().map(|s| s.id))
+                    .collect();
+                self.semantic
+                    .saved
+                    .retain(|sid, _| *sid == session || open.contains(sid));
                 *self.semantic.saved.entry(session).or_default() += report.saved_tokens;
                 self.block_notice = Some(trf(
                     "Enviado só com as assinaturas de {files}: cerca de {n} tokens a menos",

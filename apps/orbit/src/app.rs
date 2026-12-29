@@ -15461,10 +15461,7 @@ impl OrbitApp {
                 ),
                 costs_panel::view_settings(&self.costs, &self.config.usage, tokens)
                     .map(Message::CostsSettings),
-                settings_ui::anchor(
-                    tr("Contexto semântico"),
-                    self.view_semantic_settings(narrow, density)
-                ),
+                self.view_semantic_settings(narrow, density),
                 settings_ui::anchor(tr("Desfazer pedidos"), self.view_request_undo_settings()),
                 settings_ui::anchor(tr("Worktrees novas"), self.view_worktree_settings()),
                 settings_ui::anchor(tr("Variáveis de ambiente"), self.view_env_settings()),

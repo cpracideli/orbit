@@ -114,8 +114,8 @@ pub use look::{
     ProviderPicture,
 };
 pub use lsp::{
-    LspDiagnostic, LspLanguage, LspManager, LspQuery, LspServerCommand, LspServerRegistry, LspServerState,
-    LspSeverity, DEFAULT_LSP_DEBOUNCE,
+    LspDiagnostic, LspLanguage, LspManager, LspQuery, LspServerCommand, LspServerRegistry,
+    LspServerState, LspSeverity, DEFAULT_LSP_DEBOUNCE,
 };
 pub use notes::{
     apply_tag_rename, build_ai_vault_context, clean_tag_name, create_note_in_vault,
