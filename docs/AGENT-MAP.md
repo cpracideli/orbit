@@ -20,6 +20,7 @@ Open it with the first icon of the activity bar, `Ctrl+Shift+Y`, the Command Pal
 - Click an agent to open its tab, or a planet to list only that project. Click the planet again to see all.
 - Pointing at a card shows its agent on the map, and the other way around.
 - An agent keeps its place while its tab is open, whatever its state.
+- A hidden project shows only while one of its agents is working, needs you or has just finished. Going to one of them brings the project back to the list (see [HIDDEN-PROJECTS.md](HIDDEN-PROJECTS.md)).
 - When there are more projects than the map can fit, the others stay in the list.
 
 The amounts show up only when the agent is billed by use. On a subscription they are left out. While the map is on screen, the notice cards of the corner stay hidden, because the same requests are already there.

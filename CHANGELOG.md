@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Hide projects you are not using**: point at a project in the sidebar and click the crossed-out eye, use its right-click menu, or run **Hide current project** from the Command Palette. The folder, tabs, links, vaults, queue and history all stay. Hidden projects wait in a closed **Hidden** section at the end of the list, and in the palette as **Hidden project: name**; opening one, or adding its folder again, brings back the same project. One with something running, waiting for you or just finished stays in sight under **Hidden**. The welcome screen, the agent list and the Orbit map leave idle hidden projects out, the phone app groups them the same way, and Orbit Server projects can be hidden per computer. See [docs/HIDDEN-PROJECTS.md](docs/HIDDEN-PROJECTS.md).
+
 ## [0.112.0] - 2026-12-29
 
 ### Added

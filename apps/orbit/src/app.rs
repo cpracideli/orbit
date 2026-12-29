@@ -28,6 +28,7 @@ mod first_run;
 mod floating;
 mod flow_control;
 mod flow_panel;
+mod hidden_projects;
 mod launch_configs;
 mod output_cards;
 mod phone_agent;
@@ -713,6 +714,7 @@ pub enum Message {
     SidebarSessionHover(Option<SessionId>),
     SidebarSessionMenu(SessionId),
     ProjectIcon(project_icon::ProjectIconMsg),
+    HiddenProjects(hidden_projects::Msg),
     NewSession(SessionKind),
 
     // Welcome (empty) screen
@@ -1497,6 +1499,7 @@ pub struct OrbitApp {
     project_images: HashMap<WorkspaceId, iced::widget::image::Handle>,
     /// Projeto com o seletor de ícone aberto.
     icon_menu: Option<WorkspaceId>,
+    hidden_projects: hidden_projects::HiddenProjects,
     /// Variáveis resolvidas (com os segredos do cofre) dos perfis em uso, por nome.
     resolved_env: HashMap<String, Vec<(String, String)>>,
     /// Pasta do Claude das abas cujo perfil de ambiente define `CLAUDE_CONFIG_DIR`.
@@ -2024,6 +2027,7 @@ impl OrbitApp {
                     vault_choices: pws.vault_choices,
                     env_profile: pws.env_profile,
                     icon: pws.icon,
+                    hidden: pws.hidden,
                 };
                 let mut tab_mgr = TabManager::new();
 
@@ -2237,6 +2241,7 @@ impl OrbitApp {
             env_form: env_settings::EnvForm::default(),
             project_images: HashMap::new(),
             icon_menu: None,
+            hidden_projects: Default::default(),
             resolved_env: HashMap::new(),
             claude_dirs: HashMap::new(),
             active_activity: initial_activity,
@@ -2398,6 +2403,7 @@ impl OrbitApp {
         app.queue.list =
             orbit_core::agent_queue::AgentQueue::load(app.storage.config_dir(), &projects);
 
+        app.sync_hidden_in_palette();
         app.refresh_active_workspace_links_state();
         app.config.custom_agents =
             orbit_core::custom_agents::sanitize(std::mem::take(&mut app.config.custom_agents));
@@ -2865,6 +2871,7 @@ impl OrbitApp {
                     .map(|w| w.cwd.clone())
                 {
                     self.active_workspace = workspace_id;
+                    self.unhide_project(workspace_id);
                     if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) {
                         ws.last_opened_at = Some(Utc::now());
                     }
@@ -2919,13 +2926,11 @@ impl OrbitApp {
                 self.new_workspace_path_input = path.display().to_string();
                 self.new_workspace_error = None;
                 if create {
-                    self.confirm_new_workspace();
+                    return self.confirm_new_workspace();
                 }
             }
             Message::NewWorkspaceFolderPicked(None, _) => {}
-            Message::ConfirmNewWorkspace => {
-                self.confirm_new_workspace();
-            }
+            Message::ConfirmNewWorkspace => return self.confirm_new_workspace(),
             Message::RemoveWorkspace(workspace_id) => {
                 self.remove_workspace(workspace_id);
             }
@@ -2940,6 +2945,7 @@ impl OrbitApp {
                 }
             }
             Message::ProjectIcon(msg) => return self.handle_project_icon(msg),
+            Message::HiddenProjects(msg) => return self.handle_hidden_projects(msg),
             Message::SidebarSessionMenu(session_id) => {
                 self.sidebar_menu_session = if self.sidebar_menu_session == Some(session_id) {
                     None
@@ -7806,8 +7812,9 @@ impl OrbitApp {
         let active_session = self.active_session_id();
         let can_remove_ws = self.workspaces.len() > 1;
         let mut ws_list = column![].spacing(4);
-        for ws in &self.workspaces {
+        for ws in self.workspaces.iter().filter(|w| !w.hidden) {
             let active = ws.id == self.active_workspace;
+            let project = hidden_projects::ProjectRef::Local(ws.id);
             let tab_count = self
                 .workspace_tabs
                 .get(&ws.id)
@@ -7841,9 +7848,13 @@ impl OrbitApp {
             ]
             .push_maybe(self.workspace_attention(ws))
             .push(
-                container(ui_text(format!("{tab_count}"), tokens).size(10))
-                    .padding([1, 6])
-                    .style(theme::count_pill(active)),
+                self.project_row_trailing(
+                    project.clone(),
+                    container(ui_text(format!("{tab_count}"), tokens).size(10))
+                        .padding([1, 6])
+                        .style(theme::count_pill(active))
+                        .into(),
+                ),
             )
             .spacing(8)
             .align_y(Alignment::Center);
@@ -7853,10 +7864,10 @@ impl OrbitApp {
                 .padding([7, 10])
                 .style(theme::nav_item_button(active))
                 .on_press(Message::SelectWorkspace(ws.id));
-            // Botão direito abre o seletor de ícone.
-            let select_btn = mouse_area(select_btn).on_right_press(Message::ProjectIcon(
-                project_icon::ProjectIconMsg::Menu(ws.id),
-            ));
+            // Botão direito abre o menu do projeto (ocultar e ícone).
+            let select_btn = Self::project_row_hover(project, select_btn).on_right_press(
+                Message::ProjectIcon(project_icon::ProjectIconMsg::Menu(ws.id)),
+            );
 
             if can_remove_ws {
                 let remove_btn = button(icons::icon(Icon::Close, 12.0, tokens.text_muted))
@@ -7875,6 +7886,7 @@ impl OrbitApp {
                 ws_list = ws_list.push(self.view_icon_menu(ws.id));
             }
         }
+        ws_list = ws_list.push_maybe(self.view_hidden_projects());
 
         let ws_header = row![
             text("Workspaces")
@@ -8480,7 +8492,12 @@ impl OrbitApp {
         for server in servers {
             let runtime = self.servers.runtime(&server.id);
             let dot_color = crate::servers_settings::server_status_color(runtime, tokens);
-            let projects = runtime.map(|r| r.workspaces.as_slice()).unwrap_or(&[]);
+            let projects: Vec<_> = runtime
+                .map(|r| r.workspaces.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .filter(|ws| !server.hides(&ws.id))
+                .collect();
             if projects.is_empty() {
                 col = col.push(
                     container(
@@ -8511,7 +8528,13 @@ impl OrbitApp {
                         workspace_id: ws.id.clone(),
                     });
                 }
-                col = col.push(
+                let project = hidden_projects::ProjectRef::Server {
+                    server: server.id.clone(),
+                    project: ws.id.clone(),
+                };
+                let hide = self.project_row_trailing(project.clone(), Space::new(0, 0).into());
+                col = col.push(Self::project_row_hover(
+                    project,
                     container(
                         row![
                             icons::icon(Icon::Cloud, 14.0, tokens.text_muted),
@@ -8526,6 +8549,7 @@ impl OrbitApp {
                                 .color(tokens.text_muted)
                                 .wrapping(Wrapping::None),
                             horizontal_space(),
+                            hide,
                             new_shell,
                             status_dot(dot_color, 6.0),
                         ]
@@ -8533,7 +8557,7 @@ impl OrbitApp {
                         .align_y(Alignment::Center),
                     )
                     .padding([5, 10]),
-                );
+                ));
                 for session in &ws.sessions {
                     let open_tab = self.remote_tabs.find(&server.id, &session.id);
                     let active = open_tab.is_some_and(|t| self.remote_tabs.active == Some(t.id));
@@ -8584,6 +8608,7 @@ impl OrbitApp {
                 }
             }
         }
+        col = col.push_maybe(self.view_hidden_server_projects());
         Some(col.into())
     }
 
@@ -10872,6 +10897,10 @@ impl OrbitApp {
                     (None, Some(t)) => (AgentLook::from(t), t.waiting_since()),
                     (None, None) => continue,
                 };
+                // An agent with nothing to do does not bring a hidden project back into sight.
+                if ws.hidden && look.is_quiet() {
+                    continue;
+                }
                 entries.push(agent_inbox::InboxEntry {
                     session_id: session.id,
                     title: self.session_display_title(session.id, &session.title),
@@ -13917,7 +13946,7 @@ impl OrbitApp {
             ));
         }
 
-        let mut recent_workspaces: Vec<_> = self.workspaces.iter().collect();
+        let mut recent_workspaces: Vec<_> = self.workspaces.iter().filter(|w| !w.hidden).collect();
         recent_workspaces
             .sort_by_key(|w| std::cmp::Reverse(w.last_opened_at.unwrap_or(w.created_at)));
 
@@ -17103,6 +17132,10 @@ impl OrbitApp {
                 self.sidebar_visible = true;
                 self.icon_menu = Some(self.active_workspace);
             }
+            Command::HideProject => task = self.hide_project(self.active_workspace),
+            Command::OpenHiddenProject { id, .. } => {
+                task = self.update(Message::SelectWorkspace(id));
+            }
             Command::OpenSettings => task = self.open_settings(),
             Command::OpenFirstRun => self.open_first_run(),
             Command::OpenWhatsNew => self.open_whats_new(),
@@ -18971,6 +19004,7 @@ impl OrbitApp {
             .entry(workspace_id)
             .or_default()
             .open_tab(session_id, title);
+        self.unhide_project(workspace_id);
         self.persist_state();
         Ok(session_id)
     }
@@ -19046,6 +19080,7 @@ impl OrbitApp {
             .entry(workspace_id)
             .or_default()
             .open_tab(session_id, kind.tab_title());
+        self.unhide_project(workspace_id);
         self.persist_state();
         Ok(session_id)
     }
@@ -19303,6 +19338,7 @@ impl OrbitApp {
                 vault_choices: ws.vault_choices.clone(),
                 env_profile: ws.env_profile.clone(),
                 icon: ws.icon.clone(),
+                hidden: ws.hidden,
             });
         }
 
@@ -20112,7 +20148,7 @@ impl OrbitApp {
         self.sync_terminal_focus();
     }
 
-    fn confirm_new_workspace(&mut self) {
+    fn confirm_new_workspace(&mut self) -> Task<Message> {
         let raw_path = self.new_workspace_path_input.trim();
         let candidate = if raw_path.is_empty() {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -20122,7 +20158,19 @@ impl OrbitApp {
 
         if !candidate.is_dir() {
             self.new_workspace_error = Some(tr("Pasta não encontrada ou inacessível").to_string());
-            return;
+            return Task::none();
+        }
+
+        if let Some(id) = self.hidden_project_of(&candidate) {
+            self.close_new_workspace_form();
+            let task = self.update(Message::SelectWorkspace(id));
+            if let Some(ws) = self.active_workspace() {
+                self.block_notice = Some(trf(
+                    "{name} já estava no Orbit, oculto. Ele voltou para a lista.",
+                    &[("name", &ws.name)],
+                ));
+            }
+            return task;
         }
 
         let name_trimmed = self.new_workspace_name_input.trim();
@@ -20141,6 +20189,7 @@ impl OrbitApp {
         self.new_workspace_form_open = false;
         self.new_workspace_error = None;
         self.sync_terminal_focus();
+        Task::none()
     }
 
     fn add_workspace_with(&mut self, name: String, cwd: PathBuf) {
@@ -20198,13 +20247,14 @@ impl OrbitApp {
         ));
 
         if self.active_workspace == workspace_id {
-            let next_idx = idx.min(self.workspaces.len().saturating_sub(1));
-            self.active_workspace = self.workspaces[next_idx].id;
-            let next_cwd = self.workspaces[next_idx].cwd.clone();
-            self.palette.set_workspace_root(next_cwd.clone());
-            self.explorer.set_root(next_cwd);
+            self.active_workspace = self.project_after_removal(idx);
+            if let Some(next_cwd) = self.active_workspace().map(|w| w.cwd.clone()) {
+                self.palette.set_workspace_root(next_cwd.clone());
+                self.explorer.set_root(next_cwd);
+            }
             self.refresh_active_workspace_links_state();
         }
+        self.sync_hidden_in_palette();
         self.acknowledge_focused_agent();
         self.sync_terminal_focus();
         self.persist_state();
@@ -22721,6 +22771,9 @@ impl OrbitApp {
 
         if let Some(ws_id) = target_ws {
             self.active_workspace = ws_id;
+            if self.unhide_project(ws_id) {
+                self.persist_state();
+            }
             if let Some(tabs) = self.workspace_tabs.get_mut(&ws_id) {
                 tabs.focus_session(session_id);
             }
@@ -28270,6 +28323,8 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::OpenFileDialog => Icon::FolderOpen,
         Command::NewWorkspace => Icon::FolderPlus,
         Command::ProjectIcon => Icon::Image,
+        Command::HideProject => Icon::EyeOff,
+        Command::OpenHiddenProject { .. } => Icon::Eye,
         Command::CreateNote => Icon::FilePlus,
         Command::ThemeFromImage => Icon::Image,
         Command::SelectTheme(_) => Icon::Image,
