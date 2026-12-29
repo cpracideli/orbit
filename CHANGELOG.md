@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Picture of each agent**: replace the official mark of an agent with a planet, a ball or a picture of yours in the tabs, cards and lists of the desktop app. The phone app keeps the official marks.
 - **Notes edited already formatted**: a vault note no longer has separate edit and view modes. You write in the formatted text, as in Obsidian's live preview, and the Markdown marks show only where the cursor is. Headings, lists, tasks you can check with a click, quotes, callouts, tables, code blocks, properties, tags and links are drawn in place. `Enter` continues a list, `Tab` indents it, and a link to `[[note#section]]` goes to the section.
 - **Notes save themselves** about a second after you stop writing, and when you leave the note, the window or the app. If Obsidian, Git or an agent changes the open note, Orbit shows the change, joins it with yours when they are in different lines, and asks which one to keep when they are not.
+- **Desktop Activity export and clear**: the Activity tab can export the recorded history as CSV (one row per day and workspace) or JSON, and **Clear activity** erases it after a confirmation.
 
 ### Changed
 - **Vault links in the notes tree**: a linked item now shows an icon with its state in a tooltip, and the link, link in repo and unlink actions appear as icons while the pointer is over the row.
