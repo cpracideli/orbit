@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Resizable side panels**: drag the border of the left sidebar, the Context panel, the live agent flow or the Flow inspector to change its width, and double-click the border to go back to the default. The left sidebar keeps one width for everything it shows. Widths are saved in `state.json` and give room back to the main pane when the window shrinks.
+
+### Changed
+- **Vault links in the notes tree**: a linked item now shows an icon with its state in a tooltip, and the link, link in repo and unlink actions appear as icons while the pointer is over the row.
+
+### Fixed
+- The notes tree shows the names of folders and notes again. Since 0.111.0 the link buttons of each row took all the space of the sidebar, and the header lost its last button.
+- With the vertical tab bar on, screens that adapt to the width of the main pane no longer count the tab column as free space.
+
 ## [0.112.0] - 2026-12-29
 
 ### Added

@@ -527,7 +527,7 @@ impl OrbitApp {
         .push_maybe(self.view_map_reply())
         .height(Length::Fill);
 
-        let width = self.panel_widths().main_pane;
+        let width = self.side_layout().main;
         if width < SIDE_BY_SIDE {
             column![
                 container(map).height(Length::FillPortion(2)),

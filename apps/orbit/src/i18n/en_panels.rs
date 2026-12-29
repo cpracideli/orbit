@@ -111,6 +111,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nenhum vault configurado", "No vault configured"),
     ("Adicione uma ou mais pastas de vault Obsidian nas Configurações para navegar notas, [[wikilinks]], tags e backlinks.", "Add one or more Obsidian vault folders in Settings to browse notes, [[wikilinks]], tags and backlinks."),
     ("Configurar vault", "Set up vault"),
+    ("Nova nota", "New note"),
+    ("Adicionar vault", "Add vault"),
     ("Nome da nota (ex: Ideias/Roadmap)...", "Note name (e.g. Ideas/Roadmap)..."),
     ("Buscar notas (nome ou conteúdo)...", "Search notes (name or content)..."),
     ("Renomear tag", "Rename tag"),
