@@ -24856,17 +24856,14 @@ impl OrbitApp {
             panel_col = panel_col.push(bar);
         }
 
-        let search_input = text_input(
-            tr("Buscar notas (nome ou conteúdo)..."),
-            &self.notes.search_query,
-        )
-        .id(text_input::Id::new("orbit-notes-search"))
-        .on_input(Message::NotesSearchChanged)
-        .font(tokens.font_regular())
-        .padding([6, 8])
-        .size(12)
-        .width(Length::Fill)
-        .style(theme::command_input_style);
+        let search_input = text_input(tr("Buscar nas notas..."), &self.notes.search_query)
+            .id(text_input::Id::new("orbit-notes-search"))
+            .on_input(Message::NotesSearchChanged)
+            .font(tokens.font_regular())
+            .padding([6, 8])
+            .size(12)
+            .width(Length::Fill)
+            .style(theme::command_input_style);
         panel_col = panel_col.push(search_input);
 
         // Tags filter bar

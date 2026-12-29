@@ -114,7 +114,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nova nota", "New note"),
     ("Adicionar vault", "Add vault"),
     ("Nome da nota (ex: Ideias/Roadmap)...", "Note name (e.g. Ideas/Roadmap)..."),
-    ("Buscar notas (nome ou conteúdo)...", "Search notes (name or content)..."),
+    ("Buscar nas notas...", "Search in notes..."),
     ("Renomear tag", "Rename tag"),
     ("1 nota vai ser alterada", "1 note will change"),
     ("{count} notas vão ser alteradas", "{count} notes will change"),
