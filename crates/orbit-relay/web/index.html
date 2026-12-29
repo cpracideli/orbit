@@ -1190,6 +1190,8 @@
     .act-split-neg { align-items: flex-start; }
     .act-split-pos i { background: var(--ok); border-radius: 3px 3px 0 0; }
     .act-split-neg i { background: var(--err); border-radius: 0 0 3px 3px; }
+    .act-bar-split.partial .act-split-pos i { background: repeating-linear-gradient(135deg, var(--ok) 0 3px, var(--ok-soft) 3px 6px); }
+    .act-bar-split.partial .act-split-neg i { background: repeating-linear-gradient(135deg, var(--err) 0 3px, var(--err-soft) 3px 6px); }
     .act-avg { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--fg-2); pointer-events: none; }
     .act-avgkey { display: inline-block; width: 12px; border-top: 1px dashed var(--fg-2); vertical-align: middle; margin-right: 6px; }
     .act-xaxis { position: relative; height: 18px; margin: 6px 4px 0 44px; overflow: hidden; }

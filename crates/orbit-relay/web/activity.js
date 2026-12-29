@@ -383,14 +383,15 @@ function renderHeatmap(ctrl, { escapeHtml, lang }) {
 
   for (let w = 0; w < weeks; w += 1) {
     const i0 = w * 7;
-    const firstIso = addIsoDays(start, i0);
-    const prevIso = w > 0 ? addIsoDays(start, i0 - 1) : "";
-    const curParsed = parseIsoDate(firstIso);
-    const prevParsed = parseIsoDate(prevIso);
+    const endIdx = Math.min(n - 1, i0 + 6);
+    const weekEndIso = addIsoDays(start, endIdx);
+    const prevEndIso = w > 0 ? addIsoDays(start, i0 - 1) : "";
+    const curParsed = parseIsoDate(weekEndIso);
+    const prevParsed = parseIsoDate(prevEndIso);
     const monthChanged = w === 0 || (curParsed && prevParsed && curParsed.m !== prevParsed.m);
     let label = "";
     if (monthChanged && w - lastMonthLabel >= 3 && w <= weeks - 2) {
-      label = formatMonthShort(firstIso, lang);
+      label = formatMonthShort(weekEndIso, lang);
       lastMonthLabel = w;
     }
     cells += `<span class="act-ml">${escapeHtml(label)}</span>`;
