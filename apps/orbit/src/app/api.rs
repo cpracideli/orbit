@@ -1078,6 +1078,8 @@ impl OrbitApp {
                 tab.set_custom_title(title);
             }
         }
+        // A hidden project with a new terminal is in use again.
+        self.unhide_project(ws);
         let task = self.api_settle(sid, ws, shown, args.flag("focus"));
         let mut out = self.api_terminal_json(sid, "terminal");
         out["group"] = json!(short_id(ws));
