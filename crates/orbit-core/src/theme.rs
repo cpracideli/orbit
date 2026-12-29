@@ -1777,20 +1777,10 @@ pub fn accent_preset(raw: &str) -> Option<&'static AccentPreset> {
 ///
 /// Presets swap to their light/dark variant; a custom hex color is used verbatim.
 pub fn resolve_accent(raw: &str, is_light: bool) -> Option<HexColor> {
-    let trimmed = raw.trim();
-    if let Some(preset) = ACCENT_PRESETS
-        .iter()
-        .find(|p| p.id.eq_ignore_ascii_case(trimmed))
-    {
+    if let Some(preset) = accent_preset(raw) {
         return Some(preset.for_appearance(is_light));
     }
-    let hex = HexColor::parse_hex(trimmed).ok()?;
-    if let Some(preset) = ACCENT_PRESETS
-        .iter()
-        .find(|p| p.dark == hex || p.light == hex)
-    {
-        return Some(preset.for_appearance(is_light));
-    }
+    let hex = HexColor::parse_hex(raw.trim()).ok()?;
     Some(hex.with_alpha(1.0))
 }
 
