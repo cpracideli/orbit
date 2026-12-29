@@ -12,6 +12,7 @@ use crate::undo_panel::{self, Live, Outcome};
 use iced::widget::column;
 use orbit_core::agent_conversations::{self, Sources};
 use orbit_core::request_undo::{self as store, Asked, UndoRepo};
+use orbit_host::activity::{ActivityFact, ActivityHandle};
 
 /// Quanto o Claude espera a foto antes de começar. O hook dele desiste em 5 segundos.
 const WAIT_FOR_SNAPSHOT: StdDuration = StdDuration::from_secs(3);
@@ -95,6 +96,7 @@ struct Worker {
     sid: SessionId,
     kind: AgentKind,
     repo: Option<UndoRepo>,
+    activity: ActivityHandle,
     /// Começo do último pedido visto por esta thread.
     began_at: Option<DateTime<Utc>>,
     finished_at: Option<DateTime<Utc>>,
@@ -154,6 +156,26 @@ impl Worker {
             if let Err(err) = repo.finish(self.sid, asked, more) {
                 eprintln!("orbit: request undo: {err}");
             }
+            self.record_delta(repo);
+        }
+    }
+
+    /// Tells the recorder what the agent changed and committed.
+    fn record_delta(&self, repo: &UndoRepo) {
+        if !self.activity.enabled() {
+            return;
+        }
+        match repo.take_agent_delta(self.sid) {
+            Ok(Some(delta)) if !(delta.files.is_empty() && delta.commits.is_empty()) => {
+                self.activity.record(ActivityFact::AgentDelta {
+                    session: self.sid,
+                    root: delta.root,
+                    files: delta.files,
+                    commits: delta.commits,
+                });
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("orbit: activity: {err}"),
         }
     }
 
@@ -221,6 +243,7 @@ impl OrbitApp {
             sid,
             kind,
             repo: None,
+            activity: self.activity.handle(),
             began_at: None,
             finished_at: None,
         };
@@ -408,6 +431,7 @@ mod tests {
             sid,
             kind: AgentKind::Claude,
             repo: None,
+            activity: Default::default(),
             began_at: None,
             finished_at: None,
         };
@@ -453,6 +477,7 @@ mod tests {
             sid,
             kind: AgentKind::Qwen,
             repo: None,
+            activity: Default::default(),
             began_at: Some(now - chrono::Duration::seconds(1)),
             finished_at: None,
         };

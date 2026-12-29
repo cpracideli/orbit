@@ -147,6 +147,19 @@ impl Worker {
                 amended_from,
             } => self.commit(&root, &oid, amended_from.as_deref(), day, today),
             ActivityFact::TurnFinished { session, cwd } => self.turn(session, &cwd, day, today),
+            ActivityFact::AgentDelta {
+                session,
+                root,
+                files,
+                commits,
+            } => {
+                // Edits first: the commits that include them then count only what is new.
+                let mut changed = self.agent_edits(session, &root, files, day, today);
+                for oid in commits {
+                    changed |= self.commit(&root, &oid, None, day, today);
+                }
+                changed
+            }
             ActivityFact::EditorSave {
                 path,
                 folder,
@@ -228,6 +241,38 @@ impl Worker {
         entry.stats.turns = 1;
         let id = format!("agent:{session}:{day}:{}", self.writer);
         self.store.record(&id, entry, WriteMode::Add, today)
+    }
+
+    fn agent_edits(
+        &mut self,
+        session: SessionId,
+        root: &Path,
+        changes: Vec<FileChange>,
+        day: NaiveDate,
+        today: NaiveDate,
+    ) -> bool {
+        let Some(project) = repository(root) else {
+            return false;
+        };
+        if changes.is_empty() {
+            return false;
+        }
+        let mut files: Vec<CommittedFile> = changes
+            .into_iter()
+            .map(|change| CommittedFile {
+                added: change.added as u64,
+                removed: change.removed as u64,
+                binary: change.binary,
+                path: change.path,
+                ..CommittedFile::default()
+            })
+            .collect();
+        mark_generated(&project.root, &mut files);
+        let entry = self.entry(&project, day);
+        let id = format!("agent:{session}:{day}:{}", self.writer);
+        let worktree = worktree_key(&project.root);
+        self.store
+            .record_edit(&id, entry, Some(&worktree), &files, today)
     }
 
     fn edit(

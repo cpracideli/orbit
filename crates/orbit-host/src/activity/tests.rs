@@ -399,3 +399,28 @@ fn numstat_with_renames_and_binaries() {
     assert_eq!(files[1].path, "new.rs");
     assert!(files[2].binary);
 }
+
+#[test]
+fn an_agent_delta_counts_its_terminal_commit_and_lines_once() {
+    let lab = Lab::new();
+    lab.write("a.txt", "a\n");
+    lab.commit();
+    lab.write("b.txt", lines(3));
+    let oid = lab.commit();
+    let recorder = lab.recorder();
+    let delta = ActivityFact::AgentDelta {
+        session: SessionId::new_v4(),
+        root: lab.repo.clone(),
+        files: vec![orbit_core::request_undo::FileChange {
+            path: "b.txt".to_string(),
+            added: 3,
+            removed: 0,
+            binary: false,
+            too_large: false,
+        }],
+        commits: vec![oid],
+    };
+    recorder.record(delta);
+    let stats = on(&recorder.snapshot().unwrap(), today());
+    assert_eq!((stats.commits, stats.added, stats.files), (1, 3, 1));
+}

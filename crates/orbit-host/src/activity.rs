@@ -20,6 +20,7 @@ use orbit_core::activity_metrics::{
     ProjectKey, SourceEntry, WriteMode,
 };
 use orbit_core::git::git_command;
+use orbit_core::request_undo::FileChange;
 use orbit_core::SessionId;
 
 /// Shortest interval between two writes of the file.
@@ -38,6 +39,13 @@ pub enum ActivityFact {
     },
     /// An agent finished answering a request.
     TurnFinished { session: SessionId, cwd: PathBuf },
+    /// What an agent changed and committed in its worktree since it was last counted.
+    AgentDelta {
+        session: SessionId,
+        root: PathBuf,
+        files: Vec<FileChange>,
+        commits: Vec<String>,
+    },
     /// A file saved in the editor. `folder` names the project of files outside a repository.
     EditorSave {
         path: PathBuf,
