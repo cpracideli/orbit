@@ -23,6 +23,8 @@ use super::*;
 
 /// Entre o Enter no terminal e o aviso do agente.
 const TYPED_FOR: StdDuration = StdDuration::from_secs(3);
+/// O Claude devolve ao campo dele o pedido que não recebeu: tempo para esperar por isso.
+const RETURNS_FOR: StdDuration = StdDuration::from_secs(5);
 /// Tamanho do resultado que vai para o agente.
 const TOLD_CHARS: usize = 6000;
 /// Altura das etapas e do resultado; o que passa disso aparece rolando.
@@ -41,6 +43,28 @@ pub(super) struct Splits {
     runs: HashMap<SessionId, Split>,
     /// Abas em que a pessoa acabou de apertar Enter, para o aviso que vem a seguir.
     typed: Typed,
+    /// Pedidos que ainda vão voltar ao campo do agente e precisam sair dali.
+    returning: HashMap<SessionId, (String, Instant)>,
+}
+
+/// O campo do agente, no fim da tela, está com o começo de `request`.
+fn holds_request(screen: &str, request: &str) -> bool {
+    let start: String = request
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .take(16)
+        .collect();
+    let written = screen
+        .lines()
+        .rev()
+        .map(|line| line.trim_matches([' ', '\u{a0}', '│', '┃', '|']))
+        .find_map(|line| line.strip_prefix('❯'))
+        .unwrap_or_default()
+        .trim_start_matches([' ', '\u{a0}']);
+    !start.is_empty() && (written.starts_with(start.trim_end()) || written.starts_with("[Pasted"))
 }
 
 impl Splits {
@@ -225,6 +249,9 @@ impl OrbitApp {
         if let Some(tracker) = self.agent_trackers.get_mut(&sid) {
             tracker.on_user_input();
         }
+        self.splits
+            .returning
+            .insert(sid, (text.clone(), Instant::now()));
         if self.can_split(sid) && self.start_split(sid, &text) {
             return;
         }
@@ -283,6 +310,24 @@ impl OrbitApp {
                 split.whole = true;
             }
         }
+    }
+
+    /// Limpa o campo do agente do pedido que voltou para lá, senão ele se juntaria ao próximo.
+    fn clear_returned(&mut self) {
+        let returned: Vec<SessionId> = self
+            .splits
+            .returning
+            .iter()
+            .filter(|(sid, (text, _))| holds_request(&self.agent_screen(**sid), text))
+            .map(|(sid, _)| *sid)
+            .collect();
+        for sid in returned {
+            self.splits.returning.remove(&sid);
+            self.write_system_to_pty(sid, b"\x03");
+        }
+        self.splits
+            .returning
+            .retain(|_, (_, at)| at.elapsed() < RETURNS_FOR);
     }
 
     pub(super) fn forget_split(&mut self, sid: SessionId) {
@@ -375,6 +420,9 @@ impl OrbitApp {
 
     /// Depois de cada mensagem: segue as rodadas e entrega os pedidos que voltaram.
     pub(super) fn with_splits(&mut self, task: Task<Message>) -> Task<Message> {
+        if !self.splits.returning.is_empty() {
+            self.clear_returned();
+        }
         if self.splits.runs.is_empty() {
             return task;
         }
@@ -875,6 +923,21 @@ mod tests {
 
         lock(&splits.typed).insert(sid, Instant::now());
         assert!(gate(sid, LARGE).is_some());
+    }
+
+    #[test]
+    fn the_request_is_seen_back_in_the_field_of_the_agent() {
+        let screen = |field: &str| {
+            format!("❯ {LARGE}\n\n● Pronto.\n────\n❯\u{a0}{field}\n────\n  ? for shortcuts\n")
+        };
+        assert!(holds_request(&screen(LARGE), LARGE));
+        assert!(holds_request(&screen("[Pasted text #1 +20 lines]"), LARGE));
+        assert!(
+            !holds_request(&screen(""), LARGE),
+            "only the history has it"
+        );
+        assert!(!holds_request(&screen("outra coisa"), LARGE));
+        assert!(!holds_request("", LARGE));
     }
 
     #[test]
