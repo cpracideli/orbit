@@ -235,6 +235,8 @@ struct State {
     /// The last move came from the pointer, so it is already in view.
     by_pointer: bool,
     opened: u64,
+    /// The note this layout is of. Another one opens to be read, with no cursor in it.
+    laid_out: u64,
 }
 
 type CodeColors = Rc<Vec<Vec<(Range<usize>, Option<Color>)>>>;
@@ -262,6 +264,7 @@ impl State {
             seen: None,
             by_pointer: false,
             opened: 0,
+            laid_out: 0,
         }
     }
 
@@ -803,6 +806,10 @@ impl<Message> Widget<Message, Theme, Renderer> for LiveNote<'_, Message> {
     fn layout(&self, tree: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
         let state = tree.state.downcast_mut::<State>();
         let width = limits.max().width;
+        if std::mem::replace(&mut state.laid_out, self.opened) != self.opened {
+            state.focused = false;
+            state.press = None;
+        }
         self.arrange(state, width);
         let height = state.rows.last().map_or(0.0, Row::bottom);
         // Room below the last line, to click and to write away from the edge.

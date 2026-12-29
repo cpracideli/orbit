@@ -321,6 +321,7 @@ impl NotesPanel {
             self.leave_note()?;
             self.note = Some(NoteFile::open(canonical.clone())?);
             self.opened += 1;
+            self.writing = false;
         }
         self.expand_ancestors_for_note(&canonical);
         self.error = None;
@@ -338,6 +339,7 @@ impl NotesPanel {
         if let Some(at) = find_heading(note.buffer.text(), heading) {
             note.buffer.move_to(at, false);
             self.opened += 1;
+            self.writing = false;
         }
     }
 
