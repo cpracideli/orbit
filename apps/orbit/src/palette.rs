@@ -428,7 +428,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Órbita: os agentes de todos os projetos",
         category: "Agents",
         shortcut: Some("Ctrl+Shift+Y"),
-        keywords: "orbita mapa agentes todos projetos visao geral painel responder permitir terminou rodando map overview mission control",
+        keywords: "orbita mapa agentes todos projetos visao geral painel responder permitir terminou rodando map overview mission control activity atividade",
     },
     StaticCommand {
         command: Command::OpenAwaySummary,
