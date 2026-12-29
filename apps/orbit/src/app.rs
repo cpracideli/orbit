@@ -29,6 +29,7 @@ mod floating;
 mod flow_control;
 mod flow_panel;
 mod launch_configs;
+mod look;
 mod output_cards;
 mod phone_agent;
 mod pr_notices;
@@ -341,6 +342,36 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Imagem de fundo",
             description: "Imagem atrás do terminal, com opacidade.",
             keywords: "background wallpaper papel de parede opacidade",
+        },
+        E {
+            section: A,
+            label: "Agentes na Órbita",
+            description: "Bolinha, planeta ou a imagem do provider.",
+            keywords: "orbita mapa agente bolinha planeta logo imagem provider personalizar",
+        },
+        E {
+            section: A,
+            label: "Projetos na Órbita",
+            description: "Planeta com textura ou bolinha.",
+            keywords: "orbita mapa projeto planeta bolinha personalizar",
+        },
+        E {
+            section: A,
+            label: "Estrelas no fundo",
+            description: "Céu estrelado atrás do mapa.",
+            keywords: "orbita mapa ceu estrela fundo",
+        },
+        E {
+            section: A,
+            label: "Planeta de cada projeto",
+            description: "Textura, cor ou uma imagem sua.",
+            keywords: "orbita mapa textura cor planeta oceano vulcao gelo aneis crateras imagem personalizar",
+        },
+        E {
+            section: A,
+            label: "Imagem de cada agente",
+            description: "Marca oficial, planeta, bolinha ou uma imagem sua.",
+            keywords: "agente provider icone logo avatar imagem claude codex antigravity copilot opencode qwen",
         },
         E {
             section: A,
@@ -920,6 +951,7 @@ pub enum Message {
     /// Resumo de enquanto você estava fora.
     Away(away::Msg),
     AgentMap(agent_map::Msg),
+    Look(look::Msg),
     OutputCards(output_cards::Msg),
     SetOutputCards(bool),
     /// Fila de pedidos para os agentes.
@@ -1569,6 +1601,7 @@ pub struct OrbitApp {
     agent_flow: Option<AgentFlowPanel>,
     away: away::AwayState,
     agent_map: agent_map::AgentMapState,
+    look: look::LookState,
     output_cards: output_cards::OutputCards,
     /// Aba do Claude em que o microfone está pressionado; o sinal para a thread que repete o
     /// Espaço.
@@ -2283,6 +2316,7 @@ impl OrbitApp {
             agent_flow: None,
             away,
             agent_map: agent_map::AgentMapState::default(),
+            look: look::LookState::default(),
             output_cards: output_cards::OutputCards::default(),
             voice_hold: None,
             dictation_in_flight: None,
@@ -3935,8 +3969,14 @@ impl OrbitApp {
                 if trigger.themes {
                     self.reload_themes_from_disk();
                 }
-                if trigger.config && self.reload_config_from_disk() {
-                    return self.spawn_background_decode_task();
+                if trigger.config {
+                    let background = self.reload_config_from_disk();
+                    let pictures = self.load_look_pictures();
+                    return if background {
+                        Task::batch([self.spawn_background_decode_task(), pictures])
+                    } else {
+                        pictures
+                    };
                 }
             }
             Message::GlyphFontFound => self.mark_all_terminals_dirty(),
@@ -4380,6 +4420,7 @@ impl OrbitApp {
             }
             Message::Away(msg) => return self.handle_away(msg),
             Message::AgentMap(msg) => return self.handle_agent_map(msg),
+            Message::Look(msg) => return self.handle_look(msg),
             Message::OutputCards(msg) => self.handle_output_cards(msg),
             Message::AgentInbox(agent_inbox::Msg::Noop) => {}
             Message::AgentInbox(agent_inbox::Msg::Decide(id, decision))
@@ -15751,7 +15792,8 @@ impl OrbitApp {
                 density_block,
                 language_block,
                 transparency_block,
-                background_block
+                background_block,
+                self.view_look_editor(narrow, density)
             ]
             .spacing(26)
             .into(),
@@ -16881,6 +16923,7 @@ impl OrbitApp {
                 self.active_activity = ActivityItem::AgentMap;
                 task = self.open_agent_map();
             }
+            Command::CustomizeAgentMap => task = self.open_look_editor(),
             Command::OpenAwaySummary => self.open_away_summary(),
             Command::NextWaitingAgent => self.go_to_next_waiting_agent(),
             Command::OpenQueue => task = self.open_queue(),
@@ -18274,6 +18317,7 @@ impl OrbitApp {
         self.active_theme_name = resolved.name.clone();
         self.active_tokens = self.build_active_tokens(&resolved);
 
+        self.apply_provider_pictures();
         self.appearance =
             TerminalAppearance::from_config_and_tokens(&self.config, self.active_tokens);
         for term in self.terminals.values_mut() {
@@ -20182,6 +20226,7 @@ impl OrbitApp {
         };
         self.closed_tabs.forget_workspace(workspace_id);
         self.forget_project_image(workspace_id);
+        self.forget_project_look(workspace_id);
 
         let session_ids: Vec<SessionId> =
             self.workspaces[idx].sessions.iter().map(|s| s.id).collect();
@@ -28241,7 +28286,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::RaceAgents | Command::CompareAgents => Icon::GitFork,
         Command::UndoRequest => Icon::History,
         Command::OpenQueue => Icon::Rows,
-        Command::OpenAgentMap => Icon::Orbit,
+        Command::OpenAgentMap | Command::CustomizeAgentMap => Icon::Orbit,
         Command::OpenAwaySummary => Icon::History,
         Command::OpenWorktrees => Icon::GitFork,
         Command::OpenLibrary => Icon::Package,

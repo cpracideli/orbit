@@ -21,6 +21,8 @@ pub enum Command {
     ToggleAgentInbox,
     /// Órbita: o mapa dos agentes de todos os projetos.
     OpenAgentMap,
+    /// Planetas, texturas e imagens da Órbita.
+    CustomizeAgentMap,
     /// O último resumo de enquanto você estava fora.
     OpenAwaySummary,
     /// Vai para o próximo agente que precisa de você ou que terminou.
@@ -425,6 +427,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Agents",
         shortcut: Some("Ctrl+Shift+Y"),
         keywords: "orbita mapa agentes todos projetos visao geral painel responder permitir terminou rodando map overview mission control",
+    },
+    StaticCommand {
+        command: Command::CustomizeAgentMap,
+        title: "Personalizar a Órbita",
+        category: "Agents",
+        shortcut: None,
+        keywords: "orbita mapa planeta textura cor bolinha imagem provider agente logo aparencia customize orbit map planet",
     },
     StaticCommand {
         command: Command::OpenAwaySummary,

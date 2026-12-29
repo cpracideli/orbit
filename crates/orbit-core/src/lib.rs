@@ -36,6 +36,7 @@ pub mod i18n;
 pub mod launch_configs;
 pub mod link_peek;
 pub mod links;
+pub mod look;
 pub mod lsp;
 pub mod notes;
 pub mod opencode_hooks;
@@ -106,6 +107,10 @@ pub use links::{
     suggested_github_links, AzureDevOpsConfig, CompiledLinkRule, DetectedLink, GitRemoteInfo,
     LinkDetector, LinkRuleConfig, LinkTarget, LinksConfigFile, ParsedPathLink, ProjectLink,
     WorkspaceLinkContext, LINKS_FILE_NAME,
+};
+pub use look::{
+    AgentShape, LookConfig, PlanetColor, PlanetLook, PlanetTexture, ProjectShape, ProviderLook,
+    ProviderPicture,
 };
 pub use lsp::{
     LspDiagnostic, LspLanguage, LspManager, LspServerCommand, LspServerRegistry, LspServerState,

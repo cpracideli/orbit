@@ -278,6 +278,9 @@ pub struct AppConfig {
     /// a chave mostra todos; instalações novas começam no modo essencial.
     #[serde(default, skip_serializing_if = "PanelVisibility::is_default")]
     pub panels: PanelVisibility,
+    /// Planets of the Orbit map and the picture of each agent (Settings > Appearance).
+    #[serde(default, skip_serializing_if = "crate::look::LookConfig::is_default")]
+    pub look: crate::look::LookConfig,
     /// Pastas em que a pessoa deixou o Orbit ligar servidores de linguagem. Um servidor
     /// como o rust-analyzer roda código do projeto (build.rs, macros), então uma pasta nova
     /// só liga depois de um "Confiar".
@@ -620,6 +623,7 @@ impl Default for AppConfig {
             usage: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
+            look: Default::default(),
             lsp_trusted_folders: Vec::new(),
             api_access: ApiAccess::default(),
         }
@@ -2070,6 +2074,7 @@ host = "-oProxyCommand=x"
                 context_warn_pct: 45,
             },
             environment: Default::default(),
+            look: Default::default(),
             panels: PanelVisibility {
                 docker: true,
                 ..PanelVisibility::ESSENTIAL
@@ -2178,6 +2183,7 @@ host = "-oProxyCommand=x"
             autonomy: Default::default(),
             usage: Default::default(),
             environment: Default::default(),
+            look: Default::default(),
             panels: PanelVisibility::default(),
             lsp_trusted_folders: Vec::new(),
             api_access: ApiAccess::default(),

@@ -312,16 +312,27 @@ pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
     }
 }
 
-/// Draw the official brand mark of an agent directly into an Iced canvas [`Frame`].
+/// Draw the mark of an agent, or the picture chosen for it in Settings > Appearance, directly into
+/// an Iced canvas [`Frame`].
 pub fn draw_agent_brand(
     frame: &mut Frame,
     kind: orbit_core::AgentKind,
     area: Rectangle,
     light: bool,
 ) {
+    if crate::look_art::draw_replacement(frame, kind, area, light) {
+        return;
+    }
     if let Some(brand) = Brand::of(agent_icon(kind)) {
         brand.draw(frame, area, light);
     }
+}
+
+fn agent_of(icon: Icon) -> Option<orbit_core::AgentKind> {
+    orbit_core::AgentKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| agent_icon(*kind) == icon)
 }
 
 #[cfg(test)]
@@ -631,9 +642,9 @@ impl<Message> canvas::Program<Message> for IconCanvas {
         let side = bounds.width.min(bounds.height);
         let ox = (bounds.width - side) * 0.5;
         let oy = (bounds.height - side) * 0.5;
-        if let Some(brand) = Brand::of(self.kind) {
+        if let Some(agent) = agent_of(self.kind) {
             let area = Rectangle::new(Point::new(ox, oy), Size::new(side, side));
-            brand.draw(&mut frame, area, tokens_from_theme(theme).is_light);
+            draw_agent_brand(&mut frame, agent, area, tokens_from_theme(theme).is_light);
             return vec![frame.into_geometry()];
         }
         let scale = side / 16.0;
