@@ -754,6 +754,13 @@ impl GridKey {
 }
 
 const GRID_STEP: f32 = 22.0;
+const ORBIT_SEGMENTS: usize = 12;
+
+/// Opacity factor of the k-th segment of an orbital arc: full in the middle, faint at the ends.
+fn orbit_fade(k: usize) -> f32 {
+    let edge = k.min(ORBIT_SEGMENTS - 1 - k) as f32;
+    ((edge + 0.5) / 3.5).min(1.0)
+}
 
 // ---------------------------------------------------------------------------------------------
 // Canvas do grafo
@@ -1080,7 +1087,6 @@ impl<Message> GraphCanvas<Message> {
         };
         let center = Point::new(root.center_x(), root.center_y());
         let ring = self.tokens.line2;
-        let clear = Color { a: 0.0, ..ring };
         let mut columns: Vec<f32> = layout.rects[1..]
             .iter()
             .map(|r| r.center_x() - center.x)
@@ -1090,31 +1096,27 @@ impl<Message> GraphCanvas<Message> {
         let reach = layout.size.height.max(320.0) * 0.75;
         for radius in columns {
             let sweep = (reach / radius).min(1.0).asin();
-            let arc = Path::new(|p| {
-                p.arc(canvas::path::Arc {
-                    center,
-                    radius,
-                    start_angle: Radians(-sweep),
-                    end_angle: Radians(sweep),
+            // Flat segments instead of a gradient stroke: the gradient shader crashes
+            // software OpenGL (llvmpipe) on ARM.
+            let step = 2.0 * sweep / ORBIT_SEGMENTS as f32;
+            for k in 0..ORBIT_SEGMENTS {
+                let from = -sweep + k as f32 * step;
+                let arc = Path::new(|p| {
+                    p.arc(canvas::path::Arc {
+                        center,
+                        radius,
+                        start_angle: Radians(from),
+                        end_angle: Radians(from + step),
+                    });
                 });
-            });
-            let half = radius * sweep.sin();
-            let fade = canvas::gradient::Linear::new(
-                Point::new(center.x, center.y - half),
-                Point::new(center.x, center.y + half),
-            )
-            .add_stop(0.0, clear)
-            .add_stop(0.3, ring)
-            .add_stop(0.7, ring)
-            .add_stop(1.0, clear);
-            frame.stroke(
-                &arc,
-                Stroke {
-                    style: canvas::Style::Gradient(fade.into()),
-                    width: 1.0,
-                    ..Stroke::default()
-                },
-            );
+                let alpha = ring.a * orbit_fade(k);
+                frame.stroke(
+                    &arc,
+                    Stroke::default()
+                        .with_width(1.0)
+                        .with_color(Color { a: alpha, ..ring }),
+                );
+            }
         }
     }
 
@@ -1958,6 +1960,15 @@ mod tests {
         node.state = SubtaskState::Failed;
         assert_eq!(card_border(&node, true, &t), (t.danger, 1.5));
         assert_eq!(state_color(node.state, &t), t.danger);
+    }
+
+    #[test]
+    fn orbital_arcs_fade_symmetrically_towards_the_ends() {
+        assert!(orbit_fade(0) < orbit_fade(2));
+        assert_eq!(orbit_fade(ORBIT_SEGMENTS / 2), 1.0);
+        for k in 0..ORBIT_SEGMENTS {
+            assert_eq!(orbit_fade(k), orbit_fade(ORBIT_SEGMENTS - 1 - k));
+        }
     }
 
     #[test]
