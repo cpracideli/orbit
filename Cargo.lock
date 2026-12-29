@@ -5348,6 +5348,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbit-plugins"
+version = "0.114.0"
+dependencies = [
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "orbit-pty"
 version = "0.114.0"
 dependencies = [
