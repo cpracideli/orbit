@@ -40,8 +40,10 @@ impl Targets {
             end -= 1;
         }
         let message = &message[..end];
-        // Commands of the CLI (`/clear`, `/model x`) are not about code.
-        if message.trim_start().starts_with('/') && !message.trim_start()[1..].contains('/') {
+        // What a CLI handles itself takes the whole text as its argument: commands
+        // (`/review @a.rs`, but not `/home/ana/a.rs`), shell lines and notes to memory.
+        let first = message.split_whitespace().next().unwrap_or_default();
+        if first.starts_with(['!', '#']) || (first.starts_with('/') && !first[1..].contains('/')) {
             return Self::default();
         }
         let mut targets = Self::default();
@@ -226,6 +228,9 @@ mod tests {
         );
         assert!(Targets::of("ok, pode continuar").is_empty());
         assert!(Targets::of("/model some_name").is_empty());
+        assert!(Targets::of("/review @src/a.rs").is_empty());
+        assert!(Targets::of("# always read src/a.rs").is_empty());
+        assert!(!Targets::of("/home/ana/a.rs is slow").is_empty());
         assert!(!Targets::of("/srv/app/main.rs tem load_config").is_empty());
     }
 }
