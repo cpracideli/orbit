@@ -732,8 +732,9 @@ impl GridKey {
                 camera.offset.x.rem_euclid(step),
                 camera.offset.y.rem_euclid(step),
             ),
+            // Dark ink on a light canvas reads much fainter at the same opacity.
             color: Color {
-                a: t.line2.a * 0.5,
+                a: t.line2.a * if t.is_light { 1.6 } else { 0.5 },
                 ..t.line2
             },
         }
@@ -1086,7 +1087,11 @@ impl<Message> GraphCanvas<Message> {
             return;
         };
         let center = Point::new(root.center_x(), root.center_y());
-        let ring = self.tokens.line2;
+        let line = self.tokens.line2;
+        let ring = Color {
+            a: line.a * if self.tokens.is_light { 1.8 } else { 1.0 },
+            ..line
+        };
         let mut columns: Vec<f32> = layout.rects[1..]
             .iter()
             .map(|r| r.center_x() - center.x)
