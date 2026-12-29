@@ -105,8 +105,37 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("Arquivo vazio", "Empty file"),
     (
+        "A prévia desenha até {limit} diagramas por arquivo.",
+        "The preview draws up to {limit} diagrams per file.",
+    ),
+    ("Desenhando o diagrama...", "Drawing the diagram..."),
+    (
+        "O diagrama demorou demais para ser desenhado.",
+        "The diagram took too long to draw.",
+    ),
+    (
+        "O diagrama passa de {limit} KB e não é desenhado na prévia.",
+        "The diagram is over {limit} KB and is not drawn in the preview.",
+    ),
+    (
+        "Os diagramas abertos já usam toda a memória reservada para a prévia.",
+        "Open diagrams already use all the memory set aside for the preview.",
+    ),
+    (
         "Desligue a prévia para corrigir o arquivo.",
         "Turn off the preview to fix the file.",
+    ),
+    (
+        "Erro interno ao desenhar o diagrama.",
+        "Internal error while drawing the diagram.",
+    ),
+    (
+        "Este tipo de diagrama ainda não é suportado na prévia.",
+        "This diagram type is not supported in the preview yet.",
+    ),
+    (
+        "O estilo deste diagrama não é suportado na prévia.",
+        "This diagram's custom style is not supported in the preview.",
     ),
     ("Expandir tudo", "Expand all"),
     ("Fundo claro", "Light background"),
@@ -116,7 +145,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Linha {line}, coluna {column}: {err}",
         "Line {line}, column {column}: {err}",
     ),
+    ("Não foi possível desenhar o diagrama", "Could not draw the diagram"),
     ("Não foi possível desenhar o SVG", "Could not draw the SVG"),
+    (
+        "O desenho do diagrama foi interrompido.",
+        "Drawing the diagram was interrupted.",
+    ),
+    (
+        "O tipo de diagrama \"{kind}\" ainda não é suportado na prévia.",
+        "The \"{kind}\" diagram type is not supported in the preview yet.",
+    ),
     (
         "O SVG não tem largura e altura válidas.",
         "The SVG has no valid width and height.",
