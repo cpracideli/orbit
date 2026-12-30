@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.124.0] - 2026-12-30
+
 ### Added
 
 - **Native companion core for plugins**: the state rules and the checked loaders for `sprite` atlases and `svg` companions. Nothing is drawn in Orbit yet. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
