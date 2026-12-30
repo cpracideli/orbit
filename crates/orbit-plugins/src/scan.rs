@@ -121,6 +121,30 @@ fn folders(parent: &Path, report: &mut ScanReport) -> Vec<PathBuf> {
     found
 }
 
+/// Reads an installed plugin again, applying the same checks as [`scan`].
+///
+/// The result describes the files as they are now, not as they were scanned.
+pub(crate) fn reload(dir: &Path, orbit: &Version) -> Result<Plugin, String> {
+    if !dir.is_absolute()
+        || dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("the plugin folder must be an absolute path".into());
+    }
+    // The version, id and plugins folders may have become links since the scan.
+    for folder in dir.ancestors().take(3) {
+        if !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
+            return Err(format!("{} is not a real folder", folder.display()));
+        }
+    }
+    let id = dir
+        .parent()
+        .and_then(name_of)
+        .ok_or("the folder name is not a plugin id")?;
+    load(dir, &id, orbit)
+}
+
 fn load(dir: &Path, id: &str, orbit: &Version) -> Result<Plugin, String> {
     let version = name_of(dir)
         .filter(|n| is_valid_version(n))
@@ -322,6 +346,66 @@ mod tests {
         let report = run(config.path());
         assert_eq!(report.plugins, []);
         assert_eq!(report.rejected[0].reason, "the plugin is too large");
+    }
+
+    #[test]
+    fn rejects_a_missing_entry() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = install(&config.path().join("plugins"), ID, "1.0.0", "*");
+        let text = fs::read_to_string(dir.join(MANIFEST_FILE)).unwrap();
+        for (extra, entry) in [
+            (
+                r#""process":{"runtime":"deno","entry":"main.ts"}"#,
+                "main.ts",
+            ),
+            (
+                r#""capabilities":["ui:tab"],"contributes":{"tabs":[{"id":"a","title":"A","entry":"ui/a.html"}]}"#,
+                "ui/a.html",
+            ),
+            (
+                r#""capabilities":["ui:companion"],"contributes":{"companions":[{"id":"a","renderer":"sprite","entry":"a.json"}]}"#,
+                "a.json",
+            ),
+        ] {
+            let json = text.replacen('{', &format!("{{{extra},"), 1);
+            fs::write(dir.join(MANIFEST_FILE), json).unwrap();
+            let report = run(config.path());
+            assert_eq!(report.plugins, []);
+            assert_eq!(report.rejected[0].reason, format!("{entry} is missing"));
+
+            let file = dir.join(entry);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+            assert_eq!(run(config.path()).plugins.len(), 1, "{entry}");
+        }
+    }
+
+    #[test]
+    fn limits_the_number_of_files() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = install(&config.path().join("plugins"), ID, "1.0.0", "*");
+        // The manifest is one of the entries.
+        for i in 1..MAX_ENTRIES {
+            fs::write(dir.join(format!("f{i}")), "").unwrap();
+        }
+        assert_eq!(run(config.path()).plugins.len(), 1);
+        fs::write(dir.join("one-more"), "").unwrap();
+        let report = run(config.path());
+        assert_eq!(report.plugins, []);
+        assert_eq!(report.rejected[0].reason, "too many files");
+    }
+
+    #[test]
+    fn limits_the_folder_depth() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = install(&config.path().join("plugins"), ID, "1.0.0", "*");
+        let deepest = dir.join(["d"; MAX_DEPTH].join("/"));
+        fs::create_dir_all(&deepest).unwrap();
+        assert_eq!(run(config.path()).plugins.len(), 1);
+        fs::create_dir(deepest.join("d")).unwrap();
+        let report = run(config.path());
+        assert_eq!(report.plugins, []);
+        assert_eq!(report.rejected[0].reason, "folders are nested too deeply");
     }
 
     #[cfg(unix)]

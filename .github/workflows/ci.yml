@@ -136,6 +136,10 @@ jobs:
       - name: Test undoing a request, removing worktrees and managing skills on Windows
         run: cargo test --package orbit-core -- request_undo agent_race agent_library
 
+      # The Job Object process-tree kill and Windows environment rules only run here.
+      - name: Test the plugin supervisor on Windows
+        run: cargo test --package orbit-plugins
+
       - name: Build release binary
         run: cargo build --release --package orbit --features browser
 

@@ -732,6 +732,73 @@ mod tests {
     }
 
     #[test]
+    fn every_feature_needs_its_own_capability() {
+        let missing = |pointer: &str, value: Value, dropped: &str| {
+            let mut manifest = base();
+            *manifest.pointer_mut(pointer).unwrap() = value;
+            manifest["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|c| c != dropped);
+            match Manifest::parse(manifest.to_string().as_bytes()) {
+                Err(ManifestError::MissingCapability { capability, .. }) => capability,
+                other => panic!("{dropped}: {other:?}"),
+            }
+        };
+        for name in [
+            "ai:pre_prompt",
+            "commands",
+            "ui:tab",
+            "ui:companion",
+            "net:allowlist",
+        ] {
+            assert_eq!(missing("/name", json!("A"), name), name);
+        }
+        // Holding another hook capability is not enough.
+        for (point, name) in [
+            ("prompt.context", "ai:pre_prompt"),
+            ("response.observe", "ai:post_response"),
+            ("tool.guard", "ai:tool_guard"),
+            ("flow.node.before", "flow:hooks"),
+            ("flow.node.after", "flow:hooks"),
+        ] {
+            let hooks = json!([{ "point": point }]);
+            assert_eq!(missing("/hooks", hooks, name), name, "{point}");
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_ids() {
+        for (pointer, what) in [
+            ("/hooks", "hook PromptTransform"),
+            ("/net/allow", "net rule api.example.com:443"),
+            ("/contributes/commands", "command buddy.open"),
+            ("/contributes/tabs", "tab main"),
+            ("/contributes/companions", "companion buddy"),
+        ] {
+            let mut manifest = base();
+            let list = manifest.pointer_mut(pointer).unwrap();
+            let first = list[0].clone();
+            list.as_array_mut().unwrap().push(first);
+            assert_eq!(
+                Manifest::parse(manifest.to_string().as_bytes()),
+                Err(ManifestError::Duplicate(what.into()))
+            );
+        }
+        // The same id in two kinds of contribution is not a conflict.
+        assert!(with("/contributes/tabs/0/id", json!("buddy")).is_ok());
+    }
+
+    #[test]
+    fn hooks_need_a_process() {
+        let result = with("/process", Value::Null);
+        assert_eq!(
+            result,
+            Err(ManifestError::Hook("hooks need a process".into()))
+        );
+    }
+
+    #[test]
     fn activation_must_point_at_something_declared() {
         for event in ["onStartup", "onCommand:missing", "onHook:tool.guard"] {
             let result = with("/activation", json!([event]));
