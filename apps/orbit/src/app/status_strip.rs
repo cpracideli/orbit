@@ -165,7 +165,7 @@ impl OrbitApp {
             );
             // The top bar search pill is hidden in focus mode.
             bar = bar.push(
-                button(self.strip_text("Ctrl K".to_string(), tokens.text_muted))
+                button(crate::ui::keys("Ctrl+K", tokens))
                     .padding([2, 4])
                     .style(theme::status_bar_button)
                     .on_press(Message::PaletteOpen),
@@ -382,13 +382,17 @@ impl OrbitApp {
         on_press: Option<Message>,
     ) -> Element<'a, Message> {
         button(
-            row![icon, self.strip_text(label, color)]
-                .spacing(8)
-                .align_y(Alignment::Center),
+            row![
+                // Dots and icons share one column, so the labels line up.
+                container(icon).center_x(Length::Fixed(16.0)),
+                self.strip_text(label, color)
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
         )
         .width(Length::Fill)
-        .padding([4, 6])
-        .style(theme::status_bar_button)
+        .padding([7, 8])
+        .style(theme::menu_row)
         .on_press_maybe(on_press)
         .into()
     }
@@ -397,8 +401,8 @@ impl OrbitApp {
     pub(super) fn view_status_popover(&self, pill: StatusPill) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let icon = |icon: Icon| icons::icon(icon, 12.0, tokens.text_muted);
-        let muted = tokens.text_muted;
-        let mut list = column![].spacing(4);
+        let muted = tokens.text_secondary;
+        let mut list = column![].spacing(1);
         match pill {
             StatusPill::Project => {
                 let ws = self.active_workspace();
@@ -581,8 +585,8 @@ impl OrbitApp {
 
         let card: Element<'_, Message> = container(list)
             .width(Length::Fixed(POPOVER_WIDTH))
-            .padding(6)
-            .style(theme::tooltip_box)
+            .padding(4)
+            .style(theme::menu_card)
             .into();
         let card = card.map(|message| Message::StatusPopoverPick(Box::new(message)));
         // Clicks on the card's own padding must not reach the backdrop.
@@ -606,7 +610,7 @@ impl OrbitApp {
             .padding(Padding {
                 top: 0.0,
                 right: if left { 0.0 } else { pill.inset() },
-                bottom: 4.0,
+                bottom: 6.0,
                 left: if left { pill.inset() } else { 0.0 },
             });
         // The strip itself stays clickable, so another pill opens in one click.

@@ -3,7 +3,6 @@
 pub const ENTRIES: &[(&str, &str)] = &[
     ("Worktrees novas", "New worktrees"),
     ("Arquivos copiados e comando que roda numa worktree nova deste projeto.", "Files copied and the command run in a new worktree of this project."),
-    ("WORKTREES NOVAS", "NEW WORKTREES"),
     ("Quando você isola um agente ou cria uma worktree no painel Git, o Orbit leva junto os arquivos locais, como o .env, e roda o comando que você escolher.", "When you isolate an agent or create a worktree in the Git panel, Orbit brings along local files such as .env and runs the command you choose."),
     ("O projeto aberto não é um repositório git.", "The open project is not a git repository."),
     ("Mudar", "Change"),

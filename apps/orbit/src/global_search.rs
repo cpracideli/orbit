@@ -11,10 +11,7 @@ use std::sync::Arc;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, scrollable, text,
-    text_input, Column,
-};
+use iced::widget::{button, column, container, horizontal_space, row, text, text_input, Column};
 use iced::{event, Alignment, Element, Event, Font, Length, Task};
 use ignore::WalkBuilder;
 use orbit_core::notes::VaultIndex;
@@ -408,23 +405,16 @@ impl GlobalSearch {
         outcome
     }
 
-    pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
-        let search_row = row![
-            icons::icon(Icon::Search, 15.0, tokens.accent),
-            text_input(
-                tr("Buscar em arquivos, notas e blocos do workspace..."),
-                &self.query
-            )
-            .id(text_input::Id::new(INPUT_ID))
-            .on_input(Msg::Query)
-            .on_submit(Msg::Accept)
-            .font(tokens.font_regular())
-            .padding([9, 12])
-            .size(14)
-            .style(theme::command_input_style),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+    pub fn view(&self, tokens: ThemeTokens, mono: Font, room: f32) -> Element<'_, Msg> {
+        let field = crate::ui::command_field(
+            Icon::Search,
+            tr("Buscar em arquivos, notas e blocos do workspace..."),
+            &self.query,
+            text_input::Id::new(INPUT_ID),
+            Msg::Query,
+            Msg::Accept,
+            tokens,
+        );
 
         let items = self.items();
         let mut list = Column::new().spacing(2);
@@ -558,18 +548,9 @@ impl GlobalSearch {
         }
 
         let footer = row![
-            text(tr("Setas: Navegar"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
-            text(tr("Enter: Abrir"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
-            text(tr("Esc: Fechar"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
+            crate::ui::hints(tr("Setas: Navegar"), tokens),
+            crate::ui::hints(tr("Enter: Abrir"), tokens),
+            crate::ui::hints(tr("Esc: Fechar"), tokens),
             horizontal_space(),
             text(self.workspace.clone())
                 .size(11)
@@ -579,24 +560,7 @@ impl GlobalSearch {
         .spacing(14)
         .align_y(Alignment::Center);
 
-        container(
-            column![
-                search_row,
-                horizontal_rule(1).style(theme::subtle_rule),
-                scrollable(list)
-                    .height(Length::Shrink)
-                    .width(Length::Fill)
-                    .style(theme::subtle_scrollbar),
-                horizontal_rule(1).style(theme::subtle_rule),
-                footer,
-            ]
-            .spacing(10),
-        )
-        .padding(14)
-        .width(Length::Fixed(760.0))
-        .max_height(560.0)
-        .style(theme::palette_card)
-        .into()
+        crate::ui::command_card(field, list, footer, (760.0, room.min(560.0)))
     }
 }
 

@@ -174,10 +174,6 @@ impl OrbitApp {
         let tokens = self.active_tokens;
         let help = |label: String| ui_text(label, tokens).size(11).color(tokens.text_muted);
         let mut card = column![
-            ui_text(tr("WORKTREES NOVAS"), tokens)
-                .size(11)
-                .font(tokens.font_medium())
-                .color(tokens.text_muted),
             help(
                 tr("Quando você isola um agente ou cria uma worktree no painel Git, o Orbit leva junto os arquivos locais, como o .env, e roda o comando que você escolher.")
                     .into()
@@ -188,7 +184,7 @@ impl OrbitApp {
             card = card.push(help(
                 tr("O projeto aberto não é um repositório git.").to_string(),
             ));
-            return section(card.into());
+            return settings_ui::panel(tr("Worktrees novas"), None, card, tokens);
         };
         let stored = self.config.worktree_setup.get(&key(root));
         let copy = stored.map_or(DEFAULT_COPY, WorktreeSetup::copy_text);
@@ -258,16 +254,8 @@ impl OrbitApp {
                 tr("Roda num terminal próprio na worktree, ao lado do agente. Fica só no seu computador.")
                     .into(),
             ));
-        section(card.into())
+        settings_ui::panel(tr("Worktrees novas"), None, card, tokens)
     }
-}
-
-fn section(content: Element<'_, Message>) -> Element<'_, Message> {
-    container(content)
-        .width(Length::Fill)
-        .padding(12)
-        .style(theme::settings_section_card)
-        .into()
 }
 
 /// `Copia .env, .envrc e roda npm ci na worktree nova.`

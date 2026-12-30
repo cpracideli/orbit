@@ -547,6 +547,8 @@ impl OrbitApp {
                 .width(Length::Fill),
             toggler(self.config.ssh_auto_blocks)
                 .size(18)
+                .style(crate::theme::switch)
+                .spacing(0)
                 .on_toggle(|on| Message::SshSettings(SshSettingsMsg::GlobalAutoBlocks(on))),
         ]
         .spacing(8)
@@ -559,13 +561,14 @@ impl OrbitApp {
                 .width(Length::Fill),
             toggler(form.auto_enable_blocks)
                 .size(18)
+                .style(crate::theme::switch)
+                .spacing(0)
                 .on_toggle(|on| Message::SshSettings(SshSettingsMsg::AutoBlocks(on))),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
 
         let mut col = column![
-            settings_ui::section_title(tr("Conexões SSH"), tokens),
             global_auto_blocks,
             list,
             first_line,
@@ -583,11 +586,7 @@ impl OrbitApp {
             col = col.push(ui_text(err.clone(), tokens).size(11).color(tokens.warning));
         }
 
-        container(col)
-            .padding(12)
-            .width(Length::Fill)
-            .style(theme::settings_section_card)
-            .into()
+        settings_ui::panel(tr("Conexões SSH"), None, col, tokens)
     }
 }
 

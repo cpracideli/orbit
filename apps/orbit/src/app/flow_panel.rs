@@ -971,6 +971,7 @@ impl OrbitApp {
                                             .height(Length::Fixed(ch)),
                                     )
                                     .height(Length::Fixed(h))
+                                    .direction(theme::thin_scroll())
                                     .style(theme::subtle_scrollbar),
                                 ]
                                 .spacing(6),
@@ -1015,6 +1016,7 @@ impl OrbitApp {
                     col.push(
                         scrollable(lower)
                             .height(Length::Fixed(height))
+                            .direction(theme::thin_scroll())
                             .style(theme::subtle_scrollbar),
                     )
                 } else {
@@ -1187,61 +1189,36 @@ impl OrbitApp {
             .center_y(Length::Fill)
             .into()
         } else if flow.agents.is_empty() && flow.runs.is_empty() {
-            container(
-                container(
-                    column![
-                        icons::icon(Icon::Flow, 22.0, tokens.accent),
-                        text(from_english("Ready to orchestrate"))
-                            .size(15)
-                            .font(tokens.font_semibold())
-                            .color(tokens.text_primary),
-                        text(from_english(
-                            "Describe a task above to plan steps in parallel, or jump straight into a terminal or agent session.",
-                        ))
-                        .size(13)
-                        .font(tokens.font_regular())
-                        .color(tokens.text_muted),
+            let action =
+                |icon: Icon, label: &'static str, message: Message| -> Element<'_, Message> {
+                    button(
                         row![
-                            button(
-                                row![
-                                    icons::icon(Icon::Terminal, 13.0, tokens.text_primary),
-                                    text(from_english("New terminal"))
-                                        .size(12)
-                                        .font(tokens.font_medium()),
-                                ]
-                                .spacing(6)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([7, 12])
-                            .style(theme::secondary_button)
-                            .on_press(Message::NewTab),
-                            button(
-                                row![
-                                    icons::icon(Icon::Agent, 13.0, tokens.text_primary),
-                                    text(from_english("Open agent"))
-                                        .size(12)
-                                        .font(tokens.font_medium()),
-                                ]
-                                .spacing(6)
-                                .align_y(Alignment::Center),
-                            )
-                            .padding([7, 12])
-                            .style(theme::secondary_button)
-                            .on_press(Message::OpenAgentPicker),
+                            icons::icon(icon, 13.0, tokens.text_primary),
+                            text(from_english(label))
+                                .size(12)
+                                .font(tokens.font_medium()),
                         ]
-                        .spacing(8),
-                    ]
-                    .spacing(10)
-                    .align_x(Alignment::Center),
-                )
-                .max_width(420.0)
-                .padding(20)
-                .style(theme::flow_command_card),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([7, 12])
+                    .style(theme::secondary_button)
+                    .on_press(message)
+                    .into()
+                };
+            container(crate::ui::empty_state(
+                Icon::Flow,
+                from_english("Ready to orchestrate"),
+                from_english(
+                    "Describe a task above to plan steps in parallel, or jump straight into a terminal or agent session.",
+                ),
+                vec![
+                    action(Icon::Terminal, "New terminal", Message::NewTab),
+                    action(Icon::Agent, "Open agent", Message::OpenAgentPicker),
+                ],
+                tokens,
+            ))
+            .center(Length::Fill)
             .into()
         } else {
             let mut content = column![].spacing(18).padding(24).width(Length::Fill);
@@ -1290,6 +1267,7 @@ impl OrbitApp {
             scrollable(content)
                 .width(Length::Fill)
                 .height(Length::Fill)
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar)
                 .into()
         };
@@ -1468,6 +1446,7 @@ impl OrbitApp {
                 scrollable(body)
                     .width(Length::Fill)
                     .height(Length::Fill)
+                    .direction(theme::thin_scroll())
                     .style(theme::subtle_scrollbar),
             ]
             .width(Length::Fill)

@@ -367,11 +367,15 @@ pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
     let mut list = Column::new().spacing(2);
     if here.is_empty() {
         list = list.push(
-            container(
-                small(tr("Nada na fila. Cada pedido sai quando um agente do projeto termina o que está fazendo.").into())
-                    .color(tokens.text_muted),
-            )
-            .padding([10, 4]),
+            container(crate::ui::empty_state(
+                Icon::Rows,
+                tr("Nada na fila"),
+                tr("Cada pedido sai quando um agente do projeto termina o que está fazendo."),
+                Vec::new(),
+                tokens,
+            ))
+            .center_x(Length::Fill)
+            .padding([16, 0]),
         );
     }
     for group in 0..3 {
@@ -417,6 +421,7 @@ pub fn view(scene: Scene<'_>) -> Element<'_, Msg> {
     }
     body = body.push(
         scrollable(list)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Shrink),
     );

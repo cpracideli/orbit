@@ -2,6 +2,8 @@
 
 Status: applied with option C (recommended). Orbit Dark uses muted `#808389` and secondary `#aeb0b5`; Orbit Light uses muted `#6a6d73` and secondary `#47494e`. Seeded themes the user has not edited are migrated when the app opens.
 
+Orbit Dark was later redrawn as Orbit Obsidian, with secondary `#b4b7c1` and muted `#868a96`, under the same rule.
+
 The test `every_builtin_theme_meets_wcag_aa_for_text_on_all_text_backgrounds` (`crates/orbit-core/src/theme.rs`) requires 4.5:1 for primary, secondary and muted over root, chrome, sidebar, surface and input in every built-in theme. The measurements below are from the original study.
 
 ## Summary

@@ -450,6 +450,7 @@ impl UndoPanel {
         }
         scrollable(list)
             .height(Length::Fill)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .into()
     }
@@ -547,6 +548,7 @@ impl UndoPanel {
             let all = self.picked.len() == can;
             col = col.push(
                 checkbox(tr("Todos os arquivos"), all)
+                    .style(theme::tick)
                     .on_toggle(Msg::All)
                     .size(14)
                     .text_size(12)
@@ -583,6 +585,7 @@ impl UndoPanel {
         col.push(
             scrollable(files)
                 .height(Length::FillPortion(2))
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar),
         )
         .push(horizontal_rule(1).style(theme::subtle_rule))
@@ -612,6 +615,7 @@ impl UndoPanel {
 
     fn view_file<'a>(&'a self, file: &'a PlanFile, tokens: ThemeTokens) -> Element<'a, Msg> {
         let mark = checkbox("", self.picked.contains(&file.path))
+            .style(theme::tick)
             .size(14)
             .spacing(0)
             .on_toggle_maybe(
@@ -758,6 +762,7 @@ pub(crate) fn view_file_diff<'a, M: 'a>(
     scrollable(col)
         .height(Length::Fill)
         .width(Length::Fill)
+        .direction(theme::thin_scroll())
         .style(theme::subtle_scrollbar)
         .into()
 }
