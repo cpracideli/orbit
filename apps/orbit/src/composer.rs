@@ -268,7 +268,6 @@ impl ComposerState {
         }
     }
 
-    #[cfg(test)]
     /// Rascunho atual de `session` (o texto vivo, se estiver aberta).
     pub fn draft(&self, session: SessionId) -> String {
         if self.is_open_for(session) {
@@ -313,7 +312,8 @@ impl ComposerState {
     /// The held prompts of `session` were written or restored.
     pub fn release(&mut self, session: SessionId) {
         if self.held.remove(&session) {
-            self.write_draft(session, &self.draft(session));
+            let typed = self.draft(session);
+            self.write_draft(session, &typed);
         }
     }
 

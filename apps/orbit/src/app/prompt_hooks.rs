@@ -291,8 +291,11 @@ impl OrbitApp {
                 action,
                 prompt,
             };
-            let name = self.session_tab_title(session);
-            self.block_notice = Some(format!("{name}: {why}"));
+            // The strip says it in the tab on screen.
+            if self.active_session_id() != Some(session) {
+                let name = self.session_tab_title(session);
+                self.block_notice = Some(format!("{name}: {why}"));
+            }
         }
         Task::none()
     }
@@ -367,8 +370,9 @@ impl OrbitApp {
     /// The first held prompt is done with: what waited behind it goes on.
     fn leave_held(&mut self, session: SessionId) -> Task<Message> {
         let left = self.prompt_hooks.pop(session);
-        if !self.prompt_hooks.holds(session) {
-            self.composer.release(session);
+        self.composer.release(session);
+        if let Some(next) = self.prompt_hooks.front(session) {
+            self.composer.hold(session, next.prompt.written());
         }
         let waiting = match left.map(|held| held.prompt) {
             // Messages also wait for the one with semantic context.
@@ -603,6 +607,26 @@ mod tests {
         let next = app.prompt_hooks.front(sid).unwrap();
         assert_eq!((next.id, &next.stage), (first + 1, &Stage::Running));
         assert_eq!(next.source, PromptSource::ComposerPasted);
+    }
+
+    #[test]
+    fn an_unwritten_prompt_is_on_disk_but_not_shown_as_a_draft() {
+        let (mut app, sid, dir) = app();
+        app.composer = crate::composer::ComposerState::new().with_drafts_dir(dir.path().into());
+        let file = dir.path().join(format!("{sid}.txt"));
+        for text in ["one", "two"] {
+            let _ = app.submit_agent_prompt(sid, text, PromptSource::ApiLaunch);
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+        app.composer.open(sid);
+        assert_eq!(app.composer.draft(sid), "");
+        app.composer.close();
+
+        let first = front_id(&app, sid);
+        let _ = app.prompt_hooks_done(first, outcome("one"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+        let _ = app.prompt_hooks_done(first + 1, outcome("two"));
+        assert!(!file.exists());
     }
 
     #[test]
