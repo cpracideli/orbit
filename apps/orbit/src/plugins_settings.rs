@@ -52,17 +52,12 @@ pub struct Loaded {
 
 /// Picks one row per plugin id. `scan` lists the versions of an id together.
 fn entries(plugins: Vec<Plugin>, grants: &GrantStore) -> Vec<Entry> {
-    let approved_ids: std::collections::HashSet<String> = plugins
-        .iter()
-        .filter(|p| grants.status(p) != GrantStatus::NotApproved)
-        .map(|p| p.manifest.id.clone())
-        .collect();
     let mut found: std::collections::BTreeMap<String, Entry> = Default::default();
     for plugin in plugins {
         let id = plugin.manifest.id.clone();
         let status = match grants.status(&plugin) {
             GrantStatus::Approved => Status::Enabled,
-            GrantStatus::NotApproved if !approved_ids.contains(&id) => Status::Disabled,
+            GrantStatus::NotApproved if !grants.has_any(&id) => Status::Disabled,
             _ => Status::NeedsReview,
         };
         let rank = |e: &Entry| {
@@ -209,6 +204,7 @@ impl Change {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     None,
+    FocusPath,
     SetSafeMode(bool),
     Browse,
     Inspect(u64, PathBuf),
@@ -232,6 +228,7 @@ pub fn update(state: &mut PluginsState, msg: Msg) -> Effect {
                 error: None,
                 reading: None,
             });
+            return Effect::FocusPath;
         }
         Msg::Path(value) => {
             if let Some(Dialog::Install {
@@ -358,7 +355,8 @@ fn scope(capability: Capability) -> (&'static str, &'static str, bool) {
         ),
         C::AiToolGuard => (
             "Block or question agent tools",
-            "Can deny a tool call or make Orbit ask you first. It can never approve one.",
+            "Sees tool names and raw arguments; can deny a call or make Orbit ask you first, \
+             never approve one.",
             true,
         ),
         C::EventsRead => (
@@ -769,7 +767,10 @@ pub fn view_dialog<'a>(
                         .spacing(2),
                     );
                 }
-                body = body.push(label(not_granted(plugin), 12, tokens.text_muted));
+                let missing = not_granted(plugin);
+                if !missing.is_empty() {
+                    body = body.push(label(missing, 12, tokens.text_muted));
+                }
                 let actions = if *enabled {
                     row![
                         link(
@@ -853,10 +854,11 @@ pub fn view_dialog<'a>(
                 )
             }
             Dialog::Remove { id, name } => (
-                format!("Remove {name}?"),
+                format!("Remove {}?", clean(name)),
                 clean(id),
                 label(
-                    "Deletes every installed version and withdraws its approval.",
+                    "Deletes every installed version and withdraws its approval. \
+                     Saved plugin data is kept.",
                     13,
                     tokens.text_secondary,
                 )
@@ -948,7 +950,7 @@ mod tests {
         assert_eq!(rows[0].status, Status::NeedsReview);
         // A new version of an approved plugin asks for review.
         let rows = entries(vec![new], &grants);
-        assert_eq!(rows[0].status, Status::Disabled);
+        assert_eq!(rows[0].status, Status::NeedsReview);
     }
 
     #[test]
@@ -1021,5 +1023,125 @@ mod tests {
         );
         assert_eq!(rejected_id(&config, &config.join("plugins")), None);
         assert_eq!(rejected_id(&config, Path::new("/elsewhere")), None);
+    }
+
+    #[test]
+    fn install_disable_approve_and_remove_work_end_to_end_and_keep_data() {
+        let config = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let orbit = Version::new(0, 123, 0);
+        let manifest = r#"{
+            "schemaVersion": 1,
+            "id": "dev.example.flow",
+            "name": "Flow Helper",
+            "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "capabilities": ["storage", "ai:pre_prompt", "ai:tool_guard"]
+        }"#;
+        std::fs::write(source.path().join("plugin.json"), manifest).unwrap();
+
+        // Install from folder -> inspect -> review -> allow and enable.
+        let mut state = PluginsState::default();
+        assert_eq!(update(&mut state, Msg::OpenInstall), Effect::FocusPath);
+        update(&mut state, Msg::Browsed(Some(source.path().to_path_buf())));
+        let Effect::Inspect(req, folder) = update(&mut state, Msg::ReadManifest) else {
+            panic!("expected inspect");
+        };
+        let inspected = read_folder(&folder, &orbit);
+        update(&mut state, Msg::Inspected(req, folder, inspected));
+        let Effect::Change(install) = update(&mut state, Msg::Approve) else {
+            panic!("expected install change");
+        };
+        install.apply(config.path(), &orbit).unwrap();
+        assert_eq!(update(&mut state, Msg::Done(Ok(()))), Effect::Reload);
+
+        let scan = state.next_scan();
+        update(&mut state, Msg::Loaded(scan, load(config.path(), &orbit)));
+        assert_eq!(
+            state.entry("dev.example.flow").unwrap().status,
+            Status::Enabled
+        );
+
+        // Disable -> toggling back on must open Review, never silently approve.
+        let Effect::Change(disable) =
+            update(&mut state, Msg::Toggle("dev.example.flow".into(), false))
+        else {
+            panic!("expected disable change");
+        };
+        disable.apply(config.path(), &orbit).unwrap();
+        update(&mut state, Msg::Done(Ok(())));
+        let scan = state.next_scan();
+        update(&mut state, Msg::Loaded(scan, load(config.path(), &orbit)));
+        assert_eq!(
+            state.entry("dev.example.flow").unwrap().status,
+            Status::Disabled
+        );
+
+        assert_eq!(
+            update(&mut state, Msg::Toggle("dev.example.flow".into(), true)),
+            Effect::None
+        );
+        let Effect::Change(reapprove) = update(&mut state, Msg::Approve) else {
+            panic!("expected approve change");
+        };
+        reapprove.apply(config.path(), &orbit).unwrap();
+        update(&mut state, Msg::Done(Ok(())));
+        let scan = state.next_scan();
+        update(&mut state, Msg::Loaded(scan, load(config.path(), &orbit)));
+        assert_eq!(
+            state.entry("dev.example.flow").unwrap().status,
+            Status::Enabled
+        );
+
+        // Remove confirms via dialog, deletes installed files, and keeps plugin-data.
+        let data = config
+            .path()
+            .join("plugin-data")
+            .join("dev.example.flow")
+            .join("storage.json");
+        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+        std::fs::write(&data, "{}").unwrap();
+        assert_eq!(
+            update(
+                &mut state,
+                Msg::AskRemove("dev.example.flow".into(), "Flow Helper".into())
+            ),
+            Effect::None
+        );
+        let Effect::Change(remove) = update(&mut state, Msg::ConfirmRemove) else {
+            panic!("expected remove change");
+        };
+        remove.apply(config.path(), &orbit).unwrap();
+        update(&mut state, Msg::Done(Ok(())));
+        let loaded = load(config.path(), &orbit);
+        assert!(loaded.entries.is_empty());
+        assert!(data.is_file());
+
+        // A broken folder with a valid plugin id can be removed safely; an invalid id cannot.
+        let broken = config
+            .path()
+            .join("plugins")
+            .join("dev.example.broken")
+            .join("1.0.0");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("plugin.json"), "{bad").unwrap();
+        let bad_name = config.path().join("plugins").join("not-valid");
+        std::fs::create_dir_all(&bad_name).unwrap();
+        let loaded = load(config.path(), &orbit);
+        assert_eq!(loaded.rejected.len(), 2);
+        assert_eq!(
+            rejected_id(config.path(), &broken).as_deref(),
+            Some("dev.example.broken")
+        );
+        assert_eq!(rejected_id(config.path(), &bad_name), None);
+        Change::Remove("dev.example.broken".into())
+            .apply(config.path(), &orbit)
+            .unwrap();
+        assert!(!config
+            .path()
+            .join("plugins")
+            .join("dev.example.broken")
+            .exists());
+        assert!(bad_name.is_dir());
     }
 }

@@ -1112,7 +1112,7 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         title: "Plugins: open settings",
         category: "Settings",
         shortcut: None,
-        keywords: "plugins plugin extensions safe mode permissions install extensoes",
+        keywords: "plugins plugin extensions safe mode permissions install",
     },
     StaticCommand {
         command: Command::OpenEnvSettings,

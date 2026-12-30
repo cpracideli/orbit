@@ -299,7 +299,7 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
         About as B, Agents as G, Appearance as A, Notes as N, Notifications as F,
-        Orchestrator as O, Remote as R, Shortcuts as S, Terminal as T,
+        Orchestrator as O, Plugins as P, Remote as R, Shortcuts as S, Terminal as T,
     };
     &[
         E {
@@ -758,6 +758,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             label: "Notificações no celular",
             description: "Ligadas em Remoto e, no celular, nas configurações do app.",
             keywords: "push iphone android telefone phone aviso avisos",
+        },
+        E {
+            section: P,
+            label: "Plugins",
+            description: "Review permissions, install from a folder and toggle Safe Mode.",
+            keywords: "plugin plugins extensions safe mode permissions install review",
         },
     ]
 };
@@ -4349,6 +4355,7 @@ impl OrbitApp {
                 self.persist_config();
             }
             Message::ResetSettingsDefaults => {
+                let was_plugins_off = self.plugins_off();
                 let defaults = AppConfig::default();
                 let size_changed = (self.config.font_size - defaults.font_size).abs() >= 0.01;
                 self.drop_look_pictures();
@@ -4372,6 +4379,9 @@ impl OrbitApp {
                 self.notes.rescan(&self.config.vaults);
                 self.apply_config_live(size_changed);
                 self.persist_config();
+                if was_plugins_off && !self.plugins_off() {
+                    return self.refresh_plugin_commands();
+                }
             }
             Message::ToggleBlocksMode => {
                 self.toggle_blocks_mode();
@@ -8444,13 +8454,9 @@ impl OrbitApp {
 
     fn plugin_update(&mut self, update: crate::plugin_host::Update) -> Task<Message> {
         use crate::plugin_host::{Failure, Update};
-        // What a dropped worker had still to say must not bring its items back.
-        if self.plugin_host.is_none()
-            && matches!(
-                update,
-                Update::Status(_) | Update::Commands(_) | Update::PromptHooks(_)
-            )
-        {
+        // What a dropped worker had still to say must not bring its items, follow-ups or
+        // notices back after Safe Mode turned plugins off.
+        if self.plugin_host.is_none() {
             return Task::none();
         }
         match update {
@@ -8528,7 +8534,14 @@ impl OrbitApp {
         };
         match crate::plugins_settings::update(&mut self.plugins_ui, msg) {
             Effect::None => Task::none(),
+            Effect::FocusPath => {
+                text_input::focus(text_input::Id::new(crate::plugins_settings::PATH_INPUT_ID))
+            }
             Effect::SetSafeMode(on) => {
+                // --no-plugins and ORBIT_NO_PLUGINS=1 are read-only overrides over config.
+                if tool_guards::safe_mode_reason(true).is_some() {
+                    return Task::none();
+                }
                 self.config.plugins.enabled = !on;
                 self.persist_config();
                 if self.plugins_off() {
@@ -27977,16 +27990,37 @@ mod tests {
 
     #[test]
     fn settings_search_entries_and_cursor_styles_have_english_text() {
+        // Entries written in English from the start (no Portuguese key in the catalog).
+        const ENGLISH: &[&str] = &[
+            "Plugins",
+            "Review permissions, install from a folder and toggle Safe Mode.",
+        ];
         for entry in super::SETTINGS_INDEX {
-            assert!(crate::i18n::has_english(entry.label), "{}", entry.label);
             assert!(
-                crate::i18n::has_english(entry.description),
+                ENGLISH.contains(&entry.label) || crate::i18n::has_english(entry.label),
+                "{}",
+                entry.label
+            );
+            assert!(
+                ENGLISH.contains(&entry.description) || crate::i18n::has_english(entry.description),
                 "{}",
                 entry.description
             );
         }
         for style in orbit_core::TerminalCursorStyle::ALL {
             assert!(crate::i18n::has_english(style.label()), "{}", style.label());
+        }
+    }
+
+    #[test]
+    fn settings_search_finds_plugins_and_safe_mode() {
+        for query in ["Safe Mode", "safe mode", "plugins", "Plugins"] {
+            let hits = crate::settings_ui::search(super::SETTINGS_INDEX, query);
+            assert!(
+                hits.iter()
+                    .any(|e| e.section == super::SettingsSection::Plugins),
+                "expected Plugins hit for {query:?}, got {hits:?}"
+            );
         }
     }
 
@@ -28029,6 +28063,7 @@ mod tests {
             "Atalhos de teclado",
             "Versão do Orbit",
             "Código-fonte e links",
+            "Plugins",
         ];
         // Linhas que a busca acha pelo cartão ou pela página em que estão.
         const UNDER_ANOTHER: &[&str] = &[

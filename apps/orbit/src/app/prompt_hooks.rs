@@ -1168,4 +1168,57 @@ for line in sys.stdin:
         assert!(matches!(reply, PromptReply::Block(_)), "{reply:?}");
         assert_eq!(recorded(&app), 0);
     }
+
+    #[test]
+    fn safe_mode_asks_before_sending_a_running_prompt_and_ignores_late_updates() {
+        use crate::plugin_host::Update;
+        use crate::plugins_settings::Msg as PluginsMsg;
+
+        let (mut app, sid, _dir) = app();
+        let mut tracker = orbit_core::AgentStateMachine::new(AgentKind::Claude, Utc::now());
+        tracker.on_prompt(Utc::now());
+        app.agent_trackers.insert(sid, tracker);
+        let _ = app.submit_agent_prompt(sid, "secret prompt", PromptSource::Composer);
+        let id = front_id(&app, sid);
+        assert_eq!(app.prompt_hooks.front(sid).unwrap().stage, Stage::Running);
+
+        // Turning Safe Mode on stops the host and moves the in-flight prompt to Asking
+        // instead of writing it automatically.
+        let _ = app.handle_plugins(PluginsMsg::SafeMode(true));
+        assert!(app.plugins_off() && app.plugin_host.is_none());
+        assert!(matches!(
+            app.prompt_hooks.front(sid).unwrap().stage,
+            Stage::Asking {
+                action: "Send original",
+                ..
+            }
+        ));
+
+        // Late prompt or response updates from the stopped worker are ignored.
+        let _ = app.plugin_update(Update::Prompt {
+            id,
+            outcome: outcome("rewritten"),
+        });
+        assert!(matches!(
+            app.prompt_hooks.front(sid).unwrap().stage,
+            Stage::Asking { .. }
+        ));
+        let mut resp = HookOutcome::default();
+        resp.prompts.push(orbit_plugins::hooks::QueuedPrompt {
+            origin: Origin {
+                plugin: "dev.a".into(),
+                depth: 1,
+            },
+            text: "follow up".into(),
+        });
+        let _ = app.plugin_update(Update::Response {
+            session: sid,
+            outcome: resp,
+        });
+        assert!(app.queue.list.tasks().is_empty());
+
+        // User can explicitly cancel so nothing is sent.
+        let _ = app.update(Message::PromptHooks(Msg::Cancel(sid, id)));
+        assert!(!app.prompt_hooks.holds(sid));
+    }
 }

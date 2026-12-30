@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use semver::Version;
 
@@ -39,8 +40,10 @@ pub fn load_grants(config_dir: &Path) -> Result<GrantStore, String> {
 
 /// Replaces the approvals file, readable only by the user on Unix.
 fn save_grants(config_dir: &Path, grants: &GrantStore) -> Result<(), String> {
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
     let path = config_dir.join(GRANTS_FILE);
-    let temporary = config_dir.join(format!("{GRANTS_FILE}.{}.tmp", std::process::id()));
+    let temporary = config_dir.join(format!("{GRANTS_FILE}.{}.{seq}.tmp", std::process::id()));
     let bytes = serde_json::to_vec_pretty(grants).map_err(|e| e.to_string())?;
     let write = || -> io::Result<()> {
         // A leftover or a link with this name is removed, never written through.
@@ -99,18 +102,26 @@ pub fn install(
     // Read first: a damaged approvals file stops before anything is copied.
     let mut grants = load_grants(config_dir)?;
     let manifest = &approved.manifest;
+    if !is_valid_id(&manifest.id) {
+        return Err(format!("{:?} is not a plugin id", manifest.id));
+    }
+    if !is_valid_version(&manifest.version) {
+        return Err(format!("{:?} is not a plugin version", manifest.version));
+    }
     let plugins = config_dir.join(PLUGINS_DIR);
     let id_dir = plugins.join(&manifest.id);
     let target = id_dir.join(&manifest.version);
     // Also refuses a linked source, or one that changed since the approval.
-    if inspect(source, orbit)?.sha256 != approved.sha256 {
+    let current = inspect(source, orbit)?;
+    if current.sha256 != approved.sha256 || current.manifest != *manifest {
         return Err("the plugin files changed after the approval".into());
     }
     ensure_dir(config_dir)?;
     ensure_dir(&plugins)?;
     ensure_dir(&id_dir)?;
     if real_dir(&target)? {
-        if inspect(&target, orbit)?.sha256 != approved.sha256 {
+        let existing = inspect(&target, orbit)?;
+        if existing.sha256 != approved.sha256 || existing.manifest != *manifest {
             return Err(format!(
                 "{} {} is already installed with different files; remove it first",
                 manifest.id, manifest.version
@@ -131,8 +142,11 @@ pub fn install(
         let _ = fs::remove_dir(&staging);
         result?;
     }
-    let mut installed = approved.clone();
+    let mut installed = current;
     installed.dir = target.clone();
+    // Only one version of a plugin id is approved at a time, so upgrading or
+    // downgrading does not leave stale capability grants behind.
+    grants.revoke_all(&manifest.id);
     grants.approve(&installed);
     save_grants(config_dir, &grants)?;
     Ok(target)
@@ -155,7 +169,8 @@ fn copy_verified(
         // Keeps the executable bit that a native entry needs.
         fs::copy(path, to).map_err(|e| format!("{relative}: {e}"))?;
     }
-    if inspect(copy, orbit)?.sha256 != approved.sha256 {
+    let copied = inspect(copy, orbit)?;
+    if copied.sha256 != approved.sha256 || copied.manifest != approved.manifest {
         return Err("the plugin files changed after the approval".into());
     }
     Ok(())
@@ -190,7 +205,11 @@ pub fn approve(config_dir: &Path, approved: &Plugin, orbit: &Version) -> Result<
     if current.manifest.id != manifest.id || current.manifest.version != manifest.version {
         return Err("the manifest does not match its folder".into());
     }
+    if current.manifest != *manifest {
+        return Err("the plugin manifest changed after the approval".into());
+    }
     // What was just read is what is approved, never what the caller says it holds.
+    grants.revoke_all(&manifest.id);
     grants.approve(&current);
     save_grants(config_dir, &grants)
 }
@@ -494,5 +513,73 @@ mod tests {
         remove(&config, ID).unwrap();
         assert!(!target.exists());
         assert_eq!(fs::read_dir(&secrets).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn approve_and_install_refuse_tampered_manifests_and_invalid_ids() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let valid = source(from);
+
+        let mut escaping = valid.clone();
+        escaping.manifest.id = "../../outside".into();
+        assert!(install(config, from, &escaping, &orbit()).is_err());
+
+        let mut mismatched = valid.clone();
+        mismatched.manifest.capabilities.clear();
+        assert!(install(config, from, &mismatched, &orbit()).is_err());
+
+        let target = install(config, from, &valid, &orbit()).unwrap();
+        disable(config, ID).unwrap();
+        let mut installed = inspect(&target, &orbit()).unwrap();
+        installed.manifest.capabilities.clear();
+        assert!(approve(config, &installed, &orbit()).is_err());
+        assert_eq!(status(config), [GrantStatus::NotApproved]);
+    }
+
+    #[test]
+    fn upgrade_supersedes_prior_version_grant_and_remove_keeps_plugin_data() {
+        use crate::manifest::Capability;
+
+        let config = tempfile::tempdir().unwrap();
+        let v1 = tempfile::tempdir().unwrap();
+        let v2 = tempfile::tempdir().unwrap();
+        let config = config.path();
+
+        let write_version = |dir: &Path, version: &str, caps: &str| -> Plugin {
+            let json = format!(
+                r#"{{"schemaVersion":1,"id":"{ID}","name":"A","version":"{version}",
+                    "engines":{{"orbit":"*","pluginApi":"1"}},"capabilities":{caps}}}"#
+            );
+            fs::write(dir.join(MANIFEST_FILE), json).unwrap();
+            inspect(dir, &orbit()).unwrap()
+        };
+
+        let p1 = write_version(v1.path(), "1.0.0", r#"["ai:tool_guard"]"#);
+        let p2 = write_version(v2.path(), "2.0.0", r#"["storage"]"#);
+
+        install(config, v1.path(), &p1, &orbit()).unwrap();
+        assert!(load_grants(config)
+            .unwrap()
+            .any_with(Capability::AiToolGuard));
+
+        // Upgrading revokes the old grant so dropped capabilities are no longer active.
+        install(config, v2.path(), &p2, &orbit()).unwrap();
+        let grants = load_grants(config).unwrap();
+        assert!(!grants.any_with(Capability::AiToolGuard));
+        assert!(grants.any_with(Capability::Storage));
+        assert_eq!(
+            status(config),
+            [GrantStatus::NotApproved, GrantStatus::Approved]
+        );
+
+        // Removing deletes every installed version while keeping plugin-data/<id>.
+        let data = config.join("plugin-data").join(ID).join("storage.json");
+        fs::create_dir_all(data.parent().unwrap()).unwrap();
+        fs::write(&data, r#"{"k":1}"#).unwrap();
+
+        remove(config, ID).unwrap();
+        assert!(!config.join("plugins").join(ID).exists());
+        assert_eq!(fs::read_to_string(&data).unwrap(), r#"{"k":1}"#);
     }
 }
