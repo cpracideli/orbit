@@ -412,3 +412,113 @@ fn same_named_projects_show_their_parent_folder() {
     assert_eq!(store.projects[&a], "work/api");
     assert_eq!(store.projects[&b], "home/api");
 }
+
+fn older(id: &str, day: &str, tokens: u64) -> BackfillItem {
+    let mut entry = entry(day);
+    entry.stats.tokens = tokens;
+    BackfillItem {
+        id: id.to_string(),
+        entry,
+        total_of: None,
+        name: "orbit".to_string(),
+        parent: None,
+    }
+}
+
+#[test]
+fn backfill_freezes_old_days_once_and_keeps_the_tracking_start() {
+    let today = date("2026-03-20");
+    let mut store = ActivityStore::new();
+    edit(&mut store, "2026-03-19", &[file("a.rs", 1, 0)]);
+    let items = || {
+        let mut flow = older("flow:r:n", "2026-01-05", 0);
+        flow.entry.stats.commits = 1;
+        flow.entry.touch(PathKey::new("a.rs"));
+        let mut again = flow.clone();
+        again.id = "flow:r:m".to_string();
+        vec![
+            older("conv:a:2026-01-05", "2026-01-05", 5),
+            older("conv:b:2026-01-05", "2026-01-05", 7),
+            older("conv:b:2026-01-05", "2026-01-05", 7),
+            flow,
+            again,
+            older("conv:c:2026-03-10", "2026-03-10", 9),
+        ]
+    };
+    assert!(store.needs_backfill() && store.backfill(0, items(), today));
+    let old = total(&store, "2026-01-05");
+    assert_eq!((old.tokens, old.commits, old.files), (12, 2, 1));
+    assert!(store.frozen.contains_key(&date("2026-01-05")));
+    assert_eq!(total(&store, "2026-03-10").tokens, 9);
+    assert_eq!(store.tracked_since, Some(date("2026-03-19")));
+
+    let once = store.clone();
+    assert!(!store.needs_backfill() && !store.backfill(0, items(), today));
+    assert_eq!(store, once);
+}
+
+#[test]
+fn backfill_respects_retention_and_never_adds_to_live_days() {
+    let today = date("2026-03-20");
+    let mut store = ActivityStore::new();
+    store.record(
+        "conv:a:2026-03-10",
+        older("", "2026-03-10", 50).entry,
+        WriteMode::Replace,
+        today,
+    );
+    // Frozen by live recording.
+    let mut live = BTreeMap::new();
+    live.insert(project(), older("", "2026-02-10", 3).entry.stats);
+    store.frozen.insert(date("2026-02-10"), live);
+    store.tracked_since = Some(date("2026-02-10"));
+    let oldest = today - Days::new(KEEP_DAYS as u64);
+    let expired = oldest - Days::new(1);
+    let mut whole = older("conv:a:2026-01-01", "2026-01-01", 500);
+    whole.total_of = Some("a".to_string());
+    let items = vec![
+        older("conv:a:2026-03-10", "2026-03-10", 40),
+        older("conv:x:2026-02-10", "2026-02-10", 40),
+        // Live recording was already on and saw nothing here.
+        older("conv:x:2026-02-11", "2026-02-11", 40),
+        older("conv:x:old", &oldest.to_string(), 1),
+        older("conv:x:expired", &expired.to_string(), 1),
+        older("conv:x:future", "2026-03-25", 1),
+        whole,
+    ];
+    assert!(store.backfill(0, items, today));
+    assert_eq!(total(&store, "2026-03-10").tokens, 50);
+    assert_eq!(total(&store, "2026-02-10").tokens, 3);
+    let days: Vec<NaiveDate> = store.days().into_keys().map(|(day, _)| day).collect();
+    assert_eq!(days, [oldest, date("2026-02-10"), date("2026-03-10")]);
+}
+
+#[test]
+fn a_backfill_in_two_processes_counts_once() {
+    let today = date("2026-03-20");
+    let items = || {
+        vec![
+            older("conv:a:2026-01-05", "2026-01-05", 5),
+            older("conv:a:2026-03-10", "2026-03-10", 6),
+        ]
+    };
+    let (mut mine, mut other) = (ActivityStore::new(), ActivityStore::new());
+    assert!(mine.backfill(0, items(), today) && other.backfill(0, items(), today));
+    mine.merge(other, &ActivityStore::new());
+    assert_eq!(total(&mine, "2026-01-05").tokens, 5);
+    assert_eq!(total(&mine, "2026-03-10").tokens, 6);
+}
+
+#[test]
+fn backfill_never_undoes_a_clear() {
+    let today = date("2026-03-20");
+    let items = || vec![older("conv:a:2026-01-05", "2026-01-05", 5)];
+    let mut store = ActivityStore::new();
+    store.clear();
+    assert!(!store.needs_backfill());
+    assert!(!store.backfill(0, items(), today) && !store.backfill(1, items(), today));
+    // Cleared by a version that did not mark it.
+    store.backfill_version = 0;
+    assert!(!store.needs_backfill() && !store.backfill(1, items(), today));
+    assert!(store.days().is_empty());
+}

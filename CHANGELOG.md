@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Activity history from before the record**: the first start with activity recording on now imports, once and in the background, the token and cost history of past agent conversations and the commits of past Flow runs. Days already recorded are not changed, **Tracking since** keeps showing when live recording started, and **Clear activity** is final. Commits are never imported from the Git log.
 - **Plugin Flow hooks**: approved plugins with the `flow:hooks` capability can rewrite, add context to or block the prompt of every Flow step, the planner and the advisor. When a step ends they can also rewrite its summary or reject it, but never its commit, files or exit code. They run off the interface thread, and stopping a Flow does not wait for them. See [docs/PLUGINS.md](docs/PLUGINS.md#flow-hooks).
 - **Repository statistics** (*Git area > Statistics*): commits over time with a line per person, everyone who contributed, the share of each one, and commits by weekday and by hour, for the period you pick and for every branch or the current one. Signatures of the same person are counted together. See [docs/REPO-STATISTICS.md](docs/REPO-STATISTICS.md).
 

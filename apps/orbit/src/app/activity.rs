@@ -1,13 +1,45 @@
 //! What the desktop app tells the activity recorder. Only facts leave the UI thread: git, diffs
 //! and the file on disk belong to the recorder.
 
-use orbit_core::agent_costs::{estimate, estimate_by_model, price_for};
-use orbit_core::agent_usage::{SessionUsage, TokenUsage};
-use orbit_host::activity::{ActivityFact, DayUsage};
+use orbit_core::agent_costs::{self, estimate, price_for};
+use orbit_core::agent_usage::SessionUsage;
+use orbit_host::activity::{ActivityFact, BackfillSources, DayUsage};
 
 use super::*;
 
 impl OrbitApp {
+    /// Imports, once per installation, what happened before the record existed. Waits for the
+    /// startup restore, and only hands paths to a background thread.
+    pub(super) fn start_activity_backfill(&mut self) {
+        if self.activity_backfill_started
+            || !self.activity.enabled()
+            || !self.startup_restore.is_done()
+        {
+            return;
+        }
+        self.activity_backfill_started = true;
+        let mut claude_dirs: Vec<PathBuf> = self.claude_dirs.values().cloned().collect();
+        claude_dirs.extend(agent_resume::claude_config_dir());
+        claude_dirs.sort();
+        claude_dirs.dedup();
+        self.activity.backfill(BackfillSources {
+            usage_history: agent_costs::history_path(self.storage.config_dir()),
+            runs: self.orchestrator.history_dir.clone(),
+            claude_dirs,
+            tabs: self
+                .workspaces
+                .iter()
+                .flat_map(|w| &w.sessions)
+                .map(|s| (s.id, s.cwd.clone()))
+                .collect(),
+            folders: self
+                .workspaces
+                .iter()
+                .map(|w| (w.name.clone(), w.cwd.clone()))
+                .collect(),
+        });
+    }
+
     /// An agent stopped: counts one turn when a request was open in its tab.
     pub(super) fn count_turn(&mut self, sid: SessionId) {
         if !self.turns.finished(sid) {
@@ -49,18 +81,7 @@ impl OrbitApp {
             let days = usage
                 .by_day
                 .range(opened..)
-                .map(|(day, models)| {
-                    let tokens = models.values().map(TokenUsage::total).sum();
-                    let cost = estimate_by_model(models).0;
-                    let cost_micros = (cost * 1e6) as u64;
-                    (
-                        *day,
-                        DayUsage {
-                            tokens,
-                            cost_micros,
-                        },
-                    )
-                })
+                .map(|(day, models)| (*day, DayUsage::of_models(models)))
                 .collect();
             self.activity.record(ActivityFact::Conversation {
                 id: transcript.to_string_lossy().into_owned(),
@@ -98,5 +119,30 @@ impl OrbitApp {
             });
         }
         self.note_editor_save(Some(path));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_backfill_waits_for_the_restore_and_for_recording_to_be_on() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = OrbitApp::with_storage(OrbitStorage::new(dir.path().to_path_buf())).0;
+        app.startup_restore = StartupRestore::new();
+        app.activity.set_enabled(true);
+        app.start_activity_backfill();
+        assert!(!app.activity_backfill_started);
+
+        app.startup_restore.mark_window_ready();
+        app.startup_restore.mark_agents_ready();
+        app.activity.set_enabled(false);
+        app.start_activity_backfill();
+        assert!(!app.activity_backfill_started);
+
+        app.activity.set_enabled(true);
+        app.start_activity_backfill();
+        assert!(app.activity_backfill_started);
     }
 }
