@@ -456,6 +456,37 @@ fn svg_options() -> usvg::Options<'static> {
     }
 }
 
+/// Straight RGBA pixels of the SVG, centered and fitted in a square of `side` pixels.
+pub fn raster_square(svg: &str, side: u32) -> Result<Vec<u8>, String> {
+    let tree = usvg::Tree::from_str(svg, &svg_options()).map_err(|err| err.to_string())?;
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let full = side as f32;
+    let scale = (full / width).min(full / height);
+    let transform = tiny_skia::Transform::from_row(
+        scale,
+        0.0,
+        0.0,
+        scale,
+        (full - width * scale) / 2.0,
+        (full - height * scale) / 2.0,
+    );
+    let mut pixmap = tiny_skia::Pixmap::new(side, side).ok_or("invalid size")?;
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Ok(straight_rgba(&pixmap))
+}
+
+/// A pixmap is premultiplied; iced images expect straight RGBA.
+fn straight_rgba(pixmap: &tiny_skia::Pixmap) -> Vec<u8> {
+    pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        })
+        .collect()
+}
+
 /// Rasterizes the SVG in tiles of up to `TILE_PHYSICAL` px. Each tile is drawn straight into its
 /// own pixmap (no copy of the whole picture) and becomes an `image` handle made once.
 fn raster(svg: &str, plan: Plan, control: &OperationControl) -> Result<Vec<Tile>, String> {
@@ -480,15 +511,7 @@ fn raster(svg: &str, plan: Plan, control: &OperationControl) -> Result<Vec<Tile>
             let transform =
                 tiny_skia::Transform::from_row(sx, 0.0, 0.0, sy, -(x0 as f32), -(y0 as f32));
             resvg::render(&tree, transform, &mut pixmap.as_mut());
-            // The pixmap is premultiplied; iced images expect straight RGBA.
-            let pixels: Vec<u8> = pixmap
-                .pixels()
-                .iter()
-                .flat_map(|pixel| {
-                    let color = pixel.demultiply();
-                    [color.red(), color.green(), color.blue(), color.alpha()]
-                })
-                .collect();
+            let pixels = straight_rgba(&pixmap);
             tiles.push(Tile {
                 handle: image::Handle::from_rgba(tw, th, pixels),
                 y: y0 as f32 / plan.factor,

@@ -97,9 +97,9 @@ pub struct StatusItem {
     pub command: Option<String>,
 }
 
-/// Makes untrusted text safe for one line of the status strip: control, bidi and invisible
-/// characters are dropped, whitespace is collapsed and the length is capped.
-fn status_text(text: &str) -> String {
+/// Makes untrusted text safe for one line: control, bidi and invisible characters are dropped,
+/// whitespace is collapsed and the length is capped at `max` characters.
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     let visible: String = text
         .chars()
         .take(512)
@@ -117,12 +117,15 @@ fn status_text(text: &str) -> String {
         })
         .collect();
     let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= MAX_STATUS_TEXT {
+    if line.chars().count() <= max {
         return line;
     }
-    let mut cut: String = line.chars().take(MAX_STATUS_TEXT - 1).collect();
-    cut.push('…');
-    cut
+    let head: String = line.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", head.trim_end())
+}
+
+fn status_text(text: &str) -> String {
+    one_line(text, MAX_STATUS_TEXT)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

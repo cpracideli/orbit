@@ -452,6 +452,7 @@ impl OrbitApp {
                 };
                 let reason = approvals::wait_reason(&ask);
                 tracker.on_ask(reason, now);
+                self.companion_asked(session, reason);
                 self.remote.expect_notice(session);
                 self.agent_status_changed(session);
                 self.notify_agent_wait(session, reason, Some(&ask.summary));
@@ -543,22 +544,13 @@ impl OrbitApp {
 
     /// Entrega a resposta ao agente. O pedido some da tela quando o ouvinte confirma.
     pub(super) fn decide_ask(&mut self, id: AskId, decision: &Decision) -> bool {
-        let session = self
-            .approvals
-            .pending
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.session);
         let sent = self
             .approvals
             .server
             .as_ref()
             .is_some_and(|server| server.answer(id, decision) == Answered::Sent);
-        if let (true, Decision::Deny(_), Some(session)) = (sent, decision, session) {
-            self.companion.hook(
-                session,
-                orbit_plugins::companion::CompanionEvent::ToolDenied,
-            );
+        if sent && matches!(decision, Decision::Deny(_)) {
+            self.companion_denied(id);
         }
         sent
     }

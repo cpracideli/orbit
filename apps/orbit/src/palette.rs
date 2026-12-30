@@ -1326,8 +1326,6 @@ fn launch_config_descriptor(
     }
 }
 
-/// `<plugin name>: <command title>`. Long plugin names are shortened in the title so the
-/// command label stays visible, while the full name remains searchable in keywords.
 /// Listed only while there is a companion to act on.
 fn companion_descriptors(count: usize) -> impl Iterator<Item = CommandDescriptor> {
     [
@@ -1351,6 +1349,8 @@ fn companion_descriptors(count: usize) -> impl Iterator<Item = CommandDescriptor
     })
 }
 
+/// `<plugin name>: <command title>`. Long plugin names are shortened in the title so the
+/// command label stays visible, while the full name remains searchable in keywords.
 fn plugin_command_descriptor(entry: &PluginCommand) -> CommandDescriptor {
     let name: String = if entry.plugin_name.chars().count() > 28 {
         let head: String = entry.plugin_name.chars().take(27).collect();

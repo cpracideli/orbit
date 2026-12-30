@@ -8,7 +8,13 @@ use uuid::Uuid;
 use super::*;
 
 const ORBIT: semver::Version = semver::Version::new(99, 0, 0);
-const WINDOW: Size = Size::new(1280.0, 800.0);
+/// A 1280x800 window without its 44 px top bar and 28 px status bar.
+const AREA: Rectangle = Rectangle {
+    x: 0.0,
+    y: 44.0,
+    width: 1280.0,
+    height: 728.0,
+};
 
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
@@ -104,15 +110,15 @@ fn only_a_moving_sprite_asks_for_frames() {
 fn nothing_is_drawn_when_hidden_or_empty() {
     let tokens = theme::tokens_from_theme(&Theme::Dark);
     let mut panel = Panel::default();
-    assert!(panel.view(tokens, WINDOW, 24.0, false).is_none());
+    assert!(panel.view(tokens, AREA, false).is_none());
     let (_config, found) = install("svg", 0);
     panel.set_companions(load(found));
-    assert!(panel.view(tokens, WINDOW, 24.0, false).is_some());
-    panel.update(Msg::ToggleHidden, WINDOW, 24.0);
-    assert!(panel.view(tokens, WINDOW, 24.0, false).is_none());
-    panel.update(Msg::ToggleHidden, WINDOW, 24.0);
+    assert!(panel.view(tokens, AREA, false).is_some());
+    panel.update(Msg::ToggleHidden, AREA);
+    assert!(panel.view(tokens, AREA, false).is_none());
+    panel.update(Msg::ToggleHidden, AREA);
     panel.clear();
-    assert!(panel.view(tokens, WINDOW, 24.0, false).is_none());
+    assert!(panel.view(tokens, AREA, false).is_none());
 }
 
 #[test]
@@ -162,41 +168,125 @@ fn a_click_focuses_the_session_and_a_drag_does_not() {
     let session = Uuid::new_v4();
     let mut panel = Panel::default();
     panel.hook(session, CompanionEvent::Stop);
-    panel.update(Msg::ToggleMode, WINDOW, 24.0);
-    panel.update(Msg::Pressed, WINDOW, 24.0);
-    panel.update(Msg::Moved(Point::new(1100.0, 600.0)), WINDOW, 24.0);
-    panel.update(Msg::Moved(Point::new(100.0, 100.0)), WINDOW, 24.0);
-    assert_eq!(panel.update(Msg::Released, WINDOW, 24.0), None);
-    assert_eq!(panel.origin(WINDOW, 24.0), Point::new(56.0, 0.0));
+    panel.update(Msg::ToggleMode, AREA);
+    panel.update(Msg::Pressed, AREA);
+    panel.update(Msg::Moved(Point::new(1100.0, 600.0)), AREA);
+    panel.update(Msg::Moved(Point::new(100.0, 100.0)), AREA);
+    assert_eq!(panel.update(Msg::Released, AREA), None);
+    assert_eq!(panel.origin(AREA), Point::new(56.0, 44.0));
 
-    panel.update(Msg::Pressed, WINDOW, 24.0);
+    panel.update(Msg::Pressed, AREA);
     assert_eq!(
-        panel.update(Msg::Released, WINDOW, 24.0),
+        panel.update(Msg::Released, AREA),
         Some(Action::Focus(session))
     );
     assert_eq!(panel.snapshot().state, CompanionState::Idle);
 }
 
 #[test]
-fn the_floating_card_stays_inside_a_smaller_window() {
+fn the_floating_card_stays_between_the_top_and_status_bars() {
     let mut panel = Panel {
         mode: Mode::Floating,
         position: Some(Point::new(1000.0, 500.0)),
         ..Panel::default()
     };
-    let small = Size::new(900.0, 700.0);
+    let small = Rectangle {
+        width: 900.0,
+        height: 628.0,
+        ..AREA
+    };
     assert_eq!(
-        panel.origin(small, 24.0),
-        Point::new(900.0 - CARD_WIDTH, 700.0 - CARD_HEIGHT)
+        panel.origin(small),
+        Point::new(900.0 - CARD_WIDTH, 672.0 - CARD_HEIGHT)
     );
     panel.position = Some(Point::new(-40.0, -1.0));
-    assert_eq!(panel.origin(small, 24.0), Point::ORIGIN);
-    assert_eq!(panel.origin(Size::new(100.0, 100.0), 24.0), Point::ORIGIN);
+    assert_eq!(panel.origin(small), Point::new(0.0, 44.0));
+    let tiny = Rectangle {
+        width: 100.0,
+        height: 28.0,
+        ..AREA
+    };
+    assert_eq!(panel.origin(tiny), Point::new(0.0, 44.0));
+    panel.mode = Mode::Docked;
+    assert_eq!(
+        panel.origin(AREA),
+        Point::new(1264.0 - CARD_WIDTH, 756.0 - CARD_HEIGHT)
+    );
+}
+
+#[test]
+fn a_result_the_user_saw_is_not_kept() {
+    let session = Uuid::new_v4();
+    let see = |panel: &mut Panel, look| {
+        panel.observe(
+            [(session, look, AgentWait::Finished)].into_iter(),
+            Some(session),
+        );
+        panel.snapshot().state
+    };
+    // The user was already in the tab, so its focus does not change.
+    for seen in [AgentLook::Idle, AgentLook::Finished { seen: true }] {
+        let mut panel = Panel::default();
+        see(&mut panel, AgentLook::Running);
+        panel.hook(session, CompanionEvent::Stop);
+        assert_eq!(
+            see(&mut panel, AgentLook::Finished { seen: false }),
+            CompanionState::Finished
+        );
+        assert_eq!(see(&mut panel, seen), CompanionState::Idle, "{seen:?}");
+    }
+    // Without a notice in between, it does not stay on "Working" or "Needs you".
+    for before in [AgentLook::Running, AgentLook::NeedsYou] {
+        let mut panel = Panel::default();
+        see(&mut panel, before);
+        assert_eq!(
+            see(&mut panel, AgentLook::Finished { seen: true }),
+            CompanionState::Idle
+        );
+    }
+}
+
+#[test]
+fn a_session_closed_out_of_sight_leaves_nothing_behind() {
+    let mut panel = Panel::default();
+    // Its hook came, but it closed before its look was read.
+    panel.hook(Uuid::new_v4(), CompanionEvent::PermissionRequest);
+    panel.observe(std::iter::empty(), None);
+    assert_eq!(panel.snapshot().session, None);
+    panel.hook(Uuid::new_v4(), CompanionEvent::PermissionRequest);
+    panel.clear();
+    assert_eq!(panel.snapshot().session, None);
+}
+
+#[test]
+fn big_frames_are_scaled_down() {
+    let atlas = |side: u32| {
+        let dir = tempfile::tempdir().unwrap();
+        let json = json!({
+            "schemaVersion": 1, "image": "sheet.png", "frameWidth": side, "frameHeight": side / 2,
+            "states": { "idle": [{ "x": 0, "y": 0 }] },
+        });
+        fs::write(dir.path().join("a.json"), json.to_string()).unwrap();
+        fs::write(dir.path().join("sheet.png"), png(side, side / 2)).unwrap();
+        let declared =
+            serde_json::from_value(json!({ "id": "a", "renderer": "sprite", "entry": "a.json" }))
+                .unwrap();
+        let Art::Sprite { frames, .. } = load_art(dir.path(), &declared).unwrap() else {
+            panic!("not a sprite");
+        };
+        match &frames[&(0, 0, side, side / 2)] {
+            renderer_image::Handle::Rgba { width, height, .. } => (*width, *height),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(atlas(1024), (256, 128));
+    assert_eq!(atlas(64), (64, 32));
 }
 
 #[test]
 fn plugin_names_are_cleaned_and_capped() {
     assert_eq!(short("Bud\u{202e}dy\n"), "Buddy");
+    assert_eq!(short("\u{061c}\u{2066}\u{e0041}"), "Companion");
     assert_eq!(short("A very long companion name"), "A very long com…");
 }
 
@@ -327,4 +417,35 @@ fn wait_reasons_and_tool_events_update_copy_and_state() {
     panel.hook(session, CompanionEvent::PreToolUse);
     panel.hook(session, CompanionEvent::ToolDenied);
     assert_eq!(panel.snapshot().state, CompanionState::Thinking);
+}
+
+#[test]
+fn an_svg_is_drawn_when_loaded_and_a_broken_one_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = |body: &str| {
+        let text =
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4">{body}</svg>"#);
+        fs::write(dir.path().join("a.svg"), text).unwrap();
+        let declared =
+            serde_json::from_value(json!({ "id": "a", "renderer": "svg", "entry": "a.svg" }))
+                .unwrap();
+        load_art(dir.path(), &declared)
+    };
+    let Ok(Art::Svg(pictures)) = load(r#"<rect width="8" height="4" fill="red"/>"#) else {
+        panic!("not drawn");
+    };
+    assert_eq!(pictures.len(), STATES.len());
+    let renderer_image::Handle::Rgba { width, pixels, .. } = &pictures[0].1 else {
+        panic!("not pixels");
+    };
+    assert_eq!(*width, SVG_RASTER);
+    let at = |x: usize, y: usize| &pixels[(y * SVG_RASTER as usize + x) * 4..][..4];
+    // Wide drawings are centered, with nothing above or below.
+    assert_eq!(at(120, 120), [255, 0, 0, 255]);
+    assert_eq!(at(120, 10)[3], 0);
+
+    // The deepest accepted file fits in the stack of a plain thread.
+    let (open, close) = (r#"<g opacity="0.9">"#.repeat(60), "</g>".repeat(60));
+    assert!(load(&format!(r#"{open}<rect width="8" height="4"/>{close}"#)).is_ok());
+    assert!(load("<g></b>").is_err());
 }

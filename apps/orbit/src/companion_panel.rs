@@ -11,7 +11,9 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
-use iced::widget::{button, column, container, mouse_area, opaque, row, svg, text, Space};
+use iced::widget::{
+    button, column, container, image as picture, mouse_area, opaque, row, text, Space,
+};
 use iced::{
     event, mouse, window, Alignment, Background, Border, Element, Length, Padding, Point, Radians,
     Rectangle, Renderer, Size, Theme,
@@ -33,12 +35,19 @@ pub const CARD_HEIGHT: f32 = 270.0;
 /// Space between a docked card and the window edges.
 const DOCK_MARGIN: f32 = 16.0;
 const ART_SIZE: f32 = 128.0;
+/// Pixels per side of a drawn SVG: twice the size it is shown at.
+const SVG_RASTER: u32 = 240;
 /// Pointer travel before a press becomes a drag.
 const DRAG_SLOP: f32 = 4.0;
 /// Largest side of a sprite sheet, so a small file cannot expand without bound.
 const MAX_SHEET_SIDE: u32 = 4096;
 /// Memory for the cropped frames of one companion.
 const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest side of a frame kept in memory: twice the size it is drawn at. Each frame of an
+/// animation is sent to the GPU again, so a bigger one only costs power.
+const MAX_FRAME_SIDE: u32 = 256;
+/// How many companions are loaded, over all plugins.
+const MAX_COMPANIONS: usize = 32;
 
 const STATES: [CompanionState; 6] = [
     CompanionState::Idle,
@@ -100,8 +109,12 @@ pub fn sources(plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) -> Vec<S
 type Frames = HashMap<(u32, u32, u32, u32), renderer_image::Handle>;
 
 enum Art {
-    Sprite { atlas: SpriteAtlas, frames: Frames },
-    Svg(Vec<(CompanionState, svg::Handle)>),
+    Sprite {
+        atlas: SpriteAtlas,
+        frames: Frames,
+    },
+    /// One picture per state.
+    Svg(Vec<(CompanionState, renderer_image::Handle)>),
 }
 
 /// A companion ready to draw.
@@ -130,6 +143,7 @@ impl std::fmt::Debug for Loaded {
 pub fn load(sources: Vec<Source>) -> Vec<Arc<Loaded>> {
     sources
         .into_iter()
+        .take(MAX_COMPANIONS)
         .filter_map(|source| match load_art(&source.root, &source.declared) {
             Ok(art) => Some(Arc::new(Loaded {
                 key: source.key,
@@ -150,15 +164,17 @@ fn load_art(root: &Path, declared: &Declared) -> Result<Art, String> {
             let frames = crop_frames(&atlas)?;
             Ok(Art::Sprite { atlas, frames })
         }
-        CompanionAsset::Svg(set) => Ok(Art::Svg(
-            STATES
-                .iter()
-                .map(|&state| {
-                    let bytes = set.document(state).as_bytes().to_vec();
-                    (state, svg::Handle::from_memory(bytes))
-                })
-                .collect(),
-        )),
+        CompanionAsset::Svg(set) => STATES
+            .iter()
+            .map(|&state| {
+                let document = set.document(state);
+                // Drawn here, once: an SVG widget would parse and draw it on the UI thread.
+                let pixels = crate::mermaid::raster_square(document, SVG_RASTER)?;
+                let handle = renderer_image::Handle::from_rgba(SVG_RASTER, SVG_RASTER, pixels);
+                Ok((state, handle))
+            })
+            .collect::<Result<_, String>>()
+            .map(Art::Svg),
     }
 }
 
@@ -205,8 +221,15 @@ fn crop_frames(atlas: &SpriteAtlas) -> Result<Frames, String> {
     Ok(rects
         .into_iter()
         .map(|(x, y, w, h)| {
-            let pixels = image::imageops::crop_imm(&sheet, x, y, w, h).to_image();
-            let handle = renderer_image::Handle::from_rgba(w, h, pixels.into_raw());
+            let mut pixels = image::imageops::crop_imm(&sheet, x, y, w, h).to_image();
+            let side = w.max(h);
+            if side > MAX_FRAME_SIDE {
+                let fit = |v: u32| (v * MAX_FRAME_SIDE / side).max(1);
+                let filter = image::imageops::FilterType::Triangle;
+                pixels = image::imageops::resize(&pixels, fit(w), fit(h), filter);
+            }
+            let (width, height) = pixels.dimensions();
+            let handle = renderer_image::Handle::from_rgba(width, height, pixels.into_raw());
             ((x, y, w, h), handle)
         })
         .collect())
@@ -253,9 +276,10 @@ fn look_event(look: AgentLook, reason: AgentWait) -> CompanionEvent {
     match look {
         AgentLook::NeedsYou => CompanionEvent::ScreenWaiting(wait_reason(reason)),
         AgentLook::Finished { seen: false } => CompanionEvent::ScreenFinished,
-        AgentLook::Finished { seen: true } => CompanionEvent::Acknowledge,
         AgentLook::Running => CompanionEvent::ScreenWorking,
-        AgentLook::Idle | AgentLook::Exited => CompanionEvent::ScreenIdle,
+        AgentLook::Finished { seen: true } | AgentLook::Idle | AgentLook::Exited => {
+            CompanionEvent::ScreenIdle
+        }
     }
 }
 
@@ -320,9 +344,14 @@ impl Panel {
         self.drag = None;
     }
 
-    /// Forgets the companions, as in Safe Mode.
+    /// Forgets the companions and the agents, as in Safe Mode. The agents are followed from
+    /// their looks again when companions come back.
     pub fn clear(&mut self) {
         self.set_companions(Vec::new());
+        self.reducer = CompanionReducer::default();
+        self.looks.clear();
+        self.focused = None;
+        self.shown = None;
     }
 
     pub fn len(&self) -> usize {
@@ -349,18 +378,25 @@ impl Panel {
         let mut seen = HashMap::new();
         for (session, look, reason) in looks {
             let state = (look, reason);
-            if self.looks.get(&session) != Some(&state) {
-                self.reducer
-                    .apply(&session.to_string(), look_event(look, reason));
+            let before = self.looks.get(&session);
+            if before != Some(&state) {
+                let id = session.to_string();
+                // An agent only goes from waiting to quiet when the user looked or typed.
+                let waited = before.is_some_and(|(look, _)| {
+                    matches!(look, AgentLook::NeedsYou | AgentLook::Finished { .. })
+                });
+                if look == (AgentLook::Finished { seen: true })
+                    || (look == AgentLook::Idle && waited)
+                {
+                    self.reducer.apply(&id, CompanionEvent::Acknowledge);
+                }
+                self.reducer.apply(&id, look_event(look, reason));
             }
             seen.insert(session, state);
         }
-        for session in self.looks.keys() {
-            if !seen.contains_key(session) {
-                self.reducer
-                    .apply(&session.to_string(), CompanionEvent::SessionClosed);
-            }
-        }
+        // Also drops a session whose hook came just before it closed.
+        self.reducer
+            .retain(|id| id.parse().is_ok_and(|id: SessionId| seen.contains_key(&id)));
         self.looks = seen;
         if self.focused != focused {
             self.focused = focused;
@@ -396,7 +432,7 @@ impl Panel {
         Some(Action::Focus(session))
     }
 
-    pub fn update(&mut self, message: Msg, window: Size, bottom: f32) -> Option<Action> {
+    pub fn update(&mut self, message: Msg, area: Rectangle) -> Option<Action> {
         match message {
             Msg::Pressed => {
                 self.drag = Some(Drag {
@@ -405,13 +441,13 @@ impl Panel {
                 });
             }
             Msg::Moved(pointer) => {
-                let origin = self.origin(window, bottom);
+                let origin = self.origin(area);
                 let drag = self.drag.as_mut()?;
                 let (from, card) = *drag.start.get_or_insert((pointer, origin));
                 let delta = pointer - from;
                 drag.moved |= delta.x.abs() > DRAG_SLOP || delta.y.abs() > DRAG_SLOP;
                 if drag.moved && self.mode == Mode::Floating {
-                    self.position = Some(clamp(card + delta, window));
+                    self.position = Some(clamp(card + delta, area));
                 }
             }
             Msg::Released => {
@@ -439,18 +475,18 @@ impl Panel {
         None
     }
 
-    /// Where the card is drawn in a window of this size.
-    fn origin(&self, window: Size, bottom: f32) -> Point {
+    /// Where the card is drawn, given the part of the window it may cover.
+    fn origin(&self, area: Rectangle) -> Point {
         let docked = clamp(
             Point::new(
-                window.width - CARD_WIDTH - DOCK_MARGIN,
-                window.height - CARD_HEIGHT - bottom - DOCK_MARGIN,
+                area.x + area.width - CARD_WIDTH - DOCK_MARGIN,
+                area.y + area.height - CARD_HEIGHT - DOCK_MARGIN,
             ),
-            window,
+            area,
         );
         match self.mode {
             Mode::Docked => docked,
-            Mode::Floating => clamp(self.position.unwrap_or(docked), window),
+            Mode::Floating => clamp(self.position.unwrap_or(docked), area),
         }
     }
 
@@ -459,12 +495,11 @@ impl Panel {
     pub fn view(
         &self,
         tokens: ThemeTokens,
-        window: Size,
-        bottom: f32,
+        area: Rectangle,
         reduced_motion: bool,
     ) -> Option<Element<'_, Msg>> {
         let companion = self.current().filter(|_| !self.hidden)?;
-        let origin = self.origin(window, bottom);
+        let origin = self.origin(area);
         let layer = container(opaque(self.card(companion, tokens, reduced_motion)))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -537,7 +572,7 @@ impl Panel {
                 .map_or_else(
                     || Space::new(ART_SIZE - 8.0, ART_SIZE - 8.0).into(),
                     |(_, handle)| {
-                        svg(handle.clone())
+                        picture(handle.clone())
                             .width(Length::Fixed(ART_SIZE - 8.0))
                             .height(Length::Fixed(ART_SIZE - 8.0))
                             .into()
@@ -620,27 +655,24 @@ impl Panel {
     }
 }
 
-/// Keeps the whole card inside the window.
-fn clamp(position: Point, window: Size) -> Point {
+/// Keeps the whole card inside `area`, or its top-left corner when it does not fit.
+fn clamp(position: Point, area: Rectangle) -> Point {
     Point::new(
-        position.x.min(window.width - CARD_WIDTH).max(0.0),
-        position.y.min(window.height - CARD_HEIGHT).max(0.0),
+        position.x.min(area.x + area.width - CARD_WIDTH).max(area.x),
+        position
+            .y
+            .min(area.y + area.height - CARD_HEIGHT)
+            .max(area.y),
     )
 }
 
-/// Plugin names are untrusted: no control characters, and short enough for one line.
+/// Plugin names are untrusted: no invisible characters, and short enough for the caption.
 fn short(name: &str) -> String {
-    let clean: String = name
-        .chars()
-        .filter(|c| {
-            !c.is_control() && !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-        })
-        .collect();
-    if clean.chars().count() <= 16 {
-        return clean;
+    let clean = crate::plugin_host::one_line(name, 16);
+    if clean.is_empty() {
+        return "Companion".to_string();
     }
-    let head: String = clean.chars().take(15).collect();
-    format!("{}…", head.trim_end())
+    clean
 }
 
 struct StateCopy {
