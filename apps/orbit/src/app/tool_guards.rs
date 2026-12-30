@@ -104,6 +104,11 @@ impl ToolChecks {
         lock(&self.0).guards = Some(host.tool_guards());
     }
 
+    /// Every tool passes again: there is no worker to ask.
+    pub(super) fn drop_plugins(&self) {
+        lock(&self.0).guards = None;
+    }
+
     pub(super) fn forget(&self, session: SessionId) {
         let mut shared = lock(&self.0);
         shared.claude.remove(&session);
@@ -111,11 +116,11 @@ impl ToolChecks {
     }
 }
 
-/// Orbit was opened without plugins.
-pub(super) fn plugins_off() -> bool {
+/// Why plugins stay off, or `None`. `enabled` is `[plugins] enabled`.
+pub(super) fn safe_mode_reason(enabled: bool) -> Option<orbit_plugins::SafeModeReason> {
     let args: Vec<_> = std::env::args_os().collect();
     let env = std::env::var_os(orbit_plugins::safe_mode::ENV_VAR);
-    orbit_plugins::safe_mode(&args, env.as_deref(), true).is_some()
+    orbit_plugins::safe_mode(&args, env.as_deref(), enabled)
 }
 
 /// Whether the approvals on disk include a guard. Reads one small file and no plugin folder.
@@ -125,6 +130,11 @@ fn guard_approved(config_dir: &Path) -> bool {
 }
 
 impl OrbitApp {
+    /// Safe Mode: by flag, environment or configuration.
+    pub(super) fn plugins_off(&self) -> bool {
+        safe_mode_reason(self.config.plugins.enabled).is_some()
+    }
+
     /// Whether a new tab of Claude Code should report every tool before it runs.
     pub(super) fn wants_tool_guard(&mut self, safe_mode: bool) -> bool {
         if safe_mode || !guard_approved(self.storage.config_dir()) {
@@ -202,6 +212,23 @@ for line in sys.stdin:
 
     fn recorded(app: &OrbitApp) -> usize {
         lock(&app.prompt_hooks.tools.0).ledger.len()
+    }
+
+    #[test]
+    fn the_safe_mode_switch_stops_the_worker_and_is_saved() {
+        use crate::plugins_settings::Msg;
+        let (mut app, _, dir) = app();
+        std::fs::create_dir_all(dir.path().join("plugins")).unwrap();
+        app.start_plugin_host();
+        assert!(app.plugin_host.is_some());
+
+        let _ = app.handle_plugins(Msg::SafeMode(true));
+        assert!(app.plugins_off() && app.plugin_host.is_none());
+        assert!(!app.storage.load_config().plugins.enabled);
+
+        let _ = app.handle_plugins(Msg::SafeMode(false));
+        assert!(!app.plugins_off() && app.plugin_host.is_some());
+        assert!(app.storage.load_config().plugins.enabled);
     }
 
     #[test]

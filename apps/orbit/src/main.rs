@@ -78,6 +78,7 @@ mod palette;
 mod paste_guard;
 mod pdf_viewer;
 mod plugin_host;
+mod plugins_settings;
 mod process_panel;
 mod queue_panel;
 mod race_panel;

@@ -181,6 +181,8 @@ pub enum Command {
     },
     /// Configurações > Agentes, no cartão de variáveis de ambiente.
     OpenEnvSettings,
+    /// Settings > Plugins.
+    OpenPluginSettings,
     OpenWorkspaceFile {
         path: PathBuf,
         line: Option<usize>,
@@ -1107,6 +1109,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Layout",
         shortcut: None,
         keywords: "layout launch configuration configuracao abertura editar edit",
+    },
+    StaticCommand {
+        command: Command::OpenPluginSettings,
+        title: "Plugins: open settings",
+        category: "Settings",
+        shortcut: None,
+        keywords: "plugins plugin extensions safe mode permissions install",
     },
     StaticCommand {
         command: Command::OpenEnvSettings,
@@ -3028,7 +3037,13 @@ mod tests {
     #[test]
     fn every_palette_text_has_english() {
         // Proper names, and titles written in English from the start.
-        let same = ["Git", "Docker", "Continue clean", "Show activity"];
+        let same = [
+            "Git",
+            "Docker",
+            "Continue clean",
+            "Show activity",
+            "Plugins: open settings",
+        ];
         for cmd in STATIC_COMMANDS {
             assert!(
                 same.contains(&cmd.title) || crate::i18n::has_english(cmd.title),

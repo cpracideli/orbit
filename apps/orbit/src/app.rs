@@ -36,6 +36,7 @@ mod home;
 mod launch_configs;
 mod look;
 mod note_stage;
+mod notes_names;
 mod output_cards;
 mod phone_agent;
 mod pr_notices;
@@ -216,6 +217,7 @@ pub enum SettingsSection {
     Shortcuts,
     Remote,
     Agents,
+    Plugins,
     About,
 }
 
@@ -231,11 +233,12 @@ impl SettingsSection {
             Self::Orchestrator => Icon::GitFork,
             Self::Shortcuts => Icon::Zap,
             Self::Remote => Icon::Smartphone,
+            Self::Plugins => Icon::Zap,
             Self::About => Icon::Globe,
         }
     }
 
-    const ALL: [SettingsSection; 9] = [
+    const ALL: [SettingsSection; 10] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
         SettingsSection::Agents,
@@ -244,6 +247,7 @@ impl SettingsSection {
         SettingsSection::Orchestrator,
         SettingsSection::Shortcuts,
         SettingsSection::Remote,
+        SettingsSection::Plugins,
         SettingsSection::About,
     ];
 
@@ -257,6 +261,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => tr("Atalhos"),
             SettingsSection::Remote => tr("Remoto"),
             SettingsSection::Agents => tr("Agentes"),
+            SettingsSection::Plugins => "Plugins",
             SettingsSection::About => tr("Sobre"),
         }
     }
@@ -277,6 +282,7 @@ impl SettingsSection {
                 tr("Celular, servidores e programas que podem usar este Orbit.")
             }
             SettingsSection::Agents => tr("CLIs de agente detectados e cadastrados por você."),
+            SettingsSection::Plugins => "Plugins only get the capabilities you approve.",
             SettingsSection::About => tr("Versão, licença e links do projeto."),
         }
     }
@@ -286,6 +292,10 @@ const ORCHESTRATOR_INPUT: &str = "orbit-orchestrator-input";
 
 /// Limite de letras do nome de uma sessão na lateral; quem corta na largura é o próprio texto.
 const SIDEBAR_TITLE_CHARS: usize = 200;
+/// Padding around the Notes sidebar.
+const NOTES_PANEL_PADDING: f32 = 12.0;
+/// Room for the scrollbar at the right of the Notes list.
+const NOTES_SCROLL_GUTTER: f32 = 12.0;
 
 /// Rolagem do corpo das Configurações, para descer até uma opção.
 const SETTINGS_BODY_SCROLL: &str = "orbit-settings-body";
@@ -295,7 +305,7 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
         About as B, Agents as G, Appearance as A, Notes as N, Notifications as F,
-        Orchestrator as O, Remote as R, Shortcuts as S, Terminal as T,
+        Orchestrator as O, Plugins as P, Remote as R, Shortcuts as S, Terminal as T,
     };
     &[
         E {
@@ -755,6 +765,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             description: "Ligadas em Remoto e, no celular, nas configurações do app.",
             keywords: "push iphone android telefone phone aviso avisos",
         },
+        E {
+            section: P,
+            label: "Plugins",
+            description: "Review permissions, install from a folder and toggle Safe Mode.",
+            keywords: "plugin plugins extensions safe mode permissions install review",
+        },
     ]
 };
 
@@ -826,6 +842,7 @@ pub enum Message {
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
     PluginHost(crate::plugin_host::Update),
+    Plugins(crate::plugins_settings::Msg),
     PromptHooks(prompt_hooks::Msg),
     Companion(crate::companion_panel::Msg),
     PluginStatusPressed {
@@ -1762,6 +1779,7 @@ pub struct OrbitApp {
     /// Whether the plugin worker was started for companions, and asked for them.
     companion_started: bool,
     companion_watched: bool,
+    plugins_ui: crate::plugins_settings::PluginsState,
     prompt_hooks: prompt_hooks::PromptHooks,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
@@ -2484,6 +2502,7 @@ impl OrbitApp {
             companion: Default::default(),
             companion_started: false,
             companion_watched: false,
+            plugins_ui: Default::default(),
             plugin_updates: None,
             plugin_status: Vec::new(),
             prompt_hooks: Default::default(),
@@ -3315,6 +3334,7 @@ impl OrbitApp {
                 self.sync_palette_theme_preview();
             }
             Message::PluginHost(update) => return self.plugin_update(update),
+            Message::Plugins(msg) => return self.handle_plugins(msg),
             Message::PromptHooks(msg) => return self.handle_prompt_hooks(msg),
             Message::Companion(message) => return self.companion_message(message),
             Message::PluginStatusPressed { plugin, command } => {
@@ -4038,7 +4058,8 @@ impl OrbitApp {
                 self.close_settings();
             }
             Message::SettingsEscape => {
-                if !self.settings_query.is_empty() {
+                if self.plugins_ui.dialog.take().is_some() {
+                } else if !self.settings_query.is_empty() {
                     self.settings_query.clear();
                 } else if !self.theme_editor.handle_escape() {
                     self.close_settings();
@@ -4350,6 +4371,7 @@ impl OrbitApp {
                 self.persist_config();
             }
             Message::ResetSettingsDefaults => {
+                let was_plugins_off = self.plugins_off();
                 let defaults = AppConfig::default();
                 let size_changed = (self.config.font_size - defaults.font_size).abs() >= 0.01;
                 self.drop_look_pictures();
@@ -4373,6 +4395,9 @@ impl OrbitApp {
                 self.notes.rescan(&self.config.vaults);
                 self.apply_config_live(size_changed);
                 self.persist_config();
+                if was_plugins_off && !self.plugins_off() {
+                    return self.refresh_plugin_commands();
+                }
             }
             Message::ToggleBlocksMode => {
                 self.toggle_blocks_mode();
@@ -6862,12 +6887,27 @@ impl OrbitApp {
                 72.0,
             )
         } else if self.settings_open {
-            self.modal(
+            let settings = self.modal(
                 base,
                 self.view_settings_modal(),
                 Message::CloseSettings,
                 44.0,
-            )
+            );
+            let dialog = crate::plugins_settings::view_dialog(
+                &self.plugins_ui,
+                self.plugins_off(),
+                (self.window_size.height - 260.0).max(160.0),
+                self.active_tokens,
+            );
+            match dialog {
+                Some(dialog) => self.modal(
+                    settings,
+                    mouse_area(dialog.map(Message::Plugins)).on_press(Message::Noop),
+                    Message::Plugins(crate::plugins_settings::Msg::CloseDialog),
+                    64.0,
+                ),
+                None => settings,
+            }
         } else if self.agent_run.is_some() {
             self.modal(
                 base,
@@ -8391,7 +8431,7 @@ impl OrbitApp {
     /// since the last time is never shown. Nothing is created without a plugins folder.
     fn refresh_plugin_commands(&mut self) -> Task<Message> {
         self.palette.set_plugin_commands(Vec::new());
-        if tool_guards::plugins_off() {
+        if self.plugins_off() {
             return Task::none();
         }
         // A new worker reads the plugins by itself.
@@ -8432,6 +8472,11 @@ impl OrbitApp {
 
     fn plugin_update(&mut self, update: crate::plugin_host::Update) -> Task<Message> {
         use crate::plugin_host::{Failure, Update};
+        // What a dropped worker had still to say must not bring its items, follow-ups or
+        // notices back after Safe Mode turned plugins off.
+        if self.plugin_host.is_none() {
+            return Task::none();
+        }
         match update {
             Update::Companions(companions) => {
                 self.companion.set_companions(companions);
@@ -8470,6 +8515,98 @@ impl OrbitApp {
                     ),
                 };
                 self.flash_update_notice(&message)
+            }
+        }
+    }
+
+    /// Scans the installed plugins for Settings > Plugins, off the UI thread.
+    fn load_plugins_page(&mut self) -> Task<Message> {
+        let generation = self.plugins_ui.next_scan();
+        let config_dir = self.storage.config_dir().to_path_buf();
+        let Ok(orbit) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
+            return Task::none();
+        };
+        Task::perform(
+            git_panel::run_blocking(move || crate::plugins_settings::load(&config_dir, &orbit)),
+            move |loaded| {
+                Message::Plugins(crate::plugins_settings::Msg::Loaded(
+                    generation,
+                    loaded.unwrap_or_default(),
+                ))
+            },
+        )
+    }
+
+    /// Stops the plugin worker and forgets what it showed. Waiting for its processes to be
+    /// killed happens on another thread.
+    fn stop_plugin_host(&mut self) -> Task<Message> {
+        self.palette.set_plugin_commands(Vec::new());
+        self.palette.set_companions(0);
+        self.plugin_status.clear();
+        self.companion.clear();
+        self.companion_started = false;
+        self.companion_watched = false;
+        self.plugin_updates = None;
+        self.prompt_hooks.drop_plugins();
+        if let Some(host) = self.plugin_host.take() {
+            std::thread::spawn(move || drop(host));
+        }
+        self.ask_about_running_prompts()
+    }
+
+    fn handle_plugins(&mut self, msg: crate::plugins_settings::Msg) -> Task<Message> {
+        use crate::plugins_settings::{Effect, Msg};
+        let Ok(orbit) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
+            return Task::none();
+        };
+        match crate::plugins_settings::update(&mut self.plugins_ui, msg) {
+            Effect::None => Task::none(),
+            Effect::FocusPath => {
+                text_input::focus(text_input::Id::new(crate::plugins_settings::PATH_INPUT_ID))
+            }
+            Effect::SetSafeMode(on) => {
+                // --no-plugins and ORBIT_NO_PLUGINS=1 are read-only overrides over config.
+                if tool_guards::safe_mode_reason(true).is_some() {
+                    return Task::none();
+                }
+                self.config.plugins.enabled = !on;
+                self.persist_config();
+                if self.plugins_off() {
+                    self.stop_plugin_host()
+                } else {
+                    self.refresh_plugin_commands()
+                }
+            }
+            Effect::Browse => Task::perform(pick_folder("Select a plugin folder", None), |path| {
+                Message::Plugins(Msg::Browsed(path))
+            }),
+            Effect::Inspect(request, folder) => {
+                let read = folder.clone();
+                Task::perform(
+                    git_panel::run_blocking(move || {
+                        crate::plugins_settings::read_folder(&read, &orbit)
+                    }),
+                    move |result| {
+                        let result =
+                            result.unwrap_or_else(|| Err("Could not read the folder.".to_string()));
+                        Message::Plugins(Msg::Inspected(request, folder.clone(), result))
+                    },
+                )
+            }
+            Effect::Change(change) => {
+                let config_dir = self.storage.config_dir().to_path_buf();
+                Task::perform(
+                    git_panel::run_blocking(move || change.apply(&config_dir, &orbit)),
+                    |result| {
+                        let result =
+                            result.unwrap_or_else(|| Err("The change did not finish.".to_string()));
+                        Message::Plugins(Msg::Done(result))
+                    },
+                )
+            }
+            Effect::Reload => {
+                let worker = self.refresh_plugin_commands();
+                Task::batch([worker, self.load_plugins_page()])
             }
         }
     }
@@ -14946,6 +15083,13 @@ impl OrbitApp {
                 tokens,
             )
             .map(Message::ShortcutSettings),
+            SettingsSection::Plugins => crate::plugins_settings::view(
+                &self.plugins_ui,
+                tool_guards::safe_mode_reason(self.config.plugins.enabled),
+                self.storage.config_dir(),
+                tokens,
+            )
+            .map(Message::Plugins),
             SettingsSection::About => crate::about_settings::view(
                 self.update_available.as_ref().map(|(v, _)| v.as_str()),
                 narrow,
@@ -16425,6 +16569,12 @@ impl OrbitApp {
             Command::ActivateEnvProfile { name } => {
                 self.block_notice = Some(self.activate_env_profile(name));
             }
+            Command::OpenPluginSettings => {
+                task = Task::batch([
+                    self.open_settings(),
+                    self.go_to_settings(SettingsSection::Plugins, None),
+                ]);
+            }
             Command::OpenEnvSettings => {
                 task = Task::batch([
                     self.open_settings(),
@@ -16675,11 +16825,18 @@ impl OrbitApp {
         self.settings_query.clear();
         self.shortcut_recording = None;
         self.shortcut_notice = None;
-        crate::reveal::reveal(
+        let plugins = if section == SettingsSection::Plugins {
+            self.load_plugins_page()
+        } else {
+            self.plugins_ui.dialog = None;
+            Task::none()
+        };
+        let reveal = crate::reveal::reveal(
             scrollable::Id::new(SETTINGS_BODY_SCROLL),
             settings_ui::anchor_id(label.map_or("", tr)),
             crate::reveal::Align::Start,
-        )
+        );
+        Task::batch([plugins, reveal])
     }
 
     fn close_settings(&mut self) {
@@ -16687,6 +16844,7 @@ impl OrbitApp {
             return;
         }
         self.settings_open = false;
+        self.plugins_ui.dialog = None;
         self.shortcut_recording = None;
         self.shortcut_notice = None;
         self.theme_compare.reset();
@@ -23151,7 +23309,8 @@ impl OrbitApp {
             }
             cfg.worktree_setup = self.worktree_setup_for(&cfg.cwd);
             cfg.semantic = self.semantic_setup();
-            cfg = cfg.with_flow_hooks(self.flow_hooks(tool_guards::plugins_off()));
+            let off = self.plugins_off();
+            cfg = cfg.with_flow_hooks(self.flow_hooks(off));
             if let Some(run) = remote {
                 run.lock_down(&mut cfg);
             }
@@ -24198,14 +24357,18 @@ impl OrbitApp {
 
         let list_height = Length::Fill;
         panel_col = panel_col.push(
-            scrollable(notes_list_col)
-                .height(list_height)
-                .width(Length::Fill)
-                .direction(theme::thin_scroll())
-                .style(theme::subtle_scrollbar),
+            // The bar floats over the list: keep the rows out from under it.
+            scrollable(container(notes_list_col).padding(Padding {
+                right: NOTES_SCROLL_GUTTER,
+                ..Padding::ZERO
+            }))
+            .height(list_height)
+            .width(Length::Fill)
+            .direction(theme::thin_scroll())
+            .style(theme::subtle_scrollbar),
         );
 
-        container(panel_col.padding(12).height(Length::Fill))
+        container(panel_col.padding(NOTES_PANEL_PADDING).height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::sidebar_container)
@@ -24291,6 +24454,14 @@ impl OrbitApp {
             return None;
         }
         let ws = self.active_workspace();
+        let labels = notes_names::vault_labels(vaults);
+        // Room inside the sidebar, between the panel paddings.
+        let inner = self.side_layout().left - 2.0 * NOTES_PANEL_PADDING;
+        let fitted = |label: &notes_names::VaultLabel, room: f32, size: f32| {
+            notes_names::fit_name(&label.name, &label.suffix, room, |s| {
+                notes_names::text_width(s, size, tokens.font_regular())
+            })
+        };
         let mut bar = column![].spacing(6);
 
         if vaults.len() > 1 {
@@ -24302,7 +24473,10 @@ impl OrbitApp {
             .align_y(Alignment::Center);
             for (idx, vault) in vaults.iter().enumerate() {
                 let linked = self.has_any_link_in_vault(vault);
-                let mut label = row![ui_text(vault_label(vault), tokens).size(10)]
+                // Chip padding, and the dot when the vault is linked.
+                let room = inner - if linked { 22.0 } else { 14.0 };
+                let shown = fitted(&labels[idx], room, 10.0);
+                let mut label = row![ui_text(shown, tokens).size(10).wrapping(Wrapping::None)]
                     .spacing(4)
                     .align_y(Alignment::Center);
                 if linked {
@@ -24321,20 +24495,20 @@ impl OrbitApp {
                     );
                 }
                 chips = chips.push(
-                    button(label)
-                        .padding([2, 6])
-                        .style(theme::choice_button(self.notes.selected_vault == Some(idx)))
-                        .on_press(Message::NotesSelectVault(Some(idx))),
+                    tooltip(
+                        button(label)
+                            .padding([2, 6])
+                            .style(theme::choice_button(self.notes.selected_vault == Some(idx)))
+                            .on_press(Message::NotesSelectVault(Some(idx))),
+                        container(ui_text(vault.display().to_string(), tokens).size(11))
+                            .padding([4, 8])
+                            .style(theme::tooltip_box),
+                        tooltip::Position::Bottom,
+                    )
+                    .gap(4),
                 );
             }
-            bar = bar.push(
-                scrollable(chips)
-                    .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::new().width(3).scroller_width(3),
-                    ))
-                    .width(Length::Fill)
-                    .style(theme::subtle_scrollbar),
-            );
+            bar = bar.push(chips.wrap());
         }
 
         let in_scope = self
@@ -24351,11 +24525,19 @@ impl OrbitApp {
                     column![
                         row![
                             icons::icon(Icon::Link, 11.0, tokens.text_muted),
-                            clipped_name(
-                                ui_text(vault_label(&vaults[idx]), tokens)
+                            tooltip(
+                                ui_text(fitted(&labels[idx], inner - 18.0, 11.0), tokens)
                                     .size(11)
                                     .color(tokens.text_secondary)
-                            ),
+                                    .wrapping(Wrapping::None),
+                                container(
+                                    ui_text(vaults[idx].display().to_string(), tokens).size(11)
+                                )
+                                .padding([4, 8])
+                                .style(theme::tooltip_box),
+                                tooltip::Position::Bottom,
+                            )
+                            .gap(4),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -24389,6 +24571,8 @@ impl OrbitApp {
                     .color(tokens.text_muted),
             );
         }
+        let vaults = &self.config.vaults;
+        let labels = notes_names::vault_labels(vaults);
         for item in rows {
             let is_note = item.kind == VaultTreeKind::Note;
             let is_active = is_note && active_path.is_some_and(|p| p == item.path.as_path());
@@ -24418,40 +24602,80 @@ impl OrbitApp {
             } else {
                 tokens.text_muted
             };
-            let label = if is_note {
-                if item.title.is_empty() {
-                    item.name.clone()
-                } else {
-                    item.title.clone()
+            // What is written on the row, and what its tooltip says.
+            let (label, suffix, full) = match item.kind {
+                VaultTreeKind::VaultRoot => {
+                    let label = vaults
+                        .iter()
+                        .position(|v| orbit_core::vault_paths_equal(v, &item.path))
+                        .map(|i| labels[i].clone());
+                    let (name, suffix) =
+                        label.map_or((item.name.clone(), String::new()), |l| (l.name, l.suffix));
+                    (name, suffix, item.path.display().to_string())
                 }
-            } else {
-                item.name.clone()
+                _ => {
+                    let label = if is_note && !item.title.is_empty() {
+                        item.title.clone()
+                    } else {
+                        item.name.clone()
+                    };
+                    let relative = vaults
+                        .iter()
+                        .find_map(|v| item.path.strip_prefix(v).ok())
+                        .unwrap_or(&item.path)
+                        .display()
+                        .to_string();
+                    let full = if is_note && !item.title.is_empty() {
+                        format!("{label}\n{relative}")
+                    } else {
+                        relative
+                    };
+                    (label, String::new(), full)
+                }
             };
+            let font = if is_active || item.kind == VaultTreeKind::VaultRoot {
+                tokens.font_medium()
+            } else {
+                tokens.font_regular()
+            };
+            let color = if is_active {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            };
+            let count = (!is_note).then(|| item.note_count.to_string());
+            let room = notes_names::name_room(
+                self.side_layout().left - 2.0 * NOTES_PANEL_PADDING - NOTES_SCROLL_GUTTER,
+                indent,
+                count
+                    .as_deref()
+                    .map(|c| notes_names::text_width(c, 10.0, tokens.font_regular())),
+                self.vault_row_has_state(&item.path, !is_note),
+            );
+            let shown = notes_names::fit_name(&label, &suffix, room, |s| {
+                notes_names::text_width(s, 12.0, font)
+            });
+            let name = container(
+                text(shown)
+                    .size(12)
+                    .font(font)
+                    .color(color)
+                    .wrapping(Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true);
             let mut content = row![
                 Space::with_width(Length::Fixed(indent)),
                 chevron,
                 icons::icon(icon_kind, 14.0, icon_color),
-                clipped_name(
-                    text(label)
-                        .size(12)
-                        .font(if is_active || item.kind == VaultTreeKind::VaultRoot {
-                            tokens.font_medium()
-                        } else {
-                            tokens.font_regular()
-                        })
-                        .color(if is_active {
-                            tokens.text_primary
-                        } else {
-                            tokens.text_secondary
-                        })
-                ),
+                name,
             ]
             .spacing(6)
             .height(Length::Fill)
             .align_y(Alignment::Center);
-            if !is_note {
+            if let Some(count) = count {
                 content = content.push(
-                    text(item.note_count.to_string())
+                    text(count)
                         .size(10)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted)
@@ -24469,11 +24693,46 @@ impl OrbitApp {
                 .padding([0, 6])
                 .style(theme::explorer_row_button(is_active))
                 .on_press(on_click);
+            let entry = tooltip(
+                entry,
+                container(ui_text(full, tokens).size(11))
+                    .padding([4, 8])
+                    .max_width(420)
+                    .style(theme::tooltip_box),
+                tooltip::Position::Bottom,
+            )
+            .gap(2);
             let hovered = self.hovered_note_row.as_ref() == Some(&item.path);
             let link = self
                 .active_workspace()
-                .and_then(|_| self.view_vault_row_link(&item.path, !is_note, in_git, hovered));
-            let line = row![entry].push_maybe(link).align_y(Alignment::Center);
+                .map(|_| self.view_vault_row_link(&item.path, !is_note, in_git, hovered))
+                .unwrap_or_default();
+            let state_width = if link.state.is_some() {
+                notes_names::ROW_STATE_WIDTH
+            } else {
+                0.0
+            };
+            let line = row![entry]
+                .push_maybe(link.state)
+                .height(Length::Fixed(row_height))
+                .align_y(Alignment::Center);
+            // The actions float over the end of the row, so they never take width from the name.
+            let line: Element<'_, Message> = match link.actions {
+                Some(actions) => iced::widget::stack![
+                    line,
+                    container(actions)
+                        .width(Length::Fill)
+                        .height(Length::Fixed(row_height))
+                        .align_x(Alignment::End)
+                        .center_y(Length::Fixed(row_height))
+                        .padding(Padding {
+                            right: state_width,
+                            ..Padding::ZERO
+                        })
+                ]
+                .into(),
+                None => line.into(),
+            };
             col = col.push(
                 mouse_area(line)
                     .on_enter(Message::NotesRowHover(item.path.clone(), true))
@@ -24489,6 +24748,7 @@ impl OrbitApp {
         let filtered = self.notes.filtered_notes();
         let active_path = self.notes.active_note_path();
         let multi_vault = self.config.vaults.len() > 1;
+        let labels = notes_names::vault_labels(&self.config.vaults);
         let mut col = column![].spacing(2);
         if filtered.is_empty() {
             return col.push(
@@ -24500,7 +24760,13 @@ impl OrbitApp {
         for note in filtered.iter().take(120) {
             let is_active = active_path.is_some_and(|p| p == note.path.as_path());
             let mut sub_label = if multi_vault {
-                format!("{} / {}", vault_label(&note.vault_root), note.relative_path)
+                let vault = self
+                    .config
+                    .vaults
+                    .iter()
+                    .position(|v| orbit_core::vault_paths_equal(v, &note.vault_root))
+                    .map_or_else(|| vault_label(&note.vault_root), |i| labels[i].full());
+                format!("{vault} / {}", note.relative_path)
             } else {
                 note.relative_path.clone()
             };
@@ -26772,15 +27038,6 @@ fn usage_label(u: Usage) -> String {
     }
 }
 
-/// A name that takes the space left in its row and is cut at the end, without wrapping or pushing
-/// its neighbors out.
-fn clipped_name<'a>(name: text::Text<'a>) -> Element<'a, Message> {
-    container(name.wrapping(Wrapping::None))
-        .width(Length::Fill)
-        .clip(true)
-        .into()
-}
-
 fn ui_text<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
     text(content).font(tokens.font_regular())
 }
@@ -27867,16 +28124,37 @@ mod tests {
 
     #[test]
     fn settings_search_entries_and_cursor_styles_have_english_text() {
+        // Entries written in English from the start (no Portuguese key in the catalog).
+        const ENGLISH: &[&str] = &[
+            "Plugins",
+            "Review permissions, install from a folder and toggle Safe Mode.",
+        ];
         for entry in super::SETTINGS_INDEX {
-            assert!(crate::i18n::has_english(entry.label), "{}", entry.label);
             assert!(
-                crate::i18n::has_english(entry.description),
+                ENGLISH.contains(&entry.label) || crate::i18n::has_english(entry.label),
+                "{}",
+                entry.label
+            );
+            assert!(
+                ENGLISH.contains(&entry.description) || crate::i18n::has_english(entry.description),
                 "{}",
                 entry.description
             );
         }
         for style in orbit_core::TerminalCursorStyle::ALL {
             assert!(crate::i18n::has_english(style.label()), "{}", style.label());
+        }
+    }
+
+    #[test]
+    fn settings_search_finds_plugins_and_safe_mode() {
+        for query in ["Safe Mode", "safe mode", "plugins", "Plugins"] {
+            let hits = crate::settings_ui::search(super::SETTINGS_INDEX, query);
+            assert!(
+                hits.iter()
+                    .any(|e| e.section == super::SettingsSection::Plugins),
+                "expected Plugins hit for {query:?}, got {hits:?}"
+            );
         }
     }
 
@@ -27919,6 +28197,7 @@ mod tests {
             "Atalhos de teclado",
             "Versão do Orbit",
             "Código-fonte e links",
+            "Plugins",
         ];
         // Linhas que a busca acha pelo cartão ou pela página em que estão.
         const UNDER_ANOTHER: &[&str] = &[

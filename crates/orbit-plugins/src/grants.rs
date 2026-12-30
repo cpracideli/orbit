@@ -66,6 +66,11 @@ impl GrantStore {
         self.grants.len() != before
     }
 
+    /// Whether some approval exists for any version of `id`.
+    pub fn has_any(&self, id: &str) -> bool {
+        self.grants.iter().any(|g| g.id == id)
+    }
+
     /// Whether some approval includes `capability`. Says nothing about the files on disk.
     pub fn any_with(&self, capability: Capability) -> bool {
         self.grants

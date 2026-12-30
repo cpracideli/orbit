@@ -2,17 +2,19 @@
 
 use iced::{Element, Task};
 use orbit_api::hooks::HookEvent;
-use orbit_plugins::companion::CompanionEvent;
+use orbit_plugins::companion::{CompanionEvent, WaitReason};
 
-use super::{tool_guards, Message, OrbitApp, STATUS_BAR_HEIGHT};
+use super::{Message, OrbitApp, STATUS_BAR_HEIGHT};
 use crate::companion_panel::{Action, Msg};
 
 impl OrbitApp {
     /// Runs after every message. Loads companions once the startup restore ends, and tells them
     /// which looks and focus changed. With no plugins folder nothing is ever started.
     pub(super) fn companion_sync(&mut self) -> Task<Message> {
-        if tool_guards::plugins_off() {
+        if self.plugins_off() {
             self.companion.clear();
+            self.companion_watched = false;
+            self.palette.set_companions(0);
             return Task::none();
         }
         let mut task = Task::none();
@@ -33,6 +35,8 @@ impl OrbitApp {
             None => {
                 self.companion_watched = false;
                 self.companion.clear();
+                self.palette.set_companions(0);
+                return Task::none();
             }
         }
         let focused = self.active_session_id().filter(|_| self.window_focused);
@@ -57,6 +61,16 @@ impl OrbitApp {
                 ..
             }
             | HookEvent::Asked { session, .. } => (*session, E::PermissionRequest),
+            HookEvent::Waiting {
+                session,
+                reason: orbit_core::WaitReason::Question,
+                ..
+            } => (*session, E::ScreenWaiting(WaitReason::Question)),
+            HookEvent::Waiting {
+                session,
+                reason: orbit_core::WaitReason::Plan,
+                ..
+            } => (*session, E::ScreenWaiting(WaitReason::PlanApproval)),
             // The answer lets the tool run.
             HookEvent::Answered { session } => (*session, E::PreToolUse),
             _ => return,

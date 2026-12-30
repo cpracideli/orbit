@@ -241,7 +241,10 @@ fn next_tick(
 fn wait_reason(reason: AgentWait) -> WaitReason {
     match reason {
         AgentWait::Permission => WaitReason::Permission,
-        _ => WaitReason::Other,
+        AgentWait::Question => WaitReason::Question,
+        AgentWait::Plan => WaitReason::PlanApproval,
+        AgentWait::Quiet => WaitReason::Input,
+        AgentWait::Finished => WaitReason::Other,
     }
 }
 
@@ -298,7 +301,7 @@ pub struct Panel {
     position: Option<Point>,
     drag: Option<Drag>,
     reducer: CompanionReducer,
-    looks: HashMap<SessionId, AgentLook>,
+    looks: HashMap<SessionId, (AgentLook, AgentWait)>,
     focused: Option<SessionId>,
     shown: Option<(CompanionState, Instant)>,
 }
@@ -345,11 +348,12 @@ impl Panel {
     ) {
         let mut seen = HashMap::new();
         for (session, look, reason) in looks {
-            if self.looks.get(&session) != Some(&look) {
+            let state = (look, reason);
+            if self.looks.get(&session) != Some(&state) {
                 self.reducer
                     .apply(&session.to_string(), look_event(look, reason));
             }
-            seen.insert(session, look);
+            seen.insert(session, state);
         }
         for session in self.looks.keys() {
             if !seen.contains_key(session) {
@@ -516,6 +520,7 @@ impl Panel {
         )
         .center_x(Length::Fill)
         .center_y(Length::Fixed(52.0))
+        .padding([0, 8])
         .style(move |_: &Theme| theme::surface(&tokens, Elevation::Well, tokens.radius_lg()));
 
         let since = self.shown.map_or_else(Instant::now, |(_, at)| at);

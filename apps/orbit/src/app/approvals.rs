@@ -155,7 +155,7 @@ impl OrbitApp {
         if self.hook_server().is_some() {
             self.prompt_hooks.follow_claude(session_id);
         }
-        let tool_guard = self.wants_tool_guard(tool_guards::plugins_off());
+        let tool_guard = self.wants_tool_guard(self.plugins_off());
         match self.hook_server() {
             Some(server) => (
                 agent_hooks::with_tool_guard(args, server.port(), session_id, tool_guard),

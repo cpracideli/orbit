@@ -199,3 +199,132 @@ fn plugin_names_are_cleaned_and_capped() {
     assert_eq!(short("Bud\u{202e}dy\n"), "Buddy");
     assert_eq!(short("A very long companion name"), "A very long com…");
 }
+
+#[test]
+fn capability_renderer_and_safe_mode_gate_companions() {
+    // Approved plugin without ui:companion offers no companions.
+    let source = tempfile::tempdir().unwrap();
+    let manifest = json!({
+        "schemaVersion": 1, "id": "acme.other", "name": "Other", "version": "1.0.0",
+        "engines": { "orbit": "*", "pluginApi": "1" },
+        "capabilities": ["commands"],
+        "contributes": {
+            "commands": [{ "id": "ping", "title": "Ping" }]
+        },
+    });
+    fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+    store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+    let (plugins, grants) = installed(&config);
+    assert!(sources(&plugins, &grants).is_empty());
+
+    // Unsupported renderer (e.g. webview/live2d) is skipped by native companion discovery.
+    let source2 = tempfile::tempdir().unwrap();
+    let manifest2 = json!({
+        "schemaVersion": 1, "id": "acme.live", "name": "Live", "version": "1.0.0",
+        "engines": { "orbit": "*", "pluginApi": "1" },
+        "capabilities": ["ui:companion"],
+        "contributes": { "companions": [
+            { "id": "live", "renderer": "live2d", "entry": "model.json" }
+        ]},
+    });
+    fs::write(source2.path().join("plugin.json"), manifest2.to_string()).unwrap();
+    fs::write(source2.path().join("model.json"), "{}").unwrap();
+    let config2 = tempfile::tempdir().unwrap();
+    let inspected2 = orbit_plugins::inspect(source2.path(), &ORBIT).unwrap();
+    store::install(config2.path(), source2.path(), &inspected2, &ORBIT).unwrap();
+    let (plugins2, grants2) = installed(&config2);
+    assert!(sources(&plugins2, &grants2).is_empty());
+
+    // Safe Mode disables plugins via config, flag, or environment variable.
+    let no_args: [std::ffi::OsString; 0] = [];
+    let flag_args = [
+        std::ffi::OsString::from("orbit"),
+        std::ffi::OsString::from("--no-plugins"),
+    ];
+    assert!(orbit_plugins::safe_mode(&no_args, None, false).is_some());
+    assert!(orbit_plugins::safe_mode(&flag_args, None, true).is_some());
+    assert!(orbit_plugins::safe_mode(&no_args, Some(std::ffi::OsStr::new("1")), true).is_some());
+}
+
+#[test]
+fn single_frame_sprite_never_schedules_a_redraw() {
+    let source = tempfile::tempdir().unwrap();
+    let manifest = json!({
+        "schemaVersion": 1, "id": "acme.still", "name": "Still", "version": "1.0.0",
+        "engines": { "orbit": "*", "pluginApi": "1" },
+        "capabilities": ["ui:companion"],
+        "contributes": { "companions": [
+            { "id": "still", "renderer": "sprite", "entry": "still.json" }
+        ]},
+    });
+    let atlas = json!({
+        "schemaVersion": 1, "image": "sheet.png", "frameWidth": 8, "frameHeight": 8,
+        "states": { "idle": [{ "x": 0, "y": 0 }] },
+    });
+    fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+    fs::write(source.path().join("still.json"), atlas.to_string()).unwrap();
+    fs::write(source.path().join("sheet.png"), png(8, 8)).unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+    store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+    let (plugins, grants) = installed(&config);
+    let still = load(sources(&plugins, &grants)).remove(0);
+    assert_eq!(
+        next_tick(
+            &still.art,
+            CompanionState::Idle,
+            Duration::ZERO,
+            false,
+            false
+        ),
+        None
+    );
+}
+
+#[test]
+fn wait_reasons_and_tool_events_update_copy_and_state() {
+    let session = Uuid::new_v4();
+    let mut panel = Panel::default();
+
+    // Upgrading wait reason while look remains NeedsYou reaches the reducer.
+    panel.observe(
+        [(session, AgentLook::NeedsYou, AgentWait::Quiet)].into_iter(),
+        None,
+    );
+    assert_eq!(panel.snapshot().reason, Some(WaitReason::Input));
+    assert_eq!(
+        copy(panel.snapshot().state, panel.snapshot().reason).headline,
+        "Waiting for you"
+    );
+
+    panel.observe(
+        [(session, AgentLook::NeedsYou, AgentWait::Question)].into_iter(),
+        None,
+    );
+    assert_eq!(panel.snapshot().reason, Some(WaitReason::Question));
+    assert_eq!(
+        copy(panel.snapshot().state, panel.snapshot().reason).headline,
+        "Has a question"
+    );
+
+    panel.observe(
+        [(session, AgentLook::NeedsYou, AgentWait::Plan)].into_iter(),
+        None,
+    );
+    assert_eq!(panel.snapshot().reason, Some(WaitReason::PlanApproval));
+    assert_eq!(
+        copy(panel.snapshot().state, panel.snapshot().reason).headline,
+        "Plan ready to review"
+    );
+
+    // PreToolUse -> Working, PostToolUse / ToolDenied -> Thinking.
+    panel.hook(session, CompanionEvent::PreToolUse);
+    assert_eq!(panel.snapshot().state, CompanionState::Working);
+    panel.hook(session, CompanionEvent::PostToolUse);
+    assert_eq!(panel.snapshot().state, CompanionState::Thinking);
+    panel.hook(session, CompanionEvent::PreToolUse);
+    panel.hook(session, CompanionEvent::ToolDenied);
+    assert_eq!(panel.snapshot().state, CompanionState::Thinking);
+}
