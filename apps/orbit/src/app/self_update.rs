@@ -219,7 +219,10 @@ impl OrbitApp {
         match crate::update_install::install(&staged) {
             Ok(()) => match self.main_window_id {
                 Some(id) => self.finalize_window_close(id),
-                None => iced::exit(),
+                None => {
+                    self.plugin_host = None;
+                    iced::exit()
+                }
             },
             Err(err) => {
                 reset_update_after_error(&mut self.update_phase, &mut self.update_download);

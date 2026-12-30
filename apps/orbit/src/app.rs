@@ -8810,7 +8810,7 @@ impl OrbitApp {
             let Ok(orbit) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
                 return task;
             };
-            if !config_dir.join("plugins").is_dir() {
+            if !std::fs::symlink_metadata(config_dir.join("plugins")).is_ok_and(|m| m.is_dir()) {
                 return task;
             }
             let (host, updates) =
@@ -8832,6 +8832,7 @@ impl OrbitApp {
                 Task::none()
             }
             Update::Failed { name, failure } => {
+                let name = truncate_single_line(&name, 28);
                 let message = match failure {
                     Failure::Unavailable => trf(
                         "{name}: o plugin não está mais disponível ou aprovado",
@@ -13736,6 +13737,9 @@ impl OrbitApp {
         .padding([0, 18])
         .align_y(Alignment::Center);
 
+        let card_w = (self.window_size.width - 48.0).clamp(360.0, 640.0);
+        let list_max_h = (self.window_size.height - 240.0).clamp(160.0, 400.0);
+        let max_title_chars = ((card_w - 180.0).max(120.0) / 7.5) as usize;
         let mut list = column![].spacing(2);
         if items.is_empty() {
             list = list.push(
@@ -13771,14 +13775,16 @@ impl OrbitApp {
                     current_group = Some(group);
                 }
                 let is_selected = idx == selected;
-                let (before, hit, after) = split_match(&desc.title, &query);
+                let display_title = truncate_single_line(&desc.title, max_title_chars);
+                let (before, hit, after) = split_match(&display_title, &query);
                 let mut title_row = row![].align_y(Alignment::Center);
                 if !before.is_empty() {
                     title_row = title_row.push(
                         text(before)
                             .size(13)
                             .font(tokens.font_regular())
-                            .color(tokens.text_primary),
+                            .color(tokens.text_primary)
+                            .wrapping(Wrapping::None),
                     );
                 }
                 if !hit.is_empty() {
@@ -13786,7 +13792,8 @@ impl OrbitApp {
                         text(hit)
                             .size(13)
                             .font(tokens.font_semibold())
-                            .color(tokens.accent),
+                            .color(tokens.accent)
+                            .wrapping(Wrapping::None),
                     );
                 }
                 if !after.is_empty() {
@@ -13794,8 +13801,27 @@ impl OrbitApp {
                         text(after)
                             .size(13)
                             .font(tokens.font_regular())
-                            .color(tokens.text_primary),
+                            .color(tokens.text_primary)
+                            .wrapping(Wrapping::None),
                     );
+                }
+
+                let mut label_row = row![title_row].spacing(10).align_y(Alignment::Center);
+                if let Command::SelectTheme(ref theme_id) = desc.command {
+                    if let Some(theme_entry) = self.theme_catalog.find(theme_id) {
+                        let swatches = row![
+                            theme_swatch_dot(theme_entry.bg_root, theme_entry.border_subtle),
+                            theme_swatch_dot(theme_entry.bg_surface, theme_entry.border_subtle),
+                            theme_swatch_dot(theme_entry.accent, theme_entry.accent),
+                        ]
+                        .spacing(3)
+                        .align_y(Alignment::Center);
+                        label_row = label_row.push(swatches);
+                        if self.config.theme.as_str() == theme_entry.id {
+                            label_row = label_row
+                                .push(ui_text(tr("Ativo"), tokens).size(12).color(tokens.accent));
+                        }
+                    }
                 }
 
                 let mut item_row = row![
@@ -13808,37 +13834,33 @@ impl OrbitApp {
                             tokens.text_muted
                         },
                     ),
-                    title_row,
+                    container(label_row).width(Length::Fill).clip(true),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center);
 
-                if let Command::SelectTheme(ref theme_id) = desc.command {
-                    if let Some(theme_entry) = self.theme_catalog.find(theme_id) {
-                        let swatches = row![
-                            theme_swatch_dot(theme_entry.bg_root, theme_entry.border_subtle),
-                            theme_swatch_dot(theme_entry.bg_surface, theme_entry.border_subtle),
-                            theme_swatch_dot(theme_entry.accent, theme_entry.accent),
-                        ]
-                        .spacing(3)
-                        .align_y(Alignment::Center);
-                        item_row = item_row.push(swatches);
-                        if self.config.theme.as_str() == theme_entry.id {
-                            item_row = item_row
-                                .push(ui_text(tr("Ativo"), tokens).size(12).color(tokens.accent));
-                        }
-                    }
+                if matches!(desc.command, Command::Plugin { .. }) {
+                    item_row = item_row.push(
+                        container(
+                            text("Plugin")
+                                .size(theme::type_scale::LABEL)
+                                .font(tokens.font_medium())
+                                .color(tokens.text_muted)
+                                .wrapping(Wrapping::None),
+                        )
+                        .padding([1, 6])
+                        .style(theme::shortcut_badge),
+                    );
                 }
-
-                item_row = item_row.push(horizontal_space());
                 if let (true, Command::RunProjectTask { command, .. }) =
                     (is_selected, &desc.command)
                 {
                     item_row = item_row.push(
-                        text(command.clone())
+                        text(truncate_single_line(command, 28))
                             .size(12)
                             .font(iced::Font::with_name("JetBrains Mono"))
-                            .color(tokens.text_muted),
+                            .color(tokens.text_muted)
+                            .wrapping(Wrapping::None),
                     );
                 }
                 if let Some(ref shortcut) = desc.shortcut {
@@ -13915,11 +13937,11 @@ impl OrbitApp {
                     .width(Length::Fill)
                     .style(theme::subtle_scrollbar)
             )
-            .max_height(400.0),
+            .max_height(list_max_h),
             horizontal_rule(1).style(theme::subtle_rule),
             footer,
         ])
-        .width(Length::Fixed(640.0))
+        .width(Length::Fixed(card_w))
         .style(theme::palette_card);
 
         // Absorb clicks on empty card padding so they don't hit the close backdrop behind it.
@@ -16355,7 +16377,12 @@ impl OrbitApp {
                 if self.palette.toggle() {
                     self.sync_terminal_focus();
                     let index = self.index_palette_files();
-                    return Task::batch([text_input::focus(self.palette.input_id()), index]);
+                    let plugins = self.refresh_plugin_commands();
+                    return Task::batch([
+                        text_input::focus(self.palette.input_id()),
+                        index,
+                        plugins,
+                    ]);
                 }
                 self.sync_terminal_focus();
                 Task::none()
@@ -22902,6 +22929,7 @@ impl OrbitApp {
     fn finalize_window_close(&mut self, window_id: window::Id) -> Task<Message> {
         self.pending_dirty_close = None;
         self.save_before_exit();
+        self.plugin_host = None;
         self.host.close_all();
         for (_, mut manager) in self.lsp.drain() {
             manager.shutdown();
@@ -25713,6 +25741,7 @@ impl Drop for OrbitApp {
         self.voice_release();
         self.cancel_dictation();
         self.persist_state();
+        self.plugin_host = None;
         self.host.close_all();
         self.native_browser.shutdown();
     }

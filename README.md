@@ -157,7 +157,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Output cards**: test runs (`cargo test`, pytest, Jest, Vitest) and JSON answers show up as a card below the command. Open the failing line, run only what failed or send the failures to the agent named on the button. See [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
 - Block actions: copy command or output, rerun, filter the output live, bookmark, analyze the output with AI, and "fix with agent" on failures.
 - **Pipe to AI (`orbit ask`)**: pipe any command's output into `orbit ask [--format text|markdown|json] "<question>"` to mask secrets and ask your local agent CLI without opening a window.
-- **Plugin management (`orbit plugin`)**: `list`, `validate <path>`, `install <folder>`, `disable <id>` and `remove <id>` manage local plugins without opening a window. Installing shows the requested permissions and asks you to type `yes`. Orbit does not load or run plugins yet. On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`.
+- **Plugins (`orbit plugin` and Command Palette)**: `list`, `validate <path>`, `install <folder>`, `disable <id>` and `remove <id>` manage local plugins without opening a window. Installing shows the requested permissions and asks you to type `yes`. Approved plugin commands appear in the Command Palette (`Ctrl+K`) under **Plugins**, run out of process over stdio JSON-RPC 2.0 (`command.run`), and are revalidated before start; Safe Mode (`--no-plugins` / `ORBIT_NO_PLUGINS=1`) disables them completely. On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - Quick Select (`Ctrl+Shift+Space`) to copy hashes, paths, URLs and IDs from the screen with two keystrokes.
 - Safety guards: paste confirmation, close confirmation for running commands, and secrets hidden on screen and in copies.
 - Optional prompt helpers: gray suggestions from your history, proactive typo corrections (`gti status` becomes `git status`) before and after Enter, `# describe it` to have an agent write the command, `#? <command>` to explain it without running it, and a Vim mode in the prompt composer.
@@ -387,7 +387,7 @@ orbit/
 │   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
 │   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
 │   ├── orbit-api/              # Local HTTP API and MCP server (`orbit mcp`) for programs outside Orbit
-│   ├── orbit-plugins/          # Plugin foundation: manifest validation, approvals, Safe Mode and discovery (not run yet)
+│   ├── orbit-plugins/          # Plugin foundation: manifest validation, approvals, Safe Mode, discovery and process supervisor
 │   ├── orbit-update/           # Shared release download and signature verification for self-update
 │   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol v2, desktop/device clients
 │   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile/widescreen web app (+ Dockerfile)

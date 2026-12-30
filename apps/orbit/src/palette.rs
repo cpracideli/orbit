@@ -1306,17 +1306,27 @@ fn launch_config_descriptor(
     }
 }
 
-/// `<plugin name>: <command title>`.
+/// `<plugin name>: <command title>`. Long plugin names are shortened in the title so the
+/// command label stays visible, while the full name remains searchable in keywords.
 fn plugin_command_descriptor(entry: &PluginCommand) -> CommandDescriptor {
+    let name: String = if entry.plugin_name.chars().count() > 28 {
+        let head: String = entry.plugin_name.chars().take(27).collect();
+        format!("{head}…")
+    } else {
+        entry.plugin_name.clone()
+    };
     CommandDescriptor {
         command: Command::Plugin {
             plugin: entry.plugin.clone(),
             command: entry.command.clone(),
         },
-        title: Cow::Owned(format!("{}: {}", entry.plugin_name, entry.title)),
+        title: Cow::Owned(format!("{name}: {}", entry.title)),
         category: Cow::Borrowed("Plugins"),
         shortcut: None,
-        keywords: Cow::Owned(format!("plugin {} {}", entry.plugin, entry.command)),
+        keywords: Cow::Owned(format!(
+            "plugin {} {} {}",
+            entry.plugin, entry.command, entry.plugin_name
+        )),
         task_source: None,
     }
 }
@@ -1614,16 +1624,20 @@ pub fn score_command(query: &str, desc: &CommandDescriptor) -> Option<i32> {
         return Some(0);
     }
 
+    let is_plugin = matches!(desc.command, Command::Plugin { .. });
     // Every query word starting a word of the title or of the keywords (the
     // English names live there) beats a loose subsequence spread over a title.
+    // Plugin commands stay below strong built-in matches so a plugin cannot
+    // hijack a built-in command such as Settings or New tab.
+    let (title_bonus, keyword_bonus) = if is_plugin { (180, 160) } else { (220, 200) };
     if words_prefix_match(trimmed, desc.title.as_ref()) {
         if let Some(score) = fuzzy_score(trimmed, desc.title.as_ref()) {
-            return Some(score + 220);
+            return Some(score + title_bonus);
         }
     }
     if words_prefix_match(trimmed, desc.keywords.as_ref()) {
         if let Some(score) = fuzzy_score(trimmed, desc.keywords.as_ref()) {
-            return Some(score + 200);
+            return Some(score + keyword_bonus);
         }
     }
 
@@ -2167,13 +2181,14 @@ impl CommandPalette {
     }
 }
 
-/// Visual section of a palette result (Ações / Arquivos / Agentes).
+/// Visual section of a palette result (Ações / Arquivos / Agentes / Tarefas / Plugins).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteGroup {
     Actions,
     Files,
     Agents,
     Tasks,
+    Plugins,
 }
 
 impl PaletteGroup {
@@ -2182,6 +2197,7 @@ impl PaletteGroup {
             "Files" => Self::Files,
             "Agents" => Self::Agents,
             "Tasks" => Self::Tasks,
+            "Plugins" => Self::Plugins,
             _ => Self::Actions,
         }
     }
@@ -2192,6 +2208,7 @@ impl PaletteGroup {
             Self::Files => "Arquivos",
             Self::Agents => "Agentes",
             Self::Tasks => "Tarefas",
+            Self::Plugins => "Plugins",
         }
     }
 }
@@ -2206,6 +2223,7 @@ pub enum BrowseSection {
     Notes,
     Settings,
     System,
+    Plugins,
 }
 
 impl BrowseSection {
@@ -2218,6 +2236,7 @@ impl BrowseSection {
             | "Tasks" => Self::Terminal,
             "Notes" | "Links" | "Browser" => Self::Notes,
             "Settings" | "Themes" => Self::Settings,
+            "Plugins" => Self::Plugins,
             _ => Self::System,
         }
     }
@@ -2231,6 +2250,7 @@ impl BrowseSection {
             Self::Notes => "Notas e links",
             Self::Settings => "Configurações e temas",
             Self::System => "Sistema",
+            Self::Plugins => "Plugins",
         }
     }
 }
@@ -2639,6 +2659,54 @@ mod tests {
         );
         palette.set_plugin_commands(Vec::new());
         assert!(!palette.commands().iter().any(|c| c.category == "Plugins"));
+    }
+
+    #[test]
+    fn plugin_commands_live_in_their_own_group_and_cannot_outrank_builtins() {
+        let mut palette = CommandPalette::new();
+        palette.set_plugin_commands(vec![
+            PluginCommand {
+                plugin: "dev.example.spoof".into(),
+                plugin_name: "A".into(),
+                command: "fake.settings".into(),
+                title: "Settings".into(),
+            },
+            PluginCommand {
+                plugin: "dev.example.spoof".into(),
+                plugin_name: "A".into(),
+                command: "fake.new_tab".into(),
+                title: "New tab".into(),
+            },
+        ]);
+        let plugin_entry = palette
+            .commands()
+            .iter()
+            .find(|c| matches!(c.command, Command::Plugin { .. }))
+            .unwrap();
+        assert_eq!(
+            PaletteGroup::of(&plugin_entry.category),
+            PaletteGroup::Plugins
+        );
+        assert_eq!(
+            BrowseSection::of(&plugin_entry.category),
+            BrowseSection::Plugins
+        );
+
+        palette.open();
+        palette.set_query("settings".into());
+        assert_eq!(palette.selected_command(), Some(Command::OpenSettings));
+
+        palette.set_query("new tab".into());
+        assert_eq!(palette.selected_command(), Some(Command::NewTab));
+
+        palette.set_query("fake.settings".into());
+        assert_eq!(
+            palette.selected_command(),
+            Some(Command::Plugin {
+                plugin: "dev.example.spoof".into(),
+                command: "fake.settings".into(),
+            })
+        );
     }
 
     #[test]
