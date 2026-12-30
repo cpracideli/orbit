@@ -302,6 +302,11 @@ fn actions_need_a_capability_and_stop_at_depth_one() {
     input.origin = Some(origin);
     let outcome = f.run(HookPoint::ResponseObserve, input);
     assert_eq!((outcome.prompts, outcome.failures), (vec![], vec![]));
+
+    // Safe Mode runs no observers.
+    f.supervisor = Supervisor::new(ORBIT, Some(SafeModeReason::Flag));
+    let outcome = f.run(HookPoint::ResponseObserve, text("done"));
+    assert_eq!((outcome.prompts, outcome.failures), (vec![], vec![]));
 }
 
 #[test]

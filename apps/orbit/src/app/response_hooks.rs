@@ -247,4 +247,40 @@ mod tests {
         origins.forget(sid);
         assert_eq!(origins.of(sid), None);
     }
+
+    #[test]
+    fn error_turns_observer_failures_and_paused_queue_behave_safely() {
+        let (mut app, sid, _dir) = app();
+        // Safe Mode / no plugins dir: plugin_host is None, Finished and Failed are silent no-ops.
+        assert!(app.plugin_host.is_none());
+        let _ = app.apply_hook_event(HookEvent::Failed {
+            session: sid,
+            message: Some("usage limit".into()),
+        });
+        assert!(app.queue.list.tasks().is_empty());
+
+        // Observer failures (even with onFailure: "ask") never set a notice or block.
+        let failed = HookOutcome {
+            ask: Some(orbit_plugins::hooks::Reason {
+                plugin: "dev.a".into(),
+                reason: "timed out".into(),
+            }),
+            failures: vec![orbit_plugins::hooks::HookFailure {
+                plugin: "dev.a".into(),
+                failure: orbit_plugins::hooks::Failure::Timeout,
+            }],
+            ..HookOutcome::default()
+        };
+        let _ = app.response_hooks_done(sid, failed);
+        assert!(app.block_notice.is_none());
+        assert!(app.queue.list.tasks().is_empty());
+
+        // A paused queue keeps the follow-up waiting instead of dispatching it.
+        app.queue
+            .list
+            .set_pause(Some(orbit_core::agent_queue::Pause::Asked));
+        let _ = app.response_hooks_done(sid, asks("follow up"));
+        assert_eq!(app.queue.list.tasks().len(), 1);
+        assert_eq!(app.queue.list.tasks()[0].state, TaskState::Waiting);
+    }
 }

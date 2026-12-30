@@ -14,8 +14,18 @@ delete process.env.ORBIT_HOOK_URL;
 delete process.env.ORBIT_HOOK_TOKEN;
 
 const clip = (text) => String(text ?? "").slice(0, 4000);
-// One more than Orbit keeps, so that Orbit sees it was cut. Never ends in half a character.
-const whole = (text) => text.slice(0, 256 * 1024 + 1).replace(/[\ud800-\udbff]$/, "");
+// At most what Orbit keeps; a longer text ends at a line or word so neither a character nor a secret is split.
+const whole = (text) => {
+  const raw = String(text ?? "");
+  const limit = 256 * 1024;
+  if (raw.length <= limit) return raw;
+  const cut = raw.slice(0, limit + 1).replace(/[\ud800-\udbff]$/, "");
+  const from = cut.length - 4096;
+  const tail = cut.slice(from);
+  const nl = tail.lastIndexOf("\n");
+  const end = nl >= 0 ? nl : tail.search(/\s\S*$/);
+  return cut.slice(0, from + Math.max(end, 0)).replace(/[\ud800-\udbff]$/, "").trimEnd();
+};
 
 async function post(event, session, extra) {
   const body = { hook_event_name: event, ...extra };

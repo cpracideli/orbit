@@ -2146,4 +2146,56 @@ for line in sys.stdin:
             assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
         }
     }
+
+    #[test]
+    fn masking_a_max_sized_multibyte_response_stays_within_the_utf8_limit() {
+        let config = tempfile::tempdir().unwrap();
+        add_observer(config.path(), ID, &OBSERVER);
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        // `password=x` grows from 10 bytes to 21 bytes when masked (`••••` is 12 UTF-8 bytes),
+        // pushing a MAX_RESPONSE-sized multibyte string past MAX_HOOK_TEXT.
+        let prefix = "password=x ";
+        let filler = "é".repeat((MAX_RESPONSE - prefix.len()) / 2);
+        let text = format!("{prefix}{filler}");
+        assert!(text.len() <= MAX_RESPONSE);
+        let _ = observed(&mut worker, &text, None);
+        let received = seen(config.path());
+        let observed_text = received[0][1].as_str().unwrap();
+        assert!(observed_text.starts_with("password=•••• "));
+        assert!(observed_text.len() <= MAX_HOOK_TEXT);
+        assert!(!observed_text.contains("password=x"));
+    }
+
+    #[test]
+    fn crashing_observer_with_ask_failure_policy_emits_no_failure_alert() {
+        let config = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let manifest: Value = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": OBSERVER,
+            "hooks": [{ "point": "response.observe", "timeoutMs": 10_000, "onFailure": "ask" }],
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("main.py"), "raise SystemExit(1)\n").unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.observe_response(SessionId::new_v4(), "Done", None);
+        wait(&mut worker, |w| w.prompts.is_empty());
+        assert!(
+            worker
+                .updates
+                .iter()
+                .all(|u| !matches!(u, Update::Failed { .. })),
+            "{:?}",
+            worker.updates
+        );
+        assert!(worker
+            .updates
+            .iter()
+            .any(|u| matches!(u, Update::Response { outcome, .. } if outcome.prompts.is_empty() && !outcome.failures.is_empty())));
+    }
 }
