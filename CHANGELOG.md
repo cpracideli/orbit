@@ -9,7 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Plugin Flow hooks**: approved plugins with the `flow:hooks` capability can rewrite, add context to or block the prompt of every Flow step, the planner and the advisor. When a step ends they can also rewrite its summary or reject it, but never its commit, files or exit code. They run off the interface thread, and stopping a Flow does not wait for them. See [docs/PLUGINS.md](docs/PLUGINS.md#flow-hooks).
 - **Branch menu in the Git area**: right-click a branch in the sidebar, or its label in the history, to act on it.
   - On another branch: check out, pull it into the current one, merge, rebase, rebase interactively, push, rename and delete.
   - On the current branch: fast-forward, pull, push, choose what it tracks and rename.
@@ -17,11 +16,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
 - **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
 
-## [0.121.0] - 2026-12-30
+## [0.122.0] - 2026-12-30
 
 ### Added
 
 - **Activity Insights on Orbit Server**: a server now records the commits made from the phone and the agent turns of its tabs, and answers the Activity screen of the web app. Set `enabled = false` under `[activity]` in its `config.toml` to turn it off. See [docs/SERVER.md](docs/SERVER.md#activity-record).
+- **Activity history from before the record**: the first start with activity recording on now imports, once and in the background, the token and cost history of past agent conversations and the commits of past Flow runs. Days already recorded are not changed, **Tracking since** keeps showing when live recording started, and **Clear activity** is final. Commits are never imported from the Git log.
+- **Plugin Flow hooks**: approved plugins with the `flow:hooks` capability can rewrite, add context to or block the prompt of every Flow step, the planner and the advisor. When a step ends they can also rewrite its summary or reject it, but never its commit, files or exit code. They run off the interface thread, and stopping a Flow does not wait for them. See [docs/PLUGINS.md](docs/PLUGINS.md#flow-hooks).
+
+### Fixed
+
+- Activity Insights: lines brought from a race result into the project are no longer counted a second time when you commit them.
+
+## [0.121.0] - 2026-12-30
+
+### Added
+
 - **Reduce motion** (*Settings > Appearance*): dialogs, menus and highlights appear in place, without sliding.
 - **Plugin tool guard**: approved plugins with the `ai:tool_guard` capability see each tool before Claude Code runs it. They can deny it or make the user decide, whatever the autonomy level, and can never allow it. A guard that fails, is late or keeps crashing makes Orbit ask. See [docs/PLUGINS.md](docs/PLUGINS.md#tool-guard).
 
@@ -36,10 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every tab has the icon of what it holds, and secondary buttons in the lists appear under the pointer without moving the row.
 - Interface text is sharper at small sizes, and numbers have a fixed width, so times, costs and counts line up.
 - The **Notes** icon now shows in the left rail whenever an Obsidian vault is configured or linked to the active project, without having to pin it. Turning the Notes panel off still hides it.
-
-### Fixed
-
-- Activity Insights: lines brought from a race result into the project are no longer counted a second time when you commit them.
 
 ## [0.120.0] - 2026-12-30
 

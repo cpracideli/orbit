@@ -1492,6 +1492,7 @@ pub struct OrbitApp {
     saver: orbit_core::background_save::BackgroundSaver,
     /// Activity Insights recorder; it reads nothing until the first fact.
     activity: orbit_host::activity::Recorder,
+    activity_backfill_started: bool,
     turns: orbit_host::activity::TurnTracker,
     config: AppConfig,
     theme_catalog: ThemeCatalog,
@@ -2301,6 +2302,7 @@ impl OrbitApp {
             storage,
             saver: Default::default(),
             activity,
+            activity_backfill_started: false,
             turns: Default::default(),
             config,
             theme_catalog,
@@ -17390,6 +17392,7 @@ impl OrbitApp {
         crate::i18n::apply_preference(self.config.language);
         crate::shortcuts::set_overrides(&self.config.keybindings);
         self.activity.set_enabled(self.config.activity.enabled);
+        self.start_activity_backfill();
         self.palette.refresh_shortcuts();
         let resolved = self.effective_active_theme();
         self.active_theme_id = resolved.id.clone();
