@@ -5,7 +5,7 @@ def slow():
     try: return float(open('/tmp/lento').read())
     except Exception: return 0
 class H(http.server.BaseHTTPRequestHandler):
-    protocol_version = 'HTTP/1.0'
+    protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass
     def auth(self, host):
         h = self.headers.get('Authorization', '')
@@ -42,15 +42,15 @@ class H(http.server.BaseHTTPRequestHandler):
         for l in head.decode().split('\r\n'):
             if l.lower().startswith('status:'): status = int(l.split()[1])
             elif ':' in l: hs.append(l.split(':', 1))
-        self.send_response(status); [self.send_header(k, v.strip()) for k, v in hs]; self.end_headers()
+        self.send_response(status); [self.send_header(k, v.strip()) for k, v in hs]; self.send_header('Transfer-Encoding', 'chunked'); self.end_headers()
         sent = 0
         while True:
             chunk = p.stdout.read1(16384)
-            if not chunk: break
-            try: self.wfile.write(chunk); self.wfile.flush()
+            if not chunk: self.wfile.write(b'0\r\n\r\n'); break
+            try: self.wfile.write(b'%x\r\n' % len(chunk) + chunk + b'\r\n'); self.wfile.flush()
             except OSError: p.kill(); print('cliente saiu', file=LOG, flush=True); return
             sent += len(chunk)
-            if os.path.exists('/tmp/cai') and sent > 200000: print('caiu', file=LOG, flush=True); p.kill(); self.connection.close(); return
+            if os.path.exists('/tmp/cai') and sent > 200000: print('caiu', file=LOG, flush=True); p.kill(); self.close_connection = True; return
             if slow() and len(chunk) > 4000: time.sleep(slow())
 def serve(port, api, tls):
     s = http.server.ThreadingHTTPServer(('127.0.0.1', port), H); s.api = api
