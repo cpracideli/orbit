@@ -689,3 +689,17 @@ fn commits_brought_from_elsewhere_drop_the_tree_changes() {
     let delta = lab.repo.take_agent_delta(lab.tab).unwrap().unwrap();
     assert!(delta.files.is_empty() && delta.commits.is_empty());
 }
+
+#[test]
+fn the_work_of_a_flow_is_not_counted_again_for_the_agent() {
+    let lab = Lab::new("delta-flow");
+    lab.begin();
+    lab.write("flow.txt", "x\n");
+    commit_as_ana(&lab, "Step 1\n\nOrbit-Flow-Run: r1\nOrbit-Flow-Node: 1");
+    lab.write("mine.txt", "y\n");
+    let own = commit_as_ana(&lab, "agent");
+    lab.finish();
+    let delta = lab.repo.take_agent_delta(lab.tab).unwrap().unwrap();
+    assert_eq!(delta.commits, vec![own]);
+    assert!(delta.files.is_empty());
+}
