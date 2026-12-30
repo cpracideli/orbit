@@ -15,8 +15,8 @@ use orbit_core::agent_hooks::PROMPT_BUDGET;
 use orbit_core::request_undo::{self as store, Asked, UndoRepo};
 use orbit_host::activity::{ActivityFact, ActivityHandle};
 
-/// Quanto o Claude espera a foto antes de começar. O hook dele desiste em 5 segundos, e os
-/// plugins usam uma parte antes: ver [`PROMPT_BUDGET`].
+/// How long Claude waits for the snapshot before starting. Its hook times out after 5 seconds,
+/// and plugins take part of that budget first: see [`PROMPT_BUDGET`].
 const WAIT_FOR_SNAPSHOT: StdDuration = StdDuration::from_secs(3);
 /// O arquivo da conversa precisa mudar isto depois do último aviso para contar como trabalho.
 const WORKED_AFTER_MS: i64 = 1_000;
@@ -54,7 +54,7 @@ pub(super) struct RequestUndo {
 pub(super) struct Link(Tabs);
 
 impl Link {
-    /// `received` é quando o aviso do pedido chegou.
+    /// `received` is when the prompt hook notice arrived.
     pub(super) fn begin_and_wait(&self, sid: SessionId, text: &str, received: Instant) {
         let (done, ready) = channel();
         let sent = lock(&self.0).get_mut(&sid).is_some_and(|tab| {
@@ -71,7 +71,7 @@ impl Link {
     }
 }
 
-/// Quanto ainda dá para esperar a foto quando já se passou `used` desde o aviso.
+/// Remaining time to wait for the snapshot after `used` has elapsed since the notice arrived.
 fn snapshot_wait(used: StdDuration) -> StdDuration {
     WAIT_FOR_SNAPSHOT.min(PROMPT_BUDGET.saturating_sub(used))
 }

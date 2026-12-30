@@ -455,7 +455,7 @@ mod tests {
         let output = &body["hookSpecificOutput"];
         assert_eq!(output["hookEventName"], "UserPromptSubmit");
         let context = output["additionalContext"].as_str().unwrap();
-        assert!(context.chars().count() <= agent_hooks::MAX_PROMPT_CONTEXT_CHARS + 1);
+        assert!(context.chars().count() <= agent_hooks::MAX_PROMPT_CONTEXT_CHARS);
 
         let (body, event) = send("bad");
         assert_eq!(body, json!({"decision": "block", "reason": "no"}));

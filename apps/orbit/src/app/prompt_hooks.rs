@@ -166,8 +166,8 @@ fn typed_prompt(
     let plugins = {
         let mut typed = lock(typed);
         if !typed.claude.contains(&session)
-            || typed.ledger.take(session, text, Instant::now())
             || text.trim().is_empty()
+            || typed.ledger.take(session, text, Instant::now())
         {
             return PromptReply::Pass;
         }
@@ -183,7 +183,10 @@ fn typed_prompt(
     }
     if let Some(ask) = &outcome.ask {
         // There is nobody to ask here: sending it again is the answer.
-        lock(typed).ledger.record(session, text, Instant::now());
+        let mut typed = lock(typed);
+        if typed.claude.contains(&session) {
+            typed.ledger.record(session, text, Instant::now());
+        }
         return PromptReply::Block(format!(
             "{} could not check this prompt. Send it again to send it anyway.",
             ask.plugin
@@ -1106,5 +1109,20 @@ for line in sys.stdin:
         let status = app.agent_trackers[&sid].status();
         assert_ne!(status, orbit_core::AgentStatus::Running);
         assert!(app.block_notice.as_deref().unwrap().ends_with("no"));
+    }
+
+    #[test]
+    fn closing_a_tab_during_an_ask_hook_does_not_leak_a_ledger_entry() {
+        let (mut app, sid, dir) = app();
+        install_context_hook(&mut app, dir.path(), "ask");
+        app.prompt_hooks.follow_claude(sid);
+        let on_prompt = app.prompt_hooks.on_prompt();
+        let handle = std::thread::spawn(move || on_prompt(sid, "slow", Instant::now()));
+        // Let the hook start waiting on the slow plugin, then close the tab.
+        std::thread::sleep(StdDuration::from_millis(100));
+        app.forget_prompt_hooks(sid);
+        let reply = handle.join().unwrap();
+        assert!(matches!(reply, PromptReply::Block(_)), "{reply:?}");
+        assert_eq!(recorded(&app), 0);
     }
 }

@@ -89,17 +89,33 @@ fn is_paste_tag(line: &str) -> bool {
 }
 
 /// SHA-256 of the prompt without what changes between the write and the report: line endings,
-/// blank ends, tabs that become spaces, control characters and the tags around a paste.
+/// blank ends, runs of whitespace (including tabs that become spaces), control characters and the
+/// tags around a paste. Word boundaries are preserved as a single space so distinct prompts like
+/// `"fix a"` and `"fixa"` do not collide.
 fn hash(prompt: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     let mut utf8 = [0u8; 4];
+    let mut started = false;
+    let mut pending_space = false;
     for line in prompt
         .split(['\n', '\r'])
         .filter(|line| !is_paste_tag(line))
     {
+        if started {
+            pending_space = true;
+        }
         for c in line.chars() {
-            if !c.is_whitespace() && !c.is_control() {
+            if c.is_whitespace() {
+                if started {
+                    pending_space = true;
+                }
+            } else if !c.is_control() {
+                if pending_space {
+                    hasher.update(b" ");
+                    pending_space = false;
+                }
                 hasher.update(c.encode_utf8(&mut utf8).as_bytes());
+                started = true;
             }
         }
     }
@@ -144,6 +160,9 @@ mod tests {
             assert_eq!(hash(written), hash(reported), "{written:?}");
         }
         assert_ne!(hash("fix a"), hash("fix b"));
+        assert_ne!(hash("fix a"), hash("fixa"));
+        assert_ne!(hash("fix a"), hash("fi xa"));
+        assert_eq!(hash("a\x00b"), hash("ab"));
         assert_ne!(hash("x"), hash("x\n<pasted_content id=\"a b\">"));
     }
 
