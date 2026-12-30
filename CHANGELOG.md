@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
 - **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
 
+### Fixed
+
+- Notes sidebar: folder, note and vault names keep the whole row and end in an ellipsis only when they do not fit, with the full path in a tooltip; link actions float over the row on hover, vaults that share a folder name show their parent folder, long vault chips wrap inside the sidebar, and the scrollbar no longer covers the rows. (#362)
+
 ## [0.124.0] - 2026-12-30
 
 ### Added
