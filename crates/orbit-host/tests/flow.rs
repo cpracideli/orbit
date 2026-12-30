@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use orbit_core::auto_tasks::{default_route, AutoTasksSettings};
 use orbit_core::flow::{FlowRunStatus, FlowView};
 use orbit_core::remote::{flow_errors, FlowNodeDetails, RemoteMessage};
 use orbit_core::worktree_setup::WorktreeSetup;
@@ -93,6 +94,7 @@ impl Lab {
             manual: None,
             advisor: None,
             squad: None,
+            auto: None,
             vault_context: None,
             vaults: Default::default(),
             session_env: Vec::new(),
@@ -956,4 +958,190 @@ fn a_step_is_read_by_run_and_node_id_alone() {
     let hidden = node_diff(&pending, "code", &repos).unwrap();
     assert!(!hidden.diff.contains("abc123"), "{}", hidden.diff);
     lab.assert_checkout_untouched();
+}
+
+/// Request split automatically, sent to a Claude tab whose default model is `opus`.
+fn auto(cfg: RunnerConfig) -> RunnerConfig {
+    let default = default_route(AgentKind::Claude, Some("opus"));
+    cfg.with_auto(AutoTasksSettings::default(), default, &[])
+}
+
+/// Drive a run until it stops being active, whatever the end.
+fn settle(flow: &mut FlowRunner) {
+    let started = Instant::now();
+    while flow.is_active() {
+        assert!(started.elapsed() < Duration::from_secs(30), "timed out");
+        std::thread::sleep(Duration::from_millis(10));
+        flow.poll(Instant::now());
+    }
+}
+
+#[test]
+fn a_split_request_sees_uncommitted_work_and_brings_its_changes_back() {
+    let lab = Lab::new();
+    lab.write("mine.txt", "one\ntwo\nthree\nfour\nfive\n");
+    lab.git(&["add", "mine.txt"]);
+    lab.git(&["commit", "-qm", "mine"]);
+    // Not committed: a changed file, a new one, and a credential Git does not ignore.
+    lab.write("mine.txt", "one\nTWO\nthree\nfour\nfive\n");
+    lab.write("new.txt", "draft\n");
+    lab.write("id_rsa", "secret");
+    let before = lab.git(&["status", "--porcelain"]);
+
+    // Two independent tasks that change files, so Orbit adds the closing one.
+    let script = r#"
+        case "$ORBIT_SUBTASK_ID" in
+          1) cat new.txt > seen.txt; ls > listing.txt; sed -i.bak s/five/FIVE/ mine.txt; rm mine.txt.bak;;
+          2) echo two > second.txt;;
+          final) cat seen.txt second.txt mine.txt; test ! -e id_rsa
+             echo '<node_outcome>{"summary":"Both parts work."}</node_outcome>';;
+        esac"#;
+    let raw = plan(&[("1", true, &[]), ("2", true, &[])]);
+    let mut flow = lab.start_with(&raw, script, auto);
+    finish(&mut flow);
+    let last = outcome(&flow, "final");
+    assert!(last.summary.contains("Both parts work."));
+    assert_eq!(last.commit, None, "it only read");
+    let output = &run_of(&flow, "final").output_tail;
+    assert!(output.contains("draft") && output.contains("TWO") && output.contains("FIVE"));
+    assert_eq!(flow.auto_answer(), Some("Both parts work."));
+    assert!(flow.summary.as_deref().unwrap().starts_with("Both parts"));
+
+    // Nothing reached the project yet.
+    assert_eq!(lab.git(&["status", "--porcelain"]), before);
+    let result = flow.auto_result().unwrap();
+    assert_eq!(result.files, 4, "seen, listing, mine and second");
+
+    // The person goes on working on another line of the same file.
+    lab.write("mine.txt", "ONE\nTWO\nthree\nfour\nfive\n");
+    let undo = lab.base.join("undo");
+    let session = orbit_core::SessionId::new_v4();
+    let brought = result.bring(&undo, session, "Claude", "task").unwrap();
+    assert_eq!((brought.files, brought.left.len()), (4, 0));
+    let read = |p: &str| std::fs::read_to_string(lab.repo.join(p)).unwrap();
+    assert_eq!(read("mine.txt"), "ONE\nTWO\nthree\nfour\nFIVE\n");
+    assert_eq!(read("second.txt"), "two\n");
+    assert_eq!(read("new.txt"), "draft\n");
+    // No commit was made, and the worktrees and branches are gone.
+    assert_eq!(lab.git(&["rev-list", "--count", "main"]), "2");
+    assert_eq!(lab.git(&["branch", "--format=%(refname:short)"]), "main");
+    assert_eq!(lab.git(&["worktree", "list"]).lines().count(), 1);
+    let repo = orbit_core::request_undo::UndoRepo::open(&undo, &lab.repo).unwrap();
+    assert_eq!(repo.list().unwrap().len(), 1, "it can be undone");
+}
+
+#[test]
+fn lines_the_person_changed_meanwhile_stay_and_so_do_the_branches() {
+    let lab = Lab::new();
+    let script = r#"[ "$ORBIT_SUBTASK_ID" = 1 ] && echo agent > shared.txt; true"#;
+    let raw = plan(&[("1", true, &[]), ("2", false, &["1"])]);
+    let mut flow = lab.start_with(&raw, script, auto);
+    finish(&mut flow);
+    lab.write("shared.txt", "person\n");
+    let session = orbit_core::SessionId::new_v4();
+    let result = flow.auto_result().unwrap();
+    let brought = result
+        .bring(&lab.base.join("undo"), session, "Claude", "task")
+        .unwrap();
+    assert_eq!(
+        (brought.files, brought.left),
+        (0, vec!["shared.txt".to_string()])
+    );
+    let text = std::fs::read_to_string(lab.repo.join("shared.txt")).unwrap();
+    assert_eq!(text, "person\n");
+    let branch = format!("orbit/{}/1", flow.run_id());
+    assert_eq!(lab.git(&["show", &format!("{branch}:shared.txt")]), "agent");
+}
+
+#[test]
+fn commits_of_a_failed_task_survive_bringing_the_others() {
+    let lab = Lab::new();
+    // Task 2 commits its work by itself and then fails, which leaves a clean worktree.
+    let script = r#"
+        case "$ORBIT_SUBTASK_ID" in
+          1) echo one > first.txt;;
+          2) echo partial > second.txt; git add second.txt
+             git -c user.name=a -c user.email=a@example.com commit -qm partial; exit 1;;
+        esac"#;
+    let raw = plan(&[("1", true, &[]), ("2", true, &[])]);
+    let mut flow = lab.start_with(&raw, script, auto);
+    settle(&mut flow);
+    assert_eq!(run_of(&flow, "2").state, SubtaskState::Failed);
+    let session = orbit_core::SessionId::new_v4();
+    let result = flow.auto_result().unwrap();
+    let brought = result
+        .bring(&lab.base.join("undo"), session, "Claude", "task")
+        .unwrap();
+    assert_eq!((brought.files, brought.left.len()), (1, 0));
+    let kept = format!("orbit/{}/2:second.txt", flow.run_id());
+    assert_eq!(lab.git(&["show", &kept]), "partial");
+    assert!(lab.worktree(&flow, "2").exists());
+    assert!(!lab.worktree(&flow, "1").exists());
+}
+
+#[test]
+fn a_single_step_is_not_run_as_tasks() {
+    let lab = Lab::new();
+    for raw in [plan(&[("1", true, &[])]), r#"{"subtasks":[]}"#.into()] {
+        let mut flow = lab.start_with(&raw, "echo x > x.txt", auto);
+        settle(&mut flow);
+        assert!(matches!(&flow.phase, Phase::Error(why) if why.contains("single step")));
+        assert!(flow.runs.is_empty());
+    }
+    lab.assert_checkout_untouched();
+    // The Orchestrator still runs a plan with a single step.
+    let flow = lab.run(&plan(&[("1", true, &[])]), "echo x > x.txt");
+    assert_eq!(outcome(&flow, "1").files.len(), 1);
+    assert!(flow.auto_result().is_none() && flow.auto_answer().is_none());
+}
+
+#[test]
+fn a_task_whose_model_is_refused_runs_once_more_on_the_default() {
+    let lab = Lab::new();
+    // Task 1 is told that its model does not exist, once. Task 2 fails for another reason.
+    let script = r#"
+        case "$ORBIT_SUBTASK_ID" in
+          1) [ -e "$PWD/../tried" ] && { echo ok; exit 0; }
+             touch "$PWD/../tried"; echo "model not found"; exit 1;;
+          2) echo "tests failed"; exit 1;;
+        esac"#;
+    let raw = plan(&[("1", false, &[]), ("2", false, &[])]);
+    let mut flow = lab.start_with(&raw, script, auto);
+    let label = |flow: &FlowRunner, id: &str| flow.model_label(id, TaskTier::Light);
+    assert_eq!(label(&flow, "1"), "haiku");
+    settle(&mut flow);
+    assert_eq!(run_of(&flow, "1").state, SubtaskState::Done);
+    assert_eq!(flow.attempt_count("1"), 2);
+    assert_eq!(
+        (label(&flow, "1"), label(&flow, "2")),
+        ("opus".into(), "haiku".into())
+    );
+    assert_eq!(flow.attempt_count("2"), 1);
+    assert_eq!(run_of(&flow, "2").state, SubtaskState::Failed);
+    assert_eq!(run_of(&flow, "final").state, SubtaskState::Skipped);
+    // The history says which provider and model ran each task.
+    let record = flow.to_record().unwrap();
+    assert_eq!(record.subtasks[0].model, "opus");
+    assert_eq!(record.subtasks[0].provider.as_deref(), Some("claude"));
+}
+
+#[test]
+fn outside_a_repository_only_read_only_requests_are_split() {
+    let lab = Lab::new();
+    let folder = lab.base.join("plain");
+    std::fs::create_dir_all(&folder).unwrap();
+    let there = |cfg: RunnerConfig| RunnerConfig {
+        cwd: folder.clone(),
+        ..auto(cfg)
+    };
+    let code = plan(&[("1", true, &[]), ("2", false, &["1"])]);
+    let mut flow = lab.start_with(&code, "echo x > x.txt", there);
+    settle(&mut flow);
+    assert!(matches!(flow.phase, Phase::Error(_)));
+    let read = plan(&[("1", false, &[]), ("2", false, &["1"])]);
+    let mut flow = lab.start_with(&read, "echo fine", there);
+    finish(&mut flow);
+    assert_eq!(flow.auto_answer(), Some("fine"));
+    assert!(flow.auto_result().is_none());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }

@@ -45,6 +45,11 @@ pub enum HookEvent {
         session: SessionId,
         text: String,
     },
+    /// The [`Gate`] kept this request, and the agent did not get it.
+    Taken {
+        session: SessionId,
+        text: String,
+    },
     Asked {
         id: Uuid,
         session: SessionId,
@@ -78,6 +83,9 @@ pub enum HookEvent {
 
 pub type OnEvent = Arc<dyn Fn(HookEvent) + Send + Sync>;
 
+/// Sees each request before the agent. `Some` keeps it, and the text says why in the terminal.
+pub type Gate = Arc<dyn Fn(SessionId, &str) -> Option<String> + Send + Sync>;
+
 /// Resultado de uma resposta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answered {
@@ -97,6 +105,7 @@ struct Shared {
     port: u16,
     token: String,
     on_event: OnEvent,
+    gate: Option<Gate>,
     waiting: Mutex<HashMap<Uuid, Waiting>>,
     stop: AtomicBool,
     active: AtomicUsize,
@@ -115,11 +124,17 @@ pub struct HookServer {
 
 impl HookServer {
     pub fn start(on_event: OnEvent) -> io::Result<Self> {
+        Self::start_with(on_event, None)
+    }
+
+    /// Like [`HookServer::start`], with a gate that may keep a request from the agent.
+    pub fn start_with(on_event: OnEvent, gate: Option<Gate>) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let shared = Arc::new(Shared {
             port: listener.local_addr()?.port(),
             token: discovery::random_token(),
             on_event,
+            gate,
             waiting: Mutex::new(HashMap::new()),
             stop: AtomicBool::new(false),
             active: AtomicUsize::new(0),
@@ -233,7 +248,14 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
     }
     let event = match signal {
         Some(Signal::Ask(ask)) => return wait_for_decision(stream, shared, session, *ask),
-        Some(Signal::Prompt(text)) => HookEvent::Prompt { session, text },
+        Some(Signal::Prompt(text)) => {
+            let taken = shared.gate.as_ref().and_then(|gate| gate(session, &text));
+            if let Some(reason) = taken {
+                (shared.on_event)(HookEvent::Taken { session, text });
+                return write(stream, 200, &agent_hooks::prompt_taken(&reason));
+            }
+            HookEvent::Prompt { session, text }
+        }
         Some(Signal::Finished(message)) => HookEvent::Finished { session, message },
         Some(Signal::Failed(message)) => HookEvent::Failed { session, message },
         Some(Signal::Waiting(reason, message)) => HookEvent::Waiting {
@@ -331,6 +353,36 @@ mod tests {
     fn bash() -> Value {
         json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash",
                "tool_input": {"command": "npm test"}})
+    }
+
+    #[test]
+    fn a_gate_keeps_a_prompt_from_the_agent() {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let gate: Gate = Arc::new(|_, text| text.contains("split").then(|| "Orbit has it".into()));
+        let server = HookServer::start_with(
+            Arc::new(move |event| {
+                let _ = tx.lock().unwrap().send(event);
+            }),
+            Some(gate),
+        )
+        .unwrap();
+        let session = SessionId::new_v4();
+        let send = |prompt: &str| {
+            let body = json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt});
+            post(server.port(), server.token(), session, body)
+        };
+        assert_eq!(
+            send("split this"),
+            (200, json!({"decision": "block", "reason": "Orbit has it"}))
+        );
+        assert!(
+            matches!(rx.recv_timeout(WAIT), Ok(HookEvent::Taken { text, .. }) if text == "split this")
+        );
+        assert_eq!(send("hello"), (200, json!({})));
+        assert!(
+            matches!(rx.recv_timeout(WAIT), Ok(HookEvent::Prompt { text, .. }) if text == "hello")
+        );
     }
 
     #[test]

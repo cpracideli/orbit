@@ -22,6 +22,7 @@ mod en_agent_map;
 mod en_agent_race;
 mod en_agents;
 mod en_approvals;
+mod en_auto_tasks;
 mod en_away;
 mod en_chrome;
 mod en_diff_comments;
@@ -58,6 +59,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_agent_race::ENTRIES,
     en_agents::ENTRIES,
     en_approvals::ENTRIES,
+    en_auto_tasks::ENTRIES,
     en_away::ENTRIES,
     en_editor::ENTRIES,
     en_notices::ENTRIES,

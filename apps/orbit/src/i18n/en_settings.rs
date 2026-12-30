@@ -30,7 +30,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Tudo aqui é aplicado na hora.", "Everything here applies right away."),
     ("Shell padrão, cursor, conexões SSH e arquivos de configuração.", "Default shell, cursor, SSH connections and configuration files."),
     ("Vaults Obsidian usados em notas e daily notes.", "Obsidian vaults used for notes and daily notes."),
-    ("Modelos do modo Advisor e limite de chamadas.", "Advisor mode models and call limit."),
+    ("Tasks automáticas e modelos do modo Advisor.", "Automatic tasks and Advisor mode models."),
     ("Clique em Alterar e pressione a nova combinação.", "Click Change and press the new combination."),
     ("Celular, servidores e programas que podem usar este Orbit.", "Phone, servers and programs that may use this Orbit."),
     ("CLIs de agente detectados e cadastrados por você.", "Agent CLIs detected and added by you."),

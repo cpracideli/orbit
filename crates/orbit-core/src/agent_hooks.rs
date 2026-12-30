@@ -381,6 +381,12 @@ pub fn no_decision() -> Value {
     json!({})
 }
 
+/// Answer that takes a request away from Claude: Orbit handles it. `reason` shows in the terminal
+/// and stays out of the conversation.
+pub fn prompt_taken(reason: &str) -> Value {
+    json!({ "decision": "block", "reason": reason })
+}
+
 /// Resposta a um pedido de permissão. Uma resposta que não serve para o pedido (número
 /// errado de respostas) não decide nada, e o diálogo do terminal continua valendo.
 pub fn decision_reply(ask: &Ask, decision: &Decision) -> Value {
