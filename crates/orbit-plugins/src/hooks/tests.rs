@@ -299,3 +299,102 @@ fn oversized_results_are_refused() {
     assert_eq!(outcome.text, "x");
     assert_eq!(failures(&outcome), [Failure::Invalid]);
 }
+
+#[test]
+fn total_added_context_is_capped() {
+    let half_plus = script("result = {'type': 'add_context', 'text': 'c' * (128 * 1024 + 1)}");
+    let code = [(half_plus.clone(), 10_000), (half_plus, 10_000)];
+    let mut f = fixture("prompt.context", PRE, &code);
+    let outcome = f.run(HookPoint::PromptContext, text("x"));
+    assert_eq!(outcome.context.len(), 1);
+    assert_eq!(outcome.context[0].0, "dev.example.p0");
+    assert_eq!(failures(&outcome), [Failure::Invalid]);
+}
+
+#[test]
+fn late_reply_is_ignored() {
+    let slow = script("time.sleep(0.25)\n    result = {'type': 'replace_prompt', 'text': 'late'}");
+    let code = [(slow, 50), (append("-ok"), 10_000)];
+    let mut f = fixture("prompt.transform", PRE, &code);
+    let outcome = f.run(HookPoint::PromptTransform, text("x"));
+    assert_eq!(outcome.text, "x-ok");
+    assert_eq!(failures(&outcome), [Failure::Timeout]);
+}
+
+#[test]
+fn disabled_tool_guard_still_asks() {
+    let crash = "raise SystemExit(1)".to_string();
+    let mut f = fixture("tool.guard", GUARD, &[(crash, 10_000)]);
+    // Exhaust MAX_CRASHES so the supervisor disables the plugin.
+    for _ in 0..crate::supervisor::MAX_CRASHES {
+        let outcome = f.run(HookPoint::ToolGuard, text("{}"));
+        assert!(outcome.ask.is_some());
+        assert_eq!(failures(&outcome), [Failure::Unavailable]);
+    }
+    // Now disabled: a subsequent guard run must still fall back to asking.
+    let outcome = f.run(HookPoint::ToolGuard, text("{}"));
+    assert_eq!(outcome.ask.as_ref().unwrap().plugin, "dev.example.p0");
+    assert_eq!(failures(&outcome), [Failure::Unavailable]);
+}
+
+#[test]
+fn revoked_plugin_answer_in_flight_is_dropped() {
+    let slow = script("time.sleep(0.15)\n    result = {'type': 'replace_prompt', 'text': 'bad'}");
+    let mut f = fixture("prompt.transform", PRE, &[(slow, 10_000)]);
+    let mut run = HookRun::new(HookPoint::PromptTransform, text("x"), &f.plugins);
+    let dir = f.config.path().to_path_buf();
+    assert!(run
+        .advance(&mut f.supervisor, &dir, Instant::now())
+        .is_none());
+    // Revoke approval while the request is in flight.
+    f.save(&GrantStore::default());
+    let limit = Instant::now() + Duration::from_secs(10);
+    let outcome = loop {
+        assert!(Instant::now() < limit, "the run never ended");
+        for event in f.supervisor.poll() {
+            run.handle(&f.supervisor, &dir, &event, Instant::now());
+        }
+        if let Some(outcome) = run.advance(&mut f.supervisor, &dir, Instant::now()) {
+            break outcome;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(outcome.text, "x");
+    assert_eq!(outcome.failures, []);
+}
+
+#[test]
+fn first_block_wins_when_multiple_guards_block_together() {
+    let code = [
+        (
+            answer(json!({ "type": "block", "reason": "first" })),
+            10_000,
+        ),
+        (
+            answer(json!({ "type": "block", "reason": "second" })),
+            10_000,
+        ),
+    ];
+    let mut f = fixture("tool.guard", GUARD, &code);
+    let mut run = HookRun::new(HookPoint::ToolGuard, text("{}"), &f.plugins);
+    let dir = f.config.path().to_path_buf();
+    assert!(run
+        .advance(&mut f.supervisor, &dir, Instant::now())
+        .is_none());
+    // Feed both responses before calling advance again.
+    let mut collected = Vec::new();
+    let limit = Instant::now() + Duration::from_secs(10);
+    while collected.len() < 2 {
+        assert!(Instant::now() < limit, "guards never answered");
+        collected.extend(f.supervisor.poll());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    collected.sort_by(|a, b| a.plugin.cmp(&b.plugin));
+    for event in &collected {
+        run.handle(&f.supervisor, &dir, event, Instant::now());
+    }
+    let outcome = run
+        .advance(&mut f.supervisor, &dir, Instant::now())
+        .unwrap();
+    assert_eq!(outcome.block.unwrap().reason, "first");
+}

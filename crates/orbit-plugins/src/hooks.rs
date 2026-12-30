@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::grants::GrantStatus;
 use crate::manifest::{Capability, HookPoint, OnFailure, MAX_HOOK_TIMEOUT_MS};
 use crate::rpc::{Id, Message};
 use crate::scan::Plugin;
@@ -345,7 +344,11 @@ impl HookRun {
                 }
                 self.outcome.context.push((id.to_string(), text));
             }
-            HookResult::Block { reason: why } => self.outcome.block = reason(why),
+            HookResult::Block { reason: why } => {
+                if self.outcome.block.is_none() {
+                    self.outcome.block = reason(why);
+                }
+            }
             HookResult::AskUser { reason: why } => {
                 if self.outcome.ask.is_none() {
                     self.outcome.ask = reason(why);
@@ -391,8 +394,9 @@ impl HookRun {
             return;
         }
         let grants = store::load_grants(config_dir).unwrap_or_default();
+        let capability = self.point.capability();
         for who in std::mem::take(&mut self.queued) {
-            if grants.status(&who.plugin) == GrantStatus::Approved {
+            if grants.allows(&who.plugin, capability) {
                 self.fail(&who, Failure::Timeout);
             }
         }
