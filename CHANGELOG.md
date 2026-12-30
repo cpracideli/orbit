@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Settings > Plugins: review each plugin's permissions, enable, disable or remove it, install one from a local folder, and turn Safe Mode on or off (`[plugins] enabled`). Also opens from the Command Palette.
+
 ## [0.123.0] - 2026-12-30
 
 ### Added

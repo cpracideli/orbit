@@ -249,6 +249,13 @@ impl PromptHooks {
         lock(&self.typed).plugins = Some(host.typed_prompts());
     }
 
+    /// The plugin worker is gone: nothing runs any hook until [`Self::use_plugins`].
+    pub(super) fn drop_plugins(&mut self) {
+        self.active = false;
+        self.tools.drop_plugins();
+        lock(&self.typed).plugins = None;
+    }
+
     /// Prompts of `session` have to go through here.
     pub(super) fn takes(&self, session: SessionId) -> bool {
         self.active || self.holds(session)
@@ -339,6 +346,23 @@ impl OrbitApp {
         }
         let prompt = held.prompt.clone();
         self.write_held(session, prompt)
+    }
+
+    /// Writes, as they are, the prompts the plugins had when their worker was dropped.
+    pub(super) fn release_running_prompts(&mut self) -> Task<Message> {
+        let running: Vec<_> = self
+            .prompt_hooks
+            .held
+            .iter()
+            .filter_map(|(sid, queue)| Some((*sid, queue.front()?)))
+            .filter(|(_, held)| held.stage == Stage::Running)
+            .map(|(sid, held)| (sid, held.prompt.clone()))
+            .collect();
+        Task::batch(
+            running
+                .into_iter()
+                .map(|(sid, prompt)| self.write_held(sid, prompt)),
+        )
     }
 
     /// The plugins are done with a prompt.

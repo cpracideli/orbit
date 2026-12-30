@@ -48,6 +48,28 @@ On Windows, run `install` with `start /wait orbit plugin install <folder>` from 
 
 Approvals are bound to the plugin `id`, `version`, SHA-256 hash of every file in the folder, and capability set. If any file changes or the plugin is disabled, Orbit stops listing and running it until it is re-approved.
 
+### Settings > Plugins
+
+The desktop app manages the same folders and approvals. Open **Settings > Plugins**, or run **Plugins: open settings** from the Command Palette. Installed plugins are read only when that page opens, off the UI thread.
+
+Each plugin has one row (the approved version, or else the highest one) with its id, version, capabilities and state:
+
+| State | Meaning |
+| --- | --- |
+| Enabled | Approved and unchanged. |
+| Disabled | Not approved. |
+| Needs review | Its files or capabilities changed, or it is a new version of an approved plugin. |
+| Paused | Safe Mode is on. |
+
+- **Approving** happens only in the **Permissions Review** dialog. Turning a disabled plugin on opens it. It shows the SHA-256 prefix and every requested capability, warns about `process:unsandboxed` and about `ai:pre_prompt` seeing raw prompts, and lists sensitive permissions that were not requested.
+- **Install from Folder** reads the manifest of a local folder, shows the same dialog, and copies the files only after **Allow and enable**. Installing from GitHub or a zip file is not supported yet.
+- **Disable** withdraws the approval of every version. **Remove** asks for confirmation and deletes every installed version; data in `plugin-data` is kept (see `orbit plugin remove --delete-data` below).
+- Folders that could not be loaded are listed with the reason and can be removed.
+
+#### Safe Mode
+
+The **Safe Mode** switch writes `enabled = false` to the `[plugins]` section of `config.toml` (the default, `true`, is not written). It stops the plugin processes and pauses every plugin while keeping approvals. `--no-plugins` and `ORBIT_NO_PLUGINS=1` force it, and the page then shows the reason instead of the switch. The `orbit plugin` CLI does not read this setting.
+
 ## Process protocol (stdio JSON-RPC 2.0)
 
 Plugin processes communicate with Orbit over stdin and stdout using newline-delimited JSON-RPC 2.0 objects:

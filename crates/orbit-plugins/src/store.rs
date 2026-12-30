@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use semver::Version;
 
 use crate::grants::GrantStore;
-use crate::manifest::is_valid_id;
+use crate::manifest::{is_valid_id, is_valid_version};
 use crate::scan::{inspect, list_files, Plugin};
 
 /// File name of the approvals inside the configuration folder.
@@ -161,6 +161,40 @@ fn copy_verified(
     Ok(())
 }
 
+/// Approves, or approves again, a plugin that is already installed.
+///
+/// `approved` is what the user was shown. Its folder must be
+/// `<config>/plugins/<id>/<version>`, reached through real folders only, and its
+/// files are read again so that a change made meanwhile is refused.
+pub fn approve(config_dir: &Path, approved: &Plugin, orbit: &Version) -> Result<(), String> {
+    let manifest = &approved.manifest;
+    let id_dir = installed_dir(config_dir, &manifest.id)?
+        .ok_or_else(|| format!("{} is not installed", manifest.id))?;
+    // The version comes from a parsed manifest, but the value is public: it has to be one
+    // plain folder name.
+    if !is_valid_version(&manifest.version) {
+        return Err(format!("{:?} is not a plugin version", manifest.version));
+    }
+    let target = id_dir.join(&manifest.version);
+    if approved.dir != target || !real_dir(&target)? {
+        return Err(format!(
+            "{} is not the installed folder",
+            approved.dir.display()
+        ));
+    }
+    let mut grants = load_grants(config_dir)?;
+    let current = inspect(&target, orbit)?;
+    if current.sha256 != approved.sha256 {
+        return Err("the plugin files changed after the approval".into());
+    }
+    if current.manifest.id != manifest.id || current.manifest.version != manifest.version {
+        return Err("the manifest does not match its folder".into());
+    }
+    // What was just read is what is approved, never what the caller says it holds.
+    grants.approve(&current);
+    save_grants(config_dir, &grants)
+}
+
 /// The folder of an installed plugin id, if there is one.
 fn installed_dir(config_dir: &Path, id: &str) -> Result<Option<PathBuf>, String> {
     // A valid id is one plain folder name, so this cannot leave `plugins`.
@@ -276,6 +310,55 @@ mod tests {
         assert_eq!(load_grants(config).unwrap(), GrantStore::default());
         assert!(remove(config, ID).is_err());
         assert!(disable(config, ID).is_err());
+    }
+
+    #[test]
+    fn approves_an_installed_plugin_again() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let target = install(config, from, &source(from), &orbit()).unwrap();
+        disable(config, ID).unwrap();
+        let installed = inspect(&target, &orbit()).unwrap();
+
+        approve(config, &installed, &orbit()).unwrap();
+        assert_eq!(status(config), [GrantStatus::Approved]);
+
+        disable(config, ID).unwrap();
+        fs::write(target.join("lib/a.js"), "2").unwrap();
+        assert!(approve(config, &installed, &orbit()).is_err());
+        assert_eq!(status(config), [GrantStatus::NotApproved]);
+    }
+
+    #[test]
+    fn approve_refuses_folders_outside_the_plugins_folder() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let outside = source(from);
+        assert!(approve(config, &outside, &orbit()).is_err());
+
+        install(config, from, &outside, &orbit()).unwrap();
+        disable(config, ID).unwrap();
+        // Same id and content, but not the installed folder.
+        assert!(approve(config, &outside, &orbit()).is_err());
+        let mut escaping = outside.clone();
+        escaping.manifest.version = "../..".into();
+        assert!(approve(config, &escaping, &orbit()).is_err());
+        assert_eq!(status(config), [GrantStatus::NotApproved]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn approve_refuses_a_linked_version_folder() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let mut plugin = source(from);
+        let id_dir = config.join(PLUGINS_DIR).join(ID);
+        fs::create_dir_all(&id_dir).unwrap();
+        std::os::unix::fs::symlink(from, id_dir.join("1.0.0")).unwrap();
+        plugin.dir = id_dir.join("1.0.0");
+
+        assert!(approve(config, &plugin, &orbit()).is_err());
+        assert!(!config.join(GRANTS_FILE).exists());
     }
 
     #[test]
