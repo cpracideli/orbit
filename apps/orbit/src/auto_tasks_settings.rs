@@ -1,6 +1,6 @@
 //! Settings > Orchestrator: split of the requests sent to agents and the model of each task.
 
-use iced::widget::{column, pick_list, toggler};
+use iced::widget::{pick_list, toggler};
 use iced::{Element, Length};
 use orbit_core::auto_tasks::AutoTasksSettings;
 use orbit_core::orchestrator_plan::AUTO_MODEL;
@@ -85,6 +85,8 @@ pub fn view<'a, M: Clone + 'a>(
         let on_edit = on_edit.clone();
         toggler(on)
             .size(18)
+            .style(theme::switch)
+            .spacing(0)
             .on_toggle(move |on| on_edit(edit(on)))
             .into()
     };
@@ -130,11 +132,7 @@ pub fn view<'a, M: Clone + 'a>(
             ));
         }
     }
-    settings_ui::card(column![
-        settings_ui::section_title(tr("Tasks automáticas"), tokens),
-        settings_ui::hairline(),
-        settings_ui::rows(rows),
-    ])
+    settings_ui::group(tr("Tasks automáticas"), rows, tokens)
 }
 
 #[cfg(test)]

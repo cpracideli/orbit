@@ -443,7 +443,9 @@ impl DiffComments {
             }
             col = col.push(
                 container(
-                    scrollable(container(rows).padding([2, 8])).style(theme::subtle_scrollbar),
+                    scrollable(container(rows).padding([2, 8]))
+                        .direction(theme::thin_scroll())
+                        .style(theme::subtle_scrollbar),
                 )
                 .max_height(180),
             );

@@ -10,9 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Custom agents in Flow**: agents registered in **Settings > Agents** now show in the provider picker of Flow and run the planner, the advisor and the steps with the program and arguments of their command. This covers agents marked as Claude Code and commands named after a known CLI, such as `codex-work`. For any other wrapper, set `protocol = "codex"` (or another CLI id) in its `[[custom_agents]]` entry of `config.toml`. A model written in the command wins over the one Flow picks, and Flow always sets the permissions itself.
+- **Reduce motion** (*Settings > Appearance*): dialogs, menus and highlights appear in place, without sliding.
 
 ### Changed
 
+- **Redesigned desktop interface**: Orbit Obsidian is now a graphite and obsidian theme with a single blue accent, softer hairlines and four levels of depth. Every built-in and custom theme goes through the same design tokens, described in [docs/DESIGN-SYSTEM.md](docs/DESIGN-SYSTEM.md). A theme file you edited keeps your colors.
+- **Home screen**: a planet seen from orbit, painted from the colors of your theme, with one command field, the four ways to start and your recent projects.
+- **Command palette and quick lists**: files, global search, command history and past conversations share one look, with the field on top, a selection that slides between rows and the keys drawn as caps at the bottom.
+- **Settings**: a side column with the search and the pages, and related options gathered in fewer groups. **Restore defaults** moved to the foot of the column.
+- **Split panes**: one hairline between panes, and an accent line under the header of the pane that has the keyboard.
+- **Empty screens** say what they are for and offer the next step, in Flow, Orbit map, browser, queue, worktrees and Docker.
+- Every tab has the icon of what it holds, and secondary buttons in the lists appear under the pointer without moving the row.
+- Interface text is sharper at small sizes, and numbers have a fixed width, so times, costs and counts line up.
 - The **Notes** icon now shows in the left rail whenever an Obsidian vault is configured or linked to the active project, without having to pin it. Turning the Notes panel off still hides it.
 
 ## [0.120.0] - 2026-12-30

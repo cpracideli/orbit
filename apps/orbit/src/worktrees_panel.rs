@@ -549,8 +549,15 @@ impl WorktreesPanel {
         let mut list = Column::new().spacing(4);
         if overview.works.is_empty() {
             list = list.push(
-                small(tr("Nenhuma worktree além da pasta principal. Abra um agente com \"Isolar em worktree\" para ele trabalhar numa só dele.").into())
-                    .color(tokens.text_muted),
+                container(crate::ui::empty_state(
+                    Icon::GitFork,
+                    tr("Nenhuma worktree além da pasta principal"),
+                    tr("Abra um agente com \"Isolar em worktree\" para ele trabalhar numa só dele."),
+                    Vec::new(),
+                    tokens,
+                ))
+                .center_x(Length::Fill)
+                .padding([16, 0]),
             );
         }
         for work in &overview.works {
@@ -563,6 +570,7 @@ impl WorktreesPanel {
             );
         }
         scrollable(list)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Shrink)
             .into()
@@ -876,7 +884,11 @@ impl WorktreesPanel {
         }
         body.push(
             row![
-                toggler(form.draft).size(18).on_toggle(Msg::Draft),
+                toggler(form.draft)
+                    .size(18)
+                    .style(crate::theme::switch)
+                    .spacing(0)
+                    .on_toggle(Msg::Draft),
                 small(tr("Abrir como rascunho").into()).color(tokens.text_secondary),
                 horizontal_space(),
                 button(small(tr("Cancelar").into()))

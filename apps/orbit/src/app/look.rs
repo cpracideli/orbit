@@ -345,10 +345,7 @@ impl OrbitApp {
     ) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let look = &self.config.look;
-        let shapes = settings_ui::card(column![
-            settings_ui::section_title(tr("Órbita"), tokens),
-            settings_ui::hairline(),
-            settings_ui::rows(vec![
+        let shapes = settings_ui::group(tr("Órbita"), vec![
                 settings_ui::settings_row(
                     tr("Agentes na Órbita"),
                     tr("Bolinha na cor do estado, um planeta ou a imagem do provider. Nos dois últimos, o estado é o anel em volta."),
@@ -375,15 +372,14 @@ impl OrbitApp {
                     tr("Estrelas no fundo"),
                     tr("Céu estrelado atrás do mapa."),
                     toggler(look.stars)
-                        .size(18)
+                        .size(18).style(crate::theme::switch).spacing(0)
                         .on_toggle(|on| Message::Look(Msg::Stars(on)))
                         .into(),
                     narrow,
                     density,
                     tokens,
                 ),
-            ]),
-        ]);
+            ], tokens);
 
         let mut projects = row![].spacing(8);
         for (hue, workspace) in self.workspaces.iter().enumerate() {
@@ -405,9 +401,10 @@ impl OrbitApp {
             let subject = Subject::Project(w.id);
             (self.look.editing == Some(subject)).then_some((subject, hue))
         });
-        let projects = settings_ui::card(
+        let projects = settings_ui::panel(
+            tr("Planeta de cada projeto"),
+            None,
             column![
-                settings_ui::section_title(tr("Planeta de cada projeto"), tokens),
                 hint(
                     tr("Escolha um projeto para trocar a textura e a cor."),
                     tokens
@@ -415,8 +412,8 @@ impl OrbitApp {
                 projects.wrap(),
             ]
             .push_maybe(open_project.map(|(subject, hue)| self.view_planet_choices(subject, hue)))
-            .push(Space::with_height(8))
             .spacing(10),
+            tokens,
         );
 
         let mut agents = row![].spacing(8);
@@ -438,9 +435,10 @@ impl OrbitApp {
             Some(Subject::Agent(kind)) => Some(kind),
             _ => None,
         };
-        let agents = settings_ui::card(
+        let agents = settings_ui::panel(
+            tr("Imagem de cada agente"),
+            None,
             column![
-                settings_ui::section_title(tr("Imagem de cada agente"), tokens),
                 hint(
                     tr("Vale nas abas, nos cartões e nas listas deste computador. Na Órbita, aparece com a opção Imagem do provider."),
                     tokens
@@ -448,10 +446,12 @@ impl OrbitApp {
                 agents.wrap(),
             ]
             .push_maybe(open_agent.map(|kind| self.view_agent_choices(kind)))
-            .push(Space::with_height(8))
             .spacing(10),
+            tokens,
         );
-        column![shapes, projects, agents].spacing(16).into()
+        column![shapes, projects, agents]
+            .spacing(settings_ui::SECTION_GAP)
+            .into()
     }
 
     fn view_agent_choices(&self, kind: AgentKind) -> Element<'_, Message> {

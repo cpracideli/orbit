@@ -1,9 +1,7 @@
 //! "Servidores" card in Settings > Remoto (Orbit Server client). State and
 //! logic live in [`crate::servers`].
 
-use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, text, text_input, Space,
-};
+use iced::widget::{button, column, container, horizontal_rule, row, text, text_input, Space};
 use iced::{Alignment, Color, Element, Length};
 
 use crate::i18n::{tr, trf};
@@ -47,21 +45,16 @@ fn dot<'a, M: 'a>(color: Color, size: f32) -> Element<'a, M> {
 }
 
 pub fn view_section<'a>(state: &'a ServersState, tokens: ThemeTokens) -> Element<'a, ServersMsg> {
-    let header = row![
-        crate::settings_ui::section_title(tr("Servidores"), tokens),
-        horizontal_space(),
-        text(trf(
-            "{connected} de {total} conectado(s)",
-            &[
-                ("connected", &state.connected_count()),
-                ("total", &state.servers().len()),
-            ],
-        ))
-        .size(11)
-        .font(tokens.font_regular())
-        .color(tokens.text_muted),
-    ]
-    .align_y(Alignment::Center);
+    let connected = text(trf(
+        "{connected} de {total} conectado(s)",
+        &[
+            ("connected", &state.connected_count()),
+            ("total", &state.servers().len()),
+        ],
+    ))
+    .size(11)
+    .font(tokens.font_regular())
+    .color(tokens.text_muted);
 
     let intro = text(tr(
         "Use projetos de um Orbit Server (sempre ligado) ao lado dos locais. \
@@ -132,7 +125,7 @@ pub fn view_section<'a>(state: &'a ServersState, tokens: ThemeTokens) -> Element
         add_button.on_press(ServersMsg::Pair)
     };
 
-    let mut col = column![header, intro].spacing(8);
+    let mut col = column![intro].spacing(8);
     if !state.servers().is_empty() {
         col = col
             .push(list)
@@ -159,5 +152,5 @@ pub fn view_section<'a>(state: &'a ServersState, tokens: ThemeTokens) -> Element
                 .color(tokens.text_muted),
         );
     }
-    col.into()
+    crate::settings_ui::panel(tr("Servidores"), Some(connected.into()), col, tokens)
 }

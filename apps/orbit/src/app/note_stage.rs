@@ -376,6 +376,7 @@ impl OrbitApp {
             .id(scrollable::Id::new(NOTE_SCROLL_ID))
             .height(Length::Fill)
             .width(Length::Fill)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar),
         );
         container(stage)
@@ -423,7 +424,7 @@ impl OrbitApp {
     fn view_backlinks(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let backlinks = self.notes.active_backlinks();
-        let mut list = column![text(format!("BACKLINKS ({})", backlinks.len()))
+        let mut list = column![text(format!("Backlinks ({})", backlinks.len()))
             .size(10)
             .font(tokens.font_semibold())
             .color(tokens.text_muted)]

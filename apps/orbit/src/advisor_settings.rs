@@ -4,7 +4,7 @@
 //! left, control on the right): executor, advisor and the most advisor calls
 //! per run.
 
-use iced::widget::{button, column, container, pick_list, row, text};
+use iced::widget::{button, container, pick_list, row, text};
 use iced::{Alignment, Element, Length};
 use orbit_core::orchestrator_advisor::{AdvisorSettings, MAX_ADVISOR_CALLS};
 use orbit_core::{model_for, model_options, AgentKind, ManualEntry, ModelChoice, TaskTier};
@@ -123,10 +123,7 @@ pub fn view<'a, M: Clone + 'a>(
     .align_y(Alignment::Center)
     .into();
 
-    settings_ui::card(column![
-        settings_ui::section_title(tr("Modo Advisor"), tokens),
-        settings_ui::hairline(),
-        settings_ui::rows(vec![
+    settings_ui::group(tr("Modo Advisor"), vec![
             settings_ui::settings_row(
                 "Executor",
                 tr("Modelo barato que planeja e executa cada subtarefa."),
@@ -159,8 +156,7 @@ pub fn view<'a, M: Clone + 'a>(
                 density,
                 tokens,
             ),
-        ]),
-    ])
+        ], tokens)
 }
 
 #[cfg(test)]

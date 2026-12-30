@@ -556,18 +556,9 @@ impl AzurePanel {
             None => "",
         };
         let mut footer = row![
-            text(tr("↑↓: Navegar"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
-            text(tr("Enter: Abrir no navegador"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
-            text(tr("Esc: Fechar"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
+            crate::ui::hints(tr("↑↓: Navegar"), tokens),
+            crate::ui::hints(tr("Enter: Abrir no navegador"), tokens),
+            crate::ui::hints(tr("Esc: Fechar"), tokens),
             horizontal_space(),
             text(source_label)
                 .size(11)
@@ -773,6 +764,7 @@ impl AzurePanel {
             scrollable(list)
                 .height(Length::Shrink)
                 .width(Length::Fill)
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar),
         ]
         .spacing(10)

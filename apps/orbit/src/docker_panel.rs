@@ -661,6 +661,16 @@ impl DockerPanel {
                 .height(Length::Fixed(520.0))
                 .into(),
             Some(Err(err)) => self.view_error(err, tokens, mono),
+            Some(Ok(all)) if all.is_empty() => container(crate::ui::empty_state(
+                Icon::Container,
+                tr("Nenhum container"),
+                tr("Os containers do Docker deste computador aparecem aqui."),
+                Vec::new(),
+                tokens,
+            ))
+            .center_x(Length::Fill)
+            .center_y(Length::Fixed(520.0))
+            .into(),
             Some(Ok(_)) => row![
                 container(self.view_list(tokens, mono))
                     .width(Length::Fixed(330.0))
@@ -827,6 +837,7 @@ impl DockerPanel {
             );
         }
         scrollable(list)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Fill)
             .into()
@@ -988,6 +999,7 @@ fn view_log_lines<'a>(lines: &'a [LogLine], tokens: ThemeTokens, mono: Font) -> 
     }
     scrollable(col)
         .anchor_bottom()
+        .direction(theme::thin_scroll())
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
         .into()

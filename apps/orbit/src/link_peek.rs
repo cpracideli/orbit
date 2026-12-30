@@ -201,14 +201,8 @@ impl LinkPeek {
             tr("Abrir no navegador")
         };
         let mut actions = row![
-            text(tr("Enter: Abrir"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
-            text(tr("Esc: Fechar"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
+            crate::ui::hints(tr("Enter: Abrir"), tokens),
+            crate::ui::hints(tr("Esc: Fechar"), tokens),
             horizontal_space(),
         ]
         .spacing(14)
@@ -286,6 +280,7 @@ fn view_preview(preview: &PagePreview, tokens: ThemeTokens) -> Element<'_, Msg> 
     }
     scrollable(col)
         .height(Length::Fill)
+        .direction(theme::thin_scroll())
         .style(theme::subtle_scrollbar)
         .into()
 }

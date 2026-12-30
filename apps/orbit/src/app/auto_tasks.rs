@@ -741,9 +741,9 @@ impl Split {
 
 fn view_step<'a>(step: Step, tokens: ThemeTokens) -> Element<'a, Message> {
     let color = state_color(step.state, &tokens);
-    let title = match step.state {
-        SubtaskState::Pending | SubtaskState::Skipped => tokens.text_muted,
-        _ => tokens.text_primary,
+    let (title, label) = match step.state {
+        SubtaskState::Pending | SubtaskState::Skipped => (tokens.text_muted, tokens.text_muted),
+        _ => (tokens.text_primary, color),
     };
     let small = |content: String, color: Color| {
         text(content)
@@ -761,7 +761,7 @@ fn view_step<'a>(step: Step, tokens: ThemeTokens) -> Element<'a, Message> {
         container(small(step.model, tokens.text_secondary))
             .width(Length::Fixed(130.0))
             .clip(true),
-        container(small(state_label(step.state).to_string(), color))
+        container(small(state_label(step.state).to_string(), label))
             .width(Length::Fixed(90.0))
             .clip(true),
         container(small(
