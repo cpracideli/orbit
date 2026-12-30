@@ -4,7 +4,7 @@
 //! quando o usuario confirma (Ctrl+Enter), numa unica escrita. O rascunho de cada sessao
 //! (painel) vive em memoria e sobrevive a Esc, troca de aba e reabertura.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use iced::widget::text_editor;
@@ -19,6 +19,8 @@ pub struct ComposerState {
     pub content: text_editor::Content,
     history: crate::text_undo::History,
     drafts: HashMap<SessionId, String>,
+    /// Sessions with a prompt not written yet. Until then it is on disk as their draft.
+    held: HashSet<SessionId>,
     /// Arquivos do workspace (caminhos relativos com `/`), coletados ao abrir.
     files: Vec<String>,
     suggestions: Vec<String>,
@@ -61,6 +63,7 @@ impl ComposerState {
             content: text_editor::Content::new(),
             history: Default::default(),
             drafts: HashMap::new(),
+            held: HashSet::new(),
             files: Vec::new(),
             suggestions: Vec::new(),
             active: 0,
@@ -216,7 +219,10 @@ impl ComposerState {
             .drafts
             .get(&session)
             .cloned()
-            .or_else(|| self.read_draft(session))
+            .or_else(|| {
+                // A held prompt is on its way: it is not shown as a new one.
+                (!self.held.contains(&session)).then(|| self.read_draft(session))?
+            })
             .unwrap_or_default();
         self.content = text_editor::Content::with_text(&draft);
         self.history.clear();
@@ -262,7 +268,6 @@ impl ComposerState {
         }
     }
 
-    #[cfg(test)]
     /// Rascunho atual de `session` (o texto vivo, se estiver aberta).
     pub fn draft(&self, session: SessionId) -> String {
         if self.is_open_for(session) {
@@ -274,6 +279,7 @@ impl ComposerState {
     /// Descarta o rascunho de uma sessao encerrada.
     pub fn forget(&mut self, session: SessionId) {
         self.local_runs.remove(&session);
+        self.held.remove(&session);
         self.drafts.remove(&session);
         self.write_draft(session, "");
         if self.open == Some(session) {
@@ -294,6 +300,37 @@ impl ComposerState {
         self.clear_draft(session);
         self.open = None;
         Some((session, submission_bytes(&text, mode)))
+    }
+
+    /// Keeps on disk a prompt that was submitted and not written yet, unless there is a draft.
+    pub fn hold(&mut self, session: SessionId, text: &str) {
+        if self.held.insert(session) && self.draft(session).is_empty() {
+            self.write_draft(session, text);
+        }
+    }
+
+    /// The held prompts of `session` were written or restored.
+    pub fn release(&mut self, session: SessionId) {
+        if self.held.remove(&session) {
+            let typed = self.draft(session);
+            self.write_draft(session, &typed);
+        }
+    }
+
+    /// Brings back a prompt that was not written, before what was typed since.
+    pub fn restore(&mut self, session: SessionId, text: &str) {
+        let typed = self.draft(session);
+        let text = if typed.is_empty() {
+            text.to_string()
+        } else {
+            format!("{text}\n\n{typed}")
+        };
+        self.write_draft(session, &text);
+        if self.is_open_for(session) {
+            self.content = text_editor::Content::with_text(&text);
+            self.history.clear();
+        }
+        self.drafts.insert(session, text);
     }
 
     fn clear_draft(&mut self, session: SessionId) {

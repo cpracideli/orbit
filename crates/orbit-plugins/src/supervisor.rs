@@ -220,7 +220,7 @@ impl Supervisor {
     }
 
     /// The content hash the running process of `id` was started from.
-    pub(crate) fn started_hash(&self, id: &str) -> Option<&str> {
+    pub fn started_hash(&self, id: &str) -> Option<&str> {
         let active = self.slots.get(id)?.active.as_ref()?;
         Some(&active.plugin.sha256)
     }

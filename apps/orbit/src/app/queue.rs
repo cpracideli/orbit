@@ -278,6 +278,8 @@ impl OrbitApp {
                 || !self.host.contains(session);
             let outcome = if gone {
                 Outcome::Stopped
+            } else if self.prompt_hooks.holds(session) {
+                Outcome::Going
             } else {
                 self.with_agent(session, |agent| agent.outcome(&task.text, since, now))
                     .unwrap_or(Outcome::Stopped)
@@ -303,7 +305,8 @@ impl OrbitApp {
             usage: self.usage_hold(session),
             busy: !self.host.contains(session)
                 || self.pending_agent_input.contains_key(&session)
-                || self.semantic.is_preparing(session),
+                || self.semantic.is_preparing(session)
+                || self.prompt_hooks.holds(session),
             screen: &|| self.agent_screen(session),
         }))
     }

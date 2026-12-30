@@ -39,6 +39,7 @@ mod pr_notices;
 mod project_config_ui;
 mod project_icon;
 mod prompt_chips;
+mod prompt_hooks;
 mod queue;
 mod rail;
 mod remote_flow;
@@ -810,6 +811,7 @@ pub enum Message {
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
     PluginHost(crate::plugin_host::Update),
+    PromptHooks(prompt_hooks::Msg),
     PluginStatusPressed {
         plugin: String,
         command: String,
@@ -1731,6 +1733,7 @@ pub struct OrbitApp {
     plugin_host: Option<crate::plugin_host::PluginHost>,
     /// Status strip items of approved plugins.
     plugin_status: Vec<crate::plugin_host::StatusItem>,
+    prompt_hooks: prompt_hooks::PromptHooks,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
     /// Agentes cadastrados com o programa resolvido no PATH (atualizado ao reescanear).
@@ -2447,6 +2450,7 @@ impl OrbitApp {
             update_notice_gen: 0,
             plugin_host: None,
             plugin_status: Vec::new(),
+            prompt_hooks: Default::default(),
             palette,
             detected_agents: Vec::new(),
             custom_agent_paths: Vec::new(),
@@ -3265,6 +3269,7 @@ impl OrbitApp {
                 self.sync_palette_theme_preview();
             }
             Message::PluginHost(update) => return self.plugin_update(update),
+            Message::PromptHooks(msg) => return self.handle_prompt_hooks(msg),
             Message::PluginStatusPressed { plugin, command } => {
                 if let Some(host) = &self.plugin_host {
                     host.run(plugin, command);
@@ -8851,6 +8856,11 @@ impl OrbitApp {
                 self.palette.set_plugin_commands(commands);
                 Task::none()
             }
+            Update::PromptHooks(any) => {
+                self.prompt_hooks.set_active(any);
+                Task::none()
+            }
+            Update::Prompt { id, outcome } => self.prompt_hooks_done(id, outcome),
             Update::Failed { name, failure } => {
                 let name = truncate_single_line(&name, 28);
                 let message = match failure {
@@ -12085,6 +12095,10 @@ impl OrbitApp {
     }
 
     fn view_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
+        self.with_prompt_strip(tab, self.view_bare_tab_panes(tab))
+    }
+
+    fn view_bare_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
         let Some(grid_container) = self.view_pane_grid(
             tab,
             // Com o painel flutuante em foco, o teclado e dele.
@@ -20401,6 +20415,7 @@ impl OrbitApp {
             self.host.close(sid);
             self.terminals.remove(&sid);
             self.composer.forget(sid);
+            self.forget_prompt_hooks(sid);
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
             self.pending_ssh_blocks.remove(&sid);

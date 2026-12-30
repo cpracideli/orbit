@@ -54,7 +54,9 @@ impl OrbitApp {
             .agent_trackers
             .iter()
             .map(|(sid, tracker)| {
-                let state = if self.pending_agent_input.contains_key(sid) {
+                let state = if self.pending_agent_input.contains_key(sid)
+                    || self.prompt_hooks.holds(*sid)
+                {
                     if self.agent_asks_choice(*sid) {
                         TabState::Asking
                     } else {

@@ -115,7 +115,7 @@ Each event is a notification named `events.event`:
 
 ## AI hooks
 
-> Orbit does not call hooks yet: the pipeline exists in `orbit-plugins` and will be connected to prompts, tools and Flows in later releases.
+> Orbit calls `prompt.transform` and `prompt.context`. The other points are accepted in a manifest and will be connected in later releases.
 
 A hook is declared in `hooks` and needs a process and its capability:
 
@@ -145,6 +145,19 @@ Other results: `{"type":"continue"}`, `{"type":"add_context","text":"..."}`, `{"
 - **Order**: each transform receives the text left by the previous one. The first `block` ends the run.
 - **Loops**: a prompt queued by a plugin carries `origin` (`plugin`, `depth`). At depth 1, `queue_prompt` actions are ignored.
 - **Limits**: text and total added context 256 KiB each, reasons 1 KiB, 4 actions per result.
+
+### Prompt hooks
+
+`prompt.transform` and then `prompt.context` run before Orbit writes a prompt to an agent: from the composer, the queue, the agent map, Git, diff and output card actions, agent races, the local API, paired devices and session handovers. What is typed or pasted in the terminal, and the raw terminal input of the local API and of paired devices, never goes through plugins. Neither does a Flow.
+
+- `text` is everything the agent would read, including Orbit's semantic context block. If a plugin changes that block, the prompt is sent as one paste instead of two.
+- Added context goes at the end, under `[Context from plugin <id>]`. Control characters are removed from what plugins return.
+- Plugins run in the order of their ids. The time limits apply to each of the two points.
+- Meanwhile the tab shows **Preparing prompt…**. **Skip** sends the prompt as it was written and **Cancel** does not send it. Prompts of one session keep their order.
+- A blocked or cancelled prompt goes back to the prompt composer of its tab.
+- Before writing, Orbit checks again that the agent is running, has no open question and has no new text typed in it. If it cannot write, or a hook with `onFailure: "ask"` failed, the user decides.
+- For an agent that was just opened, plugins may not make the prompt larger than one command-line argument (128 KiB, or 32,767 characters on Windows).
+- A plugin approved while Orbit is open is noticed when the Command Palette opens.
 
 ## Status bar items (`contributes.statusBar`)
 

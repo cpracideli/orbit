@@ -205,6 +205,7 @@ impl OrbitApp {
             && session.custom_agent.is_none()
             && session.agent_kind.is_some_and(installed)
             && !self.semantic.is_preparing(sid)
+            && !self.prompt_hooks.holds(sid)
             && !self.orchestrator.is_active()
             && !self.flow_start_pending()
     }

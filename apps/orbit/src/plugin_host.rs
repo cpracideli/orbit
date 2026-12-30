@@ -9,6 +9,9 @@
 //! error that is shown to the user. A running plugin may send `storage.*` requests, which the
 //! supervisor checks and answers, and `events.subscribe` / `events.unsubscribe`. The events it
 //! subscribed to wait in an [`EventHub`] queue until the worker sends them.
+//!
+//! The worker also runs the `prompt.transform` and `prompt.context` hooks of a prompt that is about
+//! to be written to an agent, and answers with [`Update::Prompt`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -18,7 +21,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver};
-use orbit_plugins::manifest::{Capability, MAX_STATUS_TEXT};
+use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun};
+use orbit_plugins::manifest::{Capability, HookPoint, MAX_STATUS_TEXT};
 use orbit_plugins::rpc::{Id, Message, RpcError};
 use orbit_plugins::{
     scan, store, EventHub, EventKind, EventName, GrantStatus, GrantStore, Plugin, PluginEvent,
@@ -110,12 +114,24 @@ pub enum Failure {
 pub enum Update {
     Commands(Vec<PluginCommand>),
     Status(Vec<StatusItem>),
-    Failed { name: String, failure: Failure },
+    Failed {
+        name: String,
+        failure: Failure,
+    },
+    /// Whether an approved plugin has a prompt hook. Sent only when it changes.
+    PromptHooks(bool),
+    /// The prompt hooks of a [`PluginHost::prepare_prompt`] ended.
+    Prompt {
+        id: u64,
+        outcome: HookOutcome,
+    },
 }
 
 enum Request {
     Refresh,
     Run { plugin: String, command: String },
+    Prompt { id: u64, text: String },
+    ForgetPrompt(u64),
     Shutdown,
 }
 
@@ -162,11 +178,11 @@ impl PluginHost {
                                 Err(RecvTimeoutError::Disconnected)
                             }
                         }
-                    } else if !worker.pending.is_empty() {
+                    } else if !worker.pending.is_empty() || !worker.prompts.is_empty() {
                         incoming.recv_timeout(BUSY_TICK)
                     } else if !worker.is_idle() {
                         incoming.recv_timeout(TICK)
-                    } else if !worker.items.is_empty() {
+                    } else if !worker.items.is_empty() || worker.prompt_hooks {
                         incoming.recv_timeout(recheck)
                     } else {
                         incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -180,10 +196,12 @@ impl PluginHost {
                             checked = Instant::now();
                         }
                         Ok(Request::Run { plugin, command }) => worker.run(&plugin, &command),
+                        Ok(Request::Prompt { id, text }) => worker.prepare_prompt(id, text),
+                        Ok(Request::ForgetPrompt(id)) => worker.prompts.retain(|p| p.id != id),
                         Ok(Request::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
-                    if (!worker.items.is_empty() || !worker.is_idle())
+                    if (!worker.items.is_empty() || worker.prompt_hooks || !worker.is_idle())
                         && checked.elapsed() >= recheck
                     {
                         worker.recheck();
@@ -221,6 +239,17 @@ impl PluginHost {
     pub fn run(&self, plugin: String, command: String) {
         let _ = self.requests.send(Request::Run { plugin, command });
     }
+
+    /// Runs the prompt hooks over `text`; the answer arrives as [`Update::Prompt`] with `id`.
+    /// Returns `false` if the worker is gone and no answer will come.
+    pub fn prepare_prompt(&self, id: u64, text: String) -> bool {
+        self.requests.send(Request::Prompt { id, text }).is_ok()
+    }
+
+    /// The answer to `id` is no longer wanted.
+    pub fn forget_prompt(&self, id: u64) {
+        let _ = self.requests.send(Request::ForgetPrompt(id));
+    }
 }
 
 impl Drop for PluginHost {
@@ -236,6 +265,18 @@ struct Pending {
     plugin: String,
     name: String,
     deadline: Instant,
+}
+
+/// The prompt hooks of one prompt: every transform, then every context hook.
+struct PromptRun {
+    id: u64,
+    run: HookRun,
+    /// The plugins of the context hooks, until those start.
+    context: Option<Vec<Plugin>>,
+    /// Ids of all of its plugins.
+    plugins: Vec<String>,
+    /// What the transforms left.
+    before: HookOutcome,
 }
 
 struct StorageCall {
@@ -254,6 +295,9 @@ struct Worker {
     /// Commands waiting for the previous process of their plugin to end.
     queued: Vec<(String, String)>,
     pending: Vec<Pending>,
+    prompts: Vec<PromptRun>,
+    /// Whether an approved plugin has a prompt hook, as the UI was told.
+    prompt_hooks: bool,
     /// Bounded per-plugin storage queue drained round-robin under [`STORAGE_SLICE`].
     storage_queue: BTreeMap<String, VecDeque<StorageCall>>,
     next_id: i64,
@@ -288,6 +332,22 @@ fn approved(plugins: Vec<Plugin>, grants: &GrantStore) -> BTreeMap<String, Plugi
     found
 }
 
+/// The plugins with a prompt hook the user approved. They run in the order of their ids.
+fn with_prompt_hooks(plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) -> Vec<Plugin> {
+    plugins
+        .values()
+        .filter(|p| {
+            p.manifest.hooks.iter().any(|h| {
+                matches!(
+                    h.point,
+                    HookPoint::PromptTransform | HookPoint::PromptContext
+                )
+            }) && grants.allows(p, Capability::AiPrePrompt)
+        })
+        .cloned()
+        .collect()
+}
+
 impl Worker {
     fn new(config_dir: PathBuf, orbit: Version) -> Self {
         Self {
@@ -299,6 +359,8 @@ impl Worker {
             stopping: HashSet::new(),
             queued: Vec::new(),
             pending: Vec::new(),
+            prompts: Vec::new(),
+            prompt_hooks: false,
             storage_queue: BTreeMap::new(),
             next_id: 0,
             answer_timeout: ANSWER_TIMEOUT,
@@ -344,7 +406,15 @@ impl Worker {
     }
 
     fn reread(&mut self) -> Vec<PluginCommand> {
-        let (plugins, _) = self.load();
+        let (plugins, grants) = self.load();
+        self.stop_revoked(&plugins);
+        self.tell_prompt_hooks(!with_prompt_hooks(&plugins, &grants).is_empty());
+        self.collect_items(&plugins);
+        self.commands(&plugins)
+    }
+
+    /// Stops the processes whose plugin was removed, disabled or changed.
+    fn stop_revoked(&mut self, plugins: &BTreeMap<String, Plugin>) {
         let revoked: Vec<String> = self
             .running
             .iter()
@@ -354,8 +424,83 @@ impl Worker {
         for id in revoked {
             self.stop(&id);
         }
-        self.collect_items(&plugins);
-        self.commands(&plugins)
+    }
+
+    fn tell_prompt_hooks(&mut self, any: bool) {
+        if self.prompt_hooks != any {
+            self.prompt_hooks = any;
+            self.updates.push(Update::PromptHooks(any));
+        }
+    }
+
+    /// Reads the plugins again and starts the prompt hooks over `text`.
+    fn prepare_prompt(&mut self, id: u64, text: String) {
+        let (plugins, grants) = self.load();
+        self.stop_revoked(&plugins);
+        let hooked = with_prompt_hooks(&plugins, &grants);
+        self.tell_prompt_hooks(!hooked.is_empty());
+        let input = HookInput {
+            text,
+            ..HookInput::default()
+        };
+        self.prompts.push(PromptRun {
+            id,
+            run: HookRun::new(HookPoint::PromptTransform, input, &hooked),
+            plugins: hooked.iter().map(|p| p.manifest.id.clone()).collect(),
+            context: Some(hooked),
+            before: HookOutcome::default(),
+        });
+    }
+
+    /// Sends what the prompt hooks are due and reports the ones that ended.
+    fn advance_prompts(&mut self, now: Instant) {
+        let mut waiting = Vec::new();
+        let mut called = HashSet::new();
+        for mut prompt in std::mem::take(&mut self.prompts) {
+            called.extend(prompt.plugins.iter().cloned());
+            loop {
+                let ended = prompt
+                    .run
+                    .advance(&mut self.supervisor, &self.config_dir, now);
+                let Some(mut outcome) = ended else {
+                    waiting.push(prompt);
+                    break;
+                };
+                let mut context = std::mem::take(&mut prompt.before.context);
+                context.append(&mut outcome.context);
+                outcome.context = context;
+                outcome.ask = prompt.before.ask.take().or(outcome.ask);
+                let mut failures = std::mem::take(&mut prompt.before.failures);
+                failures.append(&mut outcome.failures);
+                outcome.failures = failures;
+                match prompt.context.take().filter(|_| outcome.block.is_none()) {
+                    Some(plugins) => {
+                        let input = HookInput {
+                            text: outcome.text.clone(),
+                            ..HookInput::default()
+                        };
+                        prompt.run = HookRun::new(HookPoint::PromptContext, input, &plugins);
+                        prompt.before = outcome;
+                    }
+                    None => {
+                        self.updates.push(Update::Prompt {
+                            id: prompt.id,
+                            outcome,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        self.prompts = waiting;
+        // The runs start processes, which are watched like the others.
+        for id in called {
+            if let Some(sha) = self.supervisor.started_hash(&id) {
+                if !self.stopping.contains(&id) {
+                    self.running.insert(id, sha.to_string());
+                }
+            }
+        }
     }
 
     fn list(&mut self, plugins: &BTreeMap<String, Plugin>) {
@@ -558,6 +703,15 @@ impl Worker {
     fn tick_with_shutdown(&mut self, now: Instant, shutdown: &AtomicBool) {
         let mut retry = Vec::new();
         for event in self.supervisor.poll() {
+            let mut answered = false;
+            for prompt in &mut self.prompts {
+                answered |= prompt
+                    .run
+                    .handle(&self.supervisor, &self.config_dir, &event, now);
+            }
+            if answered {
+                continue;
+            }
             let id = event.plugin;
             match event.kind {
                 EventKind::Message(Message::Response { id: answer, result }) => {
@@ -654,6 +808,7 @@ impl Worker {
                 }
             }
         }
+        self.advance_prompts(now);
         self.drain_storage(shutdown);
         self.deliver_events();
         while let Some(at) = self.pending.iter().position(|p| now >= p.deadline) {
@@ -856,7 +1011,7 @@ for line in sys.stdin:
     fn failure(worker: &Worker) -> Option<Failure> {
         worker.updates.iter().find_map(|u| match u {
             Update::Failed { failure, .. } => Some(failure.clone()),
-            Update::Commands(_) | Update::Status(_) => None,
+            _ => None,
         })
     }
 
@@ -1425,5 +1580,92 @@ for line in sys.stdin:
             "PluginHost::drop took too long under storage flood: {:?}",
             started_drop.elapsed()
         );
+    }
+
+    /// Appends " [t]" to a prompt and adds "note" as context; `boom` blocks, `slow` never answers.
+    const HOOKS: &str = "
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    p = m['params']
+    if 'slow' in p['text']:
+        continue
+    if 'boom' in p['text']:
+        r = {'type': 'block', 'reason': 'no boom'}
+    elif p['point'] == 'prompt.transform':
+        r = {'type': 'replace_prompt', 'text': p['text'] + ' [t]'}
+    else:
+        r = {'type': 'add_context', 'text': 'note on ' + p['text']}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
+";
+
+    fn install_hooks(on_failure: &str) -> (TempDir, Worker) {
+        let source = tempfile::tempdir().unwrap();
+        let manifest: Value = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "ai:pre_prompt"],
+            "hooks": [
+                { "point": "prompt.transform", "timeoutMs": 5000, "onFailure": on_failure },
+                { "point": "prompt.context", "timeoutMs": 5000 },
+            ],
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("main.py"), HOOKS).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        (config, worker)
+    }
+
+    fn prepared(worker: &mut Worker, id: u64, text: &str) -> HookOutcome {
+        worker.prepare_prompt(id, text.into());
+        wait(worker, |w| w.prompts.is_empty());
+        let found = worker.updates.iter().find_map(|u| match u {
+            Update::Prompt { id: i, outcome } if *i == id => Some(outcome.clone()),
+            _ => None,
+        });
+        found.expect("an outcome")
+    }
+
+    #[test]
+    fn a_prompt_goes_through_transform_then_context() {
+        let (_config, mut worker) = install_hooks("continue");
+        worker.refresh();
+        assert!(worker.updates.contains(&Update::PromptHooks(true)));
+        let out = prepared(&mut worker, 1, "go");
+        assert_eq!(out.text, "go [t]");
+        assert_eq!(
+            out.context,
+            [(ID.to_string(), "note on go [t]".to_string())]
+        );
+        assert!(!worker.is_idle(), "the process is watched");
+
+        let out = prepared(&mut worker, 2, "boom");
+        assert_eq!(out.block.unwrap().reason, "no boom");
+    }
+
+    #[test]
+    fn a_hook_that_does_not_answer_follows_on_failure() {
+        for (on_failure, asks) in [("continue", false), ("ask", true)] {
+            let (_config, mut worker) = install_hooks(on_failure);
+            let out = prepared(&mut worker, 1, "slow");
+            assert_eq!(out.text, "slow");
+            assert_eq!(out.ask.is_some(), asks);
+            assert_eq!(out.failures.len(), 2);
+        }
+    }
+
+    #[test]
+    fn disabled_plugins_have_no_prompt_hooks() {
+        let (config, mut worker) = install_hooks("ask");
+        worker.refresh();
+        store::disable(config.path(), ID).unwrap();
+        let out = prepared(&mut worker, 1, "go");
+        assert_eq!((out.text.as_str(), out.ask), ("go", None));
+        assert!(worker.updates.contains(&Update::PromptHooks(false)));
+        assert!(worker.is_idle());
     }
 }
