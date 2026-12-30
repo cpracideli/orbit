@@ -3,7 +3,7 @@
 
 use orbit_core::remote::flow_errors;
 use orbit_core::FlowBudget;
-use orbit_host::flow_runner::RunLimits;
+use orbit_host::flow_runner::{FlowHooks, RunLimits};
 use orbit_host::remote::FlowStartRequest;
 
 use super::*;
@@ -93,6 +93,25 @@ fn flow_workspace<'a>(
 }
 
 impl OrbitApp {
+    /// The plugins that see the steps of a Flow about to start, on this computer or from a device.
+    /// Reads one small file; nothing starts when no approval on disk includes `flow:hooks`.
+    pub(super) fn flow_hooks(&mut self, safe_mode: bool) -> Option<Arc<dyn FlowHooks>> {
+        let approved = |config_dir: &std::path::Path| {
+            orbit_plugins::store::load_grants(config_dir)
+                .is_ok_and(|grants| grants.any_with(orbit_plugins::Capability::FlowHooks))
+        };
+        if safe_mode || !approved(self.storage.config_dir()) {
+            return None;
+        }
+        match &self.plugin_host {
+            Some(host) if !host.has_flow_hooks() => host.refresh(),
+            Some(_) => {}
+            None => self.start_plugin_host(),
+        }
+        let host = self.plugin_host.as_ref()?;
+        Some(Arc::new(host.flow_hooks()))
+    }
+
     pub(super) fn remote_flow_start(
         &mut self,
         request: &FlowStartRequest,
@@ -256,5 +275,88 @@ mod tests {
         assert_eq!(squad.budget, cfg.limits.budget);
         assert_eq!(squad.budget.max_cost_micros, Some(5));
         assert_eq!(squad.budget.max_nodes, Some(2));
+    }
+
+    /// Adds a note to every prompt and rewrites every summary.
+    const HOOKS: &str = r#"
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m['params']['point'] == 'flow.node.before':
+        r = {'type': 'add_context', 'text': 'note'}
+    else:
+        r = {'type': 'replace_prompt', 'text': 'seen'}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
+"#;
+
+    fn install_hooks(config: &std::path::Path) {
+        let orbit = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let manifest = serde_json::json!({
+            "schemaVersion": 1, "id": "dev.f", "name": "F", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "flow:hooks"],
+            "hooks": [{ "point": "flow.node.before", "timeoutMs": 10_000 },
+                      { "point": "flow.node.after", "timeoutMs": 10_000 }],
+        });
+        std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(source.path().join("main.py"), HOOKS).unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &orbit).unwrap();
+        orbit_plugins::store::install(config, source.path(), &inspected, &orbit).unwrap();
+    }
+
+    #[test]
+    fn a_flow_gets_hooks_only_with_an_approved_plugin_outside_safe_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _startup) =
+            OrbitApp::with_storage(OrbitStorage::new(dir.path().to_path_buf()));
+        assert!(app.flow_hooks(false).is_none());
+        assert!(
+            app.plugin_host.is_none(),
+            "nothing starts without approvals"
+        );
+
+        // The worker already read the folder when the plugin arrives.
+        std::fs::create_dir_all(dir.path().join("plugins")).unwrap();
+        app.start_plugin_host();
+        install_hooks(dir.path());
+        assert!(app.flow_hooks(true).is_none());
+        let hooks = app.flow_hooks(false).expect("hooks");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let before = hooks.before("go", &cancel).expect("a reply");
+        assert_eq!(before.text, None);
+        assert_eq!(before.context, [("dev.f".to_string(), "note".to_string())]);
+        let after = hooks.after("done", &cancel).expect("a reply");
+        assert_eq!(after.text.as_deref(), Some("seen"));
+
+        orbit_plugins::store::disable(dir.path(), "dev.f").unwrap();
+        assert!(app.flow_hooks(false).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_flow_started_by_the_app_runs_its_steps_through_the_plugins() {
+        for remote in [None, Some(RemoteRun::default())] {
+            let dir = tempfile::tempdir().unwrap();
+            install_hooks(dir.path());
+            let (mut app, _startup) =
+                OrbitApp::with_storage(OrbitStorage::new(dir.path().to_path_buf()));
+            let bin = dir.path().join("claude");
+            std::fs::write(&bin, "#!/bin/sh\nexit 1\n").unwrap();
+            app.detected_agents =
+                vec![orbit_core::DetectedAgent::new(AgentKind::Claude, Some(bin))];
+            let target = RunTarget {
+                cwd: dir.path().to_path_buf(),
+                workspace_name: String::new(),
+                vaults: Default::default(),
+                session_env: Vec::new(),
+                auto: None,
+            };
+            assert!(app.start_orchestrator_run_with("t".into(), None, target, None, remote));
+            let cfg = app.orchestrator.cfg.as_ref().expect("a run");
+            assert!(cfg.flow_hooks.is_some(), "remote: {}", remote.is_some());
+            app.orchestrator.stop();
+        }
     }
 }
