@@ -126,8 +126,7 @@ struct TreeDrag<'a, Message> {
     on_outcome: Box<dyn Fn(Outcome) -> Message + 'a>,
 }
 
-/// `list` ends with one element for each of `rows`. The first element inside each one is what
-/// can be dragged; the rest of the line, like its buttons, is not.
+/// `list` ends with one element for each of `rows`.
 pub fn tree_drag<'a, Message: 'a>(
     list: Column<'a, Message>,
     rows: Vec<Row>,
@@ -469,12 +468,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TreeDrag<'_, Message> {
                     .position_over(*viewport)
                     .filter(|_| *button == mouse::Button::Left && matches!(phase, Phase::Idle));
                 if let Some(at) = at {
-                    let item = self.row_at(layout, at).ok().filter(|row| {
-                        let line = self.lines(layout)[*row];
-                        let entry = line.children().next().map(|entry| entry.bounds());
-                        self.rows[*row].kind != Kind::Vault
-                            && entry.is_some_and(|entry| entry.contains(at))
-                    });
+                    let item = self
+                        .row_at(layout, at)
+                        .ok()
+                        .filter(|row| self.rows[*row].kind != Kind::Vault);
                     if let Some(row) = item {
                         *phase = Phase::Pressed {
                             item: self.rows[row].clone(),
@@ -541,6 +538,10 @@ impl<Message> Widget<Message, Theme, Renderer> for TreeDrag<'_, Message> {
                 self.on_redraw(phase, *now, layout, cursor, viewport, shell);
             }
             _ => {}
+        }
+        if matches!(phase, Phase::Dragging { .. } | Phase::Dropped) {
+            // No hover, buttons or tooltips of the rows on the way.
+            inner = mouse::Cursor::Unavailable;
         }
         let status = self.content.as_widget_mut().on_event(
             &mut tree.children[0],

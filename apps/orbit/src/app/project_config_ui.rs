@@ -13,6 +13,7 @@ use orbit_core::vault_links::{
 };
 use orbit_core::{AzureDevOpsConfig, VaultApproval, VaultScope, Workspace};
 
+use super::notes_names::ROW_STATE_WIDTH;
 use super::{Message, OrbitApp, WorkspaceLinks};
 use crate::git_panel::run_blocking;
 use crate::i18n::from_english;
@@ -348,27 +349,34 @@ impl OrbitApp {
         Some(line.wrap().into())
     }
 
-    /// Link state of one row of the notes tree, as an icon, and its actions while the pointer is
-    /// over the row. The names stay readable because nothing else is written here.
+    /// Whether a row of the notes tree draws a link state icon.
+    pub(super) fn vault_row_has_state(&self, path: &Path, is_dir: bool) -> bool {
+        link_at(&self.config.vaults, path, is_dir).is_some_and(|link| {
+            self.active_workspace().is_some()
+                && RowLink::of(&self.vault_state.states, &link) != RowLink::None
+        })
+    }
+
+    /// Link state of one row of the notes tree, as a small icon, and its actions while the
+    /// pointer is over the row. Nothing is written here, so the names stay readable.
     pub(super) fn view_vault_row_link(
         &self,
         path: &Path,
         is_dir: bool,
         in_git: bool,
         hovered: bool,
-    ) -> Option<Element<'_, Message>> {
-        let link = link_at(&self.config.vaults, path, is_dir)?;
+    ) -> RowLinkView<'_> {
+        let mut view = RowLinkView::default();
+        let Some(link) = link_at(&self.config.vaults, path, is_dir) else {
+            return view;
+        };
         let tokens = self.active_tokens;
         let state = RowLink::of(&self.vault_state.states, &link);
-        if state == RowLink::None && !hovered {
-            return None;
-        }
         let tip = |label: &'static str| {
             container(text(label).size(11))
                 .padding([4, 8])
                 .style(theme::tooltip_box)
         };
-        let mut line = row![].align_y(Alignment::Center);
         if let Some(label) = state.label() {
             let (icon, color) = match state {
                 RowLink::Linked { .. } => (Icon::Link, tokens.accent),
@@ -377,21 +385,31 @@ impl OrbitApp {
                 }
                 RowLink::Included { .. } | RowLink::None => (Icon::Link, tokens.text_muted),
             };
-            line = line.push(
+            view.state = Some(
                 tooltip(
-                    container(icons::icon(icon, 11.0, color)).padding([4, 5]),
+                    container(icons::icon(icon, 11.0, color))
+                        .width(Length::Fixed(ROW_STATE_WIDTH))
+                        .center_x(Length::Fixed(ROW_STATE_WIDTH))
+                        .padding([4, 0]),
                     tip(label),
                     tooltip::Position::Bottom,
                 )
-                .gap(4),
+                .gap(4)
+                .into(),
             );
         }
-        if hovered {
-            for action in state.actions(link, path, in_git) {
+        let actions = if hovered {
+            state.actions(link, path, in_git)
+        } else {
+            Vec::new()
+        };
+        if !actions.is_empty() {
+            let mut line = row![].align_y(Alignment::Center);
+            for action in actions {
                 line = line.push(
                     tooltip(
                         button(icons::icon(action.icon, 12.0, tokens.text_secondary))
-                            .padding([4, 5])
+                            .padding([3, 5])
                             .style(theme::icon_ghost_button)
                             .on_press(Message::VaultLink(action.run)),
                         tip(action.label),
@@ -400,9 +418,19 @@ impl OrbitApp {
                     .gap(4),
                 );
             }
+            view.actions = Some(container(line).style(theme::tooltip_box).into());
         }
-        Some(line.into())
+        view
     }
+}
+
+/// What the link of a row of the notes tree draws.
+#[derive(Default)]
+pub(super) struct RowLinkView<'a> {
+    /// Compact indicator that stays in the row.
+    pub state: Option<Element<'a, Message>>,
+    /// Buttons that float over the row under the pointer.
+    pub actions: Option<Element<'a, Message>>,
 }
 
 /// How one item of the notes tree is linked to the project.
