@@ -83,6 +83,8 @@ impl Splits {
 
 struct Split {
     text: String,
+    /// Digitado no terminal do agente, e não no compositor.
+    typed: bool,
     /// `None` enquanto o Flow ainda não começou.
     run_id: Option<String>,
     folded: bool,
@@ -202,6 +204,7 @@ impl OrbitApp {
             && session.kind == SessionKind::Agent
             && session.custom_agent.is_none()
             && session.agent_kind.is_some_and(installed)
+            && !self.semantic.is_preparing(sid)
             && !self.orchestrator.is_active()
             && !self.flow_start_pending()
     }
@@ -229,7 +232,7 @@ impl OrbitApp {
         if self.start_split(sid, &text) {
             return Some(Task::none());
         }
-        Some(self.submit_to_agent(sid, &text))
+        Some(self.send_message_to_agent(sid, text, semantic::Route::Paste))
     }
 
     /// Enter no terminal do Claude: o pedido que ele avisar a seguir é da pessoa.
@@ -252,10 +255,12 @@ impl OrbitApp {
         self.splits
             .returning
             .insert(sid, (text.clone(), Instant::now()));
-        if self.can_split(sid) && self.start_split(sid, &text) {
-            return;
+        if !(self.can_split(sid) && self.start_split(sid, &text)) {
+            self.splits.runs.insert(sid, Split::whole(text));
         }
-        self.splits.runs.insert(sid, Split::whole(text));
+        if let Some(split) = self.splits.runs.get_mut(&sid) {
+            split.typed = true;
+        }
     }
 
     fn start_split(&mut self, sid: SessionId, text: &str) -> bool {
@@ -448,7 +453,9 @@ impl OrbitApp {
 
     fn send_whole(&mut self, sid: SessionId) -> Task<Message> {
         match self.splits.runs.remove(&sid) {
-            Some(split) => self.submit_to_agent(sid, &split.text),
+            // O contexto semântico não alcança o que é digitado no próprio agente.
+            Some(split) if split.typed => self.submit_to_agent(sid, &split.text),
+            Some(split) => self.send_message_to_agent(sid, split.text, semantic::Route::Paste),
             None => Task::none(),
         }
     }
@@ -687,6 +694,7 @@ impl Split {
     fn new(text: String) -> Self {
         Self {
             text,
+            typed: false,
             run_id: None,
             folded: false,
             whole: false,

@@ -1,0 +1,668 @@
+//! Starts, stops and watches plugin processes.
+//!
+//! Orbit owns one [`Supervisor`] and calls [`Supervisor::poll`] regularly.
+//! Nothing starts or restarts by itself. Only [`Supervisor::start`] is slow, as
+//! it reads the whole plugin folder; keep the supervisor off the UI thread.
+//!
+//! Processes run as the user and are not sandboxed by Orbit.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{TryRecvError, TrySendError};
+use std::time::{Duration, Instant};
+
+use semver::Version;
+
+use crate::grants::{GrantStatus, GrantStore};
+use crate::process::{clean_env, Env, Incoming, Log, Running, QUEUE};
+use crate::rpc::{Message, MAX_MESSAGE_BYTES};
+use crate::safe_mode::SafeModeReason;
+use crate::scan::{reload, Plugin};
+
+/// This many crashes within [`CRASH_WINDOW`] disable a plugin.
+pub const MAX_CRASHES: usize = 3;
+pub const CRASH_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// How long a plugin may take to exit after its stdin closes.
+pub const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long to wait for the last messages of a process that already ended.
+const DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum StartError {
+    #[error("Safe Mode is on")]
+    SafeMode(SafeModeReason),
+    #[error("the plugin was disabled after crashing {MAX_CRASHES} times")]
+    Disabled,
+    #[error("the plugin is already running")]
+    AlreadyRunning,
+    /// The files on disk are no longer a valid plugin.
+    #[error("invalid plugin: {0}")]
+    Invalid(String),
+    /// Not approved, or not with the files and capabilities it has now.
+    #[error("the plugin needs approval")]
+    NeedsApproval(GrantStatus),
+    #[error("the plugin has no process")]
+    NoProcess,
+    #[error("could not start the plugin: {0}")]
+    Spawn(String),
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum SendError {
+    #[error("the plugin is not running")]
+    NotRunning,
+    #[error("the plugin is not reading its messages")]
+    Busy,
+    #[error("the message is too large")]
+    TooLarge,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub plugin: String,
+    pub kind: EventKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventKind {
+    Message(Message),
+    /// Ended after [`Supervisor::stop`].
+    Stopped,
+    /// Ended without being asked to, with any exit code, or was killed for
+    /// breaking the protocol.
+    Crashed {
+        reason: String,
+        /// Whether this crash disabled the plugin.
+        disabled: bool,
+    },
+}
+
+/// Recent crashes of one plugin.
+#[derive(Default)]
+struct Crashes(VecDeque<Instant>);
+
+impl Crashes {
+    /// Records a crash and returns whether there were too many.
+    fn record(&mut self, now: Instant) -> bool {
+        self.0
+            .retain(|at| now.saturating_duration_since(*at) < CRASH_WINDOW);
+        self.0.push_back(now);
+        self.0.len() >= MAX_CRASHES
+    }
+}
+
+struct Active {
+    process: Running,
+    /// Set by `stop`: when to kill it.
+    stop_by: Option<Instant>,
+    /// Set once it ended: how, and until when to wait for its last messages.
+    ended: Option<(String, Instant)>,
+}
+
+#[derive(Default)]
+struct Slot {
+    active: Option<Active>,
+    crashes: Crashes,
+    disabled: bool,
+    log: Log,
+}
+
+/// Runs at most one process per plugin id. Dropping it kills all of them.
+pub struct Supervisor {
+    orbit: Version,
+    safe_mode: Option<SafeModeReason>,
+    env: Env,
+    stop_grace: Duration,
+    slots: HashMap<String, Slot>,
+}
+
+impl Supervisor {
+    pub fn new(orbit: Version, safe_mode: Option<SafeModeReason>) -> Self {
+        Self {
+            orbit,
+            safe_mode,
+            env: clean_env(std::env::vars_os()),
+            stop_grace: STOP_GRACE,
+            slots: HashMap::new(),
+        }
+    }
+
+    /// Starts the process of an approved plugin.
+    ///
+    /// The folder is read again and must match `grants` right now, whatever
+    /// `plugin` says. The runtime opens the files after this check, so it does
+    /// not stop a program that already runs as the user from swapping them in
+    /// between.
+    pub fn start(&mut self, plugin: &Plugin, grants: &GrantStore) -> Result<(), StartError> {
+        if let Some(reason) = self.safe_mode {
+            return Err(StartError::SafeMode(reason));
+        }
+        if let Some(slot) = self.slots.get(&plugin.manifest.id) {
+            if slot.disabled {
+                return Err(StartError::Disabled);
+            }
+            if slot.active.is_some() {
+                return Err(StartError::AlreadyRunning);
+            }
+        }
+        let current = reload(&plugin.dir, &self.orbit).map_err(StartError::Invalid)?;
+        if current.manifest.id != plugin.manifest.id {
+            return Err(StartError::Invalid("the plugin id changed".into()));
+        }
+        match grants.status(&current) {
+            GrantStatus::Approved => {}
+            status => return Err(StartError::NeedsApproval(status)),
+        }
+        let manifest = &current.manifest;
+        let process = manifest.process.as_ref().ok_or(StartError::NoProcess)?;
+        let running = Running::start(&current.dir, manifest, process, &self.env)
+            .map_err(|e| StartError::Spawn(e.to_string()))?;
+        let slot = self.slots.entry(manifest.id.clone()).or_default();
+        slot.log = running.log.clone();
+        slot.active = Some(Active {
+            process: running,
+            stop_by: None,
+            ended: None,
+        });
+        Ok(())
+    }
+
+    /// Asks a plugin to exit by closing its stdin, without waiting. `poll`
+    /// kills it after [`STOP_GRACE`] and reports [`EventKind::Stopped`].
+    pub fn stop(&mut self, id: &str) {
+        let active = self.slots.get_mut(id).and_then(|s| s.active.as_mut());
+        // A process that already ended by itself is still a crash.
+        if let Some(active) = active.filter(|a| a.stop_by.is_none() && a.ended.is_none()) {
+            active.process.close_input();
+            active.stop_by = Some(Instant::now() + self.stop_grace);
+        }
+    }
+
+    /// Queues a message without waiting for the plugin to read it.
+    pub fn send(&mut self, id: &str, message: &Message) -> Result<(), SendError> {
+        let outgoing = self
+            .slots
+            .get(id)
+            .and_then(|s| s.active.as_ref())
+            .filter(|a| a.ended.is_none())
+            .and_then(|a| a.process.outgoing())
+            .ok_or(SendError::NotRunning)?;
+        let line = message.to_line();
+        if line.len() > MAX_MESSAGE_BYTES + 1 {
+            return Err(SendError::TooLarge);
+        }
+        outgoing.try_send(line).map_err(|e| match e {
+            TrySendError::Full(_) => SendError::Busy,
+            TrySendError::Disconnected(_) => SendError::NotRunning,
+        })
+    }
+
+    /// Collects messages and finished processes. Does not wait for plugins.
+    pub fn poll(&mut self) -> Vec<Event> {
+        let now = Instant::now();
+        let mut events = Vec::new();
+        for (id, slot) in &mut self.slots {
+            let Some(active) = &mut slot.active else {
+                continue;
+            };
+            let mut emit = |kind| {
+                events.push(Event {
+                    plugin: id.clone(),
+                    kind,
+                })
+            };
+            let Some(reason) = active.poll(now, &mut emit) else {
+                continue;
+            };
+            let stopped = active.stop_by.is_some();
+            slot.active = None;
+            if stopped {
+                emit(EventKind::Stopped);
+            } else {
+                slot.disabled = slot.crashes.record(now);
+                emit(EventKind::Crashed {
+                    reason,
+                    disabled: slot.disabled,
+                });
+            }
+        }
+        events
+    }
+
+    /// Whether the plugin has a process, including one that is stopping.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.slots.get(id).is_some_and(|s| s.active.is_some())
+    }
+
+    /// Whether the plugin crashed too often. Lasts until [`Supervisor::enable`]
+    /// or until Orbit restarts.
+    pub fn is_disabled(&self, id: &str) -> bool {
+        self.slots.get(id).is_some_and(|s| s.disabled)
+    }
+
+    /// Lets a disabled plugin start again, forgetting its crashes.
+    pub fn enable(&mut self, id: &str) {
+        if let Some(slot) = self.slots.get_mut(id) {
+            slot.disabled = false;
+            slot.crashes = Crashes::default();
+        }
+    }
+
+    /// The end of what the last process of the plugin wrote to stderr.
+    pub fn log(&self, id: &str) -> String {
+        self.slots
+            .get(id)
+            .map_or_else(String::new, |s| s.log.text())
+    }
+}
+
+impl Active {
+    /// Emits the waiting messages; returns how the process ended once it did.
+    fn poll(&mut self, now: Instant, emit: &mut impl FnMut(EventKind)) -> Option<String> {
+        if self.ended.is_none() {
+            let how = match self.stop_by {
+                Some(at) if now >= at => {
+                    let _ = self.process.kill();
+                    Some("killed".to_string())
+                }
+                _ => self.process.ended(),
+            };
+            self.ended = how.map(|how| (how, now + DRAIN_GRACE));
+        }
+        // Bounded, so that a plugin that never stops writing cannot hold Orbit.
+        for _ in 0..QUEUE {
+            match self.process.incoming.try_recv() {
+                Ok(Incoming::Message(message)) => emit(EventKind::Message(message)),
+                Ok(Incoming::Invalid(reason)) => {
+                    let _ = self.process.kill();
+                    return Some(reason.to_string());
+                }
+                Err(TryRecvError::Disconnected) => {
+                    return self.ended.take().map(|(how, _)| how);
+                }
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        match &self.ended {
+            Some((how, until)) if now >= *until => Some(how.clone()),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use serde_json::{json, Value};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::rpc::Id;
+    use crate::scan::scan;
+
+    const ID: &str = "dev.example.a";
+    const ORBIT: Version = Version::new(0, 115, 0);
+    /// Answers every request with its params, until stdin closes.
+    const ECHO: &str = "
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': m['params']}), flush=True)
+";
+
+    struct Fixture {
+        config: TempDir,
+        plugin: Plugin,
+        grants: GrantStore,
+        supervisor: Supervisor,
+        events: VecDeque<Event>,
+    }
+
+    fn scan_one(config: &Path) -> Plugin {
+        let report = scan(config, &ORBIT, None);
+        assert_eq!(report.rejected, []);
+        report.plugins.into_iter().next().unwrap()
+    }
+
+    /// An approved Python plugin with this `main.py`.
+    fn fixture(code: &str) -> Fixture {
+        let config = tempfile::tempdir().unwrap();
+        let dir = config.path().join("plugins").join(ID).join("1.0.0");
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed"],
+        });
+        fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(dir.join("main.py"), code).unwrap();
+        let plugin = scan_one(config.path());
+        let mut grants = GrantStore::default();
+        grants.approve(&plugin);
+        Fixture {
+            config,
+            plugin,
+            grants,
+            supervisor: Supervisor::new(ORBIT, None),
+            events: VecDeque::new(),
+        }
+    }
+
+    impl Fixture {
+        fn start(&mut self) -> Result<(), StartError> {
+            self.supervisor.start(&self.plugin, &self.grants)
+        }
+
+        /// The next event; panics if none comes.
+        fn next(&mut self) -> EventKind {
+            let limit = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < limit {
+                self.events.extend(self.supervisor.poll());
+                if let Some(event) = self.events.pop_front() {
+                    assert_eq!(event.plugin, ID);
+                    return event.kind;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no event; stderr: {}", self.supervisor.log(ID));
+        }
+
+        fn crash(&mut self) -> (String, bool) {
+            match self.next() {
+                EventKind::Crashed { reason, disabled } => (reason, disabled),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn params(&mut self) -> Value {
+            match self.next() {
+                EventKind::Message(Message::Notification { params, .. }) => params.unwrap(),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn request(id: i64, params: Value) -> Message {
+        Message::Request {
+            id: Id::Number(id),
+            method: "echo".into(),
+            params: Some(params),
+        }
+    }
+
+    #[test]
+    fn starts_talks_and_stops() {
+        let mut f = fixture(ECHO);
+        assert_eq!(
+            f.supervisor.send(ID, &request(1, json!([]))),
+            Err(SendError::NotRunning)
+        );
+        f.start().unwrap();
+        assert_eq!(f.start(), Err(StartError::AlreadyRunning));
+        let params = json!({ "text": "two\nlines" });
+        f.supervisor.send(ID, &request(7, params.clone())).unwrap();
+        assert_eq!(
+            f.next(),
+            EventKind::Message(Message::Response {
+                id: Id::Number(7),
+                result: Ok(params)
+            })
+        );
+        let huge = json!(["x".repeat(MAX_MESSAGE_BYTES)]);
+        assert_eq!(
+            f.supervisor.send(ID, &request(8, huge)),
+            Err(SendError::TooLarge)
+        );
+        f.supervisor.stop(ID);
+        assert_eq!(f.next(), EventKind::Stopped);
+        assert!(!f.supervisor.is_running(ID));
+        // Stopping is not a crash, and the plugin can start again.
+        f.start().unwrap();
+    }
+
+    #[test]
+    fn the_process_gets_a_clean_environment() {
+        let mut f = fixture(
+            "
+import json, os, sys
+print(json.dumps({'jsonrpc': '2.0', 'method': 'env', 'params': dict(os.environ)}), flush=True)
+sys.stdin.read()
+",
+        );
+        let mut vars: Vec<_> = std::env::vars_os().collect();
+        vars.push(("ORBIT_HOOK_TOKEN".into(), "secret".into()));
+        vars.push(("VAULT_VALUE".into(), "secret".into()));
+        f.supervisor.env = clean_env(vars);
+        f.start().unwrap();
+        let env = f.params();
+        assert!(env.get("PATH").is_some());
+        assert!(!env.to_string().contains("secret"));
+        assert!(!env.as_object().unwrap().keys().any(|k| k.contains("ORBIT")));
+    }
+
+    #[test]
+    fn three_crashes_disable_the_plugin() {
+        let mut f = fixture("import sys; print('boom', file=sys.stderr); sys.exit(3)");
+        for crash in 1..=MAX_CRASHES {
+            f.start().unwrap();
+            let (reason, disabled) = f.crash();
+            assert!(reason.contains('3'), "{reason}");
+            assert_eq!(disabled, crash == MAX_CRASHES);
+        }
+        assert!(f.supervisor.is_disabled(ID));
+        assert_eq!(f.start(), Err(StartError::Disabled));
+        f.supervisor.enable(ID);
+        f.start().unwrap();
+        assert!(!f.crash().1);
+    }
+
+    #[test]
+    fn old_crashes_are_forgotten() {
+        let start = Instant::now();
+        let mut crashes = Crashes::default();
+        assert!(!crashes.record(start));
+        assert!(!crashes.record(start + Duration::from_secs(1)));
+        assert!(!crashes.record(start + CRASH_WINDOW));
+        assert!(crashes.record(start + CRASH_WINDOW));
+    }
+
+    #[test]
+    fn the_last_messages_come_before_the_crash() {
+        let mut f = fixture("print('{\"jsonrpc\":\"2.0\",\"method\":\"bye\",\"params\":[]}')");
+        f.start().unwrap();
+        assert_eq!(f.params(), json!([]));
+        // Leaving with code 0 without being asked to is still a crash.
+        f.crash();
+    }
+
+    #[test]
+    fn breaking_the_protocol_is_a_crash() {
+        for (code, expected) in [
+            (
+                "print('hello', flush=True)",
+                "a message is not a JSON object",
+            ),
+            (
+                "sys.stdout.write('x' * (1024 * 1024 + 1)); sys.stdout.flush()",
+                "a message is too large",
+            ),
+        ] {
+            let mut f = fixture(&format!("import sys\n{code}\nsys.stdin.read()"));
+            f.start().unwrap();
+            assert_eq!(f.crash().0, expected);
+            assert!(!f.supervisor.is_running(ID));
+        }
+    }
+
+    #[test]
+    fn a_hanging_plugin_never_blocks() {
+        let mut f = fixture("import time\nwhile True: time.sleep(60)");
+        f.supervisor.stop_grace = Duration::from_millis(100);
+        f.start().unwrap();
+        let big = request(1, json!(["x".repeat(MAX_MESSAGE_BYTES / 2)]));
+        let mut sent = 0;
+        while f.supervisor.send(ID, &big).is_ok() {
+            sent += 1;
+            assert!(sent <= QUEUE + 2);
+        }
+        assert_eq!(f.supervisor.send(ID, &big), Err(SendError::Busy));
+        f.supervisor.stop(ID);
+        assert_eq!(f.next(), EventKind::Stopped);
+    }
+
+    #[test]
+    fn safe_mode_starts_nothing() {
+        let mut f = fixture(ECHO);
+        for reason in [
+            SafeModeReason::Flag,
+            SafeModeReason::Environment,
+            SafeModeReason::Disabled,
+        ] {
+            f.supervisor = Supervisor::new(ORBIT, Some(reason));
+            assert_eq!(f.start(), Err(StartError::SafeMode(reason)));
+            assert!(!f.supervisor.is_running(ID));
+        }
+    }
+
+    #[test]
+    fn the_folder_is_checked_again_before_starting() {
+        let mut f = fixture(ECHO);
+        // Changed after the scan: `plugin` still carries the approved hash.
+        fs::write(f.plugin.dir.join("main.py"), "print('other')").unwrap();
+        assert_eq!(
+            f.start(),
+            Err(StartError::NeedsApproval(GrantStatus::ContentChanged))
+        );
+        fs::write(f.plugin.dir.join("main.py"), ECHO).unwrap();
+        f.start().unwrap();
+        f.supervisor.stop(ID);
+        assert_eq!(f.next(), EventKind::Stopped);
+
+        // The same applies to every later start, and to revoked grants.
+        fs::write(f.plugin.dir.join("extra.py"), "").unwrap();
+        assert_eq!(
+            f.start(),
+            Err(StartError::NeedsApproval(GrantStatus::ContentChanged))
+        );
+        fs::remove_file(f.plugin.dir.join("extra.py")).unwrap();
+        f.grants.revoke(ID, "1.0.0");
+        assert_eq!(
+            f.start(),
+            Err(StartError::NeedsApproval(GrantStatus::NotApproved))
+        );
+        fs::remove_file(f.plugin.dir.join("main.py")).unwrap();
+        assert_eq!(
+            f.start(),
+            Err(StartError::Invalid("main.py is missing".into()))
+        );
+        assert!(!f.supervisor.is_running(ID));
+    }
+
+    #[test]
+    fn running_does_not_change_the_approved_content() {
+        let mut f = fixture("import helper");
+        fs::write(f.plugin.dir.join("helper.py"), ECHO).unwrap();
+        f.plugin = scan_one(f.config.path());
+        f.grants.approve(&f.plugin);
+        for _ in 0..2 {
+            f.start().unwrap();
+            f.supervisor.send(ID, &request(1, json!([]))).unwrap();
+            assert!(matches!(f.next(), EventKind::Message(_)));
+            f.supervisor.stop(ID);
+            assert_eq!(f.next(), EventKind::Stopped);
+        }
+    }
+
+    #[test]
+    fn a_relative_folder_is_refused() {
+        let mut f = fixture(ECHO);
+        f.plugin.dir = Path::new("plugins").join(ID).join("1.0.0");
+        assert!(matches!(f.start(), Err(StartError::Invalid(_))));
+        f.plugin.dir = f
+            .config
+            .path()
+            .join("plugins")
+            .join(ID)
+            .join("..")
+            .join(ID)
+            .join("1.0.0");
+        assert!(matches!(f.start(), Err(StartError::Invalid(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_became_a_link_is_refused() {
+        let mut f = fixture(ECHO);
+        let moved = f.config.path().join("moved");
+        fs::rename(&f.plugin.dir, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &f.plugin.dir).unwrap();
+        assert!(matches!(f.start(), Err(StartError::Invalid(_))));
+    }
+
+    /// Whether the process is gone or only waiting to be reaped.
+    #[cfg(target_os = "linux")]
+    fn is_dead(pid: &Value) -> bool {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat.rsplit(") ").next().unwrap().starts_with(['Z', 'X']),
+            Err(_) => true,
+        }
+    }
+
+    #[cfg(windows)]
+    fn is_dead(pid: &Value) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let pid = pid.as_u64().unwrap() as u32;
+        // SAFETY: querying a process id and closing the returned handle.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle == 0 {
+                return true;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            !ok || code != STILL_ACTIVE as u32
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn descendants_die_with_the_plugin() {
+        // Wait for one line from Orbit first so the process is already in its
+        // Job Object on Windows before spawning the descendant.
+        let spawn = "
+import json, subprocess, sys
+sys.stdin.readline()
+p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])
+print(json.dumps({'jsonrpc': '2.0', 'method': 'child', 'params': [p.pid]}), flush=True)
+";
+        let wait_dead = |pid: &Value| {
+            let limit = Instant::now() + Duration::from_secs(5);
+            while !is_dead(pid) {
+                assert!(Instant::now() < limit, "{pid} is alive");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // It exits by itself, leaving the child behind.
+        let mut f = fixture(spawn);
+        f.start().unwrap();
+        f.supervisor.send(ID, &request(1, json!([]))).unwrap();
+        let pid = f.params()[0].clone();
+        f.crash();
+        wait_dead(&pid);
+
+        // Orbit quits while it is running.
+        let mut f = fixture(&format!("{spawn}sys.stdin.read()"));
+        f.start().unwrap();
+        f.supervisor.send(ID, &request(1, json!([]))).unwrap();
+        let pid = f.params()[0].clone();
+        assert!(!is_dead(&pid));
+        f.supervisor = Supervisor::new(ORBIT, None);
+        wait_dead(&pid);
+    }
+}

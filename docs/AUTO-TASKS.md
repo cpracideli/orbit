@@ -50,6 +50,8 @@ The **default model** is the reserve. It is the one chosen for the tab, or else 
 
 Its own instructions, the files the planner says it should start from, and a short summary of the tasks it depends on. It does not get the conversation of the tab nor what the other tasks did.
 
+With [semantic context](SEMANTIC-CONTEXT.md) on, the plan and each task also get the signatures of the code they mention, as in any Flow.
+
 Tasks that change code run in a worktree that starts from your files as they were when you sent the request, uncommitted changes included. Files that look like secrets and very large ones stay out. Outside a Git repository, only plans that change no files are run; the others go whole to the agent.
 
 ## Following it

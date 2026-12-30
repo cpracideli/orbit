@@ -241,7 +241,8 @@ impl OrbitApp {
             }
             let (id, text) = (next.id, next.text.clone());
             self.queue.list.start(id, session, Utc::now());
-            tasks.push(self.submit_to_agent(session, &text));
+            let route = super::semantic::Route::Paste;
+            tasks.push(self.send_message_to_agent(session, text, route));
         }
         if !tasks.is_empty() {
             self.save_queue();
@@ -300,7 +301,9 @@ impl OrbitApp {
             asking: self.approvals.pending.first_of(session).is_some()
                 || self.session_credential_prompt(session).is_some(),
             usage: self.usage_hold(session),
-            busy: !self.host.contains(session) || self.pending_agent_input.contains_key(&session),
+            busy: !self.host.contains(session)
+                || self.pending_agent_input.contains_key(&session)
+                || self.semantic.is_preparing(session),
             screen: &|| self.agent_screen(session),
         }))
     }

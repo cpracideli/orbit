@@ -44,6 +44,7 @@ mod rail;
 mod remote_flow;
 mod request_undo;
 mod self_update;
+mod semantic;
 mod send_comments;
 mod side_panels;
 mod spend;
@@ -627,6 +628,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
+            label: "Contexto semântico",
+            description: "Assinaturas, usos e erros do código no lugar de arquivos inteiros.",
+            keywords: "semantic context engine lsp codebase map diagnosticos tokens economia assinaturas simbolos",
+        },
+        E {
+            section: G,
             label: "Desfazer pedidos",
             description: "Cópia dos arquivos antes de cada pedido a um agente.",
             keywords: "desfazer undo voltar pedido copia backup checkpoint arquivos",
@@ -1055,6 +1062,8 @@ pub enum Message {
     Spend(spend::Msg),
     /// Context card, clean continuation and compaction.
     ContextGuard(context_guard::Msg),
+    /// Signatures, references and compiler errors in place of whole files.
+    Semantic(semantic::Msg),
     PrNotices(pr_notices::Msg),
     SetNotifyPrChecks(bool),
     /// Botão do microfone pressionado (ou clicado) na aba de agente ativa.
@@ -1654,6 +1663,7 @@ pub struct OrbitApp {
     usage_polling: bool,
     /// Context levels already pointed out and the card on screen.
     context_guard: context_guard::ContextGuard,
+    semantic: semantic::Semantic,
     session_titles: HashMap<SessionId, String>,
     /// Primeiro pedido de cada aba de agente, nome dela enquanto a CLI não dá um título.
     agent_topics: HashMap<SessionId, String>,
@@ -2382,6 +2392,7 @@ impl OrbitApp {
             agent_launched_at: HashMap::new(),
             usage_polling: false,
             context_guard: Default::default(),
+            semantic: Default::default(),
             session_titles: HashMap::new(),
             agent_topics: HashMap::new(),
             title_settle: Default::default(),
@@ -4438,6 +4449,7 @@ impl OrbitApp {
             Message::Activity(msg) => return self.handle_activity(msg),
             Message::Spend(msg) => self.handle_spend(msg),
             Message::ContextGuard(msg) => return self.handle_context_guard(msg),
+            Message::Semantic(msg) => return self.handle_semantic(msg),
             Message::PrNotices(msg) => return self.handle_pr_notices(msg),
             Message::SetNotifyPrChecks(on) => self.set_notify_pr_checks(on),
             Message::CostsSettings(msg) => {
@@ -6060,7 +6072,7 @@ impl OrbitApp {
                     return task;
                 }
                 let submission = if agent {
-                    match self.composer.take_agent_submission(mode) {
+                    match self.composer.take_agent_submission() {
                         Some(crate::composer::AgentSubmission::Local(session_id, id, command)) => {
                             // O compositor segue aberto e com foco para a proxima mensagem.
                             return Task::batch([
@@ -6068,8 +6080,11 @@ impl OrbitApp {
                                 focus_code_editor(),
                             ]);
                         }
-                        Some(crate::composer::AgentSubmission::Pty(session_id, payload)) => {
-                            Some((session_id, payload))
+                        Some(crate::composer::AgentSubmission::Message(session_id, text)) => {
+                            let route = semantic::Route::Composer;
+                            let sent = self.send_message_to_agent(session_id, text, route);
+                            self.sync_terminal_focus();
+                            return sent;
                         }
                         None => None,
                     }
@@ -6077,16 +6092,7 @@ impl OrbitApp {
                     self.composer.take_submission(mode)
                 };
                 if let Some((session_id, payload)) = submission {
-                    self.note_user_input_for_ssh_blocks(session_id, &payload);
-                    if let Some(term) = self.terminals.get_mut(&session_id) {
-                        term.scroll_to_bottom();
-                        term.clear_selection();
-                        term.acknowledge_credential_prompt();
-                    }
-                    if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
-                        tracker.on_user_input();
-                    }
-                    self.write_to_pty(session_id, &payload);
+                    self.type_submission(session_id, &payload);
                     self.sync_terminal_focus();
                 }
             }
@@ -10160,16 +10166,28 @@ impl OrbitApp {
                 current == last,
                 now,
             );
-            let mut columns = row![
-                self.view_flow_runs(panel, current, now),
-                vertical_rule(1).style(theme::hairline_rule),
-                self.view_flow_center(panel, steps, &tree, current == last, now, comma),
-            ]
-            .height(Length::Fill);
             let detail = panel
                 .selected
                 .as_deref()
                 .and_then(|id| trace_flow::find_step(steps, id).map(|s| (id, s)));
+            // Without the list, empty widgets hold its slots so the graph keeps its pan and zoom.
+            let mut columns = if flow_runs_fit(self.window_size.width, detail.is_some()) {
+                row![
+                    self.view_flow_runs(panel, current, now),
+                    vertical_rule(1).style(theme::hairline_rule),
+                ]
+            } else {
+                row![Space::new(0, 0), Space::new(0, 0)]
+            }
+            .height(Length::Fill);
+            columns = columns.push(self.view_flow_center(
+                panel,
+                steps,
+                &tree,
+                current == last,
+                now,
+                comma,
+            ));
             if let Some((id, step)) = detail {
                 columns = columns
                     .push(vertical_rule(1).style(theme::hairline_rule))
@@ -10183,7 +10201,7 @@ impl OrbitApp {
                             Message::AgentRunSelect,
                             Message::AgentRunToggleGroup,
                         ))
-                        .width(Length::Fixed(320.0))
+                        .width(Length::Fixed(FLOW_DETAIL_WIDTH))
                         .height(Length::Fill),
                     );
             }
@@ -10337,7 +10355,7 @@ impl OrbitApp {
         }
         container(col)
             .padding(12)
-            .width(Length::Fixed(260.0))
+            .width(Length::Fixed(FLOW_RUNS_WIDTH))
             .height(Length::Fill)
             .into()
     }
@@ -10382,7 +10400,8 @@ impl OrbitApp {
                     run_badge(trace_flow::run_state(steps, live), tokens),
                     ui_text(run_meta(tree, now, comma), tokens)
                         .size(type_scale::META)
-                        .color(tokens.text_muted),
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -15415,6 +15434,7 @@ impl OrbitApp {
                 ),
                 costs_panel::view_settings(&self.costs, &self.config.usage, tokens)
                     .map(Message::CostsSettings),
+                self.view_semantic_settings(narrow, density),
                 settings_ui::anchor(tr("Desfazer pedidos"), self.view_request_undo_settings()),
                 settings_ui::anchor(tr("Worktrees novas"), self.view_worktree_settings()),
                 settings_ui::anchor(tr("Variáveis de ambiente"), self.view_env_settings()),
@@ -21057,6 +21077,20 @@ impl OrbitApp {
         }
     }
 
+    /// Types what the composer sent.
+    fn type_submission(&mut self, session_id: SessionId, payload: &[u8]) {
+        self.note_user_input_for_ssh_blocks(session_id, payload);
+        if let Some(term) = self.terminals.get_mut(&session_id) {
+            term.scroll_to_bottom();
+            term.clear_selection();
+            term.acknowledge_credential_prompt();
+        }
+        if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+            tracker.on_user_input();
+        }
+        self.write_to_pty(session_id, payload);
+    }
+
     fn note_user_input_for_ssh_blocks(&mut self, session_id: SessionId, bytes: &[u8]) {
         let cred_active = self.session_credential_prompt(session_id).is_some();
         let cancel = self
@@ -23604,6 +23638,7 @@ impl OrbitApp {
                 cfg = cfg.with_vault_context(vault_context, vaults);
             }
             cfg.worktree_setup = self.worktree_setup_for(&cfg.cwd);
+            cfg.semantic = self.semantic_setup();
             if let Some(run) = remote {
                 run.lock_down(&mut cfg);
             }
@@ -25709,6 +25744,23 @@ fn listen_tab_rename_events(
 /// Vírgula decimal nas durações quando a interface está em português.
 fn decimal_comma() -> bool {
     crate::i18n::language() == crate::i18n::Language::Portuguese
+}
+
+/// Width of the request list in the run flow.
+const FLOW_RUNS_WIDTH: f32 = 260.0;
+/// Width of the step details in the run flow.
+const FLOW_DETAIL_WIDTH: f32 = 320.0;
+/// Least width that keeps the title, the view switch and the graph usable.
+const FLOW_CENTER_MIN_WIDTH: f32 = 420.0;
+/// Space the dialog leaves at the sides of the window.
+const FLOW_DIALOG_MARGIN: f32 = 50.0;
+
+/// Whether the run flow has room for the request list. With the details open in a narrow
+/// window the list gives its place to the graph, and comes back when the details close.
+fn flow_runs_fit(window_width: f32, detail_open: bool) -> bool {
+    !detail_open
+        || window_width - FLOW_DIALOG_MARGIN - FLOW_RUNS_WIDTH - FLOW_DETAIL_WIDTH
+            >= FLOW_CENTER_MIN_WIDTH
 }
 
 /// Selo do estado de um pedido: Rodando, Concluído, Erro, Interrompido.
@@ -28360,6 +28412,8 @@ mod tests {
             "Acesso de outros programas",
             "Claude Code",
             "Claude Desktop",
+            "Semantic Context Engine (LSP + Codebase Map)",
+            "Injetar diagnósticos do LSP automaticamente",
         ];
         let indexed: Vec<&str> = super::SETTINGS_INDEX.iter().map(|e| e.label).collect();
         for row in &rows {
@@ -28845,5 +28899,18 @@ mod tests {
         assert_eq!(detect_git_branch_in_dir(&plain), None);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod flow_layout_tests {
+    use super::flow_runs_fit;
+
+    #[test]
+    fn request_list_yields_to_the_graph_only_in_narrow_windows_with_details() {
+        assert!(flow_runs_fit(840.0, false));
+        assert!(!flow_runs_fit(840.0, true));
+        assert!(!flow_runs_fit(900.0, true));
+        assert!(flow_runs_fit(1280.0, true));
     }
 }

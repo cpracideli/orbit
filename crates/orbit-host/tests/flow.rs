@@ -17,7 +17,7 @@ use orbit_core::{
 use orbit_core::{FlowBudget, SquadPolicy};
 use orbit_host::flow_node::{node_details, node_diff};
 use orbit_host::flow_process::OnLine;
-use orbit_host::flow_runner::{FlowRunner, Phase, RunnerConfig};
+use orbit_host::flow_runner::{FlowRunner, Phase, RunnerConfig, SemanticSetup};
 use orbit_host::flow_worktree::{prepare, NodeError, NodeRequest, NodeWorkspace};
 
 /// Temporary folder with a repository in `repo`, removed at the end.
@@ -101,6 +101,7 @@ impl Lab {
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
             limits: Default::default(),
+            semantic: None,
         };
         flow.start(setup(cfg), "task".into(), Vec::new());
         flow
@@ -218,6 +219,46 @@ fn single_dependency_starts_from_its_commit_and_receives_its_outcome() {
     let mut reopened = FlowRunner::new(lab.base.join("other"));
     reopened.open_record(&record, Instant::now());
     assert_eq!(outcome(&reopened, "1").summary, "added one");
+}
+
+#[test]
+fn the_semantic_context_reaches_the_prompt_of_a_step() {
+    let lab = Lab::new();
+    let body = "    // a long line about what happens in here\n".repeat(120);
+    let code = format!("pub fn load_orders(path: &str) -> usize {{\n{body}    path.len()\n}}\n");
+    lab.write("orders.rs", &code);
+    lab.git(&["add", "."]);
+    lab.git(&["commit", "-qm", "orders"]);
+    let plan = serde_json::json!({ "subtasks": [{
+        "id": "1", "title": "Step 1", "prompt": "Fix load_orders in @orders.rs",
+        "tier": "light", "changes_code": false,
+    }]})
+    .to_string();
+    let script = r#"printf '%s' "$ORBIT_SUBTASK_PROMPT" > ../prompt; echo ran"#;
+    let prompt = || std::fs::read_to_string(lab.base.join("prompt")).unwrap();
+
+    let mut off = lab.start(&plan, script);
+    finish(&mut off);
+    assert!(prompt().starts_with("Fix load_orders in @orders.rs\n\nEnd your answer"));
+
+    let mut on = lab.start_with(&plan, script, |mut cfg| {
+        cfg.semantic = Some(SemanticSetup {
+            engine: Default::default(),
+            diagnostics: true,
+        });
+        cfg
+    });
+    finish(&mut on);
+    let text = prompt();
+    assert!(text.starts_with("Fix load_orders in orders.rs\n\n<semantic_context>"));
+    assert!(text.contains("1-123 pub fn load_orders(path: &str) -> usize"));
+    assert!(
+        text.contains("</semantic_context>\n\nEnd your answer"),
+        "{text}"
+    );
+    let output = &run_of(&on, "1").output_tail;
+    assert!(output.contains("Semantic context: orders.rs sent as signatures"));
+    assert!(output.contains("ran"));
 }
 
 #[test]

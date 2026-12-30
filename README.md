@@ -116,6 +116,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Know who needs you**: agent tabs are named after the conversation, finished agents are listed apart from the ones waiting for you, and `Ctrl+Shift+J` jumps to the next one waiting. The sidebar counts the agents of each project.
 - **The same task in several agents**: send one task to 2 to 5 agents, each in its own worktree, compare the results and bring one into your project. See [docs/SAME-TASK.md](docs/SAME-TASK.md).
 - **Orbit map** (`Ctrl+Shift+Y`): the agents of every open project in one tab, as a map and as cards to answer requests, follow each one and send a new request. See [docs/AGENT-MAP.md](docs/AGENT-MAP.md).
+- **Your map, your agents**: choose a ball, a planet or the provider picture for agents, give each project its own planet, and replace the mark of an agent with a picture of yours (**Customize** on the map, or Settings > Appearance).
 - **Past conversations**: search the Claude Code, Codex, Antigravity, GitHub Copilot and Qwen Code conversations on this computer and resume one in a tab, also from your phone. See [docs/CONVERSATIONS.md](docs/CONVERSATIONS.md).
 - **Skills and agents**: one screen with the skills, subagents, commands and instructions that Claude Code, Codex and Antigravity read from your project and home folder, to create, edit and trash them, also from your phone. MCP servers and hooks are view only. See [docs/LIBRARY.md](docs/LIBRARY.md).
 - **Ready-to-run worktrees**: a new worktree gets your local files (`.env` and friends) and runs the setup command you choose for the project. One screen shows the pull request and checks of each worktree and cleans it up, and Orbit tells you when the checks finish. See [docs/WORKTREES.md](docs/WORKTREES.md).
@@ -193,6 +194,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - Workspaces, tabs, splits, open files, and block history persist across restarts with progressive startup: the window opens immediately while terminals restore one by one starting with the active tab, and agent detection, Git, notes, Orchestrator history, icons, and snippets load in the background (`ORBIT_STARTUP_TRACE=1` prints phase timings). The Welcome screen lists recent workspaces.
 - Frameless window with a custom title bar and integrated tabs; each tab shows a kind icon and the folder, with the shell dimmed beside it (bash prompt titles such as `user@host:~/dir` become the folder); the focused split pane gets an accent ring; optional vertical tab bar (Settings > Appearance).
 - Resizable side panels: drag the border of the left sidebar, the Context panel, the live agent flow or the Flow inspector; double-click it to restore the default width. Widths are kept in `state.json`.
+- Hide projects you are not using (crossed-out eye, right-click menu or **Hide current project**): everything stays, and they wait in a closed **Hidden** section at the end of the sidebar. See [docs/HIDDEN-PROJECTS.md](docs/HIDDEN-PROJECTS.md).
 - Floating panel: the palette command makes the active terminal tab float over the layout.
 - Reopen a closed tab or pane with `Ctrl+Shift+T` (or the palette, "Reopen closed tab"): up to 20 per workspace; shells come back in the same folder with the previous screen and blocks, agent tabs resume the same conversation, panes return as a split of their tab.
 - Close terminals and agents from the Sessions sidebar: hover shows a close button, middle-click closes, right-click opens a menu; running commands or agents ask for confirmation first.
@@ -232,6 +234,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 <summary><b>Notes, links, and browser: every detail</b></summary>
 
 - Obsidian vault panel (`Ctrl+Shift+N`): expandable folder tree, multiple vaults with quick switching in the sidebar, notes edited already formatted (the Markdown marks show only where the cursor is) and saved as you write, `Ctrl+V` of a URL over a selection to make a link, `[[wikilinks]]`, backlinks, quick note creation with a configurable default note template (`{{date}}`, `{{time}}`, `{{title}}`), vault-wide tag rename (frontmatter and inline `#tag`/`#tag/subtag` hierarchy, skipping code blocks), an "Obsidian" button in the note header that opens the note in Obsidian (`obsidian://open`), and optional per-workspace vault mapping for the Orchestrator, CLI agents, and Block AI.
+- Mermaid diagrams: `mermaid` code blocks are drawn in the Markdown file preview (flowchart, sequence, class, state, ER, Gantt, pie, mindmap, git graph, journey and timeline).
 - **Committable project config** ([`.orbit/project.toml`](docs/PROJECT-CONFIG.md)): a repository can share project links, `[azure_devops]` settings, link rules and proposed vault links. Links to an Obsidian vault, folder or single note are approved on each computer and exposed read-only to AI tools; `orbit-server` needs `trust_repo_vault_links = true` for repository links.
 - **Local activity record**: the desktop app keeps commits, agent turns, lines changed and daily agent tokens in a local `activity.json` (nothing is sent anywhere; turn it off with `[activity] enabled = false`), which the desktop app and the web app show as Activity Insights. The Activity tab can export it as CSV or JSON, and **Clear activity** erases it.
 - **Activity Insights on the desktop** (`Ctrl+K` > "Show activity"): the Usage & Activity overlay has **Activity** and **Costs** tabs with summary cards, a 52-week contribution heatmap, daily (14 or 30 days) and 12-month bar charts, and metric and workspace filters.
@@ -383,6 +386,7 @@ orbit/
 │   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
 │   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
 │   ├── orbit-api/              # Local HTTP API and MCP server (`orbit mcp`) for programs outside Orbit
+│   ├── orbit-plugins/          # Plugin foundation: manifest validation, approvals, Safe Mode and discovery (not run yet)
 │   ├── orbit-update/           # Shared release download and signature verification for self-update
 │   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol v2, desktop/device clients
 │   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile/widescreen web app (+ Dockerfile)
@@ -391,6 +395,7 @@ orbit/
 │   └── orbit-server/           # Headless 24/7 Linux server binary (orbit-server) (+ Dockerfile)
 ├── docs/
 │   ├── AGENT-MAP.md            # Orbit map: agents of every project
+│   ├── HIDDEN-PROJECTS.md      # Hiding projects without removing them
 │   ├── API.md                  # Local API and MCP: setup, tools, security
 │   ├── ARCHITECTURE.md         # Architecture overview and crate boundaries
 │   ├── AWAY-SUMMARY.md         # While you were away summary screen

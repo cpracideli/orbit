@@ -17,6 +17,7 @@ use orbit_core::auto_tasks::{
     auto_planning_prompt, final_task, is_model_error, parse_auto_plan, with_scope,
     AutoTasksSettings, Route,
 };
+use orbit_core::context_guard::ContextHealth;
 use orbit_core::flow::{FlowRunStatus, FlowRunSummary};
 use orbit_core::orchestrator_advisor::{
     after_failure, consolidate_prompt, failure_prompt, parse_usage_line, plan_review_prompt,
@@ -28,6 +29,9 @@ use orbit_core::orchestrator_history::{
     OrchestratorRunRecord, SubtaskRecord,
 };
 use orbit_core::orchestrator_outcome::{node_prompt, strip_outcome_block, FileStat};
+use orbit_core::semantic_context::{
+    attaches_mentioned_files, Report, Request, SemanticEngine, PREPARE_DEADLINE,
+};
 use orbit_core::worktree_setup::WorktreeSetup;
 use orbit_core::{
     can_rerun, consolidate_results, dependency_commits, dependency_outcomes, display_output_line,
@@ -156,6 +160,15 @@ pub struct RunnerConfig {
     pub skip_permissions: bool,
     /// Extra limits asked for by whoever started the run.
     pub limits: RunLimits,
+    /// Signatures, references and compiler errors of the code each prompt names. `None` = off.
+    pub semantic: Option<SemanticSetup>,
+}
+
+/// Semantic context of a run ([`orbit_core::semantic_context`]).
+#[derive(Debug, Clone)]
+pub struct SemanticSetup {
+    pub engine: SemanticEngine,
+    pub diagnostics: bool,
 }
 
 /// Limits of one run on top of its mode. The default adds none.
@@ -221,6 +234,35 @@ impl RunnerConfig {
     /// Prompt with the vault context appended (`max_chars` of context).
     fn prompt_with_vaults(&self, prompt: &str, max_chars: usize) -> String {
         orbit_core::with_vault_context(prompt, self.vault_context.as_deref(), max_chars)
+    }
+
+    /// `prompt` with the semantic context of the code it names, for `kind` working in `folder`.
+    /// Waits for files and language servers, never longer than [`PREPARE_DEADLINE`].
+    fn with_semantic(
+        &self,
+        kind: AgentKind,
+        prompt: &str,
+        folder: &Path,
+        map_when_empty: bool,
+    ) -> (String, Option<Report>) {
+        let prepared = self.semantic.as_ref().and_then(|semantic| {
+            let request = Request {
+                message: prompt.to_string(),
+                session: None,
+                folder: folder.to_path_buf(),
+                project: (folder != self.cwd).then(|| self.cwd.clone()),
+                attaches_files: attaches_mentioned_files(kind),
+                // Every step starts a new session.
+                health: ContextHealth::Healthy,
+                diagnostics: semantic.diagnostics,
+                map_when_empty,
+            };
+            semantic.engine.prepare_within(request, PREPARE_DEADLINE)
+        });
+        match prepared {
+            Some(done) => (done.message, Some(done.report)),
+            None => (prompt.to_string(), None),
+        }
     }
 
     /// Export the project environment to a spawned process and return what `kind` gets for the
@@ -355,6 +397,7 @@ impl RunnerConfig {
                 worktree_setup: WorktreeSetup::default(),
                 skip_permissions: false,
                 limits: RunLimits::default(),
+                semantic: None,
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -373,6 +416,7 @@ impl RunnerConfig {
                 worktree_setup: WorktreeSetup::default(),
                 skip_permissions: false,
                 limits: RunLimits::default(),
+                semantic: None,
             }),
         }
     }
@@ -601,6 +645,9 @@ fn spawn_planner(
                 })
                 .and_then(|raw| parse(&raw))
         } else {
+            let (kind, model) = cfg.planner_model();
+            // The squad planner always gets the structural index.
+            let (task, _) = cfg.with_semantic(kind, &task, &cfg.cwd, cfg.squad.is_none());
             let base = match (&cfg.squad, &cfg.auto) {
                 (Some(squad), _) => {
                     let map = squad.codebase_map.then(|| codebase_map(&cfg.cwd)).flatten();
@@ -610,7 +657,7 @@ fn spawn_planner(
                 (None, None) => planning_prompt(&task, &providers),
             };
             let prompt = cfg.prompt_with_vaults(&base, 6000);
-            let model = cfg.planner_model();
+            let model = (kind, model);
             let mut answer = ask_planner(&cfg, &model, &prompt, generation, &queue, &cancel);
             if let Some(auto) = &cfg.auto {
                 let refused = answer
@@ -702,6 +749,14 @@ fn spawn_advisor(
         let stdout = Arc::new(Mutex::new(String::new()));
         let last_err = Arc::new(Mutex::new(String::new()));
         let (o, e, q) = (stdout.clone(), last_err.clone(), queue.clone());
+        // The final summary works from the results alone.
+        let prompt = match point {
+            AdvisorPoint::Plan | AdvisorPoint::Failure => {
+                let kind = cfg.advisor_model().map_or(cfg.kind, |(kind, _)| kind);
+                cfg.with_semantic(kind, &prompt, &cfg.cwd, false).0
+            }
+            AdvisorPoint::Consolidate => prompt,
+        };
         let code = run_process(
             cfg.advisor_command(point, &prompt),
             &cfg.cwd,
@@ -795,6 +850,18 @@ struct NodeJob {
 }
 
 impl NodeJob {
+    /// The node with the semantic context of the code its prompt names, said in its output.
+    fn with_semantic(&self, folder: &Path, on_line: &OnLine) -> PlanSubtask {
+        let mut node = self.node.clone();
+        let kind = self.cfg.resolve_model(&node.id, node.tier).0;
+        let (prompt, report) = self.cfg.with_semantic(kind, &node.prompt, folder, true);
+        node.prompt = prompt;
+        if let Some(report) = report {
+            on_line(false, semantic_line(&report));
+        }
+        node
+    }
+
     /// Prepare the folder, run the agent and hand over its work. Blocks.
     fn run(&self, cancel: &AtomicBool, on_line: &OnLine) -> NodeEnd {
         let request = NodeRequest {
@@ -832,10 +899,11 @@ impl NodeJob {
         if cancel.load(Ordering::SeqCst) {
             return stopped;
         }
+        let node = self.with_semantic(&workspace.cwd, on_line);
         let answer = Arc::new(Mutex::new(String::new()));
         let (sink, forward) = (answer.clone(), on_line.clone());
         let code = run_process(
-            self.cfg.subtask_command(&self.node, &self.dependencies),
+            self.cfg.subtask_command(&node, &self.dependencies),
             &workspace.cwd,
             PROCESS_TIMEOUT,
             cancel,
@@ -886,6 +954,23 @@ impl NodeJob {
             outcome: Some(outcome),
         }
     }
+}
+
+/// What the semantic context did to a prompt, for the output of the step.
+fn semantic_line(report: &Report) -> String {
+    if report.saved_tokens > 0 {
+        return trf(
+            "Semantic context: {files} sent as signatures, about {saved} tokens less",
+            &[
+                ("files", &report.replaced.join(", ")),
+                ("saved", &report.saved_tokens),
+            ],
+        );
+    }
+    trf(
+        "Semantic context: about {added} tokens added",
+        &[("added", &report.added_tokens)],
+    )
 }
 
 fn spawn_node(job: NodeJob, queue: Queue, cancel: Arc<AtomicBool>) {
@@ -2501,6 +2586,7 @@ mod tests {
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
             limits: RunLimits::default(),
+            semantic: None,
         };
         if !manual {
             return cfg;

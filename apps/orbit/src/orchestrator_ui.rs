@@ -1492,6 +1492,7 @@ mod tests {
             worktree_setup: WorktreeSetup::default(),
             skip_permissions: false,
             limits: Default::default(),
+            semantic: None,
         }
     }
 
