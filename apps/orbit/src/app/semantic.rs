@@ -64,7 +64,8 @@ impl OrbitApp {
             Msg::Ready(ready) => return self.message_ready(*ready),
             Msg::Block(session, block) => {
                 let sent = self.submit_prompt_context(session, &block);
-                return Task::batch([sent, self.send_waiting(session)]);
+                let waiting = self.send_waiting(session);
+                return Task::batch([sent, waiting, self.held_context_sent(session)]);
             }
         }
         Task::none()
@@ -197,15 +198,16 @@ impl OrbitApp {
         let two_pastes = self.takes_two_pastes(session);
         let prompt = AgentPrompt::Prepared(&prepared);
         let sent = self.submit_agent_prompt(session, prompt, ready.source);
-        // With two pastes, the waiting messages go after the block.
-        if two_pastes {
+        // With two pastes, the waiting messages go after the block. Those behind a prompt the
+        // plugins have go after it.
+        if two_pastes || self.prompt_hooks.holds(session) {
             return sent;
         }
         Task::batch([sent, self.send_waiting(session)])
     }
 
     /// The messages that waited for the one just sent.
-    fn send_waiting(&mut self, session: SessionId) -> Task<Message> {
+    pub(super) fn send_waiting(&mut self, session: SessionId) -> Task<Message> {
         let waiting = self.semantic.preparing.remove(&session).unwrap_or_default();
         let tasks: Vec<_> = waiting
             .into_iter()

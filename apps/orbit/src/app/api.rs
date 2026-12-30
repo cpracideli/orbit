@@ -819,7 +819,7 @@ impl OrbitApp {
         if let Some(prompt) = self.session_credential_prompt(sid) {
             out["asks_for"] = json!(credential_id(prompt.kind));
         }
-        if self.pending_agent_input.contains_key(&sid) {
+        if self.pending_agent_input.contains_key(&sid) || self.prompt_hooks.holds(sid) {
             // A primeira tarefa ainda espera o agente abrir.
             out["ms_since_api_input"] = json!(0);
         } else if let Some(at) = self.api.last_input.get(&sid) {

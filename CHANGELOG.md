@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Plugin AI hook pipeline (not connected yet)**: `orbit-plugins` can now run `hook.run` requests for the six hook points, with per-point result checks, time budgets, loop protection and the same approval and Safe Mode gating as the rest of the platform. Orbit does not call any hook yet. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugin prompt hooks**: approved plugins with the `ai:pre_prompt` capability can rewrite, add context to or block the prompts Orbit writes to agents. They run off the interface thread while the tab shows **Preparing prompt…** with **Skip** and **Cancel**, and a prompt that is not sent goes back to the composer. Terminal keystrokes never go through plugins, and without such a plugin nothing changes. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugin AI hook pipeline**: `orbit-plugins` runs `hook.run` requests for the six hook points, with per-point result checks, time budgets, loop protection and the same approval and Safe Mode gating as the rest of the platform. Only the two prompt hooks are connected so far.
 
 ### Changed
 

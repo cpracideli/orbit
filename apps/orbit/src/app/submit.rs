@@ -81,6 +81,11 @@ impl PromptSource {
         }
     }
 
+    /// The first prompt of an agent that was just opened.
+    pub(super) fn is_launch(self) -> bool {
+        self.delivery() == Delivery::AtLaunch
+    }
+
     /// The source of a message that had to wait for the one before it.
     pub(super) fn after_waiting(self) -> Self {
         match self {
@@ -123,14 +128,29 @@ fn prompt_writes(text: &str, delivery: Delivery, mode: TermMode) -> Vec<Vec<u8>>
 impl OrbitApp {
     /// Submits a prompt to the agent of `session`.
     ///
-    /// Callers check first that the agent can take it (open question, draft on screen).
+    /// Callers check first that the agent can take it (open question, draft on screen). With an
+    /// approved prompt hook the write happens later, from [`super::prompt_hooks`].
     pub(super) fn submit_agent_prompt<'a>(
         &mut self,
         session: SessionId,
         prompt: impl Into<AgentPrompt<'a>>,
         source: PromptSource,
     ) -> Task<Message> {
-        match prompt.into() {
+        let prompt = prompt.into();
+        if self.prompt_hooks.takes(session) {
+            return self.hold_prompt(session, prompt, source);
+        }
+        self.write_agent_prompt(session, prompt, source)
+    }
+
+    /// Writes a prompt that no plugin has to see, or that they already saw.
+    pub(super) fn write_agent_prompt(
+        &mut self,
+        session: SessionId,
+        prompt: AgentPrompt<'_>,
+        source: PromptSource,
+    ) -> Task<Message> {
+        match prompt {
             AgentPrompt::Plain(text) => self.write_prompt(session, text, source.delivery()),
             // Two pastes: Claude Code marks a long one as text the user did not write, which is
             // right for the block and wrong for the request.
