@@ -187,11 +187,16 @@ fn date_text(date: NaiveDate) -> String {
     date.format(date_format(language())).to_string()
 }
 
-/// A date typed in either format. Years need their four digits, so a date still being typed is
-/// not taken for one in the first century.
+/// A date typed as the interface writes it, or as `2026-12-30` in any language. Days before
+/// months only count in Portuguese, because 01/10 is another day for many English readers. Years
+/// need their four digits, so a date still being typed is not one in the first century.
 fn parse_date(value: &str) -> Option<NaiveDate> {
+    parse_date_in(language(), value)
+}
+
+fn parse_date_in(language: Language, value: &str) -> Option<NaiveDate> {
     let value = value.trim();
-    [Language::Portuguese, Language::English]
+    [language, Language::English]
         .into_iter()
         .find_map(|l| NaiveDate::parse_from_str(value, date_format(l)).ok())
         .filter(|d| (1970..10_000).contains(&d.year()))
@@ -976,11 +981,15 @@ mod tests {
     }
 
     #[test]
-    fn dates_are_read_in_both_formats_and_only_when_complete() {
-        assert_eq!(parse_date(" 01/09/2025 "), Some(date(2025, 9, 1)));
-        assert_eq!(parse_date("2025-09-01"), Some(date(2025, 9, 1)));
+    fn dates_are_read_as_the_language_writes_them_and_only_when_complete() {
+        let pt = |value| parse_date_in(Language::Portuguese, value);
+        let en = |value| parse_date_in(Language::English, value);
+        assert_eq!(pt(" 01/09/2025 "), Some(date(2025, 9, 1)));
+        assert_eq!(pt("2025-09-01"), Some(date(2025, 9, 1)));
+        assert_eq!(en("2025-09-01"), Some(date(2025, 9, 1)));
+        assert_eq!(en("01/09/2025"), None);
         for partial in ["", "01/09", "01/09/20", "31/02/2026", "2025-13-01", "ontem"] {
-            assert_eq!(parse_date(partial), None, "{partial:?}");
+            assert_eq!(pt(partial), None, "{partial:?}");
         }
     }
 
