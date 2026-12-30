@@ -191,10 +191,13 @@ impl StatsLog {
         // Ties keep the order of the whole history.
         authors.sort_by_key(|a| std::cmp::Reverse(a.commits));
 
-        let bucket = match (to - from).num_days() + 1 {
-            ..=MAX_DAILY_DAYS => Bucket::Day,
-            ..=MAX_WEEKLY_DAYS => Bucket::Week,
-            _ => Bucket::Month,
+        let days = (to - from).num_days() + 1;
+        let bucket = if days <= MAX_DAILY_DAYS {
+            Bucket::Day
+        } else if days <= MAX_WEEKLY_DAYS {
+            Bucket::Week
+        } else {
+            Bucket::Month
         };
         // The first week is the one `from` falls in, whatever its weekday.
         let first_day = match bucket {
