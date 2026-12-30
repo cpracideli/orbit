@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Plugin Flow hooks**: approved plugins with the `flow:hooks` capability can rewrite, add context to or block the prompt of every Flow step, the planner and the advisor. When a step ends they can also rewrite its summary or reject it, but never its commit, files or exit code. They run off the interface thread, and stopping a Flow does not wait for them. See [docs/PLUGINS.md](docs/PLUGINS.md#flow-hooks).
+- **Branch menu in the Git area**: right-click a branch in the sidebar, or its label in the history, to act on it.
+  - On another branch: check out, pull it into the current one, merge, rebase, rebase interactively, push, rename and delete.
+  - On the current branch: fast-forward, pull, push, choose what it tracks and rename.
+  - On both: create a pull request on GitHub, Azure DevOps, GitLab or Bitbucket, a branch or a tag, and copy the name.
+  - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
+- **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
 
 ## [0.121.0] - 2026-12-30
 
