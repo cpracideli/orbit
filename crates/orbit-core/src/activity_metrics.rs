@@ -31,6 +31,8 @@ pub const OPEN_DAYS: i64 = 14;
 pub const KEEP_DAYS: i64 = 800;
 /// How long an edit waits for the commit that includes it.
 pub const CREDIT_DAYS: i64 = 30;
+/// Current version of the one-time import of older data; see [`ActivityStore::backfill`].
+pub const BACKFILL_VERSION: u32 = 1;
 /// Distinct file keys kept per source entry.
 pub const MAX_FILES: usize = 2_000;
 /// Changed lines in one file above which they are treated as generated.
@@ -187,6 +189,19 @@ pub enum WriteMode {
     Replace,
     /// Increments (agent turns, editor saves).
     Add,
+}
+
+/// One source of the time before live recording, found by the one-time backfill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackfillItem {
+    /// The same source id live recording uses.
+    pub id: String,
+    pub entry: SourceEntry,
+    /// Set when `entry` is the undated total of this conversation, which cannot be told apart
+    /// from the days live recording already has.
+    pub total_of: Option<String>,
+    pub name: String,
+    pub parent: Option<String>,
 }
 
 /// Lines captured from an edit and not yet seen in a commit.
@@ -482,6 +497,68 @@ impl ActivityStore {
         self.credits.retain(|_, credits| !credits.is_empty());
     }
 
+    /// Whether the backfill still has to run. A record that was cleared is never filled again,
+    /// including one cleared by a version of Orbit that did not know about the backfill.
+    pub fn needs_backfill(&self) -> bool {
+        self.backfill_version < BACKFILL_VERSION && self.epoch == 0
+    }
+
+    pub fn mark_backfilled(&mut self) {
+        self.backfill_version = self.backfill_version.max(BACKFILL_VERSION);
+    }
+
+    /// Imports, only once, what happened before live recording. Returns `false`, changing
+    /// nothing, when it already ran or when the record was cleared since `epoch` was read.
+    ///
+    /// The whole batch and its version mark are one change, so they reach the disk in the same
+    /// write: after a crash either everything or nothing is there. Live data always wins: recent
+    /// days only get source ids that are missing, and days that are too old for
+    /// [`ActivityStore::record`] go straight into `frozen`, only when they are before
+    /// `tracked_since` and nothing was frozen for them. `tracked_since` does not move.
+    pub fn backfill(&mut self, epoch: u64, items: Vec<BackfillItem>, today: NaiveDate) -> bool {
+        if epoch != self.epoch || !self.needs_backfill() {
+            return false;
+        }
+        self.maintain(today);
+        self.mark_backfilled();
+        let before_live = |day: NaiveDate| self.tracked_since.is_none_or(|since| day < since);
+        let mut accepted = Vec::new();
+        for item in items {
+            let day = item.entry.day;
+            let age = (today - day).num_days();
+            let fits = if age <= OPEN_DAYS {
+                self.accepts(day, today) && !self.open.contains_key(&item.id)
+            } else {
+                age <= KEEP_DAYS && before_live(day) && !self.frozen.contains_key(&day)
+            };
+            let counted = item.total_of.as_ref().is_some_and(|conversation| {
+                let prefix = format!("conv:{conversation}:");
+                !before_live(day)
+                    || self.cursors.contains_key(conversation)
+                    || self.open.keys().any(|id| id.starts_with(&prefix))
+            });
+            if fits && !counted {
+                accepted.push(item);
+            }
+        }
+        // Keyed by id, so a source listed twice counts once.
+        let mut old = BTreeMap::new();
+        for item in accepted {
+            if !self.projects.contains_key(&item.entry.project) {
+                self.name_project(&item.entry.project, &item.name, item.parent.as_deref());
+            }
+            if (today - item.entry.day).num_days() <= OPEN_DAYS {
+                self.open.insert(item.id, item.entry);
+            } else {
+                old.insert(item.id, item.entry);
+            }
+        }
+        for ((day, project), stats) in Self::fold(old.values()) {
+            self.frozen.entry(day).or_default().insert(project, stats);
+        }
+        true
+    }
+
     /// Merges what is on disk into `self`. `base` is the store as last read or written by this
     /// process: credits and cursors it did not change since then follow the disk.
     ///
@@ -549,10 +626,12 @@ impl ActivityStore {
         );
     }
 
-    /// Forgets everything that was recorded.
+    /// Forgets everything that was recorded. The backfill counts as done, so it never brings
+    /// the past back.
     pub fn clear(&mut self) {
         *self = Self {
             epoch: self.epoch.saturating_add(1),
+            backfill_version: BACKFILL_VERSION,
             ..Self::new()
         };
     }

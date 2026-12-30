@@ -109,6 +109,7 @@ impl OrbitApp {
     fn schedule_restore_tick(&mut self) -> Task<Message> {
         if self.startup_restore.is_done() {
             self.startup_trace.finish("restore finished");
+            self.start_activity_backfill();
         }
         if !self.startup_restore.begin_tick() {
             return Task::none();
