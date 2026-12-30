@@ -39,7 +39,7 @@ const MORE_ROWS: usize = 100;
 const CARDS_ROOM: f32 = 780.0;
 const HEADER_ROOM: f32 = 860.0;
 const LINES_HEIGHT: f32 = 230.0;
-const RING_HEIGHT: f32 = 268.0;
+const RING_HEIGHT: f32 = 300.0;
 const BARS_HEIGHT: f32 = 190.0;
 /// Names in the charts are cut here; the list shows them whole.
 const NAME_CHARS: usize = 28;
@@ -706,7 +706,13 @@ impl Stats {
         summary: &'a Summary,
         tokens: ThemeTokens,
     ) -> Element<'a, Msg> {
-        let shown = &summary.authors[..summary.authors.len().min(self.rows)];
+        // One or two more rows take less room than a button for them.
+        let everyone = summary.authors.len() <= self.rows + 2;
+        let shown = if everyone {
+            &summary.authors[..]
+        } else {
+            &summary.authors[..self.rows]
+        };
         let mut same_name: HashMap<&str, usize> = HashMap::new();
         for a in shown {
             *same_name

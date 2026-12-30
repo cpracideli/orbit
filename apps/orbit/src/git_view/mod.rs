@@ -1560,7 +1560,8 @@ impl GitView {
                                 .filter(|h| self.commits.iter().any(|c| &c.oid == h))
                                 .or_else(|| self.commits.first().map(|c| c.oid.clone()));
                             if let Some(oid) = first {
-                                return self.update(Msg::SelectCommit(oid));
+                                // Ninguem clicou: a tela aberta continua a mesma.
+                                return self.show_commit(oid);
                             }
                             self.selected_commit = None;
                             self.detail = None;
@@ -2762,6 +2763,21 @@ mod tests {
         view.refs.head_oid = Some("abc".into());
         assert_eq!(view.commit_blocked_reason(), None);
         assert!(view.can_commit());
+    }
+
+    #[test]
+    fn the_history_arriving_does_not_leave_the_open_screen() {
+        for mode in [Mode::Stats, Mode::Changes, Mode::History] {
+            let mut view = GitView {
+                root: Some("/repo".into()),
+                mode,
+                ..GitView::default()
+            };
+            let page = git_history::parse_log("aaa\u{1f}\u{1f}Ana\u{1f}a@x\u{1f}10\u{1f}m\u{1e}");
+            let _ = view.update(Msg::LogLoaded(0, 0, Ok(page)));
+            assert_eq!(view.selected_commit.as_deref(), Some("aaa"));
+            assert_eq!(view.mode, mode);
+        }
     }
 
     #[test]
