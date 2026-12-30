@@ -375,18 +375,16 @@ impl OrbitApp {
     pub(super) fn view_request_undo_settings(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let help = |label: &'static str| ui_text(label, tokens).size(11).color(tokens.text_muted);
-        container(
+        settings_ui::panel(
+            tr("Desfazer pedidos"),
+            None,
             column![
-                ui_text(tr("DESFAZER PEDIDOS"), tokens)
-                    .size(11)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_muted),
                 row![
                     ui_text(tr("Guardar antes de cada pedido"), tokens)
                         .size(12)
                         .color(tokens.text_secondary),
                     iced::widget::toggler(self.config.request_undo)
-                        .size(18)
+                        .size(18).style(crate::theme::switch).spacing(0)
                         .on_toggle(Message::RequestUndoSet),
                     horizontal_space(),
                     button(ui_text(tr("Apagar o que está guardado"), tokens).size(12))
@@ -400,11 +398,8 @@ impl OrbitApp {
                 help(tr("As cópias ficam só neste computador, por 7 dias. Arquivos que o git ignora, como o .env, e os maiores que 10 MB ficam de fora.")),
             ]
             .spacing(8),
+            tokens,
         )
-        .width(Length::Fill)
-        .padding(12)
-        .style(theme::settings_section_card)
-        .into()
     }
 }
 

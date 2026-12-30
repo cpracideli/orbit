@@ -71,6 +71,7 @@ pub mod theme;
 pub mod theme_editor;
 pub mod theme_from_image;
 pub mod theme_import;
+pub mod tool_ledger;
 pub mod ui_language;
 pub mod usage_stop;
 pub mod vault_exposure;

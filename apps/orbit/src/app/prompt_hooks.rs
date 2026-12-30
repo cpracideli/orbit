@@ -16,6 +16,7 @@ use orbit_plugins::hooks::{HookOutcome, Origin};
 
 use super::response_hooks::TurnOrigins;
 use super::submit::{AgentPrompt, PromptSource};
+use super::tool_guards::ToolChecks;
 use super::*;
 use crate::plugin_host::{PluginHost, TypedPrompts};
 
@@ -223,6 +224,7 @@ pub(super) struct PromptHooks {
     typed: SharedTyped,
     /// Which plugin started the turn of each tab.
     pub(super) origins: TurnOrigins,
+    pub(super) tools: ToolChecks,
 }
 
 impl PromptHooks {
@@ -236,12 +238,14 @@ impl PromptHooks {
         Arc::new(move |session, text, received| typed_prompt(&typed, session, text, received))
     }
 
-    /// Claude Code opens in `session` and reports its prompts.
+    /// Claude Code opens in `session` and reports its prompts and tools.
     pub(super) fn follow_claude(&self, session: SessionId) {
+        self.tools.follow_claude(session);
         lock(&self.typed).claude.insert(session);
     }
 
     pub(super) fn use_plugins(&self, host: &PluginHost) {
+        self.tools.use_plugins(host);
         lock(&self.typed).plugins = Some(host.typed_prompts());
     }
 
@@ -261,6 +265,7 @@ impl PromptHooks {
         typed.ledger.forget(session);
         drop(typed);
         self.origins.forget(session);
+        self.tools.forget(session);
         let queue = self.held.remove(&session)?;
         queue
             .front()

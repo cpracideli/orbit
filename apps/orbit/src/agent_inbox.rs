@@ -290,6 +290,7 @@ pub fn view<'a>(
         header,
         horizontal_rule(1).style(theme::hairline_rule),
         scrollable(list)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Shrink),
     ]

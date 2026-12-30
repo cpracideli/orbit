@@ -366,8 +366,8 @@ impl PdfViewer {
             scroll_view(pages)
                 .id(self.scroll_id.clone())
                 .direction(scrollable::Direction::Both {
-                    vertical: scrollable::Scrollbar::default(),
-                    horizontal: scrollable::Scrollbar::default(),
+                    vertical: crate::theme::thin_bar(),
+                    horizontal: crate::theme::thin_bar(),
                 })
                 .on_scroll(Msg::Scrolled)
                 .width(Length::Fill)

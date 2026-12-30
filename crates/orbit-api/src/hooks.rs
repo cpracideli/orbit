@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use orbit_core::agent_conversations::valid_id;
-use orbit_core::agent_hooks::{self, Ask, Decision, Signal};
+use orbit_core::agent_hooks::{self, Ask, AskKind, Decision, Signal, ToolUse};
 use orbit_core::{SessionId, WaitReason};
 use serde_json::Value;
 use uuid::Uuid;
@@ -52,6 +52,8 @@ pub enum HookEvent {
         id: Uuid,
         session: SessionId,
         ask: Arc<Ask>,
+        /// The [`OnToolUse`] step wants the user to decide, whatever the autonomy level.
+        only_user: bool,
     },
     /// O agente espera uma resposta que só o terminal pode dar.
     Waiting {
@@ -95,6 +97,30 @@ pub enum PromptReply {
 /// Runs after the [`Gate`], on the thread of the request, which arrived at the given time.
 pub type OnPrompt = Arc<dyn Fn(SessionId, &str, Instant) -> PromptReply + Send + Sync>;
 
+/// What the agent asked about a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolStage {
+    /// It is about to run it. Tools that never ask for permission also come here.
+    Use,
+    /// It needs permission for it. In most tabs the tool came through [`ToolStage::Use`] before.
+    Permission,
+}
+
+/// What happens to a tool. Nothing here can allow one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolReply {
+    /// The usual rules apply.
+    Pass,
+    /// The user decides, for this reason.
+    Ask(String),
+    /// It does not run, and the agent gets this reason.
+    Deny(String),
+}
+
+/// Sees a tool before it runs, on the thread of the request, which arrived at the given time.
+pub type OnToolUse =
+    Arc<dyn Fn(SessionId, &ToolUse, ToolStage, Instant) -> ToolReply + Send + Sync>;
+
 /// Resultado de uma resposta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answered {
@@ -116,6 +142,7 @@ struct Shared {
     on_event: OnEvent,
     gate: Option<Gate>,
     on_prompt: Option<OnPrompt>,
+    on_tool_use: Option<OnToolUse>,
     waiting: Mutex<HashMap<Uuid, Waiting>>,
     stop: AtomicBool,
     active: AtomicUsize,
@@ -134,15 +161,16 @@ pub struct HookServer {
 
 impl HookServer {
     pub fn start(on_event: OnEvent) -> io::Result<Self> {
-        Self::start_with(on_event, None, None)
+        Self::start_with(on_event, None, None, None)
     }
 
-    /// Like [`HookServer::start`], with a gate that may keep a request from the agent
-    /// and a step that may block it or add context to it.
+    /// Like [`HookServer::start`], with a gate that may keep a request from the agent, a step that
+    /// may block it or add context to it, and one that may stop a tool or make the user decide.
     pub fn start_with(
         on_event: OnEvent,
         gate: Option<Gate>,
         on_prompt: Option<OnPrompt>,
+        on_tool_use: Option<OnToolUse>,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let shared = Arc::new(Shared {
@@ -151,6 +179,7 @@ impl HookServer {
             on_event,
             gate,
             on_prompt,
+            on_tool_use,
             waiting: Mutex::new(HashMap::new()),
             stop: AtomicBool::new(false),
             active: AtomicUsize::new(0),
@@ -256,6 +285,18 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
     };
     let body = serde_json::from_slice::<Value>(&request.body).ok();
     let signal = body.as_ref().and_then(agent_hooks::parse);
+    if let Some(Signal::ToolUse(tool)) = &signal {
+        let step = shared.on_tool_use.as_ref();
+        let reply = step.map_or(ToolReply::Pass, |step| {
+            step(session, tool, ToolStage::Use, received)
+        });
+        let answer = match reply {
+            ToolReply::Pass => agent_hooks::no_decision(),
+            ToolReply::Ask(reason) => agent_hooks::tool_asks(&reason),
+            ToolReply::Deny(reason) => agent_hooks::tool_denied(&reason),
+        };
+        return write(stream, 200, &answer);
+    }
     let conversation = body.as_ref().and_then(agent_hooks::conversation);
     if let (Some(_), Some(id)) = (&signal, conversation.filter(|id| valid_id(id))) {
         (shared.on_event)(HookEvent::Conversation {
@@ -265,7 +306,23 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
     }
     let mut reply = agent_hooks::no_decision();
     let event = match signal {
-        Some(Signal::Ask(ask)) => return wait_for_decision(stream, shared, session, *ask),
+        Some(Signal::Ask(ask)) => {
+            let step = shared.on_tool_use.as_ref();
+            let reply = match step.filter(|_| ask.kind == AskKind::Tool) {
+                Some(step) => step(session, &ask.tool_use(), ToolStage::Permission, received),
+                None => ToolReply::Pass,
+            };
+            let only_user = match reply {
+                ToolReply::Pass => false,
+                ToolReply::Ask(_) => true,
+                ToolReply::Deny(reason) => {
+                    let decision = Decision::Deny(Some(agent_hooks::tool_reason(&reason)));
+                    let answer = agent_hooks::decision_reply(&ask, &decision);
+                    return write(stream, 200, &answer);
+                }
+            };
+            return wait_for_decision(stream, shared, session, *ask, only_user);
+        }
         Some(Signal::Prompt(text)) => {
             let taken = shared.gate.as_ref().and_then(|gate| gate(session, &text));
             if let Some(reason) = taken {
@@ -300,7 +357,9 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
             message,
         },
         Some(Signal::Answered) => HookEvent::Answered { session },
-        None => return write(stream, 200, &agent_hooks::no_decision()),
+        Some(Signal::ToolUse(_)) | None => {
+            return write(stream, 200, &agent_hooks::no_decision());
+        }
     };
     // Avisa antes de responder: o próximo evento desta aba só vem depois da resposta, então a
     // ordem se mantém.
@@ -313,6 +372,7 @@ fn wait_for_decision(
     shared: &Shared,
     session: SessionId,
     ask: Ask,
+    only_user: bool,
 ) -> io::Result<()> {
     let id = Uuid::new_v4();
     let ask = Arc::new(ask);
@@ -324,7 +384,12 @@ fn wait_for_decision(
             reply,
         },
     );
-    (shared.on_event)(HookEvent::Asked { id, session, ask });
+    (shared.on_event)(HookEvent::Asked {
+        id,
+        session,
+        ask,
+        only_user,
+    });
     let answer = loop {
         match decided.recv_timeout(ALIVE_CHECK) {
             Ok(answer) => break Some(answer),
@@ -402,6 +467,7 @@ mod tests {
             }),
             Some(gate),
             None,
+            None,
         )
         .unwrap();
         let session = SessionId::new_v4();
@@ -443,6 +509,7 @@ mod tests {
             }),
             Some(gate),
             Some(step),
+            None,
         )
         .unwrap();
         let session = SessionId::new_v4();
@@ -469,6 +536,67 @@ mod tests {
 
         assert_eq!(send("hello").0, json!({}));
         assert!(rx.try_recv().is_err(), "one event for each prompt");
+    }
+
+    #[test]
+    fn a_tool_step_can_only_deny_or_ask() {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let step: OnToolUse = Arc::new(|_, tool, _, _| match tool.input.as_str() {
+            input if input.contains("rm") => ToolReply::Deny("no\nrm".into()),
+            input if input.contains("push") => ToolReply::Ask("sure?".into()),
+            _ => ToolReply::Pass,
+        });
+        let server = HookServer::start_with(
+            Arc::new(move |event| {
+                let _ = tx.lock().unwrap().send(event);
+            }),
+            None,
+            None,
+            Some(step),
+        )
+        .unwrap();
+        let session = SessionId::new_v4();
+        let (port, token) = (server.port(), server.token().to_string());
+        let send = move |event: &str, tool: &str, command: &str| {
+            let body = json!({"hook_event_name": event, "tool_name": tool,
+                              "tool_input": {"command": command}});
+            post(port, &token, session, body).1
+        };
+        assert_eq!(send("PreToolUse", "Bash", "ls"), json!({}));
+        let output = |body: Value| body["hookSpecificOutput"].clone();
+        let denied = output(send("PreToolUse", "Bash", "rm x"));
+        assert_eq!(denied["permissionDecision"], "deny");
+        assert_eq!(denied["permissionDecisionReason"], "no rm");
+        let asked = output(send("PreToolUse", "Bash", "git push"));
+        assert_eq!(asked["permissionDecision"], "ask");
+        assert!(rx.try_recv().is_err(), "a tool is not news for the app");
+
+        let denied = output(send("PermissionRequest", "Bash", "rm x"));
+        assert_eq!(
+            denied["decision"],
+            json!({"behavior": "deny", "message": "no rm"})
+        );
+        assert!(rx.try_recv().is_err(), "nobody is asked");
+        for (tool, command, expected) in [
+            ("Bash", "git push", true),
+            ("Bash", "ls", false),
+            // A plan is always decided by the user.
+            ("ExitPlanMode", "rm", false),
+        ] {
+            let send = send.clone();
+            let agent = std::thread::spawn(move || send("PermissionRequest", tool, command));
+            let HookEvent::Asked { id, only_user, .. } = rx.recv_timeout(WAIT).unwrap() else {
+                panic!("expected a request");
+            };
+            assert_eq!(only_user, expected, "{command}");
+            server.skip(id);
+            assert_eq!(agent.join().unwrap(), json!({}));
+            assert!(matches!(
+                rx.recv_timeout(WAIT),
+                Ok(HookEvent::Settled { .. })
+            ));
+        }
     }
 
     #[test]
@@ -508,6 +636,7 @@ mod tests {
             id,
             session: from,
             ask,
+            only_user: false,
         } = events.recv_timeout(WAIT).unwrap()
         else {
             panic!("esperava o pedido");

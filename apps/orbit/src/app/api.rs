@@ -2119,11 +2119,7 @@ impl OrbitApp {
             ));
             rows.push(self.view_api_activity());
         }
-        settings_ui::card(column![
-            settings_ui::section_title(tr("API local e MCP"), tokens),
-            settings_ui::hairline(),
-            settings_ui::rows(rows),
-        ])
+        settings_ui::group(tr("API local e MCP"), rows, tokens)
     }
 
     fn view_api_activity(&self) -> Element<'_, Message> {

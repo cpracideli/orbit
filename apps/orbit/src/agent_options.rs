@@ -454,6 +454,7 @@ impl AgentOptionsDialog {
             search,
             scrollable(list)
                 .height(Length::Shrink)
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar),
         ]
         .spacing(6)
