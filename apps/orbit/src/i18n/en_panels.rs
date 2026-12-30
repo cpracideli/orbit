@@ -63,6 +63,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Instale o Docker e deixe o comando docker no PATH para usar este painel.", "Install Docker and put the docker command on PATH to use this panel."),
     ("Abra o Docker Desktop ou inicie o serviço do Docker e atualize.", "Open Docker Desktop or start the Docker service, then refresh."),
     ("Nenhum container", "No containers"),
+    ("Os containers do Docker deste computador aparecem aqui.", "Docker containers on this computer show up here."),
     ("Nenhum container com esse filtro", "No containers match this filter"),
     ("Selecione um container", "Select a container"),
     ("Parar", "Stop"),

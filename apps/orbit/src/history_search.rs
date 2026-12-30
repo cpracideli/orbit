@@ -7,9 +7,7 @@
 use chrono::{DateTime, Utc};
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
-use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, scrollable, text, text_input,
-};
+use iced::widget::{button, column, container, horizontal_space, row, text, text_input};
 use iced::{event, Alignment, Element, Event, Font, Length};
 use orbit_core::command_history::HistoryRecord;
 #[cfg(test)]
@@ -17,7 +15,7 @@ use orbit_core::CommandBlock;
 use orbit_core::SessionId;
 
 use crate::i18n::{tr, trf};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::theme::{self, ThemeTokens};
 
 /// Comandos guardados por abertura; os mais antigos além disso ficam de fora.
@@ -223,20 +221,16 @@ impl HistorySearch {
         Outcome::Insert(target, command)
     }
 
-    pub fn view(&self, tokens: ThemeTokens, mono: Font) -> Element<'_, Msg> {
-        let search_row = row![
-            icons::icon(Icon::Search, 15.0, tokens.accent),
-            text_input(tr("Buscar no histórico de comandos..."), &self.query)
-                .id(text_input::Id::new(INPUT_ID))
-                .on_input(Msg::Query)
-                .on_submit(Msg::Accept)
-                .font(tokens.font_regular())
-                .padding([9, 12])
-                .size(14)
-                .style(theme::command_input_style),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+    pub fn view(&self, tokens: ThemeTokens, mono: Font, room: f32) -> Element<'_, Msg> {
+        let field = crate::ui::command_field(
+            Icon::Search,
+            tr("Buscar no histórico de comandos..."),
+            &self.query,
+            text_input::Id::new(INPUT_ID),
+            Msg::Query,
+            Msg::Accept,
+            tokens,
+        );
 
         let now = Utc::now();
         let mut list = column![].spacing(2);
@@ -324,14 +318,8 @@ impl HistorySearch {
             .and_then(|e| e.cwd.clone())
             .unwrap_or_default();
         let footer = row![
-            text(tr("Enter: Inserir no prompt"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
-            text(tr("Esc: Fechar"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
+            crate::ui::hints(tr("Enter: Inserir no prompt"), tokens),
+            crate::ui::hints(tr("Esc: Fechar"), tokens),
             horizontal_space(),
             text(cwd)
                 .size(11)
@@ -352,24 +340,7 @@ impl HistorySearch {
         .spacing(14)
         .align_y(Alignment::Center);
 
-        container(
-            column![
-                search_row,
-                horizontal_rule(1).style(theme::subtle_rule),
-                scrollable(list)
-                    .height(Length::Shrink)
-                    .width(Length::Fill)
-                    .style(theme::subtle_scrollbar),
-                horizontal_rule(1).style(theme::subtle_rule),
-                footer,
-            ]
-            .spacing(10),
-        )
-        .padding(14)
-        .width(Length::Fixed(680.0))
-        .max_height(480.0)
-        .style(theme::palette_card)
-        .into()
+        crate::ui::command_card(field, list, footer, (680.0, room.min(480.0)))
     }
 }
 

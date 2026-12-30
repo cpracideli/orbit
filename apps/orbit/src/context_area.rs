@@ -165,7 +165,13 @@ mod tests {
                 .on_right_press(Msg::Row(row))
                 .into()
         }));
-        let mut area = context_area(scrollable(rows).height(Length::Fixed(100.0)), Msg::At);
+        let mut area = context_area(
+            scrollable(rows)
+                .height(Length::Fixed(100.0))
+                .direction(crate::theme::thin_scroll())
+                .style(crate::theme::subtle_scrollbar),
+            Msg::At,
+        );
         let mut tree = Tree::new(&area);
         let mut renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(
             Font::DEFAULT,

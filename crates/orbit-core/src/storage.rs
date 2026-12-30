@@ -116,6 +116,9 @@ pub struct AppConfig {
     /// Keep the block action bar visible on the latest block without hovering it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub always_show_block_actions: bool,
+    /// Show menus and highlights in place, with no movement (Settings > Appearance).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reduce_motion: bool,
     /// Pin the command of the block at the top of the viewport while scrolling its output.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sticky_command_header: bool,
@@ -632,6 +635,7 @@ impl Default for AppConfig {
             accent: None,
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
+            reduce_motion: false,
             sticky_command_header: true,
             output_cards: true,
             composer_vim: false,
@@ -2023,6 +2027,21 @@ host = "-oProxyCommand=x"
     }
 
     #[test]
+    fn reduce_motion_defaults_off_and_round_trips() {
+        let old: AppConfig = toml::from_str("theme = \"orbit-dark\"").expect("old config");
+        assert!(!old.reduce_motion);
+        let text = toml::to_string(&old).expect("serialize");
+        assert!(!text.contains("reduce_motion"), "{text}");
+        let cfg = AppConfig {
+            reduce_motion: true,
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&cfg).expect("serialize reduce_motion");
+        let back: AppConfig = toml::from_str(&text).expect("parse reduce_motion");
+        assert!(back.reduce_motion);
+    }
+
+    #[test]
     fn sticky_command_header_defaults_on_and_round_trips() {
         let old: AppConfig = toml::from_str("theme = \"orbit-dark\"\n")
             .expect("old config without sticky_command_header");
@@ -2120,6 +2139,7 @@ host = "-oProxyCommand=x"
             accent: Some(" TEAL ".to_string()),
             block_density: BlockDensity::Compact,
             always_show_block_actions: true,
+            reduce_motion: false,
             sticky_command_header: true,
             output_cards: true,
             composer_vim: false,
@@ -2258,6 +2278,7 @@ host = "-oProxyCommand=x"
             accent: Some("not-a-color".to_string()),
             block_density: BlockDensity::default(),
             always_show_block_actions: false,
+            reduce_motion: false,
             sticky_command_header: true,
             output_cards: true,
             composer_vim: false,

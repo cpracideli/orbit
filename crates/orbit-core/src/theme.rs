@@ -1354,10 +1354,8 @@ fn legacy_orbit_dark_v3() -> ThemeFile {
     }
 }
 
-/// Orbit Obsidian: near-black neutral surfaces with a periwinkle accent (default theme).
-///
-/// Keeps the `orbit-dark` ID so saved selections keep working.
-fn builtin_orbit_dark() -> ThemeFile {
+/// Orbit Obsidian as shipped up to v0.115.0. Kept to migrate untouched seeded files.
+fn legacy_orbit_dark_v4() -> ThemeFile {
     ThemeFile {
         name: "Orbit Obsidian".to_string(),
         appearance: Some(ThemeAppearance::Dark),
@@ -1423,6 +1421,89 @@ fn builtin_orbit_dark() -> ThemeFile {
             bright_magenta: HexColor::rgb(0xD5, 0xA8, 0xFB),
             bright_cyan: HexColor::rgb(0x7F, 0xC6, 0xBD),
             bright_white: HexColor::rgb(0xED, 0xED, 0xF0),
+        },
+    }
+}
+
+/// Orbit Obsidian: graphite surfaces in five even steps, one ion-blue accent (default theme).
+///
+/// The steps go from the window (`chrome`) to the canvas (`bg`) to what floats over it
+/// (`surface`), and `input` sinks below the canvas so fields read as wells. Nothing is pure
+/// black. Keeps the `orbit-dark` ID so saved selections keep working.
+fn builtin_orbit_dark() -> ThemeFile {
+    let ink = HexColor::rgb(0x0A, 0x0B, 0x0E);
+    let accent = HexColor::rgb(0x73, 0x90, 0xFF);
+    let accent_soft = HexColor::rgb(0xA6, 0xB8, 0xFF);
+    let canvas = HexColor::rgb(0x11, 0x12, 0x17);
+    let primary = HexColor::rgb(0xF2, 0xF3, 0xF6);
+    let success = HexColor::rgb(0x42, 0xCB, 0x8E);
+    let danger = HexColor::rgb(0xFB, 0x64, 0x70);
+    let warning = HexColor::rgb(0xEF, 0xB6, 0x55);
+    ThemeFile {
+        name: "Orbit Obsidian".to_string(),
+        appearance: Some(ThemeAppearance::Dark),
+        ui: ThemeUiConfig {
+            font: Some(DEFAULT_UI_FONT_FAMILY.to_string()),
+            radius: DEFAULT_THEME_RADIUS,
+        },
+        colors: ThemeColorsConfig {
+            bg: canvas,
+            chrome: Some(ink),
+            sidebar: HexColor::rgb(0x0E, 0x0F, 0x13),
+            surface: HexColor::rgb(0x19, 0x1B, 0x21),
+            surface_alt: HexColor::rgb(0x1F, 0x21, 0x28),
+            input: HexColor::rgb(0x0D, 0x0E, 0x12),
+            surface_pressed: Some(HexColor::rgb(0x26, 0x29, 0x32)),
+            divider: Some(HexColor::rgb(0x1E, 0x20, 0x26)),
+            border_subtle: Some(HexColor::rgb(0x23, 0x25, 0x2C)),
+            border_strong: Some(HexColor::rgb(0x33, 0x36, 0x40)),
+            border_active: Some(accent),
+            backdrop: Some(HexColor::rgba(0x04, 0x05, 0x07, 148)),
+            shadow: Some(HexColor::rgba(0, 0, 0, 153)),
+        },
+        text: ThemeTextConfig {
+            primary,
+            secondary: HexColor::rgb(0xB4, 0xB7, 0xC1),
+            muted: HexColor::rgb(0x86, 0x8A, 0x96),
+        },
+        accent: ThemeAccentConfig {
+            base: accent,
+            hover: HexColor::rgb(0x8D, 0xA5, 0xFF),
+            pressed: HexColor::rgb(0x5C, 0x7A, 0xF0),
+            soft: Some(accent_soft),
+            on_accent: Some(ink),
+        },
+        semantic: ThemeSemanticConfig {
+            success: Some(success),
+            danger: Some(danger),
+            warning: Some(warning),
+            warning_hover: Some(HexColor::rgb(0xF5, 0xC7, 0x78)),
+            warning_pressed: Some(HexColor::rgb(0xD6, 0x9C, 0x3E)),
+            on_warning: Some(ink),
+        },
+        terminal: ThemeTerminalConfig {
+            bg: Some(canvas),
+            fg: Some(primary),
+            cursor: Some(accent),
+            selection_bg: Some(HexColor::rgb(0x27, 0x30, 0x52)),
+        },
+        ansi: ThemeAnsiConfig {
+            black: HexColor::rgb(0x1F, 0x21, 0x28),
+            red: danger,
+            green: success,
+            yellow: warning,
+            blue: accent,
+            magenta: HexColor::rgb(0xC5, 0x8A, 0xF9),
+            cyan: HexColor::rgb(0x56, 0xC2, 0xC6),
+            white: HexColor::rgb(0xB4, 0xB7, 0xC1),
+            bright_black: HexColor::rgb(0x6E, 0x72, 0x7E),
+            bright_red: HexColor::rgb(0xFF, 0x8A, 0x92),
+            bright_green: HexColor::rgb(0x6F, 0xDD, 0xAC),
+            bright_yellow: HexColor::rgb(0xF5, 0xC7, 0x78),
+            bright_blue: accent_soft,
+            bright_magenta: HexColor::rgb(0xD5, 0xA8, 0xFB),
+            bright_cyan: HexColor::rgb(0x84, 0xD8, 0xDB),
+            bright_white: primary,
         },
     }
 }
@@ -1665,6 +1746,7 @@ fn legacy_builtin_theme_files(id: &str) -> Vec<ThemeFile> {
             legacy_orbit_dark_v1(),
             legacy_orbit_dark_v2(),
             legacy_orbit_dark_v3(),
+            legacy_orbit_dark_v4(),
         ],
         "orbit-light" => vec![
             legacy_orbit_light_v1(),
@@ -1715,7 +1797,7 @@ pub const ACCENT_PRESETS: [AccentPreset; 6] = [
     AccentPreset {
         id: "indigo",
         label: "Índigo",
-        dark: HexColor::rgb(0x8B, 0x9D, 0xFF),
+        dark: HexColor::rgb(0x73, 0x90, 0xFF),
         light: HexColor::rgb(0x3D, 0x55, 0xCC),
     },
     AccentPreset {
@@ -1752,9 +1834,9 @@ pub const ACCENT_PRESETS: [AccentPreset; 6] = [
 
 /// Find an accent preset by ID (case-insensitive) or by its dark/light hex value.
 pub fn accent_preset(raw: &str) -> Option<&'static AccentPreset> {
-    // Indigo hex values used before the Obsidian and Paper palettes, still in saved configs.
+    // Indigo hex values of earlier palettes, still in saved configs.
     let raw = match raw.trim().to_ascii_lowercase().as_str() {
-        "#7b93ff" | "#4560e6" => "indigo",
+        "#7b93ff" | "#4560e6" | "#8b9dff" => "indigo",
         _ => raw,
     };
     let trimmed = raw.trim();
@@ -2417,21 +2499,21 @@ bright_white = "#ffffff"
     }
 
     #[test]
-    fn builtin_dark_and_light_use_the_v3_tokens() {
+    fn builtin_dark_and_light_use_the_shipped_tokens() {
         let dark =
             builtin_theme_file("orbit-dark")
                 .unwrap()
                 .resolve("orbit-dark".into(), true, None);
-        assert_eq!(dark.bg_chrome.to_hex(), "#09090c");
-        assert_eq!(dark.bg_root.to_hex(), "#111216");
-        assert_eq!(dark.bg_surface.to_hex(), "#181a20");
-        assert_eq!(dark.text_primary.to_hex(), "#ededf0");
-        assert_eq!(dark.text_secondary.to_hex(), "#b0b2ba");
-        assert_eq!(dark.text_muted.to_hex(), "#858894");
-        assert_eq!(dark.accent.to_hex(), "#8b9dff");
-        assert_eq!(dark.success.to_hex(), "#4cc38a");
-        assert_eq!(dark.danger.to_hex(), "#f2616d");
-        assert_eq!(dark.warning.to_hex(), "#e0b35b");
+        assert_eq!(dark.bg_chrome.to_hex(), "#0a0b0e");
+        assert_eq!(dark.bg_root.to_hex(), "#111217");
+        assert_eq!(dark.bg_surface.to_hex(), "#191b21");
+        assert_eq!(dark.text_primary.to_hex(), "#f2f3f6");
+        assert_eq!(dark.text_secondary.to_hex(), "#b4b7c1");
+        assert_eq!(dark.text_muted.to_hex(), "#868a96");
+        assert_eq!(dark.accent.to_hex(), "#7390ff");
+        assert_eq!(dark.success.to_hex(), "#42cb8e");
+        assert_eq!(dark.danger.to_hex(), "#fb6470");
+        assert_eq!(dark.warning.to_hex(), "#efb655");
 
         let light =
             builtin_theme_file("orbit-light")
@@ -2531,7 +2613,7 @@ bright_white = "#ffffff"
 
         let catalog = ThemeCatalog::load_from_dir(&dir);
         let dark = catalog.find("orbit-dark").unwrap();
-        assert_eq!(dark.text_muted.to_hex(), "#858894");
+        assert_eq!(dark.text_muted.to_hex(), "#868a96");
         let rewritten = fs::read_to_string(dir.join("orbit-dark.toml")).unwrap();
         assert_eq!(
             ThemeFile::from_toml_str(&rewritten).unwrap(),
@@ -2585,6 +2667,29 @@ bright_white = "#ffffff"
     }
 
     #[test]
+    fn untouched_obsidian_seed_of_v0_115_moves_to_the_new_palette() {
+        let dir = temp_themes_dir("migrate-v4");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("orbit-dark.toml");
+        fs::write(&path, legacy_orbit_dark_v4().to_documented_toml().unwrap()).unwrap();
+        let catalog = ThemeCatalog::load_from_dir(&dir);
+        assert_eq!(
+            catalog.find("orbit-dark").unwrap().accent.to_hex(),
+            "#7390ff"
+        );
+
+        // One changed color is enough to keep the whole file as it is.
+        let mut edited = legacy_orbit_dark_v4();
+        edited.colors.surface = HexColor::rgb(0x20, 0x20, 0x20);
+        fs::write(&path, edited.to_documented_toml().unwrap()).unwrap();
+        let catalog = ThemeCatalog::load_from_dir(&dir);
+        let kept = catalog.find("orbit-dark").unwrap();
+        assert_eq!(kept.bg_surface.to_hex(), "#202020");
+        assert_eq!(kept.accent.to_hex(), "#8b9dff");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn untouched_legacy_seed_is_migrated_but_edited_file_is_kept() {
         let dir = std::env::temp_dir().join(format!(
             "orbit-theme-migrate-{}-{}",
@@ -2607,7 +2712,7 @@ bright_white = "#ffffff"
 
         let catalog = ThemeCatalog::load_from_dir(&dir);
         let dark = catalog.find("orbit-dark").unwrap();
-        assert_eq!(dark.bg_root.to_hex(), "#111216");
+        assert_eq!(dark.bg_root.to_hex(), "#111217");
         let rewritten = fs::read_to_string(dir.join("orbit-dark.toml")).unwrap();
         assert_eq!(
             ThemeFile::from_toml_str(&rewritten).unwrap(),
@@ -2621,15 +2726,15 @@ bright_white = "#ffffff"
     #[test]
     fn accent_presets_resolve_per_appearance_and_custom_hex() {
         assert_eq!(ACCENT_PRESETS.len(), 6);
-        assert_eq!(ACCENT_PRESETS[0].dark.to_hex(), "#8b9dff");
+        assert_eq!(ACCENT_PRESETS[0].dark.to_hex(), "#7390ff");
         assert_eq!(resolve_accent("teal", false).unwrap().to_hex(), "#5eb1a6");
         assert_eq!(resolve_accent("TEAL", true).unwrap().to_hex(), "#2e8478");
         assert_eq!(resolve_accent("#8B9DFF", true).unwrap().to_hex(), "#3d55cc");
-        // Pre-v3 indigo hex values keep selecting the preset.
+        // Indigo hex values of earlier palettes keep selecting the preset.
         assert_eq!(resolve_accent("#7B93FF", true).unwrap().to_hex(), "#3d55cc");
         assert_eq!(
             resolve_accent("#4560e6", false).unwrap().to_hex(),
-            "#8b9dff"
+            "#7390ff"
         );
         assert_eq!(resolve_accent("#123456", true).unwrap().to_hex(), "#123456");
         assert!(resolve_accent("nope", false).is_none());

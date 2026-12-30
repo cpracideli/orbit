@@ -6,36 +6,75 @@ use iced::{Alignment, Element, Length};
 
 use crate::density::DensityMetrics;
 use crate::i18n::tr;
-use crate::theme::{self, ThemeTokens};
+use crate::theme::{self, space, type_scale, ThemeTokens};
 
 /// Width of the settings body column at its widest.
 pub const BODY_MAX_WIDTH: f32 = 660.0;
+/// Space between two groups of options.
+pub const SECTION_GAP: f32 = 24.0;
 /// Below this body width, wide controls stack under their label instead of sitting to the right.
 pub const STACK_BELOW: f32 = 560.0;
 
-/// Section title at the top of a [`card`]: sentence case, 12px, medium, `fg-3`.
+/// Name of a group of options, above its [`card`]. The search scrolls down to it.
 pub fn section_title<'a, M: 'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a, M> {
     container(
         text(label)
-            .size(12)
+            .size(type_scale::META)
             .font(tokens.font_medium())
-            .color(tokens.text_muted),
+            .color(tokens.text_secondary),
     )
     .id(anchor_id(label))
     .into()
 }
 
-/// Group of options in a card: the title on top, then rows split by hairlines.
+/// Card of options split by hairlines.
 pub fn card<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    framed(content, [space::XS, space::LG])
+}
+
+fn framed<'a, M: 'a>(content: impl Into<Element<'a, M>>, padding: [f32; 2]) -> Element<'a, M> {
     container(content)
-        .padding(iced::Padding {
-            top: 12.0,
-            right: 16.0,
-            bottom: 2.0,
-            left: 16.0,
-        })
+        .padding(padding)
         .width(Length::Fill)
         .style(theme::settings_section_card)
+        .into()
+}
+
+/// Options about one subject: the name outside, the rows in a card.
+pub fn group<'a, M: 'a>(
+    title: &'a str,
+    items: Vec<Element<'a, M>>,
+    tokens: ThemeTokens,
+) -> Element<'a, M> {
+    titled(title, None, card(rows(items)), tokens)
+}
+
+/// Like [`group`], for a card with its own arrangement. `trailing` sits across from the name.
+pub fn panel<'a, M: 'a>(
+    title: &'a str,
+    trailing: Option<Element<'a, M>>,
+    content: impl Into<Element<'a, M>>,
+    tokens: ThemeTokens,
+) -> Element<'a, M> {
+    titled(
+        title,
+        trailing,
+        framed(content, [space::MD + 2.0, space::LG]),
+        tokens,
+    )
+}
+
+fn titled<'a, M: 'a>(
+    title: &'a str,
+    trailing: Option<Element<'a, M>>,
+    card: Element<'a, M>,
+    tokens: ThemeTokens,
+) -> Element<'a, M> {
+    let head = row![section_title(title, tokens), horizontal_space()]
+        .push_maybe(trailing)
+        .align_y(Alignment::Center);
+    column![container(head).padding([0.0, 2.0]), card]
+        .spacing(space::SM)
         .into()
 }
 

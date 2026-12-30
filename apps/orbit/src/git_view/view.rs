@@ -35,6 +35,7 @@ use crate::diff_comments::OnDiff;
 use crate::i18n::{language, tr, trf, Language};
 use crate::icons::{self, Icon};
 use crate::theme::{self, with_alpha, ThemeTokens};
+use crate::ui;
 
 /// Linhas de diff desenhadas por arquivo.
 const MAX_DIFF_ROWS: usize = 3_000;
@@ -781,6 +782,7 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font, width: f32) -> E
                 right: 8.0,
                 ..Padding::ZERO
             }))
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Fill),
         ]
@@ -1863,24 +1865,10 @@ impl GitView {
         }
 
         if let Some(dialog) = &self.dialog {
-            let backdrop = mouse_area(
-                container(horizontal_space())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(theme::palette_backdrop),
-            )
-            .on_press(Msg::CloseDialog);
             let card = mouse_area(self.view_dialog(dialog, tokens, mono)).on_press(Msg::Noop);
-            layers = layers.push(backdrop).push(
-                container(card)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(alignment::Horizontal::Center)
-                    .padding(Padding {
-                        top: 120.0,
-                        ..Padding::ZERO
-                    }),
-            );
+            layers = layers
+                .push(ui::backdrop(Msg::CloseDialog))
+                .push(ui::dialog(card, 96.0, tokens));
         }
         // Soltar o botao fora de um alvo cancela qualquer arraste.
         mouse_area(layers).on_release(Msg::DragEnd).into()
@@ -2420,6 +2408,7 @@ impl GitView {
 
         let list = scrollable(list)
             .id(commit_list_id())
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Fill);
 
@@ -2717,6 +2706,7 @@ impl GitView {
             ]
             .spacing(0),
         )
+        .direction(theme::thin_scroll())
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
         .into()
@@ -3004,6 +2994,7 @@ impl GitView {
                         );
                     }
                     scrollable(col.padding([6, 0]))
+                        .direction(theme::thin_scroll())
                         .style(theme::subtle_scrollbar)
                         .height(Length::Fill)
                         .into()
@@ -3038,6 +3029,7 @@ impl GitView {
         row![
             container(
                 scrollable(list.padding(6))
+                    .direction(theme::thin_scroll())
                     .style(theme::subtle_scrollbar)
                     .height(Length::Fill)
             )
@@ -3271,6 +3263,7 @@ impl GitView {
         row![
             container(
                 scrollable(list.padding(6))
+                    .direction(theme::thin_scroll())
                     .style(theme::subtle_scrollbar)
                     .height(Length::Fill)
             )
@@ -3421,6 +3414,7 @@ impl GitView {
             );
         }
         scrollable(col.padding([6, 0]))
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Fill)
             .into()
@@ -3483,6 +3477,7 @@ impl GitView {
         row![
             container(
                 scrollable(list.padding(6))
+                    .direction(theme::thin_scroll())
                     .style(theme::subtle_scrollbar)
                     .height(Length::Fill)
             )
@@ -3662,6 +3657,7 @@ impl GitView {
                 ]
             ),
             scrollable(unstaged_list.padding([0, 6]))
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar)
                 .height(Length::FillPortion(1)),
             horizontal_rule(1).style(theme::hairline_rule),
@@ -3677,6 +3673,7 @@ impl GitView {
                 )]
             ),
             scrollable(staged_list.padding([0, 6]))
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar)
                 .height(Length::FillPortion(1)),
             horizontal_rule(1).style(theme::hairline_rule),
@@ -4160,6 +4157,7 @@ impl GitView {
                 bottom: 16.0,
                 left: 0.0
             }))
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Fill),
         ]
@@ -4235,6 +4233,7 @@ impl GitView {
                 }
             });
         let amend = checkbox(tr("Corrigir o último commit"), self.amend)
+            .style(theme::tick)
             .on_toggle(|_| Msg::ToggleAmend)
             .size(14)
             .text_size(12)
@@ -4327,6 +4326,7 @@ impl GitView {
                 ),
                 input("nome-da-branch", name),
                 checkbox(tr("Fazer checkout dela"), *checkout)
+                    .style(theme::tick)
                     .on_toggle(|_| Msg::DialogToggle)
                     .size(14)
                     .text_size(12),
@@ -4359,6 +4359,7 @@ impl GitView {
                         tokens
                     ),
                     checkbox(tr("Rebase em vez de merge"), *rebase)
+                        .style(theme::tick)
                         .on_toggle(|_| Msg::DialogToggle)
                         .size(14)
                         .text_size(12),
@@ -4392,6 +4393,7 @@ impl GitView {
                         tokens
                     ),
                     checkbox(tr("Forçar (com lease)"), *force)
+                        .style(theme::tick)
                         .on_toggle(|_| Msg::DialogToggle)
                         .size(14)
                         .text_size(12),
@@ -4681,7 +4683,7 @@ impl GitView {
                         tokens
                     ),
                     scrollable(list)
-                        .style(theme::subtle_scrollbar)
+                        .direction(theme::thin_scroll()).style(theme::subtle_scrollbar)
                         .height(Length::Shrink),
                 ];
                 if let Some(problem) = problem {
@@ -5089,6 +5091,7 @@ fn view_diff<'a>(
     ));
     col = col.push(container(tips).padding([10, 12]));
     scrollable(col)
+        .direction(theme::thin_scroll())
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
         .into()

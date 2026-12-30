@@ -625,6 +625,7 @@ impl LibraryPanel {
                 right: 10.0,
                 ..iced::Padding::ZERO
             }))
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Shrink)
         ]

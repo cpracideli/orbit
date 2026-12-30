@@ -1454,6 +1454,7 @@ impl GitPanel {
             );
         }
         scrollable(list)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Fill)
             .into()
@@ -1626,6 +1627,7 @@ impl GitPanel {
             );
         }
         scrollable(list)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Fill)
             .into()
@@ -1674,6 +1676,7 @@ impl GitPanel {
         }
         if self.scope != Scope::Changes {
             return scrollable(self.view_scope_list(list, status, tokens, mono))
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar)
                 .height(Length::Fill)
                 .into();
@@ -1800,6 +1803,7 @@ impl GitPanel {
             );
         }
         scrollable(list)
+            .direction(theme::thin_scroll())
             .style(theme::subtle_scrollbar)
             .height(Length::Fill)
             .into()
@@ -2445,6 +2449,7 @@ fn view_diff_lines<'a>(
         .padding([8, 8]),
     );
     scrollable(col)
+        .direction(theme::thin_scroll())
         .style(theme::subtle_scrollbar)
         .height(Length::Fill)
         .into()

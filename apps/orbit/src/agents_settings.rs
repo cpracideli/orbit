@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, pick_list, row, text, toggler,
+    button, column, horizontal_rule, horizontal_space, pick_list, row, text, toggler,
 };
 use iced::{Alignment, Element, Font, Length};
 use orbit_core::agent_options::{ClaudeDefaults, CLAUDE_ADVISOR_CHOICES, CLAUDE_MODEL_CHOICES};
@@ -288,6 +288,8 @@ pub(crate) fn view_claude_defaults<'a>(
         label(tr("Pular permissões")),
         toggler(claude.skip_permissions)
             .size(18)
+            .style(crate::theme::switch)
+            .spacing(0)
             .on_toggle(Msg::ClaudeSkipPermissions),
     ]
     .spacing(10)
@@ -296,7 +298,6 @@ pub(crate) fn view_claude_defaults<'a>(
         skip_row = skip_row.push(icons::icon(Icon::Alert, 12.0, tokens.warning));
     }
     column![
-        crate::settings_ui::section_title(tr("Padrões do Claude"), tokens),
         skip_row,
         note(tr(
             "Abre com --dangerously-skip-permissions: o Claude roda comandos e edita arquivos sem perguntar. Use só em pastas em que você confia."
@@ -350,12 +351,7 @@ pub(crate) fn view_autonomy<'a>(
         level_row = level_row.push(icons::icon(Icon::Alert, 12.0, tokens.warning));
     }
 
-    let mut col = column![
-        crate::settings_ui::section_title(tr("Autonomia dos agentes"), tokens),
-        level_row,
-        note(autonomy_level_note(autonomy.level)),
-    ]
-    .spacing(8);
+    let mut col = column![level_row, note(autonomy_level_note(autonomy.level)),].spacing(8);
 
     if autonomy.level == AutonomyLevel::SafeReadOnly {
         col = col
@@ -363,7 +359,7 @@ pub(crate) fn view_autonomy<'a>(
                 row![
                     label(tr("Permitir WebFetch")),
                     toggler(autonomy.allow_web_fetch_in_safe_mode)
-                        .size(18)
+                        .size(18).style(crate::theme::switch).spacing(0)
                         .on_toggle(Msg::AutonomyWebFetch),
                 ]
                 .spacing(10)
@@ -373,7 +369,7 @@ pub(crate) fn view_autonomy<'a>(
                 row![
                     label(tr("Permitir testes")),
                     toggler(autonomy.allow_tests_in_safe_mode)
-                        .size(18)
+                        .size(18).style(crate::theme::switch).spacing(0)
                         .on_toggle(Msg::AutonomyAllowTests),
                 ]
                 .spacing(10)
@@ -491,11 +487,7 @@ pub fn view_section<'a>(
         }
     };
 
-    let mut builtins = column![crate::settings_ui::section_title(
-        tr("Detectados no PATH"),
-        tokens
-    )]
-    .spacing(8);
+    let mut builtins = column![].spacing(8);
     for agent in detected {
         builtins = builtins.push(
             row![
@@ -512,11 +504,7 @@ pub fn view_section<'a>(
         );
     }
 
-    let mut list = column![crate::settings_ui::section_title(
-        tr("Agentes personalizados"),
-        tokens
-    )]
-    .spacing(8);
+    let mut list = column![].spacing(8);
     if custom.is_empty() {
         list = list.push(
             text(tr(
@@ -554,6 +542,7 @@ pub fn view_section<'a>(
                 toggler(agent.claude)
                     .label(tr("É o Claude Code"))
                     .size(18)
+                    .style(crate::theme::switch)
                     .text_size(11)
                     .on_toggle(move |on| Msg::CustomIsClaude(id.clone(), on)),
                 button(
@@ -591,7 +580,6 @@ pub fn view_section<'a>(
             .style(theme::command_input_style)
     };
     let mut add = column![
-        crate::settings_ui::section_title(tr("Cadastrar agente"), tokens),
         row![
             input(tr("Nome (ex.: Aider)"), &form.name, Msg::Name)
                 .id(iced::widget::text_input::Id::new(NAME_INPUT_ID))
@@ -633,23 +621,23 @@ pub fn view_section<'a>(
         );
     }
 
-    let card = |content: Element<'a, Msg>| {
-        container(content)
-            .padding(12)
-            .width(Length::Fill)
-            .style(theme::settings_section_card)
+    let panel = |title: &'a str, content: Element<'a, Msg>| {
+        crate::settings_ui::panel(title, None, content, tokens)
     };
     column![
-        card(builtins.into()),
-        crate::settings_ui::anchor(
+        panel(tr("Detectados no PATH"), builtins.into()),
+        panel(
             tr("Autonomia dos agentes"),
-            card(view_autonomy(form, autonomy, tokens)),
+            view_autonomy(form, autonomy, tokens),
         ),
-        card(view_claude_defaults(claude, tokens)),
-        card(list.into()),
-        card(add.into())
+        panel(
+            tr("Padrões do Claude"),
+            view_claude_defaults(claude, tokens)
+        ),
+        panel(tr("Agentes personalizados"), list.into()),
+        panel(tr("Cadastrar agente"), add.into())
     ]
-    .spacing(16)
+    .spacing(crate::settings_ui::SECTION_GAP)
     .into()
 }
 

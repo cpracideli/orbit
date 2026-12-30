@@ -185,7 +185,12 @@ impl SnippetRunner {
                 .spacing(4),
             );
         }
-        body = body.push(scrollable(fields).height(Length::Shrink));
+        body = body.push(
+            scrollable(fields)
+                .height(Length::Shrink)
+                .direction(crate::theme::thin_scroll())
+                .style(crate::theme::subtle_scrollbar),
+        );
 
         body = body.push(
             column![
@@ -207,10 +212,7 @@ impl SnippetRunner {
         );
 
         let actions = row![
-            text(tr("Enter avança. Esc fecha."))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
+            crate::ui::hints(tr("Enter avança. Esc fecha."), tokens),
             horizontal_space(),
             button(
                 text(tr("Inserir no terminal"))

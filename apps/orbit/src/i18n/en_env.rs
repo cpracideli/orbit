@@ -34,7 +34,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Usar o perfil ativo", "Use the active profile"),
     ("Não usar perfil", "Use no profile"),
     ("Modelo Microsoft Foundry", "Microsoft Foundry template"),
-    ("VARIÁVEIS DE AMBIENTE", "ENVIRONMENT VARIABLES"),
     ("Perfis de variáveis que o Orbit põe nos terminais e agentes que abre, por cima das variáveis do sistema. Troque de perfil aqui ou na paleta (Ambiente: ...); quem já está aberto continua como estava.", "Variable profiles Orbit adds to the terminals and agents it opens, on top of the system variables. Switch profiles here or in the palette (Environment: ...); whatever is already open keeps its environment."),
     ("Nome do perfil", "Profile name"),
     ("•••••••• guardado (digite para trocar)", "•••••••• stored (type to replace)"),

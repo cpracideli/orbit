@@ -616,10 +616,6 @@ impl OrbitApp {
         .spacing(6);
 
         let mut col = column![
-            text(tr("VARIÁVEIS DE AMBIENTE"))
-                .size(10)
-                .font(tokens.font_semibold())
-                .color(tokens.text_muted),
             ui_text(
                 tr("Perfis de variáveis que o Orbit põe nos terminais e agentes que abre, por cima das variáveis do sistema. Troque de perfil aqui ou na paleta (Ambiente: ...); quem já está aberto continua como estava."),
                 tokens,
@@ -647,11 +643,7 @@ impl OrbitApp {
             );
         }
 
-        container(col)
-            .padding(12)
-            .width(Length::Fill)
-            .style(theme::settings_section_card)
-            .into()
+        settings_ui::panel(tr("Variáveis de ambiente"), None, col, tokens)
     }
 
     fn view_env_editor(&self) -> Element<'_, Message> {
