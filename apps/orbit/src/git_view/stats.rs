@@ -12,13 +12,14 @@ use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use iced::widget::canvas::Canvas;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, mouse_area, pick_list,
-    responsive, row, scrollable, text, text_input, tooltip, Column, Row, Space,
+    button, column, container, horizontal_rule, mouse_area, pick_list, row, scrollable, text,
+    text_input, tooltip, Column, Row, Space,
 };
 use iced::{Alignment, Element, Font, Length, Padding, Task};
 use orbit_core::git::GitError;
 use orbit_core::git_stats::{self, Bucket, StatsLog, StatsScope, Summary, MAX_SERIES};
 
+use super::side_by_side::{side_by_side, Split};
 use super::stats_charts::{percent, series_color, Line, LinesCanvas, ShareCanvas, Slice};
 use super::view::{ellipsize, error_text};
 use super::{refs_key, GitView, Mode};
@@ -34,8 +35,9 @@ use crate::ui;
 /// Rows of the list of people before "Show more", and how many each press adds.
 const FIRST_ROWS: usize = 10;
 const MORE_ROWS: usize = 100;
-/// Room for the page below which the cards stack.
-const NARROW: f32 = 820.0;
+/// Width from which two cards fit side by side, and from which the header fits in one line.
+const CARDS_ROOM: f32 = 780.0;
+const HEADER_ROOM: f32 = 860.0;
 const LINES_HEIGHT: f32 = 230.0;
 const RING_HEIGHT: f32 = 268.0;
 const BARS_HEIGHT: f32 = 190.0;
@@ -449,54 +451,50 @@ impl Stats {
                 tokens,
             ));
         }
-        responsive(move |size| {
-            let narrow = size.width < NARROW;
-            let page: Element<'_, Msg> = match summary {
-                Some(s) if s.total > 0 => scrollable(
-                    container(self.view_cards(log, s, narrow, tokens, mono)).padding(Padding {
-                        top: space::LG,
-                        right: space::XL,
-                        bottom: space::XL,
-                        left: space::LG,
-                    }),
+        let page: Element<'_, Msg> = match summary {
+            Some(s) if s.total > 0 => scrollable(
+                container(self.view_cards(log, s, tokens, mono)).padding(Padding {
+                    top: space::LG,
+                    right: space::XL,
+                    bottom: space::XL,
+                    left: space::LG,
+                }),
+            )
+            .direction(theme::thin_scroll())
+            .style(theme::subtle_scrollbar)
+            .height(Length::Fill)
+            .into(),
+            _ => centered(ui::empty_state(
+                Icon::Chart,
+                tr("Nenhum commit neste período"),
+                match log.span() {
+                    Some((first, last)) => trf(
+                        "O histórico vai de {from} a {to}.",
+                        &[("from", &date_text(first)), ("to", &date_text(last))],
+                    ),
+                    None => String::new(),
+                },
+                vec![button(
+                    text(tr("Ver todo o histórico"))
+                        .size(type_scale::META)
+                        .font(tokens.font_medium()),
                 )
-                .direction(theme::thin_scroll())
-                .style(theme::subtle_scrollbar)
-                .height(Length::Fill)
-                .into(),
-                _ => centered(ui::empty_state(
-                    Icon::Chart,
-                    tr("Nenhum commit neste período"),
-                    match log.span() {
-                        Some((first, last)) => trf(
-                            "O histórico vai de {from} a {to}.",
-                            &[("from", &date_text(first)), ("to", &date_text(last))],
-                        ),
-                        None => String::new(),
-                    },
-                    vec![button(
-                        text(tr("Ver todo o histórico"))
-                            .size(type_scale::META)
-                            .font(tokens.font_medium()),
-                    )
-                    .padding([6, 12])
-                    .style(theme::secondary_button)
-                    .on_press(Msg::SetPreset(Preset::Whole))
-                    .into()],
-                    tokens,
-                )),
-            };
-            column![
-                self.view_header(narrow, tokens),
-                horizontal_rule(1).style(theme::hairline_rule),
-                page,
-            ]
-            .into()
-        })
+                .padding([6, 12])
+                .style(theme::secondary_button)
+                .on_press(Msg::SetPreset(Preset::Whole))
+                .into()],
+                tokens,
+            )),
+        };
+        column![
+            self.view_header(tokens),
+            horizontal_rule(1).style(theme::hairline_rule),
+            page,
+        ]
         .into()
     }
 
-    fn view_header(&self, narrow: bool, tokens: ThemeTokens) -> Element<'_, Msg> {
+    fn view_header(&self, tokens: ThemeTokens) -> Element<'_, Msg> {
         let summary = self.summary.as_ref();
         let total = commits_text(summary.map_or(0, |s| u64::from(s.total)));
         let people = summary.map_or(0, |s| s.authors.len());
@@ -568,24 +566,22 @@ impl Stats {
         let controls = row![scope, period, dates]
             .spacing(space::SM)
             .align_y(Alignment::Center);
-        let content: Element<'_, Msg> = if narrow {
-            column![title, controls.wrap()].spacing(space::SM).into()
-        } else {
-            row![title, horizontal_space(), controls]
-                .align_y(Alignment::Center)
-                .into()
-        };
-        container(content)
-            .padding([8.0, space::LG])
-            .width(Length::Fill)
-            .into()
+        container(side_by_side(
+            title,
+            controls.wrap(),
+            Split::Trailing,
+            HEADER_ROOM,
+            space::SM,
+        ))
+        .padding([8.0, space::LG])
+        .width(Length::Fill)
+        .into()
     }
 
     fn view_cards<'a>(
         &'a self,
         log: &'a StatsLog,
         summary: &'a Summary,
-        narrow: bool,
         tokens: ThemeTokens,
         mono: Font,
     ) -> Element<'a, Msg> {
@@ -632,23 +628,13 @@ impl Stats {
             self.view_hours(summary, tokens, mono),
             tokens,
         );
-        let page = if narrow {
-            column![time, people, share, weekdays, hours]
-        } else {
-            let pair = |left, right, shares: (u16, u16)| {
-                row![
-                    container(left).width(Length::FillPortion(shares.0)),
-                    container(right).width(Length::FillPortion(shares.1)),
-                ]
-                .spacing(space::MD)
-            };
-            column![
-                time,
-                pair(people, share, (1, 1)),
-                pair(weekdays, hours, (2, 3)),
-            ]
+        let pair = |left, right, share| {
+            side_by_side(left, right, Split::Share(share), CARDS_ROOM, space::MD)
         };
-        page.spacing(space::MD).width(Length::Fill).into()
+        column![time, pair(people, share, 0.5), pair(weekdays, hours, 0.4),]
+            .spacing(space::MD)
+            .width(Length::Fill)
+            .into()
     }
 
     fn view_lines<'a>(
