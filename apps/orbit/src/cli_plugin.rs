@@ -128,6 +128,7 @@ fn install(context: &mut Context, folder: &str) -> Result<(), String> {
     if !context.interactive {
         return Err("installing needs an interactive terminal to approve the permissions".into());
     }
+    store::load_grants(&context.config_dir).map_err(|e| clean(&e))?;
     let source = absolute(folder)?;
     let plugin = inspect(&source, &context.orbit).map_err(|e| clean(&e))?;
     describe(context.out, &plugin)?;

@@ -26,7 +26,12 @@ pub fn load_grants(config_dir: &Path) -> Result<GrantStore, String> {
     require_absolute(config_dir)?;
     let path = config_dir.join(GRANTS_FILE);
     match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            format!(
+                "could not read plugin approvals from {} ({e}). Fix the JSON or delete that file to disable all plugins until re-approved",
+                path.display()
+            )
+        }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(GrantStore::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
@@ -189,10 +194,24 @@ pub fn disable(config_dir: &Path, id: &str) -> Result<(), String> {
 
 /// Withdraws the approvals of `id` and deletes its installed versions.
 ///
-/// Links inside the folder are deleted, not followed.
+/// Links inside the folder are deleted, not followed. If the approvals file is
+/// damaged, the installed folder is still deleted so a bad plugin can always be
+/// removed, while the damaged file is kept untouched and reported.
 pub fn remove(config_dir: &Path, id: &str) -> Result<(), String> {
     let dir = installed_dir(config_dir, id)?;
-    let mut grants = load_grants(config_dir)?;
+    let mut grants = match load_grants(config_dir) {
+        Ok(grants) => grants,
+        Err(grants_err) => {
+            if let Some(dir) = dir {
+                fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                return Err(format!(
+                    "removed {} from disk, but {grants_err}",
+                    dir.display()
+                ));
+            }
+            return Err(grants_err);
+        }
+    };
     let revoked = grants.revoke_all(id);
     if revoked {
         save_grants(config_dir, &grants)?;
@@ -304,15 +323,39 @@ mod tests {
         let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (config, from) = (config.path(), from.path());
         let plugin = source(from);
-        fs::write(config.join(GRANTS_FILE), "not json").unwrap();
+        let grants_path = config.join(GRANTS_FILE);
+        fs::write(&grants_path, "not json").unwrap();
 
-        assert!(install(config, from, &plugin, &orbit()).is_err());
-        assert!(remove(config, ID).is_err());
-        assert_eq!(
-            fs::read_to_string(config.join(GRANTS_FILE)).unwrap(),
-            "not json"
-        );
+        let install_err = install(config, from, &plugin, &orbit()).unwrap_err();
+        assert!(install_err.contains(GRANTS_FILE), "{install_err}");
+        assert!(install_err.contains("delete"), "{install_err}");
+
+        let disable_err = disable(config, ID).unwrap_err();
+        assert!(disable_err.contains(GRANTS_FILE), "{disable_err}");
+        assert!(disable_err.contains("delete"), "{disable_err}");
+
+        let remove_err = remove(config, ID).unwrap_err();
+        assert!(remove_err.contains(GRANTS_FILE), "{remove_err}");
+        assert_eq!(fs::read_to_string(&grants_path).unwrap(), "not json");
         assert!(!config.join("plugins").exists());
+    }
+
+    #[test]
+    fn remove_deletes_installed_files_even_when_approvals_file_is_damaged() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let plugin = source(from);
+        install(config, from, &plugin, &orbit()).unwrap();
+
+        let grants_path = config.join(GRANTS_FILE);
+        fs::write(&grants_path, "{damaged").unwrap();
+
+        let err = remove(config, ID).unwrap_err();
+        assert!(err.contains("removed "), "{err}");
+        assert!(err.contains(GRANTS_FILE), "{err}");
+        assert!(err.contains("delete"), "{err}");
+        assert!(!config.join("plugins").join(ID).exists());
+        assert_eq!(fs::read_to_string(&grants_path).unwrap(), "{damaged");
     }
 
     #[cfg(unix)]
