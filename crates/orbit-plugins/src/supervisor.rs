@@ -7,16 +7,19 @@
 //! Processes run as the user and are not sandboxed by Orbit.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::mpsc::{TryRecvError, TrySendError};
 use std::time::{Duration, Instant};
 
 use semver::Version;
 
 use crate::grants::{GrantStatus, GrantStore};
+use crate::manifest::Capability;
 use crate::process::{clean_env, Env, Incoming, Log, Running, QUEUE};
-use crate::rpc::{Message, MAX_MESSAGE_BYTES};
+use crate::rpc::{Id, Message, MAX_MESSAGE_BYTES};
 use crate::safe_mode::SafeModeReason;
 use crate::scan::{reload, Plugin};
+use crate::{storage, store};
 
 /// This many crashes within [`CRASH_WINDOW`] disable a plugin.
 pub const MAX_CRASHES: usize = 3;
@@ -92,6 +95,8 @@ impl Crashes {
 
 struct Active {
     process: Running,
+    /// The plugin as it was checked when the process started.
+    plugin: Plugin,
     /// Set by `stop`: when to kill it.
     stop_by: Option<Instant>,
     /// Set once it ended: how, and until when to wait for its last messages.
@@ -160,6 +165,7 @@ impl Supervisor {
         slot.log = running.log.clone();
         slot.active = Some(Active {
             process: running,
+            plugin: current,
             stop_by: None,
             ended: None,
         });
@@ -194,6 +200,49 @@ impl Supervisor {
             TrySendError::Full(_) => SendError::Busy,
             TrySendError::Disconnected(_) => SendError::NotRunning,
         })
+    }
+
+    /// Answers a `storage.*` request that the process of `id` sent.
+    ///
+    /// Refused unless Safe Mode is off, the process is running and not being
+    /// stopped, and the approvals on disk, read again for every request, still
+    /// allow [`Capability::Storage`] for the files it was started from. Reads
+    /// and writes files, so keep it off the UI thread.
+    pub fn answer_storage(
+        &mut self,
+        config_dir: &Path,
+        id: &str,
+        request: Id,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) -> Result<(), SendError> {
+        let plugin = self
+            .slots
+            .get(id)
+            .and_then(|s| s.active.as_ref())
+            .filter(|a| {
+                self.safe_mode.is_none()
+                    && a.stop_by.is_none()
+                    && a.ended.is_none()
+                    && a.plugin
+                        .manifest
+                        .capabilities
+                        .contains(&Capability::Storage)
+            })
+            .map(|a| &a.plugin);
+        let result = match plugin {
+            None => Err(storage::StorageError::Denied),
+            Some(plugin) => storage::call(config_dir, id, method, params, || {
+                // Damaged approvals allow nothing.
+                store::load_grants(config_dir)
+                    .is_ok_and(|grants| grants.allows(plugin, Capability::Storage))
+            }),
+        };
+        let response = Message::Response {
+            id: request,
+            result: result.map_err(Into::into),
+        };
+        self.send(id, &response)
     }
 
     /// Collects messages and finished processes. Does not wait for plugins.
@@ -573,6 +622,76 @@ sys.stdin.read()
             f.supervisor.stop(ID);
             assert_eq!(f.next(), EventKind::Stopped);
         }
+    }
+
+    /// Forwards each notification as a storage request and reports the answer.
+    const STORE: &str = "
+import json, sys
+def out(m): print(json.dumps(m), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    if 'method' in m:
+        out({'jsonrpc': '2.0', 'id': 1, 'method': m['method'], 'params': m['params']})
+    else:
+        out({'jsonrpc': '2.0', 'method': 'answer', 'params': m})
+";
+
+    /// Sends one storage request through the plugin and returns the response.
+    fn storage_call(f: &mut Fixture, method: &str, params: Value) -> Value {
+        let ask = Message::Notification {
+            method: method.into(),
+            params: Some(params),
+        };
+        f.supervisor.send(ID, &ask).unwrap();
+        let EventKind::Message(Message::Request { id, method, params }) = f.next() else {
+            panic!("no request");
+        };
+        f.supervisor
+            .answer_storage(f.config.path(), ID, id, &method, params)
+            .unwrap();
+        f.params()
+    }
+
+    #[test]
+    fn storage_needs_the_capability_and_a_current_approval() {
+        let set = json!({ "key": "a", "value": 1 });
+        let get = json!({ "key": "a" });
+        let mut f = fixture(STORE);
+        f.start().unwrap();
+        let answer = storage_call(&mut f, "storage.set", set.clone());
+        assert_eq!(answer["error"]["code"], storage::DENIED);
+        assert!(!storage::has_data(f.config.path(), ID));
+        assert!(!f.config.path().join("plugin-data").exists());
+        f.supervisor.stop(ID);
+        assert_eq!(f.next(), EventKind::Stopped);
+
+        let manifest = f.plugin.dir.join("plugin.json");
+        let text = fs::read_to_string(&manifest).unwrap();
+        let with = text.replace("process:unsandboxed\"", "process:unsandboxed\",\"storage\"");
+        fs::write(&manifest, with).unwrap();
+        f.plugin = scan_one(f.config.path());
+        f.grants.approve(&f.plugin);
+        let save = |grants: &GrantStore| {
+            let bytes = serde_json::to_vec(grants).unwrap();
+            fs::write(f.config.path().join(store::GRANTS_FILE), bytes).unwrap();
+        };
+        save(&f.grants);
+        f.start().unwrap();
+        assert!(storage_call(&mut f, "storage.set", set)["error"].is_null());
+        let answer = storage_call(&mut f, "storage.get", get.clone());
+        assert_eq!(answer["result"], json!({ "found": true, "value": 1 }));
+
+        // Damaged approvals file denies storage without overwriting grants.
+        fs::write(f.config.path().join(store::GRANTS_FILE), "{damaged").unwrap();
+        let answer = storage_call(&mut f, "storage.get", get.clone());
+        assert_eq!(answer["error"]["code"], storage::DENIED);
+        let bytes = serde_json::to_vec(&f.grants).unwrap();
+        fs::write(f.config.path().join(store::GRANTS_FILE), bytes).unwrap();
+
+        // Revoked while running.
+        store::disable(f.config.path(), ID).unwrap();
+        let answer = storage_call(&mut f, "storage.get", get);
+        assert_eq!(answer["error"]["code"], storage::DENIED);
     }
 
     #[test]

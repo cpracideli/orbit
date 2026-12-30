@@ -40,7 +40,8 @@ orbit plugin validate ./my-plugin
 orbit plugin install ./my-plugin   # shows permissions and requires typing "yes"
 orbit plugin list
 orbit plugin disable dev.example.hello
-orbit plugin remove dev.example.hello
+orbit plugin remove dev.example.hello                # keeps the stored data
+orbit plugin remove dev.example.hello --delete-data  # deletes it too
 ```
 
 On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`.
@@ -55,7 +56,36 @@ Plugin processes communicate with Orbit over stdin and stdout using newline-deli
 - **Logging**: write diagnostic logs to `stderr` (Orbit keeps the last 64 KiB). Never write non-JSON-RPC output to `stdout`.
 - **Environment**: Orbit clears the environment before spawning and passes only a small platform allowlist (`PATH` with absolute entries only, `HOME`, `TMPDIR`, `TZ`, `LANG`, `LC_ALL`, `LC_CTYPE` on Unix; system/user basics on Windows). Orbit secrets, vault values, and `ORBIT_*` variables are never passed.
 - **Lifecycle**: processes start lazily on first command execution (from the palette or a status bar item) and stay running to handle subsequent commands. Orbit closes `stdin` to request shutdown, then kills the entire process tree (process group on Unix, Job Object on Windows) after a 2-second grace period or immediately when Orbit exits. Three crashes within 5 minutes disable the plugin for the rest of the Orbit session.
-- **Plugin-to-Orbit requests**: Orbit does not expose host RPC methods to plugins yet; incoming JSON-RPC requests from a plugin receive `-32601` (`method not found`).
+- **Plugin-to-Orbit requests**: the only host methods are [`storage.*`](#storage); any other request receives `-32601` (`method not found`).
+
+## Storage
+
+With the `storage` capability a running process can keep JSON values between runs. Orbit stores them in `<config>/plugin-data/<id>/storage.json`, shared by all versions of the plugin id. The file is readable only by your user on Unix and is **not encrypted**: do not store secrets in it.
+
+Send a JSON-RPC **request** (with an `id`); storage notifications are ignored.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `storage.get` | `{"key": "k"}` | `{"found": true, "value": ...}`, or `{"found": false, "value": null}` |
+| `storage.set` | `{"key": "k", "value": ...}` | `null` |
+| `storage.delete` | `{"key": "k"}` | `{"deleted": true}` or `{"deleted": false}` |
+| `storage.keys` | `{}` or none | `{"keys": ["a", "b"]}`, sorted |
+
+```json
+{"jsonrpc":"2.0","id":"s1","method":"storage.set","params":{"key":"count","value":3}}
+```
+
+Limits:
+
+- Keys: 1 to 128 ASCII letters, digits, `.`, `-`, `_` or `:`. At most 1000 keys.
+- Values: any JSON (including `null`), at most 512 KiB serialized and 64 levels of nesting.
+- 5 MiB per plugin, counted as the size of the storage file (keys and JSON syntax included).
+
+Errors: `-32602` invalid params, `-32601` unknown method, `-32001` not allowed, `-32002` limit exceeded, `-32603` storage unavailable (for example a damaged file, which Orbit never overwrites).
+
+Approvals are read again for every request, so disabling or removing a plugin takes effect on its next call. Nothing is answered in Safe Mode or while a process is being stopped, and requests still unread when a process exits are dropped, so wait for the response before exiting. Writes are atomic and serialized across threads and Orbit processes.
+
+`orbit plugin remove` keeps the data by default, so that reinstalling does not lose it; any plugin installed later with the same `id` and the `storage` capability can read it, and `install` says so. Use `--delete-data` to delete it, also after the plugin was already removed.
 
 ## Status bar items (`contributes.statusBar`)
 

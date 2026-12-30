@@ -66,6 +66,12 @@ impl GrantStore {
         self.grants.len() != before
     }
 
+    /// Whether this exact plugin is approved and may use `capability`.
+    pub fn allows(&self, plugin: &Plugin, capability: Capability) -> bool {
+        self.status(plugin) == GrantStatus::Approved
+            && plugin.manifest.capabilities.contains(&capability)
+    }
+
     pub fn status(&self, plugin: &Plugin) -> GrantStatus {
         let manifest = &plugin.manifest;
         let Some(grant) = self

@@ -6,9 +6,10 @@
 //!
 //! A command is delivered as the JSON-RPC 2.0 request `command.run` with the params
 //! `{"command": "<id>"}`. The plugin answers within [`ANSWER_TIMEOUT`] with any result, or with an
-//! error that is shown to the user.
+//! error that is shown to the user. A running plugin may send `storage.*` requests, which the
+//! supervisor checks and answers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -30,10 +31,17 @@ use crate::cli_plugin::clean;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the running plugins are checked.
 const TICK: Duration = Duration::from_millis(100);
+/// The same while a command waits, so that the storage calls it makes are answered quickly.
+const BUSY_TICK: Duration = Duration::from_millis(10);
 /// How often approvals and files are checked again while status items are shown.
 const RECHECK: Duration = Duration::from_secs(5);
 /// How long closing Orbit waits for the plugins to be killed.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+/// Maximum queued storage requests kept per plugin before rejecting bursts.
+const MAX_STORAGE_QUEUE: usize = 32;
+/// Maximum time spent serving queued storage calls in a single worker tick so
+/// a storage flood cannot starve other plugins, palette refreshes or shutdown.
+const STORAGE_SLICE: Duration = Duration::from_millis(25);
 
 /// One palette entry. The names are already safe to draw.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,7 +143,19 @@ impl PluginHost {
                 let mut worker = Worker::new(config_dir, orbit);
                 let mut checked = Instant::now();
                 while !worker_shutdown.load(Ordering::SeqCst) {
-                    let request = if !worker.is_idle() {
+                    let request = if worker.has_queued_storage() {
+                        match incoming.try_recv() {
+                            Ok(req) => Ok(req),
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                Err(RecvTimeoutError::Timeout)
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                Err(RecvTimeoutError::Disconnected)
+                            }
+                        }
+                    } else if !worker.pending.is_empty() {
+                        incoming.recv_timeout(BUSY_TICK)
+                    } else if !worker.is_idle() {
                         incoming.recv_timeout(TICK)
                     } else if !worker.items.is_empty() {
                         incoming.recv_timeout(recheck)
@@ -154,11 +174,13 @@ impl PluginHost {
                         Ok(Request::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
-                    if !worker.items.is_empty() && checked.elapsed() >= recheck {
+                    if (!worker.items.is_empty() || !worker.is_idle())
+                        && checked.elapsed() >= recheck
+                    {
                         worker.recheck();
                         checked = Instant::now();
                     }
-                    worker.tick(Instant::now());
+                    worker.tick_with_shutdown(Instant::now(), &worker_shutdown);
                     for update in worker.updates.drain(..) {
                         let _ = updates.unbounded_send(update);
                     }
@@ -201,6 +223,12 @@ struct Pending {
     deadline: Instant,
 }
 
+struct StorageCall {
+    id: Id,
+    method: String,
+    params: Option<serde_json::Value>,
+}
+
 struct Worker {
     config_dir: PathBuf,
     orbit: Version,
@@ -211,6 +239,8 @@ struct Worker {
     /// Commands waiting for the previous process of their plugin to end.
     queued: Vec<(String, String)>,
     pending: Vec<Pending>,
+    /// Bounded per-plugin storage queue drained round-robin under [`STORAGE_SLICE`].
+    storage_queue: BTreeMap<String, VecDeque<StorageCall>>,
     next_id: i64,
     answer_timeout: Duration,
     updates: Vec<Update>,
@@ -252,6 +282,7 @@ impl Worker {
             stopping: HashSet::new(),
             queued: Vec::new(),
             pending: Vec::new(),
+            storage_queue: BTreeMap::new(),
             next_id: 0,
             answer_timeout: ANSWER_TIMEOUT,
             updates: Vec::new(),
@@ -264,6 +295,10 @@ impl Worker {
 
     fn is_idle(&self) -> bool {
         self.running.is_empty()
+    }
+
+    fn has_queued_storage(&self) -> bool {
+        self.storage_queue.values().any(|q| !q.is_empty())
     }
 
     /// The approved plugins as they are on disk now. Damaged approvals approve nothing.
@@ -412,6 +447,7 @@ impl Worker {
             self.fail(first.name, Failure::Unavailable);
         }
         self.forget_texts(id);
+        self.storage_queue.remove(id);
         if self.stopping.insert(id.to_string()) {
             self.supervisor.stop(id);
         }
@@ -494,7 +530,13 @@ impl Worker {
     }
 
     /// Reads answers and ends of processes, and stops the plugins that took too long.
+    #[cfg(test)]
     fn tick(&mut self, now: Instant) {
+        let shutdown = AtomicBool::new(false);
+        self.tick_with_shutdown(now, &shutdown);
+    }
+
+    fn tick_with_shutdown(&mut self, now: Instant, shutdown: &AtomicBool) {
         let mut retry = Vec::new();
         for event in self.supervisor.poll() {
             let id = event.plugin;
@@ -512,7 +554,31 @@ impl Worker {
                         }
                     }
                 }
-                // Plugins cannot ask Orbit for anything yet.
+                EventKind::Message(Message::Request {
+                    id: asked,
+                    method,
+                    params,
+                }) if method.starts_with("storage.") => {
+                    let queue = self.storage_queue.entry(id.clone()).or_default();
+                    if queue.len() >= MAX_STORAGE_QUEUE {
+                        let busy = Message::Response {
+                            id: asked,
+                            result: Err(RpcError {
+                                code: -32603,
+                                message: "storage is busy".into(),
+                                data: None,
+                            }),
+                        };
+                        let _ = self.supervisor.send(&id, &busy);
+                    } else {
+                        queue.push_back(StorageCall {
+                            id: asked,
+                            method,
+                            params,
+                        });
+                    }
+                }
+                // Storage is all a plugin can ask Orbit for.
                 EventKind::Message(Message::Request { id: asked, .. }) => {
                     let refusal = Message::Response {
                         id: asked,
@@ -531,6 +597,7 @@ impl Worker {
                 }
                 EventKind::Stopped => {
                     self.forget_texts(&id);
+                    self.storage_queue.remove(&id);
                     self.running.remove(&id);
                     self.stopping.remove(&id);
                     let (ready, waiting) = std::mem::take(&mut self.queued)
@@ -541,6 +608,7 @@ impl Worker {
                 }
                 EventKind::Crashed { disabled, .. } => {
                     self.forget_texts(&id);
+                    self.storage_queue.remove(&id);
                     self.running.remove(&id);
                     self.stopping.remove(&id);
                     self.queued.retain(|(plugin, _)| *plugin != id);
@@ -558,6 +626,7 @@ impl Worker {
                 }
             }
         }
+        self.drain_storage(shutdown);
         while let Some(at) = self.pending.iter().position(|p| now >= p.deadline) {
             let late = self.pending.remove(at);
             self.pending.retain(|p| p.plugin != late.plugin);
@@ -568,6 +637,48 @@ impl Worker {
             self.run(&id, &command);
         }
         self.publish_status();
+    }
+
+    /// Serves queued `storage.*` calls round-robin across plugins within [`STORAGE_SLICE`].
+    fn drain_storage(&mut self, shutdown: &AtomicBool) {
+        let deadline = Instant::now() + STORAGE_SLICE;
+        loop {
+            if shutdown.load(Ordering::SeqCst) {
+                break;
+            }
+            let plugins: Vec<String> = self
+                .storage_queue
+                .iter()
+                .filter(|(_, q)| !q.is_empty())
+                .map(|(id, _)| id.clone())
+                .collect();
+            if plugins.is_empty() {
+                break;
+            }
+            for id in plugins {
+                if shutdown.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Some(call) = self
+                    .storage_queue
+                    .get_mut(&id)
+                    .and_then(VecDeque::pop_front)
+                else {
+                    continue;
+                };
+                let _ = self.supervisor.answer_storage(
+                    &self.config_dir,
+                    &id,
+                    call.id,
+                    &call.method,
+                    call.params,
+                );
+                if Instant::now() >= deadline {
+                    return;
+                }
+            }
+        }
+        self.storage_queue.retain(|_, q| !q.is_empty());
     }
 }
 
@@ -599,12 +710,16 @@ for line in sys.stdin:
 
     /// An installed and approved Python plugin with one command, `a.go`.
     fn install(code: &str) -> (TempDir, Worker) {
+        install_with(code, &["process:unsandboxed", "commands"])
+    }
+
+    fn install_with(code: &str, capabilities: &[&str]) -> (TempDir, Worker) {
         let source = tempfile::tempdir().unwrap();
         let manifest: Value = json!({
             "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
             "engines": { "orbit": "*", "pluginApi": "1" },
             "process": { "runtime": "python", "entry": "main.py" },
-            "capabilities": ["process:unsandboxed", "commands"],
+            "capabilities": capabilities,
             "contributes": { "commands": [{ "id": "a.go", "title": "Go" }] },
         });
         fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
@@ -683,6 +798,27 @@ for line in sys.stdin:
         store::disable(config.path(), ID).unwrap();
         assert!(listed(&mut worker).is_empty());
         wait(&mut worker, Worker::is_idle);
+    }
+
+    #[test]
+    fn a_command_can_use_storage() {
+        let (config, mut worker) = install_with(
+            "
+import json, sys
+def out(m): print(json.dumps(m), flush=True)
+command = json.loads(sys.stdin.readline())
+out({'jsonrpc': '2.0', 'id': 's', 'method': 'storage.set', 'params': {'key': 'k', 'value': 7}})
+assert 'error' not in json.loads(sys.stdin.readline())
+out({'jsonrpc': '2.0', 'id': command['id'], 'result': None})
+sys.stdin.read()
+",
+            &["process:unsandboxed", "commands", "storage"],
+        );
+        worker.run(ID, "a.go");
+        wait(&mut worker, |w| w.pending.is_empty());
+        assert_eq!(failure(&worker), None);
+        let stored = orbit_plugins::storage::data_dir(config.path(), ID).join("storage.json");
+        assert_eq!(fs::read_to_string(stored).unwrap(), r#"{"k":7}"#);
     }
 
     #[test]
@@ -903,5 +1039,79 @@ for line in sys.stdin:
             assert!(cleared.is_empty());
             drop(host);
         }
+    }
+
+    #[test]
+    fn storage_flood_does_not_starve_other_plugins_or_shutdown() {
+        let config = tempfile::tempdir().unwrap();
+        let install_plugin = |id: &str, cmd: &str, code: &str, caps: &[&str]| {
+            let source = tempfile::tempdir().unwrap();
+            let manifest: Value = json!({
+                "schemaVersion": 1, "id": id, "name": id, "version": "1.0.0",
+                "engines": { "orbit": "*", "pluginApi": "1" },
+                "process": { "runtime": "python", "entry": "main.py" },
+                "capabilities": caps,
+                "contributes": { "commands": [{ "id": cmd, "title": cmd }] },
+            });
+            fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+            fs::write(source.path().join("main.py"), code).unwrap();
+            let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+            store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        };
+
+        // Flooder writes storage.set requests continuously without reading responses.
+        let flooder = r#"
+import json, sys
+m = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": None}), flush=True)
+payload = "x" * 16384
+i = 0
+while True:
+    i += 1
+    print(json.dumps({"jsonrpc": "2.0", "id": i, "method": "storage.set", "params": {"key": f"k{i % 20}", "value": payload}}), flush=True)
+"#;
+        let responder = r#"
+import json, os, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    with open(os.path.join(os.path.dirname(__file__), "..", "..", "..", "ok.txt"), "w") as f:
+        f.write("ok")
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": None}), flush=True)
+"#;
+        install_plugin(
+            "dev.example.flood",
+            "flood.go",
+            flooder,
+            &["process:unsandboxed", "commands", "storage"],
+        );
+        install_plugin(
+            "dev.example.peer",
+            "peer.go",
+            responder,
+            &["process:unsandboxed", "commands"],
+        );
+
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        host.run("dev.example.flood".into(), "flood.go".into());
+        std::thread::sleep(Duration::from_millis(100));
+        host.run("dev.example.peer".into(), "peer.go".into());
+
+        let ok_file = config.path().join("ok.txt");
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !ok_file.exists() {
+            assert!(
+                Instant::now() < limit,
+                "peer plugin was starved by storage flood"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let started_drop = Instant::now();
+        drop(host);
+        assert!(
+            started_drop.elapsed() < Duration::from_secs(2),
+            "PluginHost::drop took too long under storage flood: {:?}",
+            started_drop.elapsed()
+        );
     }
 }
