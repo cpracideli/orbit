@@ -220,7 +220,15 @@ impl Supervisor {
             .slots
             .get(id)
             .and_then(|s| s.active.as_ref())
-            .filter(|a| self.safe_mode.is_none() && a.stop_by.is_none() && a.ended.is_none())
+            .filter(|a| {
+                self.safe_mode.is_none()
+                    && a.stop_by.is_none()
+                    && a.ended.is_none()
+                    && a.plugin
+                        .manifest
+                        .capabilities
+                        .contains(&Capability::Storage)
+            })
             .map(|a| &a.plugin);
         let result = match plugin {
             None => Err(storage::StorageError::Denied),
@@ -653,6 +661,7 @@ for line in sys.stdin:
         let answer = storage_call(&mut f, "storage.set", set.clone());
         assert_eq!(answer["error"]["code"], storage::DENIED);
         assert!(!storage::has_data(f.config.path(), ID));
+        assert!(!f.config.path().join("plugin-data").exists());
         f.supervisor.stop(ID);
         assert_eq!(f.next(), EventKind::Stopped);
 
@@ -671,6 +680,13 @@ for line in sys.stdin:
         assert!(storage_call(&mut f, "storage.set", set)["error"].is_null());
         let answer = storage_call(&mut f, "storage.get", get.clone());
         assert_eq!(answer["result"], json!({ "found": true, "value": 1 }));
+
+        // Damaged approvals file denies storage without overwriting grants.
+        fs::write(f.config.path().join(store::GRANTS_FILE), "{damaged").unwrap();
+        let answer = storage_call(&mut f, "storage.get", get.clone());
+        assert_eq!(answer["error"]["code"], storage::DENIED);
+        let bytes = serde_json::to_vec(&f.grants).unwrap();
+        fs::write(f.config.path().join(store::GRANTS_FILE), bytes).unwrap();
 
         // Revoked while running.
         store::disable(f.config.path(), ID).unwrap();

@@ -87,11 +87,12 @@ fn parse(method: &str, params: Option<Value>) -> Result<Operation, StorageError>
         Some(_) => return Err(StorageError::Invalid("params must be an object")),
     };
     let value = params.remove("value");
-    let key = params.remove("key");
+    let raw_key = params.remove("key");
+    let has_key = raw_key.is_some();
     if !params.is_empty() {
         return Err(StorageError::Invalid("unknown parameter"));
     }
-    let key = || match key {
+    let key = || match raw_key {
         Some(Value::String(key)) if is_valid_key(&key) => Ok(key),
         _ => Err(StorageError::Invalid(
             "key must be 1 to 128 ASCII letters, digits, '.', '-', '_' or ':'",
@@ -112,10 +113,13 @@ fn parse(method: &str, params: Option<Value>) -> Result<Operation, StorageError>
         _ if value.is_some() => Err(StorageError::Invalid("unknown parameter")),
         "storage.get" => Ok(Operation::Get(key()?)),
         "storage.delete" => Ok(Operation::Delete(key()?)),
-        "storage.keys" => match key() {
-            Ok(_) => Err(StorageError::Invalid("unknown parameter")),
-            Err(_) => Ok(Operation::Keys),
-        },
+        "storage.keys" => {
+            if has_key {
+                Err(StorageError::Invalid("unknown parameter"))
+            } else {
+                Ok(Operation::Keys)
+            }
+        }
         _ => Err(StorageError::UnknownMethod),
     }
 }
@@ -138,15 +142,19 @@ fn within_depth(value: &Value, left: usize) -> bool {
 
 /// Runs one `storage.*` request of the plugin `id` and returns its result.
 ///
-/// `allowed` is asked while the lock is held, so a plugin revoked before its
-/// data was deleted cannot write it back.
+/// `allowed` is checked before touching disk and checked again while the lock
+/// is held, so a denied plugin creates no lock file and a plugin revoked before
+/// its data was deleted cannot write it back.
 pub fn call(
     config_dir: &Path,
     id: &str,
     method: &str,
     params: Option<Value>,
-    allowed: impl FnOnce() -> bool,
+    mut allowed: impl FnMut() -> bool,
 ) -> Result<Value, StorageError> {
+    if !allowed() {
+        return Err(StorageError::Denied);
+    }
     let operation = parse(method, params)?;
     let _lock = lock(config_dir, id)?;
     if !allowed() {
@@ -197,7 +205,11 @@ pub fn delete_data(config_dir: &Path, id: &str) -> Result<bool, StorageError> {
     }
     let _lock = lock(config_dir, id)?;
     let dir = data_dir(config_dir, id);
-    let meta = fs::symlink_metadata(&dir).map_err(|e| failed(&dir, e))?;
+    let meta = match fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(failed(&dir, e)),
+    };
     if meta.is_dir() {
         // Does not follow links inside the folder.
         fs::remove_dir_all(&dir)
@@ -408,6 +420,9 @@ mod tests {
                 json!({ "key": "a", "plugin": "dev.example.b" }),
             ),
             ("storage.keys", json!({ "key": "a" })),
+            ("storage.keys", json!({ "key": "" })),
+            ("storage.keys", json!({ "key": 123 })),
+            ("storage.keys", json!({ "key": null })),
             ("storage.get", json!([])),
         ] {
             let result = run(config, method, params);
@@ -421,6 +436,17 @@ mod tests {
             call(config, ID, "storage.keys", None, || false),
             Err(StorageError::Denied)
         ));
+        assert!(matches!(
+            call(
+                config,
+                ID,
+                "storage.set",
+                Some(json!({ "key": "" })),
+                || false
+            ),
+            Err(StorageError::Denied)
+        ));
+        assert!(!config.join(DATA_DIR).exists());
         for id in ["..", "../a.b", "a.b/c", ""] {
             assert!(call(config, id, "storage.keys", None, || true).is_err());
             assert!(delete_data(config, id).is_err());
@@ -480,12 +506,19 @@ mod tests {
         let config = config.path();
         set(config, "a", json!(1)).unwrap();
         let file = data_dir(config, ID).join(FILE);
-        fs::write(&file, "not json").unwrap();
-        assert!(matches!(
-            set(config, "a", json!(2)),
-            Err(StorageError::Io(_))
-        ));
-        assert_eq!(fs::read_to_string(&file).unwrap(), "not json");
+        for bad in [
+            b"not json".to_vec(),
+            b"[]".to_vec(),
+            Vec::new(),
+            vec![b' '; QUOTA_BYTES + 1],
+        ] {
+            fs::write(&file, &bad).unwrap();
+            assert!(matches!(
+                set(config, "a", json!(2)),
+                Err(StorageError::Io(_))
+            ));
+            assert_eq!(fs::read(&file).unwrap().len(), bad.len());
+        }
         assert!(delete_data(config, ID).unwrap());
         assert!(!delete_data(config, ID).unwrap());
     }
