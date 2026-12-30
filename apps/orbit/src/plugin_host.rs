@@ -2752,7 +2752,7 @@ for line in sys.stdin:
         store::install(config, source.path(), &inspected, &ORBIT).unwrap();
     }
 
-    fn seen(config: &Path) -> String {
+    fn flow_texts(config: &Path) -> String {
         fs::read_to_string(config.join("seen.txt")).unwrap_or_default()
     }
 
@@ -2781,7 +2781,7 @@ for line in sys.stdin:
         let block = hooks.after("boom", &go).unwrap().block.unwrap();
         assert_eq!(block.plugin, "dev.example.a");
         assert_eq!(block.reason, "no boom");
-        assert!(seen(config.path()).ends_with("a flow.node.after boom\n"));
+        assert!(flow_texts(config.path()).ends_with("a flow.node.after boom\n"));
     }
 
     #[test]
@@ -2815,7 +2815,7 @@ for line in sys.stdin:
         let stopped = std::thread::scope(|scope| {
             let waiting = scope.spawn(|| hooks.before("slow", &cancel));
             let limit = Instant::now() + Duration::from_secs(9);
-            while seen(config.path()).is_empty() {
+            while flow_texts(config.path()).is_empty() {
                 assert!(Instant::now() < limit, "the plugin was never asked");
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -2828,7 +2828,7 @@ for line in sys.stdin:
         // The worker is free for the next run, and the second plugin never got the old one.
         let out = hooks.after("go", &AtomicBool::new(false)).unwrap();
         assert_eq!(out.text.as_deref(), Some("go [a] [b]"));
-        assert!(!seen(config.path()).contains("b flow.node.before"));
+        assert!(!flow_texts(config.path()).contains("b flow.node.before"));
     }
 
     #[test]
