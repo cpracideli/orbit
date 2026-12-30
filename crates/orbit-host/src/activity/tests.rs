@@ -489,3 +489,218 @@ fn a_flow_rerun_replaces_its_node_and_usage_adds_up() {
     assert_eq!((stats.commits, stats.added, stats.files), (1, 5, 1));
     assert_eq!(store.days().values().map(|s| s.tokens).sum::<u64>(), 20);
 }
+
+const TRANSCRIPT: &str = "0b6f3f2e-0000-4000-8000-000000000001";
+const DELETED: &str = "0b6f3f2e-0000-4000-8000-000000000002";
+const CORRUPT: &str = "0b6f3f2e-0000-4000-8000-000000000003";
+
+fn noon(day: NaiveDate) -> String {
+    let at = day.and_hms_opt(12, 0, 0).unwrap();
+    at.and_local_timezone(Local)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+        .to_rfc3339()
+}
+
+/// History with three conversations (transcript kept, deleted and corrupt) and one Flow run.
+fn history(lab: &Lab, old: NaiveDate, recent: NaiveDate) -> BackfillSources {
+    let record = |id: &str, tokens: u64| {
+        serde_json::json!({
+            "id": id, "tab": SessionId::new_v4(), "project": "work",
+            "estimated_usd": 0.5, "tokens": {"input": tokens, "output": 0, "cache_read": 0,
+                "cache_creation": 0, "cache_creation_1h": 0},
+            "started_at": noon(old), "updated_at": noon(recent),
+        })
+    };
+    let mut records = vec![record(TRANSCRIPT, 999), record(DELETED, 30)];
+    records[1]["updated_at"] = noon(old).into();
+    records.push(record(CORRUPT, 4));
+    records[2]["updated_at"] = noon(old).into();
+    let usage_history = lab.dir.join("usage-history.json");
+    let text = serde_json::json!({ "records": records }).to_string();
+    std::fs::write(&usage_history, text).unwrap();
+
+    let claude = lab.dir.join("claude");
+    let folder = claude.join("projects").join("p");
+    std::fs::create_dir_all(&folder).unwrap();
+    let answer = |id: &str, day: NaiveDate, tokens: u64| {
+        serde_json::json!({
+            "type": "assistant", "timestamp": noon(day), "cwd": lab.repo,
+            "message": {"id": id, "model": "claude-opus-4-5",
+                "usage": {"input_tokens": tokens, "output_tokens": 0}},
+        })
+        .to_string()
+    };
+    let transcript = [
+        answer("before", old - Days::new(1), 1000),
+        answer("a", old, 10),
+        "{broken".to_string(),
+        answer("b", recent, 20),
+        String::new(),
+    ];
+    let path = |id: &str| folder.join(format!("{id}.jsonl"));
+    std::fs::write(path(TRANSCRIPT), transcript.join("\n")).unwrap();
+    std::fs::write(path(CORRUPT), b"\xff\xfe not json\n{\"usage\"\n").unwrap();
+
+    lab.write("a.txt", lines(3));
+    let commit = lab.commit();
+    let runs = lab.dir.join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let node = |id: &str, commit: Option<&str>| {
+        serde_json::json!({
+            "id": id, "title": "t", "tier": "light", "model": "m", "state": "done",
+            "start_ms": 0, "duration_ms": 1000,
+            "outcome": {"commit": commit,
+                "files": [{"path": "a.txt", "additions": 3, "deletions": 0}]},
+        })
+    };
+    let run = serde_json::json!({
+        "id": "run-1", "task": "t", "provider": "claude", "started_at": noon(old),
+        "subtasks": [node("1", Some(&commit)), node("2", None),
+            node("3", Some("0123456789012345678901234567890123456789"))],
+    });
+    std::fs::write(runs.join("run-1.json"), run.to_string()).unwrap();
+    std::fs::write(runs.join("bad.json"), "{").unwrap();
+
+    BackfillSources {
+        usage_history,
+        runs,
+        claude_dirs: vec![lab.dir.join("missing"), claude],
+        tabs: HashMap::new(),
+        folders: vec![("work".to_string(), lab.repo.clone())],
+    }
+}
+
+fn tokens(store: &ActivityStore, day: NaiveDate) -> u64 {
+    let days = store.days();
+    let of_day = days.iter().filter(|((when, _), _)| *when == day);
+    of_day.map(|(_, stats)| stats.tokens).sum()
+}
+
+fn run_backfill(recorder: &Recorder, sources: &BackfillSources) -> bool {
+    let thread = recorder.backfill(sources.clone()).unwrap();
+    thread.join().unwrap()
+}
+
+#[test]
+fn backfill_imports_transcripts_totals_and_flow_commits_once() {
+    let lab = Lab::new();
+    let (old, recent) = (today() - Days::new(40), today() - Days::new(3));
+    let sources = history(&lab, old, recent);
+    let recorder = lab.recorder();
+    assert!(run_backfill(&recorder, &sources));
+    // Saved at once, without a flush.
+    let Loaded::Store(store) = metrics::load(&lab.file()).unwrap() else {
+        panic!("not saved");
+    };
+    // The days of the transcript, plus the totals of the deleted and the corrupt ones.
+    assert_eq!(tokens(&store, old), 10 + 30 + 4);
+    assert_eq!(tokens(&store, recent), 20);
+    assert_eq!(tokens(&store, old - Days::new(1)), 0);
+    let flow = on(&store, old);
+    assert_eq!((flow.commits, flow.added, flow.files), (1, 3, 1));
+    assert_eq!(store.tracked_since, None);
+    assert_eq!(store.projects.values().collect::<Vec<_>>(), ["project"]);
+
+    assert!(!run_backfill(&recorder, &sources));
+    drop(recorder);
+    let restarted = lab.recorder();
+    assert!(!run_backfill(&restarted, &sources));
+    assert_eq!(restarted.snapshot().unwrap().days(), store.days());
+}
+
+#[test]
+fn backfill_and_live_recording_share_the_same_sources() {
+    let lab = Lab::new();
+    let (old, recent) = (today() - Days::new(5), today() - Days::new(3));
+    let sources = history(&lab, old, recent);
+    let recorder = lab.recorder();
+    let live = |tokens| ActivityFact::Conversation {
+        id: TRANSCRIPT.to_string(),
+        cwd: lab.repo.clone(),
+        days: BTreeMap::from([(
+            recent,
+            DayUsage {
+                tokens,
+                cost_micros: 1_000_000,
+            },
+        )]),
+    };
+    let node = ActivityFact::FlowNode {
+        run: "run-1".to_string(),
+        node: "1".to_string(),
+        root: lab.repo.clone(),
+        files: Vec::new(),
+    };
+    recorder.record(live(25));
+    recorder.record_on(node.clone(), old);
+    assert!(run_backfill(&recorder, &sources));
+    recorder.record(live(26));
+    recorder.record_on(node, old);
+    let store = recorder.snapshot().unwrap();
+    assert_eq!(tokens(&store, recent), 26);
+    assert_eq!(on(&store, old).commits, 1);
+    // Live recording had already started that day, so undated totals are not trusted.
+    assert_eq!(tokens(&store, old), 10);
+    assert_eq!(store.tracked_since, Some(old));
+}
+
+#[test]
+fn clearing_during_or_after_the_backfill_is_final() {
+    let lab = Lab::new();
+    let (old, recent) = (today() - Days::new(40), today() - Days::new(3));
+    let sources = history(&lab, old, recent);
+    let recorder = lab.recorder();
+    let epoch = recorder.backfill_epoch().unwrap();
+    let found = BackfillItem {
+        id: "conv:a".to_string(),
+        entry: SourceEntry::new(recent, ProjectKey::default()),
+        total_of: None,
+        name: "project".to_string(),
+        parent: None,
+    };
+    recorder.clear();
+    assert_eq!(recorder.apply_backfill(epoch, vec![found]), Some(false));
+    assert!(!run_backfill(&recorder, &sources));
+    drop(recorder);
+    let restarted = lab.recorder();
+    assert!(!run_backfill(&restarted, &sources));
+    assert!(restarted.snapshot().unwrap().days().is_empty());
+
+    let lab = Lab::new();
+    let sources = history(&lab, old, recent);
+    let recorder = lab.recorder();
+    assert!(run_backfill(&recorder, &sources));
+    recorder.clear();
+    assert!(!run_backfill(&recorder, &sources));
+    assert!(recorder.snapshot().unwrap().days().is_empty());
+}
+
+#[test]
+fn deleting_the_file_while_running_is_not_undone_by_the_backfill() {
+    let lab = Lab::new();
+    let (old, recent) = (today() - Days::new(40), today() - Days::new(3));
+    let sources = history(&lab, old, recent);
+    let recorder = lab.recorder();
+    lab.save(&recorder, "b.txt", "", "b\n", today());
+    assert!(recorder.flush());
+    std::fs::remove_file(lab.file()).unwrap();
+    assert!(!run_backfill(&recorder, &sources));
+    assert!(recorder.snapshot().unwrap().days().is_empty());
+}
+
+#[test]
+fn a_disabled_record_is_not_backfilled_and_can_be_later() {
+    let lab = Lab::new();
+    let (old, recent) = (today() - Days::new(40), today() - Days::new(3));
+    let sources = history(&lab, old, recent);
+    let recorder = lab.recorder();
+    let epoch = recorder.backfill_epoch().unwrap();
+    recorder.set_enabled(false);
+    assert!(recorder.backfill(sources.clone()).is_none());
+    // Turned off while the history was being read.
+    assert_eq!(recorder.apply_backfill(epoch, Vec::new()), None);
+    assert!(!lab.file().exists());
+    recorder.set_enabled(true);
+    assert!(run_backfill(&recorder, &sources));
+}

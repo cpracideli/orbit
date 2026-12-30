@@ -16,9 +16,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{Local, NaiveDate};
 use orbit_core::activity_metrics::{
-    self as metrics, is_generated_path, worktree_key, ActivityStore, CommittedFile, Cursor, Loaded,
-    ProjectKey, SourceEntry, WriteMode,
+    self as metrics, is_generated_path, worktree_key, ActivityStore, BackfillItem, CommittedFile,
+    Cursor, Loaded, ProjectKey, SourceEntry, WriteMode,
 };
+use orbit_core::agent_costs::estimate_by_model;
+use orbit_core::agent_usage::TokenUsage;
 use orbit_core::git::git_command;
 use orbit_core::orchestrator_outcome::FileStat;
 use orbit_core::request_undo::FileChange;
@@ -90,10 +92,24 @@ pub struct DayUsage {
     pub cost_micros: u64,
 }
 
+impl DayUsage {
+    /// Tokens and estimated cost of one day of a transcript, given by model.
+    pub fn of_models(models: &BTreeMap<String, TokenUsage>) -> Self {
+        Self {
+            tokens: models.values().map(TokenUsage::total).sum(),
+            cost_micros: (estimate_by_model(models).0 * 1e6) as u64,
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Msg {
     Fact(Box<ActivityFact>, NaiveDate),
     Clear,
+    /// Answers with the epoch of the store when the backfill still has to run.
+    BackfillStart(Sender<Option<u64>>),
+    /// Everything the backfill found, and the epoch it started from.
+    Backfill(u64, Vec<BackfillItem>, Sender<bool>),
     Snapshot(Sender<Box<ActivityStore>>),
     Flush(Sender<()>),
     Stop,
@@ -260,6 +276,8 @@ impl TurnTracker {
     }
 }
 
+mod backfill;
+pub use backfill::BackfillSources;
 mod capture;
 pub use capture::head_commit;
 use capture::Worker;

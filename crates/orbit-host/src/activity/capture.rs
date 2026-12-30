@@ -12,13 +12,14 @@ fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 /// Where a fact happened.
-struct Project {
-    key: ProjectKey,
-    name: String,
-    parent: Option<String>,
+#[derive(Debug, Clone)]
+pub(super) struct Project {
+    pub(super) key: ProjectKey,
+    pub(super) name: String,
+    pub(super) parent: Option<String>,
     /// Canonical worktree root, or the folder itself outside a repository.
-    root: PathBuf,
-    repo: bool,
+    pub(super) root: PathBuf,
+    pub(super) repo: bool,
 }
 
 pub(super) struct Worker {
@@ -64,6 +65,12 @@ impl Worker {
                         self.write();
                     }
                 }
+                Ok(Msg::BackfillStart(reply)) => {
+                    let _ = reply.send(self.backfill_start());
+                }
+                Ok(Msg::Backfill(epoch, items, reply)) => {
+                    let _ = reply.send(self.backfill(epoch, items));
+                }
                 Ok(Msg::Snapshot(reply)) => {
                     self.sync(false);
                     let _ = reply.send(Box::new(self.store.clone()));
@@ -96,6 +103,7 @@ impl Worker {
                 // Deleted by the person after we had seen it: that erases the history.
                 if self.seen.take().is_some() {
                     self.store = ActivityStore::new();
+                    self.store.mark_backfilled();
                     self.base = ActivityStore::new();
                 }
                 true
@@ -110,6 +118,20 @@ impl Worker {
                 false
             }
         }
+    }
+
+    fn backfill_start(&mut self) -> Option<u64> {
+        (self.sync(false) && self.store.needs_backfill()).then_some(self.store.epoch)
+    }
+
+    /// Applies the backfill to the newest version of the file and saves it right away.
+    fn backfill(&mut self, epoch: u64, items: Vec<BackfillItem>) -> bool {
+        let done = self.sync(true) && self.store.backfill(epoch, items, Local::now().date_naive());
+        if done {
+            self.dirty_since.get_or_insert_with(Instant::now);
+            self.write();
+        }
+        done
     }
 
     fn write(&mut self) {
@@ -282,24 +304,9 @@ impl Worker {
         let Some(project) = repository(root) else {
             return false;
         };
-        let mut files: Vec<CommittedFile> = changes
-            .into_iter()
-            .map(|change| CommittedFile {
-                added: change.additions.into(),
-                removed: change.deletions.into(),
-                path: change.path,
-                ..CommittedFile::default()
-            })
-            .collect();
-        mark_generated(&project.root, &mut files);
-        let mut entry = self.entry(&project, day);
-        entry.stats.commits = 1;
-        entry.stats.flow_nodes = 1;
-        for file in &files {
-            entry.touch(PathKey::new(&file.path));
-            let huge = file.added.saturating_add(file.removed) > HUGE_FILE_LINES;
-            entry.count_lines(file.added, file.removed, file.generated || huge);
-        }
+        self.store
+            .name_project(&project.key, &project.name, project.parent.as_deref());
+        let entry = flow_entry(&project, changes, day);
         self.store.record(source, entry, WriteMode::Replace, today)
     }
 
@@ -459,6 +466,29 @@ impl Worker {
     }
 }
 
+/// What one committed Flow node contributed.
+pub(super) fn flow_entry(project: &Project, changes: Vec<FileStat>, day: NaiveDate) -> SourceEntry {
+    let mut files: Vec<CommittedFile> = changes
+        .into_iter()
+        .map(|change| CommittedFile {
+            added: change.additions.into(),
+            removed: change.deletions.into(),
+            path: change.path,
+            ..CommittedFile::default()
+        })
+        .collect();
+    mark_generated(&project.root, &mut files);
+    let mut entry = SourceEntry::new(day, project.key.clone());
+    entry.stats.commits = 1;
+    entry.stats.flow_nodes = 1;
+    for file in &files {
+        entry.touch(PathKey::new(&file.path));
+        let huge = file.added.saturating_add(file.removed) > HUGE_FILE_LINES;
+        entry.count_lines(file.added, file.removed, file.generated || huge);
+    }
+    entry
+}
+
 fn git_bytes(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = git_command(cwd).args(args).output().ok()?;
     out.status.success().then_some(out.stdout)
@@ -473,7 +503,7 @@ pub fn head_commit(root: &Path) -> Option<String> {
     resolve(root, "HEAD")
 }
 
-fn resolve(root: &Path, revision: &str) -> Option<String> {
+pub(super) fn resolve(root: &Path, revision: &str) -> Option<String> {
     let commit = format!("{revision}^{{commit}}");
     git_text(
         root,
@@ -493,7 +523,7 @@ fn file_name(path: &Path) -> Option<String> {
 }
 
 /// The repository containing `cwd`. Worktrees share the project of their common git folder.
-fn repository(cwd: &Path) -> Option<Project> {
+pub(super) fn repository(cwd: &Path) -> Option<Project> {
     let top = git_text(cwd, &["rev-parse", "--show-toplevel"]).filter(|t| !t.is_empty())?;
     let root = std::fs::canonicalize(top).ok()?;
     let common = git_text(&root, &["rev-parse", "--git-common-dir"])?;
@@ -513,7 +543,7 @@ fn repository(cwd: &Path) -> Option<Project> {
 }
 
 /// A folder that is not a repository.
-fn folder_project(folder: &Path) -> Option<Project> {
+pub(super) fn folder_project(folder: &Path) -> Option<Project> {
     let root = std::fs::canonicalize(folder).ok()?;
     Some(Project {
         key: ProjectKey::from_path(&root),
