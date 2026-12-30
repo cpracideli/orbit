@@ -59,7 +59,7 @@ jobs:
         uses: actions/download-artifact@v7
         with: {name: "${{ needs.plano.outputs.name }}", path: exe, run-id: "${{ needs.plano.outputs.run }}", github-token: "${{ github.token }}"}
       - run: |
-          sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 update -q >/dev/null; sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 install -yq --no-install-recommends x11-apps xvfb xdotool xclip imagemagick fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 >/dev/null
+          sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 update -q >/dev/null; sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=4 install -yq --no-install-recommends x11-apps x11-utils x11-xserver-utils xvfb xdotool xclip imagemagick fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 >/dev/null
           chmod +x exe/*; for f in exe/orbit?*; do [ -f "$f" ] && mv "$f" exe/orbit; done; cd tmp-visual
           export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg TEMA=${{ matrix.tema }}
           read W H < <(tr x ' ' < TELA)
