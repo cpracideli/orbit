@@ -39,6 +39,7 @@ mod en_output_cards;
 mod en_panels;
 mod en_queue;
 mod en_request_undo;
+mod en_semantic;
 mod en_settings;
 mod en_usage;
 mod en_whats_new;
@@ -75,6 +76,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_worktrees::ENTRIES,
     en_queue::ENTRIES,
     en_hidden_projects::ENTRIES,
+    en_semantic::ENTRIES,
 ];
 
 /// Language before [`apply_preference`] runs, as for the argument errors of `orbit ask`: English.

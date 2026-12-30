@@ -20,6 +20,7 @@ Index of the documents in this folder, one per line.
 - [REMOTE.md](REMOTE.md): Orbit Remote: follow and control the desktop Orbit from your phone, without opening ports.
 - [REVIEW.md](REVIEW.md): diff review: comment on lines the agent changed and send all comments in a single message.
 - [SAME-TASK.md](SAME-TASK.md): the same task in several agents, each in its own worktree, to compare and keep one result.
+- [SEMANTIC-CONTEXT.md](SEMANTIC-CONTEXT.md): semantic context: signatures, references and compiler errors go to the agent instead of whole files.
 - [SERVER.md](SERVER.md): Orbit Server (`orbit-server`): headless Linux binary that keeps terminals and agents running 24 hours a day.
 - [THEMES.md](THEMES.md): custom TOML themes for the interface and terminal, in the `themes/` configuration folder.
 - [UNDO.md](UNDO.md): undo a request: return the repository files to the state before a request to the agent.

@@ -270,6 +270,12 @@ pub struct AppConfig {
         skip_serializing_if = "crate::agent_costs::UsageSettings::is_default"
     )]
     pub usage: crate::agent_costs::UsageSettings,
+    /// Signatures, references and compiler errors in place of whole files (Settings > Agents).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::semantic_context::SemanticContextSettings::is_default"
+    )]
+    pub semantic_context: crate::semantic_context::SemanticContextSettings,
     /// Perfis de variáveis de ambiente postos nos terminais e agentes (Configurações >
     /// Agentes). Segredos ficam no cofre do sistema, nunca aqui.
     #[serde(
@@ -671,6 +677,7 @@ impl Default for AppConfig {
             claude_defaults: Default::default(),
             autonomy: Default::default(),
             usage: Default::default(),
+            semantic_context: Default::default(),
             environment: Default::default(),
             panels: PanelVisibility::default(),
             look: Default::default(),
@@ -2191,6 +2198,10 @@ host = "-oProxyCommand=x"
                 follow_agent: false,
                 context_warn_pct: 45,
             },
+            semantic_context: crate::semantic_context::SemanticContextSettings {
+                enabled: true,
+                lsp_diagnostics: false,
+            },
             environment: Default::default(),
             look: Default::default(),
             panels: PanelVisibility {
@@ -2302,6 +2313,7 @@ host = "-oProxyCommand=x"
             claude_defaults: Default::default(),
             autonomy: Default::default(),
             usage: Default::default(),
+            semantic_context: Default::default(),
             environment: Default::default(),
             look: Default::default(),
             panels: PanelVisibility::default(),

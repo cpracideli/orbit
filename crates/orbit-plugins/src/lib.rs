@@ -1,0 +1,26 @@
+//! Foundation of the Orbit plugin platform.
+//!
+//! This crate reads, decides and runs plugin processes; it never draws anything.
+//! Only [`supervisor`] starts a process.
+//!
+//! - [`manifest`]: strict parsing of `plugin.json`, `schemaVersion` 1.
+//! - [`grants`]: what the user approved, bound to the exact plugin content.
+//! - [`safe_mode`]: whether plugins may be looked at at all.
+//! - [`scan`]: discovery under `<config>/plugins/<id>/<version>/`.
+//! - [`rpc`]: the JSON-RPC 2.0 messages exchanged with a plugin process.
+//! - [`supervisor`]: starts, stops and watches the approved plugin processes.
+
+pub mod grants;
+pub mod manifest;
+mod process;
+pub mod rpc;
+pub mod safe_mode;
+pub mod scan;
+pub mod supervisor;
+
+pub use grants::{Grant, GrantStatus, GrantStore};
+pub use manifest::{Capability, Manifest, ManifestError};
+pub use rpc::Message;
+pub use safe_mode::{safe_mode, SafeModeReason};
+pub use scan::{scan, Plugin, Rejected, ScanReport};
+pub use supervisor::{Event, EventKind, SendError, StartError, Supervisor};

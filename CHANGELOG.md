@@ -9,14 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Mermaid diagrams in the Markdown preview**: `mermaid` code blocks in a Markdown file are drawn as diagrams, in the light and dark themes, for flowchart, sequence, class, state, ER, Gantt, pie, mindmap, git graph, journey and timeline. Other diagram types show the code with a note that they are not supported yet.
 - **Reduce motion** (*Settings > Appearance*): dialogs, menus and highlights appear in place, without sliding.
-- **Hide projects you are not using**: point at a project in the sidebar and click the crossed-out eye, use its right-click menu, or run **Hide current project** from the Command Palette. The folder, tabs, links, vaults, queue and history all stay. Hidden projects wait in a closed **Hidden** section at the end of the list, and in the palette as **Hidden project: name**; opening one, or adding its folder again, brings back the same project. One with something running, waiting for you or just finished stays in sight under **Hidden**. The welcome screen, the agent list and the Orbit map leave idle hidden projects out, the phone app groups them the same way, and Orbit Server projects can be hidden per computer. See [docs/HIDDEN-PROJECTS.md](docs/HIDDEN-PROJECTS.md).
-- **Resizable side panels**: drag the border of the left sidebar, the Context panel, the live agent flow or the Flow inspector to change its width, and double-click the border to go back to the default. The left sidebar keeps one width for everything it shows. Widths are saved in `state.json` and give room back to the main pane when the window shrinks.
-- **Customize the Orbit map**: agents can be a ball, a planet or the picture of their provider, and each project gets its own planet, with nine ready-made textures (bands, rings, storm, ocean, craters, dunes, ice, volcano and smooth), eleven colors or a picture of yours. **Customize**, at the top of the map, shows every choice live; the same options are in *Settings > Appearance*.
-- **Picture of each agent**: replace the official mark of an agent with a planet, a ball or a picture of yours in the tabs, cards and lists of the desktop app. The phone app keeps the official marks.
-- **Notes edited already formatted**: a vault note no longer has separate edit and view modes. You write in the formatted text, as in Obsidian's live preview, and the Markdown marks show only where the cursor is. Headings, lists, tasks you can check with a click, quotes, callouts, tables, code blocks, properties, tags and links are drawn in place. `Enter` continues a list, `Tab` indents it, and a link to `[[note#section]]` goes to the section.
-- **Notes save themselves** about a second after you stop writing, and when you leave the note, the window or the app. If Obsidian, Git or an agent changes the open note, Orbit shows the change, joins it with yours when they are in different lines, and asks which one to keep when they are not.
 
 ### Changed
 
@@ -28,10 +21,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Empty screens** say what they are for and offer the next step, in Flow, Orbit map, browser, queue, worktrees and Docker.
 - Every tab has the icon of what it holds, and secondary buttons in the lists appear under the pointer without moving the row.
 - Interface text is sharper at small sizes, and numbers have a fixed width, so times, costs and counts line up.
+
+## [0.116.0] - 2026-12-29
+
+### Added
+
+- **Mermaid diagrams in the Markdown preview**: `mermaid` code blocks in a Markdown file are drawn as diagrams, in the light and dark themes, for flowchart, sequence, class, state, ER, Gantt, pie, mindmap, git graph, journey and timeline. Other diagram types show the code with a note that they are not supported yet.
+- **Hide projects you are not using**: point at a project in the sidebar and click the crossed-out eye, use its right-click menu, or run **Hide current project** from the Command Palette. The folder, tabs, links, vaults, queue and history all stay. Hidden projects wait in a closed **Hidden** section at the end of the list, and in the palette as **Hidden project: name**; opening one, or adding its folder again, brings back the same project. One with something running, waiting for you or just finished stays in sight under **Hidden**. The welcome screen, the agent list and the Orbit map leave idle hidden projects out, the phone app groups them the same way, and Orbit Server projects can be hidden per computer. See [docs/HIDDEN-PROJECTS.md](docs/HIDDEN-PROJECTS.md).
+- **Resizable side panels**: drag the border of the left sidebar, the Context panel, the live agent flow or the Flow inspector to change its width, and double-click the border to go back to the default. The left sidebar keeps one width for everything it shows. Widths are saved in `state.json` and give room back to the main pane when the window shrinks.
+- **Customize the Orbit map**: agents can be a ball, a planet or the picture of their provider, and each project gets its own planet, with nine ready-made textures (bands, rings, storm, ocean, craters, dunes, ice, volcano and smooth), eleven colors or a picture of yours. **Customize**, at the top of the map, shows every choice live; the same options are in *Settings > Appearance*.
+- **Picture of each agent**: replace the official mark of an agent with a planet, a ball or a picture of yours in the tabs, cards and lists of the desktop app. The phone app keeps the official marks.
+- Plugin foundation (`orbit-plugins` crate): strict `plugin.json` validation, approvals bound to the plugin content and capabilities, Safe Mode rules, discovery of installed plugins, and a supervisor that runs approved plugin processes with a clean environment, checks their files again before every start and disables a plugin after three crashes in five minutes. Orbit does not load or run plugins yet.
+- **Notes edited already formatted**: a vault note no longer has separate edit and view modes. You write in the formatted text, as in Obsidian's live preview, and the Markdown marks show only where the cursor is. Headings, lists, tasks you can check with a click, quotes, callouts, tables, code blocks, properties, tags and links are drawn in place. `Enter` continues a list, `Tab` indents it, and a link to `[[note#section]]` goes to the section.
+- **Notes save themselves** about a second after you stop writing, and when you leave the note, the window or the app. If Obsidian, Git or an agent changes the open note, Orbit shows the change, joins it with yours when they are in different lines, and asks which one to keep when they are not.
+- **Semantic Context Engine**: messages from the composer, the request queue, **Continue clean** and Flow can carry the signatures, definitions, references and compiler errors of the code they mention. A file mentioned with `@` that has no Git changes goes as signatures instead of whole, and the AI pill of the status bar shows about how many tokens that kept out of the tab. It uses the language servers already running for the editor and reads the text itself without one. Off by default; turn it on in *Settings > Agents > Semantic context*. See [docs/SEMANTIC-CONTEXT.md](docs/SEMANTIC-CONTEXT.md).
+
+### Changed
+
 - **Vault links in the notes tree**: a linked item now shows an icon with its state in a tooltip, and the link, link in repo and unlink actions appear as icons while the pointer is over the row.
 
 ### Fixed
 
+- Run flow in a narrow window: with the step details open, the title and the Graph and Timeline switch no longer wrap over the graph. The request list gives its place to the graph and comes back when the details close or the window grows.
+- The dot grid and orbital arcs of the run flow are visible in light themes.
 - Saving a note keeps its line endings and file permissions.
 - The notes tree shows the names of folders and notes again. Since 0.111.0 the link buttons of each row took all the space of the sidebar, and the header lost its last button.
 - With the vertical tab bar on, screens that adapt to the width of the main pane no longer count the tab column as free space.
