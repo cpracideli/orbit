@@ -9,7 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Settings > Plugins: review each plugin's permissions, enable, disable or remove it, install one from a local folder, and turn Safe Mode on or off (`[plugins] enabled`). Also opens from the Command Palette.
 - **Move notes and folders by dragging** in the list of the vault, as in Obsidian: drop on a folder, on a note to go beside it, or on the empty space for the root of the vault. The folder that will receive the item lights up, a closed one opens after a moment under the pointer, and `Esc` calls the move off. Nothing is overwritten: if the folder already has an item with that name, nothing moves. The open note goes along with what was not saved yet. `[[wikilinks]]` and Markdown links that the move would break are rewritten in the way they were written, and vault items linked to a project stay linked.
 - Empty folders of a vault show in the list, so notes can be moved into them.
 
@@ -17,9 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Vault notes always open already formatted and ready to write in**, with no other click, also when they are opened from the explorer, the Command Palette, a search or a link in the terminal. These used to open as plain text in the code editor, which is still one click away in **Open the file in the editor**, in the note header.
 
+## [0.125.0] - 2026-12-30
+
+### Added
+
+- **Settings > Plugins**: review each plugin's permissions, enable, disable or remove it, install one from a local folder, and turn Safe Mode on or off (`[plugins] enabled`). Also opens from the Command Palette.
+
 ### Fixed
 
-- Notes sidebar: folder, note and vault names keep the whole row and end in an ellipsis only when they do not fit, with the full path in a tooltip; link actions float over the row on hover, vaults that share a folder name show their parent folder, long vault chips wrap inside the sidebar, and the scrollbar no longer covers the rows. (#362)
+- **Notes sidebar**: folder, note and vault names keep the whole row and end in an ellipsis only when they do not fit, with the full path in a tooltip; link actions float over the row on hover, vaults that share a folder name show their parent folder, long vault chips wrap inside the sidebar, and the scrollbar no longer covers the rows. (#362)
 
 ## [0.124.0] - 2026-12-30
 
