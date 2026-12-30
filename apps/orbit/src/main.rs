@@ -29,6 +29,7 @@ mod clone_panel;
 mod close_guard;
 mod code_highlight;
 mod command_correction;
+mod companion_panel;
 mod composer;
 mod composer_vim;
 mod context_area;

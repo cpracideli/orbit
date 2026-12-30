@@ -15,6 +15,9 @@ use crate::plugin_host::PluginCommand;
 /// by adding a variant here and a [`CommandDescriptor`] entry in [`COMMANDS`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    CompanionToggle,
+    CompanionMode,
+    CompanionCycle,
     NewTab,
     /// Reabre a última aba ou painel fechado do workspace.
     ReopenClosed,
@@ -1316,6 +1319,29 @@ fn launch_config_descriptor(
 
 /// `<plugin name>: <command title>`. Long plugin names are shortened in the title so the
 /// command label stays visible, while the full name remains searchable in keywords.
+/// Listed only while there is a companion to act on.
+fn companion_descriptors(count: usize) -> impl Iterator<Item = CommandDescriptor> {
+    [
+        (1, Command::CompanionToggle, "Companion: Show / Hide"),
+        (
+            1,
+            Command::CompanionMode,
+            "Companion: Switch Docked / Floating",
+        ),
+        (2, Command::CompanionCycle, "Companion: Next Companion"),
+    ]
+    .into_iter()
+    .filter(move |(needed, ..)| count >= *needed)
+    .map(|(_, command, title)| CommandDescriptor {
+        command,
+        title: Cow::Borrowed(title),
+        category: Cow::Borrowed("Plugins"),
+        shortcut: None,
+        keywords: Cow::Borrowed("companion mascot plugin"),
+        task_source: None,
+    })
+}
+
 fn plugin_command_descriptor(entry: &PluginCommand) -> CommandDescriptor {
     let name: String = if entry.plugin_name.chars().count() > 28 {
         let head: String = entry.plugin_name.chars().take(27).collect();
@@ -1705,6 +1731,8 @@ pub struct CommandPalette {
     themes: Vec<ThemePaletteEntry>,
     project_links: Vec<ProjectLink>,
     plugin_commands: Vec<PluginCommand>,
+    /// How many native companions are loaded.
+    companions: usize,
     project_tasks: Vec<ProjectTask>,
     /// One entry per saved snippet, listed after the built-in commands.
     snippet_commands: Vec<CommandDescriptor>,
@@ -1745,6 +1773,7 @@ impl CommandPalette {
             project_links: Vec::new(),
             project_tasks: Vec::new(),
             plugin_commands: Vec::new(),
+            companions: 0,
             snippet_commands: Vec::new(),
             launch_config_commands: Vec::new(),
             env_profile_commands: Vec::new(),
@@ -1877,6 +1906,7 @@ impl CommandPalette {
         );
         self.commands
             .extend(self.plugin_commands.iter().map(plugin_command_descriptor));
+        self.commands.extend(companion_descriptors(self.companions));
         let panels = self.panels;
         self.commands
             .retain(|c| command_panel_visible(&c.command, panels));
@@ -1972,6 +2002,13 @@ impl CommandPalette {
     pub fn set_hidden_projects(&mut self, projects: &[(orbit_core::WorkspaceId, String)]) {
         if self.hidden_projects != projects {
             self.hidden_projects = projects.to_vec();
+            self.rebuild_commands();
+        }
+    }
+
+    pub fn set_companions(&mut self, count: usize) {
+        if self.companions != count {
+            self.companions = count;
             self.rebuild_commands();
         }
     }

@@ -349,6 +349,7 @@ impl OrbitApp {
 
     pub(super) fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
         let now = Utc::now();
+        self.companion_hook(&event);
         match event {
             HookEvent::Conversation { session, id } => {
                 self.note_conversation(session, Some(id), None);
@@ -542,10 +543,24 @@ impl OrbitApp {
 
     /// Entrega a resposta ao agente. O pedido some da tela quando o ouvinte confirma.
     pub(super) fn decide_ask(&mut self, id: AskId, decision: &Decision) -> bool {
-        self.approvals
+        let session = self
+            .approvals
+            .pending
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.session);
+        let sent = self
+            .approvals
             .server
             .as_ref()
-            .is_some_and(|server| server.answer(id, decision) == Answered::Sent)
+            .is_some_and(|server| server.answer(id, decision) == Answered::Sent);
+        if let (true, Decision::Deny(_), Some(session)) = (sent, decision, session) {
+            self.companion.hook(
+                session,
+                orbit_plugins::companion::CompanionEvent::ToolDenied,
+            );
+        }
+        sent
     }
 
     /// Pedidos em aberto, para um aparelho que acabou de conectar.

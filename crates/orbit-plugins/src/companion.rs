@@ -245,6 +245,12 @@ pub struct SpriteAtlas {
 }
 
 impl SpriteAtlas {
+    /// The rectangle of every frame of every state, so a renderer can check them against the
+    /// decoded image.
+    pub fn rects(&self) -> impl Iterator<Item = FrameRect> + '_ {
+        self.states.values().flatten().map(|f| f.rect)
+    }
+
     /// The frame of `state`, `elapsed_ms` after it began. A state without an animation uses the
     /// idle one. The first frame stays, with no timer, when hidden, with reduced motion or on
     /// the software renderer.

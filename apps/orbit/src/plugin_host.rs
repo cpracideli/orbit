@@ -145,6 +145,9 @@ pub enum Update {
     },
     /// Whether an approved plugin has a prompt hook. Sent only when it changes.
     PromptHooks(bool),
+    /// The native companions of the approved plugins, decoded and ready to draw. Sent after
+    /// [`PluginHost::watch_companions`], whenever the set changes.
+    Companions(Vec<Arc<crate::companion_panel::Loaded>>),
     /// The prompt hooks of a [`PluginHost::prepare_prompt`] ended.
     Prompt {
         id: u64,
@@ -158,6 +161,7 @@ pub enum Update {
 }
 
 enum Request {
+    WatchCompanions,
     Refresh,
     Run {
         plugin: String,
@@ -505,6 +509,11 @@ impl PluginHost {
                             worker.refresh();
                             checked = Instant::now();
                         }
+                        Ok(Request::WatchCompanions) => {
+                            worker.companions = Some(Vec::new());
+                            worker.refresh();
+                            checked = Instant::now();
+                        }
                         Ok(Request::Run { plugin, command }) => worker.run(&plugin, &command),
                         Ok(Request::Prompt { id, text, origin }) => {
                             worker.prepare_prompt(id, text, origin);
@@ -579,6 +588,11 @@ impl PluginHost {
     /// Queues an event for the subscribed plugins. Never waits for them.
     pub fn publish(&self, event: PluginEvent) {
         self.events.publish(event);
+    }
+
+    /// Starts loading companions, which arrive as [`Update::Companions`].
+    pub fn watch_companions(&self) {
+        let _ = self.requests.send(Request::WatchCompanions);
     }
 
     pub fn run(&self, plugin: String, command: String) {
@@ -720,6 +734,8 @@ struct Worker {
     context_hooks: Arc<ContextHooks>,
     /// Whether an approved plugin has a `response.observe` hook, shared with the UI side.
     response_hooks: Arc<AtomicBool>,
+    /// Keys of the companions the UI has; `None` until it asks for them.
+    companions: Option<Vec<(String, String, String)>>,
     /// The same for `tool.guard`, shared with [`ToolGuards`].
     guards: Arc<GuardState>,
     /// The same for `flow.node.*`, shared with [`FlowPlugins`].
@@ -832,6 +848,7 @@ impl Worker {
             prompt_hooks: false,
             context_hooks: Arc::default(),
             response_hooks: Arc::default(),
+            companions: None,
             guards: Arc::default(),
             flow: Arc::default(),
             storage_queue: BTreeMap::new(),
@@ -853,6 +870,7 @@ impl Worker {
     /// Something the UI shows or skips depends on what is approved.
     fn needs_recheck(&self) -> bool {
         !self.items.is_empty()
+            || self.companions.as_ref().is_some_and(|c| !c.is_empty())
             || self.prompt_hooks
             || self.response_hooks.load(Ordering::SeqCst)
             || self.guards.any.load(Ordering::SeqCst)
@@ -900,7 +918,23 @@ impl Worker {
         self.guards
             .finish(version, !with_tool_guards(&plugins, &grants).is_empty());
         self.collect_items(&plugins);
+        self.collect_companions(&plugins, &grants);
         self.commands(&plugins)
+    }
+
+    /// Decodes the companions again only when the approved set changed.
+    fn collect_companions(&mut self, plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) {
+        let Some(known) = &self.companions else {
+            return;
+        };
+        let sources = crate::companion_panel::sources(plugins, grants);
+        let keys: Vec<_> = sources.iter().map(|s| s.key.clone()).collect();
+        if *known == keys {
+            return;
+        }
+        self.companions = Some(keys);
+        let loaded = crate::companion_panel::load(sources);
+        self.updates.push(Update::Companions(loaded));
     }
 
     /// Stops the processes whose plugin was removed, disabled or changed.

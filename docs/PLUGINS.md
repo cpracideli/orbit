@@ -349,7 +349,15 @@ A companion is a small character that shows what your agents are doing. It is de
 "contributes": { "companions": [{ "id": "buddy", "renderer": "sprite", "entry": "buddy/atlas.json" }] }
 ```
 
-This version of Orbit reads and checks the assets of the `sprite` and `svg` renderers, but does not draw them yet. Other renderers are reported as unsupported.
+Orbit draws `sprite` and `svg` companions natively, without a WebView. Other renderers are not drawn.
+
+- **Docked** (default): a card in the bottom-right corner of the window, over the workspace. **Floating**: drag the card anywhere inside the window. Menus and dialogs stay above it, and only the card takes the pointer.
+- **Click** the card to open the session it is talking about; a finished or failed result is then marked as seen. Focusing that tab does the same.
+- The card has *Float / Dock*, *Next* (with more than one companion) and *Hide*. The palette has `Companion: Show / Hide`, `Companion: Switch Docked / Floating` and `Companion: Next Companion`. Mode, position and visibility last until Orbit closes.
+- Companions load after the startup restore. Orbit checks them again every 5 seconds, so a plugin that is disabled, revoked, changed or removed disappears. Nothing is loaded in Safe Mode.
+- Only a multi-frame sprite redraws by itself. `svg` companions, a single frame, reduced motion, the software renderer and a hidden card never schedule a redraw.
+- A sprite sheet may be at most 4096 pixels on each side and its frames at most 64 MiB once decoded. A frame outside the image rejects the companion.
+- Embedded browser views are separate system windows and are drawn over the card.
 
 ### States
 
