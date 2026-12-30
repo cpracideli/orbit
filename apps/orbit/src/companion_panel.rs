@@ -96,11 +96,11 @@ pub fn sources(plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) -> Vec<S
     out
 }
 
+/// Cropped frames by `(x, y, width, height)`.
+type Frames = HashMap<(u32, u32, u32, u32), renderer_image::Handle>;
+
 enum Art {
-    Sprite {
-        atlas: SpriteAtlas,
-        frames: HashMap<(u32, u32, u32, u32), renderer_image::Handle>,
-    },
+    Sprite { atlas: SpriteAtlas, frames: Frames },
     Svg(Vec<(CompanionState, svg::Handle)>),
 }
 
@@ -170,9 +170,7 @@ fn fits(rect: FrameRect, width: u32, height: u32) -> bool {
         && rect.y.checked_add(rect.h).is_some_and(|end| end <= height)
 }
 
-fn crop_frames(
-    atlas: &SpriteAtlas,
-) -> Result<HashMap<(u32, u32, u32, u32), renderer_image::Handle>, String> {
+fn crop_frames(atlas: &SpriteAtlas) -> Result<Frames, String> {
     let format = match atlas.format {
         ImageFormat::Png => image::ImageFormat::Png,
         ImageFormat::WebP => image::ImageFormat::WebP,
