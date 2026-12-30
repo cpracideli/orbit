@@ -5,6 +5,7 @@
 use orbit_core::output_cards::{pretty_json, read_output, OutputCard};
 
 use super::send_comments::{repo_root_of, same_dir};
+use super::submit::PromptSource;
 use super::*;
 use crate::terminal::{build_tests_prompt, BlockCard, CardAction, CardTarget};
 
@@ -251,8 +252,7 @@ impl OrbitApp {
                 return Task::none();
             };
             if let Some(agent) = self.launch_agent_at(kind, dir) {
-                self.pending_agent_input
-                    .insert(agent, (bracketed_paste_submit(&text), Instant::now()));
+                let _ = self.submit_agent_prompt(agent, &text, PromptSource::OutputCardLaunch);
                 self.block_notice = Some(trf("Falhas enviadas: {name}", &[("name", &target.name)]));
             }
             return Task::none();
@@ -263,7 +263,7 @@ impl OrbitApp {
             self.refresh_card_targets();
             return Task::none();
         }
-        let task = self.submit_to_agent(agent, &text);
+        let task = self.submit_agent_prompt(agent, &text, PromptSource::OutputCard);
         self.block_notice = Some(trf("Falhas enviadas: {name}", &[("name", &target.name)]));
         task
     }

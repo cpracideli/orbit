@@ -15,6 +15,10 @@ pub const MANIFEST_FILE: &str = "plugin.json";
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 /// Longest time a hook may ask for.
 pub const MAX_HOOK_TIMEOUT_MS: u64 = 10_000;
+/// Most status bar items one plugin may contribute.
+pub const MAX_STATUS_ITEMS: usize = 3;
+/// Longest status bar text, in characters.
+pub const MAX_STATUS_TEXT: usize = 32;
 /// The only plugin API version this build speaks.
 pub const PLUGIN_API: &str = "1";
 
@@ -131,7 +135,7 @@ pub struct Net {
     pub allow: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum HookPoint {
     #[serde(rename = "prompt.transform")]
     PromptTransform,
@@ -202,6 +206,17 @@ pub struct Companion {
     pub entry: String,
 }
 
+/// A native item in the status strip.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusItem {
+    pub id: String,
+    /// Shown until the process sends another one.
+    pub text: String,
+    /// One of the plugin's own commands, run when the item is clicked.
+    pub command: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Contributes {
@@ -211,6 +226,8 @@ pub struct Contributes {
     pub tabs: Vec<Tab>,
     #[serde(default)]
     pub companions: Vec<Companion>,
+    #[serde(default, rename = "statusBar")]
+    pub status_bar: Vec<StatusItem>,
 }
 
 /// A validated manifest. Build it with [`Manifest::parse`].
@@ -399,12 +416,38 @@ impl Manifest {
         if !c.companions.is_empty() {
             self.require(Capability::UiCompanion, "contributes.companions")?;
         }
+        if !c.status_bar.is_empty() {
+            self.require(Capability::UiStatusbar, "contributes.statusBar")?;
+        }
+        if c.status_bar.len() > MAX_STATUS_ITEMS {
+            return Err(ManifestError::Contribution(format!(
+                "at most {MAX_STATUS_ITEMS} status bar items"
+            )));
+        }
+        for item in &c.status_bar {
+            if !is_label(&item.text) || item.text.chars().count() > MAX_STATUS_TEXT {
+                return Err(ManifestError::Contribution(format!(
+                    "status bar text of {:?}",
+                    item.id
+                )));
+            }
+            let unknown = item
+                .command
+                .as_ref()
+                .filter(|id| !c.commands.iter().any(|command| command.id == **id));
+            if let Some(id) = unknown {
+                return Err(ManifestError::Contribution(format!(
+                    "status bar command {id:?}"
+                )));
+            }
+        }
         let items = c
             .commands
             .iter()
             .map(|i| ("command", &i.id, Some(&i.title)))
             .chain(c.tabs.iter().map(|i| ("tab", &i.id, Some(&i.title))))
-            .chain(c.companions.iter().map(|i| ("companion", &i.id, None)));
+            .chain(c.companions.iter().map(|i| ("companion", &i.id, None)))
+            .chain(c.status_bar.iter().map(|i| ("status item", &i.id, None)));
         let mut seen = BTreeSet::new();
         for (kind, id, title) in items {
             if !is_contribution_id(id) || title.is_some_and(|t| !is_label(t)) {
@@ -813,5 +856,30 @@ mod tests {
     fn rejects_oversized_manifests() {
         let bytes = vec![b' '; MAX_MANIFEST_BYTES + 1];
         assert_eq!(Manifest::parse(&bytes), Err(ManifestError::TooLarge));
+    }
+
+    #[test]
+    fn status_bar_items_are_validated() {
+        let parse = |capabilities: &[&str], items: serde_json::Value| {
+            let manifest = serde_json::json!({
+                "schemaVersion": 1, "id": "dev.example.a", "name": "A", "version": "1.0.0",
+                "engines": { "orbit": "*", "pluginApi": "1" },
+                "capabilities": capabilities,
+                "contributes": { "statusBar": items },
+            });
+            Manifest::parse(manifest.to_string().as_bytes())
+        };
+        let item = |id: &str, text: &str| serde_json::json!({ "id": id, "text": text });
+        let ui = ["ui:statusbar"];
+        assert!(parse(&ui, serde_json::json!([item("a", "ok")])).is_ok());
+        assert!(parse(&[], serde_json::json!([item("a", "ok")])).is_err());
+        let long = "x".repeat(MAX_STATUS_TEXT + 1);
+        assert!(parse(&ui, serde_json::json!([item("a", &long)])).is_err());
+        let many: Vec<_> = ["a", "b", "c", "d"].map(|id| item(id, "x")).into();
+        assert!(parse(&ui, many.into()).is_err());
+        let twice = serde_json::json!([item("a", "x"), item("a", "y")]);
+        assert!(parse(&ui, twice).is_err());
+        let unknown = serde_json::json!([{ "id": "a", "text": "x", "command": "nope" }]);
+        assert!(parse(&ui, unknown).is_err());
     }
 }

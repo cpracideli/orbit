@@ -111,6 +111,8 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Claude can drive Orbit**: turn on the local API and MCP server, off by default, and Claude Code, Claude Desktop or your own scripts open terminals, run commands, read the output and use Git, notes, the request queue, worktrees and the rest of the app. See [docs/API.md](docs/API.md).
 - **Agent launcher** (`Ctrl+Shift+A`) for Claude Code, Codex, Antigravity, GitHub Copilot CLI, OpenCode and Qwen Code, with an optional git worktree per agent.
 - **Answer your agents from anywhere**: when Claude Code asks for permission, asks a question or wants a plan approved, the whole request shows up on a card, in the agent list and on your paired phones. The first answer wins. Other agents get a card that says they are waiting; GitHub Copilot and OpenCode also tell Orbit why, and you answer them in the tab.
+- **Automatic tasks**: Orbit can split a large request into tasks, run each one with the model that fits its complexity and join the result; changes enter your project only when you bring them. Off by default. See [docs/AUTO-TASKS.md](docs/AUTO-TASKS.md).
+- **Semantic context**: messages can carry the signatures, definitions, references and compiler errors of the code they mention instead of whole files. Off by default. See [docs/SEMANTIC-CONTEXT.md](docs/SEMANTIC-CONTEXT.md).
 - **Request queue**: write what comes next and each free agent takes the next request. It waits for open questions and for the Claude Code usage limit to reset. See [docs/QUEUE.md](docs/QUEUE.md).
 - **Undo a request**: take the files back to how they were before one request to an agent, including changes made by commands. Later edits stay, and Git history is not touched. See [docs/UNDO.md](docs/UNDO.md).
 - **Know who needs you**: agent tabs are named after the conversation, finished agents are listed apart from the ones waiting for you, and `Ctrl+Shift+J` jumps to the next one waiting. The sidebar counts the agents of each project.
@@ -157,7 +159,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Output cards**: test runs (`cargo test`, pytest, Jest, Vitest) and JSON answers show up as a card below the command. Open the failing line, run only what failed or send the failures to the agent named on the button. See [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
 - Block actions: copy command or output, rerun, filter the output live, bookmark, analyze the output with AI, and "fix with agent" on failures.
 - **Pipe to AI (`orbit ask`)**: pipe any command's output into `orbit ask [--format text|markdown|json] "<question>"` to mask secrets and ask your local agent CLI without opening a window.
-- **Plugins (`orbit plugin` and Command Palette)**: `list`, `validate <path>`, `install <folder>`, `disable <id>` and `remove <id>` manage local plugins without opening a window. Installing shows the requested permissions and asks you to type `yes`. Approved plugin commands appear in the Command Palette (`Ctrl+K`) under **Plugins**, run out of process over stdio JSON-RPC 2.0 (`command.run`), and are revalidated before start; Safe Mode (`--no-plugins` / `ORBIT_NO_PLUGINS=1`) disables them completely. On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugins (`orbit plugin` and Command Palette)**: `list`, `validate <path>`, `install <folder>`, `disable <id>` and `remove <id>` manage local plugins without opening a window. Installing shows the requested permissions and asks you to type `yes`. Approved plugin commands appear in the Command Palette (`Ctrl+K`) under **Plugins**, run out of process over stdio JSON-RPC 2.0 (`command.run`), and are revalidated before start; Safe Mode (`--no-plugins` / `ORBIT_NO_PLUGINS=1`) disables them completely. Plugins with the `ui:statusbar` capability can also show short texts in the status strip. With `storage` they keep up to 5 MiB of JSON data (kept on `remove` unless `--delete-data`), and with `events:read` they can follow agent status changes and closed terminals. On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - Quick Select (`Ctrl+Shift+Space`) to copy hashes, paths, URLs and IDs from the screen with two keystrokes.
 - Safety guards: paste confirmation, close confirmation for running commands, and secrets hidden on screen and in copies.
 - Optional prompt helpers: gray suggestions from your history, proactive typo corrections (`gti status` becomes `git status`) before and after Enter, `# describe it` to have an agent write the command, `#? <command>` to explain it without running it, and a Vim mode in the prompt composer.
@@ -387,7 +389,7 @@ orbit/
 │   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
 │   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
 │   ├── orbit-api/              # Local HTTP API and MCP server (`orbit mcp`) for programs outside Orbit
-│   ├── orbit-plugins/          # Plugin foundation: manifest validation, approvals, Safe Mode, discovery and process supervisor
+│   ├── orbit-plugins/          # Plugin platform: manifest validation, approvals, Safe Mode, supervisor, storage, events and AI hook pipeline
 │   ├── orbit-update/           # Shared release download and signature verification for self-update
 │   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol v2, desktop/device clients
 │   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile/widescreen web app (+ Dockerfile)
@@ -399,6 +401,7 @@ orbit/
 │   ├── HIDDEN-PROJECTS.md      # Hiding projects without removing them
 │   ├── API.md                  # Local API and MCP: setup, tools, security
 │   ├── ARCHITECTURE.md         # Architecture overview and crate boundaries
+│   ├── AUTO-TASKS.md           # Splitting a large request into tasks, each with its own model
 │   ├── AWAY-SUMMARY.md         # While you were away summary screen
 │   ├── CODE-SIGNING.md         # Code signing analysis and checklist
 │   ├── CONTRAST-AA.md          # WCAG AA contrast study and applied tokens
@@ -408,6 +411,7 @@ orbit/
 │   ├── images/                 # Screenshots used in this README and the docs
 │   ├── LIBRARY.md              # Skills, agents and instructions screen
 │   ├── OUTPUT-CARDS.md         # Structured test and JSON output cards
+│   ├── PLUGINS.md              # Plugin manifest, permissions, Safe Mode, storage, events and AI hooks
 │   ├── PROJECT-CONFIG.md       # Committable .orbit/project.toml and vault links
 │   ├── QUEUE.md                # Request queue for agents, on the desktop and on Orbit Server
 │   ├── README.md               # Documentation index
@@ -415,6 +419,7 @@ orbit/
 │   ├── REMOTE.md               # Orbit Remote: security model, relay deploy, pairing
 │   ├── REVIEW.md               # Commenting on a diff and sending it to an agent
 │   ├── SAME-TASK.md            # The same task in several agents
+│   ├── SEMANTIC-CONTEXT.md     # Sending signatures and definitions instead of whole files
 │   ├── SERVER.md               # Orbit Server: headless 24/7 setup, systemd, Oracle Cloud guide
 │   ├── THEMES.md               # TOML theme format and hot-reload guide
 │   ├── UNDO.md                 # Undoing what a request changed

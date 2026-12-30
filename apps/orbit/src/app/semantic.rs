@@ -4,6 +4,7 @@
 //! The rules are in [`orbit_core::semantic_context`]. Files, Git and language servers are read
 //! off the interface thread; if that takes too long the message goes as it was written.
 
+use super::submit::{AgentPrompt, PromptSource};
 use super::*;
 use std::collections::VecDeque;
 
@@ -11,10 +12,9 @@ use orbit_core::semantic_context::{
     attaches_mentioned_files, Prepared, Request, SemanticEngine, PREPARE_DEADLINE,
 };
 use orbit_host::flow_runner::SemanticSetup;
-use orbit_term::TermMode;
 
 /// Pastes closer than this may be read as one.
-const PASTE_GAP: std::time::Duration = std::time::Duration::from_millis(250);
+pub(super) const PASTE_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -26,19 +26,10 @@ pub enum Msg {
     Block(SessionId, String),
 }
 
-/// How a message is typed for the agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Route {
-    /// From the prompt composer: text and Enter at once.
-    Composer,
-    /// Pasted, with Enter a moment later and after what is still on its way.
-    Paste,
-}
-
 #[derive(Debug, Clone)]
 pub struct Outgoing {
     session: SessionId,
-    route: Route,
+    source: PromptSource,
     text: String,
     prepared: Option<Prepared>,
 }
@@ -49,7 +40,7 @@ pub(super) struct Semantic {
     /// Tokens that were not sent in each tab.
     saved: HashMap<SessionId, u64>,
     /// Tabs with a message being prepared, and what was sent to them meanwhile.
-    preparing: HashMap<SessionId, VecDeque<String>>,
+    preparing: HashMap<SessionId, VecDeque<(String, PromptSource)>>,
 }
 
 impl Semantic {
@@ -71,8 +62,9 @@ impl OrbitApp {
             }
             Msg::Ready(ready) => return self.message_ready(*ready),
             Msg::Block(session, block) => {
-                let sent = self.submit_to_agent(session, &block);
-                return Task::batch([sent, self.send_waiting(session)]);
+                let sent = self.submit_prompt_context(session, &block);
+                let waiting = self.send_waiting(session);
+                return Task::batch([sent, waiting, self.held_context_sent(session)]);
             }
         }
         Task::none()
@@ -105,20 +97,20 @@ impl OrbitApp {
         &mut self,
         session: SessionId,
         text: String,
-        route: Route,
+        source: PromptSource,
     ) -> Task<Message> {
         // Messages keep their order.
         if let Some(waiting) = self.semantic.preparing.get_mut(&session) {
-            waiting.push_back(text);
+            waiting.push_back((text, source));
             return Task::none();
         }
         let Some((engine, request)) = self.semantic_request(session, &text) else {
-            return self.deliver_message(session, &text, route);
+            return self.submit_agent_prompt(session, &text, source);
         };
         self.semantic.preparing.insert(session, VecDeque::new());
         let outgoing = Outgoing {
             session,
-            route,
+            source,
             text,
             prepared: None,
         };
@@ -180,7 +172,7 @@ impl OrbitApp {
     fn message_ready(&mut self, ready: Outgoing) -> Task<Message> {
         let session = ready.session;
         let Some(prepared) = ready.prepared else {
-            let sent = self.deliver_message(session, &ready.text, ready.route);
+            let sent = self.submit_agent_prompt(session, &ready.text, ready.source);
             return Task::batch([sent, self.send_waiting(session)]);
         };
         let report = &prepared.report;
@@ -202,55 +194,25 @@ impl OrbitApp {
                 ],
             ));
         }
-        let mode = self
-            .terminals
-            .get(&session)
-            .map(|t| t.emulator().mode())
-            .unwrap_or_default();
-        if !mode.contains(TermMode::BRACKETED_PASTE) {
-            let sent = self.submit_to_agent(session, &prepared.message);
-            return Task::batch([sent, self.send_waiting(session)]);
+        let two_pastes = self.takes_two_pastes(session);
+        let prompt = AgentPrompt::Prepared(&prepared);
+        let sent = self.submit_agent_prompt(session, prompt, ready.source);
+        // With two pastes, the waiting messages go after the block. Those behind a prompt the
+        // plugins have go after it.
+        if two_pastes || self.prompt_hooks.holds(session) {
+            return sent;
         }
-        // Two pastes: Claude Code marks a long one as text the user did not write, which is
-        // right for the block and wrong for the request.
-        let (written, block) = prepared.parts();
-        let written = encode_paste(written, mode);
-        let block = block.to_string();
-        if let Some(term) = self.terminals.get_mut(&session) {
-            term.scroll_to_bottom();
-            term.clear_selection();
-        }
-        // Behind the Enter of the message before it.
-        let written = String::from_utf8_lossy(&written);
-        let plan = self.remote_input.input(session, &written, Instant::now());
-        let sent = self.run_remote_input_plan(session, plan);
-        let rest = Task::perform(async { tokio::time::sleep(PASTE_GAP).await }, move |()| {
-            Message::Semantic(Msg::Block(session, block.clone()))
-        });
-        Task::batch([sent, rest])
+        Task::batch([sent, self.send_waiting(session)])
     }
 
     /// The messages that waited for the one just sent.
-    fn send_waiting(&mut self, session: SessionId) -> Task<Message> {
+    pub(super) fn send_waiting(&mut self, session: SessionId) -> Task<Message> {
         let waiting = self.semantic.preparing.remove(&session).unwrap_or_default();
         let tasks: Vec<_> = waiting
             .into_iter()
-            .map(|text| self.send_message_to_agent(session, text, Route::Paste))
+            .map(|(text, source)| self.send_message_to_agent(session, text, source.after_waiting()))
             .collect();
         Task::batch(tasks)
-    }
-
-    fn deliver_message(&mut self, session: SessionId, text: &str, route: Route) -> Task<Message> {
-        if route == Route::Paste {
-            return self.submit_to_agent(session, text);
-        }
-        let mode = self
-            .terminals
-            .get(&session)
-            .map(|t| t.emulator().mode())
-            .unwrap_or_default();
-        self.type_submission(session, &crate::composer::submission_bytes(text, mode));
-        Task::none()
     }
 
     /// Row of the AI popover with what stayed out of the tab on screen.
@@ -330,13 +292,20 @@ mod tests {
         let sid = SessionId::new_v4();
         app.semantic.preparing.insert(sid, VecDeque::new());
         assert!(app.semantic.is_preparing(sid));
-        let _ = app.send_message_to_agent(sid, "second".into(), Route::Composer);
-        let _ = app.send_message_to_agent(sid, "third".into(), Route::Paste);
-        assert_eq!(app.semantic.preparing[&sid].len(), 2);
+        let _ = app.send_message_to_agent(sid, "second".into(), PromptSource::Composer);
+        let _ = app.send_message_to_agent(sid, "third".into(), PromptSource::Queue);
+        let waiting: Vec<_> = app.semantic.preparing[&sid].iter().cloned().collect();
+        assert_eq!(
+            waiting,
+            [
+                ("second".to_string(), PromptSource::Composer),
+                ("third".to_string(), PromptSource::Queue),
+            ]
+        );
 
         let _ = app.update(Message::Semantic(Msg::Ready(Box::new(Outgoing {
             session: sid,
-            route: Route::Composer,
+            source: PromptSource::Composer,
             text: "first".into(),
             prepared: Some(Prepared {
                 message: "first, shorter".into(),

@@ -436,6 +436,7 @@ mod tests {
         // Finished: the next one goes out, and the person sees it working.
         let prompt = |core: &mut RuntimeCore| {
             core.apply_hook_event(HookEvent::Prompt {
+                received: std::time::Instant::now(),
                 session: sid,
                 text: String::new(),
             });
@@ -444,6 +445,7 @@ mod tests {
         core.apply_hook_event(HookEvent::Finished {
             session: sid,
             message: None,
+            response: None,
         });
         drain_until(&mut core, "second request", |_| sent("two") == 1);
         prompt(&mut core);
@@ -602,6 +604,7 @@ mod tests {
         core.apply_hook_event(HookEvent::Finished {
             session: sid,
             message: None,
+            response: None,
         });
         drain_until(&mut core, "back from the limit", |core| {
             waiting(core).is_empty()

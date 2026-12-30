@@ -525,6 +525,7 @@ mod tests {
             workspace: WorkspaceId::from_u128(1),
             text: "teste".into(),
             target: None,
+            origin: None,
             state: TaskState::Waiting,
         };
         let out = request_json(&task);

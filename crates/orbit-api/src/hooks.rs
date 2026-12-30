@@ -15,7 +15,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orbit_core::agent_conversations::valid_id;
 use orbit_core::agent_hooks::{self, Ask, Decision, Signal};
@@ -37,19 +37,17 @@ const ALIVE_CHECK: Duration = Duration::from_millis(250);
 pub enum HookEvent {
     /// Conversa do agente na aba. Vem antes de cada um dos outros avisos do agente, porque
     /// ela muda no meio da aba (`/clear`, `/resume`).
-    Conversation {
-        session: SessionId,
-        id: String,
-    },
+    Conversation { session: SessionId, id: String },
     Prompt {
         session: SessionId,
         text: String,
+        /// When the notice arrived: the agent waits [`agent_hooks::PROMPT_BUDGET`] from here.
+        received: Instant,
     },
+    /// The [`OnPrompt`] step blocked this request, and the agent did not get it.
+    Blocked { session: SessionId, reason: String },
     /// The [`Gate`] kept this request, and the agent did not get it.
-    Taken {
-        session: SessionId,
-        text: String,
-    },
+    Taken { session: SessionId, text: String },
     Asked {
         id: Uuid,
         session: SessionId,
@@ -62,17 +60,15 @@ pub enum HookEvent {
         message: Option<String>,
     },
     /// Esse diálogo foi respondido no terminal.
-    Answered {
-        session: SessionId,
-    },
+    Answered { session: SessionId },
     /// O pedido foi respondido por aqui ou no terminal, ou o agente fechou.
-    Settled {
-        id: Uuid,
-    },
+    Settled { id: Uuid },
     Finished {
         session: SessionId,
         /// Primeira linha da última mensagem do agente.
         message: Option<String>,
+        /// The whole last message, capped and not masked (see [`Signal::Finished`]).
+        response: Option<String>,
     },
     /// O agente parou por um erro, com a mensagem dele.
     Failed {
@@ -85,6 +81,19 @@ pub type OnEvent = Arc<dyn Fn(HookEvent) + Send + Sync>;
 
 /// Sees each request before the agent. `Some` keeps it, and the text says why in the terminal.
 pub type Gate = Arc<dyn Fn(SessionId, &str) -> Option<String> + Send + Sync>;
+
+/// What happens to a request that the [`Gate`] let through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptReply {
+    Pass,
+    /// It goes on with this text next to it.
+    Context(String),
+    /// The agent does not get it. The text says why in the terminal.
+    Block(String),
+}
+
+/// Runs after the [`Gate`], on the thread of the request, which arrived at the given time.
+pub type OnPrompt = Arc<dyn Fn(SessionId, &str, Instant) -> PromptReply + Send + Sync>;
 
 /// Resultado de uma resposta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +115,7 @@ struct Shared {
     token: String,
     on_event: OnEvent,
     gate: Option<Gate>,
+    on_prompt: Option<OnPrompt>,
     waiting: Mutex<HashMap<Uuid, Waiting>>,
     stop: AtomicBool,
     active: AtomicUsize,
@@ -124,17 +134,23 @@ pub struct HookServer {
 
 impl HookServer {
     pub fn start(on_event: OnEvent) -> io::Result<Self> {
-        Self::start_with(on_event, None)
+        Self::start_with(on_event, None, None)
     }
 
-    /// Like [`HookServer::start`], with a gate that may keep a request from the agent.
-    pub fn start_with(on_event: OnEvent, gate: Option<Gate>) -> io::Result<Self> {
+    /// Like [`HookServer::start`], with a gate that may keep a request from the agent
+    /// and a step that may block it or add context to it.
+    pub fn start_with(
+        on_event: OnEvent,
+        gate: Option<Gate>,
+        on_prompt: Option<OnPrompt>,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let shared = Arc::new(Shared {
             port: listener.local_addr()?.port(),
             token: discovery::random_token(),
             on_event,
             gate,
+            on_prompt,
             waiting: Mutex::new(HashMap::new()),
             stop: AtomicBool::new(false),
             active: AtomicUsize::new(0),
@@ -227,6 +243,7 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
         Ok(request) => request,
         Err(err) => return refuse(stream, 400, &ApiError::invalid(err.to_string())),
     };
+    let received = Instant::now();
     if let Err((status, err)) = authorize(&request, shared.port, &shared.token) {
         return refuse(stream, status, &err);
     }
@@ -246,6 +263,7 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
             id: id.to_string(),
         });
     }
+    let mut reply = agent_hooks::no_decision();
     let event = match signal {
         Some(Signal::Ask(ask)) => return wait_for_decision(stream, shared, session, *ask),
         Some(Signal::Prompt(text)) => {
@@ -254,9 +272,27 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
                 (shared.on_event)(HookEvent::Taken { session, text });
                 return write(stream, 200, &agent_hooks::prompt_taken(&reason));
             }
-            HookEvent::Prompt { session, text }
+            let step = shared.on_prompt.as_ref();
+            match step.map_or(PromptReply::Pass, |step| step(session, &text, received)) {
+                PromptReply::Pass => {}
+                PromptReply::Context(context) => reply = agent_hooks::prompt_context(&context),
+                PromptReply::Block(reason) => {
+                    let answer = agent_hooks::prompt_taken(&reason);
+                    (shared.on_event)(HookEvent::Blocked { session, reason });
+                    return write(stream, 200, &answer);
+                }
+            }
+            HookEvent::Prompt {
+                session,
+                text,
+                received,
+            }
         }
-        Some(Signal::Finished(message)) => HookEvent::Finished { session, message },
+        Some(Signal::Finished { message, response }) => HookEvent::Finished {
+            session,
+            message,
+            response,
+        },
         Some(Signal::Failed(message)) => HookEvent::Failed { session, message },
         Some(Signal::Waiting(reason, message)) => HookEvent::Waiting {
             session,
@@ -269,7 +305,7 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
     // Avisa antes de responder: o próximo evento desta aba só vem depois da resposta, então a
     // ordem se mantém.
     (shared.on_event)(event);
-    write(stream, 200, &agent_hooks::no_decision())
+    write(stream, 200, &reply)
 }
 
 fn wait_for_decision(
@@ -365,6 +401,7 @@ mod tests {
                 let _ = tx.lock().unwrap().send(event);
             }),
             Some(gate),
+            None,
         )
         .unwrap();
         let session = SessionId::new_v4();
@@ -383,6 +420,55 @@ mod tests {
         assert!(
             matches!(rx.recv_timeout(WAIT), Ok(HookEvent::Prompt { text, .. }) if text == "hello")
         );
+    }
+
+    #[test]
+    fn a_prompt_step_adds_context_or_blocks_after_the_gate() {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::clone(&seen);
+        let gate: Gate = Arc::new(|_, text| text.contains("split").then(|| "Orbit has it".into()));
+        let step: OnPrompt = Arc::new(move |_, text, _| {
+            calls.lock().unwrap().push(text.to_string());
+            match text {
+                "add" => PromptReply::Context("x".repeat(20_000)),
+                "bad" => PromptReply::Block("no".into()),
+                _ => PromptReply::Pass,
+            }
+        });
+        let server = HookServer::start_with(
+            Arc::new(move |event| {
+                let _ = tx.lock().unwrap().send(event);
+            }),
+            Some(gate),
+            Some(step),
+        )
+        .unwrap();
+        let session = SessionId::new_v4();
+        let send = |prompt: &str| {
+            let body = json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt});
+            let (status, body) = post(server.port(), server.token(), session, body);
+            assert_eq!(status, 200);
+            (body, rx.recv_timeout(WAIT).unwrap())
+        };
+        let (_, event) = send("split and add");
+        assert!(matches!(event, HookEvent::Taken { .. }));
+        assert!(seen.lock().unwrap().is_empty(), "the gate comes first");
+
+        let (body, event) = send("add");
+        assert!(matches!(event, HookEvent::Prompt { .. }));
+        let output = &body["hookSpecificOutput"];
+        assert_eq!(output["hookEventName"], "UserPromptSubmit");
+        let context = output["additionalContext"].as_str().unwrap();
+        assert!(context.chars().count() <= agent_hooks::MAX_PROMPT_CONTEXT_CHARS);
+
+        let (body, event) = send("bad");
+        assert_eq!(body, json!({"decision": "block", "reason": "no"}));
+        assert!(matches!(event, HookEvent::Blocked { reason, .. } if reason == "no"));
+
+        assert_eq!(send("hello").0, json!({}));
+        assert!(rx.try_recv().is_err(), "one event for each prompt");
     }
 
     #[test]
@@ -486,11 +572,15 @@ mod tests {
             events.recv_timeout(WAIT).unwrap(),
             HookEvent::Prompt { session: from, .. } if from == session
         ));
-        send(json!({"hook_event_name": "Stop", "last_assistant_message": "Pronto."}));
-        let HookEvent::Finished { message, .. } = events.recv_timeout(WAIT).unwrap() else {
+        send(json!({"hook_event_name": "Stop", "last_assistant_message": "Pronto.\n\nMais"}));
+        let HookEvent::Finished {
+            message, response, ..
+        } = events.recv_timeout(WAIT).unwrap()
+        else {
             panic!("esperava o fim");
         };
         assert_eq!(message.as_deref(), Some("Pronto."));
+        assert_eq!(response.as_deref(), Some("Pronto.\n\nMais"));
         assert_eq!(
             send(json!({"hook_event_name": "PreToolUse"})),
             (200, json!({}))

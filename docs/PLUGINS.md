@@ -40,7 +40,8 @@ orbit plugin validate ./my-plugin
 orbit plugin install ./my-plugin   # shows permissions and requires typing "yes"
 orbit plugin list
 orbit plugin disable dev.example.hello
-orbit plugin remove dev.example.hello
+orbit plugin remove dev.example.hello                # keeps the stored data
+orbit plugin remove dev.example.hello --delete-data  # deletes it too
 ```
 
 On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`.
@@ -54,8 +55,164 @@ Plugin processes communicate with Orbit over stdin and stdout using newline-deli
 - **Framing**: one JSON object per line (`\n`-terminated), UTF-8, maximum 1 MiB per message. Batches are not supported. Writing malformed JSON or an oversized line terminates the process and counts as a crash.
 - **Logging**: write diagnostic logs to `stderr` (Orbit keeps the last 64 KiB). Never write non-JSON-RPC output to `stdout`.
 - **Environment**: Orbit clears the environment before spawning and passes only a small platform allowlist (`PATH` with absolute entries only, `HOME`, `TMPDIR`, `TZ`, `LANG`, `LC_ALL`, `LC_CTYPE` on Unix; system/user basics on Windows). Orbit secrets, vault values, and `ORBIT_*` variables are never passed.
-- **Lifecycle**: processes start lazily on first command execution and stay running to handle subsequent commands. Orbit closes `stdin` to request shutdown, then kills the entire process tree (process group on Unix, Job Object on Windows) after a 2-second grace period or immediately when Orbit exits. Three crashes within 5 minutes disable the plugin for the rest of the Orbit session.
-- **Plugin-to-Orbit requests**: Orbit does not expose host RPC methods to plugins yet; incoming JSON-RPC requests from a plugin receive `-32601` (`method not found`).
+- **Lifecycle**: processes start lazily on first command execution (from the palette or a status bar item) and stay running to handle subsequent commands. Orbit closes `stdin` to request shutdown, then kills the entire process tree (process group on Unix, Job Object on Windows) after a 2-second grace period or immediately when Orbit exits. Three crashes within 5 minutes disable the plugin for the rest of the Orbit session.
+- **Plugin-to-Orbit requests**: the only host methods are [`storage.*`](#storage) and [`events.subscribe` / `events.unsubscribe`](#events); any other request receives `-32601` (`method not found`).
+
+## Storage
+
+With the `storage` capability a running process can keep JSON values between runs. Orbit stores them in `<config>/plugin-data/<id>/storage.json`, shared by all versions of the plugin id. The file is readable only by your user on Unix and is **not encrypted**: do not store secrets in it.
+
+Send a JSON-RPC **request** (with an `id`); storage notifications are ignored.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `storage.get` | `{"key": "k"}` | `{"found": true, "value": ...}`, or `{"found": false, "value": null}` |
+| `storage.set` | `{"key": "k", "value": ...}` | `null` |
+| `storage.delete` | `{"key": "k"}` | `{"deleted": true}` or `{"deleted": false}` |
+| `storage.keys` | `{}` or none | `{"keys": ["a", "b"]}`, sorted |
+
+```json
+{"jsonrpc":"2.0","id":"s1","method":"storage.set","params":{"key":"count","value":3}}
+```
+
+Limits:
+
+- Keys: 1 to 128 ASCII letters, digits, `.`, `-`, `_` or `:`. At most 1000 keys.
+- Values: any JSON (including `null`), at most 512 KiB serialized and 64 levels of nesting.
+- 5 MiB per plugin, counted as the size of the storage file (keys and JSON syntax included).
+
+Errors: `-32602` invalid params, `-32601` unknown method, `-32001` not allowed, `-32002` limit exceeded, `-32603` storage unavailable (for example a damaged file, which Orbit never overwrites).
+
+Approvals are read again for every request, so disabling or removing a plugin takes effect on its next call. Nothing is answered in Safe Mode or while a process is being stopped, and requests still unread when a process exits are dropped, so wait for the response before exiting. Writes are atomic and serialized across threads and Orbit processes.
+
+`orbit plugin remove` keeps the data by default, so that reinstalling does not lose it; any plugin installed later with the same `id` and the `storage` capability can read it, and `install` says so. Use `--delete-data` to delete it, also after the plugin was already removed.
+
+## Events
+
+With the `events:read` capability a running process can be told when an agent changes status or a terminal closes. Events carry only statuses and ids, never terminal output, prompts, commands, titles or paths.
+
+Send a JSON-RPC **request** (with an `id`); notifications are ignored.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `events.subscribe` | `{"events": ["agent.status", "terminal.closed"]}` (at least one) | `{"events": [...]}`, everything now subscribed |
+| `events.unsubscribe` | `{"events": [...]}`, or `{}` or none for all | `{"events": [...]}`, what is left |
+
+Each event is a notification named `events.event`:
+
+```json
+{"jsonrpc":"2.0","method":"events.event","params":{"event":"agent.status","terminal":"ab12cd34","status":"waiting_input","dropped":0}}
+{"jsonrpc":"2.0","method":"events.event","params":{"event":"terminal.closed","terminal":"ab12cd34","dropped":0}}
+```
+
+`status` is `idle`, `running`, `waiting_input` or `exited`. `terminal` is the same short id the local API uses.
+
+- Subscriptions last as long as the process. A subscription does not start a plugin and no past or current state is replayed: you receive the changes that happen afterwards.
+- Orbit never waits for a plugin. Each plugin has a queue of 64 events; when it is full the **oldest** event is dropped. `dropped` says how many were lost before the event that carries it.
+- Delivery is best effort and may take about 100 ms.
+- Errors: `-32602` invalid params or unknown event name, `-32001` not allowed.
+- Approvals are read again before events are sent, so disabling or removing a plugin stops them at once. Changed files are noticed within 5 seconds and stop the process. Safe Mode runs no plugin.
+
+## AI hooks
+
+> Orbit calls `prompt.transform`, `prompt.context` and `response.observe`. The other points are accepted in a manifest and will be connected in later releases.
+
+A hook is declared in `hooks` and needs a process and its capability:
+
+| Point | Capability | Runs | Accepted results besides `continue` |
+| --- | --- | --- | --- |
+| `prompt.transform` | `ai:pre_prompt` | in order | `replace_prompt`, `add_context`, `block` |
+| `prompt.context` | `ai:pre_prompt` | in order | `add_context`, `block` |
+| `response.observe` | `ai:post_response` | in parallel | `actions` |
+| `tool.guard` | `ai:tool_guard` | in parallel | `block`, `ask_user` |
+| `flow.node.before` | `flow:hooks` | in order | `replace_prompt`, `add_context`, `block` |
+| `flow.node.after` | `flow:hooks` | in order | `replace_prompt` (the node summary), `block` (fails the node) |
+
+There is no `allow` result: a plugin can only tighten what Orbit does.
+
+Orbit sends a `hook.run` request and the result is one object tagged by `type`:
+
+```json
+{"jsonrpc":"2.0","id":"hook-1","method":"hook.run","params":{"point":"prompt.transform","text":"Fix the bug","tool":null,"origin":null}}
+{"jsonrpc":"2.0","id":"hook-1","result":{"type":"replace_prompt","text":"Fix the bug. Add a test."}}
+```
+
+Other results: `{"type":"continue"}`, `{"type":"add_context","text":"..."}`, `{"type":"block","reason":"..."}`, `{"type":"ask_user","reason":"..."}` and `{"type":"actions","items":[{"type":"queue_prompt","text":"..."}]}`. `queue_prompt` also needs `agents:prompt`.
+
+- **Gating**: only approved plugins whose files match the approval are started or called, and nothing runs in Safe Mode. The approval is read again when an answer arrives, so revoking it drops the answer.
+- **Time**: each plugin has 1 s, or its `timeoutMs` (at most 10 s). A run has 2 s in total, raised to the longest `timeoutMs` in it. Starting a process counts against the total.
+- **Failure** (timeout, crash, error, unknown or invalid result): the run goes on without that plugin. With `onFailure: "ask"`, and always for `tool.guard`, the user is asked. A guard disabled after repeated crashes also asks.
+- **Order**: each transform receives the text left by the previous one. The first `block` ends the run.
+- **Loops**: a prompt queued by a plugin carries `origin` (`plugin`, `depth`). At depth 1, `queue_prompt` actions are ignored.
+- **Limits**: text and total added context 256 KiB each, reasons 1 KiB, 4 actions per result.
+
+### Prompt hooks
+
+`prompt.transform` and then `prompt.context` run before Orbit writes a prompt to an agent: from the composer, the queue, the agent map, Git, diff and output card actions, agent races, the local API, paired devices and session handovers. Keystrokes in the terminal, and the raw terminal input of the local API and of paired devices, are never changed. A prompt sent from inside Claude Code only gets `prompt.context`, as described below. A Flow goes through no plugin.
+
+- `text` is everything the agent would read, including Orbit's semantic context block. If a plugin changes that block, the prompt is sent as one paste instead of two.
+- Added context goes at the end, under `[Context from plugin <id>]`. Control characters are removed from what plugins return.
+- Plugins run in the order of their ids. The time limits apply to each of the two points.
+- Meanwhile the tab shows **Preparing prompt…**. **Skip** sends the prompt as it was written and **Cancel** does not send it. Prompts of one session keep their order.
+- A blocked or cancelled prompt goes back to the prompt composer of its tab.
+- Before writing, Orbit checks again that the agent is running, has no open question and has no new text typed in it. If it cannot write, or a hook with `onFailure: "ask"` failed, the user decides.
+- For an agent that was just opened, plugins may not make the prompt larger than one command-line argument (128 KiB, or 32,767 characters on Windows).
+- A plugin approved while Orbit is open is noticed when the Command Palette opens.
+
+### Prompts typed in Claude Code
+
+Claude Code reports each prompt to Orbit before it starts, through its `UserPromptSubmit` hook. For a tab where Orbit set up that hook, `prompt.context` runs then. `prompt.transform` does not, because Claude Code cannot replace a prompt.
+
+- `text` is what Claude Code reports. It may put `<pasted_content id="...">` tags around pasted text.
+- Added context goes to Claude Code as `additionalContext`, with the same `[Context from plugin <id>]` labels and without control characters. All of it together is cut at 10,000 characters, because Claude Code moves a longer one to a file.
+- `block` keeps the prompt from Claude and shows the reason in the terminal. No turn starts and no undo point is saved.
+- If a hook with `onFailure: "ask"` fails, the prompt is blocked once with a message. Sending the same prompt again sends it without the check.
+- A prompt that automatic tasks keep for a split does not reach the plugins at this point.
+- A prompt that Orbit wrote after its plugins got it, or after **Skip**, is not given to them a second time. Orbit remembers a hash of it, never the text, for one use, for up to 30 minutes and for the last 256 prompts. Typing the same text again is a new prompt.
+- **Time**: Claude Code waits 5 seconds. Orbit answers within 4.5: at most 2 for all the plugins, even if a `timeoutMs` asks for more, and then up to 3 for the undo point, within what is left. If the undo point is not ready by then, Claude starts and it is finished in the background.
+- Without an approved `prompt.context` hook, or in Safe Mode, the prompt goes on at once.
+
+Other agents only notify Orbit, so plugins do not see what is typed in them.
+
+### Response hooks
+
+`response.observe` runs when an agent finishes a turn, in a tab where Orbit set up its hooks (Claude Code) or its status plugin (OpenCode). GitHub Copilot CLI does not send its response, a turn that ends in an error is not observed, and Flow does not call this hook.
+
+- `text` is the whole last message of the agent, with the secrets Orbit recognizes replaced by `••••` and without control characters. Masking follows known patterns, so it cannot promise to find every secret. After 256 KiB the text is cut at the end of a line or word.
+- `origin` is `null`, or the plugin whose follow-up started the turn.
+- Plugins run at the same time and never delay the agent or the window. They cannot change the response. A plugin that fails or is late is left out, without a notice, also with `onFailure: "ask"`.
+- `queue_prompt` adds a prompt to the request queue of the same tab, and Orbit says which plugin did it. It is sent when the agent is free, goes through the prompt hooks with its `origin`, and can be edited or removed while it waits. A paused queue keeps it.
+- If the tab closed or its agent ended, nothing is queued. Closing the tab removes the follow-ups that still wait.
+- The response to a follow-up cannot queue another one, until the agent gets a prompt that is not from a plugin.
+- Without an approved `response.observe` hook, or in Safe Mode, the response goes to no plugin.
+
+## Status bar items (`contributes.statusBar`)
+
+With the `ui:statusbar` capability a plugin can show native text items in the status strip:
+
+```json
+"capabilities": ["ui:statusbar", "commands", "process:unsandboxed"],
+"contributes": {
+  "commands": [{ "id": "hello.run", "title": "Say hello" }],
+  "statusBar": [{ "id": "state", "text": "Hello: idle", "command": "hello.run" }]
+}
+```
+
+- At most 3 items per plugin. `id` follows the command `id` rules and `text` is 1 to 32 characters.
+- `command` is optional and must be one of the plugin's own commands; clicking the item runs it as described below. It is ignored for a plugin without a `process`.
+- The declared `text` is shown for every approved plugin, without starting its process. Orbit does not start a process just to fill the strip.
+
+A running process changes an item with a JSON-RPC **notification** (no `id`, no reply):
+
+```json
+{"jsonrpc":"2.0","method":"statusBar.set","params":{"id":"state","text":"Hello: 3 done"}}
+```
+
+An empty `text` hides the item. Notifications for undeclared items or with wrong types are ignored. When the process stops, times out or crashes, the declared text comes back; a plugin disabled after three crashes shows nothing.
+
+The text is untrusted: control, bidirectional and invisible characters are removed, whitespace is collapsed to single spaces and the result is cut at 32 characters. Items are marked with an icon, name their plugin in a tooltip and only use the room left by Orbit's own status items; items that do not fit are counted as `+N`. A transient notice takes their place while it is shown.
+
+Safe Mode shows nothing. While items are shown, Orbit checks files and approvals again every 5 seconds, so a plugin that is disabled, removed, changed or revoked disappears.
 
 ## Command Palette delivery (`command.run`)
 

@@ -1386,15 +1386,17 @@ impl RuntimeCore {
                 self.note_conversation(session, id);
                 None
             }
-            // Only the app splits requests; nothing here keeps one.
-            HookEvent::Taken { .. } => None,
+            // Only the app splits requests and runs plugins; nothing here keeps one.
+            HookEvent::Taken { .. } | HookEvent::Blocked { .. } => None,
             HookEvent::Prompt { session, .. } => {
                 self.trackers.get_mut(&session)?.on_prompt(now);
                 self.queue_resumed(session);
                 self.expect_notice(session);
                 None
             }
-            HookEvent::Finished { session, message } => {
+            HookEvent::Finished {
+                session, message, ..
+            } => {
                 self.trackers.get_mut(&session)?.on_finished(now);
                 self.queue_finished(session);
                 self.approvals.finished(session, message);

@@ -4,22 +4,29 @@
 //! Only [`supervisor`] starts a process.
 //!
 //! - [`manifest`]: strict parsing of `plugin.json`, `schemaVersion` 1.
+//! - [`events`]: the statuses and ids a plugin may subscribe to.
 //! - [`grants`]: what the user approved, bound to the exact plugin content.
+//! - [`hooks`]: the AI hook contract and the pipeline that runs it.
 //! - [`safe_mode`]: whether plugins may be looked at at all.
 //! - [`scan`]: discovery under `<config>/plugins/<id>/<version>/`.
 //! - [`store`]: installing, disabling and removing plugins.
+//! - [`storage`]: the JSON data a plugin may keep.
 //! - [`rpc`]: the JSON-RPC 2.0 messages exchanged with a plugin process.
 //! - [`supervisor`]: starts, stops and watches the approved plugin processes.
 
+pub mod events;
 pub mod grants;
+pub mod hooks;
 pub mod manifest;
 mod process;
 pub mod rpc;
 pub mod safe_mode;
 pub mod scan;
+pub mod storage;
 pub mod store;
 pub mod supervisor;
 
+pub use events::{AgentState, EventHub, EventName, PluginEvent};
 pub use grants::{Grant, GrantStatus, GrantStore};
 pub use manifest::{Capability, Manifest, ManifestError};
 pub use rpc::Message;

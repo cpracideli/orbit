@@ -2,6 +2,7 @@
 //! ([`crate::agent_map`]); à direita, um cartão por agente, onde se responde aos pedidos, se vê
 //! o que cada um está fazendo e se manda o próximo pedido a quem está livre.
 
+use super::submit::PromptSource;
 use super::*;
 use iced::widget::column;
 use orbit_host::notices::NoticeKind;
@@ -334,7 +335,7 @@ impl OrbitApp {
                 });
                 Task::none()
             }
-            None => self.submit_to_agent(reply.to, text),
+            None => self.submit_agent_prompt(reply.to, text, PromptSource::AgentMap),
         }
     }
 

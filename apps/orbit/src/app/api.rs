@@ -14,10 +14,12 @@ use orbit_api::events::{bus, Event as ApiEvent};
 use orbit_api::server::{Call, ReplyBody, Server};
 use orbit_api::{catalog, discovery, keys, Access, ApiError, ApiResult};
 use orbit_core::BlockStatus;
+use orbit_plugins::{AgentState, PluginEvent};
 use serde_json::{json, Value};
 
 use iced::widget::column;
 
+use super::submit::PromptSource;
 use super::*;
 
 mod work;
@@ -817,7 +819,7 @@ impl OrbitApp {
         if let Some(prompt) = self.session_credential_prompt(sid) {
             out["asks_for"] = json!(credential_id(prompt.kind));
         }
-        if self.pending_agent_input.contains_key(&sid) {
+        if self.pending_agent_input.contains_key(&sid) || self.prompt_hooks.holds(sid) {
             // A primeira tarefa ainda espera o agente abrir.
             out["ms_since_api_input"] = json!(0);
         } else if let Some(at) = self.api.last_input.get(&sid) {
@@ -1578,8 +1580,7 @@ impl OrbitApp {
             .map_err(ApiError::failed)?;
         if !prompt.is_empty() {
             // Vai quando o agente já desenhou a tela (ver `flush_pending_agent_input`).
-            self.pending_agent_input
-                .insert(sid, (bracketed_paste_submit(&prompt), Instant::now()));
+            let _ = self.submit_agent_prompt(sid, &prompt, PromptSource::ApiLaunch);
         }
         self.api.input_sent(sid);
         let task = self.api_settle(sid, ws, shown, args.flag("focus"));
@@ -1955,6 +1956,11 @@ impl OrbitApp {
 
     pub(super) fn api_publish_closed(&mut self, sid: SessionId) {
         self.api.forget(sid);
+        if let Some(host) = &self.plugin_host {
+            host.publish(PluginEvent::TerminalClosed {
+                terminal: short_id(sid),
+            });
+        }
         if bus().has_subscribers() {
             bus().publish(ApiEvent::TerminalClosed {
                 terminal: short_id(sid),
@@ -1976,6 +1982,17 @@ impl OrbitApp {
         let status = self.agent_status(sid);
         if self.api.agent_seen.insert(sid, status) == Some(status) {
             return;
+        }
+        if let Some(host) = &self.plugin_host {
+            host.publish(PluginEvent::AgentStatus {
+                terminal: short_id(sid),
+                status: match status {
+                    AgentStatus::Idle => AgentState::Idle,
+                    AgentStatus::Running => AgentState::Running,
+                    AgentStatus::WaitingInput => AgentState::WaitingInput,
+                    AgentStatus::Exited => AgentState::Exited,
+                },
+            });
         }
         if bus().has_subscribers() {
             bus().publish(ApiEvent::AgentStatus {

@@ -40,10 +40,12 @@ mod pr_notices;
 mod project_config_ui;
 mod project_icon;
 mod prompt_chips;
+mod prompt_hooks;
 mod queue;
 mod rail;
 mod remote_flow;
 mod request_undo;
+mod response_hooks;
 mod self_update;
 mod semantic;
 mod send_comments;
@@ -51,6 +53,7 @@ mod side_panels;
 mod spend;
 mod startup_tasks;
 mod status_strip;
+mod submit;
 mod suggestions;
 mod tab_reveal;
 mod vault_jobs;
@@ -819,6 +822,11 @@ pub enum Message {
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
     PluginHost(crate::plugin_host::Update),
+    PromptHooks(prompt_hooks::Msg),
+    PluginStatusPressed {
+        plugin: String,
+        command: String,
+    },
     WindowFocusChanged(window::Id, bool),
     WindowResized(window::Id, Size),
     WindowCloseRequested(window::Id),
@@ -1736,6 +1744,9 @@ pub struct OrbitApp {
     update_notice_gen: u64,
     /// Created when the palette first finds a plugins folder, outside Safe Mode.
     plugin_host: Option<crate::plugin_host::PluginHost>,
+    /// Status strip items of approved plugins.
+    plugin_status: Vec<crate::plugin_host::StatusItem>,
+    prompt_hooks: prompt_hooks::PromptHooks,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
     /// Agentes cadastrados com o programa resolvido no PATH (atualizado ao reescanear).
@@ -2027,7 +2038,10 @@ fn broadcast_targets(
 impl OrbitApp {
     /// Only what the first screen needs. The rest runs later, in `app/startup_tasks.rs`.
     pub fn new() -> (Self, Task<Message>) {
-        Self::with_storage(OrbitStorage::default_store())
+        let (mut app, startup) = Self::with_storage(OrbitStorage::default_store());
+        // After the session is restored; without a plugins folder this does nothing.
+        let plugins = app.refresh_plugin_commands();
+        (app, Task::batch([startup, plugins]))
     }
 
     fn with_storage(storage: OrbitStorage) -> (Self, Task<Message>) {
@@ -2449,6 +2463,8 @@ impl OrbitApp {
             update_notice: None,
             update_notice_gen: 0,
             plugin_host: None,
+            plugin_status: Vec::new(),
+            prompt_hooks: Default::default(),
             palette,
             detected_agents: Vec::new(),
             custom_agent_paths: Vec::new(),
@@ -3268,6 +3284,12 @@ impl OrbitApp {
                 self.sync_palette_theme_preview();
             }
             Message::PluginHost(update) => return self.plugin_update(update),
+            Message::PromptHooks(msg) => return self.handle_prompt_hooks(msg),
+            Message::PluginStatusPressed { plugin, command } => {
+                if let Some(host) = &self.plugin_host {
+                    host.run(plugin, command);
+                }
+            }
             Message::PaletteExecuteSelected => {
                 if let Some(command) = self.palette.selected_command() {
                     return self.execute_command(command);
@@ -6107,8 +6129,8 @@ impl OrbitApp {
                             ]);
                         }
                         Some(crate::composer::AgentSubmission::Message(session_id, text)) => {
-                            let route = semantic::Route::Composer;
-                            let sent = self.send_message_to_agent(session_id, text, route);
+                            let source = submit::PromptSource::Composer;
+                            let sent = self.send_message_to_agent(session_id, text, source);
                             self.sync_terminal_focus();
                             return sent;
                         }
@@ -8341,6 +8363,7 @@ impl OrbitApp {
             }
             let (host, updates) =
                 crate::plugin_host::PluginHost::start(config_dir.to_path_buf(), orbit);
+            self.prompt_hooks.use_plugins(&host);
             self.plugin_host = Some(host);
             task = Task::run(updates, Message::PluginHost);
         }
@@ -8353,10 +8376,20 @@ impl OrbitApp {
     fn plugin_update(&mut self, update: crate::plugin_host::Update) -> Task<Message> {
         use crate::plugin_host::{Failure, Update};
         match update {
+            Update::Status(items) => {
+                self.plugin_status = items;
+                Task::none()
+            }
             Update::Commands(commands) => {
                 self.palette.set_plugin_commands(commands);
                 Task::none()
             }
+            Update::PromptHooks(any) => {
+                self.prompt_hooks.set_active(any);
+                Task::none()
+            }
+            Update::Prompt { id, outcome } => self.prompt_hooks_done(id, outcome),
+            Update::Response { session, outcome } => self.response_hooks_done(session, outcome),
             Update::Failed { name, failure } => {
                 let name = truncate_single_line(&name, 28);
                 let message = match failure {
@@ -11590,6 +11623,10 @@ impl OrbitApp {
     }
 
     fn view_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
+        self.with_prompt_strip(tab, self.view_bare_tab_panes(tab))
+    }
+
+    fn view_bare_tab_panes<'a>(&'a self, tab: &'a TerminalTab) -> Element<'a, Message> {
         let Some(grid_container) = self.view_pane_grid(
             tab,
             // Com o painel flutuante em foco, o teclado e dele.
@@ -17954,12 +17991,8 @@ impl OrbitApp {
             .collect();
         let session_id = self.start_agent_tab(workspace_id, kind, cwd, model)?;
         if !prompt.is_empty() {
-            // Escrito já, o texto chegaria antes de o agente desenhar a tela e ficaria no campo
-            // dele sem ser enviado (ver `flush_pending_agent_input`).
-            self.pending_agent_input.insert(
-                session_id,
-                (bracketed_paste_submit(&prompt), Instant::now()),
-            );
+            let source = submit::PromptSource::PhoneLaunch;
+            let _ = self.submit_agent_prompt(session_id, &prompt, source);
         }
         Ok(session_id)
     }
@@ -18940,10 +18973,8 @@ impl OrbitApp {
         // the prompt is pasted once the agent has drawn its UI (see flush_pending_agent_input).
         match self.start_agent_tab(workspace_id, kind, None, None) {
             Ok(agent_session) => {
-                self.pending_agent_input.insert(
-                    agent_session,
-                    (bracketed_paste_submit(&prompt), Instant::now()),
-                );
+                let source = submit::PromptSource::FixBlockLaunch;
+                let _ = self.submit_agent_prompt(agent_session, &prompt, source);
                 self.block_notice = Some(trf(
                     "Pedindo correção ao {name}",
                     &[("name", &kind.tab_title())],
@@ -19678,6 +19709,7 @@ impl OrbitApp {
             self.host.close(sid);
             self.terminals.remove(&sid);
             self.composer.forget(sid);
+            self.forget_prompt_hooks(sid);
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
             self.pending_ssh_blocks.remove(&sid);

@@ -4,6 +4,7 @@
 //! The levels and the handover come from [`orbit_core::context_guard`]. Nothing here runs on its
 //! own: compacting and opening a clean session only happen when the user asks.
 
+use super::submit::PromptSource;
 use super::*;
 use iced::widget::column;
 use orbit_core::agent_conversations::{self, Sources};
@@ -359,8 +360,7 @@ impl OrbitApp {
                 return;
             }
         };
-        self.pending_agent_input
-            .insert(sid, (bracketed_paste_submit(&start.prompt), Instant::now()));
+        let _ = self.submit_agent_prompt(sid, &start.prompt, PromptSource::HandoverLaunch);
         if let Some(topic) = start.topic {
             self.agent_topics.insert(sid, topic);
         }

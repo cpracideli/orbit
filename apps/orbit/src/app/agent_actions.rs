@@ -6,6 +6,7 @@ use orbit_core::lsp::LspSeverity;
 use crate::diagnostics::ProblemItem;
 
 use super::send_comments::{repo_root_of, same_dir};
+use super::submit::PromptSource;
 use super::*;
 
 const MAX_LSP_ITEMS: usize = 60;
@@ -221,7 +222,7 @@ impl OrbitApp {
             };
             self.git.close();
             self.focus_session_anywhere(sid);
-            let task = self.submit_to_agent(sid, &prompt);
+            let task = self.submit_agent_prompt(sid, &prompt, PromptSource::GitAction);
             self.block_notice = Some(format!("{sent_notice}: {label}"));
             return task;
         }
@@ -237,8 +238,7 @@ impl OrbitApp {
             return Task::none();
         };
         self.git.close();
-        self.pending_agent_input
-            .insert(sid, (bracketed_paste_submit(&prompt), Instant::now()));
+        let _ = self.submit_agent_prompt(sid, &prompt, PromptSource::GitActionLaunch);
         self.sync_terminal_focus();
         self.block_notice = Some(format!("{sent_notice}: {}", kind.tab_title()));
         Task::none()

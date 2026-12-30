@@ -152,6 +152,9 @@ impl OrbitApp {
         {
             return (args, Vec::new());
         }
+        if self.hook_server().is_some() {
+            self.prompt_hooks.follow_claude(session_id);
+        }
         match self.hook_server() {
             Some(server) => (
                 agent_hooks::with_hooks(args, server.port(), session_id),
@@ -227,15 +230,21 @@ impl OrbitApp {
             let requests = self.request_undo.link();
             let on_event = Arc::new(move |event| {
                 // O agente só segue depois da resposta: dá tempo de guardar os arquivos.
-                if let HookEvent::Prompt { session, text } = &event {
-                    requests.begin_and_wait(*session, text);
+                if let HookEvent::Prompt {
+                    session,
+                    text,
+                    received,
+                } = &event
+                {
+                    requests.begin_and_wait(*session, text, *received);
                 }
                 if let Ok(mut events) = events.lock() {
                     events.push(event);
                 }
                 wake();
             });
-            self.approvals.server = HookServer::start_with(on_event, Some(self.splits.gate()))
+            let (gate, on_prompt) = (self.splits.gate(), self.prompt_hooks.on_prompt());
+            self.approvals.server = HookServer::start_with(on_event, Some(gate), Some(on_prompt))
                 .map_err(|err| eprintln!("orbit: agent hooks: {err}"))
                 .ok();
         }
@@ -317,7 +326,7 @@ impl OrbitApp {
             .collect()
     }
 
-    fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
+    pub(super) fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
         let now = Utc::now();
         match event {
             HookEvent::Conversation { session, id } => {
@@ -328,17 +337,27 @@ impl OrbitApp {
                 self.split_taken(session, text);
                 None
             }
-            HookEvent::Prompt { session, text } => {
+            HookEvent::Blocked { session, reason } => {
+                self.typed_prompt_blocked(session, &reason);
+                None
+            }
+            HookEvent::Prompt { session, text, .. } => {
                 self.note_agent_topic(session, &text);
                 self.agent_trackers.get_mut(&session)?.on_prompt(now);
+                self.prompt_hooks.origins.prompt_reported(session);
                 self.queue.stops.resumed(session);
                 self.turns.prompt(session);
                 self.remote.expect_notice(session);
                 self.agent_status_changed(session);
                 None
             }
-            HookEvent::Finished { session, message } => {
+            HookEvent::Finished {
+                session,
+                message,
+                response,
+            } => {
                 self.agent_trackers.get_mut(&session)?.on_finished(now);
+                self.observe_response(session, response);
                 self.request_finished(session, true);
                 self.queue_finished(session);
                 self.agent_status_changed(session);
@@ -431,7 +450,7 @@ impl OrbitApp {
         }
     }
 
-    fn agent_status_changed(&mut self, session: SessionId) {
+    pub(super) fn agent_status_changed(&mut self, session: SessionId) {
         let status = self.agent_status(session);
         self.session_status
             .insert(session, status.description().to_string());

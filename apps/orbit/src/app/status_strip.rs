@@ -108,6 +108,23 @@ impl OrbitApp {
             None => icons::icon(Icon::Folder, 13.0, tokens.text_muted),
         };
 
+        // What the plugin items may use: the window minus a generous estimate of Orbit's own.
+        let broadcast = self.broadcast_label();
+        let voice = self.view_voice_item(TEXT);
+        let mut room = self.window_size.width
+            - 2.0 * EDGE
+            - (AGENTS_WIDTH + AI_WIDTH + SYSTEM_WIDTH + 4.0 * GAP)
+            - (plugin_item_width(&project) + 16.0);
+        if self.focus_mode.is_on() {
+            room -= plugin_item_width(tr("Foco")) + plugin_item_width("Ctrl K");
+        }
+        if let Some(label) = &broadcast {
+            room -= plugin_item_width(label);
+        }
+        if voice.is_some() {
+            room -= 160.0;
+        }
+
         let mut bar = row![self.status_pill(
             StatusPill::Project,
             Some(project_icon),
@@ -125,8 +142,16 @@ impl OrbitApp {
                     .align_x(Alignment::End)
                     .clip(true),
             );
-        } else {
+        } else if self.plugin_status.is_empty() {
             bar = bar.push(horizontal_space());
+        } else {
+            // Plugin items only get the room the built-in items leave.
+            bar = bar.push(
+                container(self.view_plugin_status(room))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .clip(true),
+            );
         }
         // Safety indicators.
         if self.focus_mode.is_on() {
@@ -146,7 +171,7 @@ impl OrbitApp {
                     .on_press(Message::PaletteOpen),
             );
         }
-        if let Some(label) = self.broadcast_label() {
+        if let Some(label) = broadcast {
             bar = bar.push(
                 row![
                     status_dot(tokens.accent, 6.0),
@@ -156,7 +181,7 @@ impl OrbitApp {
                 .align_y(Alignment::Center),
             );
         }
-        if let Some(item) = self.view_voice_item(TEXT) {
+        if let Some(item) = voice {
             bar = bar.push(item);
         }
 
@@ -242,6 +267,57 @@ impl OrbitApp {
         .height(Length::Fixed(STATUS_BAR_HEIGHT))
         .style(theme::status_bar_container)
         .into()
+    }
+
+    /// The plugin items that fit whole in `room`; the rest are only counted.
+    fn view_plugin_status(&self, room: f32) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let widths: Vec<f32> = self
+            .plugin_status
+            .iter()
+            .map(|item| plugin_item_width(&item.text))
+            .collect();
+        let shown = fitting(&widths, room);
+        let mut items = row![].spacing(GAP).align_y(Alignment::Center);
+        for item in self.plugin_status.iter().take(shown) {
+            // The icon tells a plugin's text apart from Orbit's own.
+            let content = row![
+                icons::icon(Icon::Blocks, 11.0, tokens.text_muted),
+                self.strip_text(item.text.clone(), tokens.text_muted)
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center);
+            let entry = button(content)
+                .padding([3, 6])
+                .style(theme::status_bar_button)
+                .on_press_maybe(item.command.as_ref().map(|command| {
+                    Message::PluginStatusPressed {
+                        plugin: item.plugin.clone(),
+                        command: command.clone(),
+                    }
+                }));
+            items = items.push(iced::widget::tooltip(
+                entry,
+                container(
+                    self.strip_text(format!("Plugin: {}", item.plugin_name), tokens.text_primary),
+                )
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+                iced::widget::tooltip::Position::Top,
+            ));
+        }
+        let hidden = self.plugin_status.len() - shown;
+        let needed = if shown == 0 { 76.0 } else { MORE_WIDTH };
+        if hidden > 0 && room >= needed {
+            // With no item drawn, a bare number would not say what it counts.
+            let label = if shown == 0 {
+                format!("Plugins +{hidden}")
+            } else {
+                format!("+{hidden}")
+            };
+            items = items.push(self.strip_text(label, tokens.text_muted));
+        }
+        items.into()
     }
 
     /// Label of the input broadcast indicator, when it is on for the active terminal tab.
@@ -548,6 +624,43 @@ impl OrbitApp {
     }
 }
 
+/// Room kept for the `+N` of hidden plugin items.
+const MORE_WIDTH: f32 = 28.0;
+
+/// Generous estimate of the width of a plugin item, so that none is drawn cut.
+fn plugin_item_width(text: &str) -> f32 {
+    let text: f32 = text
+        .chars()
+        .map(|c| match c {
+            c if c >= '\u{1100}' && c != '…' => 13.0,
+            'M' | 'W' | 'm' | 'w' | '@' | '%' => 11.0,
+            c if c.is_uppercase() => 8.5,
+            _ => 7.0,
+        })
+        .sum();
+    // Padding, icon and spacing.
+    text + 30.0
+}
+
+/// How many leading items fit in `room`, keeping space to count the others.
+fn fitting(widths: &[f32], room: f32) -> usize {
+    let mut used = 0.0;
+    let mut shown = 0;
+    for (index, width) in widths.iter().enumerate() {
+        used += width + GAP;
+        let more = if index + 1 < widths.len() {
+            MORE_WIDTH
+        } else {
+            0.0
+        };
+        if used + more > room {
+            break;
+        }
+        shown += 1;
+    }
+    shown
+}
+
 /// Hollow ring: work that is queued and not started.
 fn queued_dot<'a>(color: Color) -> Element<'a, Message> {
     container(Space::new(Length::Fixed(7.0), Length::Fixed(7.0)))
@@ -577,6 +690,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbit-status-strip-{}", uuid::Uuid::new_v4()));
         let (app, _startup) = OrbitApp::with_storage(OrbitStorage::new(dir.join("config")));
         app
+    }
+
+    #[test]
+    fn only_whole_plugin_items_are_shown() {
+        assert_eq!(fitting(&[50.0, 50.0], 200.0), 2);
+        assert_eq!(fitting(&[50.0, 50.0], 90.0), 1);
+        assert_eq!(fitting(&[50.0, 50.0], 60.0), 0);
+        assert_eq!(fitting(&[], 0.0), 0);
     }
 
     #[test]

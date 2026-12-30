@@ -4,14 +4,17 @@
 //! Installing always asks the person at the terminal; there is no flag that approves for them.
 //! Safe Mode (`--no-plugins` or `ORBIT_NO_PLUGINS=1`) stops `list` from reading the installed
 //! plugins and refuses `install`. `validate` only reads the folder it is given, and `disable`
-//! and `remove` keep working so that a bad plugin can always be turned off.
+//! and `remove` keep working so that a bad plugin can always be turned off. `remove` keeps the
+//! data a plugin stored unless `--delete-data` is given.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use orbit_plugins::safe_mode::{ENV_VAR, FLAG};
-use orbit_plugins::{inspect, safe_mode, scan, store, GrantStatus, Plugin, SafeModeReason};
+use orbit_plugins::{
+    inspect, safe_mode, scan, storage, store, Capability, GrantStatus, Plugin, SafeModeReason,
+};
 use semver::Version;
 
 const USAGE: &str = "Usage: orbit plugin [--no-plugins] <command>\n\
@@ -19,7 +22,11 @@ const USAGE: &str = "Usage: orbit plugin [--no-plugins] <command>\n\
      \n  validate <path>   check a plugin folder without installing it\
      \n  install <folder>  install a local folder after you approve its permissions\
      \n  disable <id>      withdraw the approval of a plugin and keep its files\
-     \n  remove <id>       delete a plugin and its approval";
+     \n  remove <id>       delete a plugin and its approval, keeping its stored data\
+     \n  remove <id> --delete-data\
+     \n                    also delete everything the plugin stored";
+
+const DELETE_DATA: &str = "--delete-data";
 
 struct Context<'a> {
     config_dir: PathBuf,
@@ -77,11 +84,40 @@ fn run(command: &[&str], context: &mut Context) -> Result<(), String> {
             store::disable(&context.config_dir, id).map_err(|e| clean(&e))?;
             say(context.out, &format!("Disabled {id}."))
         }
-        ["remove", id] => {
-            store::remove(&context.config_dir, id).map_err(|e| clean(&e))?;
-            say(context.out, &format!("Removed {id}."))
-        }
+        ["remove", id] => remove(context, id, false),
+        ["remove", id, DELETE_DATA] | ["remove", DELETE_DATA, id] => remove(context, id, true),
         _ => Err(format!("invalid command\n{USAGE}")),
+    }
+}
+
+fn remove(context: &mut Context, id: &str, delete_data: bool) -> Result<(), String> {
+    let removed = store::remove(&context.config_dir, id).map_err(|e| clean(&e));
+    if !storage::has_data(&context.config_dir, id) {
+        removed?;
+        return say(context.out, &format!("Removed {id}."));
+    }
+    let installed = context.config_dir.join("plugins").join(id);
+    if !delete_data {
+        removed?;
+        let path = storage::data_dir(&context.config_dir, id);
+        let line = format!(
+            "Removed {id}.\nIts data was kept in {}. A plugin installed later with the same id \
+             can read it. To delete it: orbit plugin remove {id} {DELETE_DATA}",
+            clean(&path.display().to_string())
+        );
+        return say(context.out, &line);
+    }
+    // The data stays while the plugin could not be removed.
+    if installed.symlink_metadata().is_ok() {
+        return removed;
+    }
+    storage::delete_data(&context.config_dir, id).map_err(|e| clean(&e.to_string()))?;
+    say(context.out, &format!("Deleted the data of {id}."))?;
+    match removed {
+        Ok(()) => say(context.out, &format!("Removed {id}.")),
+        // Only the data was left.
+        Err(e) if e == format!("{id} is not installed") => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -132,6 +168,15 @@ fn install(context: &mut Context, folder: &str) -> Result<(), String> {
     let source = absolute(folder)?;
     let plugin = inspect(&source, &context.orbit).map_err(|e| clean(&e))?;
     describe(context.out, &plugin)?;
+    let manifest = &plugin.manifest;
+    if manifest.capabilities.contains(&Capability::Storage)
+        && storage::has_data(&context.config_dir, &manifest.id)
+    {
+        say(
+            context.out,
+            "Data stored earlier under this id will be readable by this plugin.",
+        )?;
+    }
     if cfg!(windows) {
         say(
             context.out,
@@ -317,6 +362,33 @@ mod tests {
         assert_eq!(call(config, &["remove", ID], "", false, safe).0, Ok(()));
         let (_, listed) = call(config, &["list"], "", false, None);
         assert!(listed.contains("No plugins"), "{listed}");
+    }
+
+    #[test]
+    fn stored_data_is_deleted_only_when_asked() {
+        let config = tempfile::tempdir().unwrap();
+        let config = config.path();
+        let source = plugin_folder();
+        let install = ["install", source.path().to_str().unwrap()];
+        let data = storage::data_dir(config, ID);
+        std::fs::create_dir_all(&data).unwrap();
+
+        let (_, out) = call(config, &install, "yes\n", true, None);
+        assert!(out.contains("stored earlier"), "{out}");
+        let (result, out) = call(config, &["remove", ID], "", false, None);
+        assert_eq!(result, Ok(()));
+        assert!(out.contains("data was kept") && data.is_dir(), "{out}");
+
+        // Also works once only the data is left.
+        let delete = ["remove", ID, DELETE_DATA];
+        assert_eq!(call(config, &delete, "", false, None).0, Ok(()));
+        assert!(!data.exists());
+        assert!(call(config, &delete, "", false, None).0.is_err());
+
+        std::fs::create_dir_all(&data).unwrap();
+        assert_eq!(call(config, &install, "yes\n", true, None).0, Ok(()));
+        assert_eq!(call(config, &delete, "", false, None).0, Ok(()));
+        assert!(!data.exists() && !config.join("plugins").join(ID).exists());
     }
 
     #[test]

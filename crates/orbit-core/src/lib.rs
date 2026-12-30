@@ -53,6 +53,7 @@ pub mod output_cards;
 pub mod pr_watch;
 pub mod project_config;
 pub mod project_tasks;
+pub mod prompt_ledger;
 pub mod quick_select;
 pub mod remote;
 pub mod remote_conversations;

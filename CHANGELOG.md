@@ -9,10 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Plugin commands in the Command Palette**: commands contributed by approved plugins are listed as **Plugin name: command**, and running one starts the plugin and delivers the command. The plugin is checked again right before it starts, a plugin that fails or takes more than 10 seconds shows a notice without blocking Orbit, and Safe Mode or a disabled or unapproved plugin lists nothing.
-- **`orbit plugin` command**: `list`, `validate <path>`, `install <local folder>`, `disable <id>` and `remove <id>` manage plugins without opening a window. Installing shows the requested permissions and needs a `yes` typed at the terminal, with no flag to skip it. With `--no-plugins` or `ORBIT_NO_PLUGINS=1`, `list` does not read the installed plugins and `install` is refused. Plugins run only through their palette commands.
-- **Automatic tasks**: Orbit can split a large request to an agent into tasks, run each one with the model that fits its complexity (economy, balanced or advanced) and join the result, on the same engine as the Orchestrator. A strip at the top of the tab shows the plan, the state and the model of each task; the changes enter the project only when you bring them, and can be undone. Off by default, in *Settings > Orchestrator*, with a separate switch for the model choice and an optional model for each profile. Simple requests go straight to the agent, and the Orchestrator modes do not change. See [docs/AUTO-TASKS.md](docs/AUTO-TASKS.md).
 - **Reduce motion** (*Settings > Appearance*): dialogs, menus and highlights appear in place, without sliding.
+- **Plugin response hooks**: approved plugins with the `ai:post_response` capability receive the whole last message of Claude Code and OpenCode when a turn ends, with known secrets masked. With `agents:prompt` they can also queue follow-up prompts for the same tab, which wait in the request queue. The response to a follow-up cannot queue another one. Plugins run at the same time, off the interface thread. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugin context for prompts typed in Claude Code**: approved `prompt.context` hooks now also run when a prompt is sent from inside Claude Code. They can add context or block it, but not rewrite it. They have at most 2 seconds, so that Claude Code still gets its answer in time together with the undo point. A prompt that Orbit wrote after its plugins saw it is not processed twice. See [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ### Changed
 
@@ -24,6 +23,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Empty screens** say what they are for and offer the next step, in Flow, Orbit map, browser, queue, worktrees and Docker.
 - Every tab has the icon of what it holds, and secondary buttons in the lists appear under the pointer without moving the row.
 - Interface text is sharper at small sizes, and numbers have a fixed width, so times, costs and counts line up.
+
+## [0.119.0] - 2026-12-30
+
+### Added
+
+- **Plugin prompt hooks**: approved plugins with the `ai:pre_prompt` capability can rewrite, add context to or block the prompts Orbit writes to agents. They run off the interface thread while the tab shows **Preparing prompt…** with **Skip** and **Cancel**, and a prompt that is not sent goes back to the composer. Terminal keystrokes never go through plugins, and without such a plugin nothing changes. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugin AI hook pipeline**: `orbit-plugins` runs `hook.run` requests for the six hook points, with per-point result checks, time budgets, loop protection and the same approval and Safe Mode gating as the rest of the platform. Only the two prompt hooks are connected so far.
+
+### Changed
+
+- Prompts that Orbit writes to agents (composer, queue, Git and diff actions, output cards, agent races, the local API, paired devices and session handovers) now go through a single submission function, in preparation for plugin prompt hooks. No change in behaviour.
+
+## [0.118.0] - 2026-12-30
+
+### Added
+
+- **Plugin storage**: approved plugins with the `storage` capability can keep up to 5 MiB of JSON keys and values through `storage.get`, `storage.set`, `storage.delete` and `storage.keys`. `orbit plugin remove` keeps that data unless `--delete-data` is given. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugin events**: approved plugins with the `events:read` capability can subscribe to `agent.status` and `terminal.closed` through `events.subscribe` and `events.unsubscribe`. Events carry only statuses and ids, wait in a bounded per-plugin queue that drops the oldest when full, and never block Orbit. See [docs/PLUGINS.md](docs/PLUGINS.md).
+
+## [0.117.0] - 2026-12-30
+
+### Added
+
+- **Plugin status bar items**: approved plugins with the `ui:statusbar` capability can show up to three short texts in the status strip, update them while running and run one of their commands on click. The text is sanitized and capped, items only use the room left by the built-in ones, and Safe Mode or a disabled, changed or unapproved plugin shows nothing. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugin commands in the Command Palette**: commands contributed by approved plugins are listed as **Plugin name: command**, and running one starts the plugin and delivers the command. The plugin is checked again right before it starts, a plugin that fails or takes more than 10 seconds shows a notice without blocking Orbit, and Safe Mode or a disabled or unapproved plugin lists nothing.
+- **`orbit plugin` command**: `list`, `validate <path>`, `install <local folder>`, `disable <id>` and `remove <id>` manage plugins without opening a window. Installing shows the requested permissions and needs a `yes` typed at the terminal, with no flag to skip it. With `--no-plugins` or `ORBIT_NO_PLUGINS=1`, `list` does not read the installed plugins and `install` is refused. Plugins run only through their palette commands.
+- **Semantic Context Engine**: messages from the composer, the request queue, **Continue clean** and Flow can carry the signatures, definitions, references and compiler errors of the code they mention. A file mentioned with `@` that has no Git changes goes as signatures instead of whole, and the AI pill of the status bar shows about how many tokens that kept out of the tab. It uses the language servers already running for the editor and reads the text itself without one. Off by default; turn it on in *Settings > Agents > Semantic context*. See [docs/SEMANTIC-CONTEXT.md](docs/SEMANTIC-CONTEXT.md).
+- **Automatic tasks**: Orbit can split a large request to an agent into tasks, run each one with the model that fits its complexity (economy, balanced or advanced) and join the result, on the same engine as the Orchestrator. A strip at the top of the tab shows the plan, the state and the model of each task; the changes enter the project only when you bring them, and can be undone. Off by default, in *Settings > Orchestrator*, with a separate switch for the model choice and an optional model for each profile. Simple requests go straight to the agent, and the Orchestrator modes do not change. See [docs/AUTO-TASKS.md](docs/AUTO-TASKS.md).
 
 ## [0.116.0] - 2026-12-29
 
@@ -37,7 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugin foundation (`orbit-plugins` crate): strict `plugin.json` validation, approvals bound to the plugin content and capabilities, Safe Mode rules, discovery of installed plugins, and a supervisor that runs approved plugin processes with a clean environment, checks their files again before every start and disables a plugin after three crashes in five minutes. Orbit does not load or run plugins yet.
 - **Notes edited already formatted**: a vault note no longer has separate edit and view modes. You write in the formatted text, as in Obsidian's live preview, and the Markdown marks show only where the cursor is. Headings, lists, tasks you can check with a click, quotes, callouts, tables, code blocks, properties, tags and links are drawn in place. `Enter` continues a list, `Tab` indents it, and a link to `[[note#section]]` goes to the section.
 - **Notes save themselves** about a second after you stop writing, and when you leave the note, the window or the app. If Obsidian, Git or an agent changes the open note, Orbit shows the change, joins it with yours when they are in different lines, and asks which one to keep when they are not.
-- **Semantic Context Engine**: messages from the composer, the request queue, **Continue clean** and Flow can carry the signatures, definitions, references and compiler errors of the code they mention. A file mentioned with `@` that has no Git changes goes as signatures instead of whole, and the AI pill of the status bar shows about how many tokens that kept out of the tab. It uses the language servers already running for the editor and reads the text itself without one. Off by default; turn it on in *Settings > Agents > Semantic context*. See [docs/SEMANTIC-CONTEXT.md](docs/SEMANTIC-CONTEXT.md).
 
 ### Changed
 
