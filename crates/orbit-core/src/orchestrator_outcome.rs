@@ -127,6 +127,11 @@ impl NodeOutcome {
             ..Self::default()
         }
     }
+
+    /// Replace the summary with untrusted text, under the same rules as the reported one.
+    pub fn set_summary(&mut self, text: &str) {
+        self.summary = bounded(&clean_text(text), MAX_SUMMARY_CHARS);
+    }
 }
 
 /// Mask secrets, then cap at `max` characters.
