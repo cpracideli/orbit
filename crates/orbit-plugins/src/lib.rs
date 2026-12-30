@@ -6,6 +6,7 @@
 //! - [`manifest`]: strict parsing of `plugin.json`, `schemaVersion` 1.
 //! - [`events`]: the statuses and ids a plugin may subscribe to.
 //! - [`grants`]: what the user approved, bound to the exact plugin content.
+//! - [`hooks`]: the AI hook contract and the pipeline that runs it.
 //! - [`safe_mode`]: whether plugins may be looked at at all.
 //! - [`scan`]: discovery under `<config>/plugins/<id>/<version>/`.
 //! - [`store`]: installing, disabling and removing plugins.
@@ -15,6 +16,7 @@
 
 pub mod events;
 pub mod grants;
+pub mod hooks;
 pub mod manifest;
 mod process;
 pub mod rpc;
