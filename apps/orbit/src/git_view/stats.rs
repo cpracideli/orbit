@@ -545,20 +545,22 @@ impl Stats {
             .font(tokens.font_regular())
             .style(theme::settings_pick_list)
             .menu_style(theme::settings_pick_menu);
-        let backwards = self.typed_range().is_none();
-        let field = |value: &str, on_input: fn(String) -> Msg| {
+        // Only the date that is wrong turns red; both do when they are backwards.
+        let (from, to) = (parse_date(&self.from), parse_date(&self.to));
+        let backwards = from.zip(to).is_some_and(|(from, to)| from > to);
+        let field = |value: &str, wrong: bool, on_input: fn(String) -> Msg| {
             text_input(tr("dd/mm/aaaa"), value)
                 .on_input(on_input)
                 .size(type_scale::META)
                 .padding([5, 8])
                 .width(Length::Fixed(92.0))
                 .font(tokens.font_regular())
-                .style(theme::hex_input_style(backwards))
+                .style(theme::hex_input_style(wrong || backwards))
         };
         let dates = row![
-            field(&self.from, Msg::From),
+            field(&self.from, from.is_none(), Msg::From),
             note(tr("até"), tokens),
-            field(&self.to, Msg::To),
+            field(&self.to, to.is_none(), Msg::To),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -598,6 +600,7 @@ impl Stats {
         let time = card(
             match summary.bucket {
                 Bucket::Month => tr("Commits por mês"),
+                Bucket::Week => tr("Commits por semana"),
                 Bucket::Day => tr("Commits por dia"),
             },
             None,
@@ -652,6 +655,10 @@ impl Stats {
                     let label = format!("{} {}", month_name(*date), date.year());
                     (label.clone(), label)
                 }
+                Bucket::Week => (
+                    format_day_label(*date),
+                    trf("Semana de {date}", &[("date", &format_short_date(*date))]),
+                ),
                 Bucket::Day => (format_day_label(*date), format_short_date(*date)),
             })
             .collect();

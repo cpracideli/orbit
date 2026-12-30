@@ -4,7 +4,7 @@ Who commits and when, in the period you pick. Open the Git area and choose **Sta
 
 ## What it shows
 
-- **Commits per month**: one line per person. Periods of up to 93 days go day by day.
+- **Commits per month**: one line per person. A period of up to 31 days goes day by day, and one of up to 93 days goes week by week, from Sunday to Saturday.
 - **Contributors**: everyone with commits in the period, with the count and the share.
 - **Share of each one**: the same people as a ring.
 - **Commits per weekday** and **per hour of the day**.
