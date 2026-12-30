@@ -56,9 +56,38 @@ pub(crate) fn clean_env(vars: impl IntoIterator<Item = (OsString, OsString)>) ->
                 return Some((name, value));
             }
             let folders = std::env::split_paths(&value).filter(|p| p.is_absolute());
-            Some((name, std::env::join_paths(folders).ok()?))
+            let value = std::env::join_paths(folders).ok()?;
+            // An empty PATH would search the plugin folder itself.
+            (!value.is_empty()).then_some((name, value))
         })
         .collect()
+}
+
+/// Variables Orbit sets itself for a runtime, on top of the allowed ones.
+fn runtime_env(runtime: Runtime) -> &'static [(&'static str, &'static str)] {
+    match runtime {
+        // No update check over the network, no colors or banners on stderr.
+        Runtime::Deno => &[("DENO_NO_UPDATE_CHECK", "1"), ("NO_COLOR", "1")],
+        _ => &[],
+    }
+}
+
+/// What to tell the user when the program of `runtime` cannot be found.
+pub(crate) fn missing_runtime(process: &Process) -> String {
+    let (program, name) = match process.runtime {
+        Runtime::Deno => ("deno", "Deno"),
+        Runtime::Node => ("node", "Node.js"),
+        Runtime::Python if cfg!(windows) => ("python", "Python 3"),
+        Runtime::Python => ("python3", "Python 3"),
+        Runtime::Native => {
+            return format!(
+                "the entry executable {:?}, or the interpreter it names, was not found",
+                process.entry
+            )
+        }
+        Runtime::Wasm => unreachable!("rejected by Manifest::parse"),
+    };
+    format!("{program} is not installed or not in PATH (install {name} to run this plugin)")
 }
 
 /// The program and arguments for a process declared by an approved manifest.
@@ -144,6 +173,7 @@ impl Running {
             .current_dir(dir)
             .env_clear()
             .envs(env.iter().map(|(k, v)| (k, v)))
+            .envs(runtime_env(process.runtime).iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -400,6 +430,22 @@ mod tests {
             .filter(|a| a.to_string_lossy().starts_with("--allow"))
             .collect();
         assert_eq!(allowed, ["--allow-net=a.example.com:443,b.example.com:80"]);
+    }
+
+    #[test]
+    fn only_deno_gets_extra_variables() {
+        assert!(runtime_env(Runtime::Deno).contains(&("DENO_NO_UPDATE_CHECK", "1")));
+        assert!(runtime_env(Runtime::Deno).contains(&("NO_COLOR", "1")));
+        for runtime in [Runtime::Node, Runtime::Python, Runtime::Native] {
+            assert!(runtime_env(runtime).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_path_without_absolute_folders_is_dropped() {
+        for path in ["", ".", "bin"] {
+            assert!(clean_env([("PATH".into(), path.into())]).is_empty());
+        }
     }
 
     #[test]
