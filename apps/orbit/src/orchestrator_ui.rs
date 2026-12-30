@@ -247,6 +247,11 @@ impl OrchestratorState {
         self.update(FlowRunner::rerun);
     }
 
+    /// Send the finished work to the branch of the run again.
+    pub fn retry_converge(&mut self) {
+        self.update(FlowRunner::retry_converge);
+    }
+
     /// Run one finished subtask again.
     pub fn rerun_node(&mut self, id: &str) {
         self.update(|r| r.rerun_node(id));
@@ -1521,6 +1526,7 @@ mod tests {
             limits: Default::default(),
             semantic: None,
             flow_hooks: None,
+            converge: true,
         }
     }
 
