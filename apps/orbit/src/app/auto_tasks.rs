@@ -18,6 +18,7 @@ use orbit_host::flow_auto::{AutoResult, Brought};
 
 use crate::orchestrator_ui::{state_color, AutoStart};
 
+use super::submit::PromptSource;
 use super::*;
 
 /// Between Enter in the terminal and the notice from the agent.
@@ -231,7 +232,7 @@ impl OrbitApp {
         if self.start_split(sid, &text) {
             return Some(Task::none());
         }
-        Some(self.send_message_to_agent(sid, text, semantic::Route::Paste))
+        Some(self.send_message_to_agent(sid, text, PromptSource::ComposerPasted))
     }
 
     /// Enter in the terminal of Claude: the next request it reports comes from the person.
@@ -453,8 +454,10 @@ impl OrbitApp {
     fn send_whole(&mut self, sid: SessionId) -> Task<Message> {
         match self.splits.runs.remove(&sid) {
             // Semantic context does not reach what is typed in the agent itself.
-            Some(split) if split.typed => self.submit_to_agent(sid, &split.text),
-            Some(split) => self.send_message_to_agent(sid, split.text, semantic::Route::Paste),
+            Some(split) if split.typed => {
+                self.submit_agent_prompt(sid, &split.text, PromptSource::SplitRequest)
+            }
+            Some(split) => self.send_message_to_agent(sid, split.text, PromptSource::SplitRequest),
             None => Task::none(),
         }
     }
@@ -539,7 +542,7 @@ impl OrbitApp {
                     return Task::none();
                 };
                 let text = told(&split.text, answer, !done.waits());
-                return self.submit_to_agent(sid, &text);
+                return self.submit_agent_prompt(sid, &text, PromptSource::SplitReport);
             }
         }
         Task::none()

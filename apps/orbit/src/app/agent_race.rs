@@ -1,5 +1,6 @@
 //! A mesma tarefa para vários agentes: liga a janela ([`crate::race_panel`]) às abas.
 
+use super::submit::PromptSource;
 use super::*;
 use crate::race_panel::{self, Outcome, Start, TabState, Tabs};
 use orbit_core::agent_race::{Race, Races};
@@ -149,8 +150,7 @@ impl OrbitApp {
             if let Some(session) = self.session_mut(sid) {
                 session.title = race.name(runner.id);
             }
-            self.pending_agent_input
-                .insert(sid, (bracketed_paste_submit(&race.task), Instant::now()));
+            let _ = self.submit_agent_prompt(sid, &race.task, PromptSource::RaceLaunch);
             if let Err(err) = races.opened(race.id, runner.id, sid) {
                 eprintln!("orbit: agent race: {err}");
             }

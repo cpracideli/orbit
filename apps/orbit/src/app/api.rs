@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use iced::widget::column;
 
+use super::submit::PromptSource;
 use super::*;
 
 mod work;
@@ -1579,8 +1580,7 @@ impl OrbitApp {
             .map_err(ApiError::failed)?;
         if !prompt.is_empty() {
             // Vai quando o agente já desenhou a tela (ver `flush_pending_agent_input`).
-            self.pending_agent_input
-                .insert(sid, (bracketed_paste_submit(&prompt), Instant::now()));
+            let _ = self.submit_agent_prompt(sid, &prompt, PromptSource::ApiLaunch);
         }
         self.api.input_sent(sid);
         let task = self.api_settle(sid, ws, shown, args.flag("focus"));

@@ -5,6 +5,7 @@ use orbit_host::queue::screen_asks_choice;
 
 use crate::diff_comments::{self, Target};
 
+use super::submit::PromptSource;
 use super::*;
 
 impl OrbitApp {
@@ -93,7 +94,7 @@ impl OrbitApp {
         };
         let sent = self.git_view.comments.count(root);
         let task = match target.session {
-            Some(sid) => self.submit_to_agent(sid, &text),
+            Some(sid) => self.submit_agent_prompt(sid, &text, PromptSource::DiffComments),
             None => {
                 let Some(sid) = self
                     .first_available_agent()
@@ -103,8 +104,7 @@ impl OrbitApp {
                     return Task::none();
                 };
                 self.git.close();
-                self.pending_agent_input
-                    .insert(sid, (bracketed_paste_submit(&text), Instant::now()));
+                let _ = self.submit_agent_prompt(sid, &text, PromptSource::DiffCommentsLaunch);
                 self.sync_terminal_focus();
                 Task::none()
             }
@@ -131,29 +131,6 @@ impl OrbitApp {
         } else {
             self.block_notice = Some(text);
         }
-    }
-
-    /// Cola o texto no agente e aperta Enter um instante depois, no compasso do celular.
-    pub(super) fn submit_to_agent(&mut self, sid: SessionId, text: &str) -> Task<Message> {
-        let mode = self
-            .terminals
-            .get(&sid)
-            .map(|t| t.emulator().mode())
-            .unwrap_or_default();
-        if let Some(term) = self.terminals.get_mut(&sid) {
-            term.scroll_to_bottom();
-            term.clear_selection();
-        }
-        if let Some(tracker) = self.agent_trackers.get_mut(&sid) {
-            tracker.on_user_input();
-        }
-        let pasted = encode_paste(text, mode);
-        let mut tasks = Vec::new();
-        for data in [String::from_utf8_lossy(&pasted).as_ref(), "\r"] {
-            let plan = self.remote_input.input(sid, data, Instant::now());
-            tasks.push(self.run_remote_input_plan(sid, plan));
-        }
-        Task::batch(tasks)
     }
 
     /// O agente mostra uma pergunta com opções na tela.
