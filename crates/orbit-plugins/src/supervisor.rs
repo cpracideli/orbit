@@ -219,6 +219,12 @@ impl Supervisor {
                 })
     }
 
+    /// The content hash the running process of `id` was started from.
+    pub(crate) fn started_hash(&self, id: &str) -> Option<&str> {
+        let active = self.slots.get(id)?.active.as_ref()?;
+        Some(&active.plugin.sha256)
+    }
+
     /// Answers a `storage.*` request that the process of `id` sent.
     ///
     /// Refused unless Safe Mode is off, the process is running and not being

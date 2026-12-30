@@ -113,6 +113,39 @@ Each event is a notification named `events.event`:
 - Errors: `-32602` invalid params or unknown event name, `-32001` not allowed.
 - Approvals are read again before events are sent, so disabling or removing a plugin stops them at once. Changed files are noticed within 5 seconds and stop the process. Safe Mode runs no plugin.
 
+## AI hooks
+
+> Orbit does not call hooks yet: the pipeline exists in `orbit-plugins` and will be connected to prompts, tools and Flows in later releases.
+
+A hook is declared in `hooks` and needs a process and its capability:
+
+| Point | Capability | Runs | Accepted results besides `continue` |
+| --- | --- | --- | --- |
+| `prompt.transform` | `ai:pre_prompt` | in order | `replace_prompt`, `add_context`, `block` |
+| `prompt.context` | `ai:pre_prompt` | in order | `add_context`, `block` |
+| `response.observe` | `ai:post_response` | in parallel | `actions` |
+| `tool.guard` | `ai:tool_guard` | in parallel | `block`, `ask_user` |
+| `flow.node.before` | `flow:hooks` | in order | `replace_prompt`, `add_context`, `block` |
+| `flow.node.after` | `flow:hooks` | in order | `replace_prompt` (the node summary), `block` (fails the node) |
+
+There is no `allow` result: a plugin can only tighten what Orbit does.
+
+Orbit sends a `hook.run` request and the result is one object tagged by `type`:
+
+```json
+{"jsonrpc":"2.0","id":"hook-1","method":"hook.run","params":{"point":"prompt.transform","text":"Fix the bug","tool":null,"origin":null}}
+{"jsonrpc":"2.0","id":"hook-1","result":{"type":"replace_prompt","text":"Fix the bug. Add a test."}}
+```
+
+Other results: `{"type":"continue"}`, `{"type":"add_context","text":"..."}`, `{"type":"block","reason":"..."}`, `{"type":"ask_user","reason":"..."}` and `{"type":"actions","items":[{"type":"queue_prompt","text":"..."}]}`. `queue_prompt` also needs `agents:prompt`.
+
+- **Gating**: only approved plugins whose files match the approval are started or called, and nothing runs in Safe Mode. The approval is read again when an answer arrives, so revoking it drops the answer.
+- **Time**: each plugin has 1 s, or its `timeoutMs` (at most 10 s). A run has 2 s in total, raised to the longest `timeoutMs` in it. Starting a process counts against the total.
+- **Failure** (timeout, crash, error, unknown or invalid result): the run goes on without that plugin. With `onFailure: "ask"`, and always for `tool.guard`, the user is asked. A guard disabled after repeated crashes also asks.
+- **Order**: each transform receives the text left by the previous one. The first `block` ends the run.
+- **Loops**: a prompt queued by a plugin carries `origin` (`plugin`, `depth`). At depth 1, `queue_prompt` actions are ignored.
+- **Limits**: text and total added context 256 KiB each, reasons 1 KiB, 4 actions per result.
+
 ## Status bar items (`contributes.statusBar`)
 
 With the `ui:statusbar` capability a plugin can show native text items in the status strip:

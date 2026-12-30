@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Plugin AI hook pipeline (not connected yet)**: `orbit-plugins` can now run `hook.run` requests for the six hook points, with per-point result checks, time budgets, loop protection and the same approval and Safe Mode gating as the rest of the platform. Orbit does not call any hook yet. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Plugin events**: approved plugins with the `events:read` capability can subscribe to `agent.status` and `terminal.closed` through `events.subscribe` and `events.unsubscribe`. Events carry only statuses and ids, wait in a bounded per-plugin queue that drops the oldest when full, and never block Orbit. See [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## [0.117.0] - 2026-12-30
