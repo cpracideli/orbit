@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Clone a repository into a new project**: from the home screen, the project form or the Command Palette, paste an address or pick one of your GitHub or Azure DevOps repositories, choose the folder, and Orbit clones it and adds the project. The clone shows its progress, can be cancelled, goes on in the background and leaves nothing behind when it fails. It uses the logins git, the GitHub CLI and the Azure DevOps panel already have, and no token reaches the address, the command line or the cloned project. See [docs/CLONE.md](docs/CLONE.md).
+- **Activity history from before the record**: the first start with activity recording on now imports, once and in the background, the token and cost history of past agent conversations and the commits of past Flow runs. Days already recorded are not changed, **Tracking since** keeps showing when live recording started, and **Clear activity** is final. Commits are never imported from the Git log.
 - **Plugin Flow hooks**: approved plugins with the `flow:hooks` capability can rewrite, add context to or block the prompt of every Flow step, the planner and the advisor. When a step ends they can also rewrite its summary or reject it, but never its commit, files or exit code. They run off the interface thread, and stopping a Flow does not wait for them. See [docs/PLUGINS.md](docs/PLUGINS.md#flow-hooks).
 
 ## [0.121.0] - 2026-12-30
