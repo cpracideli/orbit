@@ -25,6 +25,7 @@ mod en_approvals;
 mod en_auto_tasks;
 mod en_away;
 mod en_chrome;
+mod en_clone;
 mod en_diff_comments;
 mod en_editor;
 mod en_env;
@@ -52,6 +53,7 @@ mod en_worktrees;
 const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_settings::ENTRIES,
     en_chrome::ENTRIES,
+    en_clone::ENTRIES,
     en_output_cards::ENTRIES,
     en_panels::ENTRIES,
     en_request_undo::ENTRIES,

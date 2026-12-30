@@ -1,5 +1,5 @@
 //! The home screen: the first thing the person sees, and what stays when every tab is closed.
-//! The command field, the four ways to start and the recent projects, over the horizon.
+//! The command field, the ways to start and the recent projects, over the horizon.
 
 use super::*;
 use crate::{horizon, motion, ui};
@@ -119,25 +119,25 @@ impl OrbitApp {
             })
         };
 
-        container(
-            column![
-                title,
-                Space::with_height(space::XL),
-                field,
-                Space::with_height(space::XL),
-                label(tr("Começar")),
-                self.home_actions(),
-                Space::with_height(space::LG + space::XS),
-                label(tr("Recentes")),
-                self.home_recent(),
-            ]
-            .width(Length::Fill),
-        )
-        .width(Length::Fixed(WIDTH))
-        .into()
+        let mut content = column![
+            title,
+            Space::with_height(space::XL),
+            field,
+            Space::with_height(space::XL),
+            label(tr("Começar")),
+            self.home_actions(),
+        ]
+        .width(Length::Fill);
+        if self.recent_shown() > 0 {
+            content = content
+                .push(Space::with_height(space::LG + space::XS))
+                .push(label(tr("Recentes")))
+                .push(self.home_recent());
+        }
+        container(content).width(Length::Fixed(WIDTH)).into()
     }
 
-    /// The four ways to start. The arrows move the highlight and Enter runs it.
+    /// The ways to start. The arrows move the highlight and Enter runs it.
     fn home_actions(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let actions = [
@@ -152,6 +152,12 @@ impl OrbitApp {
                 tr("Abrir pasta"),
                 None,
                 Message::BrowseNewWorkspaceFolder(true),
+            ),
+            (
+                Icon::GitBranch,
+                tr("Clonar repositório"),
+                None,
+                Message::OpenClone,
             ),
             (
                 Icon::Terminal,
@@ -210,16 +216,21 @@ impl OrbitApp {
         )
     }
 
+    /// Recent projects that fit: on a low window the list gives way before the actions do.
+    fn recent_shown(&self) -> usize {
+        match self.window_size.height {
+            h if h >= TALL => 4,
+            h if h >= 640.0 => 2,
+            h if h >= 590.0 => 1,
+            _ => 0,
+        }
+    }
+
     fn home_recent(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let mut recent: Vec<_> = self.workspaces.iter().filter(|w| !w.hidden).collect();
         recent.sort_by_key(|w| std::cmp::Reverse(w.last_opened_at.unwrap_or(w.created_at)));
-        // On a low window the list gives way before the actions do.
-        let shown = if self.window_size.height >= TALL {
-            4
-        } else {
-            2
-        };
+        let shown = self.recent_shown();
         let mut rows = column![].spacing(space::XXS);
         for workspace in recent.into_iter().take(shown) {
             let age = workspace

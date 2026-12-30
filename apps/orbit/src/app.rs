@@ -17,6 +17,7 @@ mod approvals;
 mod auto_tasks;
 mod away;
 mod bell;
+mod clone_project;
 mod closed_tabs;
 mod context_guard;
 mod conversations;
@@ -93,18 +94,19 @@ use orbit_core::orchestrator_advisor::{AdvisorSettings, Usage};
 use orbit_core::project_config::ProjectEdit;
 use orbit_core::{
     delete_user_theme, detect_agents, detect_git_remote_in_dir, duplicate_theme, export_theme,
-    import_themes_from_path, import_themes_from_str, normalize_theme_id, orchestrator_providers,
-    persist_blocks, rename_user_theme, resolve_active_provider, resolve_existing_dir,
-    save_as_new_theme, save_user_theme, suggested_github_links, ActiveCredentialPrompt, AgentKind,
-    AgentStateMachine, AgentStatus, AppConfig, AzureDevOpsConfig, BackgroundScope, BlockDensity,
-    BlockId, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode,
-    LinkDetector, LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage,
-    OrchestratorMode, ParsedPathLink, PasteConfirmMode, PersistedSession, PersistedState,
-    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus,
-    RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, SidePanelWidths, TaskTier,
-    TerminalCursorStyle, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher,
-    VaultTreeKind, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
+    import_themes_from_path, import_themes_from_str, normalize_theme_id,
+    orchestrator_providers_with_custom, persist_blocks, rename_user_theme, resolve_active_provider,
+    resolve_existing_dir, save_as_new_theme, save_user_theme, suggested_github_links,
+    ActiveCredentialPrompt, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
+    AzureDevOpsConfig, BackgroundScope, BlockDensity, BlockId, CommandBlock, DetectedAgent,
+    DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry,
+    ManualProfile, ModelChoice, OrbitStorage, OrchestratorMode, OrchestratorProvider,
+    ParsedPathLink, PasteConfirmMode, PersistedSession, PersistedState, PersistedTab,
+    PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage,
+    ResolvedTheme, Session, SessionId, SessionKind, SidePanelWidths, TaskTier, TerminalCursorStyle,
+    ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace,
+    WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE,
+    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_host::SessionHost;
 use orbit_pty::{Osc133Event, PtyEvent, PtyWaker};
@@ -1406,6 +1408,8 @@ pub enum Message {
     Pdf(FileId, pdf_viewer::Msg),
     /// Painel do Azure DevOps (paleta: "Azure DevOps: itens do sprint").
     Azure(crate::azure_panel::Msg),
+    Clone(crate::clone_panel::Msg),
+    OpenClone,
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -1575,6 +1579,7 @@ pub struct OrbitApp {
     snippets: Vec<orbit_core::snippets::Snippet>,
     snippet_runner: crate::snippet_runner::SnippetRunner,
     azure: crate::azure_panel::AzurePanel,
+    clone_panel: crate::clone_panel::ClonePanel,
     keep_awake: crate::keep_awake::KeepAwake,
     /// Fase atual do cursor piscante (`true` = metade visivel do ciclo).
     cursor_blink_visible: bool,
@@ -2358,6 +2363,7 @@ impl OrbitApp {
             snippets: Vec::new(),
             snippet_runner: Default::default(),
             azure: crate::azure_panel::AzurePanel::default(),
+            clone_panel: crate::clone_panel::ClonePanel::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             cursor_blink_visible: true,
             mouse_held: None,
@@ -2778,6 +2784,12 @@ impl OrbitApp {
             event::listen_with(listen_agent_options_events)
         } else if self.azure.is_open() {
             event::listen_with(listen_azure_events)
+        } else if self.clone_panel.is_open() {
+            event::listen_with(if self.clone_panel.tab_changes_provider() {
+                clone_project::listen_repo_step
+            } else {
+                clone_project::listen_place_step
+            })
         } else if self.project_links_open {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
@@ -3033,7 +3045,7 @@ impl OrbitApp {
                 }
             }
             Message::WelcomeMoveFocus(delta) => {
-                const WELCOME_ACTIONS: isize = 4;
+                const WELCOME_ACTIONS: isize = 5;
                 self.welcome_focus =
                     ((self.welcome_focus as isize + delta).rem_euclid(WELCOME_ACTIONS)) as usize;
             }
@@ -3042,7 +3054,8 @@ impl OrbitApp {
                 let message = match self.welcome_focus {
                     0 => Message::ActivitySelect(ActivityItem::Orchestrator),
                     1 => Message::BrowseNewWorkspaceFolder(true),
-                    2 => Message::NewTab,
+                    2 => Message::OpenClone,
+                    3 => Message::NewTab,
                     _ => Message::OpenAgentPicker,
                 };
                 return self.update(message);
@@ -3503,7 +3516,8 @@ impl OrbitApp {
             }
             Message::OrchestratorProviderSelected(id) => {
                 self.orchestrator_menu_open = false;
-                let known = orchestrator_providers(&self.detected_agents)
+                let known = self
+                    .flow_providers()
                     .into_iter()
                     .any(|p| p.id == id && p.available);
                 if known && self.config.orchestrator_provider.as_deref() != Some(id.as_str()) {
@@ -5894,6 +5908,8 @@ impl OrbitApp {
                         .map(move |msg| Message::Pdf(file_id, msg));
                 }
             }
+            Message::OpenClone => return self.open_clone_panel(),
+            Message::Clone(msg) => return self.handle_clone(msg),
             Message::Azure(msg) => {
                 let (outcome, task) = self.azure.update(msg);
                 match outcome {
@@ -7056,6 +7072,8 @@ impl OrbitApp {
                 Message::Global(global_search::Msg::Close),
                 self.command_top(),
             )
+        } else if self.clone_panel.is_open() {
+            self.view_clone_dialog(base)
         } else if self.azure.is_open() {
             let card = self
                 .azure
@@ -7412,6 +7430,7 @@ impl OrbitApp {
                 ws_list = ws_list.push(self.view_icon_menu(ws.id));
             }
         }
+        ws_list = ws_list.push_maybe(self.view_clone_row());
         ws_list = ws_list.push_maybe(self.view_hidden_projects());
 
         let header_button = |icon: Icon, message: Message| {
@@ -7506,6 +7525,8 @@ impl OrbitApp {
                 ]
                 .spacing(6),
             );
+
+            form_col = form_col.push(self.clone_link());
 
             workspace_section = workspace_section.push(
                 container(form_col)
@@ -10975,7 +10996,7 @@ impl OrbitApp {
             let kind = resolved.as_ref().map(|(k, _)| *k);
             let provider_pick = pick_list(
                 picks.clone(),
-                kind.map(|kind| ProviderPick { kind }),
+                kind.map(|kind| ProviderPick::of(&picks, kind)),
                 move |p| Message::OrchestratorProfileProvider(tier, p),
             )
             .text_size(12)
@@ -14913,7 +14934,7 @@ impl OrbitApp {
             SettingsSection::Orchestrator => column![
                 crate::auto_tasks_settings::view(
                     &self.config.auto_tasks,
-                    self.manual_provider_picks(),
+                    self.split_provider_picks(),
                     narrow,
                     density,
                     tokens,
@@ -16211,6 +16232,7 @@ impl OrbitApp {
             Command::NewWorkspace => {
                 task = self.open_new_workspace_form();
             }
+            Command::CloneRepository => task = self.open_clone_panel(),
             Command::ProjectIcon => {
                 self.active_activity = ActivityItem::Sessions;
                 self.sidebar_visible = true;
@@ -16607,6 +16629,7 @@ impl OrbitApp {
             || self.global.is_open()
             || self.docker.is_open()
             || self.azure.is_open()
+            || self.clone_panel.is_open()
             || self.project_links_open
             || self.new_workspace_form_open
             || self.block_ai.is_open()
@@ -18174,7 +18197,7 @@ impl OrbitApp {
             .orchestrator_manual_profile
             .clone()
             .unwrap_or_else(|| {
-                let providers = orchestrator_providers(&self.detected_agents);
+                let providers = self.flow_providers();
                 let kind = resolve_active_provider(
                     &providers,
                     self.config.orchestrator_provider.as_deref(),
@@ -18187,7 +18210,7 @@ impl OrbitApp {
     /// Saved ADVISOR settings, or the defaults of the active provider.
     fn advisor_settings(&self) -> AdvisorSettings {
         self.config.orchestrator_advisor.clone().unwrap_or_else(|| {
-            let providers = orchestrator_providers(&self.detected_agents);
+            let providers = self.flow_providers();
             let kind =
                 resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
                     .map_or(AgentKind::Claude, |p| p.kind);
@@ -18199,11 +18222,43 @@ impl OrbitApp {
     fn manual_provider_picks(&self) -> Vec<ProviderPick> {
         let fake =
             std::env::var_os(crate::orchestrator_ui::FAKE_PLAN_ENV).is_some_and(|v| !v.is_empty());
-        orchestrator_providers(&self.detected_agents)
-            .into_iter()
-            .filter(|p| p.available || fake)
-            .map(|p| ProviderPick { kind: p.kind })
+        let providers = self.flow_providers();
+        let active = self.active_custom_provider(&providers);
+        providers
+            .iter()
+            .filter(|p| !p.custom)
+            .filter(|p| p.available || fake || active.is_some_and(|a| a.kind == p.kind))
+            .map(|p| ProviderPick {
+                kind: p.kind,
+                name: active
+                    .filter(|a| a.kind == p.kind)
+                    .map_or(&p.name, |a| &a.name)
+                    .clone(),
+            })
             .collect()
+    }
+
+    /// Agents that can run the tasks of a split request, which never goes to a custom one.
+    fn split_provider_picks(&self) -> Vec<ProviderPick> {
+        self.detected_agents
+            .iter()
+            .filter(|a| a.is_available())
+            .map(|a| ProviderPick::new(a.kind))
+            .collect()
+    }
+
+    /// CLIs and custom agents that Flow can run, installed or not.
+    fn flow_providers(&self) -> Vec<OrchestratorProvider> {
+        orchestrator_providers_with_custom(&self.detected_agents, &self.custom_agent_paths)
+    }
+
+    /// The custom agent chosen in Flow, which does the work of the CLI it stands for.
+    fn active_custom_provider<'a>(
+        &self,
+        providers: &'a [OrchestratorProvider],
+    ) -> Option<&'a OrchestratorProvider> {
+        resolve_active_provider(providers, self.config.orchestrator_provider.as_deref())
+            .filter(|p| p.custom)
     }
 
     fn persist_config(&self) {
@@ -23052,10 +23107,13 @@ impl OrbitApp {
             session_env,
             auto,
         } = target;
-        let providers = orchestrator_providers(&self.detected_agents);
+        let providers = self.flow_providers();
         let active = match remote.and_then(|run| run.agent) {
             // The device named one: no other takes its place.
-            Some(kind) => match providers.iter().find(|p| p.kind == kind && p.available) {
+            Some(kind) => match providers
+                .iter()
+                .find(|p| p.kind == kind && p.available && !p.custom)
+            {
                 Some(provider) => Some(provider.clone()),
                 None => return false,
             },
@@ -26646,7 +26704,7 @@ fn os_shell_presets() -> Vec<(&'static str, String)> {
     }
 }
 
-fn expand_tilde_path(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde_path(raw: &str) -> PathBuf {
     if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
@@ -27049,7 +27107,7 @@ fn relative_age_label(then: DateTime<Utc>) -> String {
 }
 
 /// `~/…` form of a workspace path for the welcome screen's recents list.
-fn display_workspace_path(cwd: &std::path::Path) -> String {
+pub(crate) fn display_workspace_path(cwd: &std::path::Path) -> String {
     let full = cwd.display().to_string();
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -27215,6 +27273,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::SaveFile | Command::SaveScrollback => Icon::Save,
         Command::OpenFileDialog => Icon::FolderOpen,
         Command::NewWorkspace => Icon::FolderPlus,
+        Command::CloneRepository => Icon::GitBranch,
         Command::ProjectIcon => Icon::Image,
         Command::HideProject => Icon::EyeOff,
         Command::Plugin { .. } => Icon::Command,

@@ -95,6 +95,7 @@ pub enum Command {
     ToggleHideSecrets,
     ToggleFocusMode,
     NewWorkspace,
+    CloneRepository,
     ProjectIcon,
     /// Tira da lista o projeto que está na tela.
     HideProject,
@@ -816,6 +817,13 @@ const STATIC_COMMANDS: &[StaticCommand] = &[
         category: "Workspace",
         shortcut: None,
         keywords: "novo workspace new projeto folder pasta",
+    },
+    StaticCommand {
+        command: Command::CloneRepository,
+        title: "Clonar repositório (Git, GitHub ou Azure DevOps)...",
+        category: "Workspace",
+        shortcut: None,
+        keywords: "clone clonar repositorio repository git github azure devops projeto project adicionar add baixar url",
     },
     StaticCommand {
         command: Command::ProjectIcon,
