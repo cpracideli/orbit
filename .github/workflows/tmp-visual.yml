@@ -21,6 +21,6 @@ jobs:
           echo '127.0.0.1 github.com dev.azure.com' | sudo tee -a /etc/hosts; sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443; sed -i 's/serve(8443/serve(443/' tmp-visual/server.py
           chmod +x exe/*; for f in exe/orbit?*; do [ -f "$f" ] && mv "$f" exe/orbit; done; cd tmp-visual
           export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg TEMA=${{ matrix.tema }} IDIOMA=${{ matrix.idioma }} PARTE=${{ matrix.parte }}
-          timeout -k 3 200 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -u clonar.py > /tmp/run.txt 2>&1 < /dev/null || true; pkill -f server.py; pkill -f mock_api.py; cat /tmp/run.txt
-          cd /tmp/out; tail -20 orbit.log; mkdir -p small; mogrify -path small -quality 80 -format jpg *.png
+          timeout -k 3 200 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -u clonar.py > /tmp/run.txt 2>&1 < /dev/null || true; pkill -f "[s]erver.py" || true; pkill -f "[m]ock_api.py" || true; pkill -x orbit || true; cat /tmp/run.txt
+          cd /tmp/out; tail -20 orbit.log || true; mkdir -p small; mogrify -path small -quality 80 -format jpg *.png
           for f in small/*.jpg; do echo "@@BEGIN $(basename $f)"; base64 -w 3000 $f; echo "@@END"; done
