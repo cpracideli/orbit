@@ -1,0 +1,15 @@
+from base import *
+V = home / 'Notas'
+def w(p, t): f = V / p; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(t)
+shutil.rmtree(V); (V / '.obsidian').mkdir(parents=True)
+w('Inicio.md', '---\ntags: [casa]\n---\n# Inicio\n\nPlano da viagem em [[Projetos/Viagem]] e [roteiro](Projetos/Roteiro.md).\n\n- [ ] Comprar passagem\n- [x] Reservar hotel\n\nTexto com **negrito** e `codigo`.\n')
+w('Projetos/Viagem.md', '# Viagem\n\nVolta para [[Inicio]] e veja o [roteiro](Roteiro.md).\n')
+w('Projetos/Roteiro.md', '# Roteiro\n\n1. Dia um\n2. Dia dois\n')
+w('Arquivo/2025/Antiga.md', '# Nota antiga\n\nDe outro ano.\n')
+w('Receitas/Bolo.md', '# Bolo de cenoura\n\n- cenoura\n- ovos\n'); w('Receitas/Pao.md', '# Pao\n\nFarinha e agua.\n')
+(V / 'Ideias').mkdir()
+config(f'vaults = ["{V}"]\n')
+o = App(env=env).start(); sh(f'xdotool windowsize {o.win} {W} {H}'); time.sleep(1.5); o.esc(1)
+o.call('create_group', path=str(loja), name='Loja'); o.call('focus', group='Loja'); o.run('ToggleNotes', 2); o.look('vault')
+print([c for c in o.call('list_app_commands', query='nota')['commands']][:12])
+o.stop(); mock.kill(); summary('vault')
