@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Repository statistics** (*Git area > Statistics*): commits over time with a line per person, everyone who contributed, the share of each one, and commits by weekday and by hour, for the period you pick and for every branch or the current one. Signatures of the same person are counted together. See [docs/REPO-STATISTICS.md](docs/REPO-STATISTICS.md).
 
+### Fixed
+
+- Notes sidebar: folder, note and vault names keep the whole row and end in an ellipsis only when they do not fit, with the full path in a tooltip; link actions float over the row on hover, vaults that share a folder name show their parent folder, long vault chips wrap inside the sidebar, and the scrollbar no longer covers the rows. (#362)
+
 ## [0.124.0] - 2026-12-30
 
 ### Added
