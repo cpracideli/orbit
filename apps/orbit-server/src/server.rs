@@ -2474,6 +2474,7 @@ mod tests {
             core.apply_hook_event(HookEvent::Finished {
                 session: sid,
                 message: None,
+                response: None,
             });
         }
 
