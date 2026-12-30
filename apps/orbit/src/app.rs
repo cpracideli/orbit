@@ -3623,6 +3623,8 @@ impl OrbitApp {
                         );
                     }
                 }
+                // A Flow may have started the plugin worker.
+                return self.listen_to_plugins();
             }
             Message::OrchestratorSelect(id) => {
                 self.orchestrator.selected = Some(id);
@@ -23098,6 +23100,7 @@ impl OrbitApp {
             }
             cfg.worktree_setup = self.worktree_setup_for(&cfg.cwd);
             cfg.semantic = self.semantic_setup();
+            cfg = cfg.with_flow_hooks(self.flow_hooks(tool_guards::plugins_off()));
             if let Some(run) = remote {
                 run.lock_down(&mut cfg);
             }

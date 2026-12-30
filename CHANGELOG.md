@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Plugin Flow hooks**: approved plugins with the `flow:hooks` capability can rewrite, add context to or block the prompt of every Flow step, the planner and the advisor. When a step ends they can also rewrite its summary or reject it, but never its commit, files or exit code. They run off the interface thread, and stopping a Flow does not wait for them. See [docs/PLUGINS.md](docs/PLUGINS.md#flow-hooks).
 - **Custom agents in Flow**: agents registered in **Settings > Agents** now show in the provider picker of Flow and run the planner, the advisor and the steps with the program and arguments of their command. This covers agents marked as Claude Code and commands named after a known CLI, such as `codex-work`. For any other wrapper, set `protocol = "codex"` (or another CLI id) in its `[[custom_agents]]` entry of `config.toml`. A model written in the command wins over the one Flow picks, and Flow always sets the permissions itself.
 
 ## [0.121.0] - 2026-12-30

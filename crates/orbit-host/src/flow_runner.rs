@@ -49,9 +49,13 @@ use orbit_core::{
 
 use crate::activity::{ActivityFact, ActivityHandle};
 use crate::flow_auto::{self, AutoResult, AutoSetup};
+use crate::flow_hooks::{self, HookStop};
 use crate::flow_process::{run_process, OnLine};
 use crate::flow_text::{tr, trf};
 use crate::flow_worktree::{self, NodeError, NodeRequest};
+
+pub use crate::flow_hooks::{FlowHookReason, FlowHookReply, FlowHooks};
+
 /// Env var: path to a plan JSON used instead of calling the planner model
 /// (dev/screenshot mode only; no LLM is contacted).
 pub const FAKE_PLAN_ENV: &str = "ORBIT_ORCHESTRATOR_FAKE_PLAN";
@@ -165,6 +169,8 @@ pub struct RunnerConfig {
     pub limits: RunLimits,
     /// Signatures, references and compiler errors of the code each prompt names. `None` = off.
     pub semantic: Option<SemanticSetup>,
+    /// Sees every prompt before its agent starts and the summary of every step. `None` = off.
+    pub flow_hooks: Option<Arc<dyn FlowHooks>>,
 }
 
 /// Semantic context of a run ([`orbit_core::semantic_context`]).
@@ -232,6 +238,17 @@ impl RunnerConfig {
         self.vault_context = context;
         self.vaults = vaults;
         self
+    }
+
+    /// Put `hooks` around the agents of this run.
+    pub fn with_flow_hooks(mut self, hooks: Option<Arc<dyn FlowHooks>>) -> Self {
+        self.flow_hooks = hooks;
+        self
+    }
+
+    /// The final `prompt` of an agent after the hooks saw it. May wait for them.
+    fn hooked_prompt(&self, prompt: String, cancel: &AtomicBool) -> Result<String, HookStop> {
+        flow_hooks::before(self.flow_hooks.as_deref(), prompt, cancel)
     }
 
     /// Prompt with the vault context appended (`max_chars` of context).
@@ -401,6 +418,7 @@ impl RunnerConfig {
                 skip_permissions: false,
                 limits: RunLimits::default(),
                 semantic: None,
+                flow_hooks: None,
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -421,6 +439,7 @@ impl RunnerConfig {
                 skip_permissions: false,
                 limits: RunLimits::default(),
                 semantic: None,
+                flow_hooks: None,
             }),
         }
     }
@@ -572,7 +591,15 @@ impl RunnerConfig {
             })
     }
 
-    /// Command for one advisor call.
+    /// Everything the advisor reads.
+    fn advisor_prompt(&self, prompt: String) -> String {
+        if self.is_fake() {
+            return prompt;
+        }
+        self.prompt_with_vaults(&prompt, 3000)
+    }
+
+    /// Command for one advisor call, with the prompt as it is.
     fn advisor_command(&self, point: AdvisorPoint, prompt: &str) -> Command {
         if self.is_fake() {
             let script = std::env::var(FAKE_ADVISOR_ENV)
@@ -590,8 +617,7 @@ impl RunnerConfig {
         let (kind, model) = self
             .advisor_model()
             .unwrap_or_else(|| (self.kind, model_for(self.kind, TaskTier::Heavy)));
-        let prompt = self.prompt_with_vaults(prompt, 3000);
-        self.agent_command(kind, &model, &prompt, HeadlessAccess::ReadOnly)
+        self.agent_command(kind, &model, prompt, HeadlessAccess::ReadOnly)
     }
 
     /// Headless command of `kind` with the project's environment.
@@ -629,13 +655,23 @@ impl RunnerConfig {
         self.manual.as_ref().and_then(|m| m.overrides.get(id))
     }
 
-    /// Command of a node. `dependencies` go into the prompt as delimited data.
-    fn subtask_command(&self, t: &PlanSubtask, dependencies: &[(String, NodeOutcome)]) -> Command {
+    /// Everything the agent of a node reads. `dependencies` go in as delimited data.
+    fn subtask_prompt(&self, t: &PlanSubtask, dependencies: &[(String, NodeOutcome)]) -> String {
         let review = t.reviews.as_deref().filter(|_| self.squad.is_some());
         let task = match review {
             Some(target) => format!("{}\n\n{}", t.prompt, review_instructions(target)),
             None => t.prompt.clone(),
         };
+        if self.is_fake() {
+            node_prompt(&task, dependencies)
+        } else {
+            node_prompt(&self.prompt_with_vaults(&task, 2000), dependencies)
+        }
+    }
+
+    /// Command of a node, with the prompt as it is.
+    fn subtask_command(&self, t: &PlanSubtask, prompt: &str) -> Command {
+        let access = HeadlessAccess::for_node(t.changes_code, self.skip_permissions);
         if self.is_fake() {
             let script = self
                 .fake_cmd
@@ -645,15 +681,12 @@ impl RunnerConfig {
             c.arg("-c").arg(script);
             c.env("ORBIT_SUBTASK_ID", &t.id)
                 .env("ORBIT_SUBTASK_TIER", t.tier.id())
-                .env("ORBIT_SUBTASK_PROMPT", node_prompt(&task, dependencies));
-            let access = HeadlessAccess::for_node(t.changes_code, self.skip_permissions);
+                .env("ORBIT_SUBTASK_PROMPT", prompt);
             self.apply_vault_env(&mut c, self.kind, access);
             c
         } else {
             let (kind, model) = self.resolve_model(&t.id, t.tier);
-            let prompt = node_prompt(&self.prompt_with_vaults(&task, 2000), dependencies);
-            let access = HeadlessAccess::for_node(t.changes_code, self.skip_permissions);
-            self.agent_command(kind, &model, &prompt, access)
+            self.agent_command(kind, &model, prompt, access)
         }
     }
 }
@@ -715,7 +748,20 @@ fn spawn_planner(
             };
             let prompt = cfg.prompt_with_vaults(&base, 6000);
             let model = (kind, model);
-            let mut answer = ask_planner(&cfg, &model, &prompt, generation, &queue, &cancel);
+            // Once, even if a second model has to answer.
+            let (prompt, mut answer) = match cfg.hooked_prompt(prompt, &cancel) {
+                Ok(prompt) => {
+                    let answer = ask_planner(&cfg, &model, &prompt, generation, &queue, &cancel);
+                    (prompt, answer)
+                }
+                Err(stop) => {
+                    let failure = PlannerFailure {
+                        message: stop.message(),
+                        output: String::new(),
+                    };
+                    (String::new(), Err(failure))
+                }
+            };
             if let Some(auto) = &cfg.auto {
                 let refused = answer
                     .as_ref()
@@ -813,6 +859,21 @@ fn spawn_advisor(
                 cfg.with_semantic(kind, &prompt, &cfg.cwd, false).0
             }
             AdvisorPoint::Consolidate => prompt,
+        };
+        let prompt = match cfg.hooked_prompt(cfg.advisor_prompt(prompt), &cancel) {
+            Ok(prompt) => prompt,
+            Err(stop) => {
+                let result = Err(stop.message());
+                push(
+                    &queue,
+                    OrchEvent::Advised {
+                        generation,
+                        call,
+                        result,
+                    },
+                );
+                return;
+            }
         };
         let code = run_process(
             cfg.advisor_command(point, &prompt),
@@ -957,10 +1018,24 @@ impl NodeJob {
             return stopped;
         }
         let node = self.with_semantic(&workspace.cwd, on_line);
+        let prompt = self.cfg.subtask_prompt(&node, &self.dependencies);
+        let prompt = match self.cfg.hooked_prompt(prompt, cancel) {
+            Ok(prompt) => prompt,
+            Err(HookStop::Cancelled) => return stopped,
+            Err(HookStop::Blocked(message)) => return NodeEnd::Failed(message),
+            Err(HookStop::Ask(message)) => {
+                let outcome = NodeOutcome {
+                    summary: message.clone(),
+                    verdict: Some(Verdict::Blocked),
+                    ..NodeOutcome::default()
+                };
+                return NodeEnd::Attention { message, outcome };
+            }
+        };
         let answer = Arc::new(Mutex::new(String::new()));
         let (sink, forward) = (answer.clone(), on_line.clone());
         let code = run_process(
-            self.cfg.subtask_command(&node, &self.dependencies),
+            self.cfg.subtask_command(&node, &prompt),
             &workspace.cwd,
             PROCESS_TIMEOUT,
             cancel,
@@ -1006,9 +1081,23 @@ impl NodeJob {
                 }
             }
         }
-        NodeEnd::Exited {
-            code,
-            outcome: Some(outcome),
+        // The commit and the files are set by now and the hooks only get the summary.
+        match flow_hooks::after(self.cfg.flow_hooks.as_deref(), &mut outcome, cancel) {
+            Ok(()) => NodeEnd::Exited {
+                code,
+                outcome: Some(outcome),
+            },
+            Err(HookStop::Cancelled) => stopped,
+            Err(HookStop::Blocked(message)) => NodeEnd::Failed(message),
+            Err(HookStop::Ask(message)) => {
+                // The work stays in the worktree, but nothing reports it as done.
+                let outcome = NodeOutcome {
+                    summary: message.clone(),
+                    verdict: Some(Verdict::Blocked),
+                    ..NodeOutcome::default()
+                };
+                NodeEnd::Attention { message, outcome }
+            }
         }
     }
 }
@@ -2667,6 +2756,7 @@ mod tests {
             skip_permissions: false,
             limits: RunLimits::default(),
             semantic: None,
+            flow_hooks: None,
         };
         if !manual {
             return cfg;
@@ -2710,16 +2800,21 @@ mod tests {
             .collect()
     }
 
+    fn command(cfg: &RunnerConfig, changes_code: bool) -> Command {
+        let node = node(changes_code);
+        cfg.subtask_command(&node, &cfg.subtask_prompt(&node, &[]))
+    }
+
     #[test]
     fn manual_command_uses_override_provider_and_model() {
         // AUTO: tier default of the active provider.
-        let c = config(false).subtask_command(&node(false), &[]);
+        let c = command(&config(false), false);
         assert_eq!(c.get_program(), "/usr/bin/claude");
         assert!(args(&c).contains(&"opus".to_string()));
 
         // MANUAL: the profile sends Heavy to codex.
         let mut cfg = config(true);
-        let c = cfg.subtask_command(&node(false), &[]);
+        let c = command(&cfg, false);
         assert_eq!(c.get_program(), "/opt/codex");
         assert_eq!(args(&c)[..3], ["exec", "-m", "gpt-5"]);
 
@@ -2727,7 +2822,7 @@ mod tests {
         let mut choose = |e: ManualEntry| {
             let manual = cfg.manual.as_mut().unwrap();
             manual.overrides.insert("9".into(), e);
-            cfg.subtask_command(&node(false), &[])
+            command(&cfg, false)
         };
         let c = choose(entry("claude", "sonnet"));
         assert_eq!(c.get_program(), "/usr/bin/claude");
@@ -2746,8 +2841,8 @@ mod tests {
 
     #[test]
     fn a_custom_agent_runs_with_the_arguments_of_its_command() {
-        let command = "claude-work --settings my.json --model glm --dangerously-skip-permissions";
-        let own = custom_provider(command);
+        let line = "claude-work --settings my.json --model glm --dangerously-skip-permissions";
+        let own = custom_provider(line);
         let cfg = RunnerConfig::resolve(Some(&own), std::env::temp_dir()).unwrap();
         assert_eq!(cfg.kind, AgentKind::Claude);
         assert_eq!(cfg.provider_name, "Work");
@@ -2762,8 +2857,8 @@ mod tests {
         let (kind, model) = cfg.planner_model();
         for c in [
             cfg.agent_command(kind, &model, "plan", HeadlessAccess::ReadOnly),
-            cfg.subtask_command(&node(false), &[]),
-            advisor.subtask_command(&node(false), &[]),
+            command(&cfg, false),
+            command(&advisor, false),
             advisor.advisor_command(AdvisorPoint::Plan, "review"),
         ] {
             assert_eq!(c.get_program(), "/opt/own");
@@ -2788,7 +2883,7 @@ mod tests {
         let cfg = RunnerConfig::resolve(Some(&own), std::env::temp_dir())
             .unwrap()
             .with_manual(profile, &all);
-        let c = cfg.subtask_command(&node(false), &[]);
+        let c = command(&cfg, false);
         assert_eq!(c.get_program(), "/opt/codex");
         assert_eq!(args(&c)[..3], ["exec", "-m", "gpt-5"]);
         assert_eq!(cfg.name_of(AgentKind::Codex), "Codex CLI");
@@ -2804,7 +2899,7 @@ mod tests {
         // A built-in provider is not replaced by a custom one that is not active.
         let built_in =
             config(false).with_manual(ManualProfile::default_for(AgentKind::Claude), &all);
-        let c = built_in.subtask_command(&node(false), &[]);
+        let c = command(&built_in, false);
         assert_eq!(c.get_program(), "/usr/bin/claude");
         assert!(!args(&c).contains(&"--settings".to_string()));
     }
@@ -2834,7 +2929,7 @@ mod tests {
     fn only_code_nodes_get_edit_permission() {
         let mut cfg = config(false);
         let has = |cfg: &RunnerConfig, code: bool, flag: &str| {
-            args(&cfg.subtask_command(&node(code), &[])).contains(&flag.to_string())
+            args(&command(cfg, code)).contains(&flag.to_string())
         };
         assert!(has(&cfg, true, "acceptEdits"));
         assert!(has(&cfg, false, "dontAsk"));
@@ -2859,7 +2954,7 @@ mod tests {
         };
         let cfg = config(false).with_advisor(settings, &providers());
         // Every subtask runs on the executor, whatever its tier.
-        let c = cfg.subtask_command(&node(false), &[]);
+        let c = command(&cfg, false);
         assert_eq!(c.get_program(), "/opt/codex");
         assert!(args(&c).contains(&"gpt-5-mini".to_string()));
         assert_eq!(cfg.planner_model().0, AgentKind::Codex);
@@ -2929,13 +3024,13 @@ mod tests {
         let advisor = cfg.advisor_command(AdvisorPoint::Plan, "review");
         assert_same_access(&advisor, "advisor");
 
-        let ro_node = cfg.subtask_command(&node(false), &[]);
+        let ro_node = command(&cfg, false);
         let sent = args(&ro_node);
         let prompt = sent.iter().position(|a| a == "-p").map(|i| i + 1).unwrap();
         assert!(sent[prompt].starts_with("do it\n\n## Notes\n- x"));
         assert_same_access(&ro_node, "read-only node");
 
-        let code_node = cfg.subtask_command(&node(true), &[]);
+        let code_node = command(&cfg, true);
         assert_same_access(&code_node, "worktree/code node");
     }
 

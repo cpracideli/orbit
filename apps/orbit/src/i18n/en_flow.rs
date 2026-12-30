@@ -2,6 +2,12 @@
 //! translation shown when the interface is in Portuguese.
 
 pub const ENTRIES: &[(&str, &str)] = &[
+    ("{plugin} bloqueou o prompt: {reason}", "{plugin} blocked the prompt: {reason}"),
+    ("{plugin} não conseguiu verificar o prompt, então o agente não começou. Rode de novo para tentar outra vez.", "{plugin} could not check the prompt, so the agent did not start. Run it again to retry."),
+    ("Um plugin deixou o prompt vazio.", "A plugin left the prompt empty."),
+    ("Os plugins deixaram o prompt longo demais para o agente.", "Plugins made the prompt too long for the agent."),
+    ("{plugin} recusou o resultado desta etapa: {reason}", "{plugin} rejected the result of this step: {reason}"),
+    ("{plugin} não conseguiu verificar o resultado desta etapa. Rode de novo para tentar outra vez.", "{plugin} could not check the result of this step. Run it again to retry."),
     ("Chamadas ao conselheiro", "Advisor calls"),
     ("Modo Advisor: toda etapa roda no executor configurado.", "Advisor mode: every step runs on the configured executor."),
     ("Conselheiro revisando o plano...", "Advisor reviewing plan..."),
