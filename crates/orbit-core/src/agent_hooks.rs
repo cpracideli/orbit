@@ -44,6 +44,13 @@ pub const MIN_CLAUDE_VERSION: (u32, u32, u32) = (2, 1, 80);
 /// prazo, então o cartão também não some antes dele.
 const ASK_TIMEOUT_SECS: u32 = 86_400;
 const SIGNAL_TIMEOUT_SECS: u32 = 5;
+/// Time Orbit has to answer a `UserPromptSubmit`, below [`SIGNAL_TIMEOUT_SECS`] so that the
+/// answer still arrives. The plugins take their part first and the undo snapshot gets the rest.
+pub const PROMPT_BUDGET: std::time::Duration = std::time::Duration::from_millis(4_500);
+/// Most of [`PROMPT_BUDGET`] that the plugins may use.
+pub const PROMPT_PLUGIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+/// Most characters of added context. Claude Code moves a longer one to a file.
+pub const MAX_PROMPT_CONTEXT_CHARS: usize = 10_000;
 /// Prazo de `claude --version`, quando não há outro jeito de saber a versão.
 const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -385,6 +392,17 @@ pub fn no_decision() -> Value {
 /// and stays out of the conversation.
 pub fn prompt_taken(reason: &str) -> Value {
     json!({ "decision": "block", "reason": reason })
+}
+
+/// Answer that lets a request go on with `context` next to it. Claude Code has no way to replace
+/// the request itself.
+pub fn prompt_context(context: &str) -> Value {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": clip(context, MAX_PROMPT_CONTEXT_CHARS),
+        }
+    })
 }
 
 /// Resposta a um pedido de permissão. Uma resposta que não serve para o pedido (número

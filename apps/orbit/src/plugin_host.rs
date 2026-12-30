@@ -11,7 +11,8 @@
 //! subscribed to wait in an [`EventHub`] queue until the worker sends them.
 //!
 //! The worker also runs the `prompt.transform` and `prompt.context` hooks of a prompt that is about
-//! to be written to an agent, and answers with [`Update::Prompt`].
+//! to be written to an agent, and answers with [`Update::Prompt`]. For a prompt typed in Claude Code
+//! only `prompt.context` runs, asked by the thread of its hook through [`TypedPrompts`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -21,8 +22,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver};
-use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun};
-use orbit_plugins::manifest::{Capability, HookPoint, MAX_STATUS_TEXT};
+use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun, Reason};
+use orbit_plugins::manifest::{Capability, HookPoint, OnFailure, MAX_STATUS_TEXT};
 use orbit_plugins::rpc::{Id, Message, RpcError};
 use orbit_plugins::{
     scan, store, EventHub, EventKind, EventName, GrantStatus, GrantStore, Plugin, PluginEvent,
@@ -43,6 +44,8 @@ const BUSY_TICK: Duration = Duration::from_millis(10);
 const RECHECK: Duration = Duration::from_secs(5);
 /// How long closing Orbit waits for the plugins to be killed.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+/// What a typed prompt leaves for the worker to report plugins that ran out of time.
+const REPLY_MARGIN: Duration = Duration::from_millis(100);
 /// Maximum queued storage requests kept per plugin before rejecting bursts.
 const MAX_STORAGE_QUEUE: usize = 32;
 /// Maximum time spent serving queued storage calls in a single worker tick so
@@ -129,10 +132,68 @@ pub enum Update {
 
 enum Request {
     Refresh,
-    Run { plugin: String, command: String },
-    Prompt { id: u64, text: String },
+    Run {
+        plugin: String,
+        command: String,
+    },
+    Prompt {
+        id: u64,
+        text: String,
+    },
     ForgetPrompt(u64),
+    /// A prompt typed in the agent: only `prompt.context`, over by `deadline`.
+    Typed {
+        text: String,
+        deadline: Instant,
+        reply: Sender<HookOutcome>,
+    },
     Shutdown,
+}
+
+/// What the approved `prompt.context` hooks are, kept by the worker.
+#[derive(Default)]
+struct ContextHooks {
+    /// There is at least one.
+    any: AtomicBool,
+    /// One of them has `onFailure: "ask"`.
+    asks: AtomicBool,
+}
+
+/// Runs the `prompt.context` hooks of prompts typed in an agent, from any thread but the UI one.
+#[derive(Clone)]
+pub struct TypedPrompts {
+    requests: Sender<Request>,
+    hooks: Arc<ContextHooks>,
+}
+
+impl TypedPrompts {
+    /// Waits for the hooks over `text` until `deadline`. `None` if there is nothing to run.
+    pub fn run(&self, text: &str, deadline: Instant) -> Option<HookOutcome> {
+        if !self.hooks.any.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (reply, answer) = std::sync::mpsc::channel();
+        self.requests
+            .send(Request::Typed {
+                text: text.to_string(),
+                deadline: deadline.checked_sub(REPLY_MARGIN).unwrap_or(deadline),
+                reply,
+            })
+            .ok()?;
+        match answer.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(outcome) => Some(outcome),
+            Err(RecvTimeoutError::Disconnected) => None,
+            // The worker is busy with something else.
+            Err(RecvTimeoutError::Timeout) => Some(HookOutcome {
+                text: text.to_string(),
+                ask: self.hooks.asks.load(Ordering::SeqCst).then(|| Reason {
+                    plugin: "A plugin".into(),
+                    reason: String::new(),
+                }),
+                ..HookOutcome::default()
+            }),
+        }
+    }
 }
 
 /// The UI side of the worker. Dropping it kills the plugin processes.
@@ -141,6 +202,7 @@ pub struct PluginHost {
     shutdown: Arc<AtomicBool>,
     done: Receiver<()>,
     events: Arc<EventHub>,
+    context_hooks: Arc<ContextHooks>,
 }
 
 impl PluginHost {
@@ -160,12 +222,15 @@ impl PluginHost {
         let worker_shutdown = Arc::clone(&shutdown);
         let events = Arc::new(EventHub::default());
         let worker_events = Arc::clone(&events);
+        let context_hooks = Arc::new(ContextHooks::default());
+        let worker_hooks = Arc::clone(&context_hooks);
         // If the thread cannot start, the channels close and no plugin command is listed.
         let _ = std::thread::Builder::new()
             .name("orbit-plugins".into())
             .spawn(move || {
                 let mut worker = Worker::new(config_dir, orbit);
                 worker.events = worker_events;
+                worker.context_hooks = worker_hooks;
                 let mut checked = Instant::now();
                 while !worker_shutdown.load(Ordering::SeqCst) {
                     let request = if worker.has_queued_storage() {
@@ -197,7 +262,14 @@ impl PluginHost {
                         }
                         Ok(Request::Run { plugin, command }) => worker.run(&plugin, &command),
                         Ok(Request::Prompt { id, text }) => worker.prepare_prompt(id, text),
-                        Ok(Request::ForgetPrompt(id)) => worker.prompts.retain(|p| p.id != id),
+                        Ok(Request::ForgetPrompt(id)) => worker
+                            .prompts
+                            .retain(|p| !matches!(p.reply, ReplyTo::Ui(own) if own == id)),
+                        Ok(Request::Typed {
+                            text,
+                            deadline,
+                            reply,
+                        }) => worker.prepare_typed(text, deadline, reply),
                         Ok(Request::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
@@ -221,6 +293,7 @@ impl PluginHost {
                 shutdown,
                 done,
                 events,
+                context_hooks,
             },
             results,
         )
@@ -246,6 +319,14 @@ impl PluginHost {
         self.requests.send(Request::Prompt { id, text }).is_ok()
     }
 
+    /// A handle for the thread of the agent hooks. It is of no use once this host is dropped.
+    pub fn typed_prompts(&self) -> TypedPrompts {
+        TypedPrompts {
+            requests: self.requests.clone(),
+            hooks: Arc::clone(&self.context_hooks),
+        }
+    }
+
     /// The answer to `id` is no longer wanted.
     pub fn forget_prompt(&self, id: u64) {
         let _ = self.requests.send(Request::ForgetPrompt(id));
@@ -267,9 +348,18 @@ struct Pending {
     deadline: Instant,
 }
 
-/// The prompt hooks of one prompt: every transform, then every context hook.
+/// Who waits for the end of a [`PromptRun`].
+enum ReplyTo {
+    /// The interface, with the id it gave.
+    Ui(u64),
+    /// The thread of an agent hook.
+    Typed(Sender<HookOutcome>),
+}
+
+/// The prompt hooks of one prompt: every transform, then every context hook. A typed prompt has
+/// only the latter.
 struct PromptRun {
-    id: u64,
+    reply: ReplyTo,
     run: HookRun,
     /// The plugins of the context hooks, until those start.
     context: Option<Vec<Plugin>>,
@@ -298,6 +388,8 @@ struct Worker {
     prompts: Vec<PromptRun>,
     /// Whether an approved plugin has a prompt hook, as the UI was told.
     prompt_hooks: bool,
+    /// The same for `prompt.context` alone, shared with [`TypedPrompts`].
+    context_hooks: Arc<ContextHooks>,
     /// Bounded per-plugin storage queue drained round-robin under [`STORAGE_SLICE`].
     storage_queue: BTreeMap<String, VecDeque<StorageCall>>,
     next_id: i64,
@@ -361,6 +453,7 @@ impl Worker {
             pending: Vec::new(),
             prompts: Vec::new(),
             prompt_hooks: false,
+            context_hooks: Arc::default(),
             storage_queue: BTreeMap::new(),
             next_id: 0,
             answer_timeout: ANSWER_TIMEOUT,
@@ -408,7 +501,7 @@ impl Worker {
     fn reread(&mut self) -> Vec<PluginCommand> {
         let (plugins, grants) = self.load();
         self.stop_revoked(&plugins);
-        self.tell_prompt_hooks(!with_prompt_hooks(&plugins, &grants).is_empty());
+        self.tell_prompt_hooks(&with_prompt_hooks(&plugins, &grants));
         self.collect_items(&plugins);
         self.commands(&plugins)
     }
@@ -426,7 +519,18 @@ impl Worker {
         }
     }
 
-    fn tell_prompt_hooks(&mut self, any: bool) {
+    fn tell_prompt_hooks(&mut self, hooked: &[Plugin]) {
+        let context = || {
+            hooked
+                .iter()
+                .flat_map(|p| &p.manifest.hooks)
+                .filter(|h| h.point == HookPoint::PromptContext)
+        };
+        let asks = context().any(|h| h.on_failure == Some(OnFailure::Ask));
+        self.context_hooks.asks.store(asks, Ordering::SeqCst);
+        let any_context = context().next().is_some();
+        self.context_hooks.any.store(any_context, Ordering::SeqCst);
+        let any = !hooked.is_empty();
         if self.prompt_hooks != any {
             self.prompt_hooks = any;
             self.updates.push(Update::PromptHooks(any));
@@ -438,16 +542,35 @@ impl Worker {
         let (plugins, grants) = self.load();
         self.stop_revoked(&plugins);
         let hooked = with_prompt_hooks(&plugins, &grants);
-        self.tell_prompt_hooks(!hooked.is_empty());
+        self.tell_prompt_hooks(&hooked);
         let input = HookInput {
             text,
             ..HookInput::default()
         };
         self.prompts.push(PromptRun {
-            id,
+            reply: ReplyTo::Ui(id),
             run: HookRun::new(HookPoint::PromptTransform, input, &hooked),
             plugins: hooked.iter().map(|p| p.manifest.id.clone()).collect(),
             context: Some(hooked),
+            before: HookOutcome::default(),
+        });
+    }
+
+    /// Reads the plugins again and starts the context hooks over a prompt typed in an agent.
+    fn prepare_typed(&mut self, text: String, deadline: Instant, reply: Sender<HookOutcome>) {
+        let (plugins, grants) = self.load();
+        self.stop_revoked(&plugins);
+        let hooked = with_prompt_hooks(&plugins, &grants);
+        self.tell_prompt_hooks(&hooked);
+        let input = HookInput {
+            text,
+            ..HookInput::default()
+        };
+        self.prompts.push(PromptRun {
+            reply: ReplyTo::Typed(reply),
+            run: HookRun::new(HookPoint::PromptContext, input, &hooked).until(deadline),
+            plugins: hooked.iter().map(|p| p.manifest.id.clone()).collect(),
+            context: None,
             before: HookOutcome::default(),
         });
     }
@@ -483,10 +606,11 @@ impl Worker {
                         prompt.before = outcome;
                     }
                     None => {
-                        self.updates.push(Update::Prompt {
-                            id: prompt.id,
-                            outcome,
-                        });
+                        match prompt.reply {
+                            ReplyTo::Ui(id) => self.updates.push(Update::Prompt { id, outcome }),
+                            // It stopped waiting if this fails.
+                            ReplyTo::Typed(reply) => drop(reply.send(outcome)),
+                        }
                         break;
                     }
                 }
@@ -1667,5 +1791,63 @@ for line in sys.stdin:
         assert_eq!((out.text.as_str(), out.ask), ("go", None));
         assert!(worker.updates.contains(&Update::PromptHooks(false)));
         assert!(worker.is_idle());
+    }
+
+    fn typed(worker: &mut Worker, text: &str, limit: Duration) -> HookOutcome {
+        let (reply, answer) = std::sync::mpsc::channel();
+        worker.prepare_typed(text.into(), Instant::now() + limit, reply);
+        wait(worker, |w| w.prompts.is_empty());
+        answer.try_recv().expect("an outcome")
+    }
+
+    #[test]
+    fn a_typed_prompt_only_gets_context_or_a_block() {
+        let (_config, mut worker) = install_hooks("continue");
+        let limit = Duration::from_secs(10);
+        let out = typed(&mut worker, "go", limit);
+        assert_eq!(out.text, "go", "no transform runs");
+        assert_eq!(out.context, [(ID.to_string(), "note on go".to_string())]);
+        assert_eq!(
+            typed(&mut worker, "boom", limit).block.unwrap().reason,
+            "no boom"
+        );
+        assert!(!worker
+            .updates
+            .iter()
+            .any(|u| matches!(u, Update::Prompt { .. })));
+    }
+
+    #[test]
+    fn a_typed_prompt_does_not_wait_for_the_time_a_manifest_asks_for() {
+        let (_config, mut worker) = install_hooks("continue");
+        // The manifest asks for 5 s.
+        let started = Instant::now();
+        let out = typed(&mut worker, "slow", Duration::from_millis(500));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert_eq!(out.failures.len(), 1);
+    }
+
+    #[test]
+    fn typed_prompts_cost_nothing_without_context_hooks() {
+        let (config, _worker) = install(RECORD);
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        host.refresh();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert_eq!(host.typed_prompts().run("go", deadline), None);
+
+        let (config, _worker) = install_hooks("continue");
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        host.refresh();
+        let prompts = host.typed_prompts();
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !prompts.hooks.any.load(Ordering::SeqCst) {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let out = prompts.run("go", deadline).unwrap();
+        assert_eq!(out.context.len(), 1);
+        drop(host);
+        assert_eq!(prompts.run("go", deadline), None, "the worker is gone");
     }
 }

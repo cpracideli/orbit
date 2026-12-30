@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Plugin context for prompts typed in Claude Code**: approved `prompt.context` hooks now also run when a prompt is sent from inside Claude Code. They can add context or block it, but not rewrite it. They have at most 2 seconds, so that Claude Code still gets its answer in time together with the undo point. A prompt that Orbit wrote after its plugins saw it is not processed twice. See [docs/PLUGINS.md](docs/PLUGINS.md).
+
 ## [0.119.0] - 2026-12-30
 
 ### Added

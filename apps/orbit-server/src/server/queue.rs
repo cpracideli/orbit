@@ -436,6 +436,7 @@ mod tests {
         // Finished: the next one goes out, and the person sees it working.
         let prompt = |core: &mut RuntimeCore| {
             core.apply_hook_event(HookEvent::Prompt {
+                received: std::time::Instant::now(),
                 session: sid,
                 text: String::new(),
             });

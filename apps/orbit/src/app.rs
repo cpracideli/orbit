@@ -8836,6 +8836,7 @@ impl OrbitApp {
             }
             let (host, updates) =
                 crate::plugin_host::PluginHost::start(config_dir.to_path_buf(), orbit);
+            self.prompt_hooks.use_plugins(&host);
             self.plugin_host = Some(host);
             task = Task::run(updates, Message::PluginHost);
         }

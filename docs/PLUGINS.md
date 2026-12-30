@@ -148,7 +148,7 @@ Other results: `{"type":"continue"}`, `{"type":"add_context","text":"..."}`, `{"
 
 ### Prompt hooks
 
-`prompt.transform` and then `prompt.context` run before Orbit writes a prompt to an agent: from the composer, the queue, the agent map, Git, diff and output card actions, agent races, the local API, paired devices and session handovers. What is typed or pasted in the terminal, and the raw terminal input of the local API and of paired devices, never goes through plugins. Neither does a Flow.
+`prompt.transform` and then `prompt.context` run before Orbit writes a prompt to an agent: from the composer, the queue, the agent map, Git, diff and output card actions, agent races, the local API, paired devices and session handovers. Keystrokes in the terminal, and the raw terminal input of the local API and of paired devices, are never changed. A prompt sent from inside Claude Code only gets `prompt.context`, as described below. A Flow goes through no plugin.
 
 - `text` is everything the agent would read, including Orbit's semantic context block. If a plugin changes that block, the prompt is sent as one paste instead of two.
 - Added context goes at the end, under `[Context from plugin <id>]`. Control characters are removed from what plugins return.
@@ -158,6 +158,21 @@ Other results: `{"type":"continue"}`, `{"type":"add_context","text":"..."}`, `{"
 - Before writing, Orbit checks again that the agent is running, has no open question and has no new text typed in it. If it cannot write, or a hook with `onFailure: "ask"` failed, the user decides.
 - For an agent that was just opened, plugins may not make the prompt larger than one command-line argument (128 KiB, or 32,767 characters on Windows).
 - A plugin approved while Orbit is open is noticed when the Command Palette opens.
+
+### Prompts typed in Claude Code
+
+Claude Code reports each prompt to Orbit before it starts, through its `UserPromptSubmit` hook. For a tab where Orbit set up that hook, `prompt.context` runs then. `prompt.transform` does not, because Claude Code cannot replace a prompt.
+
+- `text` is what Claude Code reports. It may put `<pasted_content id="...">` tags around pasted text.
+- Added context goes to Claude Code as `additionalContext`, with the same `[Context from plugin <id>]` labels and without control characters. All of it together is cut at 10,000 characters, because Claude Code moves a longer one to a file.
+- `block` keeps the prompt from Claude and shows the reason in the terminal. No turn starts and no undo point is saved.
+- If a hook with `onFailure: "ask"` fails, the prompt is blocked once with a message. Sending the same prompt again sends it without the check.
+- A prompt that automatic tasks keep for a split does not reach the plugins at this point.
+- A prompt that Orbit wrote after its plugins got it, or after **Skip**, is not given to them a second time. Orbit remembers a hash of it, never the text, for one use, for up to 30 minutes and for the last 256 prompts. Typing the same text again is a new prompt.
+- **Time**: Claude Code waits 5 seconds. Orbit answers within 4.5: at most 2 for all the plugins, even if a `timeoutMs` asks for more, and then up to 3 for the undo point, within what is left. If the undo point is not ready by then, Claude starts and it is finished in the background.
+- Without an approved `prompt.context` hook, or in Safe Mode, the prompt goes on at once.
+
+Other agents only notify Orbit, so plugins do not see what is typed in them.
 
 ## Status bar items (`contributes.statusBar`)
 

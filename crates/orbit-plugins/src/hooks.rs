@@ -175,6 +175,8 @@ pub struct HookRun {
     queued: VecDeque<Participant>,
     pending: Vec<Pending>,
     total: Duration,
+    /// The caller cannot wait longer than this, whatever the manifests ask for.
+    limit: Option<Instant>,
     deadline: Option<Instant>,
     outcome: HookOutcome,
     finished: bool,
@@ -215,9 +217,16 @@ impl HookRun {
             queued,
             pending: Vec::new(),
             total,
+            limit: None,
             deadline: None,
             finished: false,
         }
+    }
+
+    /// Ends the run at `limit` even if a manifest asked for more time.
+    pub fn until(mut self, limit: Instant) -> Self {
+        self.limit = Some(limit);
+        self
     }
 
     /// Observers and guards run at once; everything else runs one by one.
@@ -241,7 +250,10 @@ impl HookRun {
         if self.finished {
             return None;
         }
-        let total = *self.deadline.get_or_insert(now + self.total);
+        let total = *self.deadline.get_or_insert_with(|| {
+            let end = now + self.total;
+            self.limit.map_or(end, |limit| end.min(limit))
+        });
         let mut index = 0;
         while index < self.pending.len() {
             if now >= self.pending[index].deadline.min(total) {
