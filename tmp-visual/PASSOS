@@ -1,1 +1,1 @@
-[["look","area"],["click",150,182],["look","stats",2]]
+[["click",150,168],["wait",2],["look","stats"],["scroll",900,600,20],["look","baixo"],["scroll",900,600,20,4],["move",900,300],["look","ponto"],["move",300,980],["group","Grande"],["look","grande-ja",0],["cpu"],["look","grande",2],["cpu"],["group","Parado"],["look","parado",1],["group","Vazio"],["look","vazio",1]]
