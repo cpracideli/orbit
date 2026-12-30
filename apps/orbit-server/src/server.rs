@@ -29,6 +29,7 @@ use orbit_core::vault_links::{self, VaultLinkSet};
 use orbit_core::{copilot_hooks, opencode_hooks};
 use orbit_core::{remote_library, AgentKind, SessionId, SessionKind, WorkspaceId};
 use orbit_core::{VaultAccess, VaultApproval, VaultScope};
+use orbit_host::activity::{metrics_reply, ActivityFact, Recorder, TurnTracker};
 use orbit_host::approvals::{self, Approvals, PendingAsk};
 use orbit_host::notices::{Notice, NoticeKind, NoticeLimiter};
 use orbit_host::queue::screen_asks_choice;
@@ -142,6 +143,9 @@ struct RuntimeCore {
     /// `None` when this server does not take updates from a phone.
     updates: Option<SelfUpdate>,
     version: String,
+    /// Records nothing when `[activity]` is turned off.
+    activity: Recorder,
+    turns: TurnTracker,
 }
 
 impl RuntimeCore {
@@ -152,6 +156,11 @@ impl RuntimeCore {
         push_targets.retain(|id, _| devices.iter().any(|d| &d.device_id == id));
         let access_log = AccessLog::new(&state_dir);
         let detected_agents = detect_agents();
+        let activity = if config.activity.enabled {
+            Recorder::start(&state_dir, true)
+        } else {
+            Recorder::default()
+        };
 
         let mut core = Self {
             config,
@@ -184,6 +193,8 @@ impl RuntimeCore {
             conversations: conversations::PhoneConversations::default(),
             updates: None,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            activity,
+            turns: TurnTracker::default(),
         };
         core.restore_workspaces_and_sessions();
         core.restore_queue();
@@ -383,6 +394,7 @@ impl RuntimeCore {
             AgentKind::OpenCode => self.opencode_hook_launch(session_id, &binary_path),
             _ => Default::default(),
         };
+        let hooked = !hook_args.is_empty();
         let conversation = conversation.filter(|id| {
             kind != AgentKind::OpenCode
                 || opencode_hooks::can_resume(&self.state_dir, &binary_path, id, &[])
@@ -423,6 +435,7 @@ impl RuntimeCore {
             session_id,
             orbit_core::AgentStateMachine::new(kind, Utc::now()),
         );
+        self.turns.watch(session_id, hooked);
         if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) {
             ws.sessions.push(ServerSession {
                 id: session_id,
@@ -634,6 +647,9 @@ impl RuntimeCore {
             return;
         };
         tracker.on_user_input();
+        if data.ends_with('\r') {
+            self.turns.entered(sid);
+        }
         let plan = self.pacer.input(sid, data, Instant::now());
         // With an Enter still pending, the pacer keeps the text and asks for no other deadline.
         if plan != Plan::default() {
@@ -678,6 +694,7 @@ impl RuntimeCore {
         self.host.close(sid);
         self.emulators.remove(&sid);
         self.trackers.remove(&sid);
+        self.turns.forget(sid);
         self.pacer.forget(sid);
         self.enter_due.remove(&sid);
         self.pending_prompts.remove(&sid);
@@ -774,7 +791,10 @@ impl RuntimeCore {
         for sid in sids {
             self.settle_terminal_ask(sid, now);
             if let Some(tracker) = self.trackers.get_mut(&sid) {
+                let before = tracker.status();
                 let _ = tracker.tick(now);
+                let stopped =
+                    before == orbit_core::AgentStatus::Running && tracker.status() != before;
                 let report = AgentReport::from(&*tracker);
                 let status = report.status;
                 let sid_str = sid.to_string();
@@ -783,6 +803,9 @@ impl RuntimeCore {
                         .status_notifications(&sid_str, report, |_, _| true),
                 );
                 let prev = self.pushed_status.insert(sid_str, status);
+                if stopped {
+                    self.count_turn(sid);
+                }
                 if let Some(prev) = prev {
                     if prev != status {
                         self.send_notice(sid, status);
@@ -845,6 +868,9 @@ impl HostBackend for ServerBackend<'_> {
         ];
         if self.core.updates.is_some() {
             list.push(capabilities::REMOTE_UPDATE.to_string());
+        }
+        if self.core.activity.enabled() {
+            list.push(capabilities::ACTIVITY_METRICS.to_string());
         }
         list
     }
@@ -1276,6 +1302,20 @@ impl RuntimeCore {
             .collect()
     }
 
+    /// An agent stopped: counts one turn when a request was open in its tab.
+    fn count_turn(&mut self, sid: SessionId) {
+        if !self.turns.finished(sid) {
+            return;
+        }
+        let sessions = self.workspaces.iter().flat_map(|w| &w.sessions);
+        if let Some(session) = sessions.into_iter().find(|s| s.id == sid) {
+            self.activity.record(ActivityFact::TurnFinished {
+                session: sid,
+                cwd: session.cwd.clone(),
+            });
+        }
+    }
+
     /// The agent started another turn or made another request: the next stop is news, even if it
     /// comes before the next look at the states.
     fn expect_notice(&mut self, session: SessionId) {
@@ -1390,6 +1430,7 @@ impl RuntimeCore {
             HookEvent::Taken { .. } | HookEvent::Blocked { .. } => None,
             HookEvent::Prompt { session, .. } => {
                 self.trackers.get_mut(&session)?.on_prompt(now);
+                self.turns.prompt(session);
                 self.queue_resumed(session);
                 self.expect_notice(session);
                 None
@@ -1398,12 +1439,14 @@ impl RuntimeCore {
                 session, message, ..
             } => {
                 self.trackers.get_mut(&session)?.on_finished(now);
+                self.count_turn(session);
                 self.queue_finished(session);
                 self.approvals.finished(session, message);
                 None
             }
             HookEvent::Failed { session, message } => {
                 self.trackers.get_mut(&session)?.on_failed(now);
+                self.count_turn(session);
                 self.queue_failed(session, message.as_deref());
                 None
             }
@@ -1710,6 +1753,7 @@ pub async fn run_server(
     // Graceful shutdown: saves sessions and screens BEFORE closing the PTYs.
     core.persist_all();
     core.store_queue();
+    core.activity.flush();
     core.host.close_all();
     if let Some(task) = connecting.take() {
         task.abort();
@@ -2097,19 +2141,39 @@ fn dispatch_extension_async(
             message,
             force_with_secrets,
         } => {
+            let activity = core.activity.handle();
             run_bg_many(
                 core.workspace_cwd(&workspace_id),
                 handle,
                 device_id,
                 move |cwd| {
-                    orbit_core::remote::git_workspace_commit(
+                    let (replies, commit) = orbit_core::remote::git_workspace_commit_with_oid(
                         &cwd,
                         workspace_id,
                         &message,
                         force_with_secrets,
-                    )
+                    );
+                    activity.record_commit(commit);
+                    replies
                 },
             );
+        }
+        RemoteMessage::GetActivityMetrics {
+            project,
+            metric,
+            days,
+        } if core.activity.enabled() => {
+            let activity = core.activity.handle();
+            // The first query may read the file.
+            tokio::spawn(async move {
+                let reply = tokio::task::spawn_blocking(move || {
+                    metrics_reply(&activity, project, &metric, days)
+                })
+                .await;
+                if let Ok(Some(reply)) = reply {
+                    let _ = handle.send(&device_id, reply).await;
+                }
+            });
         }
         RemoteMessage::GitSync { workspace_id, op } => {
             run_bg_many(
@@ -2328,6 +2392,7 @@ mod tests {
 
     pub(super) fn boot(base: &Path, project: &Path) -> RuntimeCore {
         let config = ServerConfig {
+            activity: Default::default(),
             relay_url: "http://127.0.0.1:9".to_string(),
             server_name: "Test".to_string(),
             allowed_roots: vec![base.to_path_buf()],
@@ -2381,6 +2446,65 @@ mod tests {
 
     pub(super) fn hex(text: &str) -> String {
         text.bytes().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn a_hooked_request_counts_as_one_turn_in_the_server_record() {
+        let base = temp_dir("activity");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (script, _log) = fake_agent(&base);
+        let mut core = boot(&base, &project);
+        core.detected_agents = vec![DetectedAgent::new(AgentKind::Claude, Some(script))];
+        let ws = core.workspaces[0].id;
+        let mut backend = ServerBackend { core: &mut core };
+        assert!(backend
+            .capabilities()
+            .iter()
+            .any(|c| c == capabilities::ACTIVITY_METRICS));
+        let sid = backend
+            .start_agent(ws, AgentKind::Claude, "")
+            .expect("open the agent");
+
+        core.apply_hook_event(HookEvent::Prompt {
+            session: sid,
+            text: "hello".to_string(),
+            received: Instant::now(),
+        });
+        // A second "finished" without a new request counts nothing.
+        for _ in 0..2 {
+            core.apply_hook_event(HookEvent::Finished {
+                session: sid,
+                message: None,
+                response: None,
+            });
+        }
+
+        let store = core.activity.snapshot().expect("recorder is running");
+        let turns: u32 = store.open.values().map(|e| e.stats.turns).sum();
+        assert_eq!(turns, 1);
+        assert!(core.activity.flush());
+        assert!(base.join("state/activity.json").is_file());
+        core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_disabled_activity_record_is_not_advertised() {
+        let base = temp_dir("activity-off");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut config = boot(&base, &project).config.clone();
+        config.activity.enabled = false;
+        let mut core = RuntimeCore::boot(config, base.join("state-off")).expect("boot");
+
+        assert!(!ServerBackend { core: &mut core }
+            .capabilities()
+            .iter()
+            .any(|c| c == capabilities::ACTIVITY_METRICS));
+        assert!(core.activity.snapshot().is_none());
+        assert!(!base.join("state-off/activity.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -2658,6 +2782,7 @@ mod tests {
 
         let make_core = |trust: bool| {
             let config = ServerConfig {
+                activity: Default::default(),
                 relay_url: "http://127.0.0.1:9".to_string(),
                 server_name: "Test".to_string(),
                 allowed_roots: vec![base.clone()],
@@ -2718,6 +2843,7 @@ mod tests {
 
             for trust in [false, true] {
                 let config = ServerConfig {
+                    activity: Default::default(),
                     relay_url: "http://127.0.0.1:9".to_string(),
                     server_name: "Test".to_string(),
                     allowed_roots: vec![base.clone()],
@@ -2759,6 +2885,7 @@ mod tests {
             std::os::unix::fs::symlink(&outside, project.join(".orbit/project.toml")).unwrap();
 
             let config = ServerConfig {
+                activity: Default::default(),
                 relay_url: "http://127.0.0.1:9".to_string(),
                 server_name: "Test".to_string(),
                 allowed_roots: vec![base.clone()],

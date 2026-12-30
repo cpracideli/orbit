@@ -76,6 +76,9 @@ allowed_roots = ["/home/orbit/projects"]
 # default_shell = "/bin/bash"
 # Optional: the request queue carries on by itself after a restart (default: comes back paused)
 # resume_queue_after_restart = true
+# Optional: the activity record is on by default (see "Activity record")
+# [activity]
+# enabled = false
 
 [[workspace]]
 name = "orbit"
@@ -319,6 +322,23 @@ exits with a non-zero code.
 `orbit-server apply-update` is the root-only helper command invoked by
 `orbit-server-update.service` during a remote self-update; it is not meant to be
 run manually.
+
+## Activity record
+
+The server keeps a daily record in `activity.json`, inside its state directory, and shows it in
+the Activity screen of the web app, only to paired owners (never to guests). It counts commits made
+from a paired device and agent turns in the server's tabs. It does not count commits typed in a
+terminal or made by an agent, edited lines of agent requests, tokens or cost.
+
+It is on by default. To stop recording and hide the screen, add this to `config.toml` and restart
+the service:
+
+```toml
+[activity]
+enabled = false
+```
+
+To erase the record, delete `activity.json` while the service is stopped.
 
 ## Leaving requests for the agents
 
