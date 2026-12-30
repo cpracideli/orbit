@@ -174,7 +174,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "; vínculo ajustado no .orbit/project.toml de {count} projeto(s)",
         "; link updated in the .orbit/project.toml of {count} project(s)",
     ),
-    ("Só dá para mover dentro do mesmo vault", "Items only move inside their own vault"),
+    ("Fica no mesmo vault", "Stays in its own vault"),
     ("Não foi possível mover {name}: {err}", "Could not move {name}: {err}"),
     (
         "Espere os links da mudança anterior ficarem prontos",

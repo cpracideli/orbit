@@ -260,14 +260,11 @@ impl<Message> TreeDrag<'_, Message> {
             return;
         };
         let (label, color) = match over {
-            Over::OtherVault => (
-                tr("Só dá para mover dentro do mesmo vault").to_string(),
-                tokens.warning,
-            ),
+            Over::OtherVault => (tr("Fica no mesmo vault").to_string(), tokens.warning),
             _ => (item.name.clone(), tokens.text_primary),
         };
-        let content = |bounds: Size| text::Text {
-            content: label.clone(),
+        let content = |label: &str, bounds: Size| text::Text {
+            content: label.to_string(),
             bounds,
             size: Pixels(11.0),
             line_height: text::LineHeight::default(),
@@ -277,22 +274,25 @@ impl<Message> TreeDrag<'_, Message> {
             shaping: text::Shaping::Advanced,
             wrapping: text::Wrapping::None,
         };
-        let measure = content(Size::INFINITY);
-        let width = <Renderer as text::Renderer>::Paragraph::with_text(text::Text {
-            content: measure.content.as_str(),
-            bounds: measure.bounds,
-            size: measure.size,
-            line_height: measure.line_height,
-            font: measure.font,
-            horizontal_alignment: measure.horizontal_alignment,
-            vertical_alignment: measure.vertical_alignment,
-            shaping: measure.shaping,
-            wrapping: measure.wrapping,
-        })
-        .min_bounds()
-        .width;
+        let measure = |label: &str| {
+            let content = content(label, Size::INFINITY);
+            <Renderer as text::Renderer>::Paragraph::with_text(text::Text {
+                content: content.content.as_str(),
+                bounds: content.bounds,
+                size: content.size,
+                line_height: content.line_height,
+                font: content.font,
+                horizontal_alignment: content.horizontal_alignment,
+                vertical_alignment: content.vertical_alignment,
+                shaping: content.shaping,
+                wrapping: content.wrapping,
+            })
+            .min_bounds()
+            .width
+        };
+        let (label, width) = shorten(label, viewport.width - 28.0, measure);
         const HEIGHT: f32 = 24.0;
-        let width = (width + 18.0).min(viewport.width - 8.0);
+        let width = width + 20.0;
         let right = viewport.x + viewport.width - width - 4.0;
         let bottom = viewport.y + viewport.height - HEIGHT - 2.0;
         let chip = Rectangle {
@@ -309,13 +309,30 @@ impl<Message> TreeDrag<'_, Message> {
                 ..chip
             };
             renderer.fill_text(
-                content(inside.size()),
+                content(&label, inside.size()),
                 Point::new(inside.x, chip.center_y()),
                 color,
                 inside,
             );
         });
     }
+}
+
+/// The label as it fits in `room`, with an ellipsis when it was cut, and its width.
+fn shorten(label: String, room: f32, measure: impl Fn(&str) -> f32) -> (String, f32) {
+    let width = measure(&label);
+    if width <= room {
+        return (label, width);
+    }
+    let mut kept: Vec<char> = label.chars().collect();
+    while kept.pop().is_some() {
+        let short = format!("{}…", kept.iter().collect::<String>().trim_end());
+        let width = measure(&short);
+        if width <= room {
+            return (short, width);
+        }
+    }
+    (String::new(), 0.0)
 }
 
 /// How much to scroll with the pointer at `y`, faster closer to the edge.
@@ -633,5 +650,14 @@ mod tests {
         assert!(scroll(105.0, &view).is_some_and(|by| by < 0.0));
         assert!(scroll(395.0, &view).is_some_and(|by| by > 0.0));
         assert_eq!(scroll(250.0, &view), None);
+    }
+
+    #[test]
+    fn a_long_name_is_cut_with_an_ellipsis() {
+        let letters = |label: &str| label.chars().count() as f32;
+        let cut = |label: &str, room| shorten(label.to_string(), room, letters);
+        assert_eq!(cut("Bolo", 4.0), ("Bolo".to_string(), 4.0));
+        assert_eq!(cut("Pão de queijo", 8.0), ("Pão de…".to_string(), 7.0));
+        assert_eq!(cut("Bolo", 0.5), (String::new(), 0.0));
     }
 }
