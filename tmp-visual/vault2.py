@@ -8,8 +8,19 @@ docs = loja / 'docs'; (docs / 'guia.md').write_text('# Guia\n\n**Negrito** na no
 config(f'vaults = ["{V}", "{T2}", "{docs}"]\nnotes_template = "{V}/Projetos/Roteiro.md"\n' + ('theme = "Orbit Paper"\n' if TEMA != 'dark' else ''))
 o = App(env=env).start(); sh(f'xdotool windowsize {o.win} {W} {H}'); time.sleep(1.5); o.esc(1)
 o.call('create_group', path=str(loja), name='Loja'); o.call('focus', group='Loja'); o.run('ToggleNotes', 2); o.look('tres-vaults')
-import sys as s_
-TOP = int(os.environ.get('TOP', '0')) or None
-print(o.call('open_file', group='Loja', path='docs/guia.md', line=5)); o.look('pelo-api'); o.type('X'); time.sleep(2); ok('abre como nota, na linha pedida', 'Xlinha cinco' in (docs / 'guia.md').read_text(), (docs / 'guia.md').read_text())
-o.click(26, 142); time.sleep(1); o.look('explorador')
+PT = loja / '.orbit/project.toml'
+o.click(149, 275); time.sleep(2); o.look('aprovado')
+t = T(o, 222, [V, T2, docs], many=True)
+before = PT.read_text()
+t.drag(V / 'Projetos', V / 'Arquivo', 'pasta-vinculada'); time.sleep(1.5); o.look('vinculo')
+ok('vinculo do projeto acompanha', PT.read_text() == before.replace('"Projetos"', '"Arquivo/Projetos"'), PT.read_text())
+st = (CFG / 'state.json').read_text() if (CFG / 'state.json').exists() else ''
+ok('aprovacao acompanha', 'Arquivo/Projetos' in st, st[:300])
+ok('modelo de nota acompanha', 'Arquivo/Projetos/Roteiro.md' in (CFG / 'config.toml').read_text(), (CFG / 'config.toml').read_text()[:400])
+t.hold(T2 / 'Nota 00.md'); t.to(t.y(V / 'Ideias')); o.look('outro-vault', .2); t.up(); ok('nao troca de vault', (T2 / 'Nota 00.md').exists() and not (V / 'Ideias/Nota 00.md').exists())
+t.hold(T2 / 'Nota 03.md'); t.to(850); time.sleep(3.5); o.look('rolou', .2); t.to(212); time.sleep(6); o.look('voltou', .2); t.to(t.y(T2 / 'Zona')); o.look('zona', .2); t.up(); ok('rola no meio do arrasto', (T2 / 'Zona/Nota 03.md').exists(), [str(x.relative_to(T2)) for x in T2.rglob('Nota 03.md')])
+print(o.call('open_file', group='Loja', path='docs/guia.md', line=5)); time.sleep(1); o.type('X'); time.sleep(2); ok('abre como nota, na linha pedida', 'Xlinha cinco' in (docs / 'guia.md').read_text())
+o.run('ToggleNotes', 1); t2 = T(o, 222, [V, T2, docs], many=True); t2.open |= t.open; t2.click(V / 'Inicio.md'); time.sleep(.5)
+o.click(26, 142); time.sleep(1); o.click(110, 129); time.sleep(1); o.click(130, 157); time.sleep(1.2); o.look('explorador'); o.type('Meu '); time.sleep(2); ok('do explorador, pronta para escrever', '# Meu Guia' in (docs / 'guia.md').read_text(), (docs / 'guia.md').read_text())
+o.click(1380, 71); o.look('como-texto')
 print('vivo', o.alive()); o.stop(); mock.kill(); summary('vault2')
