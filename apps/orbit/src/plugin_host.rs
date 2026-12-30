@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver};
+use orbit_plugins::manifest::MAX_STATUS_TEXT;
 use orbit_plugins::rpc::{Id, Message, RpcError};
 use orbit_plugins::{
     scan, store, EventKind, GrantStatus, GrantStore, Plugin, StartError, Supervisor,
@@ -29,6 +30,8 @@ use crate::cli_plugin::clean;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the running plugins are checked.
 const TICK: Duration = Duration::from_millis(100);
+/// How often approvals and files are checked again while status items are shown.
+const RECHECK: Duration = Duration::from_secs(5);
 /// How long closing Orbit waits for the plugins to be killed.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
@@ -39,6 +42,45 @@ pub struct PluginCommand {
     pub plugin_name: String,
     pub command: String,
     pub title: String,
+}
+
+/// One status strip item. The texts are already safe to draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusItem {
+    pub plugin: String,
+    pub plugin_name: String,
+    pub item: String,
+    pub text: String,
+    /// The command a click runs.
+    pub command: Option<String>,
+}
+
+/// Makes untrusted text safe for one line of the status strip: control, bidi and invisible
+/// characters are dropped, whitespace is collapsed and the length is capped.
+fn status_text(text: &str) -> String {
+    let visible: String = text
+        .chars()
+        .take(512)
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c,
+                    '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}'
+                    | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+                    | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+                    | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+                    | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
+                    | '\u{e0000}'..='\u{e0fff}')
+        })
+        .collect();
+    let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= MAX_STATUS_TEXT {
+        return line;
+    }
+    let mut cut: String = line.chars().take(MAX_STATUS_TEXT - 1).collect();
+    cut.push('…');
+    cut
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +96,7 @@ pub enum Failure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     Commands(Vec<PluginCommand>),
+    Status(Vec<StatusItem>),
     Failed { name: String, failure: Failure },
 }
 
@@ -82,11 +125,14 @@ impl PluginHost {
             .name("orbit-plugins".into())
             .spawn(move || {
                 let mut worker = Worker::new(config_dir, orbit);
+                let mut checked = Instant::now();
                 while !worker_shutdown.load(Ordering::SeqCst) {
-                    let request = if worker.is_idle() {
-                        incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
-                    } else {
+                    let request = if !worker.is_idle() {
                         incoming.recv_timeout(TICK)
+                    } else if !worker.items.is_empty() {
+                        incoming.recv_timeout(RECHECK)
+                    } else {
+                        incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
                     };
                     if worker_shutdown.load(Ordering::SeqCst) {
                         break;
@@ -98,6 +144,10 @@ impl PluginHost {
                         Err(RecvTimeoutError::Timeout) => {}
                     }
                     worker.tick(Instant::now());
+                    if !worker.items.is_empty() && checked.elapsed() >= RECHECK {
+                        worker.recheck();
+                        checked = Instant::now();
+                    }
                     for update in worker.updates.drain(..) {
                         let _ = updates.unbounded_send(update);
                     }
@@ -153,13 +203,20 @@ struct Worker {
     next_id: i64,
     answer_timeout: Duration,
     updates: Vec<Update>,
+    /// Status items of the approved plugins, with their declared texts.
+    items: Vec<StatusItem>,
+    /// Texts sent by running processes, by plugin and item id.
+    texts: HashMap<(String, String), String>,
+    /// What the UI has, to send only changes.
+    shown: Vec<StatusItem>,
+    listed: Vec<PluginCommand>,
 }
 
-/// The approved plugins that have a process, one version per id (the highest).
+/// The approved plugins, one version per id (the highest).
 fn approved(plugins: Vec<Plugin>, grants: &GrantStore) -> BTreeMap<String, Plugin> {
     let mut found: BTreeMap<String, Plugin> = BTreeMap::new();
     for plugin in plugins {
-        if plugin.manifest.process.is_none() || grants.status(&plugin) != GrantStatus::Approved {
+        if grants.status(&plugin) != GrantStatus::Approved {
             continue;
         }
         let newer = found.get(&plugin.manifest.id).is_none_or(|other| {
@@ -187,6 +244,10 @@ impl Worker {
             next_id: 0,
             answer_timeout: ANSWER_TIMEOUT,
             updates: Vec::new(),
+            items: Vec::new(),
+            texts: HashMap::new(),
+            shown: Vec::new(),
+            listed: Vec::new(),
         }
     }
 
@@ -202,7 +263,23 @@ impl Worker {
         (approved(report.plugins, &grants), grants)
     }
 
+    /// Reads the plugins again and always sends the command list.
     fn refresh(&mut self) {
+        let commands = self.reread();
+        self.listed = commands.clone();
+        self.updates.push(Update::Commands(commands));
+    }
+
+    /// Like [`Worker::refresh`], but only sends what changed.
+    fn recheck(&mut self) {
+        let commands = self.reread();
+        if commands != self.listed {
+            self.listed = commands.clone();
+            self.updates.push(Update::Commands(commands));
+        }
+    }
+
+    fn reread(&mut self) -> Vec<PluginCommand> {
         let (plugins, _) = self.load();
         let revoked: Vec<String> = self
             .running
@@ -213,12 +290,88 @@ impl Worker {
         for id in revoked {
             self.stop(&id);
         }
-        self.list(&plugins);
+        self.collect_items(&plugins);
+        self.commands(&plugins)
     }
 
     fn list(&mut self, plugins: &BTreeMap<String, Plugin>) {
-        let commands = plugins
+        self.collect_items(plugins);
+        let commands = self.commands(plugins);
+        self.listed = commands.clone();
+        self.updates.push(Update::Commands(commands));
+    }
+
+    fn collect_items(&mut self, plugins: &BTreeMap<String, Plugin>) {
+        self.items = plugins
             .values()
+            .filter(|p| !self.supervisor.is_disabled(&p.manifest.id))
+            .flat_map(|p| {
+                p.manifest
+                    .contributes
+                    .status_bar
+                    .iter()
+                    .map(|item| StatusItem {
+                        plugin: p.manifest.id.clone(),
+                        plugin_name: status_text(&p.manifest.name),
+                        item: item.id.clone(),
+                        text: status_text(&item.text),
+                        command: item
+                            .command
+                            .clone()
+                            .filter(|_| p.manifest.process.is_some()),
+                    })
+            })
+            .collect();
+        let items = &self.items;
+        self.texts.retain(|(plugin, item), _| {
+            items.iter().any(|i| i.plugin == *plugin && i.item == *item)
+        });
+    }
+
+    /// Sends the status items when they differ from what the UI has.
+    fn publish_status(&mut self) {
+        let items: Vec<StatusItem> = self
+            .items
+            .iter()
+            .filter_map(|item| {
+                let key = (item.plugin.clone(), item.item.clone());
+                let text = self.texts.get(&key).unwrap_or(&item.text).clone();
+                // An empty text hides the item.
+                (!text.is_empty()).then(|| StatusItem {
+                    text,
+                    ..item.clone()
+                })
+            })
+            .collect();
+        if items != self.shown {
+            self.shown = items.clone();
+            self.updates.push(Update::Status(items));
+        }
+    }
+
+    /// `statusBar.set`: only for an item the plugin declared and was approved for.
+    fn set_status(&mut self, plugin: &str, params: Option<serde_json::Value>) {
+        let Some(params) = params else { return };
+        let (Some(id), Some(text)) = (
+            params.get("id").and_then(|v| v.as_str()),
+            params.get("text").and_then(|v| v.as_str()),
+        ) else {
+            return;
+        };
+        let declared = self
+            .items
+            .iter()
+            .any(|i| i.plugin == plugin && i.item == id);
+        if declared && !self.stopping.contains(plugin) {
+            self.texts
+                .insert((plugin.to_string(), id.to_string()), status_text(text));
+        }
+    }
+
+    fn commands(&self, plugins: &BTreeMap<String, Plugin>) -> Vec<PluginCommand> {
+        plugins
+            .values()
+            .filter(|p| p.manifest.process.is_some())
             .filter(|p| !self.supervisor.is_disabled(&p.manifest.id))
             .flat_map(|p| {
                 p.manifest
@@ -232,8 +385,11 @@ impl Worker {
                         title: clean(&c.title),
                     })
             })
-            .collect();
-        self.updates.push(Update::Commands(commands));
+            .collect()
+    }
+
+    fn forget_texts(&mut self, id: &str) {
+        self.texts.retain(|(plugin, _), _| plugin != id);
     }
 
     fn stop(&mut self, id: &str) {
@@ -244,6 +400,7 @@ impl Worker {
         if let Some(first) = aborted.into_iter().next() {
             self.fail(first.name, Failure::Unavailable);
         }
+        self.forget_texts(id);
         if self.stopping.insert(id.to_string()) {
             self.supervisor.stop(id);
         }
@@ -257,11 +414,12 @@ impl Worker {
     fn run(&mut self, id: &str, command: &str) {
         let (plugins, _) = self.load();
         let plugin = plugins.get(id).filter(|p| {
-            p.manifest
-                .contributes
-                .commands
-                .iter()
-                .any(|c| c.id == command)
+            p.manifest.process.is_some()
+                && p.manifest
+                    .contributes
+                    .commands
+                    .iter()
+                    .any(|c| c.id == command)
         });
         let Some(plugin) = plugin else {
             if self.running.contains_key(id) {
@@ -355,8 +513,13 @@ impl Worker {
                     };
                     let _ = self.supervisor.send(&id, &refusal);
                 }
-                EventKind::Message(Message::Notification { .. }) => {}
+                EventKind::Message(Message::Notification { method, params }) => {
+                    if method == "statusBar.set" {
+                        self.set_status(&id, params);
+                    }
+                }
                 EventKind::Stopped => {
+                    self.forget_texts(&id);
                     self.running.remove(&id);
                     self.stopping.remove(&id);
                     let (ready, waiting) = std::mem::take(&mut self.queued)
@@ -366,6 +529,7 @@ impl Worker {
                     retry.extend::<Vec<_>>(ready);
                 }
                 EventKind::Crashed { disabled, .. } => {
+                    self.forget_texts(&id);
                     self.running.remove(&id);
                     self.stopping.remove(&id);
                     self.queued.retain(|(plugin, _)| *plugin != id);
@@ -392,6 +556,7 @@ impl Worker {
         for (id, command) in retry {
             self.run(&id, &command);
         }
+        self.publish_status();
     }
 }
 
@@ -462,7 +627,7 @@ for line in sys.stdin:
     fn failure(worker: &Worker) -> Option<Failure> {
         worker.updates.iter().find_map(|u| match u {
             Update::Failed { failure, .. } => Some(failure.clone()),
-            Update::Commands(_) => None,
+            Update::Commands(_) | Update::Status(_) => None,
         })
     }
 
@@ -625,5 +790,56 @@ for line in sys.stdin:
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+
+    #[test]
+    fn status_text_is_sanitized_and_capped() {
+        let dirty = " a\u{202e}\u{200b}\n\tb\x1b\u{3164}\u{fe0f} ";
+        assert_eq!(status_text(dirty), "a b");
+        let long = status_text(&"x".repeat(5000));
+        assert_eq!(long.chars().count(), MAX_STATUS_TEXT);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn status_items_follow_the_process_and_the_approval() {
+        /// Sets a declared and an undeclared item, then answers.
+        const STATUS: &str = "
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    for i, t in (('s', 'live'), ('other', 'no')):
+        print(json.dumps({'jsonrpc': '2.0', 'method': 'statusBar.set', 'params': {'id': i, 'text': t}}))
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': None}), flush=True)
+";
+        let source = tempfile::tempdir().unwrap();
+        let manifest: Value = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "commands", "ui:statusbar"],
+            "contributes": {
+                "commands": [{ "id": "a.go", "title": "Go" }],
+                "statusBar": [{ "id": "s", "text": "idle", "command": "a.go" }],
+            },
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("main.py"), STATUS).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        worker.tick(Instant::now());
+        let texts = |w: &Worker| w.shown.iter().map(|i| i.text.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&worker), ["idle"]);
+        worker.run(ID, "a.go");
+        wait(&mut worker, |w| w.pending.is_empty());
+        assert_eq!(texts(&worker), ["live"]);
+        store::disable(config.path(), ID).unwrap();
+        worker.recheck();
+        worker.tick(Instant::now());
+        assert!(worker.shown.is_empty());
+        wait(&mut worker, Worker::is_idle);
     }
 }

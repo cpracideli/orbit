@@ -54,8 +54,36 @@ Plugin processes communicate with Orbit over stdin and stdout using newline-deli
 - **Framing**: one JSON object per line (`\n`-terminated), UTF-8, maximum 1 MiB per message. Batches are not supported. Writing malformed JSON or an oversized line terminates the process and counts as a crash.
 - **Logging**: write diagnostic logs to `stderr` (Orbit keeps the last 64 KiB). Never write non-JSON-RPC output to `stdout`.
 - **Environment**: Orbit clears the environment before spawning and passes only a small platform allowlist (`PATH` with absolute entries only, `HOME`, `TMPDIR`, `TZ`, `LANG`, `LC_ALL`, `LC_CTYPE` on Unix; system/user basics on Windows). Orbit secrets, vault values, and `ORBIT_*` variables are never passed.
-- **Lifecycle**: processes start lazily on first command execution and stay running to handle subsequent commands. Orbit closes `stdin` to request shutdown, then kills the entire process tree (process group on Unix, Job Object on Windows) after a 2-second grace period or immediately when Orbit exits. Three crashes within 5 minutes disable the plugin for the rest of the Orbit session.
+- **Lifecycle**: processes start lazily on first command execution (from the palette or a status bar item) and stay running to handle subsequent commands. Orbit closes `stdin` to request shutdown, then kills the entire process tree (process group on Unix, Job Object on Windows) after a 2-second grace period or immediately when Orbit exits. Three crashes within 5 minutes disable the plugin for the rest of the Orbit session.
 - **Plugin-to-Orbit requests**: Orbit does not expose host RPC methods to plugins yet; incoming JSON-RPC requests from a plugin receive `-32601` (`method not found`).
+
+## Status bar items (`contributes.statusBar`)
+
+With the `ui:statusbar` capability a plugin can show native text items in the status strip:
+
+```json
+"capabilities": ["ui:statusbar", "commands", "process:unsandboxed"],
+"contributes": {
+  "commands": [{ "id": "hello.run", "title": "Say hello" }],
+  "statusBar": [{ "id": "state", "text": "Hello: idle", "command": "hello.run" }]
+}
+```
+
+- At most 3 items per plugin. `id` follows the command `id` rules and `text` is 1 to 32 characters.
+- `command` is optional and must be one of the plugin's own commands; clicking the item runs it as described below. It is ignored for a plugin without a `process`.
+- The declared `text` is shown for every approved plugin, without starting its process. Orbit does not start a process just to fill the strip.
+
+A running process changes an item with a JSON-RPC **notification** (no `id`, no reply):
+
+```json
+{"jsonrpc":"2.0","method":"statusBar.set","params":{"id":"state","text":"Hello: 3 done"}}
+```
+
+An empty `text` hides the item. Notifications for undeclared items or with wrong types are ignored. When the process stops, times out or crashes, the declared text comes back; a plugin disabled after three crashes shows nothing.
+
+The text is untrusted: control, bidirectional and invisible characters are removed, whitespace is collapsed to single spaces and the result is cut at 32 characters. Items are marked with an icon, name their plugin in a tooltip and only use the room left by Orbit's own status items; items that do not fit are counted as `+N`. A transient notice takes their place while it is shown.
+
+Safe Mode shows nothing. While items are shown, Orbit checks files and approvals again every 5 seconds, so a plugin that is disabled, removed, changed or revoked disappears.
 
 ## Command Palette delivery (`command.run`)
 
