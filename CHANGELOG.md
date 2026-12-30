@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Repository statistics** (*Git area > Statistics*): commits over time with a line per person, everyone who contributed, the share of each one, and commits by weekday and by hour, for the period you pick and for every branch or the current one. Signatures of the same person are counted together. See [docs/REPO-STATISTICS.md](docs/REPO-STATISTICS.md).
+- **`orbit plugin new <id> [folder]`**: creates a ready-to-validate Deno TypeScript plugin with no dependencies. See [docs/PLUGINS.md](docs/PLUGINS.md#creating-a-plugin).
+- **Clear message for a missing plugin runtime**: Orbit names the program to install (Deno, Node.js or Python 3) instead of the system error.
+
+### Changed
+
+- Deno plugins run with the update check and colors turned off, and an empty `PATH` is no longer passed to plugin processes.
 
 ## [0.123.0] - 2026-12-30
 

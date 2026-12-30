@@ -483,9 +483,9 @@ impl Manifest {
 }
 
 /// Device names Windows refuses as a file name, with or without an extension.
-fn is_reserved_name(segment: &str) -> bool {
+pub(crate) fn is_reserved_name(segment: &str) -> bool {
     let stem = segment.split('.').next().unwrap_or_default();
-    let stem = stem.to_ascii_lowercase();
+    let stem = stem.trim_end_matches(' ').to_ascii_lowercase();
     matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
         || ["com", "lpt"].iter().any(|p| {
             stem.strip_prefix(p)
