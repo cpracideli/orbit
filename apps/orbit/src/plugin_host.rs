@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -231,15 +231,33 @@ impl TypedPrompts {
 /// Whether an approved plugin has a `tool.guard` hook, kept by the worker.
 #[derive(Default)]
 struct GuardState {
-    /// The plugins were read at least once.
-    read: AtomicBool,
+    /// Incremented whenever the plugins on disk must be read again before skipping guards.
+    wanted: AtomicU64,
+    /// One past the highest `wanted` value already covered by a completed read (`0` before the
+    /// first read).
+    read: AtomicU64,
     any: AtomicBool,
 }
 
 impl GuardState {
-    fn set(&self, any: bool) {
+    fn begin(&self) -> u64 {
+        self.wanted.load(Ordering::SeqCst)
+    }
+
+    fn finish(&self, version: u64, any: bool) {
         self.any.store(any, Ordering::SeqCst);
-        self.read.store(true, Ordering::SeqCst);
+        self.read
+            .fetch_max(version.saturating_add(1), Ordering::SeqCst);
+    }
+
+    fn invalidate(&self) {
+        self.wanted.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn known_empty(&self) -> bool {
+        let read = self.read.load(Ordering::SeqCst);
+        let wanted = self.wanted.load(Ordering::SeqCst);
+        read > wanted && !self.any.load(Ordering::SeqCst)
     }
 }
 
@@ -254,7 +272,7 @@ impl ToolGuards {
     /// Waits for the guards over `tool` until `deadline`. `None` if there is nothing to run. Any
     /// failure comes back as an outcome that asks.
     pub fn run(&self, tool: &ToolUse, deadline: Instant) -> Option<HookOutcome> {
-        if self.state.read.load(Ordering::SeqCst) && !self.state.any.load(Ordering::SeqCst) {
+        if self.state.known_empty() {
             return None;
         }
         let (reply, answer) = std::sync::mpsc::channel();
@@ -406,6 +424,7 @@ impl PluginHost {
 
     /// Reads the installed plugins again; the list arrives as [`Update::Commands`].
     pub fn refresh(&self) {
+        self.guards.invalidate();
         let _ = self.requests.send(Request::Refresh);
     }
 
@@ -675,13 +694,14 @@ impl Worker {
     }
 
     fn reread(&mut self) -> Vec<PluginCommand> {
+        let version = self.guards.begin();
         let (plugins, grants) = self.load();
         self.stop_revoked(&plugins);
         self.tell_prompt_hooks(&with_prompt_hooks(&plugins, &grants));
         let observed = !with_response_hooks(&plugins, &grants).is_empty();
         self.response_hooks.store(observed, Ordering::SeqCst);
         self.guards
-            .set(!with_tool_guards(&plugins, &grants).is_empty());
+            .finish(version, !with_tool_guards(&plugins, &grants).is_empty());
         self.collect_items(&plugins);
         self.commands(&plugins)
     }
@@ -798,10 +818,11 @@ impl Worker {
         deadline: Instant,
         reply: Sender<HookOutcome>,
     ) {
+        let version = self.guards.begin();
         let (plugins, grants) = self.load();
         self.stop_revoked(&plugins);
         let hooked = with_tool_guards(&plugins, &grants);
-        self.guards.set(!hooked.is_empty());
+        self.guards.finish(version, !hooked.is_empty());
         let input = HookInput {
             text: input,
             tool: Some(tool),

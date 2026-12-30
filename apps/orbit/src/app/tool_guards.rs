@@ -127,19 +127,16 @@ fn guard_approved(config_dir: &Path) -> bool {
 impl OrbitApp {
     /// Whether a new tab of Claude Code should report every tool before it runs.
     pub(super) fn wants_tool_guard(&mut self, safe_mode: bool) -> bool {
-        if safe_mode {
+        if safe_mode || !guard_approved(self.storage.config_dir()) {
             return false;
         }
-        let approved = guard_approved(self.storage.config_dir());
-        if approved {
-            // The tab must not open before there is something to answer it.
-            self.start_plugin_host();
+        // The tab must not open before there is something to answer it.
+        match &self.plugin_host {
+            Some(host) if !host.has_tool_guards() => host.refresh(),
+            Some(_) => {}
+            None => self.start_plugin_host(),
         }
-        approved
-            || self
-                .plugin_host
-                .as_ref()
-                .is_some_and(PluginHost::has_tool_guards)
+        self.plugin_host.is_some()
     }
 }
 
@@ -229,7 +226,34 @@ for line in sys.stdin:
         ));
 
         orbit_plugins::store::disable(dir.path(), "dev.g").unwrap();
+        // Disabling takes effect immediately, even while the worker still holds the old state.
+        assert!(!app.wants_tool_guard(false));
         app.plugin_host = None;
+        assert!(!app.wants_tool_guard(false));
+    }
+
+    #[test]
+    fn guard_installed_after_host_starts_is_not_bypassed_by_new_tabs() {
+        let (mut app, sid, dir) = app();
+        // An existing plugins folder starts the worker with zero guards and leaves it idle.
+        std::fs::create_dir_all(dir.path().join("plugins")).unwrap();
+        app.start_plugin_host();
+        assert!(app.plugin_host.is_some());
+        app.prompt_hooks.tools.follow_claude(sid);
+        // Wait for the initial refresh to mark the guard state as known empty.
+        assert_eq!(report(&app, sid, "rm", ToolStage::Use), ToolReply::Pass);
+
+        // Installing a guard afterwards must refresh the existing host before the new tab runs.
+        install_guard(dir.path());
+        assert!(app.wants_tool_guard(false));
+        assert!(matches!(
+            report(&app, sid, "rm", ToolStage::Use),
+            ToolReply::Deny(_)
+        ));
+
+        // A stale grant without a plugins folder does not start a host or register PreToolUse.
+        app.plugin_host = None;
+        std::fs::remove_dir_all(dir.path().join("plugins")).unwrap();
         assert!(!app.wants_tool_guard(false));
     }
 
