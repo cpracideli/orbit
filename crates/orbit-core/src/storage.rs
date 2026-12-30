@@ -88,6 +88,26 @@ impl ActivityConfig {
 }
 
 /// User preferences persisted in `config.toml`.
+/// The `[plugins]` section of the configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginsConfig {
+    /// `false` turns Safe Mode on: no third-party plugin runs.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+impl PluginsConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -309,6 +329,9 @@ pub struct AppConfig {
         deserialize_with = "deserialize_pinned_rail_items"
     )]
     pub pinned: Vec<RailItem>,
+    /// Third-party plugin settings.
+    #[serde(default, skip_serializing_if = "PluginsConfig::is_default")]
+    pub plugins: PluginsConfig,
 }
 
 impl AppConfig {
@@ -689,6 +712,7 @@ impl Default for AppConfig {
             lsp_trusted_folders: Vec::new(),
             api_access: ApiAccess::default(),
             pinned: Vec::new(),
+            plugins: PluginsConfig::default(),
         }
     }
 }
@@ -2117,6 +2141,7 @@ host = "-oProxyCommand=x"
 
         let cfg = AppConfig {
             pinned: Vec::new(),
+            plugins: Default::default(),
             font_family: "Fira Code".to_string(),
             font_size: 16.0,
             theme: ThemeSelection::new("nordic-frost"),
@@ -2253,6 +2278,7 @@ host = "-oProxyCommand=x"
         // Verify clamping and sanitization of extreme/empty/NaN values
         let extreme_low = AppConfig {
             pinned: Vec::new(),
+            plugins: Default::default(),
             font_family: "   ".to_string(),
             font_size: 4.0,
             theme: ThemeSelection::new("   "),
@@ -2955,5 +2981,23 @@ theme = "dark"
             Some(&PathBuf::from("/notes/Work"))
         );
         assert_eq!(back.sanitized().linked_vaults.len(), 1);
+    }
+
+    #[test]
+    fn plugins_config_is_skipped_by_default_and_backward_compatible() {
+        let toml_text = toml::to_string(&AppConfig::default()).unwrap();
+        assert!(!toml_text.contains("[plugins]"));
+        let old: AppConfig = toml::from_str(&toml_text).unwrap();
+        assert!(old.plugins.enabled);
+        let empty: AppConfig = toml::from_str(&format!("{toml_text}\n[plugins]\n")).unwrap();
+        assert!(empty.plugins.enabled);
+
+        let off = AppConfig {
+            plugins: PluginsConfig { enabled: false },
+            ..AppConfig::default()
+        };
+        let text = toml::to_string(&off).unwrap();
+        assert!(text.contains("[plugins]"));
+        assert!(!toml::from_str::<AppConfig>(&text).unwrap().plugins.enabled);
     }
 }

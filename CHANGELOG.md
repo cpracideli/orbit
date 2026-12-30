@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Settings > Plugins: review each plugin's permissions, enable, disable or remove it, install one from a local folder, and turn Safe Mode on or off (`[plugins] enabled`). Also opens from the Command Palette.
 - **Branch menu in the Git area**: right-click a branch in the sidebar, or its label in the history, to act on it.
   - On another branch: check out, pull it into the current one, merge, rebase, rebase interactively, push, rename and delete.
   - On the current branch: fast-forward, pull, push, choose what it tracks and rename.
