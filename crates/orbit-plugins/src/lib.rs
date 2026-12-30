@@ -3,6 +3,7 @@
 //! This crate reads, decides and runs plugin processes; it never draws anything.
 //! Only [`supervisor`] starts a process.
 //!
+//! - [`companion`]: what a native companion shows and the assets it is drawn from.
 //! - [`manifest`]: strict parsing of `plugin.json`, `schemaVersion` 1.
 //! - [`events`]: the statuses and ids a plugin may subscribe to.
 //! - [`grants`]: what the user approved, bound to the exact plugin content.
@@ -14,6 +15,7 @@
 //! - [`rpc`]: the JSON-RPC 2.0 messages exchanged with a plugin process.
 //! - [`supervisor`]: starts, stops and watches the approved plugin processes.
 
+pub mod companion;
 pub mod events;
 pub mod grants;
 pub mod hooks;
@@ -26,6 +28,7 @@ pub mod storage;
 pub mod store;
 pub mod supervisor;
 
+pub use companion::{CompanionReducer, CompanionSnapshot, CompanionState};
 pub use events::{AgentState, EventHub, EventName, PluginEvent};
 pub use grants::{Grant, GrantStatus, GrantStore};
 pub use manifest::{Capability, Manifest, ManifestError};
