@@ -305,7 +305,9 @@ fn bring_commits(
             continue;
         }
         let mut args = identity_args(dir);
-        args.extend(["merge", "--no-edit", "--no-gpg-sign", commit.as_str()]);
+        // A person who set `merge.ff=only` would otherwise never get two steps joined.
+        args.extend(["-c", "merge.ff=true", "merge", "--no-edit"]);
+        args.extend(["--no-gpg-sign", commit.as_str()]);
         let Err(err) = git(dir, &args) else {
             continue;
         };
@@ -742,7 +744,7 @@ pub struct ConvergeRequest<'a> {
 
 /// Why the target branch was not updated.
 enum Refused {
-    /// It has new commits; the join has to be made again.
+    /// It has new commits or is no longer checked out; look at it and join again.
     Moved,
     Blocked {
         reason: String,
@@ -772,7 +774,7 @@ pub fn converge_run_to_branch(
     };
     let has_all = |tip: &str| request.commits.iter().all(|c| is_ancestor(&root, c, tip));
     let converged = |branch: &str, commit: String, files| {
-        clean_converged(&root, request, &commit);
+        clean_run(&root, run_id, request.steps, &commit);
         ConvergenceStatus::Converged {
             branch: branch.to_string(),
             commit,
@@ -923,6 +925,10 @@ fn advance(
         let reason = tr("you have uncommitted changes in files the run also changed").into();
         return Err(blocked(reason, overlap));
     }
+    // Listing the changes can take long, and the merge goes to whatever is checked out by now.
+    if current_branch(root).as_deref() != Some(branch) {
+        return Err(Refused::Moved);
+    }
     let mut cmd = git_command(root);
     // The flags keep the person's merge settings from stashing, squashing or overwriting.
     cmd.args(["-c", "merge.autoStash=false", "merge", "--quiet"])
@@ -1006,39 +1012,43 @@ fn keep_joined(root: &Path, run_id: &str, commit: &str) -> Result<String, String
     git(root, &["update-ref", &reference, commit, &from]).map(|_| name)
 }
 
-/// Remove what a run left behind once `commit`, already in the target, has it all.
-fn clean_converged(root: &Path, request: &ConvergeRequest<'_>, commit: &str) {
-    let gone = |branch: &str| match branch_tip(root, branch) {
-        Some(tip) => is_ancestor(root, &tip, commit),
-        None => true,
+/// Remove what the finished `steps` of a run left behind once the work in `commit` reached the
+/// project. Branches with commits that `commit` does not have stay.
+pub(crate) fn clean_run(cwd: &Path, run_id: &str, steps: &[String], commit: &str) {
+    let Some(root) = toplevel(cwd) else {
+        return;
     };
-    // Commits a person added to the branch of a step afterwards are not in the target.
-    let steps: Vec<String> = request
-        .steps
+    let root = root.as_path();
+    // Commits a person added to the branch of a step afterwards are not in the project.
+    let steps: Vec<String> = steps
         .iter()
         .filter(|step| {
-            let plan = worktree_plan(request.run_id, step, true, root, true);
+            let plan = worktree_plan(run_id, step, true, root, true);
             // A step that changed nothing can still sit on a merge of the ones before it.
             let base = recorded_base(&plan.path);
-            gone(&plan.branch) || (base.is_some() && base == branch_tip(root, &plan.branch))
+            match branch_tip(root, &plan.branch) {
+                Some(tip) => is_ancestor(root, &tip, commit) || base == Some(tip),
+                None => true,
+            }
         })
         .cloned()
         .collect();
-    remove_run(root, request.run_id, &steps);
-    let kept = joined_branch(request.run_id);
-    if gone(&kept) {
-        drop_joined(root, request.run_id);
-    }
+    remove_run(root, run_id, &steps);
+    drop_joined(root, run_id, commit);
 }
 
-/// Remove the branch an earlier attempt kept. Git refuses while it is checked out.
-pub(crate) fn drop_joined(cwd: &Path, run_id: &str) {
-    let _ = git(cwd, &["branch", "-D", &joined_branch(run_id)]);
+/// Remove the branch an earlier attempt kept, unless it has work that `commit` does not, such as
+/// a conflict the person solved there. Git refuses while it is checked out.
+fn drop_joined(root: &Path, run_id: &str, commit: &str) {
+    let kept = joined_branch(run_id);
+    if branch_tip(root, &kept).is_some_and(|tip| is_ancestor(root, &tip, commit)) {
+        let _ = git(root, &["branch", "-D", &kept]);
+    }
 }
 
 /// Remove the worktrees and branches of a run whose result is already in the project. A worktree
 /// with something that was not handed over stays, with its branch.
-pub fn remove_run(cwd: &Path, run_id: &str, steps: &[String]) {
+fn remove_run(cwd: &Path, run_id: &str, steps: &[String]) {
     let Some(root) = toplevel(cwd) else {
         return;
     };

@@ -1612,6 +1612,21 @@ fn parallel_steps_are_joined_in_the_branch() {
 }
 
 #[test]
+fn parallel_steps_are_joined_even_if_the_person_only_allows_fast_forwards() {
+    let lab = Lab::on_feature();
+    lab.git(&["config", "merge.ff", "only"]);
+    let nodes = plan(&[
+        ("1", true, &[]),
+        ("2", true, &[]),
+        ("both", false, &["1", "2"]),
+    ]);
+    let script = format!("[ \"$ORBIT_SUBTASK_ID\" = both ] || {OWN_FILE}");
+    let flow = lab.converge(&nodes, &script);
+    assert_eq!(converged(&flow).2, 2);
+    lab.assert_no_leftovers();
+}
+
+#[test]
 fn chained_steps_reach_the_branch_without_repeated_commits() {
     let lab = Lab::on_feature();
     let nodes = plan(&[
@@ -1698,6 +1713,16 @@ fn steps_that_conflict_leave_the_branch_alone() {
     let own = |id: &str| format!("orbit/{}/{id}", flow.run_id());
     assert_eq!(lab.orbit_branches(), format!("{}\n{}", own("1"), own("2")));
     assert!(flow.summary.as_deref().unwrap().contains(&own("2")));
+
+    // Opened from the history, the run still names the branches that exist.
+    let mut reopened = FlowRunner::new(lab.base.join("other"));
+    reopened.open_record(&flow.to_record().unwrap(), Instant::now());
+    assert_ne!(reopened.run_id(), flow.run_id());
+    let text = reopened.convergence_text().unwrap();
+    assert!(
+        text.contains(&own("1")) && text.contains(&own("2")),
+        "{text}"
+    );
 
     // Merged by hand, the next try only cleans up.
     lab.git(&["merge", "-q", "--no-edit", &own("1")]);
@@ -1800,6 +1825,53 @@ fn a_branch_checked_out_during_the_run_is_not_touched() {
     let log = lab.git(&["log", "--format=%s", "feat/foo"]);
     assert!(!log.contains("other work"), "{log}");
     lab.assert_no_leftovers();
+}
+
+/// Git asks the file monitor for changes while it lists them, so a script in its place acts at
+/// the moment between the first look at the branch and the merge.
+#[cfg(unix)]
+#[test]
+fn leaving_the_branch_while_its_changes_are_listed_never_moves_another_one() {
+    use std::os::unix::fs::PermissionsExt;
+    for detach in [false, true] {
+        let lab = Lab::on_feature();
+        let base = lab.base.display();
+        let script = format!(
+            "{OWN_FILE}; touch {base}/ready; while [ ! -e {base}/go ]; do sleep 0.02; done"
+        );
+        let mut flow = lab.start_with(&plan(&[("1", true, &[])]), &script, converging);
+        wait_for(&mut flow, &lab.base.join("ready"));
+        let leave = if detach {
+            "git update-ref --no-deref HEAD main && git checkout -q --detach"
+        } else {
+            "git symbolic-ref HEAD refs/heads/main"
+        };
+        // Only once, and only in the person's checkout. Failing makes git look by itself.
+        let monitor = lab.base.join("monitor");
+        let text = format!(
+            "#!/bin/sh\nif [ -d .git ] && [ ! -e {base}/left ]; then\ntouch {base}/left\n{leave}\nfi\nexit 1\n"
+        );
+        std::fs::write(&monitor, text).unwrap();
+        std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = lab.tip("main");
+        lab.git(&["config", "core.fsmonitor", monitor.to_str().unwrap()]);
+        lab.write("../go", "");
+        finish(&mut flow);
+        assert!(lab.base.join("left").exists(), "the branch was left");
+        lab.git(&["config", "--unset", "core.fsmonitor"]);
+
+        assert_eq!(lab.tip("main"), start);
+        assert_eq!(lab.git(&["rev-parse", "HEAD"]), start);
+        assert_eq!(lab.git(&["status", "--porcelain"]), "");
+        let step = commit(&flow, "1");
+        if detach {
+            assert_eq!(lab.tip("feat/foo"), start);
+            assert_eq!(lab.tip(stuck(&flow).0.unwrap()), step);
+        } else {
+            assert_eq!(converged(&flow), ("feat/foo", step, 1));
+            assert_eq!(lab.tip("feat/foo"), step);
+        }
+    }
 }
 
 #[test]
@@ -1930,6 +2002,50 @@ fn a_split_request_reaches_a_clean_branch_and_waits_on_a_dirty_one() {
             assert_eq!(converged(&flow).2, 2);
             assert_eq!(lab.read("2.txt"), "2\n");
             assert!(flow.auto_result().is_none(), "nothing left to bring");
+            lab.assert_no_leftovers();
+        }
+    }
+}
+
+#[test]
+fn bringing_the_changes_keeps_the_commits_a_person_added_to_the_branches_of_the_run() {
+    let nodes = plan(&[("1", true, &[]), ("2", false, &["1"])]);
+    for added in [false, true] {
+        let lab = Lab::on_feature();
+        let script = format!(
+            r#"[ "$ORBIT_SUBTASK_ID" = 1 ] || exit 0
+               echo agent > shared.txt; touch {0}/ready
+               while [ ! -e {0}/go ]; do sleep 0.02; done"#,
+            lab.base.display()
+        );
+        let mut flow = lab.start_with(&nodes, &script, |cfg| converging(auto(cfg)));
+        wait_for(&mut flow, &lab.base.join("ready"));
+        lab.write("shared.txt", "person\n");
+        lab.write("../go", "");
+        finish(&mut flow);
+        let kept = stuck(&flow).0.unwrap().to_string();
+        let own = format!("orbit/{}/1", flow.run_id());
+        lab.git(&["restore", "shared.txt"]);
+        if added {
+            lab.git(&["switch", "-q", &kept]);
+            lab.git(&["commit", "-q", "--allow-empty", "-m", "solved"]);
+            lab.git(&["switch", "-q", "feat/foo"]);
+            let step = lab.worktree(&flow, "1");
+            lab.git_in(&step, &["commit", "-q", "--allow-empty", "-m", "more"]);
+        }
+
+        let session = orbit_core::SessionId::new_v4();
+        let result = flow.auto_result().unwrap();
+        let brought = result
+            .bring(&lab.base.join("undo"), session, "Claude", "task")
+            .unwrap();
+        assert_eq!((brought.files, brought.left.len()), (1, 0));
+        assert_eq!(lab.read("shared.txt"), "agent\n");
+        if added {
+            let subject = |branch: &str| lab.git(&["log", "-1", "--format=%s", branch]);
+            assert_eq!(subject(&kept), "solved");
+            assert_eq!(subject(&own), "more");
+        } else {
             lab.assert_no_leftovers();
         }
     }

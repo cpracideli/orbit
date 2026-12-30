@@ -128,7 +128,7 @@ impl AutoResult {
     /// keeps, as one of `session`. Runs git and blocks.
     ///
     /// Once everything is in the project, the worktrees and branches of the finished
-    /// tasks are removed.
+    /// tasks are removed, except those a person added commits to.
     pub fn bring(
         &self,
         undo_dir: &Path,
@@ -158,8 +158,7 @@ impl AutoResult {
         let mut left: Vec<String> = stays.into_iter().map(|f| f.path.clone()).collect();
         left.extend(report.skipped.into_iter().map(|(path, _)| path));
         if left.is_empty() {
-            flow_worktree::remove_run(&self.cwd, &self.run_id, &self.steps);
-            flow_worktree::drop_joined(&self.cwd, &self.run_id);
+            flow_worktree::clean_run(&self.cwd, &self.run_id, &self.steps, &commit);
         }
         Ok(Brought {
             files: report.done + plan.already,

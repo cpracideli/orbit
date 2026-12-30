@@ -2313,11 +2313,13 @@ impl FlowRunner {
 
     fn step_branches(&self) -> String {
         let root = Path::new("r");
+        // A stored run is opened under a new `run_id`, but its branches have the original one.
+        let run_id = self.viewing.as_deref().unwrap_or(&self.run_id);
         let names: Vec<String> = self
             .runs
             .iter()
             .filter(|r| r.outcome.as_ref().is_some_and(|o| o.commit.is_some()))
-            .map(|r| worktree_plan(&self.run_id, &r.id, true, root, true).branch)
+            .map(|r| worktree_plan(run_id, &r.id, true, root, true).branch)
             .collect();
         trf(
             "The work of each step is in its own branch: {branches}.",
