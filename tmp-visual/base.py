@@ -16,7 +16,7 @@ for k in list(os.environ):
     if k.startswith(('CLAUDE', 'CCR_', 'ANTHROPIC')): os.environ.pop(k)
 class App(Orbit):
     n = 0
-    def look(self, name, wait=1.0): time.sleep(wait); self.n += 1; self.shot(f'{self.n:02d}-{name}'); return self
+    def look(self, name, wait=1.0): time.sleep(wait); self.n += 1; self.shot(f'{self.n:02d}-{name}'); print('foto', name, flush=True); return self
     def run(self, id, wait=1.2):
         r = self.cmd(id)
         if 'error' in str(r)[:12]: print('cmd', id, r)

@@ -8,8 +8,8 @@ concurrency: {group: tmp-visual-clonar, cancel-in-progress: true}
 jobs:
   tela:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
-    strategy: {fail-fast: false, matrix: {parte: [a, c], tema: [dark, light], include: [{tema: dark, idioma: pt}, {tema: light, idioma: en}]}}
+    timeout-minutes: 5
+    strategy: {fail-fast: false, matrix: {parte: [c], tema: [dark, light], include: [{tema: dark, idioma: pt}, {tema: light, idioma: en}]}}
     steps:
       - uses: actions/checkout@v5
       - run: read RUN NAME < tmp-visual/RUN; echo "run=$RUN" >> $GITHUB_ENV; echo "name=$NAME" >> $GITHUB_ENV
@@ -21,6 +21,7 @@ jobs:
           echo '127.0.0.1 github.com dev.azure.com' | sudo tee -a /etc/hosts; sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443; sed -i 's/serve(8443/serve(443/' tmp-visual/server.py
           chmod +x exe/*; for f in exe/orbit?*; do [ -f "$f" ] && mv "$f" exe/orbit; done; cd tmp-visual
           export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg TEMA=${{ matrix.tema }} IDIOMA=${{ matrix.idioma }} PARTE=${{ matrix.parte }}
-          timeout -k 3 200 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -u clonar.py > /tmp/run.txt 2>&1 < /dev/null || true; pkill -f "[s]erver.py" || true; pkill -f "[m]ock_api.py" || true; pkill -x orbit || true; cat /tmp/run.txt
+          date; free -m | head -2; (while sleep 10; do date +%T; tail -n 2 /tmp/run.txt; free -m | sed -n 2p; ps -eo pcpu,rss,args --sort=-pcpu | head -5 | cut -c1-120; done) & W=$!
+          timeout -k 3 150 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -u clonar.py > /tmp/run.txt 2>&1 < /dev/null || true; kill $W; pkill -f "[s]erver.py" || true; pkill -f "[m]ock_api.py" || true; pkill -x orbit || true; cat /tmp/run.txt
           cd /tmp/out; tail -20 orbit.log || true; mkdir -p small; mogrify -path small -quality 80 -format jpg *.png
           for f in small/*.jpg; do echo "@@BEGIN $(basename $f)"; base64 -w 3000 $f; echo "@@END"; done
