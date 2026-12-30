@@ -59,16 +59,19 @@ impl HeldPrompt {
     }
 
     /// The prompt with what the plugins changed. The semantic context stays a separate paste
-    /// unless a plugin rewrote it.
+    /// unless a plugin rewrote it or added a tag that would move the split.
     fn with(&self, outcome: &HookOutcome) -> Self {
         let mut message = if outcome.text == self.message() {
             outcome.text.clone()
         } else {
             printable(&outcome.text)
         };
-        let kept_block = match self {
-            Self::Plain(_) => false,
-            Self::Prepared(prepared) => message.ends_with(prepared.parts().1),
+        let block_start = match self {
+            Self::Plain(_) => None,
+            Self::Prepared(prepared) => {
+                let block = prepared.parts().1;
+                (!block.is_empty() && message.ends_with(block)).then(|| message.len() - block.len())
+            }
         };
         for (plugin, text) in &outcome.context {
             let text = printable(text);
@@ -76,11 +79,18 @@ impl HeldPrompt {
                 message.push_str(&format!("\n\n[Context from plugin {plugin}]\n{text}"));
             }
         }
-        match self {
-            Self::Prepared(prepared) if kept_block => Self::Prepared(Prepared {
-                message,
-                report: prepared.report.clone(),
-            }),
+        match (self, block_start) {
+            (Self::Prepared(prepared), Some(start)) => {
+                let next = Prepared {
+                    message,
+                    report: prepared.report.clone(),
+                };
+                if next.parts().0.len() == start {
+                    Self::Prepared(next)
+                } else {
+                    Self::Plain(next.message)
+                }
+            }
             _ => Self::Plain(message),
         }
     }
@@ -151,8 +161,12 @@ impl PromptHooks {
         self.held.contains_key(&session)
     }
 
-    pub(super) fn forget(&mut self, session: SessionId) {
-        self.held.remove(&session);
+    pub(super) fn forget(&mut self, session: SessionId) -> Option<u64> {
+        let queue = self.held.remove(&session)?;
+        queue
+            .front()
+            .filter(|held| held.stage == Stage::Running)
+            .map(|held| held.id)
     }
 
     fn front(&self, session: SessionId) -> Option<&Held> {
@@ -338,6 +352,14 @@ impl OrbitApp {
                 held.stage = Stage::Context;
             }
             self.composer.release(session);
+            if let Some(next) = self
+                .prompt_hooks
+                .held
+                .get(&session)
+                .and_then(|queue| queue.get(1))
+            {
+                self.composer.hold(session, next.prompt.written());
+            }
             return sent;
         }
         Task::batch([sent, self.leave_held(session)])
@@ -380,6 +402,15 @@ impl OrbitApp {
             _ => Task::none(),
         };
         Task::batch([waiting, self.start_held(session)])
+    }
+
+    /// Drops any held prompts of a closed session and cancels an in-flight worker run.
+    pub(super) fn forget_prompt_hooks(&mut self, session: SessionId) {
+        if let Some(id) = self.prompt_hooks.forget(session) {
+            if let Some(host) = &self.plugin_host {
+                host.forget_prompt(id);
+            }
+        }
     }
 
     /// The semantic context of a held prompt was written.
@@ -440,17 +471,20 @@ impl OrbitApp {
 
     fn view_prompt_strip<'a>(&'a self, tab: &'a TerminalTab) -> Option<Element<'a, Message>> {
         let (panes, focused, _) = tab.terminal_parts()?;
-        let (sid, held) = panes
+        let tokens = self.active_tokens;
+        let (sid, held, title, action, dot) = panes
             .get(focused)
             .into_iter()
             .chain(panes.iter().map(|(_, sid)| sid))
-            .find_map(|sid| Some((*sid, self.prompt_hooks.front(*sid)?)))?;
-        let tokens = self.active_tokens;
-        let (title, action, dot) = match &held.stage {
-            Stage::Running => ("Preparing prompt…", "Skip", tokens.accent),
-            Stage::Asking { why, action, .. } => (why.as_str(), *action, tokens.warning),
-            Stage::Waiting | Stage::Context => return None,
-        };
+            .find_map(|sid| {
+                let held = self.prompt_hooks.front(*sid)?;
+                let (title, action, dot) = match &held.stage {
+                    Stage::Running => ("Preparing prompt…", "Skip", tokens.accent),
+                    Stage::Asking { why, action, .. } => (why.as_str(), *action, tokens.warning),
+                    Stage::Waiting | Stage::Context => return None,
+                };
+                Some((*sid, held, title, action, dot))
+            })?;
         let label = |value: String, color| {
             text(value)
                 .size(theme::type_scale::META)
@@ -694,5 +728,127 @@ mod tests {
             held.with(&outcome("only this")),
             HeldPrompt::Plain("only this".into())
         );
+
+        let mut with_note = outcome(&prepared.message);
+        with_note
+            .context
+            .push(("dev.a".into(), "extra note".into()));
+        let HeldPrompt::Prepared(with_note) = held.with(&with_note) else {
+            panic!("plugin context should keep the two-paste split");
+        };
+        assert_eq!(with_note.parts().0, "fix a\n\n");
+        assert!(with_note.parts().1.starts_with(block));
+        assert!(with_note.parts().1.contains("extra note"));
+
+        let mut with_tag = outcome(&prepared.message);
+        with_tag
+            .context
+            .push(("dev.a".into(), "mentions <semantic_context> tag".into()));
+        assert!(matches!(held.with(&with_tag), HeldPrompt::Plain(_)));
+    }
+
+    #[test]
+    fn two_pastes_keeps_the_next_prompt_on_disk_and_in_order() {
+        let (mut app, sid, dir) = app();
+        app.composer = crate::composer::ComposerState::new().with_drafts_dir(dir.path().into());
+        let file = dir.path().join(format!("{sid}.txt"));
+        // Enable bracketed paste mode so Prepared prompts use two pastes.
+        let _ = app.terminals.get_mut(&sid).unwrap().feed(b"\x1b[?2004h");
+        let block = "<semantic_context>\nfn a();\n</semantic_context>";
+        let prepared = Prepared {
+            message: format!("first\n\n{block}"),
+            report: Default::default(),
+        };
+        let _ = app.submit_agent_prompt(
+            sid,
+            AgentPrompt::Prepared(&prepared),
+            PromptSource::Composer,
+        );
+        let _ = app.submit_agent_prompt(sid, "second", PromptSource::Composer);
+        let first = front_id(&app, sid);
+        let _ = app.prompt_hooks_done(first, outcome(&prepared.message));
+
+        // First prompt waits for its context paste; second prompt stays persisted and held behind it.
+        assert_eq!(app.prompt_hooks.front(sid).unwrap().stage, Stage::Context);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "second");
+
+        let _ = app.held_context_sent(sid);
+        let next = app.prompt_hooks.front(sid).unwrap();
+        assert_eq!((next.id, &next.stage), (first + 1, &Stage::Running));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "second");
+    }
+
+    #[test]
+    fn skip_with_an_open_question_asks_and_ignores_late_answer() {
+        let (mut app, sid, _dir) = app();
+        let _ = app.submit_agent_prompt(sid, "go", PromptSource::Composer);
+        let question = b"Proceed?\r\n\xe2\x9d\xaf 1. Yes\r\n  2. No\r\n";
+        let _ = app.terminals.get_mut(&sid).unwrap().feed(question);
+        let id = front_id(&app, sid);
+        let _ = app.update(Message::PromptHooks(Msg::Send(sid, id)));
+        assert!(matches!(
+            app.prompt_hooks.front(sid).unwrap().stage,
+            Stage::Asking {
+                action: "Send",
+                prompt: HeldPrompt::Plain(ref text),
+                ..
+            } if text == "go"
+        ));
+        // Late hook outcome must not overwrite the skipped prompt.
+        let _ = app.prompt_hooks_done(id, outcome("late rewrite"));
+        assert!(matches!(
+            app.prompt_hooks.front(sid).unwrap().stage,
+            Stage::Asking {
+                prompt: HeldPrompt::Plain(ref text),
+                ..
+            } if text == "go"
+        ));
+    }
+
+    #[test]
+    fn cancelling_a_queued_prompt_interrupts_the_queue_and_restores_draft() {
+        let (mut app, sid, _dir) = app();
+        let ws = app.active_workspace;
+        let task_id = app.queue.list.add(ws, "queued prompt", Some(sid)).unwrap();
+        app.queue.list.start(task_id, sid, Utc::now());
+        let _ = app.submit_agent_prompt(sid, "queued prompt", PromptSource::Queue);
+        let id = front_id(&app, sid);
+        let _ = app.update(Message::PromptHooks(Msg::Cancel(sid, id)));
+        assert!(app.queue.list.running_on(sid).is_none());
+        assert_eq!(app.composer.draft(sid), "queued prompt");
+        assert!(!app.prompt_hooks.holds(sid));
+    }
+
+    #[test]
+    fn continue_failure_sends_with_notice_and_new_terminal_draft_asks() {
+        let (mut app, sid, _dir) = app();
+        let _ = app.submit_agent_prompt(sid, "go", PromptSource::ApiLaunch);
+        let id = front_id(&app, sid);
+        let mut out = outcome("go");
+        out.failures.push(orbit_plugins::hooks::HookFailure {
+            plugin: "dev.a".into(),
+            failure: orbit_plugins::hooks::Failure::Timeout,
+        });
+        let _ = app.prompt_hooks_done(id, out);
+        assert_eq!(launched(&app, sid).unwrap(), "\x1b[200~go\x1b[201~\r");
+        assert!(app.block_notice.as_deref().unwrap().contains("dev.a"));
+
+        // Newly typed text in the terminal while hooks run pauses before writing.
+        app.agent_trackers.insert(
+            sid,
+            orbit_core::AgentStateMachine::new(AgentKind::Claude, Utc::now()),
+        );
+        let _ = app.submit_agent_prompt(sid, "next", PromptSource::Composer);
+        app.agent_trackers
+            .get_mut(&sid)
+            .unwrap()
+            .on_pty_write(b"typed", Utc::now());
+        assert!(app.terminal_has_draft(sid));
+        let id = front_id(&app, sid);
+        let _ = app.prompt_hooks_done(id, outcome("next"));
+        assert!(matches!(
+            app.prompt_hooks.front(sid).unwrap().stage,
+            Stage::Asking { action: "Send", .. }
+        ));
     }
 }

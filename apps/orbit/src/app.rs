@@ -20415,7 +20415,7 @@ impl OrbitApp {
             self.host.close(sid);
             self.terminals.remove(&sid);
             self.composer.forget(sid);
-            self.prompt_hooks.forget(sid);
+            self.forget_prompt_hooks(sid);
             self.session_status.remove(&sid);
             self.session_titles.remove(&sid);
             self.pending_ssh_blocks.remove(&sid);
