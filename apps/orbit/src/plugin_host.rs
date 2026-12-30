@@ -7,7 +7,8 @@
 //! A command is delivered as the JSON-RPC 2.0 request `command.run` with the params
 //! `{"command": "<id>"}`. The plugin answers within [`ANSWER_TIMEOUT`] with any result, or with an
 //! error that is shown to the user. A running plugin may send `storage.*` requests, which the
-//! supervisor checks and answers.
+//! supervisor checks and answers, and `events.subscribe` / `events.unsubscribe`. The events it
+//! subscribed to wait in an [`EventHub`] queue until the worker sends them.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -17,10 +18,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver};
-use orbit_plugins::manifest::MAX_STATUS_TEXT;
+use orbit_plugins::manifest::{Capability, MAX_STATUS_TEXT};
 use orbit_plugins::rpc::{Id, Message, RpcError};
 use orbit_plugins::{
-    scan, store, EventKind, GrantStatus, GrantStore, Plugin, StartError, Supervisor,
+    scan, store, EventHub, EventKind, EventName, GrantStatus, GrantStore, Plugin, PluginEvent,
+    StartError, Supervisor,
 };
 use semver::Version;
 use serde_json::json;
@@ -42,6 +44,9 @@ const MAX_STORAGE_QUEUE: usize = 32;
 /// Maximum time spent serving queued storage calls in a single worker tick so
 /// a storage flood cannot starve other plugins, palette refreshes or shutdown.
 const STORAGE_SLICE: Duration = Duration::from_millis(25);
+
+/// Events sent to one plugin per tick, leaving room in its pipe for answers and commands.
+const EVENTS_PER_TICK: usize = 16;
 
 /// One palette entry. The names are already safe to draw.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +124,7 @@ pub struct PluginHost {
     requests: Sender<Request>,
     shutdown: Arc<AtomicBool>,
     done: Receiver<()>,
+    events: Arc<EventHub>,
 }
 
 impl PluginHost {
@@ -136,11 +142,14 @@ impl PluginHost {
         let (finished, done) = std::sync::mpsc::channel();
         let shutdown = Arc::new(AtomicBool::new(false));
         let worker_shutdown = Arc::clone(&shutdown);
+        let events = Arc::new(EventHub::default());
+        let worker_events = Arc::clone(&events);
         // If the thread cannot start, the channels close and no plugin command is listed.
         let _ = std::thread::Builder::new()
             .name("orbit-plugins".into())
             .spawn(move || {
                 let mut worker = Worker::new(config_dir, orbit);
+                worker.events = worker_events;
                 let mut checked = Instant::now();
                 while !worker_shutdown.load(Ordering::SeqCst) {
                     let request = if worker.has_queued_storage() {
@@ -193,6 +202,7 @@ impl PluginHost {
                 requests,
                 shutdown,
                 done,
+                events,
             },
             results,
         )
@@ -201,6 +211,11 @@ impl PluginHost {
     /// Reads the installed plugins again; the list arrives as [`Update::Commands`].
     pub fn refresh(&self) {
         let _ = self.requests.send(Request::Refresh);
+    }
+
+    /// Queues an event for the subscribed plugins. Never waits for them.
+    pub fn publish(&self, event: PluginEvent) {
+        self.events.publish(event);
     }
 
     pub fn run(&self, plugin: String, command: String) {
@@ -251,6 +266,8 @@ struct Worker {
     /// What the UI has, to send only changes.
     shown: Vec<StatusItem>,
     listed: Vec<PluginCommand>,
+    /// Event subscriptions and queues, shared with the UI side.
+    events: Arc<EventHub>,
 }
 
 /// The approved plugins, one version per id (the highest).
@@ -290,6 +307,7 @@ impl Worker {
             texts: HashMap::new(),
             shown: Vec::new(),
             listed: Vec::new(),
+            events: Arc::default(),
         }
     }
 
@@ -448,6 +466,7 @@ impl Worker {
         }
         self.forget_texts(id);
         self.storage_queue.remove(id);
+        self.events.remove(id);
         if self.stopping.insert(id.to_string()) {
             self.supervisor.stop(id);
         }
@@ -578,7 +597,14 @@ impl Worker {
                         });
                     }
                 }
-                // Storage is all a plugin can ask Orbit for.
+                EventKind::Message(Message::Request {
+                    id: asked,
+                    method,
+                    params,
+                }) if method == "events.subscribe" || method == "events.unsubscribe" => {
+                    self.subscription(&id, asked, &method, params);
+                }
+                // Storage and events are all a plugin can ask Orbit for.
                 EventKind::Message(Message::Request { id: asked, .. }) => {
                     let refusal = Message::Response {
                         id: asked,
@@ -598,6 +624,7 @@ impl Worker {
                 EventKind::Stopped => {
                     self.forget_texts(&id);
                     self.storage_queue.remove(&id);
+                    self.events.remove(&id);
                     self.running.remove(&id);
                     self.stopping.remove(&id);
                     let (ready, waiting) = std::mem::take(&mut self.queued)
@@ -609,6 +636,7 @@ impl Worker {
                 EventKind::Crashed { disabled, .. } => {
                     self.forget_texts(&id);
                     self.storage_queue.remove(&id);
+                    self.events.remove(&id);
                     self.running.remove(&id);
                     self.stopping.remove(&id);
                     self.queued.retain(|(plugin, _)| *plugin != id);
@@ -627,6 +655,7 @@ impl Worker {
             }
         }
         self.drain_storage(shutdown);
+        self.deliver_events();
         while let Some(at) = self.pending.iter().position(|p| now >= p.deadline) {
             let late = self.pending.remove(at);
             self.pending.retain(|p| p.plugin != late.plugin);
@@ -637,6 +666,74 @@ impl Worker {
             self.run(&id, &command);
         }
         self.publish_status();
+    }
+
+    /// Answers `events.subscribe` and `events.unsubscribe`.
+    fn subscription(
+        &mut self,
+        plugin: &str,
+        request: Id,
+        method: &str,
+        params: Option<serde_json::Value>,
+    ) {
+        let subscribe = method == "events.subscribe";
+        let asked = params.as_ref().and_then(|p| p.get("events"));
+        let names: Option<Vec<EventName>> = match asked {
+            Some(list) => serde_json::from_value(list.clone()).ok(),
+            // Unsubscribing without a list removes everything.
+            None if !subscribe => Some(vec![EventName::AgentStatus, EventName::TerminalClosed]),
+            None => None,
+        };
+        let refuse = |code, message: &str| {
+            Err(RpcError {
+                code,
+                message: message.into(),
+                data: None,
+            })
+        };
+        let result = if !self
+            .supervisor
+            .allows(&self.config_dir, plugin, Capability::EventsRead)
+        {
+            self.events.remove(plugin);
+            refuse(-32001, "not allowed")
+        } else if let Some(names) = names.filter(|n| !subscribe || !n.is_empty()) {
+            let left = if subscribe {
+                self.events.subscribe(plugin, &names)
+            } else {
+                self.events.unsubscribe(plugin, &names)
+            };
+            Ok(json!({ "events": left }))
+        } else {
+            refuse(-32602, "invalid params")
+        };
+        let response = Message::Response {
+            id: request,
+            result,
+        };
+        let _ = self.supervisor.send(plugin, &response);
+    }
+
+    /// Sends the queued events. A plugin that lost the right to them is unsubscribed.
+    fn deliver_events(&mut self) {
+        for id in self.events.waiting() {
+            if !self
+                .supervisor
+                .allows(&self.config_dir, &id, Capability::EventsRead)
+            {
+                self.events.remove(&id);
+                continue;
+            }
+            for _ in 0..EVENTS_PER_TICK {
+                let Some(delivery) = self.events.take(&id) else {
+                    break;
+                };
+                if self.supervisor.send(&id, &delivery.message()).is_err() {
+                    self.events.put_back(&id, delivery);
+                    break;
+                }
+            }
+        }
     }
 
     /// Serves queued `storage.*` calls round-robin across plugins within [`STORAGE_SLICE`].
@@ -788,6 +885,63 @@ for line in sys.stdin:
             assert!(listed(&mut worker).is_empty());
             assert!(!config.path().join("ran.txt").exists());
         }
+    }
+
+    /// Subscribes on `command.run` and writes what it receives to `events.txt`.
+    const SUBSCRIBE: &str = "
+import json, os, sys
+out = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'events.txt')
+def send(m):
+    print(json.dumps(dict(m, jsonrpc='2.0')), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('method') == 'command.run':
+        send({'id': 's', 'method': 'events.subscribe', 'params': {'events': ['terminal.closed']}})
+        send({'id': m['id'], 'result': None})
+    else:
+        with open(out, 'a') as f:
+            f.write(line)
+";
+
+    fn received(config: &Path, worker: &mut Worker, text: &str) -> String {
+        let path = config.join("events.txt");
+        wait(worker, |_| {
+            fs::read_to_string(&path).is_ok_and(|got| got.contains(text))
+        });
+        fs::read_to_string(path).unwrap()
+    }
+
+    fn closed() -> PluginEvent {
+        PluginEvent::TerminalClosed {
+            terminal: "t1".into(),
+        }
+    }
+
+    #[test]
+    fn a_subscribed_plugin_receives_events_until_it_is_revoked() {
+        let (config, mut worker) = install_with(
+            SUBSCRIBE,
+            &["process:unsandboxed", "commands", "events:read"],
+        );
+        worker.run(ID, "a.go");
+        received(config.path(), &mut worker, "\"result\"");
+        worker.events.publish(closed());
+        let got = received(config.path(), &mut worker, "events.event");
+        assert!(got.contains("\"terminal\":\"t1\""), "{got}");
+
+        store::disable(config.path(), ID).unwrap();
+        worker.events.publish(closed());
+        worker.tick(Instant::now());
+        assert!(!worker.events.has_subscribers());
+    }
+
+    #[test]
+    fn events_need_the_capability() {
+        let (config, mut worker) = install(SUBSCRIBE);
+        worker.run(ID, "a.go");
+        let got = received(config.path(), &mut worker, "-32001");
+        assert!(!got.contains("\"result\""), "{got}");
+        assert!(!worker.events.has_subscribers());
     }
 
     #[test]

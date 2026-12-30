@@ -56,7 +56,7 @@ Plugin processes communicate with Orbit over stdin and stdout using newline-deli
 - **Logging**: write diagnostic logs to `stderr` (Orbit keeps the last 64 KiB). Never write non-JSON-RPC output to `stdout`.
 - **Environment**: Orbit clears the environment before spawning and passes only a small platform allowlist (`PATH` with absolute entries only, `HOME`, `TMPDIR`, `TZ`, `LANG`, `LC_ALL`, `LC_CTYPE` on Unix; system/user basics on Windows). Orbit secrets, vault values, and `ORBIT_*` variables are never passed.
 - **Lifecycle**: processes start lazily on first command execution (from the palette or a status bar item) and stay running to handle subsequent commands. Orbit closes `stdin` to request shutdown, then kills the entire process tree (process group on Unix, Job Object on Windows) after a 2-second grace period or immediately when Orbit exits. Three crashes within 5 minutes disable the plugin for the rest of the Orbit session.
-- **Plugin-to-Orbit requests**: the only host methods are [`storage.*`](#storage); any other request receives `-32601` (`method not found`).
+- **Plugin-to-Orbit requests**: the only host methods are [`storage.*`](#storage) and [`events.subscribe` / `events.unsubscribe`](#events); any other request receives `-32601` (`method not found`).
 
 ## Storage
 
@@ -86,6 +86,32 @@ Errors: `-32602` invalid params, `-32601` unknown method, `-32001` not allowed, 
 Approvals are read again for every request, so disabling or removing a plugin takes effect on its next call. Nothing is answered in Safe Mode or while a process is being stopped, and requests still unread when a process exits are dropped, so wait for the response before exiting. Writes are atomic and serialized across threads and Orbit processes.
 
 `orbit plugin remove` keeps the data by default, so that reinstalling does not lose it; any plugin installed later with the same `id` and the `storage` capability can read it, and `install` says so. Use `--delete-data` to delete it, also after the plugin was already removed.
+
+## Events
+
+With the `events:read` capability a running process can be told when an agent changes status or a terminal closes. Events carry only statuses and ids, never terminal output, prompts, commands, titles or paths.
+
+Send a JSON-RPC **request** (with an `id`); notifications are ignored.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `events.subscribe` | `{"events": ["agent.status", "terminal.closed"]}` (at least one) | `{"events": [...]}`, everything now subscribed |
+| `events.unsubscribe` | `{"events": [...]}`, or `{}` or none for all | `{"events": [...]}`, what is left |
+
+Each event is a notification named `events.event`:
+
+```json
+{"jsonrpc":"2.0","method":"events.event","params":{"event":"agent.status","terminal":"ab12cd34","status":"waiting_input","dropped":0}}
+{"jsonrpc":"2.0","method":"events.event","params":{"event":"terminal.closed","terminal":"ab12cd34","dropped":0}}
+```
+
+`status` is `idle`, `running`, `waiting_input` or `exited`. `terminal` is the same short id the local API uses.
+
+- Subscriptions last as long as the process. A subscription does not start a plugin and no past or current state is replayed: you receive the changes that happen afterwards.
+- Orbit never waits for a plugin. Each plugin has a queue of 64 events; when it is full the **oldest** event is dropped. `dropped` says how many were lost before the event that carries it.
+- Delivery is best effort and may take about 100 ms.
+- Errors: `-32602` invalid params or unknown event name, `-32001` not allowed.
+- Approvals are read again before events are sent, so disabling or removing a plugin stops them at once. Changed files are noticed within 5 seconds and stop the process. Safe Mode runs no plugin.
 
 ## Status bar items (`contributes.statusBar`)
 
