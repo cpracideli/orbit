@@ -2532,6 +2532,7 @@ impl OrbitApp {
         };
         app.git.activity = app.activity.handle();
         app.git_view.activity = app.activity.handle();
+        app.race_panel.activity = app.activity.handle();
         app.orchestrator.activity = app.activity.handle();
         let projects: Vec<WorkspaceId> = app.workspaces.iter().map(|w| w.id).collect();
         app.queue.list =
@@ -3620,6 +3621,8 @@ impl OrbitApp {
                         );
                     }
                 }
+                // A Flow may have started the plugin worker.
+                return self.listen_to_plugins();
             }
             Message::OrchestratorSelect(id) => {
                 self.orchestrator.selected = Some(id);
@@ -17868,14 +17871,7 @@ impl OrbitApp {
                 let activity = self.activity.handle();
                 // The first query may read the file.
                 self.run_remote_background(device_id, move || {
-                    let today = chrono::Local::now().date_naive();
-                    activity
-                        .snapshot()
-                        .map(|store| {
-                            orbit_core::remote::activity_metrics_message(
-                                &store, project, &metric, days, today,
-                            )
-                        })
+                    orbit_host::activity::metrics_reply(&activity, project, &metric, days)
                         .into_iter()
                         .collect()
                 })
@@ -23067,6 +23063,7 @@ impl OrbitApp {
             }
             cfg.worktree_setup = self.worktree_setup_for(&cfg.cwd);
             cfg.semantic = self.semantic_setup();
+            cfg = cfg.with_flow_hooks(self.flow_hooks(tool_guards::plugins_off()));
             if let Some(run) = remote {
                 run.lock_down(&mut cfg);
             }

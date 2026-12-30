@@ -21,8 +21,9 @@ use crate::i18n::tr;
 const FIELD: u8 = 0x1f;
 /// Authors drawn with a line and a color of their own; the others are summed up in one.
 pub const MAX_SERIES: usize = 8;
-/// Longest period, in days, shown day by day instead of month by month.
-const MAX_DAILY_DAYS: i64 = 93;
+/// Longest periods, in days, shown day by day and week by week. Past them it goes by month.
+const MAX_DAILY_DAYS: i64 = 31;
+const MAX_WEEKLY_DAYS: i64 = 93;
 
 /// Which commits count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -66,6 +67,8 @@ pub struct StatsLog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bucket {
     Day,
+    /// Sunday to Saturday.
+    Week,
     Month,
 }
 
@@ -120,6 +123,11 @@ fn date_of(day: i32) -> Option<NaiveDate> {
     NaiveDate::from_num_days_from_ce_opt(day.checked_add(EPOCH_CE)?)
 }
 
+/// Day of the week, Sunday first. 1970-01-01 was a Thursday.
+fn weekday(day: i32) -> usize {
+    (day + 4).rem_euclid(7) as usize
+}
+
 fn first_of_month(date: NaiveDate) -> NaiveDate {
     date.with_day(1).unwrap_or(date)
 }
@@ -168,8 +176,7 @@ impl StatsLog {
         let mut hours = [0u32; 24];
         for e in entries {
             commits[e.author as usize] += 1;
-            // 1970-01-01 was a Thursday.
-            weekdays[(e.day + 4).rem_euclid(7) as usize] += 1;
+            weekdays[weekday(e.day)] += 1;
             hours[usize::from(e.hour.min(23))] += 1;
         }
         let mut authors: Vec<AuthorCount> = commits
@@ -184,13 +191,22 @@ impl StatsLog {
         // Ties keep the order of the whole history.
         authors.sort_by_key(|a| std::cmp::Reverse(a.commits));
 
-        let bucket = if (to - from).num_days() < MAX_DAILY_DAYS {
-            Bucket::Day
-        } else {
-            Bucket::Month
+        let bucket = match (to - from).num_days() + 1 {
+            ..=MAX_DAILY_DAYS => Bucket::Day,
+            ..=MAX_WEEKLY_DAYS => Bucket::Week,
+            _ => Bucket::Month,
+        };
+        // The first week is the one `from` falls in, whatever its weekday.
+        let first_day = match bucket {
+            Bucket::Week => day_of(from) - weekday(day_of(from)) as i32,
+            Bucket::Day | Bucket::Month => day_of(from),
         };
         let buckets: Vec<NaiveDate> = match bucket {
             Bucket::Day => from.iter_days().take_while(|d| *d <= to).collect(),
+            Bucket::Week => (first_day..=day_of(to))
+                .step_by(7)
+                .filter_map(date_of)
+                .collect(),
             Bucket::Month => {
                 let first = first_of_month(from);
                 (0..=(month_index(to) - month_index(from)).max(0) as u32)
@@ -225,7 +241,6 @@ impl StatsLog {
         for (line, a) in top.iter().enumerate() {
             line_of[a.author] = line;
         }
-        let first_day = day_of(from);
         let first_month = month_index(from);
         // Commits are in day order, so the bucket is only looked up when the day changes.
         let mut current: Option<(i32, usize)> = None;
@@ -235,6 +250,7 @@ impl StatsLog {
                 _ => {
                     let slot = match bucket {
                         Bucket::Day => (e.day - first_day) as usize,
+                        Bucket::Week => ((e.day - first_day) / 7) as usize,
                         Bucket::Month => date_of(e.day)
                             .map_or(0, |d| (month_index(d) - first_month).max(0) as usize),
                     };
@@ -683,12 +699,37 @@ mod tests {
         let s = log.summary(date(2026, 2, 27), date(2026, 3, 2));
         assert_eq!(s.bucket, Bucket::Day);
         assert_eq!(s.series[0].counts, [0, 1, 1, 0]);
+        assert_eq!(
+            log.summary(date(2026, 3, 1), date(2026, 3, 31)).bucket,
+            Bucket::Day
+        );
         let one = log.summary(date(2026, 3, 1), date(2026, 3, 1));
         assert_eq!((one.total, one.buckets.len()), (1, 1));
         let none = log.summary(date(2020, 1, 1), date(2020, 1, 5));
         assert_eq!((none.total, none.series.len()), (0, 0));
         assert!(!log.has_commits(date(2020, 1, 1), date(2020, 1, 5)));
         assert!(log.has_commits(date(2026, 3, 1), date(2026, 3, 1)));
+    }
+
+    #[test]
+    fn a_few_months_go_week_by_week() {
+        let log = log(&[
+            // Saturday, and the Sunday that opens the next week.
+            ("Ana Silva", "a@x.dev", &at(date(2026, 10, 3), 8, 0)),
+            ("Ana Silva", "a@x.dev", &at(date(2026, 10, 4), 8, 0)),
+            ("Ana Silva", "a@x.dev", &at(date(2026, 12, 30), 8, 0)),
+        ]);
+        // From a Thursday to a Wednesday.
+        let s = log.summary(date(2026, 10, 1), date(2026, 12, 30));
+        assert_eq!(s.bucket, Bucket::Week);
+        assert_eq!(s.buckets[..2], [date(2026, 9, 27), date(2026, 10, 4)]);
+        assert_eq!(s.buckets.last(), Some(&date(2026, 12, 27)));
+        let counts = &s.series[0].counts;
+        assert_eq!((counts.len(), counts[0], counts[1]), (14, 1, 1));
+        assert_eq!(counts.last(), Some(&1));
+        assert_eq!(counts.iter().sum::<u32>(), 3);
+        let longer = log.summary(date(2026, 9, 1), date(2026, 12, 30));
+        assert_eq!(longer.bucket, Bucket::Month);
     }
 
     #[test]

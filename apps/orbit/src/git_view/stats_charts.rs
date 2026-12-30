@@ -9,7 +9,7 @@ use iced::widget::canvas::{self, path, Frame, Geometry, LineCap, LineJoin, Path,
 use iced::{alignment, mouse, Color, Pixels, Point, Radians, Rectangle, Renderer, Size, Theme};
 use orbit_core::git_stats::MAX_SERIES;
 
-use crate::activity_charts::{format_grouped, label_step, nice_ceil, BarLayout};
+use crate::activity_charts::{format_grouped, label_step, BarLayout};
 use crate::i18n::{self, tr, Language};
 use crate::theme::{type_scale, with_alpha, ThemeTokens};
 
@@ -103,6 +103,23 @@ pub struct LinesCanvas<'a, Message> {
     pub on_hover: fn(Option<usize>) -> Message,
 }
 
+/// Top of the axis: the first round number that covers `max`, close to it so that small counts
+/// fill the chart. Always even, for the line in the middle to be a whole number too.
+fn axis_top(max: u64) -> u64 {
+    let mut power = 1;
+    loop {
+        for step in [2, 4, 6, 8] {
+            if step * power >= max {
+                return step * power;
+            }
+        }
+        if 10 * power >= max {
+            return 10 * power;
+        }
+        power *= 10;
+    }
+}
+
 /// Slope at each point of a curve that never goes past the values it joins: between two months
 /// without commits it stays at zero, and a peak is never higher than the count (Fritsch and
 /// Carlson). `ys` are equally spaced and the slopes are per step.
@@ -129,7 +146,7 @@ impl<Message> LinesCanvas<'_, Message> {
     }
 
     fn top(&self) -> u64 {
-        nice_ceil(
+        axis_top(
             self.lines
                 .iter()
                 .flat_map(|l| l.counts)
@@ -222,7 +239,8 @@ impl<Message> LinesCanvas<'_, Message> {
             .max()
             .unwrap_or(0) as f32
             * 5.6;
-        let step = label_step(layout.slot, widest + 12.0);
+        // The last label is pushed left when it does not fit under its point, so it gets that room.
+        let step = label_step(layout.slot, widest * 1.5 + 8.0);
         for (index, (label, _)) in self.labels.iter().enumerate() {
             if !(self.points() - 1 - index).is_multiple_of(step) {
                 continue;
@@ -585,6 +603,23 @@ mod tests {
         }
         assert_eq!(monotone_slopes(&[]), Vec::<f32>::new());
         assert_eq!(monotone_slopes(&[5.0]), [0.0]);
+    }
+
+    #[test]
+    fn the_axis_stays_close_to_the_highest_count() {
+        for (max, top) in [
+            (0, 2),
+            (2, 2),
+            (3, 4),
+            (9, 10),
+            (10, 10),
+            (11, 20),
+            (36, 40),
+        ] {
+            assert_eq!(axis_top(max), top, "{max}");
+        }
+        assert_eq!(axis_top(627), 800);
+        assert_eq!(axis_top(u64::from(u32::MAX)), 6_000_000_000);
     }
 
     #[test]

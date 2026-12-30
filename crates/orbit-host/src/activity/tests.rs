@@ -1,5 +1,7 @@
 use chrono::Days;
 use orbit_core::activity_metrics::DayStats;
+use orbit_core::agent_race::Races;
+use orbit_core::AgentKind;
 
 use super::capture::parse_numstat;
 use super::*;
@@ -488,4 +490,69 @@ fn a_flow_rerun_replaces_its_node_and_usage_adds_up() {
     let stats = on(&store, today());
     assert_eq!((stats.commits, stats.added, stats.files), (1, 5, 1));
     assert_eq!(store.days().values().map(|s| s.tokens).sum::<u64>(), 20);
+}
+
+fn carry(lab: &Lab, path: &str, added: usize) -> ActivityFact {
+    ActivityFact::Carry {
+        root: lab.repo.clone(),
+        files: vec![orbit_core::request_undo::FileChange {
+            path: path.to_string(),
+            added,
+            removed: 0,
+            binary: false,
+            too_large: false,
+        }],
+    }
+}
+
+#[test]
+fn carried_files_count_nothing_and_their_commit_adds_no_lines() {
+    let lab = Lab::new();
+    lab.write("a.txt", "a\n");
+    lab.commit();
+    let recorder = lab.recorder();
+    lab.write("brought.txt", lines(4));
+    recorder.record(carry(&lab, "brought.txt", 4));
+    let store = recorder.snapshot().unwrap();
+    assert!(store.days().is_empty(), "a carry adds nothing by itself");
+
+    // Only `brought.txt` was carried: the other file of the commit still counts.
+    lab.write("own.txt", lines(2));
+    let oid = lab.commit();
+    recorder.record(lab.fact(oid, None));
+    let stats = on(&recorder.snapshot().unwrap(), today());
+    assert_eq!((stats.commits, stats.added, stats.files), (1, 2, 2));
+}
+
+#[test]
+fn a_partial_bring_then_commit_counts_each_line_once() {
+    let lab = Lab::new();
+    lab.write("a.txt", "a\n");
+    lab.write("clash.txt", "one\n");
+    lab.commit();
+    let races = Races::new(&lab.dir.join("races"));
+    let agents = [AgentKind::Claude, AgentKind::Claude];
+    let (race, _) = races.create(&lab.repo, &agents, "task", "").unwrap();
+    let runner = &race.runners[0];
+    std::fs::write(runner.start_dir.join("new.txt"), lines(3)).unwrap();
+    std::fs::write(runner.start_dir.join("clash.txt"), "theirs\n").unwrap();
+    // The person changed the same line: that file is not brought.
+    lab.write("clash.txt", "mine\n");
+
+    let plan = races.plan(race.id, runner.id).unwrap();
+    let report = races.bring(race.id, runner.id, &plan).unwrap();
+    let files = races.carried(&race, &report).unwrap();
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["new.txt"]);
+
+    let recorder = lab.recorder();
+    recorder.record(ActivityFact::Carry {
+        root: race.root.clone(),
+        files,
+    });
+    let oid = lab.commit();
+    recorder.record(lab.fact(oid, None));
+    let stats = on(&recorder.snapshot().unwrap(), today());
+    // `new.txt` was counted in the runner; only the person's `clash.txt` line is new here.
+    assert_eq!((stats.commits, stats.added, stats.removed), (1, 1, 1));
 }

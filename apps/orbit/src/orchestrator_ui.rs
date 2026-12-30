@@ -1493,6 +1493,7 @@ mod tests {
             skip_permissions: false,
             limits: Default::default(),
             semantic: None,
+            flow_hooks: None,
         }
     }
 

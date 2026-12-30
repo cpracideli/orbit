@@ -24,6 +24,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Nenhum commit", "No commits"),
     ("Outros ({n})", "Others ({n})"),
     ("Commits por mês", "Commits per month"),
+    ("Commits por semana", "Commits per week"),
+    ("Semana de {date}", "Week of {date}"),
     ("Commits por dia", "Commits per day"),
     ("Quem contribuiu", "Contributors"),
     ("Parte de cada um", "Share of each one"),
