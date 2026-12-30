@@ -1213,6 +1213,18 @@ impl UndoRepo {
         Ok(files)
     }
 
+    /// The files one record changed: for an undo or a carry, only what was really written.
+    pub fn record_changes(&self, record: Uuid) -> Result<Vec<FileChange>> {
+        let lock = lock_for(&self.dir);
+        let _held = hold(&lock);
+        let all = self.load();
+        let found = all.records.iter().find(|r| r.id == record);
+        match found.and_then(|r| Some((&r.before, r.after.as_ref()?))) {
+            Some((before, after)) => self.compare(before, after),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// A diferença de um arquivo entre duas fotos.
     pub fn file_diff(&self, from: &Snapshot, to: &Snapshot, path: &str) -> Result<FileDiff> {
         let file = PlanFile {

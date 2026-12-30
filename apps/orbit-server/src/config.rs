@@ -1,5 +1,6 @@
 //! `orbit-server` configuration (`config.toml`) and resolution of the state/runtime directories.
 
+use orbit_core::storage::ActivityConfig;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,9 @@ pub struct ServerConfig {
     pub default_shell: Option<String>,
     /// Global Obsidian vaults exposed in the Notes tab.
     pub vaults: Vec<PathBuf>,
+    /// `[activity] enabled = false` records no activity and turns the insights off.
+    #[serde(default)]
+    pub activity: ActivityConfig,
     /// The request queue carries on by itself after the server restarts. Turned off, it comes back
     /// paused. What the person paused, or what stopped halfway, waits for them either way.
     pub resume_queue_after_restart: bool,
@@ -58,6 +62,7 @@ impl Default for ServerConfig {
             max_sessions: None,
             default_shell: None,
             vaults: Vec::new(),
+            activity: Default::default(),
             resume_queue_after_restart: false,
             workspaces: Vec::new(),
         }
@@ -704,12 +709,14 @@ path = "/srv/projects/orbit"
     #[test]
     fn rejects_non_https_remote_relay_url() {
         let cfg = ServerConfig {
+            activity: Default::default(),
             relay_url: "http://relay.example.com".into(),
             ..Default::default()
         };
         assert!(cfg.validate().is_err());
 
         let local = ServerConfig {
+            activity: Default::default(),
             relay_url: "http://127.0.0.1:8787".into(),
             ..Default::default()
         };

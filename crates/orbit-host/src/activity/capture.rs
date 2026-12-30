@@ -210,6 +210,7 @@ impl Worker {
                 }
                 changed
             }
+            ActivityFact::Carry { root, files } => self.carry(&root, files, day, today),
             ActivityFact::EditorSave {
                 path,
                 folder,
@@ -398,22 +399,34 @@ impl Worker {
         if changes.is_empty() {
             return false;
         }
-        let mut files: Vec<CommittedFile> = changes
-            .into_iter()
-            .map(|change| CommittedFile {
-                added: change.added as u64,
-                removed: change.removed as u64,
-                binary: change.binary,
-                path: change.path,
-                ..CommittedFile::default()
-            })
-            .collect();
-        mark_generated(&project.root, &mut files);
+        let files = changed_files(&project, changes);
         let entry = self.entry(&project, day);
         let id = format!("agent:{session}:{day}:{}", self.writer);
         let worktree = worktree_key(&project.root);
         self.store
             .record_edit(&id, entry, Some(&worktree), &files, today)
+    }
+
+    fn carry(
+        &mut self,
+        root: &Path,
+        changes: Vec<FileChange>,
+        day: NaiveDate,
+        today: NaiveDate,
+    ) -> bool {
+        let Some(project) = repository(root) else {
+            return false;
+        };
+        if changes.is_empty() || !self.store.accepts(day, today) {
+            return false;
+        }
+        let worktree = worktree_key(&project.root);
+        for file in changed_files(&project, changes) {
+            let key = PathKey::new(&file.path);
+            self.store
+                .grant_credit(&worktree, key, file.added, file.removed, day);
+        }
+        true
     }
 
     fn edit(
@@ -703,4 +716,20 @@ fn diff_texts(before: &str, after: &str) -> Option<CommittedFile> {
         binary: added == "-",
         ..CommittedFile::default()
     })
+}
+
+/// The files of a snapshot comparison, ready to be counted or credited.
+fn changed_files(project: &Project, changes: Vec<FileChange>) -> Vec<CommittedFile> {
+    let mut files: Vec<CommittedFile> = changes
+        .into_iter()
+        .map(|change| CommittedFile {
+            added: change.added as u64,
+            removed: change.removed as u64,
+            binary: change.binary,
+            path: change.path,
+            ..CommittedFile::default()
+        })
+        .collect();
+    mark_generated(&project.root, &mut files);
+    files
 }
