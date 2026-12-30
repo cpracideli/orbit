@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Activity Insights on Orbit Server**: a server now records the commits made from the phone and the agent turns of its tabs, and answers the Activity screen of the web app. Set `enabled = false` under `[activity]` in its `config.toml` to turn it off. See [docs/SERVER.md](docs/SERVER.md#activity-record).
 - **Reduce motion** (*Settings > Appearance*): dialogs, menus and highlights appear in place, without sliding.
 - **Plugin tool guard**: approved plugins with the `ai:tool_guard` capability see each tool before Claude Code runs it. They can deny it or make the user decide, whatever the autonomy level, and can never allow it. A guard that fails, is late or keeps crashing makes Orbit ask. See [docs/PLUGINS.md](docs/PLUGINS.md#tool-guard).
 
@@ -25,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every tab has the icon of what it holds, and secondary buttons in the lists appear under the pointer without moving the row.
 - Interface text is sharper at small sizes, and numbers have a fixed width, so times, costs and counts line up.
 - The **Notes** icon now shows in the left rail whenever an Obsidian vault is configured or linked to the active project, without having to pin it. Turning the Notes panel off still hides it.
+
+### Fixed
+
+- Activity Insights: lines brought from a race result into the project are no longer counted a second time when you commit them.
 
 ## [0.120.0] - 2026-12-30
 

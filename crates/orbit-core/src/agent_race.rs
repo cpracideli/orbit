@@ -397,6 +397,18 @@ impl Races {
         Ok(report)
     }
 
+    /// The files a [`Races::bring`] really wrote in the project, with their line counts.
+    /// Skipped and conflicting files are left out.
+    pub fn carried(&self, race: &Race, report: &request_undo::Report) -> Result<Vec<FileChange>> {
+        let Some(record) = report.record else {
+            return Ok(Vec::new());
+        };
+        let skipped: BTreeSet<&str> = report.skipped.iter().map(|(p, _)| p.as_str()).collect();
+        let mut files = self.snapshots(&race.root)?.record_changes(record)?;
+        files.retain(|file| !skipped.contains(file.path.as_str()));
+        Ok(files)
+    }
+
     /// Apaga a worktree de um agente, já com a aba dele fechada. Os arquivos ficam guardados
     /// antes, e sem isso nada é apagado.
     pub fn drop_runner(&self, id: Uuid, runner: Uuid) -> Result<Dropped> {
