@@ -28,9 +28,49 @@ pub struct CustomAgent {
     /// O comando abre o Claude Code (ex.: `claude-personal`): recebe os padrões do Claude.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub claude: bool,
+    /// CLI whose headless command line this command accepts, for a wrapper whose name does not
+    /// tell. Only set by hand in `config.toml` (`protocol = "codex"`); unknown ids read as none.
+    #[serde(
+        default,
+        deserialize_with = "crate::agent::deserialize_optional_agent_kind",
+        serialize_with = "serialize_protocol",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub protocol: Option<AgentKind>,
+}
+
+/// Writes the id that [`AgentKind::from_id`] reads back.
+fn serialize_protocol<S: serde::Serializer>(
+    kind: &Option<AgentKind>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    kind.map(AgentKind::id).serialize(serializer)
+}
+
+/// Agent CLI that a program is named after: `codex`, `/opt/codex-work`, `qwen_eu.cmd`.
+fn kind_from_program(program: &str) -> Option<AgentKind> {
+    let name = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    let stem = [".exe", ".cmd", ".ps1", ".bat"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .unwrap_or(&name);
+    AgentKind::ALL.iter().copied().find(|kind| {
+        stem.strip_prefix(kind.binary())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '_']))
+    })
 }
 
 impl CustomAgent {
+    /// CLI whose headless command line this agent accepts, which is what Flow needs to run it.
+    /// `None` when neither the settings nor the program name tell.
+    pub fn headless_kind(&self) -> Option<AgentKind> {
+        if self.claude {
+            return Some(AgentKind::Claude);
+        }
+        self.protocol
+            .or_else(|| kind_from_program(&self.program_and_args()?.0))
+    }
+
     /// Programa e argumentos; `None` para um comando vazio ou com aspas abertas.
     pub fn program_and_args(&self) -> Option<(String, Vec<String>)> {
         let mut parts = split_command(&self.command)?;
@@ -212,6 +252,7 @@ pub fn validate_new(
             name: name.to_string(),
             command: command.to_string(),
             claude: AgentKind::from_command_line(&words[0]) == Some(AgentKind::Claude),
+            protocol: None,
         }),
     }
 }
@@ -223,6 +264,7 @@ pub fn sanitize(list: Vec<CustomAgent>) -> Vec<CustomAgent> {
         if let Ok(valid) = validate_new(&agent.name, &agent.command, &out) {
             out.push(CustomAgent {
                 claude: agent.claude,
+                protocol: agent.protocol,
                 ..valid
             });
         }
@@ -240,7 +282,48 @@ mod tests {
             name: name.to_string(),
             command: command.to_string(),
             claude: false,
+            protocol: None,
         }
+    }
+
+    #[test]
+    fn headless_kind_comes_from_the_settings_or_the_program_name() {
+        let kind = |command: &str| agent("Own", command).headless_kind();
+        assert_eq!(kind("codex --profile work"), Some(AgentKind::Codex));
+        assert_eq!(kind("/opt/bin/claude-personal"), Some(AgentKind::Claude));
+        assert_eq!(
+            kind(r#""C:\My Tools\qwen_eu.CMD" -x"#),
+            Some(AgentKind::Qwen)
+        );
+        assert_eq!(kind("agy-work"), Some(AgentKind::Agy));
+        assert_eq!(kind("codexter"), None);
+        assert_eq!(kind("wrapper --profile claude"), None);
+
+        let mut own = agent("Own", "wrapper");
+        own.protocol = Some(AgentKind::Codex);
+        assert_eq!(own.headless_kind(), Some(AgentKind::Codex));
+        // The Claude Code toggle wins.
+        own.claude = true;
+        assert_eq!(own.headless_kind(), Some(AgentKind::Claude));
+    }
+
+    #[test]
+    fn protocol_round_trips_and_is_optional() {
+        let read = |extra: &str| -> CustomAgent {
+            toml::from_str(&format!(
+                "id = \"w\"\nname = \"W\"\ncommand = \"w\"\n{extra}"
+            ))
+            .unwrap()
+        };
+        let old = read("");
+        assert_eq!(old.protocol, None);
+        assert!(!toml::to_string(&old).unwrap().contains("protocol"));
+        assert_eq!(read("protocol = \"nope\"").protocol, None);
+        let own = read("protocol = \"codex\"");
+        let text = toml::to_string(&own).unwrap();
+        assert!(text.contains("protocol = \"codex\""), "{text}");
+        assert_eq!(toml::from_str::<CustomAgent>(&text).unwrap(), own);
+        assert_eq!(sanitize(vec![own])[0].protocol, Some(AgentKind::Codex));
     }
 
     #[test]

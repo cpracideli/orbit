@@ -10,8 +10,8 @@ use orbit_core::project_config::{self, ProjectFile};
 use orbit_core::remote::NoteScope;
 use orbit_core::vault_links::Resolution;
 use orbit_core::{
-    build_ai_vault_context, orchestrator_providers, resolve_active_provider, AgentKind, BlockId,
-    SessionId, VaultAccess, VaultScope, Workspace, WorkspaceId,
+    build_ai_vault_context, resolve_active_provider, AgentKind, BlockId, SessionId, VaultAccess,
+    VaultScope, Workspace, WorkspaceId,
 };
 
 use super::auto_tasks::split_provider;
@@ -424,7 +424,7 @@ impl OrbitApp {
         planner_task: Option<String>,
         mut target: RunTarget,
     ) -> bool {
-        let providers = orchestrator_providers(&self.detected_agents);
+        let providers = self.flow_providers();
         let saved = self.config.orchestrator_provider.as_deref();
         let provider = match &target.auto {
             Some(auto) => split_provider(&providers, auto),

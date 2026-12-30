@@ -312,6 +312,104 @@ pub fn headless_command(
     (PathBuf::from(provider.binary()), args)
 }
 
+/// Flags that choose the model and the effort in the command of a custom agent.
+fn choice_flags(kind: AgentKind) -> (&'static [&'static str], &'static [&'static str]) {
+    match kind {
+        AgentKind::Claude => (&["--model"], &["--effort"]),
+        AgentKind::Codex => (&["--model", "-m"], &[]),
+        AgentKind::Agy => (&["--model"], &["--effort"]),
+        AgentKind::Copilot => (&["--model"], &["--reasoning-effort", "--effort"]),
+        AgentKind::OpenCode => (&["--model", "-m"], &[]),
+        AgentKind::Qwen => (&["--model", "-m"], &[]),
+    }
+}
+
+/// Flags of a custom agent's command that a headless run sets by itself, as (flags with a
+/// value, flags without one). Permissions are among them: a node that only reads must not get
+/// more from the command, and a repeated flag makes some CLIs fail.
+fn run_flags(kind: AgentKind) -> (&'static [&'static str], &'static [&'static str]) {
+    match kind {
+        AgentKind::Claude => (
+            &["--permission-mode", "--output-format"],
+            &[
+                "--dangerously-skip-permissions",
+                "--allow-dangerously-skip-permissions",
+                "--verbose",
+                "--print",
+                "-p",
+            ],
+        ),
+        AgentKind::Codex => (
+            &["--sandbox", "-s", "--ask-for-approval", "-a"],
+            &[
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--yolo",
+                "--full-auto",
+            ],
+        ),
+        AgentKind::Agy => (&["--mode"], &["--dangerously-skip-permissions"]),
+        AgentKind::Copilot => (
+            &[],
+            &[
+                "--allow-all-tools",
+                "--allow-all-paths",
+                "--allow-all-urls",
+                "--allow-all",
+                "--yolo",
+                "--silent",
+                "-s",
+            ],
+        ),
+        AgentKind::OpenCode => (&["--agent"], &["--auto"]),
+        AgentKind::Qwen => (&["--approval-mode"], &["--yolo", "-y"]),
+    }
+}
+
+/// `args` without the given flags, and the last value each of the `valued` ones had.
+fn without_flags(
+    args: &[String],
+    valued: &[&str],
+    plain: &[&str],
+) -> (Vec<String>, Option<String>) {
+    let mut kept = Vec::new();
+    let mut value = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, inline)) => (flag, Some(inline)),
+            None => (arg.as_str(), None),
+        };
+        if valued.contains(&flag) {
+            value = inline.map(str::to_string).or_else(|| args.next().cloned());
+        } else if !plain.contains(&flag) {
+            kept.push(arg.clone());
+        }
+    }
+    (kept, value)
+}
+
+/// `choice` with the model and effort that the command of a custom agent sets, which win over
+/// the ones of the tier: a wrapper for another service may not know Orbit's models.
+pub fn pin_model(kind: AgentKind, base_args: &[String], choice: ModelChoice) -> ModelChoice {
+    let (model, effort) = choice_flags(kind);
+    let own = |flags| without_flags(base_args, flags, &[]).1;
+    ModelChoice {
+        model: own(model).unwrap_or(choice.model),
+        effort: own(effort).or(choice.effort),
+    }
+}
+
+/// Arguments of a custom agent's command to put before the ones of [`headless_command`],
+/// without what the headless run already sets.
+pub fn headless_base_args(kind: AgentKind, base_args: &[String]) -> Vec<String> {
+    let (model, effort) = choice_flags(kind);
+    let (valued, plain) = run_flags(kind);
+    // Antigravity gets no model from `headless_command`, so its own stays.
+    let model = if kind == AgentKind::Agy { &[] } else { model };
+    let valued = [model, effort, valued].concat();
+    without_flags(base_args, &valued, plain).0
+}
+
 /// Append the project's reference-vault context (see `build_ai_vault_context`) to a prompt,
 /// capped at `max_chars` characters of context. No-op when there is no context.
 pub fn with_vault_context(prompt: &str, context: Option<&str>, max_chars: usize) -> String {
@@ -579,6 +677,41 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_command_keeps_its_model_but_not_its_permissions() {
+        let words = |line: &str| crate::custom_agents::split_command(line).unwrap();
+        let base = words("--settings my.json --model=glm --dangerously-skip-permissions --verbose");
+        let tier = model_for(AgentKind::Claude, TaskTier::Light);
+        assert_eq!(
+            pin_model(AgentKind::Claude, &base, tier.clone()).model,
+            "glm"
+        );
+        assert_eq!(
+            headless_base_args(AgentKind::Claude, &base),
+            ["--settings", "my.json"]
+        );
+        let plain = words("--profile work");
+        assert_eq!(pin_model(AgentKind::Claude, &plain, tier.clone()), tier);
+
+        let base = words("--profile work -m own -s danger-full-access --yolo");
+        assert_eq!(
+            pin_model(AgentKind::Codex, &base, tier.clone()).model,
+            "own"
+        );
+        assert_eq!(headless_base_args(AgentKind::Codex, &base), plain);
+
+        // Flow passes no model to Antigravity.
+        let base = words("--model pro --effort low --mode accept-edits");
+        assert_eq!(
+            headless_base_args(AgentKind::Agy, &base),
+            ["--model", "pro"]
+        );
+        assert_eq!(
+            pin_model(AgentKind::Agy, &base, tier).effort.as_deref(),
+            Some("low")
+        );
+    }
+
+    #[test]
     fn tier_ids_and_names() {
         for &t in TaskTier::ALL {
             assert_eq!(TaskTier::from_id(&t.to_id()), Some(t));
@@ -748,6 +881,8 @@ mod tests {
             name: kind.display_name().to_string(),
             resolved_path: None,
             available,
+            base_args: Vec::new(),
+            custom: false,
         };
         let ps = [mk(AgentKind::Claude, true), mk(AgentKind::Codex, false)];
         let p = planning_prompt("migrate the database", &ps);

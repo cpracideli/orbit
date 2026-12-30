@@ -41,11 +41,29 @@ pub enum FlowInspectorTab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderPick {
     pub kind: AgentKind,
+    /// Name of the custom agent that runs `kind`, or of the CLI itself.
+    pub name: String,
+}
+
+impl ProviderPick {
+    /// `kind` run by its own CLI.
+    pub fn new(kind: AgentKind) -> Self {
+        Self {
+            kind,
+            name: kind.display_name().to_string(),
+        }
+    }
+
+    /// The pick of `kind` in the list, or its own CLI when it is not offered.
+    pub fn of(picks: &[Self], kind: AgentKind) -> Self {
+        let offered = picks.iter().find(|p| p.kind == kind).cloned();
+        offered.unwrap_or_else(|| Self::new(kind))
+    }
 }
 
 impl std::fmt::Display for ProviderPick {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.kind.display_name())
+        f.write_str(&self.name)
     }
 }
 
@@ -376,6 +394,14 @@ impl OrchestratorState {
         }
     }
 
+    /// Name of what runs `kind` in the run on screen, short enough for a node card.
+    pub fn short_name_of(&self, kind: AgentKind) -> String {
+        self.custom_provider_name(kind).map_or_else(
+            || short_provider_name(kind).to_string(),
+            |name| truncate_chars(name, 16),
+        )
+    }
+
     /// Resolves the provider [`AgentKind`] for a subtask, from either the live config or the
     /// summary of a viewed past run.
     pub fn subtask_agent_kind(&self, id: &str, tier: TaskTier) -> AgentKind {
@@ -629,9 +655,9 @@ impl<Message> GraphCanvas<Message> {
                 let state = run.map_or(SubtaskState::Pending, |r| r.state);
                 let kind = st.subtask_agent_kind(&t.id, t.tier);
                 let model = short_model(&st.model_label(&t.id, t.tier));
-                let provider_short = short_provider_name(kind);
+                let provider_short = st.short_name_of(kind);
                 let subtitle = if model.is_empty() {
-                    provider_short.to_string()
+                    provider_short
                 } else {
                     format!("{provider_short} · {model}")
                 };
@@ -1479,6 +1505,7 @@ mod tests {
             kind: AgentKind::Claude,
             provider_name: "Claude Code".into(),
             program: PathBuf::from("claude-unused"),
+            base_args: Vec::new(),
             cwd: std::env::temp_dir(),
             fake_plan: Some(plan.to_path_buf()),
             fake_cmd: Some(cmd.to_string()),
