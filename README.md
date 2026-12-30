@@ -159,7 +159,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Output cards**: test runs (`cargo test`, pytest, Jest, Vitest) and JSON answers show up as a card below the command. Open the failing line, run only what failed or send the failures to the agent named on the button. See [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
 - Block actions: copy command or output, rerun, filter the output live, bookmark, analyze the output with AI, and "fix with agent" on failures.
 - **Pipe to AI (`orbit ask`)**: pipe any command's output into `orbit ask [--format text|markdown|json] "<question>"` to mask secrets and ask your local agent CLI without opening a window.
-- **Plugins (`orbit plugin` and Command Palette)**: `list`, `validate <path>`, `install <folder>`, `disable <id>` and `remove <id>` manage local plugins without opening a window. Installing shows the requested permissions and asks you to type `yes`. Approved plugin commands appear in the Command Palette (`Ctrl+K`) under **Plugins**, run out of process over stdio JSON-RPC 2.0 (`command.run`), and are revalidated before start; Safe Mode (`--no-plugins` / `ORBIT_NO_PLUGINS=1`) disables them completely. Plugins with the `ui:statusbar` capability can also show short texts in the status strip. With `storage` they keep up to 5 MiB of JSON data (kept on `remove` unless `--delete-data`), and with `events:read` they can follow agent status changes and closed terminals. With `ai:pre_prompt` they can rewrite, add context to or block prompts Orbit writes to agents (and add context to or block prompts typed inside Claude Code), and with `ai:post_response` they receive the last message of Claude Code and OpenCode turns with secrets masked and can queue a follow-up prompt when also granted `agents:prompt`. On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugins (`orbit plugin` and Command Palette)**: `list`, `validate <path>`, `install <folder>`, `disable <id>` and `remove <id>` manage local plugins without opening a window. Installing shows the requested permissions and asks you to type `yes`. Approved plugin commands appear in the Command Palette (`Ctrl+K`) under **Plugins**, run out of process over stdio JSON-RPC 2.0 (`command.run`), and are revalidated before start; Safe Mode (`--no-plugins` / `ORBIT_NO_PLUGINS=1`) disables them completely. Plugins with the `ui:statusbar` capability can also show short texts in the status strip. With `storage` they keep up to 5 MiB of JSON data (kept on `remove` unless `--delete-data`), and with `events:read` they can follow agent status changes and closed terminals. With `ai:pre_prompt` they can rewrite, add context to or block prompts Orbit writes to agents (and add context to or block prompts typed inside Claude Code), with `ai:post_response` they receive the last message of Claude Code and OpenCode turns with secrets masked and can queue a follow-up prompt when also granted `agents:prompt`, and with `ai:tool_guard` they see each Claude Code tool before it runs and can deny it or require user approval regardless of the autonomy level (never allow). On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - Quick Select (`Ctrl+Shift+Space`) to copy hashes, paths, URLs and IDs from the screen with two keystrokes.
 - Safety guards: paste confirmation, close confirmation for running commands, and secrets hidden on screen and in copies.
 - Optional prompt helpers: gray suggestions from your history, proactive typo corrections (`gti status` becomes `git status`) before and after Enter, `# describe it` to have an agent write the command, `#? <command>` to explain it without running it, and a Vim mode in the prompt composer.
@@ -195,14 +195,14 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - Native tabs and resizable splits (`Ctrl+Shift+Arrows` in 5% steps, `Home`/`End` for min/max, persisted); new tabs and splits inherit the current directory.
 - MRU tab switcher with `Ctrl+Tab` (quick tap toggles the previous tab; holding opens a recent-tab list with agent status) and inline tab rename with `F2` (persisted in `state.json`).
 - Workspaces, tabs, splits, open files, and block history persist across restarts with progressive startup: the window opens immediately while terminals restore one by one starting with the active tab, and agent detection, Git, notes, Orchestrator history, icons, and snippets load in the background (`ORBIT_STARTUP_TRACE=1` prints phase timings). The Welcome screen lists recent workspaces.
-- Frameless window with a custom title bar and integrated tabs; each tab shows a kind icon and the folder, with the shell dimmed beside it (bash prompt titles such as `user@host:~/dir` become the folder); the focused split pane gets an accent ring; optional vertical tab bar (Settings > Appearance).
+- Frameless window with a custom title bar and integrated tabs; each tab shows a kind icon and the folder, with the shell dimmed beside it (bash prompt titles such as `user@host:~/dir` become the folder); a single hairline separates split panes, with an accent line under the header of the focused pane; optional vertical tab bar (Settings > Appearance).
 - Resizable side panels: drag the border of the left sidebar, the Context panel, the live agent flow or the Flow inspector; double-click it to restore the default width. Widths are kept in `state.json`.
 - Hide projects you are not using (crossed-out eye, right-click menu or **Hide current project**): everything stays, and they wait in a closed **Hidden** section at the end of the sidebar. See [docs/HIDDEN-PROJECTS.md](docs/HIDDEN-PROJECTS.md).
 - Floating panel: the palette command makes the active terminal tab float over the layout.
 - Reopen a closed tab or pane with `Ctrl+Shift+T` (or the palette, "Reopen closed tab"): up to 20 per workspace; shells come back in the same folder with the previous screen and blocks, agent tabs resume the same conversation, panes return as a split of their tab.
 - Close terminals and agents from the Sessions sidebar: hover shows a close button, middle-click closes, right-click opens a menu; running commands or agents ask for confirmation first.
 - First-run guide: on a fresh install (no `config.toml` and no `state.json`) a welcome card shows the detected shell and agents, language, theme, and Claude defaults; reopen it from the palette ("First run: setup guide").
-- Calm desktop chrome: the primary rail has Flow, Terminal, Files, Git and Activity, with Settings at the bottom. Notes, the browser and Remote access open from the command palette, show in the rail while active and can be pinned with a right-click. The status strip has four pills (Project, Agents, AI, System) with popovers that close on `Esc` or an outside click.
+- Calm desktop chrome: the primary rail has Flow, Terminal, Files, Git and Activity, with Settings at the bottom. Notes appears in the rail whenever an Obsidian vault is configured or linked to the active project (turning the Notes panel off still hides it), while the browser and Remote access open from the command palette, show in the rail while active and can be pinned with a right-click. The status strip has four pills (Project, Agents, AI, System) with popovers that close on `Esc` or an outside click.
 - Essential mode: fresh installs start with Notes, Docker, and Azure DevOps hidden from the activity bar and palette; turn each on in Settings > Appearance > Panels (`[panels]` in `config.toml`). Older configs without `[panels]` keep every panel visible.
 
 </details>
@@ -280,14 +280,15 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 </tr>
 </table>
 
-- Seven built-in themes with WCAG AA text contrast, a theme editor, TOML themes with hot reload, and a System mode that follows your OS.
-- Accent colors, comfortable or compact density, font ligatures, window opacity and a background image.
+- Seven built-in themes built on shared design tokens with WCAG AA text contrast, a theme editor, TOML themes with hot reload, and a System mode that follows your OS.
+- Accent colors, comfortable or compact density, Reduce motion, font ligatures, window opacity and a background image.
 - Interface in **English** or **Portuguese**, switched live.
 
 <details>
 <summary><b>Themes and appearance: every detail</b></summary>
 
-- Built-in themes include Orbit Obsidian, Orbit Paper and Orbit Aurora; the workspace sits on a floating canvas with borderless pill tabs.
+- Built-in themes include Orbit Obsidian (graphite and obsidian with a single blue accent), Orbit Paper and Orbit Aurora; every built-in and custom theme goes through the same design tokens, with four elevation levels and tabular numbers across the interface. See [docs/DESIGN-SYSTEM.md](docs/DESIGN-SYSTEM.md).
+- Reduce motion (Settings > Appearance): dialogs, menus and highlights appear in place without sliding.
 - TOML themes with live hover preview, temporary comparison by holding `Alt` or the Compare button, hot reload, WCAG AA (>= 4.5:1) text contrast across built-in themes, a theme editor, import, and a "System" mode that follows the OS light/dark setting. See [docs/THEMES.md](docs/THEMES.md) and [docs/CONTRAST-AA.md](docs/CONTRAST-AA.md).
 - Interface language selector in Settings > Appearance (`Automatic`, `Português`, `English`; `language = "system" | "pt" | "en"` in `config.toml`; desktop starts in English and `Automatic` defaults to English when the system locale cannot be detected, while `pt*` locales use Portuguese), with full English translation of the UI (Settings, main window chrome, welcome screen, Command Palette with bilingual search and context status, panels including explorer/Git/processes/Docker/Azure DevOps/notes/browser, Project Links, agents, Orchestrator, terminal blocks and Block AI, "fix with agent" prompt, paste/close guards, detached and floating windows, snippet runner, editor and Git Blame, previews, quick open, global search, command history, notifications, Orbit Remote notices, and in-app updater), switching live without restart; core error messages (Git, Azure DevOps, `config.toml`, notes, themes, language servers, Orchestrator) follow the interface language. See [docs/I18N.md](docs/I18N.md).
 - Keyboard `Tab` / `Shift+Tab` field navigation across Settings, snippet forms, and Project Links.
@@ -407,6 +408,7 @@ orbit/
 │   ├── CONTRAST-AA.md          # WCAG AA contrast study and applied tokens
 │   ├── CONVERSATIONS.md        # Finding and resuming past agent conversations
 │   ├── COSTS.md                # Agent costs, prompt cache, context radar, Continue clean and spend warning
+│   ├── DESIGN-SYSTEM.md        # Desktop design tokens, elevation, motion and UI primitives
 │   ├── I18N.md                 # Interface language configuration and coverage
 │   ├── images/                 # Screenshots used in this README and the docs
 │   ├── LIBRARY.md              # Skills, agents and instructions screen
@@ -477,6 +479,7 @@ The executable is written to `target/release/orbit` (or `orbit.exe` on Windows).
 ## Documentation and releases
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crate boundaries and design
+- [docs/DESIGN-SYSTEM.md](docs/DESIGN-SYSTEM.md): desktop design tokens, elevation, motion and UI primitives
 - [docs/API.md](docs/API.md): local API and MCP server, how to connect Claude Code and Claude Desktop
 - [docs/REMOTE.md](docs/REMOTE.md): Orbit Remote security model, relay deployment, pairing
 - [docs/SERVER.md](docs/SERVER.md): Orbit Server headless 24/7 setup, systemd unit, and Oracle Cloud guide
