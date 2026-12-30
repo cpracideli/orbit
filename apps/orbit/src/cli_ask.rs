@@ -273,7 +273,7 @@ fn load_orbit_runtime_prefs() -> Vec<(String, String)> {
 /// On Windows the binary uses `windows_subsystem = "windows"`: attaching to the parent console
 /// makes `stdout`/`stderr` show up when run interactively from PowerShell or cmd.
 #[cfg(windows)]
-fn attach_parent_console() {
+pub(crate) fn attach_parent_console() {
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
     extern "system" {
         fn AttachConsole(dw_process_id: u32) -> i32;
@@ -284,7 +284,7 @@ fn attach_parent_console() {
 }
 
 #[cfg(not(windows))]
-fn attach_parent_console() {}
+pub(crate) fn attach_parent_console() {}
 
 fn write_stdout_line(text: &str) -> Result<(), String> {
     let mut out = io::stdout().lock();

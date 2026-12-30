@@ -1,0 +1,314 @@
+//! `orbit plugin` subcommand: lists, validates, installs, disables and removes plugins without
+//! opening a window and without running any plugin code.
+//!
+//! Installing always asks the person at the terminal; there is no flag that approves for them.
+//! Safe Mode (`--no-plugins` or `ORBIT_NO_PLUGINS=1`) stops `list` from reading the installed
+//! plugins and refuses `install`. `validate` only reads the folder it is given, and `disable`
+//! and `remove` keep working so that a bad plugin can always be turned off.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+use orbit_plugins::safe_mode::{ENV_VAR, FLAG};
+use orbit_plugins::{inspect, safe_mode, scan, store, GrantStatus, Plugin, SafeModeReason};
+use semver::Version;
+
+const USAGE: &str = "Usage: orbit plugin [--no-plugins] <command>\n\
+     \n  list              show the installed plugins and whether they are approved\
+     \n  validate <path>   check a plugin folder without installing it\
+     \n  install <folder>  install a local folder after you approve its permissions\
+     \n  disable <id>      withdraw the approval of a plugin and keep its files\
+     \n  remove <id>       delete a plugin and its approval";
+
+struct Context<'a> {
+    config_dir: PathBuf,
+    orbit: Version,
+    safe_mode: Option<SafeModeReason>,
+    /// Whether a person can be asked: input and output are both a terminal.
+    interactive: bool,
+    input: &'a mut dyn BufRead,
+    out: &'a mut dyn Write,
+}
+
+/// Runs `orbit plugin` when that is the command. Returns `None` otherwise.
+pub fn run_from_args(args: &[String]) -> Option<Result<(), String>> {
+    let command = command_args(args)?;
+    crate::cli_ask::attach_parent_console();
+    let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let env = std::env::var_os(ENV_VAR);
+    let orbit = match Version::parse(env!("CARGO_PKG_VERSION")) {
+        Ok(version) => version,
+        Err(err) => return Some(Err(err.to_string())),
+    };
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let mut context = Context {
+        config_dir: orbit_core::resolve_config_dir(),
+        orbit,
+        safe_mode: safe_mode(&os_args, env.as_deref().map(OsStr::new), true),
+        interactive,
+        input: &mut io::stdin().lock(),
+        out: &mut io::stdout().lock(),
+    };
+    Some(run(&command, &mut context))
+}
+
+/// The words after `plugin`, without the Safe Mode flag.
+fn command_args(args: &[String]) -> Option<Vec<&str>> {
+    let mut words = args
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .skip_while(|a| *a == FLAG);
+    (words.next()? == "plugin").then(|| words.filter(|a| *a != FLAG).collect())
+}
+
+fn run(command: &[&str], context: &mut Context) -> Result<(), String> {
+    match command {
+        [] | ["-h" | "--help" | "help"] => say(context.out, USAGE),
+        ["list"] => list(context),
+        ["validate", path] => {
+            let plugin = inspect(&absolute(path)?, &context.orbit).map_err(|e| clean(&e))?;
+            describe(context.out, &plugin)?;
+            say(context.out, "The plugin is valid.")
+        }
+        ["install", folder] => install(context, folder),
+        ["disable", id] => {
+            store::disable(&context.config_dir, id).map_err(|e| clean(&e))?;
+            say(context.out, &format!("Disabled {id}."))
+        }
+        ["remove", id] => {
+            store::remove(&context.config_dir, id).map_err(|e| clean(&e))?;
+            say(context.out, &format!("Removed {id}."))
+        }
+        _ => Err(format!("invalid command\n{USAGE}")),
+    }
+}
+
+fn list(context: &mut Context) -> Result<(), String> {
+    if context.safe_mode.is_some() {
+        return say(context.out, "Safe Mode is on: plugins are not loaded.");
+    }
+    let grants = store::load_grants(&context.config_dir).map_err(|e| clean(&e))?;
+    let report = scan(&context.config_dir, &context.orbit, None);
+    if report.plugins.is_empty() && report.rejected.is_empty() {
+        return say(context.out, "No plugins are installed.");
+    }
+    for plugin in &report.plugins {
+        let status = match grants.status(plugin) {
+            GrantStatus::Approved => "approved",
+            GrantStatus::NotApproved => "disabled (not approved)",
+            GrantStatus::ContentChanged => "disabled (files changed)",
+            GrantStatus::NewCapabilities(_) => "disabled (new permissions)",
+        };
+        let manifest = &plugin.manifest;
+        let line = format!(
+            "{} {} - {} - {status}",
+            manifest.id,
+            manifest.version,
+            clean(&manifest.name)
+        );
+        say(context.out, &line)?;
+    }
+    for rejected in &report.rejected {
+        let line = format!(
+            "rejected: {} - {}",
+            clean(&rejected.path.display().to_string()),
+            clean(&rejected.reason)
+        );
+        say(context.out, &line)?;
+    }
+    Ok(())
+}
+
+fn install(context: &mut Context, folder: &str) -> Result<(), String> {
+    if context.safe_mode.is_some() {
+        return Err("Safe Mode is on: plugins cannot be installed".into());
+    }
+    if !context.interactive {
+        return Err("installing needs an interactive terminal to approve the permissions".into());
+    }
+    store::load_grants(&context.config_dir).map_err(|e| clean(&e))?;
+    let source = absolute(folder)?;
+    let plugin = inspect(&source, &context.orbit).map_err(|e| clean(&e))?;
+    describe(context.out, &plugin)?;
+    if cfg!(windows) {
+        say(
+            context.out,
+            "If the shell prompt came back, cancel and run this with `start /wait` from cmd.",
+        )?;
+    }
+    write!(
+        context.out,
+        "Type \"yes\" to install and approve this plugin: "
+    )
+    .and_then(|()| context.out.flush())
+    .map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    context
+        .input
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    if answer.trim() != "yes" {
+        return Err("not approved; nothing was installed".into());
+    }
+    let target = store::install(&context.config_dir, &source, &plugin, &context.orbit)
+        .map_err(|e| clean(&e))?;
+    let line = format!("Installed in {}.", clean(&target.display().to_string()));
+    say(context.out, &line)
+}
+
+/// Shows what the plugin is and everything it asks for.
+fn describe(out: &mut dyn Write, plugin: &Plugin) -> Result<(), String> {
+    let manifest = &plugin.manifest;
+    say(
+        out,
+        &format!(
+            "{} ({} {})\nContent SHA-256: {}",
+            clean(&manifest.name),
+            manifest.id,
+            manifest.version,
+            plugin.sha256
+        ),
+    )?;
+    if let Some(process) = &manifest.process {
+        let runtime = format!("{:?}", process.runtime).to_lowercase();
+        say(
+            out,
+            &format!("Process: {runtime} {}", clean(&process.entry)),
+        )?;
+        if process.runtime.is_unsandboxed() {
+            say(
+                out,
+                "WARNING: Full access to your computer. This process runs as you, unsandboxed.",
+            )?;
+        }
+    }
+    if manifest.capabilities.is_empty() {
+        say(out, "Requested permissions: none")?;
+    } else {
+        say(out, "Requested permissions:")?;
+        for capability in &manifest.capabilities {
+            say(out, &format!("  - {}", capability.name()))?;
+        }
+    }
+    for rule in &manifest.net.allow {
+        say(out, &format!("Network access: {rule}"))?;
+    }
+    for hook in &manifest.hooks {
+        say(out, &format!("Hook: {:?}", hook.point))?;
+    }
+    Ok(())
+}
+
+/// Removes characters that could forge terminal output from text a plugin controls.
+fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            c if c.is_control() => '?',
+            '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '?',
+            c => c,
+        })
+        .collect()
+}
+
+fn absolute(path: &str) -> Result<PathBuf, String> {
+    std::path::absolute(Path::new(path)).map_err(|e| format!("{}: {e}", clean(path)))
+}
+
+fn say(out: &mut dyn Write, text: &str) -> Result<(), String> {
+    match writeln!(out, "{text}") {
+        Err(err) if err.kind() != io::ErrorKind::BrokenPipe => Err(err.to_string()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "dev.example.a";
+
+    fn plugin_folder() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let json = format!(
+            r#"{{"schemaVersion":1,"id":"{ID}","name":"A\u202e","version":"1.0.0",
+                "engines":{{"orbit":"*","pluginApi":"1"}},"capabilities":["storage"]}}"#
+        );
+        std::fs::write(dir.path().join("plugin.json"), json).unwrap();
+        dir
+    }
+
+    fn call(
+        config: &Path,
+        command: &[&str],
+        answer: &str,
+        interactive: bool,
+        safe_mode: Option<SafeModeReason>,
+    ) -> (Result<(), String>, String) {
+        let mut out = Vec::new();
+        let result = run(
+            command,
+            &mut Context {
+                config_dir: config.to_path_buf(),
+                orbit: Version::new(0, 116, 0),
+                safe_mode,
+                interactive,
+                input: &mut answer.as_bytes(),
+                out: &mut out,
+            },
+        );
+        (result, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn only_the_plugin_command_is_taken() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let flagged = args(&["orbit", "--no-plugins", "plugin", "list"]);
+        assert_eq!(command_args(&flagged), Some(vec!["list"]));
+        let after = args(&["orbit", "plugin", "list", "--no-plugins"]);
+        assert_eq!(command_args(&after), Some(vec!["list"]));
+        for other in [&["orbit"][..], &["orbit", "ask", "plugin"]] {
+            assert_eq!(command_args(&args(other)), None);
+        }
+    }
+
+    #[test]
+    fn installing_needs_a_typed_approval_at_a_terminal() {
+        let config = tempfile::tempdir().unwrap();
+        let config = config.path();
+        let source = plugin_folder();
+        let command = ["install", source.path().to_str().unwrap()];
+
+        let safe = Some(SafeModeReason::Flag);
+        for (answer, interactive, mode) in [
+            ("", true, None),
+            ("\n", true, None),
+            ("y\n", true, None),
+            ("no\n", true, None),
+            ("yes\n", false, None),
+            ("yes\n", true, safe),
+        ] {
+            let (result, _) = call(config, &command, answer, interactive, mode);
+            assert!(result.is_err(), "{answer:?} {interactive} {mode:?}");
+            assert!(!config.join("plugins").exists());
+        }
+
+        let (result, out) = call(config, &command, "yes\n", true, None);
+        assert_eq!(result, Ok(()));
+        assert!(out.contains("  - storage"), "{out}");
+        assert!(!out.contains('\u{202e}'), "{out}");
+
+        let (_, listed) = call(config, &["list"], "", false, None);
+        assert!(listed.contains("- approved"), "{listed}");
+        let (_, off) = call(config, &["list"], "", false, safe);
+        assert!(!off.contains(ID), "{off}");
+
+        assert_eq!(call(config, &["disable", ID], "", false, safe).0, Ok(()));
+        let (_, listed) = call(config, &["list"], "", false, None);
+        assert!(listed.contains("disabled"), "{listed}");
+        assert_eq!(call(config, &["remove", ID], "", false, safe).0, Ok(()));
+        let (_, listed) = call(config, &["list"], "", false, None);
+        assert!(listed.contains("No plugins"), "{listed}");
+    }
+}

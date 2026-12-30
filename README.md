@@ -157,6 +157,7 @@ On Windows, Orbit is also packaged for winget as `cpracideli.Orbit` (`winget ins
 - **Output cards**: test runs (`cargo test`, pytest, Jest, Vitest) and JSON answers show up as a card below the command. Open the failing line, run only what failed or send the failures to the agent named on the button. See [docs/OUTPUT-CARDS.md](docs/OUTPUT-CARDS.md).
 - Block actions: copy command or output, rerun, filter the output live, bookmark, analyze the output with AI, and "fix with agent" on failures.
 - **Pipe to AI (`orbit ask`)**: pipe any command's output into `orbit ask [--format text|markdown|json] "<question>"` to mask secrets and ask your local agent CLI without opening a window.
+- **Plugin management (`orbit plugin`)**: `list`, `validate <path>`, `install <folder>`, `disable <id>` and `remove <id>` manage local plugins without opening a window. Installing shows the requested permissions and asks you to type `yes`. Orbit does not load or run plugins yet. On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`.
 - Quick Select (`Ctrl+Shift+Space`) to copy hashes, paths, URLs and IDs from the screen with two keystrokes.
 - Safety guards: paste confirmation, close confirmation for running commands, and secrets hidden on screen and in copies.
 - Optional prompt helpers: gray suggestions from your history, proactive typo corrections (`gti status` becomes `git status`) before and after Enter, `# describe it` to have an agent write the command, `#? <command>` to explain it without running it, and a Vim mode in the prompt composer.

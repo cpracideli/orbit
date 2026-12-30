@@ -7,6 +7,7 @@
 //! - [`grants`]: what the user approved, bound to the exact plugin content.
 //! - [`safe_mode`]: whether plugins may be looked at at all.
 //! - [`scan`]: discovery under `<config>/plugins/<id>/<version>/`.
+//! - [`store`]: installing, disabling and removing plugins.
 //! - [`rpc`]: the JSON-RPC 2.0 messages exchanged with a plugin process.
 //! - [`supervisor`]: starts, stops and watches the approved plugin processes.
 
@@ -16,11 +17,12 @@ mod process;
 pub mod rpc;
 pub mod safe_mode;
 pub mod scan;
+pub mod store;
 pub mod supervisor;
 
 pub use grants::{Grant, GrantStatus, GrantStore};
 pub use manifest::{Capability, Manifest, ManifestError};
 pub use rpc::Message;
 pub use safe_mode::{safe_mode, SafeModeReason};
-pub use scan::{scan, Plugin, Rejected, ScanReport};
+pub use scan::{inspect, scan, Plugin, Rejected, ScanReport};
 pub use supervisor::{Event, EventKind, SendError, StartError, Supervisor};

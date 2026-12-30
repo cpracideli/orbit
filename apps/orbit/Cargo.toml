@@ -26,6 +26,8 @@ qrcode = { version = "0.14", default-features = false }
 orbit-api.workspace = true
 orbit-core.workspace = true
 orbit-host.workspace = true
+orbit-plugins = { path = "../../crates/orbit-plugins" }
+semver = "1"
 orbit-pty.workspace = true
 orbit-remote-client = { workspace = true, features = ["client"] }
 orbit-term.workspace = true
@@ -65,6 +67,7 @@ winresource = "0.1"
 
 [dev-dependencies]
 orbit-update = { workspace = true, features = ["test-support"] }
+tempfile = "3"
 # So para o medidor de desempenho do grid (teste ignorado `bench_draw_terminal`).
 iced_tiny_skia = "0.13"
 tiny-skia = "0.11"
