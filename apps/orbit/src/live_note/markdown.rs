@@ -177,6 +177,14 @@ pub fn lines(text: &str) -> Vec<Line> {
     out
 }
 
+/// Where the text starts, after the properties at the top.
+pub fn body_start(text: &str) -> usize {
+    lines(text)
+        .iter()
+        .find(|line| !matches!(line.block, Block::Properties { .. }))
+        .map_or(text.len(), |line| line.range.start)
+}
+
 fn is_table_separator(line: &str) -> bool {
     line.contains('-')
         && line.contains('|')

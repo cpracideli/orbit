@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 
@@ -8,6 +9,7 @@ use crate::i18n::{tr, trf};
 use crate::live_note::buffer::Motion;
 use crate::live_note::file::{NoteFile, Outcome};
 use crate::live_note::{find_heading, Action};
+use orbit_core::vault_move::{LinkFixer, VaultMove};
 use orbit_core::{
     apply_tag_rename, clean_tag_name, create_note_in_vault, ensure_daily_note, ensure_project_note,
     notes_with_tag, split_wikilink_target_and_heading, Backlink, NoteMeta, VaultIndex,
@@ -52,6 +54,8 @@ pub struct NotesPanel {
     /// Background scan in progress, by the number of the index it started from.
     scanning: Option<u64>,
     index_number: u64,
+    /// Links being put right after a move. The other end goes away when that is over.
+    fixing_links: Option<mpsc::Receiver<()>>,
     /// The app stayed open once because the note could not be saved.
     exit_warned: bool,
     pub creating_note: bool,
@@ -86,6 +90,7 @@ impl NotesPanel {
             index_stale: false,
             scanning: None,
             index_number: 0,
+            fixing_links: None,
             exit_warned: false,
             creating_note: false,
             new_note_input: String::new(),
@@ -331,6 +336,106 @@ impl NotesPanel {
         Ok(())
     }
 
+    /// Open a note, with the cursor in a line of its file when there is one.
+    pub fn open_note_at_line(&mut self, path: PathBuf, line: Option<usize>) -> Result<(), String> {
+        self.open_note(path, None)?;
+        if let (Some(line), Some(note)) = (line, self.note.as_mut()) {
+            let text = note.buffer.text();
+            let ends = text.match_indices('\n').map(|(at, _)| at + 1);
+            let at = std::iter::once(0).chain(ends).nth(line.saturating_sub(1));
+            note.buffer.move_to(at.unwrap_or(text.len()), false);
+            self.opened += 1;
+            self.writing = false;
+        }
+        Ok(())
+    }
+
+    /// Move a note or a folder of the list into another folder of the same vault. The open note
+    /// goes along with its text, saved or not. Returns what is left to do in the background, or
+    /// `None` when the item already is where it was dropped.
+    pub fn move_item(
+        &mut self,
+        item: &Path,
+        folder: &Path,
+    ) -> Result<Option<(VaultMove, LinkFixer)>, String> {
+        let root = self
+            .index
+            .vaults()
+            .iter()
+            .filter(|root| item.starts_with(root))
+            .max_by_key(|root| root.as_os_str().len());
+        let Some(change) = root.and_then(|root| VaultMove::into_folder(root, item, folder)) else {
+            return Ok(None);
+        };
+        if self.is_fixing_links() {
+            return Err(tr("Espere os links da mudança anterior ficarem prontos").to_string());
+        }
+        if self
+            .index
+            .vaults()
+            .iter()
+            .any(|root| root.starts_with(item))
+        {
+            return Err(
+                tr("Esta pasta tem um vault configurado e não pode ser movida").to_string(),
+            );
+        }
+        // A note with two versions to choose from would have to be put together in two places.
+        self.leave_note()?;
+        let name = item
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        change.run().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                trf("Já existe um item chamado '{name}'.", &[("name", &name)])
+            } else {
+                trf(
+                    "Não foi possível mover {name}: {err}",
+                    &[("name", &name), ("err", &err)],
+                )
+            }
+        })?;
+        let fixer = LinkFixer::new(&self.index, &change);
+        self.index.follow_move(&change);
+        // A scan that started before the move has the old places.
+        self.index_number += 1;
+        self.expanded_folders = std::mem::take(&mut self.expanded_folders)
+            .into_iter()
+            .map(|open| change.moved_path(&open).unwrap_or(open))
+            .chain([folder.to_path_buf()])
+            .collect();
+        if let Some(note) = self.note.as_mut() {
+            if let Some(path) = change.moved_path(note.path()) {
+                note.moved_to(path);
+            }
+            // In the editor and not in the file, so that nothing typed meanwhile is lost.
+            if let Some(text) = fixer.fix(note.path(), note.buffer.text()) {
+                note.buffer.set_text(&text, true);
+                note.edited(Instant::now());
+                let outcome = note.save();
+                self.after(outcome);
+            }
+        }
+        self.error = None;
+        Ok(Some((change, fixer)))
+    }
+
+    fn is_fixing_links(&self) -> bool {
+        self.fixing_links
+            .as_ref()
+            .is_some_and(|end| matches!(end.try_recv(), Err(mpsc::TryRecvError::Empty)))
+    }
+
+    /// The links are being put right in the background, by who holds the other end. The vaults
+    /// are read again there too: the number is for [`Self::finish_scan`].
+    pub fn start_fixing_links(&mut self, end: mpsc::Receiver<()>) -> u64 {
+        self.fixing_links = Some(end);
+        self.index_stale = false;
+        self.scanning = Some(self.index_number);
+        self.index_number
+    }
+
     /// Put the cursor in the heading, which the editor then shows at the top.
     fn go_to_heading(&mut self, heading: &str) {
         let Some(note) = self.note.as_mut() else {
@@ -405,6 +510,10 @@ impl NotesPanel {
 
     /// The app is closing. Text that does not fit in the note goes to a copy beside it.
     pub fn save_before_exit(&mut self) -> Result<(), String> {
+        if let Some(end) = self.fixing_links.take() {
+            // Links left half way would point to where the notes were.
+            let _ = end.recv_timeout(Duration::from_secs(10));
+        }
         match self.note.as_mut() {
             Some(note) => note.save_or_copy().map(|_| ()),
             None => Ok(()),
@@ -1126,5 +1235,132 @@ mod tests {
         assert_eq!(renamed_filter("orbit/x", "orbit", "p"), "p/x");
         assert_eq!(renamed_filter("orbital", "orbit", "p"), "orbital");
         assert_eq!(renamed_filter("outra", "orbit", "p"), "outra");
+    }
+
+    /// Moves and does what the app leaves to the background.
+    fn drop_in(panel: &mut NotesPanel, vault: &Temp, item: &str, folder: &str) {
+        let root = dunce::canonicalize(&vault.0).unwrap();
+        let (folder, item) = (root.join(folder), root.join(item));
+        let (_, fixer) = panel.move_item(&item, &folder).unwrap().unwrap();
+        let (working, end) = mpsc::channel();
+        let number = panel.start_fixing_links(end);
+        assert!(panel.is_fixing_links());
+        fixer.apply(panel.active_note_path());
+        drop(working);
+        assert!(!panel.is_fixing_links());
+        panel.finish_scan(number, Some(VaultIndex::scan(&[root])));
+    }
+
+    fn type_text(panel: &mut NotesPanel, text: &str) {
+        panel.act(&Action::Insert(text.to_string()));
+    }
+
+    fn read(vault: &Temp, path: &str) -> String {
+        fs::read_to_string(vault.0.join(path)).unwrap()
+    }
+
+    #[test]
+    fn an_open_note_moves_with_what_was_not_saved_yet() {
+        let vault = Temp::new("move-open");
+        vault.write("Work/Plan.md", "[home](../Home.md)\n");
+        vault.write("Home.md", "[[Work/Plan]]");
+        vault.write("Old/2025/x.md", "");
+        let mut panel = NotesPanel::new(std::slice::from_ref(&vault.0), true);
+        panel.open_note(vault.0.join("Work/Plan.md"), None).unwrap();
+        type_text(&mut panel, "new ");
+        assert!(panel.note().unwrap().is_dirty());
+
+        drop_in(&mut panel, &vault, "Work/Plan.md", "Old/2025");
+        assert!(!vault.0.join("Work/Plan.md").exists());
+        let text = "new [home](../../Home.md)\n";
+        assert_eq!(read(&vault, "Old/2025/Plan.md"), text);
+        assert_eq!(panel.note().unwrap().buffer.text(), text);
+        assert_eq!(read(&vault, "Home.md"), "[[Old/2025/Plan]]");
+        assert_eq!(panel.active_backlinks().len(), 1);
+
+        // What is typed next goes to the new place, and nothing comes back in the old one.
+        type_text(&mut panel, "and more ");
+        panel.save();
+        assert_eq!(
+            read(&vault, "Old/2025/Plan.md"),
+            format!("new and more {}", &text[4..])
+        );
+        assert!(!vault.0.join("Work/Plan.md").exists());
+    }
+
+    #[test]
+    fn a_link_in_the_open_note_changes_in_the_editor() {
+        let vault = Temp::new("move-linked");
+        vault.write("A/x.md", "");
+        vault.write("B/y.md", "");
+        vault.write("Home.md", "see [[A/x]]");
+        let mut panel = NotesPanel::new(std::slice::from_ref(&vault.0), true);
+        panel.open_note(vault.0.join("Home.md"), None).unwrap();
+        type_text(&mut panel, "please ");
+        drop_in(&mut panel, &vault, "A/x.md", "B");
+        assert_eq!(panel.note().unwrap().buffer.text(), "please see [[B/x]]");
+        assert_eq!(read(&vault, "Home.md"), "please see [[B/x]]");
+    }
+
+    #[test]
+    fn a_folder_moves_with_the_open_note_and_stays_open() {
+        let vault = Temp::new("move-folder");
+        vault.write("A/In/x.md", "x");
+        vault.write("B/y.md", "");
+        let mut panel = NotesPanel::new(std::slice::from_ref(&vault.0), true);
+        panel.open_note(vault.0.join("A/In/x.md"), None).unwrap();
+        drop_in(&mut panel, &vault, "A", "B");
+        let root = dunce::canonicalize(&vault.0).unwrap();
+        assert_eq!(
+            panel.active_note_path(),
+            Some(root.join("B/A/In/x.md").as_path())
+        );
+        let rows = panel.tree_rows();
+        let shown: Vec<&str> = rows.iter().map(|row| row.relative_path.as_str()).collect();
+        assert_eq!(shown, ["B", "B/A", "B/A/In", "B/A/In/x.md", "B/y.md"]);
+    }
+
+    #[test]
+    fn a_move_that_cannot_be_done_changes_nothing() {
+        let vault = Temp::new("move-refused");
+        vault.write("x.md", "mine");
+        vault.write("A/x.md", "theirs");
+        let root = dunce::canonicalize(&vault.0).unwrap();
+        let mut panel = NotesPanel::new(std::slice::from_ref(&vault.0), true);
+        assert!(panel
+            .move_item(&root.join("x.md"), &root.join("A"))
+            .is_err());
+        assert_eq!(read(&vault, "x.md"), "mine");
+        assert_eq!(read(&vault, "A/x.md"), "theirs");
+        // Where it already is, and into itself.
+        assert!(matches!(
+            panel.move_item(&root.join("x.md"), &root),
+            Ok(None)
+        ));
+        assert!(matches!(
+            panel.move_item(&root.join("A"), &root.join("A")),
+            Ok(None)
+        ));
+        // A folder that is a vault of its own.
+        vault.write("Out/y.md", "");
+        let mut panel = NotesPanel::new(&[vault.0.clone(), vault.0.join("A")], true);
+        assert!(panel.move_item(&root.join("A"), &root.join("Out")).is_err());
+        assert!(vault.0.join("A/x.md").exists());
+    }
+
+    #[test]
+    fn a_note_opens_at_its_text_or_at_the_line_asked_for() {
+        let vault = Temp::new("open-line");
+        vault.write("x.md", "---\ntags: [a]\n---\n# X\n\nlast");
+        let mut panel = NotesPanel::new(std::slice::from_ref(&vault.0), true);
+        let mut cursor = |line| {
+            panel.open_note_at_line(vault.0.join("x.md"), line).unwrap();
+            let buffer = &panel.note().unwrap().buffer;
+            buffer.text()[buffer.cursor()..].to_string()
+        };
+        assert_eq!(cursor(None), "# X\n\nlast");
+        assert_eq!(cursor(Some(6)), "last");
+        assert_eq!(cursor(Some(1)), "---\ntags: [a]\n---\n# X\n\nlast");
+        assert_eq!(cursor(Some(99)), "");
     }
 }

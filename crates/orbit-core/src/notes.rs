@@ -1,5 +1,6 @@
 use crate::i18n::tr;
 use crate::vault_links::VaultAccess;
+use crate::vault_move::VaultMove;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -7,7 +8,8 @@ use std::path::{Component, Path, PathBuf};
 
 use chrono::NaiveDate;
 
-const MAX_NOTE_BYTES: u64 = 2 * 1024 * 1024;
+/// Notes larger than this stay out of the index.
+pub const MAX_NOTE_BYTES: u64 = 2 * 1024 * 1024;
 const IGNORED_DIRS: &[&str] = &[".git", ".obsidian", ".trash", "node_modules", "target"];
 
 /// Parsed Obsidian-style `[[wikilink]]` supporting `[[note]]`, `[[note|alias]]`,
@@ -49,6 +51,11 @@ impl NoteMeta {
     /// `obsidian://` link that opens this note in its own vault.
     pub fn obsidian_url(&self) -> Option<String> {
         obsidian_open_url(&self.vault_root, &self.relative_path)
+    }
+
+    /// Whether the text has something written like a link.
+    pub(crate) fn may_have_links(&self) -> bool {
+        self.search_body_lower.contains("[[") || self.search_body_lower.contains("](")
     }
 }
 
@@ -117,17 +124,28 @@ impl FolderNode {
             self.notes.push(note_idx);
             return;
         };
-        let pos = match self.children.iter().position(|c| c.name == *first) {
-            Some(pos) => pos,
-            None => {
-                self.children.push(FolderNode {
-                    name: (*first).to_string(),
-                    ..FolderNode::default()
-                });
-                self.children.len() - 1
-            }
-        };
+        let pos = self.child(first);
         self.children[pos].insert(rest, note_idx);
+    }
+
+    /// A folder without notes.
+    fn insert_empty(&mut self, folders: &[&str]) {
+        let Some((first, rest)) = folders.split_first() else {
+            return;
+        };
+        let pos = self.child(first);
+        self.children[pos].insert_empty(rest);
+    }
+
+    fn child(&mut self, name: &str) -> usize {
+        if let Some(pos) = self.children.iter().position(|c| c.name == name) {
+            return pos;
+        }
+        self.children.push(FolderNode {
+            name: name.to_string(),
+            ..FolderNode::default()
+        });
+        self.children.len() - 1
     }
 
     fn count(&self) -> usize {
@@ -153,6 +171,8 @@ pub struct VaultIndex {
     notes: Vec<NoteMeta>,
     tags: Vec<(String, usize)>,
     backlinks: HashMap<PathBuf, Vec<Backlink>>,
+    /// Folders with no file in them, by vault and path inside it: a note can be moved into them.
+    empty_folders: Vec<(usize, String)>,
 }
 
 impl VaultIndex {
@@ -162,6 +182,7 @@ impl VaultIndex {
         let mut normalized_vaults = Vec::with_capacity(vaults.len());
         let mut notes = Vec::new();
         let mut raw_outgoing_lines: Vec<(usize, Vec<(WikiLink, String)>)> = Vec::new();
+        let mut empty_folders = Vec::new();
 
         for (vault_index, raw_vault) in vaults.iter().enumerate() {
             let vault_root = canonicalize_or_clone(raw_vault);
@@ -170,7 +191,13 @@ impl VaultIndex {
                 continue;
             }
             let mut files = Vec::new();
-            collect_markdown_files(&vault_root, &mut files);
+            let mut empty = Vec::new();
+            collect_markdown_files(&vault_root, &mut files, &mut empty);
+            empty_folders.extend(empty.iter().filter_map(|folder| {
+                let inside = folder.strip_prefix(&vault_root).ok()?;
+                (!inside.as_os_str().is_empty())
+                    .then(|| (vault_index, normalize_relative_path(inside)))
+            }));
             for file_path in files {
                 let Ok(meta) = fs::metadata(&file_path) else {
                     continue;
@@ -253,6 +280,7 @@ impl VaultIndex {
             notes: sorted_notes,
             tags,
             backlinks: HashMap::new(),
+            empty_folders,
         };
 
         // Resolve backlinks using the sorted notes table.
@@ -352,6 +380,9 @@ impl VaultIndex {
                 segments.pop();
                 root.insert(&segments, idx);
             }
+            for (_, folder) in self.empty_folders.iter().filter(|(v, _)| *v == vault_index) {
+                root.insert_empty(&folder.split('/').collect::<Vec<_>>());
+            }
             let mut depth = 0;
             if show_roots {
                 let expanded = is_expanded(vault_root);
@@ -442,6 +473,63 @@ impl VaultIndex {
                 relative_path: note.relative_path.clone(),
                 title: note.title.clone(),
             });
+        }
+    }
+
+    /// The index right after a move, before the vaults are read again.
+    pub fn follow_move(&mut self, change: &VaultMove) {
+        let relative = |root: &Path, path: &Path| {
+            let inside = path.strip_prefix(root).ok()?;
+            Some(normalize_relative_path(inside))
+        };
+        for note in &mut self.notes {
+            let Some(path) = change.moved_path(&note.path) else {
+                continue;
+            };
+            if let Some(inside) = relative(&note.vault_root, &path) {
+                note.relative_path = inside;
+            }
+            note.path = path;
+        }
+        self.notes
+            .sort_by_cached_key(|note| (note.relative_path.to_lowercase(), note.vault_index));
+        let notes = &self.notes;
+        self.backlinks = std::mem::take(&mut self.backlinks)
+            .into_iter()
+            .map(|(target, mut links)| {
+                for link in &mut links {
+                    let Some(path) = change.moved_path(&link.source_path) else {
+                        continue;
+                    };
+                    if let Some(note) = notes.iter().find(|note| note.path == path) {
+                        link.source_relative_path.clone_from(&note.relative_path);
+                    }
+                    link.source_path = path;
+                }
+                (change.moved_path(&target).unwrap_or(target), links)
+            })
+            .collect();
+        let vaults = &self.vaults;
+        for (vault, folder) in &mut self.empty_folders {
+            let moved = change.moved_path(&vaults[*vault].join(folder.as_str()));
+            if let Some(inside) = moved.and_then(|path| relative(&vaults[*vault], &path)) {
+                *folder = inside;
+            }
+        }
+        // The folder left behind may have nothing else in it.
+        let mut left = Vec::new();
+        let source = change.source();
+        if let Some(folder) = source.parent() {
+            if !self.notes.iter().any(|note| note.path.starts_with(folder)) {
+                collect_markdown_files(folder, &mut Vec::new(), &mut left);
+            }
+        }
+        for folder in left {
+            for (vault, root) in self.vaults.iter().enumerate() {
+                if let Some(inside) = relative(root, &folder).filter(|inside| !inside.is_empty()) {
+                    self.empty_folders.push((vault, inside));
+                }
+            }
         }
     }
 
@@ -1186,10 +1274,14 @@ fn sanitize_note_filename(raw: &str, fallback: &str) -> String {
     }
 }
 
-fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Notes of a folder and of the ones inside it, and the folders with no file at all. Returns
+/// whether `dir` has something in it.
+fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>, empty: &mut Vec<PathBuf>) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return true;
     };
+    let mut has_files = false;
+    let mut empty_inside = false;
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name();
@@ -1199,13 +1291,25 @@ fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
         };
         if file_type.is_dir() {
             if name_str.starts_with('.') || IGNORED_DIRS.contains(&name_str.as_ref()) {
-                continue;
+                has_files = true;
+            } else if collect_markdown_files(&path, out, empty) {
+                has_files = true;
+            } else {
+                empty_inside = true;
             }
-            collect_markdown_files(&path, out);
-        } else if file_type.is_file() && is_markdown_file(&path) {
-            out.push(path);
+        } else {
+            // What the system leaves in a folder does not count.
+            has_files |= !matches!(name_str.as_ref(), ".DS_Store" | "desktop.ini" | "Thumbs.db");
+            if file_type.is_file() && is_markdown_file(&path) {
+                out.push(path);
+            }
         }
     }
+    // The ones inside already bring this one to the tree.
+    if !has_files && !empty_inside {
+        empty.push(dir.to_path_buf());
+    }
+    has_files
 }
 
 fn is_markdown_file(path: &Path) -> bool {
@@ -1234,7 +1338,7 @@ fn normalize_relative_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn strip_md_extension(s: &str) -> &str {
+pub(crate) fn strip_md_extension(s: &str) -> &str {
     let Some(split_at) = s.len().checked_sub(3) else {
         return s;
     };
@@ -1247,7 +1351,7 @@ fn strip_md_extension(s: &str) -> &str {
     }
 }
 
-fn normalize_link_target(raw: &str) -> String {
+pub(crate) fn normalize_link_target(raw: &str) -> String {
     let cleaned = raw.trim().replace('\\', "/");
     let cleaned = cleaned.trim_start_matches("./").trim_matches('/');
     strip_md_extension(cleaned).trim().to_string()
