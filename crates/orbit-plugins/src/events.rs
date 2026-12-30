@@ -100,7 +100,7 @@ impl EventHub {
     }
 
     pub fn has_subscribers(&self) -> bool {
-        self.subscribed.load(Ordering::Relaxed)
+        self.subscribed.load(Ordering::Acquire)
     }
 
     /// Adds subscriptions and returns all of the plugin's.
@@ -110,7 +110,7 @@ impl EventHub {
         queue.names.extend(names);
         let all = queue.names.iter().copied().collect();
         queues.retain(|_, q| !q.names.is_empty());
-        self.subscribed.store(!queues.is_empty(), Ordering::Relaxed);
+        self.subscribed.store(!queues.is_empty(), Ordering::Release);
         all
     }
 
@@ -124,7 +124,7 @@ impl EventHub {
         queue.events.retain(|e| !names.contains(&e.name()));
         let left = queue.names.iter().copied().collect();
         queues.retain(|_, q| !q.names.is_empty());
-        self.subscribed.store(!queues.is_empty(), Ordering::Relaxed);
+        self.subscribed.store(!queues.is_empty(), Ordering::Release);
         left
     }
 
@@ -132,7 +132,7 @@ impl EventHub {
     pub fn remove(&self, plugin: &str) {
         let mut queues = self.lock();
         queues.remove(plugin);
-        self.subscribed.store(!queues.is_empty(), Ordering::Relaxed);
+        self.subscribed.store(!queues.is_empty(), Ordering::Release);
     }
 
     pub fn publish(&self, event: PluginEvent) {
@@ -270,5 +270,50 @@ mod tests {
             json!({ "event": "agent.status", "terminal": "ab12",
                     "status": "waiting_input", "dropped": 0 })
         );
+    }
+
+    #[test]
+    fn concurrent_publish_and_take_keep_queue_bounded_and_dropped_accurate() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let hub = Arc::new(EventHub::default());
+        hub.subscribe("a", &[EventName::TerminalClosed]);
+
+        let publishers = 4usize;
+        let per_publisher = 500usize;
+        let total = (publishers * per_publisher) as u64;
+
+        let mut handles = Vec::new();
+        for p in 0..publishers {
+            let hub = Arc::clone(&hub);
+            handles.push(thread::spawn(move || {
+                for i in 0..per_publisher {
+                    hub.publish(closed(p * per_publisher + i));
+                }
+            }));
+        }
+
+        let mut received = 0u64;
+        let mut dropped = 0u64;
+        let mut put_back_every = 0u64;
+        for h in handles {
+            while let Some(d) = hub.take("a") {
+                put_back_every += 1;
+                if put_back_every % 7 == 1 {
+                    hub.put_back("a", d);
+                    continue;
+                }
+                received += 1;
+                dropped += d.dropped;
+            }
+            h.join().unwrap();
+        }
+        while let Some(d) = hub.take("a") {
+            received += 1;
+            dropped += d.dropped;
+        }
+        assert_eq!(received + dropped, total);
+        assert!(received > 0);
     }
 }

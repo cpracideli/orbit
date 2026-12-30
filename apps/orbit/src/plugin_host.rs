@@ -677,12 +677,18 @@ impl Worker {
         params: Option<serde_json::Value>,
     ) {
         let subscribe = method == "events.subscribe";
-        let asked = params.as_ref().and_then(|p| p.get("events"));
-        let names: Option<Vec<EventName>> = match asked {
-            Some(list) => serde_json::from_value(list.clone()).ok(),
+        let names: Option<Vec<EventName>> = match params.as_ref() {
+            Some(serde_json::Value::Object(map)) if map.len() == 1 => map
+                .get("events")
+                .and_then(|list| serde_json::from_value(list.clone()).ok()),
             // Unsubscribing without a list removes everything.
-            None if !subscribe => Some(vec![EventName::AgentStatus, EventName::TerminalClosed]),
-            None => None,
+            None | Some(serde_json::Value::Null) if !subscribe => {
+                Some(vec![EventName::AgentStatus, EventName::TerminalClosed])
+            }
+            Some(serde_json::Value::Object(map)) if !subscribe && map.is_empty() => {
+                Some(vec![EventName::AgentStatus, EventName::TerminalClosed])
+            }
+            _ => None,
         };
         let refuse = |code, message: &str| {
             Err(RpcError {
@@ -942,6 +948,158 @@ for line in sys.stdin:
         let got = received(config.path(), &mut worker, "-32001");
         assert!(!got.contains("\"result\""), "{got}");
         assert!(!worker.events.has_subscribers());
+    }
+
+    #[test]
+    fn unsubscribing_rejects_malformed_params_and_clears_subscriptions() {
+        const UNSUB: &str = "
+import json, os, sys
+out = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'events.txt')
+def send(m):
+    print(json.dumps(dict(m, jsonrpc='2.0')), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('method') == 'command.run':
+        send({'id': 's1', 'method': 'events.subscribe', 'params': {'events': ['terminal.closed', 'agent.status']}})
+        send({'id': 'b1', 'method': 'events.unsubscribe', 'params': ['bad']})
+        send({'id': 'b2', 'method': 'events.unsubscribe', 'params': {'unknown': 1}})
+        send({'id': 'u1', 'method': 'events.unsubscribe', 'params': {'events': ['terminal.closed']}})
+        send({'id': 'u2', 'method': 'events.unsubscribe', 'params': {}})
+        send({'id': m['id'], 'result': None})
+    else:
+        with open(out, 'a') as f:
+            f.write(line)
+";
+        let (config, mut worker) =
+            install_with(UNSUB, &["process:unsandboxed", "commands", "events:read"]);
+        worker.run(ID, "a.go");
+        let got = received(config.path(), &mut worker, "\"id\":\"u2\"");
+        let lines: HashMap<String, Value> = got
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .map(|v| (v["id"].as_str().unwrap().to_string(), v))
+            .collect();
+        assert_eq!(lines["b1"]["error"]["code"], -32602);
+        assert_eq!(lines["b2"]["error"]["code"], -32602);
+        assert_eq!(lines["u1"]["result"]["events"], json!(["agent.status"]));
+        assert_eq!(lines["u2"]["result"]["events"], json!([]));
+        assert!(!worker.events.has_subscribers());
+    }
+
+    #[test]
+    fn subscriptions_end_when_the_plugin_crashes() {
+        const CRASH_AFTER_SUB: &str = "
+import json, sys
+def send(m):
+    print(json.dumps(dict(m, jsonrpc='2.0')), flush=True)
+cmd = json.loads(sys.stdin.readline())
+send({'id': 's', 'method': 'events.subscribe', 'params': {'events': ['terminal.closed']}})
+sys.stdin.readline()
+send({'id': cmd['id'], 'result': None})
+sys.exit(2)
+";
+        let (_config, mut worker) = install_with(
+            CRASH_AFTER_SUB,
+            &["process:unsandboxed", "commands", "events:read"],
+        );
+        worker.run(ID, "a.go");
+        wait(&mut worker, Worker::is_idle);
+        assert!(!worker.events.has_subscribers());
+    }
+
+    #[test]
+    fn a_plugin_not_reading_stdin_never_blocks_publish_or_shutdown() {
+        let config = tempfile::tempdir().unwrap();
+        let install_plugin = |id: &str, cmd: &str, code: &str, caps: &[&str]| {
+            let source = tempfile::tempdir().unwrap();
+            let manifest: Value = json!({
+                "schemaVersion": 1, "id": id, "name": id, "version": "1.0.0",
+                "engines": { "orbit": "*", "pluginApi": "1" },
+                "process": { "runtime": "python", "entry": "main.py" },
+                "capabilities": caps,
+                "contributes": { "commands": [{ "id": cmd, "title": cmd }] },
+            });
+            fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+            fs::write(source.path().join("main.py"), code).unwrap();
+            let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+            store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        };
+
+        // Subscribes, signals readiness via subscribed.txt, then stops reading stdin forever.
+        let deaf = r#"
+import json, os, sys, time
+cmd = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": "s", "method": "events.subscribe", "params": {"events": ["terminal.closed"]}}), flush=True)
+sys.stdin.readline()
+print(json.dumps({"jsonrpc": "2.0", "id": cmd["id"], "result": None}), flush=True)
+with open(os.path.join(os.path.dirname(__file__), "..", "..", "..", "subscribed.txt"), "w") as f:
+    f.write("ok")
+while True:
+    time.sleep(60)
+"#;
+        let peer = r#"
+import json, os, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    with open(os.path.join(os.path.dirname(__file__), "..", "..", "..", "peer_ok.txt"), "w") as f:
+        f.write("ok")
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": None}), flush=True)
+"#;
+        install_plugin(
+            "dev.example.deaf",
+            "deaf.go",
+            deaf,
+            &["process:unsandboxed", "commands", "events:read"],
+        );
+        install_plugin(
+            "dev.example.peer",
+            "peer.go",
+            peer,
+            &["process:unsandboxed", "commands"],
+        );
+
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        host.run("dev.example.deaf".into(), "deaf.go".into());
+        let sub_file = config.path().join("subscribed.txt");
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !sub_file.exists() {
+            assert!(Instant::now() < limit, "deaf plugin never subscribed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Flood 2000 events with a long terminal id so stdin pipe + sync_channel + EventHub fill up.
+        let started_pub = Instant::now();
+        let big_id = "t".repeat(128);
+        for i in 0..2000 {
+            host.publish(PluginEvent::TerminalClosed {
+                terminal: format!("{big_id}-{i}"),
+            });
+        }
+        assert!(
+            started_pub.elapsed() < Duration::from_secs(1),
+            "publish blocked: {:?}",
+            started_pub.elapsed()
+        );
+
+        // Peer plugin must still be responsive while deaf plugin is stalled.
+        host.run("dev.example.peer".into(), "peer.go".into());
+        let peer_file = config.path().join("peer_ok.txt");
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !peer_file.exists() {
+            assert!(
+                Instant::now() < limit,
+                "peer plugin was blocked by deaf subscriber"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let started_drop = Instant::now();
+        drop(host);
+        assert!(
+            started_drop.elapsed() < Duration::from_secs(2),
+            "PluginHost::drop took too long with deaf subscriber: {:?}",
+            started_drop.elapsed()
+        );
     }
 
     #[test]
