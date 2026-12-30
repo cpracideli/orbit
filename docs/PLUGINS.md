@@ -158,8 +158,6 @@ Each event is a notification named `events.event`:
 
 ## AI hooks
 
-> Orbit calls `prompt.transform`, `prompt.context`, `response.observe` and `tool.guard`. The `flow.node.*` points are accepted in a manifest and will be connected in later releases.
-
 A hook is declared in `hooks` and needs a process and its capability:
 
 | Point | Capability | Runs | Accepted results besides `continue` |
@@ -191,7 +189,7 @@ Other results: `{"type":"continue"}`, `{"type":"add_context","text":"..."}`, `{"
 
 ### Prompt hooks
 
-`prompt.transform` and then `prompt.context` run before Orbit writes a prompt to an agent: from the composer, the queue, the agent map, Git, diff and output card actions, agent races, the local API, paired devices and session handovers. Keystrokes in the terminal, and the raw terminal input of the local API and of paired devices, are never changed. A prompt sent from inside Claude Code only gets `prompt.context`, as described below. A Flow goes through no plugin.
+`prompt.transform` and then `prompt.context` run before Orbit writes a prompt to an agent: from the composer, the queue, the agent map, Git, diff and output card actions, agent races, the local API, paired devices and session handovers. Keystrokes in the terminal, and the raw terminal input of the local API and of paired devices, are never changed. A prompt sent from inside Claude Code only gets `prompt.context`, as described below. The agents of a Flow have [their own hooks](#flow-hooks).
 
 - `text` is everything the agent would read, including Orbit's semantic context block. If a plugin changes that block, the prompt is sent as one paste instead of two.
 - Added context goes at the end, under `[Context from plugin <id>]`. Control characters are removed from what plugins return.
@@ -219,7 +217,7 @@ Other agents only notify Orbit, so plugins do not see what is typed in them.
 
 ### Response hooks
 
-`response.observe` runs when an agent finishes a turn, in a tab where Orbit set up its hooks (Claude Code) or its status plugin (OpenCode). GitHub Copilot CLI does not send its response, a turn that ends in an error is not observed, and Flow does not call this hook.
+`response.observe` runs when an agent finishes a turn, in a tab where Orbit set up its hooks (Claude Code) or its status plugin (OpenCode). GitHub Copilot CLI does not send its response, a turn that ends in an error is not observed, and Flow does not call this hook: it has [`flow.node.after`](#flow-hooks).
 
 - `text` is the whole last message of the agent, with the secrets Orbit recognizes replaced by `••••` and without control characters. Masking follows known patterns, so it cannot promise to find every secret. After 256 KiB the text is cut at the end of a line or word.
 - `origin` is `null`, or the plugin whose follow-up started the turn.
@@ -242,6 +240,33 @@ Other agents only notify Orbit, so plugins do not see what is typed in them.
 - A tool that was checked and then asks for permission is not checked twice. Orbit remembers a hash of the call, never its arguments, for up to 10 minutes, for the last 128 calls of each tab, until the tab closes.
 - Tabs need the Claude Code hooks of Orbit (*follow agent*, Claude Code 2.1.80 or newer). A report larger than 2 MiB is not read, and Claude Code goes on by its own rules.
 - Without an approved guard, or in Safe Mode, tools are not reported and nothing waits.
+
+### Flow hooks
+
+`flow.node.before` runs before a Flow starts an agent: for each step, the planner and the advisor. `flow.node.after` runs when a step ends well, before the steps that depend on it start. Both need `flow:hooks`, and both also run for a Flow started from a paired device.
+
+**Before**
+
+- `text` is everything the agent would read: the task, linked notes, semantic context, the outcomes of earlier steps and how to report the result. It is not masked. A plugin that replaces it should keep the instructions about the answer: without them the planner gives no valid plan, and a step falls back to its last paragraph as the summary.
+- Added context goes at the end, under `[Context from plugin <id>]`. Control characters are removed from what plugins return.
+- `block` keeps the agent from starting. A step fails with the plugin and its reason in its output, without a retry or advice. A blocked planner ends the Flow with that error. A blocked advisor counts as an advisor that failed: the plan is kept as it was, a step that asked for help stays failed, and the final result is written without it.
+- A changed prompt that is empty, or larger than one command-line argument (128 KiB, or 32,767 characters on Windows), stops the agent in the same way.
+- The hook runs again for each attempt of a step, but once for a planner that has to switch to another model.
+
+**After**
+
+- `text` is the summary of the step (at most 1,500 characters, secrets masked). `replace_prompt` changes only that. The new text gets the same limit and masking. Plugins neither see nor change the commit, the changed files, the verdict, the tests or the exit code.
+- `block` turns the step into a failed one, with the reason in its output. The steps that depend on it are skipped. Its commit stays in its worktree and is not used.
+- It does not run for a step that failed or was stopped, nor for the answers of the planner and the advisor, because those are a plan and advice that Orbit reads, not a result passed between steps.
+
+**Both**
+
+- Plugins run in the order of their ids, away from the window, with the time limits above.
+- **Failure**: by default the Flow goes on without the plugin. With `onFailure: "ask"`, the step stops as **needs attention** and the steps that depend on it are skipped. Run the step again to retry it and them. The planner and the advisor have no such state, so they stop as if blocked.
+- Stopping the Flow or the step does not wait for a plugin.
+- A Flow uses these hooks if a plugin with `flow:hooks` is approved when it starts, also when its steps run again. One approved later counts from the next Flow. A plugin that is disabled, removed or changed stops being called at once.
+- In a request that automatic tasks split, a planner that is stopped gives the whole request back to the agent of the tab, where the [prompt hooks](#prompt-hooks) apply.
+- Without an approved hook, or in Safe Mode, a Flow does not wait for anything.
 
 ## Status bar items (`contributes.statusBar`)
 

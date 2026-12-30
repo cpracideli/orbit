@@ -17,6 +17,9 @@
 //! The `tool.guard` hooks of a tool that Claude Code is about to run are asked the same way, through
 //! [`ToolGuards`]. When they cannot answer, the user decides.
 //!
+//! The `flow.node.before` and `flow.node.after` hooks of a Flow are asked by its worker threads,
+//! through [`FlowPlugins`].
+//!
 //! When an agent finishes, [`PluginHost::observe_response`] gives its response, with the secrets
 //! masked, to every `response.observe` hook at once. What they ask for arrives as
 //! [`Update::Response`].
@@ -32,6 +35,7 @@ use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use orbit_core::agent_hooks::{ToolUse, MAX_RESPONSE};
 use orbit_core::secrets::mask_secrets;
 use orbit_core::SessionId;
+use orbit_host::flow_runner::{FlowHookReason, FlowHookReply, FlowHooks};
 use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun, Origin, Reason, MAX_HOOK_TEXT};
 use orbit_plugins::manifest::{Capability, HookPoint, OnFailure, MAX_STATUS_TEXT};
 use orbit_plugins::rpc::{Id, Message, RpcError};
@@ -56,6 +60,11 @@ const RECHECK: Duration = Duration::from_secs(5);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 /// What a typed prompt leaves for the worker to report plugins that ran out of time.
 const REPLY_MARGIN: Duration = Duration::from_millis(100);
+/// How long a step of a Flow waits for the hooks of one point: the largest budget a manifest can
+/// ask for (10 s) and some room for a busy worker.
+const FLOW_WAIT: Duration = Duration::from_secs(15);
+/// How often a waiting step of a Flow checks whether it was stopped.
+const CANCEL_POLL: Duration = Duration::from_millis(20);
 /// Maximum queued storage requests kept per plugin before rejecting bursts.
 const MAX_STORAGE_QUEUE: usize = 32;
 /// Maximum time spent serving queued storage calls in a single worker tick so
@@ -179,6 +188,14 @@ enum Request {
         deadline: Instant,
         reply: Sender<HookOutcome>,
     },
+    /// A prompt or summary of a Flow: every hook at `point`, over by `deadline`.
+    Flow {
+        point: HookPoint,
+        text: String,
+        deadline: Instant,
+        reply: Sender<HookOutcome>,
+        unwanted: Arc<AtomicBool>,
+    },
     Shutdown,
 }
 
@@ -228,10 +245,10 @@ impl TypedPrompts {
     }
 }
 
-/// Whether an approved plugin has a `tool.guard` hook, kept by the worker.
+/// Whether an approved plugin has a hook of one kind, kept by the worker.
 #[derive(Default)]
 struct GuardState {
-    /// Incremented whenever the plugins on disk must be read again before skipping guards.
+    /// Incremented whenever the plugins on disk must be read again before skipping hooks.
     wanted: AtomicU64,
     /// One past the highest `wanted` value already covered by a completed read (`0` before the
     /// first read).
@@ -252,6 +269,10 @@ impl GuardState {
 
     fn invalidate(&self) {
         self.wanted.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn never_read(&self) -> bool {
+        self.read.load(Ordering::SeqCst) == 0
     }
 
     fn known_empty(&self) -> bool {
@@ -297,6 +318,117 @@ impl ToolGuards {
     }
 }
 
+/// What the approved `flow.node.*` hooks are, kept by the worker.
+#[derive(Default)]
+struct FlowState {
+    hooks: GuardState,
+    /// A `flow.node.before` hook has `onFailure: "ask"`.
+    before_asks: AtomicBool,
+    /// The same for `flow.node.after`.
+    after_asks: AtomicBool,
+}
+
+impl FlowState {
+    fn finish(&self, version: u64, hooked: &[Plugin]) {
+        let asks = |point| {
+            hooked
+                .iter()
+                .flat_map(|p| &p.manifest.hooks)
+                .any(|h| h.point == point && h.on_failure == Some(OnFailure::Ask))
+        };
+        self.before_asks
+            .store(asks(HookPoint::FlowNodeBefore), Ordering::SeqCst);
+        self.after_asks
+            .store(asks(HookPoint::FlowNodeAfter), Ordering::SeqCst);
+        self.hooks.finish(version, !hooked.is_empty());
+    }
+
+    /// Whether silence at `point` needs a person. Unknown hooks count as if they did.
+    fn asks(&self, point: HookPoint) -> bool {
+        let asks = if point == HookPoint::FlowNodeBefore {
+            &self.before_asks
+        } else {
+            &self.after_asks
+        };
+        self.hooks.never_read() || asks.load(Ordering::SeqCst)
+    }
+}
+
+/// Runs the `flow.node.*` hooks from the worker threads of a Flow.
+#[derive(Clone)]
+pub struct FlowPlugins {
+    requests: Sender<Request>,
+    state: Arc<FlowState>,
+}
+
+impl FlowPlugins {
+    /// Waits for the hooks at `point` over `text`. `None` if there is nothing to run, if `cancel`
+    /// was set, or if they are late and none of them has to be heard.
+    fn run(&self, point: HookPoint, text: &str, cancel: &AtomicBool) -> Option<FlowHookReply> {
+        if self.state.hooks.known_empty() || cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (reply, answer) = std::sync::mpsc::channel();
+        let unwanted = Arc::new(AtomicBool::new(false));
+        let deadline = Instant::now() + FLOW_WAIT;
+        let request = Request::Flow {
+            point,
+            text: text.to_string(),
+            deadline: deadline.checked_sub(REPLY_MARGIN).unwrap_or(deadline),
+            reply,
+            unwanted: Arc::clone(&unwanted),
+        };
+        let mut waiting = self.requests.send(request).is_ok();
+        while waiting {
+            match answer.recv_timeout(CANCEL_POLL) {
+                Ok(outcome) => return Some(flow_reply(text, outcome)),
+                Err(RecvTimeoutError::Disconnected) => waiting = false,
+                Err(RecvTimeoutError::Timeout) => {
+                    let cancelled = cancel.load(Ordering::SeqCst);
+                    waiting = !cancelled && Instant::now() < deadline;
+                    if !waiting {
+                        unwanted.store(true, Ordering::SeqCst);
+                    }
+                    if cancelled {
+                        return None;
+                    }
+                }
+            }
+        }
+        self.state.asks(point).then(|| FlowHookReply {
+            ask: Some(FlowHookReason {
+                plugin: "A plugin".into(),
+                reason: "the plugin hooks did not answer".into(),
+            }),
+            ..FlowHookReply::default()
+        })
+    }
+}
+
+impl FlowHooks for FlowPlugins {
+    fn before(&self, prompt: &str, cancel: &AtomicBool) -> Option<FlowHookReply> {
+        self.run(HookPoint::FlowNodeBefore, prompt, cancel)
+    }
+
+    fn after(&self, summary: &str, cancel: &AtomicBool) -> Option<FlowHookReply> {
+        self.run(HookPoint::FlowNodeAfter, summary, cancel)
+    }
+}
+
+/// What the hooks over `text` mean for a Flow.
+fn flow_reply(text: &str, outcome: HookOutcome) -> FlowHookReply {
+    let reason = |r: Reason| FlowHookReason {
+        plugin: r.plugin,
+        reason: r.reason,
+    };
+    FlowHookReply {
+        text: (outcome.text != text).then_some(outcome.text),
+        context: outcome.context,
+        block: outcome.block.map(reason),
+        ask: outcome.ask.map(reason),
+    }
+}
+
 /// The UI side of the worker. Dropping it kills the plugin processes.
 pub struct PluginHost {
     requests: Sender<Request>,
@@ -306,6 +438,7 @@ pub struct PluginHost {
     context_hooks: Arc<ContextHooks>,
     response_hooks: Arc<AtomicBool>,
     guards: Arc<GuardState>,
+    flow: Arc<FlowState>,
 }
 
 impl PluginHost {
@@ -331,6 +464,8 @@ impl PluginHost {
         let worker_response = Arc::clone(&response_hooks);
         let guards = Arc::new(GuardState::default());
         let worker_guards = Arc::clone(&guards);
+        let flow = Arc::new(FlowState::default());
+        let worker_flow = Arc::clone(&flow);
         // If the thread cannot start, the channels close and no plugin command is listed.
         let _ = std::thread::Builder::new()
             .name("orbit-plugins".into())
@@ -340,6 +475,7 @@ impl PluginHost {
                 worker.context_hooks = worker_hooks;
                 worker.response_hooks = worker_response;
                 worker.guards = worker_guards;
+                worker.flow = worker_flow;
                 let mut checked = Instant::now();
                 while !worker_shutdown.load(Ordering::SeqCst) {
                     let request = if worker.has_queued_storage() {
@@ -392,6 +528,16 @@ impl PluginHost {
                             deadline,
                             reply,
                         }) => worker.guard_tool(tool, input, deadline, reply),
+                        Ok(Request::Flow {
+                            point,
+                            text,
+                            deadline,
+                            reply,
+                            unwanted,
+                        }) => {
+                            let reply = ReplyTo::Flow { reply, unwanted };
+                            worker.run_flow_hooks(point, text, deadline, reply);
+                        }
                         Ok(Request::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
@@ -417,6 +563,7 @@ impl PluginHost {
                 context_hooks,
                 response_hooks,
                 guards,
+                flow,
             },
             results,
         )
@@ -425,6 +572,7 @@ impl PluginHost {
     /// Reads the installed plugins again; the list arrives as [`Update::Commands`].
     pub fn refresh(&self) {
         self.guards.invalidate();
+        self.flow.hooks.invalidate();
         let _ = self.requests.send(Request::Refresh);
     }
 
@@ -473,6 +621,19 @@ impl PluginHost {
         }
     }
 
+    /// The same for the steps of a Flow.
+    pub fn flow_hooks(&self) -> FlowPlugins {
+        FlowPlugins {
+            requests: self.requests.clone(),
+            state: Arc::clone(&self.flow),
+        }
+    }
+
+    /// Whether an approved plugin had a `flow.node.*` hook when the plugins were last read.
+    pub fn has_flow_hooks(&self) -> bool {
+        self.flow.hooks.any.load(Ordering::SeqCst)
+    }
+
     /// Whether an approved plugin had a `tool.guard` hook when the plugins were last read.
     pub fn has_tool_guards(&self) -> bool {
         self.guards.any.load(Ordering::SeqCst)
@@ -507,10 +668,22 @@ enum ReplyTo {
     Agent(Sender<HookOutcome>),
     /// The interface, about a response of this tab.
     Response(SessionId),
+    /// A worker thread of a Flow, until it sets `unwanted`.
+    Flow {
+        reply: Sender<HookOutcome>,
+        unwanted: Arc<AtomicBool>,
+    },
+}
+
+impl ReplyTo {
+    fn is_unwanted(&self) -> bool {
+        matches!(self, Self::Flow { unwanted, .. } if unwanted.load(Ordering::SeqCst))
+    }
 }
 
 /// The prompt hooks of one prompt: every transform, then every context hook. A typed prompt has
-/// only the latter, a response only its observers and a tool only its guards.
+/// only the latter, a response only its observers, a tool only its guards and a step of a Flow only
+/// the hooks of one point.
 struct PromptRun {
     reply: ReplyTo,
     run: HookRun,
@@ -549,6 +722,8 @@ struct Worker {
     response_hooks: Arc<AtomicBool>,
     /// The same for `tool.guard`, shared with [`ToolGuards`].
     guards: Arc<GuardState>,
+    /// The same for `flow.node.*`, shared with [`FlowPlugins`].
+    flow: Arc<FlowState>,
     /// Bounded per-plugin storage queue drained round-robin under [`STORAGE_SLICE`].
     storage_queue: BTreeMap<String, VecDeque<StorageCall>>,
     next_id: i64,
@@ -625,6 +800,23 @@ fn with_tool_guards(plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) -> 
         .collect()
 }
 
+/// The plugins with an approved `flow.node.*` hook. They run in the order of their ids.
+fn with_flow_hooks(plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) -> Vec<Plugin> {
+    plugins
+        .values()
+        .filter(|p| {
+            let mut hooks = p.manifest.hooks.iter();
+            hooks.any(|h| {
+                matches!(
+                    h.point,
+                    HookPoint::FlowNodeBefore | HookPoint::FlowNodeAfter
+                )
+            }) && grants.allows(p, Capability::FlowHooks)
+        })
+        .cloned()
+        .collect()
+}
+
 impl Worker {
     fn new(config_dir: PathBuf, orbit: Version) -> Self {
         Self {
@@ -641,6 +833,7 @@ impl Worker {
             context_hooks: Arc::default(),
             response_hooks: Arc::default(),
             guards: Arc::default(),
+            flow: Arc::default(),
             storage_queue: BTreeMap::new(),
             next_id: 0,
             answer_timeout: ANSWER_TIMEOUT,
@@ -663,6 +856,7 @@ impl Worker {
             || self.prompt_hooks
             || self.response_hooks.load(Ordering::SeqCst)
             || self.guards.any.load(Ordering::SeqCst)
+            || self.flow.hooks.any.load(Ordering::SeqCst)
     }
 
     fn has_queued_storage(&self) -> bool {
@@ -695,8 +889,11 @@ impl Worker {
 
     fn reread(&mut self) -> Vec<PluginCommand> {
         let version = self.guards.begin();
+        let flow_version = self.flow.hooks.begin();
         let (plugins, grants) = self.load();
         self.stop_revoked(&plugins);
+        self.flow
+            .finish(flow_version, &with_flow_hooks(&plugins, &grants));
         self.tell_prompt_hooks(&with_prompt_hooks(&plugins, &grants));
         let observed = !with_response_hooks(&plugins, &grants).is_empty();
         self.response_hooks.store(observed, Ordering::SeqCst);
@@ -838,12 +1035,46 @@ impl Worker {
         });
     }
 
+    /// Reads the plugins again and starts the hooks at `point` over a text of a Flow.
+    fn run_flow_hooks(
+        &mut self,
+        point: HookPoint,
+        text: String,
+        deadline: Instant,
+        reply: ReplyTo,
+    ) {
+        if reply.is_unwanted() {
+            return;
+        }
+        let version = self.flow.hooks.begin();
+        let (plugins, grants) = self.load();
+        self.stop_revoked(&plugins);
+        let hooked = with_flow_hooks(&plugins, &grants);
+        self.flow.finish(version, &hooked);
+        let input = HookInput {
+            text,
+            ..HookInput::default()
+        };
+        self.prompts.push(PromptRun {
+            reply,
+            run: HookRun::new(point, input, &hooked).until(deadline),
+            plugins: hooked.iter().map(|p| p.manifest.id.clone()).collect(),
+            context: None,
+            before: HookOutcome::default(),
+            origin: None,
+        });
+    }
+
     /// Sends what the prompt hooks are due and reports the ones that ended.
     fn advance_prompts(&mut self, now: Instant) {
         let mut waiting = Vec::new();
         let mut called = HashSet::new();
         for mut prompt in std::mem::take(&mut self.prompts) {
             called.extend(prompt.plugins.iter().cloned());
+            // The Flow was stopped: the plugins that did not start yet never do.
+            if prompt.reply.is_unwanted() {
+                continue;
+            }
             loop {
                 let ended = prompt
                     .run
@@ -873,7 +1104,9 @@ impl Worker {
                         match prompt.reply {
                             ReplyTo::Ui(id) => self.updates.push(Update::Prompt { id, outcome }),
                             // It stopped waiting if this fails.
-                            ReplyTo::Agent(reply) => drop(reply.send(outcome)),
+                            ReplyTo::Agent(reply) | ReplyTo::Flow { reply, .. } => {
+                                drop(reply.send(outcome));
+                            }
                             ReplyTo::Response(session) => {
                                 self.updates.push(Update::Response { session, outcome });
                             }
@@ -2477,5 +2710,138 @@ for line in sys.stdin:
         assert_eq!(guards.run(&bash("push"), deadline), None, "not even asked");
         drop(host);
         assert_eq!(guards.run(&bash("push"), deadline), None);
+    }
+
+    /// Notes the texts of a Flow in `seen.txt`. The text says what to answer.
+    const FLOW: &str = "
+import json, os, sys
+out = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'seen.txt')
+for line in sys.stdin:
+    m = json.loads(line)
+    p = m['params']
+    with open(out, 'a') as f:
+        f.write(NAME + ' ' + p['point'] + ' ' + p['text'] + '\\n')
+    if 'slow' in p['text']:
+        continue
+    if 'crash' in p['text']:
+        sys.exit(1)
+    r = {'type': 'replace_prompt', 'text': p['text'] + ' [' + NAME + ']'}
+    if 'boom' in p['text']:
+        r = {'type': 'block', 'reason': 'no boom'}
+    if 'note' in p['text']:
+        r = {'type': 'add_context', 'text': 'from ' + NAME}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
+";
+
+    fn add_flow_plugin(config: &Path, name: &str, on_failure: &str, timeout_ms: u32) {
+        let source = tempfile::tempdir().unwrap();
+        let hook =
+            |point| json!({ "point": point, "timeoutMs": timeout_ms, "onFailure": on_failure });
+        let manifest: Value = json!({
+            "schemaVersion": 1, "id": format!("dev.example.{name}"), "name": name,
+            "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "flow:hooks"],
+            "hooks": [hook("flow.node.before"), hook("flow.node.after")],
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        let code = format!("NAME = '{name}'\n{FLOW}");
+        fs::write(source.path().join("main.py"), code).unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config, source.path(), &inspected, &ORBIT).unwrap();
+    }
+
+    fn flow_texts(config: &Path) -> String {
+        fs::read_to_string(config.join("seen.txt")).unwrap_or_default()
+    }
+
+    #[test]
+    fn flow_hooks_run_in_order_and_the_first_block_ends_them() {
+        let config = tempfile::tempdir().unwrap();
+        add_flow_plugin(config.path(), "b", "continue", 10_000);
+        add_flow_plugin(config.path(), "a", "continue", 10_000);
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        let (hooks, go) = (host.flow_hooks(), AtomicBool::new(false));
+
+        // Nobody asked for the plugins to be read before.
+        let out = hooks.before("go", &go).unwrap();
+        assert_eq!(out.text.as_deref(), Some("go [a] [b]"));
+        assert!(host.has_flow_hooks());
+        let out = hooks.before("note", &go).unwrap();
+        assert_eq!(out.text, None);
+        let from = |name: &str| (format!("dev.example.{name}"), format!("from {name}"));
+        assert_eq!(out.context, [from("a"), from("b")]);
+        let out = hooks.after("sum", &go).unwrap();
+        assert_eq!(out.text.as_deref(), Some("sum [a] [b]"));
+        // Context means nothing after a step.
+        let out = hooks.after("note", &go).unwrap();
+        assert_eq!(out, FlowHookReply::default());
+
+        let block = hooks.after("boom", &go).unwrap().block.unwrap();
+        assert_eq!(block.plugin, "dev.example.a");
+        assert_eq!(block.reason, "no boom");
+        assert!(flow_texts(config.path()).ends_with("a flow.node.after boom\n"));
+    }
+
+    #[test]
+    fn a_flow_hook_that_fails_follows_on_failure() {
+        for (on_failure, asks) in [("continue", false), ("ask", true)] {
+            let config = tempfile::tempdir().unwrap();
+            add_flow_plugin(config.path(), "a", on_failure, 1_500);
+            let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+            let (hooks, go) = (host.flow_hooks(), AtomicBool::new(false));
+            for text in ["slow", "crash"] {
+                for out in [hooks.before(text, &go), hooks.after(text, &go)] {
+                    let out = out.unwrap();
+                    assert_eq!((out.text, out.block), (None, None));
+                    assert_eq!(out.ask.is_some(), asks, "{on_failure} {text}");
+                }
+            }
+            drop(host);
+            // The worker is gone.
+            let out = hooks.before("go", &go);
+            assert_eq!(out.is_some_and(|o| o.ask.is_some()), asks);
+        }
+    }
+
+    #[test]
+    fn stopping_a_flow_does_not_wait_for_a_slow_plugin() {
+        let config = tempfile::tempdir().unwrap();
+        add_flow_plugin(config.path(), "a", "ask", 10_000);
+        add_flow_plugin(config.path(), "b", "ask", 10_000);
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        let (hooks, cancel) = (host.flow_hooks(), AtomicBool::new(false));
+        let stopped = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| hooks.before("slow", &cancel));
+            let limit = Instant::now() + Duration::from_secs(9);
+            while flow_texts(config.path()).is_empty() {
+                assert!(Instant::now() < limit, "the plugin was never asked");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            cancel.store(true, Ordering::SeqCst);
+            let stopped = Instant::now();
+            assert_eq!(waiting.join().unwrap(), None);
+            stopped.elapsed()
+        });
+        assert!(stopped < Duration::from_secs(1), "{stopped:?}");
+        // The worker is free for the next run, and the second plugin never got the old one.
+        let out = hooks.after("go", &AtomicBool::new(false)).unwrap();
+        assert_eq!(out.text.as_deref(), Some("go [a] [b]"));
+        assert!(!flow_texts(config.path()).contains("b flow.node.before"));
+    }
+
+    #[test]
+    fn flows_cost_nothing_without_an_approved_hook() {
+        let config = tempfile::tempdir().unwrap();
+        add_flow_plugin(config.path(), "a", "ask", 10_000);
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        let (hooks, go) = (host.flow_hooks(), AtomicBool::new(false));
+        assert!(hooks.before("go", &go).unwrap().text.is_some());
+        store::disable(config.path(), "dev.example.a").unwrap();
+        assert_eq!(hooks.before("go", &go), Some(FlowHookReply::default()));
+        assert_eq!(hooks.before("go", &go), None, "not even asked");
+        drop(host);
+        assert_eq!(hooks.before("go", &go), None);
     }
 }

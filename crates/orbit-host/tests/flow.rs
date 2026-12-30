@@ -17,7 +17,9 @@ use orbit_core::{
 use orbit_core::{FlowBudget, SquadPolicy};
 use orbit_host::flow_node::{node_details, node_diff};
 use orbit_host::flow_process::OnLine;
-use orbit_host::flow_runner::{FlowRunner, Phase, RunnerConfig, SemanticSetup};
+use orbit_host::flow_runner::{
+    FlowHookReason, FlowHookReply, FlowHooks, FlowRunner, Phase, RunnerConfig, SemanticSetup,
+};
 use orbit_host::flow_worktree::{prepare, NodeError, NodeRequest, NodeWorkspace};
 
 /// Temporary folder with a repository in `repo`, removed at the end.
@@ -102,6 +104,7 @@ impl Lab {
             skip_permissions: false,
             limits: Default::default(),
             semantic: None,
+            flow_hooks: None,
         };
         flow.start(setup(cfg), "task".into(), Vec::new());
         flow
@@ -1144,4 +1147,318 @@ fn outside_a_repository_only_read_only_requests_are_split() {
     assert_eq!(flow.auto_answer(), Some("fine"));
     assert!(flow.auto_result().is_none());
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+/// Answers every hook with a function of whether it runs before an agent, and of the text.
+struct Hooks<F>(F);
+
+impl<F: Fn(bool, &str) -> Option<FlowHookReply> + Send + Sync> FlowHooks for Hooks<F> {
+    fn before(&self, prompt: &str, _cancel: &AtomicBool) -> Option<FlowHookReply> {
+        (self.0)(true, prompt)
+    }
+
+    fn after(&self, summary: &str, _cancel: &AtomicBool) -> Option<FlowHookReply> {
+        (self.0)(false, summary)
+    }
+}
+
+fn hooks(
+    reply: impl Fn(bool, &str) -> Option<FlowHookReply> + Send + Sync + 'static,
+) -> Option<Arc<dyn FlowHooks>> {
+    Some(Arc::new(Hooks(reply)))
+}
+
+fn new_text(text: impl Into<String>) -> Option<FlowHookReply> {
+    Some(FlowHookReply {
+        text: Some(text.into()),
+        ..FlowHookReply::default()
+    })
+}
+
+fn because(reason: &str) -> Option<FlowHookReason> {
+    Some(FlowHookReason {
+        plugin: "dev.p".into(),
+        reason: reason.into(),
+    })
+}
+
+fn blocks(reason: &str) -> Option<FlowHookReply> {
+    Some(FlowHookReply {
+        block: because(reason),
+        ..FlowHookReply::default()
+    })
+}
+
+fn asks() -> Option<FlowHookReply> {
+    Some(FlowHookReply {
+        ask: because("late"),
+        ..FlowHookReply::default()
+    })
+}
+
+/// Writes its prompt next to the repository and changes a file.
+const KEEP_PROMPT: &str = r#"
+    printf '%s' "$ORBIT_SUBTASK_PROMPT" > "$ORBIT_TEST_OUT/prompt-$ORBIT_SUBTASK_ID"
+    echo x > "$ORBIT_SUBTASK_ID.txt"
+    echo '<node_outcome>{"summary":"original","verdict":"approved"}</node_outcome>'"#;
+
+/// A run of [`KEEP_PROMPT`] with `reply` as its hooks.
+fn hooked(
+    lab: &Lab,
+    nodes: &str,
+    reply: impl Fn(bool, &str) -> Option<FlowHookReply> + Send + Sync + 'static,
+) -> FlowRunner {
+    let mut flow = lab.start_with(nodes, KEEP_PROMPT, |mut cfg| {
+        let out = lab.base.display().to_string();
+        cfg.session_env.push(("ORBIT_TEST_OUT".into(), out));
+        cfg.with_flow_hooks(hooks(reply))
+    });
+    finish(&mut flow);
+    flow
+}
+
+#[test]
+fn hooks_rewrite_the_prompt_and_only_the_summary_of_a_step() {
+    let lab = Lab::new();
+    let nodes = plan(&[("1", true, &[]), ("2", false, &["1"])]);
+    let flow = hooked(&lab, &nodes, |before, text| {
+        if !before {
+            return new_text(format!("\u{1b}[31mchecked\u{7} {text}"));
+        }
+        let mut reply = new_text(text.replace("task-", "job-\u{0}")).unwrap();
+        reply.context = vec![
+            ("dev.a".into(), "one\u{1b}".into()),
+            ("dev.b".into(), " \u{7}".into()),
+            ("dev.c".into(), "three".into()),
+        ];
+        Some(reply)
+    });
+    let prompt = |id: &str| std::fs::read_to_string(lab.base.join(format!("prompt-{id}"))).unwrap();
+    assert!(prompt("1").starts_with("job-1\n\nEnd your answer"));
+    let context = "\n\n[Context from plugin dev.a]\none\n\n[Context from plugin dev.c]\nthree";
+    assert!(prompt("1").ends_with(context), "{}", prompt("1"));
+
+    let first = outcome(&flow, "1");
+    assert_eq!(first.summary, "checked original");
+    assert_eq!(first.verdict, Some(Verdict::Approved));
+    assert_eq!(first.files[0].path, "1.txt");
+    assert_eq!(run_of(&flow, "1").exit_code, Some(0));
+    // The dependent step gets the new summary and the untouched commit.
+    assert!(prompt("2").contains("checked original"));
+    assert!(prompt("2").contains(commit(&flow, "1")));
+    lab.assert_checkout_untouched();
+}
+
+#[test]
+fn a_rewritten_summary_obeys_the_limits_of_a_reported_one() {
+    let lab = Lab::new();
+    let flow = hooked(&lab, &plan(&[("1", false, &[])]), |before, _| {
+        (!before).then(|| new_text("é".repeat(100_000)).unwrap())
+    });
+    let max = orbit_core::orchestrator_outcome::MAX_SUMMARY_CHARS;
+    assert!(outcome(&flow, "1").summary.chars().count() <= max + 1);
+}
+
+#[test]
+fn hooks_that_stop_a_step_before_or_after_it_keep_its_dependents_from_running() {
+    let nodes = plan(&[("1", true, &[]), ("2", false, &["1"])]);
+    for stop_before in [true, false] {
+        for (ask, state) in [
+            (false, SubtaskState::Failed),
+            (true, SubtaskState::Attention),
+        ] {
+            let lab = Lab::new();
+            let flow = hooked(&lab, &nodes, move |before, _| {
+                let stop = || {
+                    if ask {
+                        asks()
+                    } else {
+                        blocks("not\n\u{1b}this")
+                    }
+                };
+                (before == stop_before).then(stop).flatten()
+            });
+            let run = run_of(&flow, "1");
+            assert_eq!(run.state, state, "{}", run.output_tail);
+            assert_ne!(run.exit_code, Some(0));
+            assert!(run.output_tail.contains("dev.p"), "{}", run.output_tail);
+            assert_eq!(run.output_tail.contains(": not this"), !ask);
+            assert_eq!(run_of(&flow, "2").state, SubtaskState::Skipped);
+            assert_eq!(flow.attempt_count("1"), 1);
+            assert_eq!(lab.base.join("prompt-1").exists(), !stop_before);
+            assert!(flow.can_rerun_node("1"));
+        }
+    }
+}
+
+#[test]
+fn hooks_cannot_make_a_prompt_empty_or_too_long_for_the_command_line() {
+    use orbit_host::flow_hooks::MAX_PROMPT;
+    let one = plan(&[("1", false, &[])]);
+    for (text, why) in [
+        ("x".repeat(MAX_PROMPT + 1), "too long"),
+        (" \u{7}\n".to_string(), "empty"),
+    ] {
+        let lab = Lab::new();
+        let flow = hooked(&lab, &one, move |before, _| {
+            before.then(|| new_text(text.clone()).unwrap())
+        });
+        let run = run_of(&flow, "1");
+        assert_eq!(run.state, SubtaskState::Failed);
+        assert!(run.output_tail.contains(why), "{}", run.output_tail);
+        assert!(!lab.base.join("prompt-1").exists());
+    }
+}
+
+/// Waits, as a slow plugin does, until the run is stopped.
+struct Stuck {
+    waiting: Arc<AtomicU32>,
+    stopped: Arc<AtomicU32>,
+}
+
+impl FlowHooks for Stuck {
+    fn before(&self, _prompt: &str, cancel: &AtomicBool) -> Option<FlowHookReply> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        while !cancel.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.stopped.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+
+    fn after(&self, _summary: &str, _cancel: &AtomicBool) -> Option<FlowHookReply> {
+        None
+    }
+}
+
+#[test]
+fn stopping_a_run_reaches_a_hook_that_is_still_waiting() {
+    let lab = Lab::new();
+    let (waiting, stopped) = (Arc::default(), Arc::default());
+    let stuck = Stuck {
+        waiting: Arc::clone(&waiting),
+        stopped: Arc::clone(&stopped),
+    };
+    let marker = lab.base.join("ran");
+    let script = format!("touch '{}'", marker.display());
+    let mut flow = lab.start_with(&plan(&[("1", false, &[])]), &script, |cfg| {
+        cfg.with_flow_hooks(Some(Arc::new(stuck)))
+    });
+    let until = |flow: &mut FlowRunner, count: &AtomicU32| {
+        let started = Instant::now();
+        while count.load(Ordering::SeqCst) == 0 {
+            assert!(started.elapsed() < Duration::from_secs(20), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+            flow.poll(Instant::now());
+        }
+    };
+    until(&mut flow, &waiting);
+    flow.stop();
+    until(&mut flow, &stopped);
+    assert_eq!(flow.phase, Phase::Stopped);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!marker.exists(), "the agent started after the stop");
+}
+
+/// A real command line for the planner, the advisor and the steps: `claude -p <prompt> ...`.
+fn with_program(lab: &Lab, reply: Option<Arc<dyn FlowHooks>>) -> FlowRunner {
+    use orbit_core::orchestrator_advisor::AdvisorSettings;
+    use std::os::unix::fs::PermissionsExt;
+    let program = lab.base.join("claude");
+    let out = lab.base.display();
+    let script = format!(
+        r#"#!/bin/sh
+for arg; do [ "$last" = -p ] && prompt=$arg; last=$arg; done
+printf '%s\n=====\n' "$prompt" >> '{out}/prompts'
+case "$prompt" in
+  *PLANNER*) echo '{{"subtasks":[{{"id":"1","title":"One","prompt":"STEP","tier":"light"}}]}}';;
+  *) echo fine;;
+esac
+"#
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut settings = AdvisorSettings::default_for(AgentKind::Claude);
+    settings.max_calls = 2;
+    let mut flow = lab.start_with("{}", "", |mut cfg| {
+        (cfg.program, cfg.fake_plan, cfg.fake_cmd) = (program, None, None);
+        cfg.with_advisor(settings, &[]).with_flow_hooks(reply)
+    });
+    settle(&mut flow);
+    flow
+}
+
+/// Which agent a prompt is for, in a run of [`with_program`].
+fn reader(calls: &AtomicU32) -> &'static str {
+    ["planner", "plan review", "step", "result"][calls.fetch_add(1, Ordering::SeqCst) as usize]
+}
+
+#[test]
+fn the_planner_and_the_advisor_go_through_the_hooks_too() {
+    let lab = Lab::new();
+    let calls = AtomicU32::new(0);
+    let after = Arc::new(Mutex::new(Vec::new()));
+    let summaries = Arc::clone(&after);
+    let reply = hooks(move |before, text| {
+        if !before {
+            summaries.lock().unwrap().push(text.to_string());
+            return None;
+        }
+        let who = reader(&calls);
+        if who == "planner" {
+            return new_text("PLANNER");
+        }
+        new_text(format!("for the {who}"))
+    });
+    let flow = with_program(&lab, reply);
+    assert_eq!(flow.phase, Phase::Finished);
+    let prompts = std::fs::read_to_string(lab.base.join("prompts")).unwrap();
+    assert_eq!(
+        prompts.split("\n=====\n").collect::<Vec<_>>(),
+        [
+            "PLANNER",
+            "for the plan review",
+            "for the step",
+            "for the result",
+            ""
+        ]
+    );
+    // Only steps have a summary to look at.
+    assert_eq!(*after.lock().unwrap(), ["fine"]);
+}
+
+#[test]
+fn a_blocked_planner_ends_the_run_and_a_blocked_advisor_does_not() {
+    for reply in [blocks("no plans"), asks()] {
+        let lab = Lab::new();
+        let flow = with_program(&lab, hooks(move |_, _| reply.clone()));
+        let Phase::Error(why) = &flow.phase else {
+            panic!("{:?}", flow.phase);
+        };
+        assert!(why.contains("dev.p"), "{why}");
+        assert!(!lab.base.join("prompts").exists());
+    }
+
+    let lab = Lab::new();
+    let calls = AtomicU32::new(0);
+    let reply = hooks(move |before, _| {
+        if !before {
+            return None;
+        }
+        match reader(&calls) {
+            "planner" => new_text("PLANNER"),
+            "step" => None,
+            _ => blocks("no advice"),
+        }
+    });
+    let flow = with_program(&lab, reply);
+    assert_eq!(flow.phase, Phase::Finished);
+    assert_eq!(outcome(&flow, "1").summary, "fine");
+    for call in &flow.advisor_calls {
+        assert_eq!(call.state, SubtaskState::Failed);
+        assert!(call
+            .output_tail
+            .contains("dev.p blocked the prompt: no advice"));
+    }
+    assert_eq!(flow.advisor_calls.len(), 2);
 }
