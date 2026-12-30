@@ -8,8 +8,8 @@ concurrency: {group: tmp-visual-clonar, cancel-in-progress: true}
 jobs:
   tela:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy: {fail-fast: false, matrix: {include: [{tema: dark, idioma: pt}, {tema: light, idioma: en}]}}
+    timeout-minutes: 8
+    strategy: {fail-fast: false, matrix: {parte: [a, b, c, d], tema: [dark, light], include: [{tema: dark, idioma: pt}, {tema: light, idioma: en}]}}
     steps:
       - uses: actions/checkout@v5
       - run: read RUN NAME < tmp-visual/RUN; echo "run=$RUN" >> $GITHUB_ENV; echo "name=$NAME" >> $GITHUB_ENV
@@ -20,7 +20,7 @@ jobs:
           mkdir -p /tmp/tls; openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout /tmp/tls/key.pem -out /tmp/tls/cert.pem -subj /CN=lab -addext 'subjectAltName=DNS:github.com,DNS:dev.azure.com' 2>/dev/null
           echo '127.0.0.1 github.com dev.azure.com' | sudo tee -a /etc/hosts; sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443; sed -i 's/serve(8443/serve(443/' tmp-visual/server.py
           chmod +x exe/*; for f in exe/orbit?*; do [ -f "$f" ] && mv "$f" exe/orbit; done; cd tmp-visual
-          export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg TEMA=${{ matrix.tema }} IDIOMA=${{ matrix.idioma }}
-          timeout -k 3 600 xvfb-run -a -s "-screen 0 1600x1000x24" python3 clonar.py 2>&1 | tee /tmp/run.txt || true
+          export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out ORBIT_CONFIG_DIR=/tmp/cfg TEMA=${{ matrix.tema }} IDIOMA=${{ matrix.idioma }} PARTE=${{ matrix.parte }}
+          timeout -k 3 200 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -u clonar.py > /tmp/run.txt 2>&1 < /dev/null || true; pkill -f server.py; pkill -f mock_api.py; cat /tmp/run.txt
           cd /tmp/out; tail -20 orbit.log; mkdir -p small; mogrify -path small -quality 80 -format jpg *.png
           for f in small/*.jpg; do echo "@@BEGIN $(basename $f)"; base64 -w 3000 $f; echo "@@END"; done
