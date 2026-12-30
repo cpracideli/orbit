@@ -54,6 +54,11 @@ pub const MAX_PROMPT_CONTEXT_CHARS: usize = 10_000;
 /// Prazo de `claude --version`, quando não há outro jeito de saber a versão.
 const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Largest response kept, in bytes: what a plugin hook accepts.
+pub const MAX_RESPONSE: usize = 256 * 1024;
+/// How far back from [`MAX_RESPONSE`] a line or word end is looked for.
+const CUT_WINDOW: usize = 4 * 1024;
+
 /// Limites do que aparece no cartão e no celular.
 const MAX_SUMMARY_CHARS: usize = 200;
 const MAX_DETAIL_CHARS: usize = 6_000;
@@ -123,8 +128,13 @@ pub enum Signal {
     /// A pessoa mandou um pedido, com o texto dele; o agente começou a trabalhar.
     Prompt(String),
     Ask(Box<Ask>),
-    /// O agente terminou de responder, com a última mensagem dele.
-    Finished(Option<String>),
+    /// O agente terminou de responder.
+    Finished {
+        /// First line of its last message, for notices and cards.
+        message: Option<String>,
+        /// The whole last message, at most [`MAX_RESPONSE`] bytes. It is not masked.
+        response: Option<String>,
+    },
     /// O agente parou por um erro, como o limite de uso. Vem no lugar de `Finished`.
     Failed(Option<String>),
     /// O agente abriu no terminal um diálogo que só se responde lá, com o texto do aviso.
@@ -147,7 +157,10 @@ pub fn parse(body: &Value) -> Option<Signal> {
             let input = body.get("tool_input").cloned().unwrap_or(Value::Null);
             Some(Signal::Ask(Box::new(ask(tool, input))))
         }
-        "Stop" => Some(Signal::Finished(last_message(body))),
+        "Stop" => Some(Signal::Finished {
+            message: last_message(body),
+            response: full_response(body),
+        }),
         "StopFailure" => Some(Signal::Failed(last_message(body))),
         "Notification" => {
             let reason = match body.get("notification_type")?.as_str()? {
@@ -181,6 +194,39 @@ fn last_message(body: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .map(first_line)
         .filter(|line| !line.is_empty())
+}
+
+/// The whole last message of the agent, without control characters.
+fn full_response(body: &Value) -> Option<String> {
+    let text = body.get("last_assistant_message")?.as_str()?;
+    let clean: String = text
+        .replace("\r\n", "\n")
+        .chars()
+        .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect();
+    let text = cut_response(clean.trim());
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// At most [`MAX_RESPONSE`] bytes of `text`. A longer one ends at a line or word, because half of
+/// a secret would no longer be recognized and masked.
+fn cut_response(text: &str) -> &str {
+    if text.len() <= MAX_RESPONSE {
+        return text;
+    }
+    let boundary = |mut at: usize| {
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let (from, to) = (boundary(MAX_RESPONSE - CUT_WINDOW), boundary(MAX_RESPONSE));
+    let tail = &text[from..to];
+    let end = tail
+        .rfind('\n')
+        .or_else(|| tail.rfind(char::is_whitespace))
+        .unwrap_or(0);
+    text[..from + end].trim_end()
 }
 
 fn ask(tool: &str, input: Value) -> Ask {
@@ -840,6 +886,25 @@ mod tests {
     }
 
     #[test]
+    fn a_response_is_kept_whole_and_a_huge_one_ends_at_a_word() {
+        let full = |text: &str| full_response(&json!({ "last_assistant_message": text }));
+        assert_eq!(
+            full("\r\nDone.\r\n\r\n\tcode\x1b[2J é\n ").as_deref(),
+            Some("Done.\n\n\tcode[2J é")
+        );
+        assert_eq!(full(" \n\x07"), None);
+
+        let secret = format!("ghp_{}", "a1".repeat(18));
+        let start = "é".repeat((MAX_RESPONSE - 20) / 2);
+        let cut = full(&format!("{start} {secret} end")).unwrap();
+        assert_eq!(cut, start);
+        // Nothing to cut at: it still fits and stays valid text.
+        let cut = full(&"é".repeat(MAX_RESPONSE)).unwrap();
+        assert!(cut.len() <= MAX_RESPONSE && cut.len() >= MAX_RESPONSE - CUT_WINDOW - 1);
+        assert_eq!(full(&"x".repeat(MAX_RESPONSE)).unwrap().len(), MAX_RESPONSE);
+    }
+
+    #[test]
     fn prompt_and_stop_become_signals_and_the_rest_is_ignored() {
         let event = |name: &str| json!({"hook_event_name": name, "last_assistant_message": "\n Pronto.\nMais"});
         assert_eq!(
@@ -848,11 +913,17 @@ mod tests {
         );
         assert_eq!(
             parse(&event("Stop")),
-            Some(Signal::Finished(Some("Pronto.".to_string())))
+            Some(Signal::Finished {
+                message: Some("Pronto.".to_string()),
+                response: Some("Pronto.\nMais".to_string()),
+            })
         );
         assert_eq!(
             parse(&json!({"hook_event_name": "Stop"})),
-            Some(Signal::Finished(None))
+            Some(Signal::Finished {
+                message: None,
+                response: None,
+            })
         );
         assert_eq!(parse(&event("PreToolUse")), None);
         assert_eq!(parse(&json!({})), None);

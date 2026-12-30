@@ -1394,7 +1394,9 @@ impl RuntimeCore {
                 self.expect_notice(session);
                 None
             }
-            HookEvent::Finished { session, message } => {
+            HookEvent::Finished {
+                session, message, ..
+            } => {
                 self.trackers.get_mut(&session)?.on_finished(now);
                 self.queue_finished(session);
                 self.approvals.finished(session, message);

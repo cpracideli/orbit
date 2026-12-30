@@ -12,8 +12,9 @@ use orbit_api::hooks::{OnPrompt, PromptReply};
 use orbit_core::agent_hooks::PROMPT_PLUGIN_BUDGET;
 use orbit_core::prompt_ledger::PromptLedger;
 use orbit_core::semantic_context::Prepared;
-use orbit_plugins::hooks::HookOutcome;
+use orbit_plugins::hooks::{HookOutcome, Origin};
 
+use super::response_hooks::TurnOrigins;
 use super::submit::{AgentPrompt, PromptSource};
 use super::*;
 use crate::plugin_host::{PluginHost, TypedPrompts};
@@ -96,7 +97,7 @@ impl HeldPrompt {
 }
 
 /// Text of a plugin without the controls that could end a paste or act as keys.
-fn printable(text: &str) -> String {
+pub(super) fn printable(text: &str) -> String {
     text.replace("\r\n", "\n")
         .chars()
         .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
@@ -136,6 +137,8 @@ struct Held {
     had_draft: bool,
     /// The plugins got it, even if the user did not wait for them.
     offered: bool,
+    /// The plugin that asked for this prompt.
+    origin: Option<Origin>,
     stage: Stage,
 }
 
@@ -218,6 +221,8 @@ pub(super) struct PromptHooks {
     next_id: u64,
     held: HashMap<SessionId, VecDeque<Held>>,
     typed: SharedTyped,
+    /// Which plugin started the turn of each tab.
+    pub(super) origins: TurnOrigins,
 }
 
 impl PromptHooks {
@@ -255,6 +260,7 @@ impl PromptHooks {
         typed.claude.remove(&session);
         typed.ledger.forget(session);
         drop(typed);
+        self.origins.forget(session);
         let queue = self.held.remove(&session)?;
         queue
             .front()
@@ -290,6 +296,7 @@ impl OrbitApp {
         };
         self.composer.hold(session, prompt.written());
         let had_draft = self.terminal_has_draft(session);
+        let origin = self.queued_origin(session, source);
         self.prompt_hooks.next_id += 1;
         let id = self.prompt_hooks.next_id;
         let queue = self.prompt_hooks.held.entry(session).or_default();
@@ -303,6 +310,7 @@ impl OrbitApp {
             prompt,
             had_draft,
             offered: false,
+            origin,
             stage: Stage::Waiting,
         });
         self.start_held(session)
@@ -318,7 +326,8 @@ impl OrbitApp {
             return Task::none();
         }
         let host = self.plugin_host.as_ref().filter(|_| hooks.active);
-        if host.is_some_and(|h| h.prepare_prompt(held.id, held.prompt.message().to_string())) {
+        let text = || held.prompt.message().to_string();
+        if host.is_some_and(|h| h.prepare_prompt(held.id, text(), held.origin.clone())) {
             held.stage = Stage::Running;
             held.offered = true;
             return Task::none();
@@ -415,6 +424,7 @@ impl OrbitApp {
             return Task::none();
         };
         let (source, had_draft, offered) = (held.source, held.had_draft, held.offered);
+        let origin = held.origin.clone();
         let gone = !self.terminals.contains_key(&session)
             || self
                 .agent_trackers
@@ -445,6 +455,7 @@ impl OrbitApp {
                 typed.ledger.record(session, prompt.message(), now);
             }
         }
+        self.prompt_hooks.origins.written(session, source, origin);
         let two_pastes =
             matches!(prompt, HeldPrompt::Prepared(_)) && self.takes_two_pastes(session);
         let sent = self.write_agent_prompt(session, prompt.as_prompt(), source);
@@ -509,6 +520,9 @@ impl OrbitApp {
 
     /// Drops any held prompts of a closed session and cancels an in-flight worker run.
     pub(super) fn forget_prompt_hooks(&mut self, session: SessionId) {
+        if self.queue.list.forget_plugin_tasks(session) {
+            self.save_queue();
+        }
         if let Some(id) = self.prompt_hooks.forget(session) {
             if let Some(host) = &self.plugin_host {
                 host.forget_prompt(id);

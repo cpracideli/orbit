@@ -326,7 +326,7 @@ impl OrbitApp {
             .collect()
     }
 
-    fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
+    pub(super) fn apply_hook_event(&mut self, event: HookEvent) -> Option<RemoteMessage> {
         let now = Utc::now();
         match event {
             HookEvent::Conversation { session, id } => {
@@ -344,14 +344,20 @@ impl OrbitApp {
             HookEvent::Prompt { session, text, .. } => {
                 self.note_agent_topic(session, &text);
                 self.agent_trackers.get_mut(&session)?.on_prompt(now);
+                self.prompt_hooks.origins.prompt_reported(session);
                 self.queue.stops.resumed(session);
                 self.turns.prompt(session);
                 self.remote.expect_notice(session);
                 self.agent_status_changed(session);
                 None
             }
-            HookEvent::Finished { session, message } => {
+            HookEvent::Finished {
+                session,
+                message,
+                response,
+            } => {
                 self.agent_trackers.get_mut(&session)?.on_finished(now);
+                self.observe_response(session, response);
                 self.request_finished(session, true);
                 self.queue_finished(session);
                 self.agent_status_changed(session);

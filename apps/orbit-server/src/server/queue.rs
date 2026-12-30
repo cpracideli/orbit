@@ -445,6 +445,7 @@ mod tests {
         core.apply_hook_event(HookEvent::Finished {
             session: sid,
             message: None,
+            response: None,
         });
         drain_until(&mut core, "second request", |_| sent("two") == 1);
         prompt(&mut core);
@@ -603,6 +604,7 @@ mod tests {
         core.apply_hook_event(HookEvent::Finished {
             session: sid,
             message: None,
+            response: None,
         });
         drain_until(&mut core, "back from the limit", |core| {
             waiting(core).is_empty()

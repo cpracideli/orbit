@@ -14,6 +14,8 @@ delete process.env.ORBIT_HOOK_URL;
 delete process.env.ORBIT_HOOK_TOKEN;
 
 const clip = (text) => String(text ?? "").slice(0, 4000);
+// One more than Orbit keeps, so that Orbit sees it was cut. Never ends in half a character.
+const whole = (text) => text.slice(0, 256 * 1024 + 1).replace(/[\ud800-\udbff]$/, "");
 
 async function post(event, session, extra) {
   const body = { hook_event_name: event, ...extra };
@@ -61,7 +63,7 @@ function reporter(parentOf) {
       enqueue(async () => {
         if (!(await isChild(id))) shared.running.add(id);
       }),
-    said: (id, text) => void (text?.trim() && shared.texts.set(id, clip(text))),
+    said: (id, text) => void (text?.trim() && shared.texts.set(id, whole(text))),
     asked: (id, ask, kind, message) =>
       enqueue(async () => {
         shared.asks.set(ask, id);

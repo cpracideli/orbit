@@ -40,6 +40,13 @@ pub enum TaskState {
     },
 }
 
+/// The plugin that asked for a request, and how many plugin requests led to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginOrigin {
+    pub plugin: String,
+    pub depth: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueTask {
     pub id: TaskId,
@@ -49,6 +56,9 @@ pub struct QueueTask {
     /// Aba escolhida; `None` é o primeiro agente livre do projeto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<SessionId>,
+    /// Set when a plugin asked for it, and not the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PluginOrigin>,
     #[serde(skip)]
     pub state: TaskState,
 }
@@ -209,9 +219,33 @@ impl AgentQueue {
             workspace,
             text: text.to_string(),
             target,
+            origin: None,
             state: TaskState::Waiting,
         });
         Some(self.next_id)
+    }
+
+    /// Adds a request of a plugin. Only the tab whose response it follows can get it.
+    pub fn add_from_plugin(
+        &mut self,
+        workspace: WorkspaceId,
+        text: &str,
+        session: SessionId,
+        origin: PluginOrigin,
+    ) -> Option<TaskId> {
+        let id = self.add(workspace, text, Some(session))?;
+        let task = self.tasks.iter_mut().find(|t| t.id == id)?;
+        task.origin = Some(origin);
+        Some(id)
+    }
+
+    /// Drops what plugins asked for a tab that closed. Returns whether there was any.
+    pub fn forget_plugin_tasks(&mut self, session: SessionId) -> bool {
+        let before = self.tasks.len();
+        self.tasks.retain(|t| {
+            t.origin.is_none() || t.target != Some(session) || t.state != TaskState::Waiting
+        });
+        self.tasks.len() != before
     }
 
     /// Muda o texto e o destino de um pedido que ainda espera.
@@ -544,5 +578,30 @@ mod tests {
         assert_eq!(q.tasks()[0].text, "t5");
         q.clear_done();
         assert!(q.tasks().is_empty());
+    }
+
+    #[test]
+    fn plugin_requests_keep_their_origin_on_disk_and_leave_with_their_tab() {
+        let dir = std::env::temp_dir().join(format!("orbit-queue-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (workspace, session) = (WorkspaceId::new_v4(), SessionId::new_v4());
+        let origin = PluginOrigin {
+            plugin: "dev.a".into(),
+            depth: 1,
+        };
+        let mut queue = AgentQueue::default();
+        queue.add(workspace, "mine", Some(session));
+        queue.add_from_plugin(workspace, "theirs", session, origin.clone());
+        queue.save(&dir).unwrap();
+        let mut queue = AgentQueue::load(&dir, &[workspace]);
+        assert_eq!(queue.tasks()[0].origin, None);
+        assert_eq!(queue.tasks()[1].origin, Some(origin));
+
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(!queue.forget_plugin_tasks(SessionId::new_v4()));
+        assert!(queue.forget_plugin_tasks(session));
+        assert_eq!(queue.tasks().len(), 1);
+        assert_eq!(queue.tasks()[0].text, "mine");
     }
 }
