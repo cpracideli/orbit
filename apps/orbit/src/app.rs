@@ -44,6 +44,7 @@ mod queue;
 mod rail;
 mod remote_flow;
 mod request_undo;
+mod response_hooks;
 mod self_update;
 mod semantic;
 mod send_comments;
@@ -8862,6 +8863,7 @@ impl OrbitApp {
                 Task::none()
             }
             Update::Prompt { id, outcome } => self.prompt_hooks_done(id, outcome),
+            Update::Response { session, outcome } => self.response_hooks_done(session, outcome),
             Update::Failed { name, failure } => {
                 let name = truncate_single_line(&name, 28);
                 let message = match failure {

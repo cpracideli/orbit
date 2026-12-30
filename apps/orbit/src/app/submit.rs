@@ -140,6 +140,8 @@ impl OrbitApp {
         if self.prompt_hooks.takes(session) {
             return self.hold_prompt(session, prompt, source);
         }
+        let origin = self.queued_origin(session, source);
+        self.prompt_hooks.origins.written(session, source, origin);
         self.write_agent_prompt(session, prompt, source)
     }
 

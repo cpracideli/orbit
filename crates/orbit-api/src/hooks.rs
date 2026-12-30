@@ -67,6 +67,8 @@ pub enum HookEvent {
         session: SessionId,
         /// Primeira linha da última mensagem do agente.
         message: Option<String>,
+        /// The whole last message, capped and not masked (see [`Signal::Finished`]).
+        response: Option<String>,
     },
     /// O agente parou por um erro, com a mensagem dele.
     Failed {
@@ -286,7 +288,11 @@ fn handle(stream: &TcpStream, shared: &Shared) -> io::Result<()> {
                 received,
             }
         }
-        Some(Signal::Finished(message)) => HookEvent::Finished { session, message },
+        Some(Signal::Finished { message, response }) => HookEvent::Finished {
+            session,
+            message,
+            response,
+        },
         Some(Signal::Failed(message)) => HookEvent::Failed { session, message },
         Some(Signal::Waiting(reason, message)) => HookEvent::Waiting {
             session,
@@ -566,11 +572,15 @@ mod tests {
             events.recv_timeout(WAIT).unwrap(),
             HookEvent::Prompt { session: from, .. } if from == session
         ));
-        send(json!({"hook_event_name": "Stop", "last_assistant_message": "Pronto."}));
-        let HookEvent::Finished { message, .. } = events.recv_timeout(WAIT).unwrap() else {
+        send(json!({"hook_event_name": "Stop", "last_assistant_message": "Pronto.\n\nMais"}));
+        let HookEvent::Finished {
+            message, response, ..
+        } = events.recv_timeout(WAIT).unwrap()
+        else {
             panic!("esperava o fim");
         };
         assert_eq!(message.as_deref(), Some("Pronto."));
+        assert_eq!(response.as_deref(), Some("Pronto.\n\nMais"));
         assert_eq!(
             send(json!({"hook_event_name": "PreToolUse"})),
             (200, json!({}))

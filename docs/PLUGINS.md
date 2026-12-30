@@ -115,7 +115,7 @@ Each event is a notification named `events.event`:
 
 ## AI hooks
 
-> Orbit calls `prompt.transform` and `prompt.context`. The other points are accepted in a manifest and will be connected in later releases.
+> Orbit calls `prompt.transform`, `prompt.context` and `response.observe`. The other points are accepted in a manifest and will be connected in later releases.
 
 A hook is declared in `hooks` and needs a process and its capability:
 
@@ -173,6 +173,18 @@ Claude Code reports each prompt to Orbit before it starts, through its `UserProm
 - Without an approved `prompt.context` hook, or in Safe Mode, the prompt goes on at once.
 
 Other agents only notify Orbit, so plugins do not see what is typed in them.
+
+### Response hooks
+
+`response.observe` runs when an agent finishes a turn, in a tab where Orbit set up its hooks (Claude Code) or its status plugin (OpenCode). GitHub Copilot CLI does not send its response, a turn that ends in an error is not observed, and Flow does not call this hook.
+
+- `text` is the whole last message of the agent, with the secrets Orbit recognizes replaced by `••••` and without control characters. Masking follows known patterns, so it cannot promise to find every secret. After 256 KiB the text is cut at the end of a line or word.
+- `origin` is `null`, or the plugin whose follow-up started the turn.
+- Plugins run at the same time and never delay the agent or the window. They cannot change the response. A plugin that fails or is late is left out, without a notice, also with `onFailure: "ask"`.
+- `queue_prompt` adds a prompt to the request queue of the same tab, and Orbit says which plugin did it. It is sent when the agent is free, goes through the prompt hooks with its `origin`, and can be edited or removed while it waits. A paused queue keeps it.
+- If the tab closed or its agent ended, nothing is queued. Closing the tab removes the follow-ups that still wait.
+- The response to a follow-up cannot queue another one, until the agent gets a prompt that is not from a plugin.
+- Without an approved `response.observe` hook, or in Safe Mode, the response goes to no plugin.
 
 ## Status bar items (`contributes.statusBar`)
 

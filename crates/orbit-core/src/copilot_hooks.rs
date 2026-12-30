@@ -161,7 +161,13 @@ mod tests {
         assert_eq!(parse(&prompt), Some(Signal::Prompt("crie x".into())));
         assert_eq!(conversation(&prompt), Some(id));
         let stop = json!({"hook_event_name": "Stop", "session_id": id, "stop_reason": "end_turn"});
-        assert_eq!(parse(&stop), Some(Signal::Finished(None)));
+        assert_eq!(
+            parse(&stop),
+            Some(Signal::Finished {
+                message: None,
+                response: None
+            })
+        );
 
         let notice = |kind: &str| {
             json!({"sessionId": id, "hook_event_name": "Notification", "title": "Permission needed",

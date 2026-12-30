@@ -13,6 +13,10 @@
 //! The worker also runs the `prompt.transform` and `prompt.context` hooks of a prompt that is about
 //! to be written to an agent, and answers with [`Update::Prompt`]. For a prompt typed in Claude Code
 //! only `prompt.context` runs, asked by the thread of its hook through [`TypedPrompts`].
+//!
+//! When an agent finishes, [`PluginHost::observe_response`] gives its response, with the secrets
+//! masked, to every `response.observe` hook at once. What they ask for arrives as
+//! [`Update::Response`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -22,7 +26,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver};
-use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun, Reason};
+use orbit_core::agent_hooks::MAX_RESPONSE;
+use orbit_core::secrets::mask_secrets;
+use orbit_core::SessionId;
+use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun, Origin, Reason, MAX_HOOK_TEXT};
 use orbit_plugins::manifest::{Capability, HookPoint, OnFailure, MAX_STATUS_TEXT};
 use orbit_plugins::rpc::{Id, Message, RpcError};
 use orbit_plugins::{
@@ -51,6 +58,9 @@ const MAX_STORAGE_QUEUE: usize = 32;
 /// Maximum time spent serving queued storage calls in a single worker tick so
 /// a storage flood cannot starve other plugins, palette refreshes or shutdown.
 const STORAGE_SLICE: Duration = Duration::from_millis(25);
+
+// A whole response fits in a hook request.
+const _: () = assert!(MAX_RESPONSE <= MAX_HOOK_TEXT);
 
 /// Events sent to one plugin per tick, leaving room in its pipe for answers and commands.
 const EVENTS_PER_TICK: usize = 16;
@@ -128,6 +138,11 @@ pub enum Update {
         id: u64,
         outcome: HookOutcome,
     },
+    /// The `response.observe` hooks of a [`PluginHost::observe_response`] ended.
+    Response {
+        session: SessionId,
+        outcome: HookOutcome,
+    },
 }
 
 enum Request {
@@ -139,6 +154,13 @@ enum Request {
     Prompt {
         id: u64,
         text: String,
+        origin: Option<Origin>,
+    },
+    /// A response as the agent wrote it. The worker masks it.
+    Response {
+        session: SessionId,
+        text: String,
+        origin: Option<Origin>,
     },
     ForgetPrompt(u64),
     /// A prompt typed in the agent: only `prompt.context`, over by `deadline`.
@@ -203,6 +225,7 @@ pub struct PluginHost {
     done: Receiver<()>,
     events: Arc<EventHub>,
     context_hooks: Arc<ContextHooks>,
+    response_hooks: Arc<AtomicBool>,
 }
 
 impl PluginHost {
@@ -224,6 +247,8 @@ impl PluginHost {
         let worker_events = Arc::clone(&events);
         let context_hooks = Arc::new(ContextHooks::default());
         let worker_hooks = Arc::clone(&context_hooks);
+        let response_hooks = Arc::new(AtomicBool::new(false));
+        let worker_response = Arc::clone(&response_hooks);
         // If the thread cannot start, the channels close and no plugin command is listed.
         let _ = std::thread::Builder::new()
             .name("orbit-plugins".into())
@@ -231,6 +256,7 @@ impl PluginHost {
                 let mut worker = Worker::new(config_dir, orbit);
                 worker.events = worker_events;
                 worker.context_hooks = worker_hooks;
+                worker.response_hooks = worker_response;
                 let mut checked = Instant::now();
                 while !worker_shutdown.load(Ordering::SeqCst) {
                     let request = if worker.has_queued_storage() {
@@ -247,7 +273,7 @@ impl PluginHost {
                         incoming.recv_timeout(BUSY_TICK)
                     } else if !worker.is_idle() {
                         incoming.recv_timeout(TICK)
-                    } else if !worker.items.is_empty() || worker.prompt_hooks {
+                    } else if worker.needs_recheck() {
                         incoming.recv_timeout(recheck)
                     } else {
                         incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -261,7 +287,14 @@ impl PluginHost {
                             checked = Instant::now();
                         }
                         Ok(Request::Run { plugin, command }) => worker.run(&plugin, &command),
-                        Ok(Request::Prompt { id, text }) => worker.prepare_prompt(id, text),
+                        Ok(Request::Prompt { id, text, origin }) => {
+                            worker.prepare_prompt(id, text, origin);
+                        }
+                        Ok(Request::Response {
+                            session,
+                            text,
+                            origin,
+                        }) => worker.observe_response(session, &text, origin),
                         Ok(Request::ForgetPrompt(id)) => worker
                             .prompts
                             .retain(|p| !matches!(p.reply, ReplyTo::Ui(own) if own == id)),
@@ -273,8 +306,7 @@ impl PluginHost {
                         Ok(Request::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
-                    if (!worker.items.is_empty() || worker.prompt_hooks || !worker.is_idle())
-                        && checked.elapsed() >= recheck
+                    if (worker.needs_recheck() || !worker.is_idle()) && checked.elapsed() >= recheck
                     {
                         worker.recheck();
                         checked = Instant::now();
@@ -294,6 +326,7 @@ impl PluginHost {
                 done,
                 events,
                 context_hooks,
+                response_hooks,
             },
             results,
         )
@@ -315,8 +348,22 @@ impl PluginHost {
 
     /// Runs the prompt hooks over `text`; the answer arrives as [`Update::Prompt`] with `id`.
     /// Returns `false` if the worker is gone and no answer will come.
-    pub fn prepare_prompt(&self, id: u64, text: String) -> bool {
-        self.requests.send(Request::Prompt { id, text }).is_ok()
+    pub fn prepare_prompt(&self, id: u64, text: String, origin: Option<Origin>) -> bool {
+        self.requests
+            .send(Request::Prompt { id, text, origin })
+            .is_ok()
+    }
+
+    /// Gives a response to the `response.observe` hooks, without waiting for them. `origin` is
+    /// that of the prompt it answers. Does nothing if no approved plugin has such a hook.
+    pub fn observe_response(&self, session: SessionId, text: String, origin: Option<Origin>) {
+        if self.response_hooks.load(Ordering::SeqCst) {
+            let _ = self.requests.send(Request::Response {
+                session,
+                text,
+                origin,
+            });
+        }
     }
 
     /// A handle for the thread of the agent hooks. It is of no use once this host is dropped.
@@ -354,10 +401,12 @@ enum ReplyTo {
     Ui(u64),
     /// The thread of an agent hook.
     Typed(Sender<HookOutcome>),
+    /// The interface, about a response of this tab.
+    Response(SessionId),
 }
 
 /// The prompt hooks of one prompt: every transform, then every context hook. A typed prompt has
-/// only the latter.
+/// only the latter, and a response only its observers.
 struct PromptRun {
     reply: ReplyTo,
     run: HookRun,
@@ -367,6 +416,8 @@ struct PromptRun {
     plugins: Vec<String>,
     /// What the transforms left.
     before: HookOutcome,
+    /// Who created the prompt, for the context hooks.
+    origin: Option<Origin>,
 }
 
 struct StorageCall {
@@ -390,6 +441,8 @@ struct Worker {
     prompt_hooks: bool,
     /// The same for `prompt.context` alone, shared with [`TypedPrompts`].
     context_hooks: Arc<ContextHooks>,
+    /// Whether an approved plugin has a `response.observe` hook, shared with the UI side.
+    response_hooks: Arc<AtomicBool>,
     /// Bounded per-plugin storage queue drained round-robin under [`STORAGE_SLICE`].
     storage_queue: BTreeMap<String, VecDeque<StorageCall>>,
     next_id: i64,
@@ -440,6 +493,19 @@ fn with_prompt_hooks(plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) ->
         .collect()
 }
 
+/// The plugins with an approved `response.observe` hook.
+fn with_response_hooks(plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) -> Vec<Plugin> {
+    plugins
+        .values()
+        .filter(|p| {
+            let mut hooks = p.manifest.hooks.iter();
+            hooks.any(|h| h.point == HookPoint::ResponseObserve)
+                && grants.allows(p, Capability::AiPostResponse)
+        })
+        .cloned()
+        .collect()
+}
+
 impl Worker {
     fn new(config_dir: PathBuf, orbit: Version) -> Self {
         Self {
@@ -454,6 +520,7 @@ impl Worker {
             prompts: Vec::new(),
             prompt_hooks: false,
             context_hooks: Arc::default(),
+            response_hooks: Arc::default(),
             storage_queue: BTreeMap::new(),
             next_id: 0,
             answer_timeout: ANSWER_TIMEOUT,
@@ -468,6 +535,11 @@ impl Worker {
 
     fn is_idle(&self) -> bool {
         self.running.is_empty()
+    }
+
+    /// Something the UI shows or skips depends on what is approved.
+    fn needs_recheck(&self) -> bool {
+        !self.items.is_empty() || self.prompt_hooks || self.response_hooks.load(Ordering::SeqCst)
     }
 
     fn has_queued_storage(&self) -> bool {
@@ -502,6 +574,8 @@ impl Worker {
         let (plugins, grants) = self.load();
         self.stop_revoked(&plugins);
         self.tell_prompt_hooks(&with_prompt_hooks(&plugins, &grants));
+        let observed = !with_response_hooks(&plugins, &grants).is_empty();
+        self.response_hooks.store(observed, Ordering::SeqCst);
         self.collect_items(&plugins);
         self.commands(&plugins)
     }
@@ -538,13 +612,14 @@ impl Worker {
     }
 
     /// Reads the plugins again and starts the prompt hooks over `text`.
-    fn prepare_prompt(&mut self, id: u64, text: String) {
+    fn prepare_prompt(&mut self, id: u64, text: String, origin: Option<Origin>) {
         let (plugins, grants) = self.load();
         self.stop_revoked(&plugins);
         let hooked = with_prompt_hooks(&plugins, &grants);
         self.tell_prompt_hooks(&hooked);
         let input = HookInput {
             text,
+            origin: origin.clone(),
             ..HookInput::default()
         };
         self.prompts.push(PromptRun {
@@ -553,6 +628,39 @@ impl Worker {
             plugins: hooked.iter().map(|p| p.manifest.id.clone()).collect(),
             context: Some(hooked),
             before: HookOutcome::default(),
+            origin,
+        });
+    }
+
+    /// Reads the plugins again and gives them a response, with its secrets masked.
+    fn observe_response(&mut self, session: SessionId, text: &str, origin: Option<Origin>) {
+        let (plugins, grants) = self.load();
+        self.stop_revoked(&plugins);
+        let hooked = with_response_hooks(&plugins, &grants);
+        self.response_hooks
+            .store(!hooked.is_empty(), Ordering::SeqCst);
+        if hooked.is_empty() {
+            return;
+        }
+        let mut text = mask_secrets(text).0;
+        // A mask can be longer than what it hides.
+        let mut end = text.len().min(MAX_HOOK_TEXT);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        let input = HookInput {
+            text,
+            origin,
+            ..HookInput::default()
+        };
+        self.prompts.push(PromptRun {
+            reply: ReplyTo::Response(session),
+            run: HookRun::new(HookPoint::ResponseObserve, input, &hooked),
+            plugins: hooked.iter().map(|p| p.manifest.id.clone()).collect(),
+            context: None,
+            before: HookOutcome::default(),
+            origin: None,
         });
     }
 
@@ -572,6 +680,7 @@ impl Worker {
             plugins: hooked.iter().map(|p| p.manifest.id.clone()).collect(),
             context: None,
             before: HookOutcome::default(),
+            origin: None,
         });
     }
 
@@ -600,6 +709,7 @@ impl Worker {
                     Some(plugins) => {
                         let input = HookInput {
                             text: outcome.text.clone(),
+                            origin: prompt.origin.clone(),
                             ..HookInput::default()
                         };
                         prompt.run = HookRun::new(HookPoint::PromptContext, input, &plugins);
@@ -610,6 +720,9 @@ impl Worker {
                             ReplyTo::Ui(id) => self.updates.push(Update::Prompt { id, outcome }),
                             // It stopped waiting if this fails.
                             ReplyTo::Typed(reply) => drop(reply.send(outcome)),
+                            ReplyTo::Response(session) => {
+                                self.updates.push(Update::Response { session, outcome });
+                            }
                         }
                         break;
                     }
@@ -1745,7 +1858,7 @@ for line in sys.stdin:
     }
 
     fn prepared(worker: &mut Worker, id: u64, text: &str) -> HookOutcome {
-        worker.prepare_prompt(id, text.into());
+        worker.prepare_prompt(id, text.into(), None);
         wait(worker, |w| w.prompts.is_empty());
         let found = worker.updates.iter().find_map(|u| match u {
             Update::Prompt { id: i, outcome } if *i == id => Some(outcome.clone()),
@@ -1849,5 +1962,240 @@ for line in sys.stdin:
         assert_eq!(out.context.len(), 1);
         drop(host);
         assert_eq!(prompts.run("go", deadline), None, "the worker is gone");
+    }
+
+    /// Notes the text and origin it gets, then asks for a follow-up. `wait` answers after 0.4 s.
+    const OBSERVE: &str = "
+import json, os, sys, time
+for line in sys.stdin:
+    m = json.loads(line)
+    p = m['params']
+    with open(os.path.join(os.path.dirname(__file__), '..', '..', '..', 'seen.txt'), 'a') as f:
+        f.write(json.dumps([p['point'], p['text'], p['origin']]) + '\\n')
+    if 'wait' in p['text']:
+        time.sleep(0.4)
+    r = {'type': 'actions', 'items': [{'type': 'queue_prompt', 'text': 'run the tests'}]}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
+";
+
+    fn add_observer(config: &Path, id: &str, capabilities: &[&str]) {
+        let source = tempfile::tempdir().unwrap();
+        let manifest: Value = json!({
+            "schemaVersion": 1, "id": id, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": capabilities,
+            "hooks": [{ "point": "response.observe", "timeoutMs": 10_000 }],
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("main.py"), OBSERVE).unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config, source.path(), &inspected, &ORBIT).unwrap();
+    }
+
+    const OBSERVER: [&str; 3] = ["process:unsandboxed", "ai:post_response", "agents:prompt"];
+
+    fn observed(worker: &mut Worker, text: &str, origin: Option<Origin>) -> HookOutcome {
+        let session = SessionId::new_v4();
+        worker.observe_response(session, text, origin);
+        wait(worker, |w| w.prompts.is_empty());
+        match worker.updates.pop() {
+            Some(Update::Response {
+                session: from,
+                outcome,
+            }) if from == session => outcome,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn seen(config: &Path) -> Vec<Value> {
+        let raw = fs::read_to_string(config.join("seen.txt")).unwrap_or_default();
+        raw.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_response_is_masked_and_a_follow_up_cannot_ask_for_another() {
+        let config = tempfile::tempdir().unwrap();
+        add_observer(config.path(), ID, &OBSERVER);
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        let secret = format!("ghp_{}", "a1".repeat(18));
+        let out = observed(&mut worker, &format!("Done.\nToken {secret}"), None);
+        assert_eq!(out.prompts.len(), 1);
+        let origin = out.prompts[0].origin.clone();
+        assert_eq!((origin.plugin.as_str(), origin.depth), (ID, 1));
+
+        // The turn that follow-up started.
+        let out = observed(&mut worker, "Tests pass", Some(origin));
+        assert_eq!((out.prompts, out.failures), (Vec::new(), Vec::new()));
+        assert_eq!(
+            seen(config.path()),
+            [
+                json!(["response.observe", "Done.\nToken ••••", null]),
+                json!(["response.observe", "Tests pass", {"plugin": ID, "depth": 1}]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_follow_up_needs_agents_prompt() {
+        let config = tempfile::tempdir().unwrap();
+        add_observer(config.path(), ID, &OBSERVER[..2]);
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        let out = observed(&mut worker, "Done", None);
+        assert!(out.prompts.is_empty());
+        assert_eq!(seen(config.path()).len(), 1);
+    }
+
+    #[test]
+    fn observers_run_at_once() {
+        let config = tempfile::tempdir().unwrap();
+        for id in ["dev.example.a", "dev.example.b"] {
+            add_observer(config.path(), id, &OBSERVER);
+        }
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.observe_response(SessionId::new_v4(), "wait", None);
+        // Both have the response before either one answers.
+        wait(&mut worker, |_| seen(config.path()).len() == 2);
+        assert!(worker.updates.is_empty());
+        wait(&mut worker, |w| w.prompts.is_empty());
+        let Some(Update::Response { outcome, .. }) = worker.updates.pop() else {
+            panic!("no outcome");
+        };
+        assert_eq!(outcome.prompts.len(), 2);
+    }
+
+    #[test]
+    fn a_response_goes_nowhere_without_an_approved_observer() {
+        // A plugin without the hook, and one that was disabled.
+        let (config, _worker) = install(RECORD);
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        assert!(!worker.response_hooks.load(Ordering::SeqCst));
+
+        let config = tempfile::tempdir().unwrap();
+        add_observer(config.path(), ID, &OBSERVER);
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        assert!(worker.response_hooks.load(Ordering::SeqCst));
+        store::disable(config.path(), ID).unwrap();
+        worker.updates.clear();
+        worker.observe_response(SessionId::new_v4(), "Done", None);
+        assert!(worker.prompts.is_empty() && worker.updates.is_empty() && worker.is_idle());
+        assert!(!worker.response_hooks.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn observing_a_response_does_not_wait_for_the_plugin() {
+        let config = tempfile::tempdir().unwrap();
+        add_observer(config.path(), ID, &OBSERVER);
+        let (host, mut updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        let session = SessionId::new_v4();
+        // Not listed yet: nothing is sent to the worker.
+        host.observe_response(session, "early".into(), None);
+        host.refresh();
+        let limit = Instant::now() + Duration::from_secs(20);
+        while !host.response_hooks.load(Ordering::SeqCst) {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        host.observe_response(session, "wait".into(), None);
+        assert!(started.elapsed() < Duration::from_millis(200));
+        loop {
+            assert!(Instant::now() < limit);
+            match updates.try_recv() {
+                Ok(Update::Response { outcome, .. }) => {
+                    assert_eq!(outcome.prompts.len(), 1);
+                    break;
+                }
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert_eq!(seen(config.path()).len(), 1);
+    }
+
+    #[test]
+    fn prompt_hooks_are_told_which_plugin_wrote_the_prompt() {
+        let (config, _worker) = install_hooks("continue");
+        let main = plugin_dir(config.path()).join("main.py");
+        assert!(main.exists());
+        let source = tempfile::tempdir().unwrap();
+        let code = HOOKS
+            .replace("p['text'] + ' [t]'", "json.dumps(p['origin'])")
+            .replace("'note on ' + p['text']", "json.dumps(p['origin'])");
+        let manifest = fs::read_to_string(main.with_file_name("plugin.json")).unwrap();
+        let manifest = manifest.replace("1.0.0", "1.0.1");
+        fs::write(source.path().join("plugin.json"), manifest).unwrap();
+        fs::write(source.path().join("main.py"), code).unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        let origin = Origin {
+            plugin: "dev.b".into(),
+            depth: 1,
+        };
+        worker.prepare_prompt(1, "go".into(), Some(origin));
+        wait(&mut worker, |w| w.prompts.is_empty());
+        let Some(Update::Prompt { outcome, .. }) = worker.updates.pop() else {
+            panic!("no outcome");
+        };
+        let expected = json!({ "plugin": "dev.b", "depth": 1 });
+        for text in [&outcome.text, &outcome.context[0].1] {
+            assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn masking_a_max_sized_multibyte_response_stays_within_the_utf8_limit() {
+        let config = tempfile::tempdir().unwrap();
+        add_observer(config.path(), ID, &OBSERVER);
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        // `password=x` grows from 10 bytes to 21 bytes when masked (`••••` is 12 UTF-8 bytes),
+        // pushing a MAX_RESPONSE-sized multibyte string past MAX_HOOK_TEXT.
+        let prefix = "password=x ";
+        let filler = "é".repeat((MAX_RESPONSE - prefix.len()) / 2);
+        let text = format!("{prefix}{filler}");
+        assert!(text.len() <= MAX_RESPONSE);
+        let _ = observed(&mut worker, &text, None);
+        let received = seen(config.path());
+        let observed_text = received[0][1].as_str().unwrap();
+        assert!(observed_text.starts_with("password=•••• "));
+        assert!(observed_text.len() <= MAX_HOOK_TEXT);
+        assert!(!observed_text.contains("password=x"));
+    }
+
+    #[test]
+    fn crashing_observer_with_ask_failure_policy_emits_no_failure_alert() {
+        let config = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let manifest: Value = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": OBSERVER,
+            "hooks": [{ "point": "response.observe", "timeoutMs": 10_000, "onFailure": "ask" }],
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("main.py"), "raise SystemExit(1)\n").unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.observe_response(SessionId::new_v4(), "Done", None);
+        wait(&mut worker, |w| w.prompts.is_empty());
+        assert!(
+            worker
+                .updates
+                .iter()
+                .all(|u| !matches!(u, Update::Failed { .. })),
+            "{:?}",
+            worker.updates
+        );
+        assert!(worker
+            .updates
+            .iter()
+            .any(|u| matches!(u, Update::Response { outcome, .. } if outcome.prompts.is_empty() && !outcome.failures.is_empty())));
     }
 }
