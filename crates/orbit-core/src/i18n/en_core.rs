@@ -301,7 +301,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Clonagem cancelada.", "Clone cancelled."),
     ("Não encontrei o git neste computador. Instale o git e tente de novo.", "Git was not found on this computer. Install git and try again."),
     ("O servidor não aceitou a sua chave SSH. Confira se ela está cadastrada na sua conta, ou use o endereço HTTPS.", "The server did not accept your SSH key. Check that it is registered in your account, or use the HTTPS address."),
-    ("O GitHub pediu login. Rode gh auth login num terminal e tente de novo.", "GitHub asked you to sign in. Run gh auth login in a terminal and try again."),
+    ("O GitHub não liberou o acesso. Confira o endereço ou rode gh auth login num terminal e tente de novo.", "GitHub did not give access. Check the address, or run gh auth login in a terminal and try again."),
     ("O Azure DevOps pediu login. Conecte um token com leitura em Code e tente de novo.", "Azure DevOps asked you to sign in. Connect a token that can read Code and try again."),
     ("{host} pediu login. Entre pelo gerenciador de credenciais do git ou use o endereço SSH.", "{host} asked you to sign in. Use the git credential manager or the SSH address."),
     ("Repositório não encontrado. Confira o endereço e se a sua conta tem acesso a ele.", "Repository not found. Check the address and whether your account has access to it."),

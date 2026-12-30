@@ -21,6 +21,7 @@ use orbit_core::activity_metrics::{
 };
 use orbit_core::git::git_command;
 use orbit_core::orchestrator_outcome::FileStat;
+use orbit_core::remote::{activity_metrics_message, RemoteMessage};
 use orbit_core::request_undo::FileChange;
 use orbit_core::SessionId;
 
@@ -73,6 +74,12 @@ pub enum ActivityFact {
         root: PathBuf,
         files: Vec<FileChange>,
         commits: Vec<String>,
+    },
+    /// Changes copied into the worktree at `root` from another one (a race result brought in).
+    /// They were counted where they were made, so they only become credit here.
+    Carry {
+        root: PathBuf,
+        files: Vec<FileChange>,
     },
     /// A file saved in the editor. `folder` names the project of files outside a repository.
     EditorSave {
@@ -163,6 +170,20 @@ impl ActivityHandle {
             let _ = tx.send(msg);
         }
     }
+}
+
+/// The reply to `GetActivityMetrics`, or `None` without a recorder. Blocks (the first query may
+/// read the file): not for UI threads or async loops.
+pub fn metrics_reply(
+    handle: &ActivityHandle,
+    project: Option<String>,
+    metric: &str,
+    days: u32,
+) -> Option<RemoteMessage> {
+    let today = Local::now().date_naive();
+    handle
+        .snapshot()
+        .map(|store| activity_metrics_message(&store, project, metric, days, today))
 }
 
 /// Owns the recorder thread; dropping it writes what is pending.
