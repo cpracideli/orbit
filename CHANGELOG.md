@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The **Notes** icon now shows in the left rail whenever an Obsidian vault is configured or linked to the active project, without having to pin it. Turning the Notes panel off still hides it.
+
 ## [0.120.0] - 2026-12-30
 
 ### Added
