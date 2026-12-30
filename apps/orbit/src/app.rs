@@ -35,6 +35,7 @@ mod home;
 mod launch_configs;
 mod look;
 mod note_stage;
+mod notes_names;
 mod output_cards;
 mod phone_agent;
 mod pr_notices;
@@ -285,6 +286,10 @@ const ORCHESTRATOR_INPUT: &str = "orbit-orchestrator-input";
 
 /// Limite de letras do nome de uma sessão na lateral; quem corta na largura é o próprio texto.
 const SIDEBAR_TITLE_CHARS: usize = 200;
+/// Padding around the Notes sidebar.
+const NOTES_PANEL_PADDING: f32 = 12.0;
+/// Room for the scrollbar at the right of the Notes list.
+const NOTES_SCROLL_GUTTER: f32 = 12.0;
 
 /// Rolagem do corpo das Configurações, para descer até uma opção.
 const SETTINGS_BODY_SCROLL: &str = "orbit-settings-body";
@@ -24176,14 +24181,18 @@ impl OrbitApp {
 
         let list_height = Length::Fill;
         panel_col = panel_col.push(
-            scrollable(notes_list_col)
-                .height(list_height)
-                .width(Length::Fill)
-                .direction(theme::thin_scroll())
-                .style(theme::subtle_scrollbar),
+            // The bar floats over the list: keep the rows out from under it.
+            scrollable(container(notes_list_col).padding(Padding {
+                right: NOTES_SCROLL_GUTTER,
+                ..Padding::ZERO
+            }))
+            .height(list_height)
+            .width(Length::Fill)
+            .direction(theme::thin_scroll())
+            .style(theme::subtle_scrollbar),
         );
 
-        container(panel_col.padding(12).height(Length::Fill))
+        container(panel_col.padding(NOTES_PANEL_PADDING).height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::sidebar_container)
@@ -24269,6 +24278,14 @@ impl OrbitApp {
             return None;
         }
         let ws = self.active_workspace();
+        let labels = notes_names::vault_labels(vaults);
+        // Room inside the sidebar, between the panel paddings.
+        let inner = self.side_layout().left - 2.0 * NOTES_PANEL_PADDING;
+        let fitted = |label: &notes_names::VaultLabel, room: f32, size: f32| {
+            notes_names::fit_name(&label.name, &label.suffix, room, |s| {
+                notes_names::text_width(s, size, tokens.font_regular())
+            })
+        };
         let mut bar = column![].spacing(6);
 
         if vaults.len() > 1 {
@@ -24280,7 +24297,10 @@ impl OrbitApp {
             .align_y(Alignment::Center);
             for (idx, vault) in vaults.iter().enumerate() {
                 let linked = self.has_any_link_in_vault(vault);
-                let mut label = row![ui_text(vault_label(vault), tokens).size(10)]
+                // Chip padding, and the dot when the vault is linked.
+                let room = inner - if linked { 22.0 } else { 14.0 };
+                let shown = fitted(&labels[idx], room, 10.0);
+                let mut label = row![ui_text(shown, tokens).size(10).wrapping(Wrapping::None)]
                     .spacing(4)
                     .align_y(Alignment::Center);
                 if linked {
@@ -24299,20 +24319,20 @@ impl OrbitApp {
                     );
                 }
                 chips = chips.push(
-                    button(label)
-                        .padding([2, 6])
-                        .style(theme::choice_button(self.notes.selected_vault == Some(idx)))
-                        .on_press(Message::NotesSelectVault(Some(idx))),
+                    tooltip(
+                        button(label)
+                            .padding([2, 6])
+                            .style(theme::choice_button(self.notes.selected_vault == Some(idx)))
+                            .on_press(Message::NotesSelectVault(Some(idx))),
+                        container(ui_text(vault.display().to_string(), tokens).size(11))
+                            .padding([4, 8])
+                            .style(theme::tooltip_box),
+                        tooltip::Position::Bottom,
+                    )
+                    .gap(4),
                 );
             }
-            bar = bar.push(
-                scrollable(chips)
-                    .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::new().width(3).scroller_width(3),
-                    ))
-                    .width(Length::Fill)
-                    .style(theme::subtle_scrollbar),
-            );
+            bar = bar.push(chips.wrap());
         }
 
         let in_scope = self
@@ -24329,11 +24349,19 @@ impl OrbitApp {
                     column![
                         row![
                             icons::icon(Icon::Link, 11.0, tokens.text_muted),
-                            clipped_name(
-                                ui_text(vault_label(&vaults[idx]), tokens)
+                            tooltip(
+                                ui_text(fitted(&labels[idx], inner - 18.0, 11.0), tokens)
                                     .size(11)
                                     .color(tokens.text_secondary)
-                            ),
+                                    .wrapping(Wrapping::None),
+                                container(
+                                    ui_text(vaults[idx].display().to_string(), tokens).size(11)
+                                )
+                                .padding([4, 8])
+                                .style(theme::tooltip_box),
+                                tooltip::Position::Bottom,
+                            )
+                            .gap(4),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -24367,6 +24395,8 @@ impl OrbitApp {
                     .color(tokens.text_muted),
             );
         }
+        let vaults = &self.config.vaults;
+        let labels = notes_names::vault_labels(vaults);
         for item in rows {
             let is_note = item.kind == VaultTreeKind::Note;
             let is_active = is_note && active_path.is_some_and(|p| p == item.path.as_path());
@@ -24396,40 +24426,80 @@ impl OrbitApp {
             } else {
                 tokens.text_muted
             };
-            let label = if is_note {
-                if item.title.is_empty() {
-                    item.name.clone()
-                } else {
-                    item.title.clone()
+            // What is written on the row, and what its tooltip says.
+            let (label, suffix, full) = match item.kind {
+                VaultTreeKind::VaultRoot => {
+                    let label = vaults
+                        .iter()
+                        .position(|v| orbit_core::vault_paths_equal(v, &item.path))
+                        .map(|i| labels[i].clone());
+                    let (name, suffix) =
+                        label.map_or((item.name.clone(), String::new()), |l| (l.name, l.suffix));
+                    (name, suffix, item.path.display().to_string())
                 }
-            } else {
-                item.name.clone()
+                _ => {
+                    let label = if is_note && !item.title.is_empty() {
+                        item.title.clone()
+                    } else {
+                        item.name.clone()
+                    };
+                    let relative = vaults
+                        .iter()
+                        .find_map(|v| item.path.strip_prefix(v).ok())
+                        .unwrap_or(&item.path)
+                        .display()
+                        .to_string();
+                    let full = if is_note && !item.title.is_empty() {
+                        format!("{label}\n{relative}")
+                    } else {
+                        relative
+                    };
+                    (label, String::new(), full)
+                }
             };
+            let font = if is_active || item.kind == VaultTreeKind::VaultRoot {
+                tokens.font_medium()
+            } else {
+                tokens.font_regular()
+            };
+            let color = if is_active {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            };
+            let count = (!is_note).then(|| item.note_count.to_string());
+            let room = notes_names::name_room(
+                self.side_layout().left - 2.0 * NOTES_PANEL_PADDING - NOTES_SCROLL_GUTTER,
+                indent,
+                count
+                    .as_deref()
+                    .map(|c| notes_names::text_width(c, 10.0, tokens.font_regular())),
+                self.vault_row_has_state(&item.path, !is_note),
+            );
+            let shown = notes_names::fit_name(&label, &suffix, room, |s| {
+                notes_names::text_width(s, 12.0, font)
+            });
+            let name = container(
+                text(shown)
+                    .size(12)
+                    .font(font)
+                    .color(color)
+                    .wrapping(Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true);
             let mut content = row![
                 Space::with_width(Length::Fixed(indent)),
                 chevron,
                 icons::icon(icon_kind, 14.0, icon_color),
-                clipped_name(
-                    text(label)
-                        .size(12)
-                        .font(if is_active || item.kind == VaultTreeKind::VaultRoot {
-                            tokens.font_medium()
-                        } else {
-                            tokens.font_regular()
-                        })
-                        .color(if is_active {
-                            tokens.text_primary
-                        } else {
-                            tokens.text_secondary
-                        })
-                ),
+                name,
             ]
             .spacing(6)
             .height(Length::Fill)
             .align_y(Alignment::Center);
-            if !is_note {
+            if let Some(count) = count {
                 content = content.push(
-                    text(item.note_count.to_string())
+                    text(count)
                         .size(10)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted)
@@ -24447,11 +24517,46 @@ impl OrbitApp {
                 .padding([0, 6])
                 .style(theme::explorer_row_button(is_active))
                 .on_press(on_click);
+            let entry = tooltip(
+                entry,
+                container(ui_text(full, tokens).size(11))
+                    .padding([4, 8])
+                    .max_width(420)
+                    .style(theme::tooltip_box),
+                tooltip::Position::Bottom,
+            )
+            .gap(2);
             let hovered = self.hovered_note_row.as_ref() == Some(&item.path);
             let link = self
                 .active_workspace()
-                .and_then(|_| self.view_vault_row_link(&item.path, !is_note, in_git, hovered));
-            let line = row![entry].push_maybe(link).align_y(Alignment::Center);
+                .map(|_| self.view_vault_row_link(&item.path, !is_note, in_git, hovered))
+                .unwrap_or_default();
+            let state_width = if link.state.is_some() {
+                notes_names::ROW_STATE_WIDTH
+            } else {
+                0.0
+            };
+            let line = row![entry]
+                .push_maybe(link.state)
+                .height(Length::Fixed(row_height))
+                .align_y(Alignment::Center);
+            // The actions float over the end of the row, so they never take width from the name.
+            let line: Element<'_, Message> = match link.actions {
+                Some(actions) => iced::widget::stack![
+                    line,
+                    container(actions)
+                        .width(Length::Fill)
+                        .height(Length::Fixed(row_height))
+                        .align_x(Alignment::End)
+                        .center_y(Length::Fixed(row_height))
+                        .padding(Padding {
+                            right: state_width,
+                            ..Padding::ZERO
+                        })
+                ]
+                .into(),
+                None => line.into(),
+            };
             col = col.push(
                 mouse_area(line)
                     .on_enter(Message::NotesRowHover(item.path.clone(), true))
@@ -24467,6 +24572,7 @@ impl OrbitApp {
         let filtered = self.notes.filtered_notes();
         let active_path = self.notes.active_note_path();
         let multi_vault = self.config.vaults.len() > 1;
+        let labels = notes_names::vault_labels(&self.config.vaults);
         let mut col = column![].spacing(2);
         if filtered.is_empty() {
             return col.push(
@@ -24478,7 +24584,13 @@ impl OrbitApp {
         for note in filtered.iter().take(120) {
             let is_active = active_path.is_some_and(|p| p == note.path.as_path());
             let mut sub_label = if multi_vault {
-                format!("{} / {}", vault_label(&note.vault_root), note.relative_path)
+                let vault = self
+                    .config
+                    .vaults
+                    .iter()
+                    .position(|v| orbit_core::vault_paths_equal(v, &note.vault_root))
+                    .map_or_else(|| vault_label(&note.vault_root), |i| labels[i].full());
+                format!("{vault} / {}", note.relative_path)
             } else {
                 note.relative_path.clone()
             };
@@ -26748,15 +26860,6 @@ fn usage_label(u: Usage) -> String {
     } else {
         u.to_string()
     }
-}
-
-/// A name that takes the space left in its row and is cut at the end, without wrapping or pushing
-/// its neighbors out.
-fn clipped_name<'a>(name: text::Text<'a>) -> Element<'a, Message> {
-    container(name.wrapping(Wrapping::None))
-        .width(Length::Fill)
-        .clip(true)
-        .into()
 }
 
 fn ui_text<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
