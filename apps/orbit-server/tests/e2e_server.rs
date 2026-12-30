@@ -55,6 +55,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
 
     // 2. Start orbit-server connected to the local relay.
     let cfg = ServerConfig {
+        activity: Default::default(),
         relay_url: relay_url.clone(),
         server_name: "Oracle Test".to_string(),
         allowed_roots: vec![base.clone()],
@@ -152,8 +153,28 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             assert!(caps.iter().any(|c| c == capabilities::OPEN_SHELL));
             assert!(caps.iter().any(|c| c == capabilities::FILES));
             assert!(caps.iter().any(|c| c == capabilities::PUSH));
+            assert!(caps.iter().any(|c| c == capabilities::ACTIVITY_METRICS));
         }
         other => panic!("expected Hello, got {other:?}"),
+    }
+
+    device
+        .send(RemoteMessage::GetActivityMetrics {
+            project: None,
+            metric: "contributions".into(),
+            days: 30,
+        })
+        .await
+        .unwrap();
+    loop {
+        match recv_msg(&mut dev_rx).await {
+            RemoteMessage::ActivityMetricsResult { metric, .. } => {
+                assert_eq!(metric, "contributions");
+                break;
+            }
+            RemoteMessage::Workspaces { .. } => continue,
+            other => panic!("expected ActivityMetricsResult, got {other:?}"),
+        }
     }
 
     // 5. List workspaces and open a shell with OpenShell.

@@ -178,7 +178,7 @@ pub fn view<'a>(
 
     container(
         column![identity, links]
-            .spacing(16)
+            .spacing(settings_ui::SECTION_GAP)
             .align_x(Alignment::Start),
     )
     .width(Length::Fill)

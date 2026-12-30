@@ -700,6 +700,7 @@ impl OrbitApp {
         let scroll = |text| {
             scrollable(container(text).padding([8, 10]))
                 .width(Length::Fill)
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar)
         };
         let excerpt: Element<'a, Message> = if ask.kind == AskKind::Tool {

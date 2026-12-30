@@ -8,7 +8,6 @@ use super::submit::{AgentPrompt, PromptSource};
 use super::*;
 use std::collections::VecDeque;
 
-use iced::widget::column;
 use orbit_core::semantic_context::{
     attaches_mentioned_files, Prepared, Request, SemanticEngine, PREPARE_DEADLINE,
 };
@@ -235,11 +234,13 @@ impl OrbitApp {
         let toggle = |on: bool, enabled: bool, msg: fn(bool) -> Msg| {
             iced::widget::toggler(on)
                 .size(18)
+                .style(crate::theme::switch)
+                .spacing(0)
                 .on_toggle_maybe(enabled.then_some(move |on| Message::Semantic(msg(on))))
         };
-        settings_ui::card(column![
-            settings_ui::section_title(tr("Contexto semântico"), tokens),
-            settings_ui::rows(vec![
+        settings_ui::group(
+            tr("Contexto semântico"),
+            vec![
                 settings_ui::settings_row(
                     "Semantic Context Engine (LSP + Codebase Map)",
                     tr("Mensagens do compositor, da fila e do Flow levam as assinaturas, as definições e os usos do código que citam. Um arquivo citado com @ e sem mudanças no Git vai só com as assinaturas, em vez de inteiro. Sem servidor de linguagem, o Orbit lê o próprio texto."),
@@ -256,8 +257,9 @@ impl OrbitApp {
                     density,
                     tokens,
                 ),
-            ]),
-        ])
+            ],
+            tokens,
+        )
     }
 }
 

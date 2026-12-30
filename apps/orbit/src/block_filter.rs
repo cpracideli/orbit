@@ -304,10 +304,7 @@ impl BlockFilter {
                 .color(tokens.text_muted)
                 .wrapping(text::Wrapping::None),
             horizontal_space(),
-            text(tr("Esc: Fechar"))
-                .size(11)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted),
+            crate::ui::hints(tr("Esc: Fechar"), tokens),
             action(tr("Abrir no editor"), Msg::OpenInEditor),
             action(tr("Copiar linhas (Enter)"), Msg::Copy),
         ]
@@ -322,8 +319,8 @@ impl BlockFilter {
                     .height(Length::Fill)
                     .width(Length::Fill)
                     .direction(scrollable::Direction::Both {
-                        vertical: scrollable::Scrollbar::default(),
-                        horizontal: scrollable::Scrollbar::default(),
+                        vertical: crate::theme::thin_bar(),
+                        horizontal: crate::theme::thin_bar(),
                     })
                     .style(theme::subtle_scrollbar),
                 horizontal_rule(1).style(theme::subtle_rule),

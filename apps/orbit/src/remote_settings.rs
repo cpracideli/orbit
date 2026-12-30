@@ -4,8 +4,7 @@
 use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Path};
 use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, text, text_input, toggler,
-    Space,
+    button, column, container, horizontal_rule, row, text, text_input, toggler, Space,
 };
 use iced::{Alignment, Color, Element, Font, Length, Point, Rectangle, Renderer, Size, Theme};
 use orbit_remote_client::PairedDevice;
@@ -82,35 +81,29 @@ pub fn status_indicator<'a>(
 /// The "Remoto" card shown inside the Settings modal.
 pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<'a, RemoteMsg> {
     let color = status_color(&state.status, tokens);
-    let header = row![
-        crate::settings_ui::section_title(tr("Acesso remoto"), tokens),
-        container(
-            row![
-                dot(color, 6.0),
-                text(format!(
-                    "{}{}",
-                    tr(state.status.label()),
-                    if state.status == ConnectionStatus::Connected {
-                        trf(
-                            " · {count} dispositivo(s)",
-                            &[("count", &state.connected_count())],
-                        )
-                    } else {
-                        String::new()
-                    }
-                ))
-                .size(10)
-                .font(tokens.font_medium()),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .padding([2, 7])
-        .style(theme::status_badge(color)),
-        horizontal_space(),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
+    let state_badge = container(
+        row![
+            dot(color, 6.0),
+            text(format!(
+                "{}{}",
+                tr(state.status.label()),
+                if state.status == ConnectionStatus::Connected {
+                    trf(
+                        " · {count} dispositivo(s)",
+                        &[("count", &state.connected_count())],
+                    )
+                } else {
+                    String::new()
+                }
+            ))
+            .size(10)
+            .font(tokens.font_medium()),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([2, 7])
+    .style(theme::status_badge(color));
 
     let url_input = text_input(
         tr("https://relay.seu-dominio.com (vazio = desligado)"),
@@ -178,7 +171,7 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
         .into()
     };
 
-    let mut col = column![header, intro, url_row,].spacing(8);
+    let mut col = column![intro, url_row].spacing(8);
 
     if let Some(err) = &state.url_error {
         col = col.push(label(err.as_str(), tokens).size(11).color(tokens.warning));
@@ -219,11 +212,7 @@ pub fn view_section<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
             ));
     }
 
-    container(col)
-        .padding(12)
-        .width(Length::Fill)
-        .style(theme::settings_section_card)
-        .into()
+    crate::settings_ui::panel(tr("Acesso remoto"), Some(state_badge.into()), col, tokens)
 }
 
 /// Discreet "Notificações push" switch: label + hint on the left, toggler on the right.
@@ -248,6 +237,8 @@ fn view_push_toggle<'a>(state: &'a RemoteState, tokens: ThemeTokens) -> Element<
         .width(Length::Fill),
         toggler(state.push_enabled())
             .size(18)
+            .style(crate::theme::switch)
+            .spacing(0)
             .on_toggle(RemoteMsg::SetPushNotifications),
     ]
     .spacing(12)

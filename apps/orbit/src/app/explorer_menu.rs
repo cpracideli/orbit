@@ -297,22 +297,10 @@ impl OrbitApp {
     pub(super) fn view_explorer_menu(&self) -> Option<[Element<'_, Message>; 2]> {
         let tokens = self.active_tokens;
         if let Some(path) = &self.explorer_menu.delete {
-            let backdrop = mouse_area(
-                container(horizontal_space())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(theme::palette_backdrop),
-            )
-            .on_press(Message::ExplorerMenu(Msg::CancelDelete));
-            let overlay = container(self.view_delete_modal(path))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::Center)
-                .padding(Padding {
-                    top: 110.0,
-                    ..Padding::from(24.0)
-                });
-            return Some([backdrop.into(), overlay.into()]);
+            return Some([
+                ui::backdrop(Message::ExplorerMenu(Msg::CancelDelete)),
+                ui::dialog(self.view_delete_modal(path), 110.0, tokens),
+            ]);
         }
         let menu = self.explorer_menu.menu.as_ref()?;
         let entries = menu.entries(self.active_session_id().is_some());

@@ -916,6 +916,7 @@ impl BlockAi {
                 )
                 .height(Length::Shrink)
                 .width(Length::Fill)
+                .direction(theme::thin_scroll())
                 .style(theme::subtle_scrollbar)
                 .into(),
                 Some(Phase::Failed(err)) => text(if err.is_empty() {
@@ -942,16 +943,17 @@ impl BlockAi {
         let done = matches!(self.phase, Some(Phase::Done(_)));
         let mut footer = row![].spacing(12).align_y(Alignment::Center);
         if self.is_generate() {
-            footer = footer.push(small(if done {
-                tr("Enter: Inserir no prompt").into()
+            let does = if done {
+                tr("Enter: Inserir no prompt")
             } else {
-                tr("Enter: Gerar").into()
-            }));
+                tr("Enter: Gerar")
+            };
+            footer = footer.push(crate::ui::hints(does, tokens));
         } else if self.is_explain_command() {
-            footer = footer.push(small(tr("Enter: Explicar").into()));
+            footer = footer.push(crate::ui::hints(tr("Enter: Explicar"), tokens));
         }
         footer = footer
-            .push(small(tr("Esc: Fechar").into()))
+            .push(crate::ui::hints(tr("Esc: Fechar"), tokens))
             .push(horizontal_space());
         if done {
             footer = footer.push(

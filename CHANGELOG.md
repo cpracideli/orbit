@@ -11,15 +11,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Plugin Flow hooks**: approved plugins with the `flow:hooks` capability can rewrite, add context to or block the prompt of every Flow step, the planner and the advisor. When a step ends they can also rewrite its summary or reject it, but never its commit, files or exit code. They run off the interface thread, and stopping a Flow does not wait for them. See [docs/PLUGINS.md](docs/PLUGINS.md#flow-hooks).
 
+## [0.121.0] - 2026-12-30
+
+### Added
+
+- **Activity Insights on Orbit Server**: a server now records the commits made from the phone and the agent turns of its tabs, and answers the Activity screen of the web app. Set `enabled = false` under `[activity]` in its `config.toml` to turn it off. See [docs/SERVER.md](docs/SERVER.md#activity-record).
+- **Reduce motion** (*Settings > Appearance*): dialogs, menus and highlights appear in place, without sliding.
+- **Plugin tool guard**: approved plugins with the `ai:tool_guard` capability see each tool before Claude Code runs it. They can deny it or make the user decide, whatever the autonomy level, and can never allow it. A guard that fails, is late or keeps crashing makes Orbit ask. See [docs/PLUGINS.md](docs/PLUGINS.md#tool-guard).
+
 ### Changed
 
+- **Redesigned desktop interface**: Orbit Obsidian is now a graphite and obsidian theme with a single blue accent, softer hairlines and four levels of depth. Every built-in and custom theme goes through the same design tokens, described in [docs/DESIGN-SYSTEM.md](docs/DESIGN-SYSTEM.md). A theme file you edited keeps your colors.
+- **Home screen**: a planet seen from orbit, painted from the colors of your theme, with one command field, the four ways to start and your recent projects.
+- **Command palette and quick lists**: files, global search, command history and past conversations share one look, with the field on top, a selection that slides between rows and the keys drawn as caps at the bottom.
+- **Settings**: a side column with the search and the pages, and related options gathered in fewer groups. **Restore defaults** moved to the foot of the column.
+- **Split panes**: one hairline between panes, and an accent line under the header of the pane that has the keyboard.
+- **Empty screens** say what they are for and offer the next step, in Flow, Orbit map, browser, queue, worktrees and Docker.
+- Every tab has the icon of what it holds, and secondary buttons in the lists appear under the pointer without moving the row.
+- Interface text is sharper at small sizes, and numbers have a fixed width, so times, costs and counts line up.
 - The **Notes** icon now shows in the left rail whenever an Obsidian vault is configured or linked to the active project, without having to pin it. Turning the Notes panel off still hides it.
+
+### Fixed
+
+- Activity Insights: lines brought from a race result into the project are no longer counted a second time when you commit them.
 
 ## [0.120.0] - 2026-12-30
 
 ### Added
 
-- **Plugin tool guard**: approved plugins with the `ai:tool_guard` capability see each tool before Claude Code runs it. They can deny it or make the user decide, whatever the autonomy level, and can never allow it. A guard that fails, is late or keeps crashing makes Orbit ask. See [docs/PLUGINS.md](docs/PLUGINS.md#tool-guard).
 - **Plugin response hooks**: approved plugins with the `ai:post_response` capability receive the whole last message of Claude Code and OpenCode when a turn ends, with known secrets masked. With `agents:prompt` they can also queue follow-up prompts for the same tab, which wait in the request queue. The response to a follow-up cannot queue another one. Plugins run at the same time, off the interface thread. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Plugin context for prompts typed in Claude Code**: approved `prompt.context` hooks now also run when a prompt is sent from inside Claude Code. They can add context or block it, but not rewrite it. They have at most 2 seconds, so that Claude Code still gets its answer in time together with the undo point. A prompt that Orbit wrote after its plugins saw it is not processed twice. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Plugin prompt hooks**: approved plugins with the `ai:pre_prompt` capability can rewrite, add context to or block the prompts Orbit writes to agents. They run off the interface thread while the tab shows **Preparing prompt…** with **Skip** and **Cancel**, and a prompt that is not sent goes back to the composer. Terminal keystrokes never go through plugins, and without such a plugin nothing changes. See [docs/PLUGINS.md](docs/PLUGINS.md).

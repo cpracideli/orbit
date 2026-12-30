@@ -3,7 +3,6 @@
 use crate::library_panel::{Msg, Outcome};
 
 use super::*;
-use iced::widget::{column, row};
 use orbit_core::agent_library::Homes;
 
 impl OrbitApp {
@@ -88,34 +87,18 @@ impl OrbitApp {
     /// Cartão em Configurações > Agentes.
     pub(super) fn view_library_settings(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        container(
-            row![
-                column![
-                    ui_text(tr("Skills, agentes e instruções"), tokens)
-                        .size(13)
-                        .font(tokens.font_medium())
-                        .color(tokens.text_primary),
-                    ui_text(
-                        tr("Veja, crie, edite e apague o que cada agente lê do projeto e da sua pasta de usuário."),
-                        tokens
-                    )
-                    .size(12)
-                    .color(tokens.text_muted),
-                ]
-                .spacing(3)
-                .width(Length::Fill),
-                button(ui_text(tr("Abrir"), tokens).size(12))
-                    .padding([6, 12])
-                    .style(theme::secondary_button)
-                    .on_press(Message::LibraryOpen),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding(12)
-        .style(theme::settings_section_card)
-        .into()
+        settings_ui::card(settings_ui::settings_row(
+            tr("Skills, agentes e instruções"),
+            tr("Veja, crie, edite e apague o que cada agente lê do projeto e da sua pasta de usuário."),
+            button(ui_text(tr("Abrir"), tokens).size(12))
+                .padding([6, 12])
+                .style(theme::secondary_button)
+                .on_press(Message::LibraryOpen)
+                .into(),
+            false,
+            crate::density::DensityMetrics::for_density(self.config.block_density),
+            tokens,
+        ))
     }
 }
 
