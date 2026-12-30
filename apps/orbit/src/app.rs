@@ -50,6 +50,7 @@ mod side_panels;
 mod spend;
 mod startup_tasks;
 mod status_strip;
+mod submit;
 mod suggestions;
 mod tab_reveal;
 mod vault_jobs;
@@ -6102,8 +6103,8 @@ impl OrbitApp {
                             ]);
                         }
                         Some(crate::composer::AgentSubmission::Message(session_id, text)) => {
-                            let route = semantic::Route::Composer;
-                            let sent = self.send_message_to_agent(session_id, text, route);
+                            let source = submit::PromptSource::Composer;
+                            let sent = self.send_message_to_agent(session_id, text, source);
                             self.sync_terminal_focus();
                             return sent;
                         }
@@ -18682,12 +18683,8 @@ impl OrbitApp {
             .collect();
         let session_id = self.start_agent_tab(workspace_id, kind, cwd, model)?;
         if !prompt.is_empty() {
-            // Escrito já, o texto chegaria antes de o agente desenhar a tela e ficaria no campo
-            // dele sem ser enviado (ver `flush_pending_agent_input`).
-            self.pending_agent_input.insert(
-                session_id,
-                (bracketed_paste_submit(&prompt), Instant::now()),
-            );
+            let source = submit::PromptSource::PhoneLaunch;
+            let _ = self.submit_agent_prompt(session_id, &prompt, source);
         }
         Ok(session_id)
     }
@@ -19668,10 +19665,8 @@ impl OrbitApp {
         // the prompt is pasted once the agent has drawn its UI (see flush_pending_agent_input).
         match self.start_agent_tab(workspace_id, kind, None, None) {
             Ok(agent_session) => {
-                self.pending_agent_input.insert(
-                    agent_session,
-                    (bracketed_paste_submit(&prompt), Instant::now()),
-                );
+                let source = submit::PromptSource::FixBlockLaunch;
+                let _ = self.submit_agent_prompt(agent_session, &prompt, source);
                 self.block_notice = Some(trf(
                     "Pedindo correção ao {name}",
                     &[("name", &kind.tab_title())],

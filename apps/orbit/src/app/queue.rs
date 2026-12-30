@@ -241,8 +241,8 @@ impl OrbitApp {
             }
             let (id, text) = (next.id, next.text.clone());
             self.queue.list.start(id, session, Utc::now());
-            let route = super::semantic::Route::Paste;
-            tasks.push(self.send_message_to_agent(session, text, route));
+            let source = super::submit::PromptSource::Queue;
+            tasks.push(self.send_message_to_agent(session, text, source));
         }
         if !tasks.is_empty() {
             self.save_queue();

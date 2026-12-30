@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Plugin AI hook pipeline (not connected yet)**: `orbit-plugins` can now run `hook.run` requests for the six hook points, with per-point result checks, time budgets, loop protection and the same approval and Safe Mode gating as the rest of the platform. Orbit does not call any hook yet. See [docs/PLUGINS.md](docs/PLUGINS.md).
 
+### Changed
+
+- Prompts that Orbit writes to agents (composer, queue, Git and diff actions, output cards, agent races, the local API, paired devices and session handovers) now go through a single submission function, in preparation for plugin prompt hooks. No change in behaviour.
+
 ## [0.118.0] - 2026-12-30
 
 ### Added
