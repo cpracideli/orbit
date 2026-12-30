@@ -55,6 +55,7 @@ mod status_strip;
 mod submit;
 mod suggestions;
 mod tab_reveal;
+mod tool_guards;
 mod vault_jobs;
 mod vertical_tabs;
 mod whats_new;
@@ -1733,6 +1734,9 @@ pub struct OrbitApp {
     update_notice_gen: u64,
     /// Created when the palette first finds a plugins folder, outside Safe Mode.
     plugin_host: Option<crate::plugin_host::PluginHost>,
+    /// What a plugin host started outside of a task says, until a task can listen to it.
+    plugin_updates:
+        Option<iced::futures::channel::mpsc::UnboundedReceiver<crate::plugin_host::Update>>,
     /// Status strip items of approved plugins.
     plugin_status: Vec<crate::plugin_host::StatusItem>,
     prompt_hooks: prompt_hooks::PromptHooks,
@@ -2452,6 +2456,7 @@ impl OrbitApp {
             update_notice: None,
             update_notice_gen: 0,
             plugin_host: None,
+            plugin_updates: None,
             plugin_status: Vec::new(),
             prompt_hooks: Default::default(),
             palette,
@@ -8823,30 +8828,43 @@ impl OrbitApp {
     /// since the last time is never shown. Nothing is created without a plugins folder.
     fn refresh_plugin_commands(&mut self) -> Task<Message> {
         self.palette.set_plugin_commands(Vec::new());
-        let args: Vec<_> = std::env::args_os().collect();
-        let env = std::env::var_os(orbit_plugins::safe_mode::ENV_VAR);
-        if orbit_plugins::safe_mode(&args, env.as_deref(), true).is_some() {
+        if tool_guards::plugins_off() {
             return Task::none();
         }
-        let mut task = Task::none();
-        if self.plugin_host.is_none() {
-            let config_dir = self.storage.config_dir();
-            let Ok(orbit) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
-                return task;
-            };
-            if !std::fs::symlink_metadata(config_dir.join("plugins")).is_ok_and(|m| m.is_dir()) {
-                return task;
-            }
-            let (host, updates) =
-                crate::plugin_host::PluginHost::start(config_dir.to_path_buf(), orbit);
-            self.prompt_hooks.use_plugins(&host);
-            self.plugin_host = Some(host);
-            task = Task::run(updates, Message::PluginHost);
+        // A new worker reads the plugins by itself.
+        match &self.plugin_host {
+            Some(host) => host.refresh(),
+            None => self.start_plugin_host(),
         }
-        if let Some(host) = &self.plugin_host {
-            host.refresh();
+        self.listen_to_plugins()
+    }
+
+    /// Starts the plugin worker if there is a plugins folder. Not to be called in Safe Mode.
+    fn start_plugin_host(&mut self) {
+        if self.plugin_host.is_some() {
+            return;
         }
-        task
+        let config_dir = self.storage.config_dir();
+        let Ok(orbit) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
+            return;
+        };
+        if !std::fs::symlink_metadata(config_dir.join("plugins")).is_ok_and(|m| m.is_dir()) {
+            return;
+        }
+        let (host, updates) =
+            crate::plugin_host::PluginHost::start(config_dir.to_path_buf(), orbit);
+        self.prompt_hooks.use_plugins(&host);
+        host.refresh();
+        self.plugin_host = Some(host);
+        self.plugin_updates = Some(updates);
+    }
+
+    /// Hears what a plugin worker started since the last call has to say.
+    fn listen_to_plugins(&mut self) -> Task<Message> {
+        match self.plugin_updates.take() {
+            Some(updates) => Task::run(updates, Message::PluginHost),
+            None => Task::none(),
+        }
     }
 
     fn plugin_update(&mut self, update: crate::plugin_host::Update) -> Task<Message> {

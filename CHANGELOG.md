@@ -10,15 +10,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Activity history from before the record**: the first start with activity recording on now imports, once and in the background, the token and cost history of past agent conversations and the commits of past Flow runs. Days already recorded are not changed, **Tracking since** keeps showing when live recording started, and **Clear activity** is final. Commits are never imported from the Git log.
+
+### Changed
+
+- The **Notes** icon now shows in the left rail whenever an Obsidian vault is configured or linked to the active project, without having to pin it. Turning the Notes panel off still hides it.
+
+## [0.120.0] - 2026-12-30
+
+### Added
+
+- **Plugin tool guard**: approved plugins with the `ai:tool_guard` capability see each tool before Claude Code runs it. They can deny it or make the user decide, whatever the autonomy level, and can never allow it. A guard that fails, is late or keeps crashing makes Orbit ask. See [docs/PLUGINS.md](docs/PLUGINS.md#tool-guard).
 - **Plugin response hooks**: approved plugins with the `ai:post_response` capability receive the whole last message of Claude Code and OpenCode when a turn ends, with known secrets masked. With `agents:prompt` they can also queue follow-up prompts for the same tab, which wait in the request queue. The response to a follow-up cannot queue another one. Plugins run at the same time, off the interface thread. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Plugin context for prompts typed in Claude Code**: approved `prompt.context` hooks now also run when a prompt is sent from inside Claude Code. They can add context or block it, but not rewrite it. They have at most 2 seconds, so that Claude Code still gets its answer in time together with the undo point. A prompt that Orbit wrote after its plugins saw it is not processed twice. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugin prompt hooks**: approved plugins with the `ai:pre_prompt` capability can rewrite, add context to or block the prompts Orbit writes to agents. They run off the interface thread while the tab shows **Preparing prompt…** with **Skip** and **Cancel**, and a prompt that is not sent goes back to the composer. Terminal keystrokes never go through plugins, and without such a plugin nothing changes. See [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## [0.119.0] - 2026-12-30
 
 ### Added
 
-- **Plugin prompt hooks**: approved plugins with the `ai:pre_prompt` capability can rewrite, add context to or block the prompts Orbit writes to agents. They run off the interface thread while the tab shows **Preparing prompt…** with **Skip** and **Cancel**, and a prompt that is not sent goes back to the composer. Terminal keystrokes never go through plugins, and without such a plugin nothing changes. See [docs/PLUGINS.md](docs/PLUGINS.md).
-- **Plugin AI hook pipeline**: `orbit-plugins` runs `hook.run` requests for the six hook points, with per-point result checks, time budgets, loop protection and the same approval and Safe Mode gating as the rest of the platform. Only the two prompt hooks are connected so far.
+- **Plugin AI hook pipeline (not connected yet)**: `orbit-plugins` can now run `hook.run` requests for the six hook points, with per-point result checks, time budgets, loop protection and the same approval and Safe Mode gating as the rest of the platform. Orbit does not call any hook yet. See [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ### Changed
 

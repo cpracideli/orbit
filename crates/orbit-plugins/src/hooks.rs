@@ -326,6 +326,8 @@ impl HookRun {
                     if !applied {
                         self.fail(&pending.who, Failure::Invalid);
                     }
+                } else if self.guard_applies(config_dir, &pending.who) {
+                    self.fail(&pending.who, Failure::Unavailable);
                 }
             }
         }
@@ -389,6 +391,14 @@ impl HookRun {
         true
     }
 
+    /// Whether `who` is a guard the user still approves. One whose process cannot be used, because
+    /// it is being stopped or replaced, must not go silent.
+    fn guard_applies(&self, config_dir: &Path, who: &Participant) -> bool {
+        self.point == HookPoint::ToolGuard
+            && store::load_grants(config_dir)
+                .is_ok_and(|grants| grants.allows(&who.plugin, self.point.capability()))
+    }
+
     fn fail(&mut self, who: &Participant, failure: Failure) {
         let plugin = who.plugin.manifest.id.clone();
         if who.on_failure == OnFailure::Ask && self.outcome.ask.is_none() {
@@ -445,6 +455,9 @@ impl HookRun {
         if supervisor.started_hash(&id) != Some(who.plugin.sha256.as_str())
             || !supervisor.allows(config_dir, &id, capability)
         {
+            if self.guard_applies(config_dir, &who) {
+                self.fail(&who, Failure::Unavailable);
+            }
             return;
         }
         if self.input.text.len() > MAX_HOOK_TEXT || self.outcome.text.len() > MAX_HOOK_TEXT {
