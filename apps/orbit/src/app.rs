@@ -809,6 +809,10 @@ pub enum Message {
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
     PluginHost(crate::plugin_host::Update),
+    PluginStatusPressed {
+        plugin: String,
+        command: String,
+    },
     WindowFocusChanged(window::Id, bool),
     WindowResized(window::Id, Size),
     WindowCloseRequested(window::Id),
@@ -1724,6 +1728,8 @@ pub struct OrbitApp {
     update_notice_gen: u64,
     /// Created when the palette first finds a plugins folder, outside Safe Mode.
     plugin_host: Option<crate::plugin_host::PluginHost>,
+    /// Status strip items of approved plugins.
+    plugin_status: Vec<crate::plugin_host::StatusItem>,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
     /// Agentes cadastrados com o programa resolvido no PATH (atualizado ao reescanear).
@@ -2015,7 +2021,10 @@ fn broadcast_targets(
 impl OrbitApp {
     /// Only what the first screen needs. The rest runs later, in `app/startup_tasks.rs`.
     pub fn new() -> (Self, Task<Message>) {
-        Self::with_storage(OrbitStorage::default_store())
+        let (mut app, startup) = Self::with_storage(OrbitStorage::default_store());
+        // After the session is restored; without a plugins folder this does nothing.
+        let plugins = app.refresh_plugin_commands();
+        (app, Task::batch([startup, plugins]))
     }
 
     fn with_storage(storage: OrbitStorage) -> (Self, Task<Message>) {
@@ -2436,6 +2445,7 @@ impl OrbitApp {
             update_notice: None,
             update_notice_gen: 0,
             plugin_host: None,
+            plugin_status: Vec::new(),
             palette,
             detected_agents: Vec::new(),
             custom_agent_paths: Vec::new(),
@@ -3254,6 +3264,11 @@ impl OrbitApp {
                 self.sync_palette_theme_preview();
             }
             Message::PluginHost(update) => return self.plugin_update(update),
+            Message::PluginStatusPressed { plugin, command } => {
+                if let Some(host) = &self.plugin_host {
+                    host.run(plugin, command);
+                }
+            }
             Message::PaletteExecuteSelected => {
                 if let Some(command) = self.palette.selected_command() {
                     return self.execute_command(command);
@@ -8827,6 +8842,10 @@ impl OrbitApp {
     fn plugin_update(&mut self, update: crate::plugin_host::Update) -> Task<Message> {
         use crate::plugin_host::{Failure, Update};
         match update {
+            Update::Status(items) => {
+                self.plugin_status = items;
+                Task::none()
+            }
             Update::Commands(commands) => {
                 self.palette.set_plugin_commands(commands);
                 Task::none()
