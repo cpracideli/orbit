@@ -10,16 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **A finished Flow goes back to your branch**: when every step of a run ends well, Orbit joins their commits and puts them in the branch that was checked out when the run started, then removes the `orbit/` worktrees and branches of the run. Conflicts are found in a temporary worktree and your checkout only ever receives a fast-forward, so uncommitted changes are never overwritten. When the branch cannot be updated (the same lines or files changed, uncommitted changes in the way, no branch at the start), nothing in it changes: the joined work stays in `orbit/flow-<run>` and Flow says why, lists the files and offers to try again. If you switched to another branch meanwhile, the one you are on is not touched. Runs with a step that failed, was stopped or needs you are not merged. Neither are runs whose last review still asks for changes, until you press **Merge into**. See [docs/WORKTREES.md](docs/WORKTREES.md#where-the-work-of-a-flow-goes).
-- Settings > Plugins: review each plugin's permissions, enable, disable or remove it, install one from a local folder, and turn Safe Mode on or off (`[plugins] enabled`). Also opens from the Command Palette.
 
 ### Changed
 
 - **Automatic tasks commit to your branch when it had no uncommitted changes**: such a split request now ends like any Flow, and going back is a `git revert` or `git reset`. With uncommitted changes when the request was sent, or when the branch cannot be updated, **Bring N files into the project** works as before, without a commit and with undo. See [docs/AUTO-TASKS.md](docs/AUTO-TASKS.md#following-it).
 - Steps of a Flow that depend on no other now start from the branch of the run, even if another one is checked out when their turn comes.
 
+## [0.125.0] - 2026-12-30
+
+### Added
+
+- **Settings > Plugins**: review each plugin's permissions, enable, disable or remove it, install one from a local folder, and turn Safe Mode on or off (`[plugins] enabled`). Also opens from the Command Palette.
+
 ### Fixed
 
-- Notes sidebar: folder, note and vault names keep the whole row and end in an ellipsis only when they do not fit, with the full path in a tooltip; link actions float over the row on hover, vaults that share a folder name show their parent folder, long vault chips wrap inside the sidebar, and the scrollbar no longer covers the rows. (#362)
+- **Notes sidebar**: folder, note and vault names keep the whole row and end in an ellipsis only when they do not fit, with the full path in a tooltip; link actions float over the row on hover, vaults that share a folder name show their parent folder, long vault chips wrap inside the sidebar, and the scrollbar no longer covers the rows. (#362)
 
 ## [0.124.0] - 2026-12-30
 
