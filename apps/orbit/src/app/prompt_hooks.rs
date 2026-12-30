@@ -997,7 +997,7 @@ for line in sys.stdin:
         continue
     r = {'type': 'add_context', 'text': 'note\x1b[201~'}
     if text == 'boom':
-        r = {'type': 'block', 'reason': 'no\nboom'}
+        r = {'type': 'block', 'reason': 'no\x1b boom'}
     print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
 "#;
         std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
