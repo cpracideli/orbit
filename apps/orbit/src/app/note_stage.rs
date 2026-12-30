@@ -24,6 +24,10 @@ pub enum Msg {
     /// The last save failed.
     Retry,
     Discard,
+    /// Something was dragged in the list of notes.
+    Tree(crate::tree_drag::Outcome),
+    /// The links were put right after a move.
+    Moved(Option<Box<super::note_move::Finished>>),
 }
 
 /// The note in a Markdown link to a file of the vault, like `[text](Projects/My%20note.md#Goals)`.
@@ -44,6 +48,23 @@ fn note_in_link(url: &str) -> Option<String> {
         note.push_str(heading);
     }
     (!note.is_empty()).then_some(note)
+}
+
+/// Whether `path` is a Markdown note that the list of one of the vaults shows.
+fn note_in_vaults(vaults: &[PathBuf], path: &Path) -> bool {
+    let is_note = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    is_note
+        && vaults.iter().any(|vault| {
+            let vault = dunce::canonicalize(vault).unwrap_or_else(|_| vault.clone());
+            path.strip_prefix(vault).is_ok_and(|inside| {
+                !inside
+                    .iter()
+                    .any(|part| part.to_string_lossy().starts_with('.'))
+            })
+        })
 }
 
 impl OrbitApp {
@@ -69,13 +90,55 @@ impl OrbitApp {
         live_note::focus(live_note::Id::new(NOTE_ID))
     }
 
-    /// Focus the note when it was just created, with the cursor at its end.
-    pub(super) fn focus_note_if_writing(&self) -> Task<Message> {
-        if self.notes.is_writing() {
+    /// The note that was asked for is open: it is ready to write in, with no other click.
+    pub(super) fn focus_opened_note(&self) -> Task<Message> {
+        if self.notes.error.is_none() {
             self.focus_note()
         } else {
             Task::none()
         }
+    }
+
+    /// A note of a vault opens already formatted, whatever opened it: the explorer, a search, a
+    /// link. `None` leaves the file to the code editor.
+    pub(super) fn open_as_note(
+        &mut self,
+        path: &Path,
+        line: Option<usize>,
+    ) -> Option<Task<Message>> {
+        if !self.config.panels.notes {
+            return None;
+        }
+        let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        // The list leaves out the ones that are too large, and so does the note editor.
+        let fits = std::fs::metadata(&path).is_ok_and(|m| m.len() <= orbit_core::MAX_NOTE_BYTES);
+        if !fits || !note_in_vaults(&self.config.vaults, &path) {
+            return None;
+        }
+        // Whoever is editing it as text goes on there.
+        let as_text = self.active_tabs().is_some_and(|tabs| {
+            let active = self.active_file_id();
+            tabs.file_ids().into_iter().any(|id| {
+                self.editors
+                    .get(&id)
+                    .is_some_and(|doc| doc.path == path && (doc.is_dirty() || active == Some(id)))
+            })
+        });
+        if as_text {
+            return None;
+        }
+        if let Err(err) = self.notes.open_note_at_line(path, line) {
+            self.block_notice = Some(err);
+            return None;
+        }
+        self.remote_tabs.active = None;
+        self.open_tool_tab(ToolTabKind::Notes);
+        self.sync_terminal_focus();
+        self.persist_state();
+        Some(Task::batch([
+            self.focus_note(),
+            self.scan_vaults_if_stale(),
+        ]))
     }
 
     pub(super) fn handle_note(&mut self, msg: Msg) -> Task<Message> {
@@ -91,11 +154,13 @@ impl OrbitApp {
             Msg::KeepMine => self.notes.keep_mine(),
             Msg::ShowDisk => {
                 if let Some(path) = self.notes.active_note_path().map(Path::to_path_buf) {
-                    return self.open_file_in_active_workspace(path, None, None);
+                    return self.open_file_as_text(path, None, None);
                 }
             }
             Msg::Retry => self.notes.save(),
             Msg::Discard => self.notes.discard(),
+            Msg::Tree(outcome) => return self.handle_note_tree(outcome),
+            Msg::Moved(finished) => self.finish_note_move(finished),
         }
         self.scan_vaults_if_stale()
     }
@@ -161,7 +226,7 @@ impl OrbitApp {
         ) {
             self.notes.error = Some(err);
         }
-        self.focus_note_if_writing()
+        self.focus_opened_note()
     }
 
     /// Run the shell block of a note, or only put it at the prompt.
@@ -472,6 +537,18 @@ impl OrbitApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_markdown_file_of_a_vault_is_a_note() {
+        let vaults = [PathBuf::from("/nowhere/Vault")];
+        let is_note = |path: &str| note_in_vaults(&vaults, Path::new(path));
+        assert!(is_note("/nowhere/Vault/Plan.md"));
+        assert!(is_note("/nowhere/Vault/Projects/Plan.MD"));
+        assert!(!is_note("/nowhere/Vault/data.json"));
+        assert!(!is_note("/nowhere/Vault/.obsidian/x.md"));
+        assert!(!is_note("/nowhere/project/README.md"));
+        assert!(!is_note("/nowhere/Vault 2/Plan.md"));
+    }
 
     #[test]
     fn links_to_files_of_the_vault_name_a_note() {

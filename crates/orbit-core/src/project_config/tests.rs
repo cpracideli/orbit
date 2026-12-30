@@ -269,3 +269,33 @@ fn invalid_or_rejected_vault_links_restrict_vault_fallback() {
         assert!(load(&repo.0).restricts_vaults());
     }
 }
+
+#[test]
+fn a_moved_item_keeps_its_vault_link() {
+    let before = "schema_version = 1\n\n# notes for the agents\n[[vault_links]]\nvault = \"Work\"\nscope = \"folder\"\npath = \"Old/Plans\"\n\n[[vault_links]]\nvault = \"Work\"\nscope = \"file\"\npath = \"Home.md\"\n";
+    let repo = Repo::new(Some(before));
+    let vault = Path::new("/notes/Work");
+    let old = &vault.join("Old");
+    let change = crate::vault_move::VaultMove::into_folder(vault, old, &vault.join("New")).unwrap();
+    let from = load(&repo.0).config.vault_links[0].clone();
+    let to = from.after_move(&change).unwrap();
+    assert_eq!(to.path(), Some("New/Old/Plans"));
+    assert_eq!(
+        load(&repo.0).config.vault_links[1].after_move(&change),
+        None
+    );
+    let edit_to = |to: &VaultLink| ProjectEdit::RepointVaultLink {
+        from: from.clone(),
+        to: to.clone(),
+    };
+    edit(&repo.0, &edit_to(&to)).unwrap();
+    let after = std::fs::read_to_string(file_path(&repo.0)).unwrap();
+    assert_eq!(after, before.replace("Old/Plans", "New/Old/Plans"));
+
+    // A vault with another name has other items.
+    let other = crate::vault_move::VaultMove {
+        vault: "/notes/Home".into(),
+        ..change
+    };
+    assert_eq!(from.after_move(&other), None);
+}
