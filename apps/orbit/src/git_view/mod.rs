@@ -9,6 +9,8 @@
 
 mod graph;
 mod prs;
+mod stats;
+mod stats_charts;
 mod syntax;
 mod view;
 
@@ -64,6 +66,8 @@ pub enum Mode {
     History,
     /// Historico e blame de um arquivo.
     File,
+    /// Quem faz commits e quando.
+    Stats,
 }
 
 /// Aba da tela de um arquivo.
@@ -700,6 +704,8 @@ pub enum Msg {
     DialogEnter,
     CloseDialog,
     DismissNotice,
+    /// Tela de estatisticas.
+    Stats(stats::Msg),
     /// Abre uma aba de terminal na raiz; tratado pelo app.
     OpenTerminal(PathBuf),
 }
@@ -822,6 +828,7 @@ pub struct GitView {
     last_click: Option<(ClickTarget, Instant)>,
     /// Cores de sintaxe ja calculadas para o codigo mostrado.
     syntax: syntax::SyntaxCache,
+    stats: stats::Stats,
 }
 
 impl Default for GitView {
@@ -892,6 +899,7 @@ impl Default for GitView {
             dialog: None,
             last_click: None,
             syntax: syntax::SyntaxCache::default(),
+            stats: stats::Stats::default(),
         }
     }
 }
@@ -1468,6 +1476,7 @@ impl GitView {
             Msg::Noop => Task::none(),
             Msg::Refresh => {
                 self.log_key = None;
+                self.stats.stale();
                 // Os pull requests sao relidos quando o snapshot chega.
                 self.prs_root = None;
                 self.load_snapshot()
@@ -1521,6 +1530,7 @@ impl GitView {
                 if switched || (status_changed && self.selected_change.is_some()) {
                     tasks.push(self.load_change_diff());
                 }
+                tasks.push(self.load_stats());
                 Task::batch(tasks)
             }
             Msg::LogLoaded(generation, skip, result) => {
@@ -1577,8 +1587,9 @@ impl GitView {
                 if mode == Mode::Changes && self.selected_change.is_some() {
                     return self.load_change_diff();
                 }
-                Task::none()
+                self.load_stats()
             }
+            Msg::Stats(msg) => self.update_stats(msg),
             Msg::SelectCommit(oid) => {
                 self.mode = Mode::History;
                 let index = self.commits.iter().position(|c| c.oid == oid);
