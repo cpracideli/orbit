@@ -14,6 +14,9 @@
 //! to be written to an agent, and answers with [`Update::Prompt`]. For a prompt typed in Claude Code
 //! only `prompt.context` runs, asked by the thread of its hook through [`TypedPrompts`].
 //!
+//! The `tool.guard` hooks of a tool that Claude Code is about to run are asked the same way, through
+//! [`ToolGuards`]. When they cannot answer, the user decides.
+//!
 //! When an agent finishes, [`PluginHost::observe_response`] gives its response, with the secrets
 //! masked, to every `response.observe` hook at once. What they ask for arrives as
 //! [`Update::Response`].
@@ -26,7 +29,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver};
-use orbit_core::agent_hooks::MAX_RESPONSE;
+use orbit_core::agent_hooks::{ToolUse, MAX_RESPONSE};
 use orbit_core::secrets::mask_secrets;
 use orbit_core::SessionId;
 use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun, Origin, Reason, MAX_HOOK_TEXT};
@@ -169,6 +172,13 @@ enum Request {
         deadline: Instant,
         reply: Sender<HookOutcome>,
     },
+    /// A tool an agent is about to run: every `tool.guard`, over by `deadline`.
+    Tool {
+        tool: String,
+        input: String,
+        deadline: Instant,
+        reply: Sender<HookOutcome>,
+    },
     Shutdown,
 }
 
@@ -218,6 +228,57 @@ impl TypedPrompts {
     }
 }
 
+/// Whether an approved plugin has a `tool.guard` hook, kept by the worker.
+#[derive(Default)]
+struct GuardState {
+    /// The plugins were read at least once.
+    read: AtomicBool,
+    any: AtomicBool,
+}
+
+impl GuardState {
+    fn set(&self, any: bool) {
+        self.any.store(any, Ordering::SeqCst);
+        self.read.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Runs the `tool.guard` hooks from any thread but the UI one.
+#[derive(Clone)]
+pub struct ToolGuards {
+    requests: Sender<Request>,
+    state: Arc<GuardState>,
+}
+
+impl ToolGuards {
+    /// Waits for the guards over `tool` until `deadline`. `None` if there is nothing to run. Any
+    /// failure comes back as an outcome that asks.
+    pub fn run(&self, tool: &ToolUse, deadline: Instant) -> Option<HookOutcome> {
+        if self.state.read.load(Ordering::SeqCst) && !self.state.any.load(Ordering::SeqCst) {
+            return None;
+        }
+        let (reply, answer) = std::sync::mpsc::channel();
+        let request = Request::Tool {
+            tool: tool.tool.clone(),
+            input: tool.input.clone(),
+            deadline: deadline.checked_sub(REPLY_MARGIN).unwrap_or(deadline),
+            reply,
+        };
+        let outcome = self.requests.send(request).ok().and_then(|()| {
+            answer
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .ok()
+        });
+        Some(outcome.unwrap_or_else(|| HookOutcome {
+            ask: Some(Reason {
+                plugin: "A plugin".into(),
+                reason: "the plugin hooks did not answer".into(),
+            }),
+            ..HookOutcome::default()
+        }))
+    }
+}
+
 /// The UI side of the worker. Dropping it kills the plugin processes.
 pub struct PluginHost {
     requests: Sender<Request>,
@@ -226,6 +287,7 @@ pub struct PluginHost {
     events: Arc<EventHub>,
     context_hooks: Arc<ContextHooks>,
     response_hooks: Arc<AtomicBool>,
+    guards: Arc<GuardState>,
 }
 
 impl PluginHost {
@@ -249,6 +311,8 @@ impl PluginHost {
         let worker_hooks = Arc::clone(&context_hooks);
         let response_hooks = Arc::new(AtomicBool::new(false));
         let worker_response = Arc::clone(&response_hooks);
+        let guards = Arc::new(GuardState::default());
+        let worker_guards = Arc::clone(&guards);
         // If the thread cannot start, the channels close and no plugin command is listed.
         let _ = std::thread::Builder::new()
             .name("orbit-plugins".into())
@@ -257,6 +321,7 @@ impl PluginHost {
                 worker.events = worker_events;
                 worker.context_hooks = worker_hooks;
                 worker.response_hooks = worker_response;
+                worker.guards = worker_guards;
                 let mut checked = Instant::now();
                 while !worker_shutdown.load(Ordering::SeqCst) {
                     let request = if worker.has_queued_storage() {
@@ -303,6 +368,12 @@ impl PluginHost {
                             deadline,
                             reply,
                         }) => worker.prepare_typed(text, deadline, reply),
+                        Ok(Request::Tool {
+                            tool,
+                            input,
+                            deadline,
+                            reply,
+                        }) => worker.guard_tool(tool, input, deadline, reply),
                         Ok(Request::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
@@ -327,6 +398,7 @@ impl PluginHost {
                 events,
                 context_hooks,
                 response_hooks,
+                guards,
             },
             results,
         )
@@ -374,6 +446,19 @@ impl PluginHost {
         }
     }
 
+    /// The same for the tools of an agent.
+    pub fn tool_guards(&self) -> ToolGuards {
+        ToolGuards {
+            requests: self.requests.clone(),
+            state: Arc::clone(&self.guards),
+        }
+    }
+
+    /// Whether an approved plugin had a `tool.guard` hook when the plugins were last read.
+    pub fn has_tool_guards(&self) -> bool {
+        self.guards.any.load(Ordering::SeqCst)
+    }
+
     /// The answer to `id` is no longer wanted.
     pub fn forget_prompt(&self, id: u64) {
         let _ = self.requests.send(Request::ForgetPrompt(id));
@@ -400,13 +485,13 @@ enum ReplyTo {
     /// The interface, with the id it gave.
     Ui(u64),
     /// The thread of an agent hook.
-    Typed(Sender<HookOutcome>),
+    Agent(Sender<HookOutcome>),
     /// The interface, about a response of this tab.
     Response(SessionId),
 }
 
 /// The prompt hooks of one prompt: every transform, then every context hook. A typed prompt has
-/// only the latter, and a response only its observers.
+/// only the latter, a response only its observers and a tool only its guards.
 struct PromptRun {
     reply: ReplyTo,
     run: HookRun,
@@ -443,6 +528,8 @@ struct Worker {
     context_hooks: Arc<ContextHooks>,
     /// Whether an approved plugin has a `response.observe` hook, shared with the UI side.
     response_hooks: Arc<AtomicBool>,
+    /// The same for `tool.guard`, shared with [`ToolGuards`].
+    guards: Arc<GuardState>,
     /// Bounded per-plugin storage queue drained round-robin under [`STORAGE_SLICE`].
     storage_queue: BTreeMap<String, VecDeque<StorageCall>>,
     next_id: i64,
@@ -506,6 +593,19 @@ fn with_response_hooks(plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) 
         .collect()
 }
 
+/// The plugins with an approved `tool.guard` hook, also those stopped for crashing too often.
+fn with_tool_guards(plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) -> Vec<Plugin> {
+    plugins
+        .values()
+        .filter(|p| {
+            let mut hooks = p.manifest.hooks.iter();
+            hooks.any(|h| h.point == HookPoint::ToolGuard)
+                && grants.allows(p, Capability::AiToolGuard)
+        })
+        .cloned()
+        .collect()
+}
+
 impl Worker {
     fn new(config_dir: PathBuf, orbit: Version) -> Self {
         Self {
@@ -521,6 +621,7 @@ impl Worker {
             prompt_hooks: false,
             context_hooks: Arc::default(),
             response_hooks: Arc::default(),
+            guards: Arc::default(),
             storage_queue: BTreeMap::new(),
             next_id: 0,
             answer_timeout: ANSWER_TIMEOUT,
@@ -539,7 +640,10 @@ impl Worker {
 
     /// Something the UI shows or skips depends on what is approved.
     fn needs_recheck(&self) -> bool {
-        !self.items.is_empty() || self.prompt_hooks || self.response_hooks.load(Ordering::SeqCst)
+        !self.items.is_empty()
+            || self.prompt_hooks
+            || self.response_hooks.load(Ordering::SeqCst)
+            || self.guards.any.load(Ordering::SeqCst)
     }
 
     fn has_queued_storage(&self) -> bool {
@@ -576,6 +680,8 @@ impl Worker {
         self.tell_prompt_hooks(&with_prompt_hooks(&plugins, &grants));
         let observed = !with_response_hooks(&plugins, &grants).is_empty();
         self.response_hooks.store(observed, Ordering::SeqCst);
+        self.guards
+            .set(!with_tool_guards(&plugins, &grants).is_empty());
         self.collect_items(&plugins);
         self.commands(&plugins)
     }
@@ -675,8 +781,35 @@ impl Worker {
             ..HookInput::default()
         };
         self.prompts.push(PromptRun {
-            reply: ReplyTo::Typed(reply),
+            reply: ReplyTo::Agent(reply),
             run: HookRun::new(HookPoint::PromptContext, input, &hooked).until(deadline),
+            plugins: hooked.iter().map(|p| p.manifest.id.clone()).collect(),
+            context: None,
+            before: HookOutcome::default(),
+            origin: None,
+        });
+    }
+
+    /// Reads the plugins again and gives the guards a tool, all at once.
+    fn guard_tool(
+        &mut self,
+        tool: String,
+        input: String,
+        deadline: Instant,
+        reply: Sender<HookOutcome>,
+    ) {
+        let (plugins, grants) = self.load();
+        self.stop_revoked(&plugins);
+        let hooked = with_tool_guards(&plugins, &grants);
+        self.guards.set(!hooked.is_empty());
+        let input = HookInput {
+            text: input,
+            tool: Some(tool),
+            origin: None,
+        };
+        self.prompts.push(PromptRun {
+            reply: ReplyTo::Agent(reply),
+            run: HookRun::new(HookPoint::ToolGuard, input, &hooked).until(deadline),
             plugins: hooked.iter().map(|p| p.manifest.id.clone()).collect(),
             context: None,
             before: HookOutcome::default(),
@@ -719,7 +852,7 @@ impl Worker {
                         match prompt.reply {
                             ReplyTo::Ui(id) => self.updates.push(Update::Prompt { id, outcome }),
                             // It stopped waiting if this fails.
-                            ReplyTo::Typed(reply) => drop(reply.send(outcome)),
+                            ReplyTo::Agent(reply) => drop(reply.send(outcome)),
                             ReplyTo::Response(session) => {
                                 self.updates.push(Update::Response { session, outcome });
                             }
@@ -1592,8 +1725,10 @@ import json, os, subprocess, sys
 for line in sys.stdin:
     m = json.loads(line)
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
-    with open(os.path.join(os.path.dirname(__file__), "..", "..", "..", "pids.txt"), "w") as f:
+    path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "pids.txt")
+    with open(path + ".tmp", "w") as f:
         f.write(f"{os.getpid()} {child.pid}\n")
+    os.replace(path + ".tmp", path)
     print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": None}), flush=True)
 "#;
         let source = tempfile::tempdir().unwrap();
@@ -2197,5 +2332,129 @@ for line in sys.stdin:
             .updates
             .iter()
             .any(|u| matches!(u, Update::Response { outcome, .. } if outcome.prompts.is_empty() && !outcome.failures.is_empty())));
+    }
+
+    /// Notes each tool it gets. "rm" is blocked, "push" asks, "slow" gets no answer and "crash"
+    /// ends the plugin.
+    const GUARD: &str = "
+import json, os, sys
+seen = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'seen.txt')
+for line in sys.stdin:
+    m = json.loads(line)
+    p = m['params']
+    with open(seen, 'a') as f:
+        f.write(p['point'] + ' ' + p['tool'] + ' ' + p['text'] + '\\n')
+    command = json.loads(p['text']).get('command')
+    if command == 'slow':
+        continue
+    if command == 'crash':
+        sys.exit(1)
+    r = {'type': 'continue'}
+    if command == 'rm':
+        r = {'type': 'block', 'reason': 'no rm'}
+    if command == 'push':
+        r = {'type': 'ask_user', 'reason': 'sure?'}
+    if command == 'allow':
+        r = {'type': 'allow'}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
+";
+
+    fn add_guard(config: &Path, id: &str, code: &str) {
+        let source = tempfile::tempdir().unwrap();
+        let manifest: Value = json!({
+            "schemaVersion": 1, "id": id, "name": "G", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "ai:tool_guard"],
+            "hooks": [{ "point": "tool.guard", "timeoutMs": 10_000 }],
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("main.py"), code).unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config, source.path(), &inspected, &ORBIT).unwrap();
+    }
+
+    fn bash(command: &str) -> ToolUse {
+        let body = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                          "tool_input": {"command": command}});
+        match orbit_core::agent_hooks::parse(&body) {
+            Some(orbit_core::agent_hooks::Signal::ToolUse(tool)) => *tool,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn guards_see_the_tool_and_a_block_beats_a_question() {
+        let config = tempfile::tempdir().unwrap();
+        add_guard(config.path(), "dev.example.a", GUARD);
+        let asks = GUARD.replace("command == 'push'", "command in ('push', 'rm')");
+        add_guard(
+            config.path(),
+            "dev.example.b",
+            &asks.replace("command == 'rm'", "False"),
+        );
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        let guards = host.tool_guards();
+        let run = |command| {
+            guards
+                .run(&bash(command), Instant::now() + Duration::from_secs(10))
+                .unwrap()
+        };
+        // Nobody asked for the plugins to be read before.
+        let out = run("ls");
+        assert_eq!((out.block, out.ask), (None, None));
+        assert!(host.has_tool_guards());
+        let out = run("rm");
+        assert_eq!(out.block.unwrap().reason, "no rm");
+        assert_eq!(run("push").ask.unwrap().reason, "sure?");
+        // There is no such result.
+        assert!(run("allow").ask.is_some());
+        let seen = fs::read_to_string(config.path().join("seen.txt")).unwrap();
+        assert!(
+            seen.contains(r#"tool.guard Bash {"command":"ls"}"#),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_guard_that_cannot_answer_makes_the_user_decide() {
+        let config = tempfile::tempdir().unwrap();
+        add_guard(config.path(), ID, GUARD);
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        let guards = host.tool_guards();
+        let run = |command, limit| {
+            guards
+                .run(&bash(command), Instant::now() + limit)
+                .unwrap()
+                .ask
+                .is_some()
+        };
+        let long = Duration::from_secs(10);
+        assert!(!run("ls", long));
+        let started = Instant::now();
+        assert!(run("slow", Duration::from_millis(600)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        for _ in 0..orbit_plugins::supervisor::MAX_CRASHES {
+            assert!(run("crash", long));
+        }
+        assert!(run("ls", long), "disabled for crashing, not forgotten");
+        drop(host);
+        assert!(run("ls", long), "the worker is gone");
+    }
+
+    #[test]
+    fn tools_cost_nothing_without_an_approved_guard() {
+        let config = tempfile::tempdir().unwrap();
+        add_guard(config.path(), ID, GUARD);
+        let (host, _updates) = PluginHost::start(config.path().to_path_buf(), ORBIT);
+        let guards = host.tool_guards();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        assert!(guards.run(&bash("push"), deadline).unwrap().ask.is_some());
+        store::disable(config.path(), ID).unwrap();
+        let out = guards.run(&bash("push"), deadline).unwrap();
+        assert_eq!((out.block, out.ask), (None, None));
+        assert_eq!(guards.run(&bash("push"), deadline), None, "not even asked");
+        drop(host);
+        assert_eq!(guards.run(&bash("push"), deadline), None);
     }
 }
