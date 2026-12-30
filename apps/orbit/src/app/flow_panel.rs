@@ -16,6 +16,7 @@ use orbit_core::flow::{
     FlowQueueState, FlowRunStatus, FlowRunSummary, FlowView, SessionMetrics,
 };
 use orbit_core::orchestrator_advisor::Role;
+use orbit_core::orchestrator_history::ConvergenceStatus;
 use orbit_core::orchestrator_outcome::Verdict;
 use orbit_core::remote::RemoteAgentStatus;
 use orbit_core::{AgentKind, OrchestratorMode, SubtaskState, TaskTier};
@@ -987,6 +988,14 @@ impl OrbitApp {
                         );
                 }
 
+                let branch_row = self.view_flow_convergence();
+                let has_branch_row = branch_row.is_some();
+                if let Some(branch_row) = branch_row {
+                    lower = lower
+                        .push(horizontal_rule(1).style(theme::hairline_rule))
+                        .push(branch_row);
+                }
+
                 if orch.summary.is_some() {
                     lower = lower
                         .push(horizontal_rule(1).style(theme::hairline_rule))
@@ -1012,7 +1021,7 @@ impl OrbitApp {
                 }
 
                 // On a short window the graph keeps its room and the rest scrolls.
-                col = if short && (orch.summary.is_some() || h_lanes) {
+                col = if short && (orch.summary.is_some() || h_lanes || has_branch_row) {
                     let height = if window_height < 620.0 { 84.0 } else { 150.0 };
                     col.push(
                         scrollable(lower)
@@ -1040,6 +1049,54 @@ impl OrbitApp {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+    }
+
+    /// Whether the work of the run is in the branch it started from, and the way to send it.
+    fn view_flow_convergence(&self) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let orch = &self.orchestrator;
+        let retry = matches!(
+            orch.convergence,
+            Some(ConvergenceStatus::NeedsAttention { .. })
+        );
+        let (dot, label) = if orch.is_converging() {
+            let label = from_english("Merging the work into the branch of the run...");
+            (tokens.accent, label.to_string())
+        } else {
+            let done = matches!(orch.convergence, Some(ConvergenceStatus::Converged { .. }));
+            let dot = if done { tokens.success } else { tokens.warning };
+            (dot, orch.convergence_text()?)
+        };
+        let mut content = row![
+            status_dot(dot, 6.0),
+            text(label)
+                .size(12)
+                .font(tokens.font_regular())
+                .color(tokens.text_secondary)
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if let Some(branch) = orch.can_converge() {
+            let label = if retry {
+                from_english("Retry merging into {branch}")
+            } else {
+                from_english("Merge into {branch}")
+            };
+            let label = orbit_core::i18n::fill(label, &[("branch", &truncate_chars(branch, 32))]);
+            content = content.push(
+                button(text(label).size(12).font(tokens.font_medium()))
+                    .padding([4, 10])
+                    .style(theme::secondary_button)
+                    .on_press(Message::OrchestratorConverge),
+            );
+        }
+        Some(
+            container(content)
+                .padding([10, 24])
+                .width(Length::Fill)
+                .into(),
+        )
     }
 
     fn flow_header_status(

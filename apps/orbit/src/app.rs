@@ -1060,6 +1060,8 @@ pub enum Message {
     OrchestratorGraphView(crate::orchestrator_ui::GraphView),
     OrchestratorStop,
     OrchestratorRerun,
+    /// Send the finished work to the branch of the run again.
+    OrchestratorConverge,
     OrchestratorStopNode(String),
     OrchestratorRerunNode(String),
     OrchestratorOpenRun(String),
@@ -3680,6 +3682,9 @@ impl OrbitApp {
                 if !self.orchestrator.is_active() {
                     self.orchestrator.rerun();
                 }
+            }
+            Message::OrchestratorConverge => {
+                self.orchestrator.retry_converge();
             }
             Message::OrchestratorStopNode(id) => {
                 self.orchestrator.stop_node(&id);
