@@ -7,15 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.118.0] - 2026-12-30
+
 ### Added
 
+- **Plugin storage**: approved plugins with the `storage` capability can keep up to 5 MiB of JSON keys and values through `storage.get`, `storage.set`, `storage.delete` and `storage.keys`. `orbit plugin remove` keeps that data unless `--delete-data` is given. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Plugin events**: approved plugins with the `events:read` capability can subscribe to `agent.status` and `terminal.closed` through `events.subscribe` and `events.unsubscribe`. Events carry only statuses and ids, wait in a bounded per-plugin queue that drops the oldest when full, and never block Orbit. See [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## [0.117.0] - 2026-12-30
 
 ### Added
 
-- **Plugin storage**: approved plugins with the `storage` capability can keep up to 5 MiB of JSON keys and values through `storage.get`, `storage.set`, `storage.delete` and `storage.keys`. `orbit plugin remove` keeps that data unless `--delete-data` is given. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Plugin status bar items**: approved plugins with the `ui:statusbar` capability can show up to three short texts in the status strip, update them while running and run one of their commands on click. The text is sanitized and capped, items only use the room left by the built-in ones, and Safe Mode or a disabled, changed or unapproved plugin shows nothing. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Plugin commands in the Command Palette**: commands contributed by approved plugins are listed as **Plugin name: command**, and running one starts the plugin and delivers the command. The plugin is checked again right before it starts, a plugin that fails or takes more than 10 seconds shows a notice without blocking Orbit, and Safe Mode or a disabled or unapproved plugin lists nothing.
 - **`orbit plugin` command**: `list`, `validate <path>`, `install <local folder>`, `disable <id>` and `remove <id>` manage plugins without opening a window. Installing shows the requested permissions and needs a `yes` typed at the terminal, with no flag to skip it. With `--no-plugins` or `ORBIT_NO_PLUGINS=1`, `list` does not read the installed plugins and `install` is refused. Plugins run only through their palette commands.
