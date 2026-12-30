@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Notes sidebar: folder, note and vault names keep the whole row and end in an ellipsis only when they do not fit, with the full path in a tooltip; link actions float over the row on hover, vaults that share a folder name show their parent folder, long vault chips wrap inside the sidebar, and the scrollbar no longer covers the rows. (#362)
 
+## [0.124.0] - 2026-12-30
+
 ### Added
 
+- **Native companion core for plugins**: the state rules and the checked loaders for `sprite` atlases and `svg` companions. Nothing is drawn in Orbit yet. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
 - **`orbit plugin new <id> [folder]`**: creates a ready-to-validate Deno TypeScript plugin with no dependencies. See [docs/PLUGINS.md](docs/PLUGINS.md#creating-a-plugin).
 - **Clear message for a missing plugin runtime**: Orbit names the program to install (Deno, Node.js or Python 3) instead of the system error.
 
