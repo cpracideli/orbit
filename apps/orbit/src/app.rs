@@ -217,6 +217,7 @@ pub enum SettingsSection {
     Shortcuts,
     Remote,
     Agents,
+    Plugins,
     About,
 }
 
@@ -232,11 +233,12 @@ impl SettingsSection {
             Self::Orchestrator => Icon::GitFork,
             Self::Shortcuts => Icon::Zap,
             Self::Remote => Icon::Smartphone,
+            Self::Plugins => Icon::Zap,
             Self::About => Icon::Globe,
         }
     }
 
-    const ALL: [SettingsSection; 9] = [
+    const ALL: [SettingsSection; 10] = [
         SettingsSection::Appearance,
         SettingsSection::Terminal,
         SettingsSection::Agents,
@@ -245,6 +247,7 @@ impl SettingsSection {
         SettingsSection::Orchestrator,
         SettingsSection::Shortcuts,
         SettingsSection::Remote,
+        SettingsSection::Plugins,
         SettingsSection::About,
     ];
 
@@ -258,6 +261,7 @@ impl SettingsSection {
             SettingsSection::Shortcuts => tr("Atalhos"),
             SettingsSection::Remote => tr("Remoto"),
             SettingsSection::Agents => tr("Agentes"),
+            SettingsSection::Plugins => "Plugins",
             SettingsSection::About => tr("Sobre"),
         }
     }
@@ -278,6 +282,7 @@ impl SettingsSection {
                 tr("Celular, servidores e programas que podem usar este Orbit.")
             }
             SettingsSection::Agents => tr("CLIs de agente detectados e cadastrados por você."),
+            SettingsSection::Plugins => "Plugins only get the capabilities you approve.",
             SettingsSection::About => tr("Versão, licença e links do projeto."),
         }
     }
@@ -300,7 +305,7 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
     use settings_ui::SettingEntry as E;
     use SettingsSection::{
         About as B, Agents as G, Appearance as A, Notes as N, Notifications as F,
-        Orchestrator as O, Remote as R, Shortcuts as S, Terminal as T,
+        Orchestrator as O, Plugins as P, Remote as R, Shortcuts as S, Terminal as T,
     };
     &[
         E {
@@ -760,6 +765,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
             description: "Ligadas em Remoto e, no celular, nas configurações do app.",
             keywords: "push iphone android telefone phone aviso avisos",
         },
+        E {
+            section: P,
+            label: "Plugins",
+            description: "Review permissions, install from a folder and toggle Safe Mode.",
+            keywords: "plugin plugins extensions safe mode permissions install review",
+        },
     ]
 };
 
@@ -831,6 +842,7 @@ pub enum Message {
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
     PluginHost(crate::plugin_host::Update),
+    Plugins(crate::plugins_settings::Msg),
     PromptHooks(prompt_hooks::Msg),
     PluginStatusPressed {
         plugin: String,
@@ -1762,6 +1774,7 @@ pub struct OrbitApp {
         Option<iced::futures::channel::mpsc::UnboundedReceiver<crate::plugin_host::Update>>,
     /// Status strip items of approved plugins.
     plugin_status: Vec<crate::plugin_host::StatusItem>,
+    plugins_ui: crate::plugins_settings::PluginsState,
     prompt_hooks: prompt_hooks::PromptHooks,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
@@ -2481,6 +2494,7 @@ impl OrbitApp {
             update_notice: None,
             update_notice_gen: 0,
             plugin_host: None,
+            plugins_ui: Default::default(),
             plugin_updates: None,
             plugin_status: Vec::new(),
             prompt_hooks: Default::default(),
@@ -3311,6 +3325,7 @@ impl OrbitApp {
                 self.sync_palette_theme_preview();
             }
             Message::PluginHost(update) => return self.plugin_update(update),
+            Message::Plugins(msg) => return self.handle_plugins(msg),
             Message::PromptHooks(msg) => return self.handle_prompt_hooks(msg),
             Message::PluginStatusPressed { plugin, command } => {
                 if let Some(host) = &self.plugin_host {
@@ -4033,7 +4048,8 @@ impl OrbitApp {
                 self.close_settings();
             }
             Message::SettingsEscape => {
-                if !self.settings_query.is_empty() {
+                if self.plugins_ui.dialog.take().is_some() {
+                } else if !self.settings_query.is_empty() {
                     self.settings_query.clear();
                 } else if !self.theme_editor.handle_escape() {
                     self.close_settings();
@@ -4345,6 +4361,7 @@ impl OrbitApp {
                 self.persist_config();
             }
             Message::ResetSettingsDefaults => {
+                let was_plugins_off = self.plugins_off();
                 let defaults = AppConfig::default();
                 let size_changed = (self.config.font_size - defaults.font_size).abs() >= 0.01;
                 self.drop_look_pictures();
@@ -4368,6 +4385,9 @@ impl OrbitApp {
                 self.notes.rescan(&self.config.vaults);
                 self.apply_config_live(size_changed);
                 self.persist_config();
+                if was_plugins_off && !self.plugins_off() {
+                    return self.refresh_plugin_commands();
+                }
             }
             Message::ToggleBlocksMode => {
                 self.toggle_blocks_mode();
@@ -6855,12 +6875,27 @@ impl OrbitApp {
                 72.0,
             )
         } else if self.settings_open {
-            self.modal(
+            let settings = self.modal(
                 base,
                 self.view_settings_modal(),
                 Message::CloseSettings,
                 44.0,
-            )
+            );
+            let dialog = crate::plugins_settings::view_dialog(
+                &self.plugins_ui,
+                self.plugins_off(),
+                (self.window_size.height - 260.0).max(160.0),
+                self.active_tokens,
+            );
+            match dialog {
+                Some(dialog) => self.modal(
+                    settings,
+                    mouse_area(dialog.map(Message::Plugins)).on_press(Message::Noop),
+                    Message::Plugins(crate::plugins_settings::Msg::CloseDialog),
+                    64.0,
+                ),
+                None => settings,
+            }
         } else if self.agent_run.is_some() {
             self.modal(
                 base,
@@ -8384,7 +8419,7 @@ impl OrbitApp {
     /// since the last time is never shown. Nothing is created without a plugins folder.
     fn refresh_plugin_commands(&mut self) -> Task<Message> {
         self.palette.set_plugin_commands(Vec::new());
-        if tool_guards::plugins_off() {
+        if self.plugins_off() {
             return Task::none();
         }
         // A new worker reads the plugins by itself.
@@ -8425,6 +8460,11 @@ impl OrbitApp {
 
     fn plugin_update(&mut self, update: crate::plugin_host::Update) -> Task<Message> {
         use crate::plugin_host::{Failure, Update};
+        // What a dropped worker had still to say must not bring its items, follow-ups or
+        // notices back after Safe Mode turned plugins off.
+        if self.plugin_host.is_none() {
+            return Task::none();
+        }
         match update {
             Update::Status(items) => {
                 self.plugin_status = items;
@@ -8458,6 +8498,94 @@ impl OrbitApp {
                     ),
                 };
                 self.flash_update_notice(&message)
+            }
+        }
+    }
+
+    /// Scans the installed plugins for Settings > Plugins, off the UI thread.
+    fn load_plugins_page(&mut self) -> Task<Message> {
+        let generation = self.plugins_ui.next_scan();
+        let config_dir = self.storage.config_dir().to_path_buf();
+        let Ok(orbit) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
+            return Task::none();
+        };
+        Task::perform(
+            git_panel::run_blocking(move || crate::plugins_settings::load(&config_dir, &orbit)),
+            move |loaded| {
+                Message::Plugins(crate::plugins_settings::Msg::Loaded(
+                    generation,
+                    loaded.unwrap_or_default(),
+                ))
+            },
+        )
+    }
+
+    /// Stops the plugin worker and forgets what it showed. Waiting for its processes to be
+    /// killed happens on another thread.
+    fn stop_plugin_host(&mut self) -> Task<Message> {
+        self.palette.set_plugin_commands(Vec::new());
+        self.plugin_status.clear();
+        self.plugin_updates = None;
+        self.prompt_hooks.drop_plugins();
+        if let Some(host) = self.plugin_host.take() {
+            std::thread::spawn(move || drop(host));
+        }
+        self.ask_about_running_prompts()
+    }
+
+    fn handle_plugins(&mut self, msg: crate::plugins_settings::Msg) -> Task<Message> {
+        use crate::plugins_settings::{Effect, Msg};
+        let Ok(orbit) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
+            return Task::none();
+        };
+        match crate::plugins_settings::update(&mut self.plugins_ui, msg) {
+            Effect::None => Task::none(),
+            Effect::FocusPath => {
+                text_input::focus(text_input::Id::new(crate::plugins_settings::PATH_INPUT_ID))
+            }
+            Effect::SetSafeMode(on) => {
+                // --no-plugins and ORBIT_NO_PLUGINS=1 are read-only overrides over config.
+                if tool_guards::safe_mode_reason(true).is_some() {
+                    return Task::none();
+                }
+                self.config.plugins.enabled = !on;
+                self.persist_config();
+                if self.plugins_off() {
+                    self.stop_plugin_host()
+                } else {
+                    self.refresh_plugin_commands()
+                }
+            }
+            Effect::Browse => Task::perform(pick_folder("Select a plugin folder", None), |path| {
+                Message::Plugins(Msg::Browsed(path))
+            }),
+            Effect::Inspect(request, folder) => {
+                let read = folder.clone();
+                Task::perform(
+                    git_panel::run_blocking(move || {
+                        crate::plugins_settings::read_folder(&read, &orbit)
+                    }),
+                    move |result| {
+                        let result =
+                            result.unwrap_or_else(|| Err("Could not read the folder.".to_string()));
+                        Message::Plugins(Msg::Inspected(request, folder.clone(), result))
+                    },
+                )
+            }
+            Effect::Change(change) => {
+                let config_dir = self.storage.config_dir().to_path_buf();
+                Task::perform(
+                    git_panel::run_blocking(move || change.apply(&config_dir, &orbit)),
+                    |result| {
+                        let result =
+                            result.unwrap_or_else(|| Err("The change did not finish.".to_string()));
+                        Message::Plugins(Msg::Done(result))
+                    },
+                )
+            }
+            Effect::Reload => {
+                let worker = self.refresh_plugin_commands();
+                Task::batch([worker, self.load_plugins_page()])
             }
         }
     }
@@ -14934,6 +15062,13 @@ impl OrbitApp {
                 tokens,
             )
             .map(Message::ShortcutSettings),
+            SettingsSection::Plugins => crate::plugins_settings::view(
+                &self.plugins_ui,
+                tool_guards::safe_mode_reason(self.config.plugins.enabled),
+                self.storage.config_dir(),
+                tokens,
+            )
+            .map(Message::Plugins),
             SettingsSection::About => crate::about_settings::view(
                 self.update_available.as_ref().map(|(v, _)| v.as_str()),
                 narrow,
@@ -16404,6 +16539,12 @@ impl OrbitApp {
             Command::ActivateEnvProfile { name } => {
                 self.block_notice = Some(self.activate_env_profile(name));
             }
+            Command::OpenPluginSettings => {
+                task = Task::batch([
+                    self.open_settings(),
+                    self.go_to_settings(SettingsSection::Plugins, None),
+                ]);
+            }
             Command::OpenEnvSettings => {
                 task = Task::batch([
                     self.open_settings(),
@@ -16654,11 +16795,18 @@ impl OrbitApp {
         self.settings_query.clear();
         self.shortcut_recording = None;
         self.shortcut_notice = None;
-        crate::reveal::reveal(
+        let plugins = if section == SettingsSection::Plugins {
+            self.load_plugins_page()
+        } else {
+            self.plugins_ui.dialog = None;
+            Task::none()
+        };
+        let reveal = crate::reveal::reveal(
             scrollable::Id::new(SETTINGS_BODY_SCROLL),
             settings_ui::anchor_id(label.map_or("", tr)),
             crate::reveal::Align::Start,
-        )
+        );
+        Task::batch([plugins, reveal])
     }
 
     fn close_settings(&mut self) {
@@ -16666,6 +16814,7 @@ impl OrbitApp {
             return;
         }
         self.settings_open = false;
+        self.plugins_ui.dialog = None;
         self.shortcut_recording = None;
         self.shortcut_notice = None;
         self.theme_compare.reset();
@@ -23144,7 +23293,8 @@ impl OrbitApp {
             }
             cfg.worktree_setup = self.worktree_setup_for(&cfg.cwd);
             cfg.semantic = self.semantic_setup();
-            cfg = cfg.with_flow_hooks(self.flow_hooks(tool_guards::plugins_off()));
+            let off = self.plugins_off();
+            cfg = cfg.with_flow_hooks(self.flow_hooks(off));
             if let Some(run) = remote {
                 run.lock_down(&mut cfg);
             }
@@ -27968,16 +28118,37 @@ mod tests {
 
     #[test]
     fn settings_search_entries_and_cursor_styles_have_english_text() {
+        // Entries written in English from the start (no Portuguese key in the catalog).
+        const ENGLISH: &[&str] = &[
+            "Plugins",
+            "Review permissions, install from a folder and toggle Safe Mode.",
+        ];
         for entry in super::SETTINGS_INDEX {
-            assert!(crate::i18n::has_english(entry.label), "{}", entry.label);
             assert!(
-                crate::i18n::has_english(entry.description),
+                ENGLISH.contains(&entry.label) || crate::i18n::has_english(entry.label),
+                "{}",
+                entry.label
+            );
+            assert!(
+                ENGLISH.contains(&entry.description) || crate::i18n::has_english(entry.description),
                 "{}",
                 entry.description
             );
         }
         for style in orbit_core::TerminalCursorStyle::ALL {
             assert!(crate::i18n::has_english(style.label()), "{}", style.label());
+        }
+    }
+
+    #[test]
+    fn settings_search_finds_plugins_and_safe_mode() {
+        for query in ["Safe Mode", "safe mode", "plugins", "Plugins"] {
+            let hits = crate::settings_ui::search(super::SETTINGS_INDEX, query);
+            assert!(
+                hits.iter()
+                    .any(|e| e.section == super::SettingsSection::Plugins),
+                "expected Plugins hit for {query:?}, got {hits:?}"
+            );
         }
     }
 
@@ -28020,6 +28191,7 @@ mod tests {
             "Atalhos de teclado",
             "Versão do Orbit",
             "Código-fonte e links",
+            "Plugins",
         ];
         // Linhas que a busca acha pelo cartão ou pela página em que estão.
         const UNDER_ANOTHER: &[&str] = &[
