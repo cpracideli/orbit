@@ -183,6 +183,7 @@ impl Supervisor {
             .slots
             .get(id)
             .and_then(|s| s.active.as_ref())
+            .filter(|a| a.ended.is_none())
             .and_then(|a| a.process.outgoing())
             .ok_or(SendError::NotRunning)?;
         let line = message.to_line();
@@ -574,6 +575,22 @@ sys.stdin.read()
         }
     }
 
+    #[test]
+    fn a_relative_folder_is_refused() {
+        let mut f = fixture(ECHO);
+        f.plugin.dir = Path::new("plugins").join(ID).join("1.0.0");
+        assert!(matches!(f.start(), Err(StartError::Invalid(_))));
+        f.plugin.dir = f
+            .config
+            .path()
+            .join("plugins")
+            .join(ID)
+            .join("..")
+            .join(ID)
+            .join("1.0.0");
+        assert!(matches!(f.start(), Err(StartError::Invalid(_))));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_folder_that_became_a_link_is_refused() {
@@ -593,12 +610,35 @@ sys.stdin.read()
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(windows)]
+    fn is_dead(pid: &Value) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let pid = pid.as_u64().unwrap() as u32;
+        // SAFETY: querying a process id and closing the returned handle.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle == 0 {
+                return true;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            !ok || code != STILL_ACTIVE as u32
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn descendants_die_with_the_plugin() {
+        // Wait for one line from Orbit first so the process is already in its
+        // Job Object on Windows before spawning the descendant.
         let spawn = "
 import json, subprocess, sys
-p = subprocess.Popen(['sleep', '300'])
+sys.stdin.readline()
+p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])
 print(json.dumps({'jsonrpc': '2.0', 'method': 'child', 'params': [p.pid]}), flush=True)
 ";
         let wait_dead = |pid: &Value| {
@@ -611,6 +651,7 @@ print(json.dumps({'jsonrpc': '2.0', 'method': 'child', 'params': [p.pid]}), flus
         // It exits by itself, leaving the child behind.
         let mut f = fixture(spawn);
         f.start().unwrap();
+        f.supervisor.send(ID, &request(1, json!([]))).unwrap();
         let pid = f.params()[0].clone();
         f.crash();
         wait_dead(&pid);
@@ -618,6 +659,7 @@ print(json.dumps({'jsonrpc': '2.0', 'method': 'child', 'params': [p.pid]}), flus
         // Orbit quits while it is running.
         let mut f = fixture(&format!("{spawn}sys.stdin.read()"));
         f.start().unwrap();
+        f.supervisor.send(ID, &request(1, json!([]))).unwrap();
         let pid = f.params()[0].clone();
         assert!(!is_dead(&pid));
         f.supervisor = Supervisor::new(ORBIT, None);

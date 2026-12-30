@@ -125,6 +125,13 @@ fn folders(parent: &Path, report: &mut ScanReport) -> Vec<PathBuf> {
 ///
 /// The result describes the files as they are now, not as they were scanned.
 pub(crate) fn reload(dir: &Path, orbit: &Version) -> Result<Plugin, String> {
+    if !dir.is_absolute()
+        || dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("the plugin folder must be an absolute path".into());
+    }
     // The version, id and plugins folders may have become links since the scan.
     for folder in dir.ancestors().take(3) {
         if !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
