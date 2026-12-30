@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Run flow in a narrow window: with the step details open, the title and the Graph and Timeline switch no longer wrap over the graph. The request list gives its place to the graph and comes back when the details close or the window grows.
+- The dot grid and orbital arcs of the run flow are visible in light themes.
 - Saving a note keeps its line endings and file permissions.
 - The notes tree shows the names of folders and notes again. Since 0.111.0 the link buttons of each row took all the space of the sidebar, and the header lost its last button.
 - With the vertical tab bar on, screens that adapt to the width of the main pane no longer count the tab column as free space.

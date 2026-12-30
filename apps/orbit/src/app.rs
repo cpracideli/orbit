@@ -10131,16 +10131,28 @@ impl OrbitApp {
                 current == last,
                 now,
             );
-            let mut columns = row![
-                self.view_flow_runs(panel, current, now),
-                vertical_rule(1).style(theme::hairline_rule),
-                self.view_flow_center(panel, steps, &tree, current == last, now, comma),
-            ]
-            .height(Length::Fill);
             let detail = panel
                 .selected
                 .as_deref()
                 .and_then(|id| trace_flow::find_step(steps, id).map(|s| (id, s)));
+            // Without the list, empty widgets hold its slots so the graph keeps its pan and zoom.
+            let mut columns = if flow_runs_fit(self.window_size.width, detail.is_some()) {
+                row![
+                    self.view_flow_runs(panel, current, now),
+                    vertical_rule(1).style(theme::hairline_rule),
+                ]
+            } else {
+                row![Space::new(0, 0), Space::new(0, 0)]
+            }
+            .height(Length::Fill);
+            columns = columns.push(self.view_flow_center(
+                panel,
+                steps,
+                &tree,
+                current == last,
+                now,
+                comma,
+            ));
             if let Some((id, step)) = detail {
                 columns = columns
                     .push(vertical_rule(1).style(theme::hairline_rule))
@@ -10154,7 +10166,7 @@ impl OrbitApp {
                             Message::AgentRunSelect,
                             Message::AgentRunToggleGroup,
                         ))
-                        .width(Length::Fixed(320.0))
+                        .width(Length::Fixed(FLOW_DETAIL_WIDTH))
                         .height(Length::Fill),
                     );
             }
@@ -10308,7 +10320,7 @@ impl OrbitApp {
         }
         container(col)
             .padding(12)
-            .width(Length::Fixed(260.0))
+            .width(Length::Fixed(FLOW_RUNS_WIDTH))
             .height(Length::Fill)
             .into()
     }
@@ -10353,7 +10365,8 @@ impl OrbitApp {
                     run_badge(trace_flow::run_state(steps, live), tokens),
                     ui_text(run_meta(tree, now, comma), tokens)
                         .size(type_scale::META)
-                        .color(tokens.text_muted),
+                        .color(tokens.text_muted)
+                        .wrapping(Wrapping::None),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -25648,6 +25661,23 @@ fn decimal_comma() -> bool {
     crate::i18n::language() == crate::i18n::Language::Portuguese
 }
 
+/// Width of the request list in the run flow.
+const FLOW_RUNS_WIDTH: f32 = 260.0;
+/// Width of the step details in the run flow.
+const FLOW_DETAIL_WIDTH: f32 = 320.0;
+/// Least width that keeps the title, the view switch and the graph usable.
+const FLOW_CENTER_MIN_WIDTH: f32 = 420.0;
+/// Space the dialog leaves at the sides of the window.
+const FLOW_DIALOG_MARGIN: f32 = 50.0;
+
+/// Whether the run flow has room for the request list. With the details open in a narrow
+/// window the list gives its place to the graph, and comes back when the details close.
+fn flow_runs_fit(window_width: f32, detail_open: bool) -> bool {
+    !detail_open
+        || window_width - FLOW_DIALOG_MARGIN - FLOW_RUNS_WIDTH - FLOW_DETAIL_WIDTH
+            >= FLOW_CENTER_MIN_WIDTH
+}
+
 /// Selo do estado de um pedido: Rodando, Concluído, Erro, Interrompido.
 fn run_badge<'a>(state: trace_flow::RunState, tokens: ThemeTokens) -> Element<'a, Message> {
     let color = state.color(&tokens);
@@ -28782,5 +28812,18 @@ mod tests {
         assert_eq!(detect_git_branch_in_dir(&plain), None);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod flow_layout_tests {
+    use super::flow_runs_fit;
+
+    #[test]
+    fn request_list_yields_to_the_graph_only_in_narrow_windows_with_details() {
+        assert!(flow_runs_fit(840.0, false));
+        assert!(!flow_runs_fit(840.0, true));
+        assert!(!flow_runs_fit(900.0, true));
+        assert!(flow_runs_fit(1280.0, true));
     }
 }
