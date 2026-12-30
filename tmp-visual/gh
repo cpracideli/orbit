@@ -1,0 +1,9 @@
+#!/bin/bash
+[ -e /tmp/gh-sem-conta ] && case "$1" in api) echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4;; esac
+case "$*" in
+  --version) echo "gh version 2.99 (falso)";;
+  "config get"*) echo https;;
+  api*page=1*) cat /tmp/repos.json;;
+  api*) echo '[]';;
+  "auth git-credential get") echo "username=caio"; echo "password=$(cat /tmp/gh-token)";;
+esac
