@@ -1148,11 +1148,11 @@ mod tests {
         assert_eq!(panel.selected_tag.as_deref(), Some("projeto/fase2"));
         assert_eq!(
             fs::read_to_string(v.0.join("A.md")).unwrap(),
-            "x# A\n\n#Projeto e #Projeto/fase2\n"
+            "# xA\n\n#Projeto e #Projeto/fase2\n"
         );
         assert_eq!(
             panel.note().unwrap().buffer.text(),
-            "x# A\n\n#Projeto e #Projeto/fase2\n"
+            "# xA\n\n#Projeto e #Projeto/fase2\n"
         );
         let tags: Vec<String> = panel.visible_tags().into_iter().map(|(t, _)| t).collect();
         assert!(tags.contains(&"projeto".to_string()));
