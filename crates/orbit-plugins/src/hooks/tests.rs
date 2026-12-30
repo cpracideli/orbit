@@ -215,6 +215,22 @@ fn the_total_budget_ends_the_run() {
 }
 
 #[test]
+fn the_caller_limit_beats_the_manifest() {
+    let mut f = fixture("prompt.context", PRE, &[(HANG.to_string(), 10_000)]);
+    let started = Instant::now();
+    let mut run = HookRun::new(HookPoint::PromptContext, text("x"), &f.plugins)
+        .until(started + Duration::from_millis(300));
+    let outcome = loop {
+        if let Some(outcome) = run.advance(&mut f.supervisor, f.config.path(), Instant::now()) {
+            break outcome;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(failures(&outcome), [Failure::Timeout]);
+}
+
+#[test]
 fn a_failing_guard_asks_and_a_block_wins() {
     let mut f = fixture("tool.guard", GUARD, &[(HANG.to_string(), 100)]);
     let outcome = f.run(HookPoint::ToolGuard, text("{}"));

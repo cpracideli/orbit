@@ -5,14 +5,18 @@
 //! kept, and it goes to the prompt composer when it is cancelled, blocked or has no terminal.
 //! With no approved prompt hook nothing is held and the funnel writes at once.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use iced::widget::column;
+use orbit_api::hooks::{OnPrompt, PromptReply};
+use orbit_core::agent_hooks::PROMPT_PLUGIN_BUDGET;
+use orbit_core::prompt_ledger::PromptLedger;
 use orbit_core::semantic_context::Prepared;
 use orbit_plugins::hooks::HookOutcome;
 
 use super::submit::{AgentPrompt, PromptSource};
 use super::*;
+use crate::plugin_host::{PluginHost, TypedPrompts};
 
 /// Largest first prompt of a new agent, after plugins: what one command-line argument can hold.
 #[cfg(windows)]
@@ -73,12 +77,7 @@ impl HeldPrompt {
                 (!block.is_empty() && message.ends_with(block)).then(|| message.len() - block.len())
             }
         };
-        for (plugin, text) in &outcome.context {
-            let text = printable(text);
-            if !text.trim().is_empty() {
-                message.push_str(&format!("\n\n[Context from plugin {plugin}]\n{text}"));
-            }
-        }
+        message.push_str(&plugin_context(outcome));
         match (self, block_start) {
             (Self::Prepared(prepared), Some(start)) => {
                 let next = Prepared {
@@ -135,7 +134,81 @@ struct Held {
     prompt: HeldPrompt,
     /// The terminal already had a draft when the prompt was submitted.
     had_draft: bool,
+    /// The plugins got it, even if the user did not wait for them.
+    offered: bool,
     stage: Stage,
+}
+
+/// What the thread of the agent hooks needs for a prompt that Claude Code reports.
+#[derive(Default)]
+struct Typed {
+    /// Tabs of Claude Code with hooks. The other agents only notify.
+    claude: HashSet<SessionId>,
+    /// Written by Orbit after the plugins got them.
+    ledger: PromptLedger,
+    /// `None` in Safe Mode and without a plugins folder.
+    plugins: Option<TypedPrompts>,
+}
+
+type SharedTyped = Arc<Mutex<Typed>>;
+
+fn lock(typed: &SharedTyped) -> std::sync::MutexGuard<'_, Typed> {
+    typed.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Runs the plugins over a prompt typed in Claude Code, unless they already saw it.
+fn typed_prompt(
+    typed: &SharedTyped,
+    session: SessionId,
+    text: &str,
+    received: Instant,
+) -> PromptReply {
+    let plugins = {
+        let mut typed = lock(typed);
+        if !typed.claude.contains(&session)
+            || text.trim().is_empty()
+            || typed.ledger.take(session, text, Instant::now())
+        {
+            return PromptReply::Pass;
+        }
+        typed.plugins.clone()
+    };
+    let outcome = plugins.and_then(|p| p.run(text, received + PROMPT_PLUGIN_BUDGET));
+    let Some(outcome) = outcome else {
+        return PromptReply::Pass;
+    };
+    if let Some(block) = &outcome.block {
+        let reason = truncate_single_line(&printable(&block.reason), 160);
+        return PromptReply::Block(format!("{} blocked the prompt: {reason}", block.plugin));
+    }
+    if let Some(ask) = &outcome.ask {
+        // There is nobody to ask here: sending it again is the answer.
+        let mut typed = lock(typed);
+        if typed.claude.contains(&session) {
+            typed.ledger.record(session, text, Instant::now());
+        }
+        return PromptReply::Block(format!(
+            "{} could not check this prompt. Send it again to send it anyway.",
+            ask.plugin
+        ));
+    }
+    let context = plugin_context(&outcome);
+    if context.is_empty() {
+        PromptReply::Pass
+    } else {
+        PromptReply::Context(context.trim_start().to_string())
+    }
+}
+
+/// What the plugins added, with the name of each one, ready to go after a prompt.
+fn plugin_context(outcome: &HookOutcome) -> String {
+    outcome
+        .context
+        .iter()
+        .map(|(plugin, text)| (plugin, printable(text)))
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(plugin, text)| format!("\n\n[Context from plugin {plugin}]\n{text}"))
+        .collect()
 }
 
 #[derive(Default)]
@@ -144,11 +217,27 @@ pub(super) struct PromptHooks {
     active: bool,
     next_id: u64,
     held: HashMap<SessionId, VecDeque<Held>>,
+    typed: SharedTyped,
 }
 
 impl PromptHooks {
     pub(super) fn set_active(&mut self, active: bool) {
         self.active = active;
+    }
+
+    /// The step of the agent hooks that runs the plugins over typed prompts.
+    pub(super) fn on_prompt(&self) -> OnPrompt {
+        let typed = Arc::clone(&self.typed);
+        Arc::new(move |session, text, received| typed_prompt(&typed, session, text, received))
+    }
+
+    /// Claude Code opens in `session` and reports its prompts.
+    pub(super) fn follow_claude(&self, session: SessionId) {
+        lock(&self.typed).claude.insert(session);
+    }
+
+    pub(super) fn use_plugins(&self, host: &PluginHost) {
+        lock(&self.typed).plugins = Some(host.typed_prompts());
     }
 
     /// Prompts of `session` have to go through here.
@@ -162,6 +251,10 @@ impl PromptHooks {
     }
 
     pub(super) fn forget(&mut self, session: SessionId) -> Option<u64> {
+        let mut typed = lock(&self.typed);
+        typed.claude.remove(&session);
+        typed.ledger.forget(session);
+        drop(typed);
         let queue = self.held.remove(&session)?;
         queue
             .front()
@@ -209,6 +302,7 @@ impl OrbitApp {
             },
             prompt,
             had_draft,
+            offered: false,
             stage: Stage::Waiting,
         });
         self.start_held(session)
@@ -226,6 +320,7 @@ impl OrbitApp {
         let host = self.plugin_host.as_ref().filter(|_| hooks.active);
         if host.is_some_and(|h| h.prepare_prompt(held.id, held.prompt.message().to_string())) {
             held.stage = Stage::Running;
+            held.offered = true;
             return Task::none();
         }
         let prompt = held.prompt.clone();
@@ -319,7 +414,7 @@ impl OrbitApp {
         let Some(held) = self.prompt_hooks.front(session) else {
             return Task::none();
         };
-        let (source, had_draft) = (held.source, held.had_draft);
+        let (source, had_draft, offered) = (held.source, held.had_draft, held.offered);
         let gone = !self.terminals.contains_key(&session)
             || self
                 .agent_trackers
@@ -340,6 +435,14 @@ impl OrbitApp {
             };
             if let Some(why) = why {
                 return self.ask_held(session, why.to_string(), "Send", prompt);
+            }
+        }
+        if offered {
+            // Before the write, so that the report of Claude Code cannot come first.
+            let mut typed = lock(&self.prompt_hooks.typed);
+            if typed.claude.contains(&session) {
+                let now = Instant::now();
+                typed.ledger.record(session, prompt.message(), now);
             }
         }
         let two_pastes =
@@ -410,6 +513,19 @@ impl OrbitApp {
             if let Some(host) = &self.plugin_host {
                 host.forget_prompt(id);
             }
+        }
+    }
+
+    /// A plugin blocked a prompt typed in the agent. No turn started.
+    pub(super) fn typed_prompt_blocked(&mut self, session: SessionId, reason: &str) {
+        if let Some(tracker) = self.agent_trackers.get_mut(&session) {
+            tracker.on_user_input();
+        }
+        self.agent_status_changed(session);
+        // The terminal of the agent says it in the tab on screen.
+        if self.active_session_id() != Some(session) {
+            let name = self.session_tab_title(session);
+            self.block_notice = Some(format!("{name}: {reason}"));
         }
     }
 
@@ -850,5 +966,163 @@ mod tests {
             app.prompt_hooks.front(sid).unwrap().stage,
             Stage::Asking { action: "Send", .. }
         ));
+    }
+
+    fn report(app: &OrbitApp, sid: SessionId, text: &str) -> PromptReply {
+        (app.prompt_hooks.on_prompt())(sid, text, Instant::now())
+    }
+
+    fn recorded(app: &OrbitApp) -> usize {
+        lock(&app.prompt_hooks.typed).ledger.len()
+    }
+
+    /// Replaces the plugins of `app` with one approved `prompt.context` hook. It notes what it
+    /// sees in `seen.txt`, blocks "boom" and does not answer "slow".
+    fn install_context_hook(app: &mut OrbitApp, config: &Path, on_failure: &str) {
+        let orbit = semver::Version::new(0, 118, 0);
+        let source = tempfile::tempdir().unwrap();
+        let manifest = serde_json::json!({
+            "schemaVersion": 1, "id": "dev.a", "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "ai:pre_prompt"],
+            "hooks": [{ "point": "prompt.context", "timeoutMs": 10_000, "onFailure": on_failure }],
+        });
+        let code = r#"
+import json, os, sys
+seen = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'seen.txt')
+for line in sys.stdin:
+    m = json.loads(line)
+    text = m['params']['text']
+    with open(seen, 'a') as f:
+        f.write(text + '\n')
+    if text == 'slow':
+        continue
+    r = {'type': 'add_context', 'text': 'note\x1b[201~'}
+    if text == 'boom':
+        r = {'type': 'block', 'reason': 'no\x1b boom'}
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
+"#;
+        std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::write(source.path().join("main.py"), code).unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &orbit).unwrap();
+        orbit_plugins::store::install(config, source.path(), &inspected, &orbit).unwrap();
+        let (host, mut updates) = PluginHost::start(config.into(), orbit);
+        app.prompt_hooks.use_plugins(&host);
+        host.refresh();
+        let limit = Instant::now() + StdDuration::from_secs(10);
+        while !matches!(
+            updates.try_recv(),
+            Ok(crate::plugin_host::Update::PromptHooks(true))
+        ) {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(StdDuration::from_millis(5));
+        }
+        app.plugin_host = Some(host);
+    }
+
+    #[test]
+    fn a_typed_prompt_gets_context_and_one_from_orbit_is_not_seen_twice() {
+        let (mut app, sid, dir) = app();
+        install_context_hook(&mut app, dir.path(), "continue");
+        let seen = || std::fs::read_to_string(dir.path().join("seen.txt")).unwrap_or_default();
+        // Another agent only notifies.
+        assert_eq!(report(&app, sid, "go"), PromptReply::Pass);
+        assert_eq!(seen(), "");
+
+        app.prompt_hooks.follow_claude(sid);
+        let _ = app.submit_agent_prompt(sid, "go", PromptSource::ApiLaunch);
+        let id = front_id(&app, sid);
+        let _ = app.update(Message::PromptHooks(Msg::Send(sid, id)));
+        assert_eq!(recorded(&app), 1);
+        assert_eq!(report(&app, sid, "go\n"), PromptReply::Pass);
+        assert_eq!(recorded(&app), 0);
+
+        // The same text typed afterwards is a new prompt.
+        assert_eq!(
+            report(&app, sid, "go"),
+            PromptReply::Context("[Context from plugin dev.a]\nnote[201~".into())
+        );
+        assert_eq!(
+            report(&app, sid, "boom"),
+            PromptReply::Block("dev.a blocked the prompt: no boom".into())
+        );
+        assert!(seen().ends_with("go\nboom\n"));
+    }
+
+    #[test]
+    fn a_typed_prompt_that_could_not_be_checked_passes_when_sent_again() {
+        for (on_failure, asks) in [("continue", false), ("ask", true)] {
+            let (mut app, sid, dir) = app();
+            install_context_hook(&mut app, dir.path(), on_failure);
+            app.prompt_hooks.follow_claude(sid);
+            let started = Instant::now();
+            let reply = report(&app, sid, "slow");
+            // The manifest asks for 10 s and Claude Code gives 5.
+            assert!(started.elapsed() < StdDuration::from_secs(3));
+            assert_eq!(matches!(reply, PromptReply::Block(_)), asks, "{reply:?}");
+            if asks {
+                assert_eq!(report(&app, sid, "slow"), PromptReply::Pass);
+            }
+        }
+    }
+
+    #[test]
+    fn only_prompts_the_plugins_got_are_recorded() {
+        let (mut app, sid, _dir) = app();
+        app.prompt_hooks.follow_claude(sid);
+        // Without a plugin (or in Safe Mode) typed prompts go straight through.
+        assert_eq!(report(&app, sid, "go"), PromptReply::Pass);
+
+        let _ = app.submit_agent_prompt(sid, "go", PromptSource::ApiLaunch);
+        let id = front_id(&app, sid);
+        let _ = app.update(Message::PromptHooks(Msg::Cancel(sid, id)));
+        assert_eq!(recorded(&app), 0);
+
+        let _ = app.submit_agent_prompt(sid, "go", PromptSource::ApiLaunch);
+        let id = front_id(&app, sid);
+        let _ = app.prompt_hooks_done(id, outcome("go now"));
+        assert!(lock(&app.prompt_hooks.typed)
+            .ledger
+            .take(sid, "go now", Instant::now()));
+
+        app.prompt_hooks.set_active(false);
+        let _ = app.submit_agent_prompt(sid, "go", PromptSource::ApiLaunch);
+        assert_eq!(recorded(&app), 0);
+
+        app.prompt_hooks.set_active(true);
+        let _ = app.submit_agent_prompt(sid, "go", PromptSource::ApiLaunch);
+        let id = front_id(&app, sid);
+        let _ = app.prompt_hooks_done(id, outcome("go"));
+        app.forget_prompt_hooks(sid);
+        assert_eq!(recorded(&app), 0);
+    }
+
+    #[test]
+    fn a_blocked_typed_prompt_starts_no_turn() {
+        let (mut app, sid, _dir) = app();
+        app.agent_trackers.insert(
+            sid,
+            orbit_core::AgentStateMachine::new(AgentKind::Claude, Utc::now()),
+        );
+        app.typed_prompt_blocked(sid, "dev.a blocked the prompt: no");
+        let status = app.agent_trackers[&sid].status();
+        assert_ne!(status, orbit_core::AgentStatus::Running);
+        assert!(app.block_notice.as_deref().unwrap().ends_with("no"));
+    }
+
+    #[test]
+    fn closing_a_tab_during_an_ask_hook_does_not_leak_a_ledger_entry() {
+        let (mut app, sid, dir) = app();
+        install_context_hook(&mut app, dir.path(), "ask");
+        app.prompt_hooks.follow_claude(sid);
+        let on_prompt = app.prompt_hooks.on_prompt();
+        let handle = std::thread::spawn(move || on_prompt(sid, "slow", Instant::now()));
+        // Let the hook start waiting on the slow plugin, then close the tab.
+        std::thread::sleep(StdDuration::from_millis(100));
+        app.forget_prompt_hooks(sid);
+        let reply = handle.join().unwrap();
+        assert!(matches!(reply, PromptReply::Block(_)), "{reply:?}");
+        assert_eq!(recorded(&app), 0);
     }
 }

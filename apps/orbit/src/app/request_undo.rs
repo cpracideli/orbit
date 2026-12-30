@@ -11,10 +11,12 @@ use super::*;
 use crate::undo_panel::{self, Live, Outcome};
 use iced::widget::column;
 use orbit_core::agent_conversations::{self, Sources};
+use orbit_core::agent_hooks::PROMPT_BUDGET;
 use orbit_core::request_undo::{self as store, Asked, UndoRepo};
 use orbit_host::activity::{ActivityFact, ActivityHandle};
 
-/// Quanto o Claude espera a foto antes de começar. O hook dele desiste em 5 segundos.
+/// How long Claude waits for the snapshot before starting. Its hook times out after 5 seconds,
+/// and plugins take part of that budget first: see [`PROMPT_BUDGET`].
 const WAIT_FOR_SNAPSHOT: StdDuration = StdDuration::from_secs(3);
 /// O arquivo da conversa precisa mudar isto depois do último aviso para contar como trabalho.
 const WORKED_AFTER_MS: i64 = 1_000;
@@ -52,7 +54,8 @@ pub(super) struct RequestUndo {
 pub(super) struct Link(Tabs);
 
 impl Link {
-    pub(super) fn begin_and_wait(&self, sid: SessionId, text: &str) {
+    /// `received` is when the prompt hook notice arrived.
+    pub(super) fn begin_and_wait(&self, sid: SessionId, text: &str, received: Instant) {
         let (done, ready) = channel();
         let sent = lock(&self.0).get_mut(&sid).is_some_and(|tab| {
             tab.hooked = true;
@@ -63,9 +66,14 @@ impl Link {
             tab.jobs.send(job).is_ok()
         });
         if sent {
-            let _ = ready.recv_timeout(WAIT_FOR_SNAPSHOT);
+            let _ = ready.recv_timeout(snapshot_wait(received.elapsed()));
         }
     }
+}
+
+/// Remaining time to wait for the snapshot after `used` has elapsed since the notice arrived.
+fn snapshot_wait(used: StdDuration) -> StdDuration {
+    WAIT_FOR_SNAPSHOT.min(PROMPT_BUDGET.saturating_sub(used))
 }
 
 fn lock(tabs: &Tabs) -> std::sync::MutexGuard<'_, HashMap<SessionId, Tab>> {
@@ -439,8 +447,8 @@ mod tests {
         lock(&undo.tabs).insert(sid, Tab { jobs, hooked: true });
         let link = undo.link();
         // Uma aba que o Orbit não acompanha não segura o agente.
-        link.begin_and_wait(SessionId::new_v4(), "outra");
-        link.begin_and_wait(sid, "crie um arquivo");
+        link.begin_and_wait(SessionId::new_v4(), "outra", Instant::now());
+        link.begin_and_wait(sid, "crie um arquivo", Instant::now());
         std::fs::write(root.join("novo.txt"), "oi\n").unwrap();
         lock(&undo.tabs).clear();
         thread.join().unwrap();
@@ -510,5 +518,16 @@ mod tests {
         let (asked_stale, _) = worker.read_conversation_in(&sources, Some(sid.to_string()));
         assert!(matches!(asked_stale, Asked::Unknown));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugins_and_the_snapshot_fit_in_the_time_claude_waits() {
+        use orbit_core::agent_hooks::PROMPT_PLUGIN_BUDGET;
+        assert_eq!(snapshot_wait(StdDuration::ZERO), WAIT_FOR_SNAPSHOT);
+        assert!(snapshot_wait(PROMPT_PLUGIN_BUDGET) >= StdDuration::from_secs(2));
+        for used in (0..6_000).step_by(100).map(StdDuration::from_millis) {
+            assert!(used >= PROMPT_BUDGET || used + snapshot_wait(used) <= PROMPT_BUDGET);
+        }
+        assert_eq!(snapshot_wait(PROMPT_BUDGET), StdDuration::ZERO);
     }
 }
