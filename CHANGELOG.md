@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.116.0] - 2026-12-29
+
 ### Added
 
 - **Mermaid diagrams in the Markdown preview**: `mermaid` code blocks in a Markdown file are drawn as diagrams, in the light and dark themes, for flowchart, sequence, class, state, ER, Gantt, pie, mindmap, git graph, journey and timeline. Other diagram types show the code with a note that they are not supported yet.
