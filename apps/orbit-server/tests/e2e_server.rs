@@ -55,6 +55,7 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
 
     // 2. Start orbit-server connected to the local relay.
     let cfg = ServerConfig {
+        activity: Default::default(),
         relay_url: relay_url.clone(),
         server_name: "Oracle Test".to_string(),
         allowed_roots: vec![base.clone()],
