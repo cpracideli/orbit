@@ -365,7 +365,8 @@ impl NotesPanel {
             .index
             .vaults()
             .iter()
-            .filter(|root| item.starts_with(root))
+            .filter(|root| item != root.as_path())
+            .filter(|root| item.starts_with(root) && folder.starts_with(root))
             .max_by_key(|root| root.as_os_str().len());
         let Some(change) = root.and_then(|root| VaultMove::into_folder(root, item, folder)) else {
             return Ok(None);
@@ -1364,7 +1365,7 @@ mod tests {
             let buffer = &panel.note().unwrap().buffer;
             buffer.text()[buffer.cursor()..].to_string()
         };
-        assert_eq!(cursor(None), "# X\n\nlast");
+        assert_eq!(cursor(None), "X\n\nlast");
         assert_eq!(cursor(Some(6)), "last");
         assert_eq!(cursor(Some(1)), "---\ntags: [a]\n---\n# X\n\nlast");
         assert_eq!(cursor(Some(99)), "");

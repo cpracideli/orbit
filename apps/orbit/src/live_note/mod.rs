@@ -1350,7 +1350,7 @@ impl<Message> LiveNote<'_, Message> {
         let below = caret.y + caret.height + MARGIN - viewport.y - viewport.height;
         let by = match (opened, at) {
             // What comes before the text shows too.
-            (true, at) if at <= markdown::body_start(self.buffer.text()) => -1.0e6,
+            (true, at) if at <= markdown::first_place(self.buffer.text()) => -1.0e6,
             (true, _) => above,
             _ if above < 0.0 => above,
             _ => below.max(0.0),
@@ -1576,8 +1576,19 @@ mod tests {
     fn arranged(buffer: &Buffer) -> State {
         let mut state = State::new();
         state.focused = true;
+        state.untouched = false;
         note(buffer).arrange(&mut state, 320.0);
         state
+    }
+
+    #[test]
+    fn a_note_just_opened_shows_no_markup_where_the_cursor_is() {
+        let buffer = Buffer::new("# Plan\n".to_string());
+        let mut state = arranged(&buffer);
+        assert_eq!(state.rows[0].shape.view.text, "# Plan");
+        state.untouched = true;
+        note(&buffer).arrange(&mut state, 320.0);
+        assert_eq!(state.rows[0].shape.view.text, "Plan");
     }
 
     #[test]

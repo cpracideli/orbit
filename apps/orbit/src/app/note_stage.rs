@@ -131,6 +131,7 @@ impl OrbitApp {
             self.block_notice = Some(err);
             return None;
         }
+        self.block_notice = None;
         self.remote_tabs.active = None;
         self.open_tool_tab(ToolTabKind::Notes);
         self.sync_terminal_focus();

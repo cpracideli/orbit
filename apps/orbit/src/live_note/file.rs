@@ -89,7 +89,7 @@ impl NoteFile {
         })?;
         let mut buffer = Buffer::new(text.clone());
         // Writing starts at the text, not at the properties.
-        buffer.move_to(super::markdown::body_start(&text), false);
+        buffer.move_to(super::markdown::first_place(&text), false);
         Ok(Self {
             path,
             revision: buffer.revision(),

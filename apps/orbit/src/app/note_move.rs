@@ -98,7 +98,7 @@ impl OrbitApp {
             Ok(Some(moved)) => moved,
             Ok(None) => return Task::none(),
             Err(err) => {
-                self.notes.error = Some(err);
+                self.block_notice = Some(err);
                 return Task::none();
             }
         };
@@ -125,7 +125,8 @@ impl OrbitApp {
                 ("folder", &name(folder)),
             ],
         );
-        self.notes.notice = Some(notice.clone());
+        // Over the window: a line in the list would push the rows from under the pointer.
+        self.block_notice = Some(notice.clone());
 
         let (working, end) = std::sync::mpsc::channel::<()>();
         let number = self.notes.start_fixing_links(end);
@@ -194,7 +195,7 @@ impl OrbitApp {
             // The background work did not even start.
             self.notes.rescan(&self.config.vaults);
             self.notes.finish_scan(0, None);
-            self.notes.error = Some(tr("Os links entre as notas não foram ajustados").to_string());
+            self.block_notice = Some(tr("Os links entre as notas não foram ajustados").to_string());
             return;
         };
         let Finished {
@@ -245,6 +246,6 @@ impl OrbitApp {
                 &[("count", &failed)],
             ));
         }
-        self.notes.notice = Some(notice);
+        self.block_notice = Some(notice);
     }
 }
