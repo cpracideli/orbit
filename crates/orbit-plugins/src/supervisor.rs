@@ -401,19 +401,19 @@ for line in sys.stdin:
         report.plugins.into_iter().next().unwrap()
     }
 
-    /// An approved Python plugin with this `main.py`.
-    fn fixture(code: &str) -> Fixture {
+    /// An approved plugin using `runtime` and `entry`.
+    fn runtime_fixture(runtime: &str, entry: &str, code: &str) -> Fixture {
         let config = tempfile::tempdir().unwrap();
         let dir = config.path().join("plugins").join(ID).join("1.0.0");
         fs::create_dir_all(&dir).unwrap();
         let manifest = json!({
             "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
             "engines": { "orbit": "*", "pluginApi": "1" },
-            "process": { "runtime": "python", "entry": "main.py" },
+            "process": { "runtime": runtime, "entry": entry },
             "capabilities": ["process:unsandboxed"],
         });
         fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
-        fs::write(dir.join("main.py"), code).unwrap();
+        fs::write(dir.join(entry), code).unwrap();
         let plugin = scan_one(config.path());
         let mut grants = GrantStore::default();
         grants.approve(&plugin);
@@ -424,6 +424,11 @@ for line in sys.stdin:
             supervisor: Supervisor::new(ORBIT, None),
             events: VecDeque::new(),
         }
+    }
+
+    /// An approved Python plugin with this `main.py`.
+    fn fixture(code: &str) -> Fixture {
+        runtime_fixture("python", "main.py", code)
     }
 
     impl Fixture {
@@ -519,7 +524,6 @@ sys.stdin.read()
     }
 
     /// An approved copy of the Deno plugin that `orbit plugin new` writes.
-    #[cfg(unix)]
     fn deno_fixture() -> Fixture {
         let config = tempfile::tempdir().unwrap();
         let dir = config.path().join("plugins").join(ID).join("0.1.0");
@@ -642,21 +646,65 @@ for line in sys.stdin:
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_missing_runtime_is_explained_and_is_not_a_crash() {
         let empty = tempfile::tempdir().unwrap();
-        let mut f = deno_fixture();
-        f.supervisor.env = vec![("PATH".into(), empty.path().into())];
-        for _ in 0..=MAX_CRASHES {
-            assert_eq!(
-                f.start(),
-                Err(StartError::Spawn(
-                    "deno is not installed or not in PATH (install Deno to run this plugin)".into()
-                ))
-            );
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let cases = [
+            (
+                deno_fixture(),
+                "deno is not installed or not in PATH (install Deno to run this plugin)"
+                    .to_string(),
+            ),
+            (
+                runtime_fixture("node", "main.js", ""),
+                "node is not installed or not in PATH (install Node.js to run this plugin)"
+                    .to_string(),
+            ),
+            (
+                runtime_fixture("python", "main.py", ""),
+                format!(
+                    "{python} is not installed or not in PATH (install Python 3 to run this plugin)"
+                ),
+            ),
+        ];
+        for (mut f, expected) in cases {
+            f.supervisor.env = vec![("PATH".into(), empty.path().into())];
+            for _ in 0..=MAX_CRASHES {
+                assert_eq!(f.start(), Err(StartError::Spawn(expected.clone())));
+            }
+            assert!(!f.supervisor.is_disabled(ID));
         }
-        assert!(!f.supervisor.is_disabled(ID));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut f = runtime_fixture(
+                "native",
+                "main.sh",
+                "#!/nonexistent-orbit-test-interpreter\n",
+            );
+            fs::set_permissions(
+                f.plugin.dir.join("main.sh"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let expected =
+                "the entry executable \"main.sh\", or the interpreter it names, was not found"
+                    .to_string();
+            for _ in 0..=MAX_CRASHES {
+                let mut result = f.start();
+                for _ in 0..50 {
+                    if !matches!(&result, Err(StartError::Spawn(e)) if e.contains("busy")) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                    result = f.start();
+                }
+                assert_eq!(result, Err(StartError::Spawn(expected.clone())));
+            }
+            assert!(!f.supervisor.is_disabled(ID));
+        }
     }
 
     #[test]

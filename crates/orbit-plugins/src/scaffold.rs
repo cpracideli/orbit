@@ -140,12 +140,31 @@ fn display_name(id: &str) -> String {
     words.join(" ")
 }
 
+/// Refuses Windows reserved device names for the target folder and any
+/// missing parent folders that [`create`] would create.
+fn check_folder_name(dir: &Path) -> Result<(), String> {
+    let mut current = Some(dir);
+    while let Some(path) = current {
+        if path != dir && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+            break;
+        }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if is_reserved_name(name) {
+                return Err(format!("{name:?} is a reserved folder name"));
+            }
+        }
+        current = path.parent();
+    }
+    Ok(())
+}
+
 /// Writes a new plugin with this id into `dir`, which must be empty or not
 /// exist. It asks for `orbit` or a newer version.
 pub fn create(dir: &Path, id: &str, orbit: &Version) -> Result<(), String> {
     check_id(id)?;
     // Dropping a trailing separator keeps a link from being followed.
     let dir: PathBuf = dir.components().collect();
+    check_folder_name(&dir)?;
     let fail = |e: io::Error| format!("{}: {e}", dir.display());
     match fs::symlink_metadata(&dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -241,6 +260,20 @@ mod tests {
         assert!(!root.path().join(MANIFEST_FILE).exists());
     }
 
+    #[test]
+    fn reserved_folder_names_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["con", "NUL.txt", "com1", "lpt9", "con "] {
+            let dir = root.path().join(name);
+            let err = create(&dir, "dev.example.a", &ORBIT).unwrap_err();
+            assert!(err.contains("reserved"), "{name}: {err}");
+        }
+        let nested = root.path().join("con").join("sub");
+        let err = create(&nested, "dev.example.a", &ORBIT).unwrap_err();
+        assert!(err.contains("reserved"), "{err}");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
     #[cfg(unix)]
     #[test]
     fn symbolic_links_are_refused() {
@@ -250,7 +283,10 @@ mod tests {
         let link = root.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let slashed = PathBuf::from(format!("{}/", link.display()));
-        for dir in [link, slashed] {
+        let dotted = link.join(".");
+        let dangling = root.path().join("dangling");
+        std::os::unix::fs::symlink(root.path().join("missing"), &dangling).unwrap();
+        for dir in [link, slashed, dotted, dangling] {
             assert!(create(&dir, "dev.example.a", &ORBIT).is_err());
         }
         assert_eq!(fs::read_dir(&real).unwrap().count(), 0);

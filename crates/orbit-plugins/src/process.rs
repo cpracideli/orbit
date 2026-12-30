@@ -414,8 +414,15 @@ mod tests {
         let entry = Path::new("/p").join("-A.ts").into_os_string();
         let (program, args) = line(&manifest("deno", r#""capabilities":[]"#));
         assert_eq!(program, "deno");
-        assert!(args.contains(&"--no-prompt".into()));
-        assert!(args.contains(&"--no-remote".into()));
+        for flag in [
+            "--no-prompt",
+            "--no-remote",
+            "--no-npm",
+            "--no-config",
+            "--no-lock",
+        ] {
+            assert!(args.contains(&flag.into()), "missing {flag}");
+        }
         assert!(!args
             .iter()
             .any(|a| a.to_string_lossy().starts_with("--allow")));
@@ -442,8 +449,36 @@ mod tests {
     }
 
     #[test]
+    fn missing_runtime_names_each_runtime() {
+        let process = |runtime, entry: &str| Process {
+            runtime,
+            entry: entry.into(),
+        };
+        assert_eq!(
+            missing_runtime(&process(Runtime::Deno, "main.ts")),
+            "deno is not installed or not in PATH (install Deno to run this plugin)"
+        );
+        assert_eq!(
+            missing_runtime(&process(Runtime::Node, "main.js")),
+            "node is not installed or not in PATH (install Node.js to run this plugin)"
+        );
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        assert_eq!(
+            missing_runtime(&process(Runtime::Python, "main.py")),
+            format!(
+                "{python} is not installed or not in PATH (install Python 3 to run this plugin)"
+            )
+        );
+        assert_eq!(
+            missing_runtime(&process(Runtime::Native, "bin/plugin")),
+            "the entry executable \"bin/plugin\", or the interpreter it names, was not found"
+        );
+    }
+
+    #[test]
     fn a_path_without_absolute_folders_is_dropped() {
-        for path in ["", ".", "bin"] {
+        let separators = if cfg!(windows) { ";;;" } else { ":::" };
+        for path in ["", ".", "bin", separators] {
             assert!(clean_env([("PATH".into(), path.into())]).is_empty());
         }
     }
