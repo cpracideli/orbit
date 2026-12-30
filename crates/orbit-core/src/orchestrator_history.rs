@@ -115,8 +115,12 @@ pub struct AdvisorRunRecord {
 pub struct OrchestratorRunRecord {
     pub id: String,
     pub task: String,
-    /// Provider id (claude, codex, agy, copilot, opencode, qwen).
+    /// Provider id (claude, codex, agy, copilot, opencode, qwen). A custom agent has the id of
+    /// the CLI it stands for, which every reader knows.
     pub provider: String,
+    /// Name of the custom agent that ran in place of `provider`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
     /// RFC 3339.
     pub started_at: String,
     #[serde(default)]
@@ -368,6 +372,7 @@ mod tests {
             id: id.into(),
             task: "task".into(),
             provider: "claude".into(),
+            provider_name: None,
             started_at: started.into(),
             finished_at: Some("2026-12-01T10:05:00-03:00".into()),
             summary: Some("# resumo".into()),

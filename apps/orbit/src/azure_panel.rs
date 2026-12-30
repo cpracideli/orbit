@@ -150,7 +150,12 @@ fn api_url(url: String) -> String {
     url
 }
 
-fn get(client: &reqwest::blocking::Client, url: String, auth: &str) -> Result<String, FetchError> {
+fn get(
+    client: &reqwest::blocking::Client,
+    url: String,
+    auth: &str,
+    explain: fn(u16) -> String,
+) -> Result<String, FetchError> {
     let resp = client
         .get(api_url(url))
         .header("Authorization", auth)
@@ -167,12 +172,10 @@ fn get(client: &reqwest::blocking::Client, url: String, auth: &str) -> Result<St
         .is_some_and(|v| v.contains("json"));
     // Token inválido às vezes volta como 203 com a página de login em HTML.
     if status == 401 || status == 203 || (status == 200 && !is_json) {
-        return Err(FetchError::Unauthorized(azure_boards::http_error_message(
-            401,
-        )));
+        return Err(FetchError::Unauthorized(explain(401)));
     }
     if !(200..300).contains(&status) {
-        return Err(FetchError::Other(azure_boards::http_error_message(status)));
+        return Err(FetchError::Other(explain(status)));
     }
     resp.text().map_err(|e| {
         FetchError::Other(trf(
@@ -182,8 +185,8 @@ fn get(client: &reqwest::blocking::Client, url: String, auth: &str) -> Result<St
     })
 }
 
-/// Lê o token, busca o sprint atual e os itens dele. Roda fora da thread da interface.
-pub fn fetch_sprint(org: &str, project: &str) -> Result<Sprint, FetchError> {
+/// Cliente HTTP e cabeçalho de autenticação com o token guardado para a organização.
+fn connect(org: &str) -> Result<(reqwest::blocking::Client, String), FetchError> {
     let Some(pat) = credential::load(org) else {
         return Err(FetchError::NoToken);
     };
@@ -200,10 +203,30 @@ pub fn fetch_sprint(org: &str, project: &str) -> Result<Sprint, FetchError> {
         .user_agent(concat!("orbit/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| FetchError::Other(e.to_string()))?;
+    Ok((client, auth))
+}
+
+/// Repositórios da organização, para clonar. Roda fora da thread da interface.
+pub fn fetch_repositories(org: &str) -> Result<Vec<azure_boards::AzureRepo>, FetchError> {
+    let (client, auth) = connect(org)?;
+    let body = get(
+        &client,
+        azure_boards::repositories_url(org),
+        &auth,
+        azure_boards::repositories_error_message,
+    )?;
+    azure_boards::parse_repositories(org, &body).map_err(FetchError::Other)
+}
+
+/// Lê o token, busca o sprint atual e os itens dele. Roda fora da thread da interface.
+pub fn fetch_sprint(org: &str, project: &str) -> Result<Sprint, FetchError> {
+    let (client, auth) = connect(org)?;
+    let explain = azure_boards::http_error_message;
     let body = get(
         &client,
         azure_boards::current_iteration_url(org, project),
         &auth,
+        explain,
     )?;
     let Some(iteration) =
         azure_boards::parse_current_iteration(&body).map_err(FetchError::Other)?
@@ -217,6 +240,7 @@ pub fn fetch_sprint(org: &str, project: &str) -> Result<Sprint, FetchError> {
         &client,
         azure_boards::iteration_items_url(org, project, &iteration.id),
         &auth,
+        explain,
     )?;
     let ids = azure_boards::parse_iteration_item_ids(&body).map_err(FetchError::Other)?;
     let mut items = Vec::new();
@@ -225,6 +249,7 @@ pub fn fetch_sprint(org: &str, project: &str) -> Result<Sprint, FetchError> {
             &client,
             azure_boards::work_items_url(org, project, chunk),
             &auth,
+            explain,
         )?;
         items.extend(azure_boards::parse_work_items(&body).map_err(FetchError::Other)?);
     }

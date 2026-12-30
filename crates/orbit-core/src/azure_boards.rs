@@ -113,6 +113,48 @@ pub fn work_item_web_url(org: &str, project: &str, id: u64) -> String {
     format!("{}/_workitems/edit/{id}", base(org, project))
 }
 
+/// Repositório Git de uma organização.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AzureRepo {
+    pub project: String,
+    pub name: String,
+    /// Endereço HTTPS para o git.
+    pub clone_url: String,
+}
+
+/// Repositórios de todos os projetos da organização que o token enxerga.
+pub fn repositories_url(org: &str) -> String {
+    format!(
+        "https://dev.azure.com/{}/_apis/git/repositories?api-version={API_VERSION}",
+        encode_segment(org)
+    )
+}
+
+/// Lê a resposta de [`repositories_url`], em ordem de projeto e nome. Os desativados ficam de
+/// fora, porque o servidor recusa cloná-los.
+pub fn parse_repositories(org: &str, body: &str) -> Result<Vec<AzureRepo>, String> {
+    let v: Value =
+        serde_json::from_str(body).map_err(|e| trf("Resposta inválida: {err}", &[("err", &e)]))?;
+    let mut repos: Vec<AzureRepo> = v
+        .get("value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| r["isDisabled"].as_bool() != Some(true))
+        .filter_map(|r| {
+            let name = r["name"].as_str()?.to_string();
+            let project = r["project"]["name"].as_str()?.to_string();
+            Some(AzureRepo {
+                clone_url: format!("{}/_git/{}", base(org, &project), encode_segment(&name)),
+                project,
+                name,
+            })
+        })
+        .collect();
+    repos.sort_by_key(|r| (r.project.to_lowercase(), r.name.to_lowercase()));
+    Ok(repos)
+}
+
 fn date_part(v: Option<&Value>) -> Option<String> {
     let s = v?.as_str()?;
     Some(s.get(..10).unwrap_or(s).to_string())
@@ -233,6 +275,15 @@ pub fn http_error_message(status: u16) -> String {
     }
 }
 
+/// O mesmo para a lista de repositórios, que pede outra permissão.
+pub fn repositories_error_message(status: u16) -> String {
+    match status {
+        401 | 403 => tr("O token não dá acesso aos repositórios. Gere um PAT com permissão de leitura em Code e salve de novo.").to_string(),
+        404 => tr("Organização não encontrada (404). Confira o nome dela.").to_string(),
+        s => http_error_message(s),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +299,33 @@ mod tests {
             work_item_web_url("acme", "São", 42),
             "https://dev.azure.com/acme/S%C3%A3o/_workitems/edit/42"
         );
+    }
+
+    #[test]
+    fn repositories_come_sorted_without_the_disabled_ones() {
+        assert_eq!(
+            repositories_url("acme"),
+            "https://dev.azure.com/acme/_apis/git/repositories?api-version=7.1"
+        );
+        let repos = parse_repositories(
+            "acme",
+            r#"{"count":3,"value":[
+                {"id":"1","name":"site","project":{"id":"p","name":"Vendas"},"remoteUrl":"https://acme@dev.azure.com/acme/Vendas/_git/site"},
+                {"id":"2","name":"Meu Repo","project":{"id":"q","name":"Gestão"},"isDisabled":false},
+                {"id":"3","name":"velho","project":{"id":"p","name":"Vendas"},"isDisabled":true}
+            ]}"#,
+        )
+        .unwrap();
+        let urls: Vec<&str> = repos.iter().map(|r| r.clone_url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://dev.azure.com/acme/Gest%C3%A3o/_git/Meu%20Repo",
+                "https://dev.azure.com/acme/Vendas/_git/site",
+            ]
+        );
+        assert!(parse_repositories("acme", "<html>").is_err());
+        assert!(parse_repositories("acme", "{}").unwrap().is_empty());
     }
 
     #[test]

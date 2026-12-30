@@ -160,9 +160,7 @@ mod tests {
 
     #[test]
     fn the_list_starts_with_the_automatic_choice_and_has_only_installed_agents() {
-        let claude = ProviderPick {
-            kind: AgentKind::Claude,
-        };
+        let claude = ProviderPick::new(AgentKind::Claude);
         let picks = tier_picks(&[claude]);
         assert_eq!(picks[0], TierPick(None));
         assert_eq!(picks.len(), 1 + model_options(AgentKind::Claude).len());

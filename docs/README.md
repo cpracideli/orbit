@@ -7,6 +7,7 @@ Index of the documents in this folder, one per line.
 - [ARCHITECTURE.md](ARCHITECTURE.md): Orbit architecture: Cargo workspace, boundaries between crates and the seams for remote execution.
 - [AUTO-TASKS.md](AUTO-TASKS.md): automatic tasks: when Orbit splits a request, which model runs each task and how the result reaches the project.
 - [AWAY-SUMMARY.md](AWAY-SUMMARY.md): "while you were away" summary: what the agents did in your absence and who needs you.
+- [CLONE.md](CLONE.md): clone a repository from Git, GitHub or Azure DevOps straight into a new project, and how each login is used.
 - [CODE-SIGNING.md](CODE-SIGNING.md): study on digitally signing `orbit.exe` and the installer to avoid the SmartScreen warning.
 - [CONTRAST-AA.md](CONTRAST-AA.md): study and application of WCAG AA contrast (4.5:1) in the built-in themes.
 - [CONVERSATIONS.md](CONVERSATIONS.md): past agent conversations: find and resume Claude Code, Codex, Antigravity, GitHub Copilot and Qwen Code sessions.
