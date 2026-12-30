@@ -9,11 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Move notes and folders by dragging** in the list of the vault, as in Obsidian: drop on a folder, on a note to go beside it, or on the empty space for the root of the vault. The folder that will receive the item lights up, a closed one opens after a moment under the pointer, and `Esc` calls the move off. Nothing is overwritten: if the folder already has an item with that name, nothing moves. The open note goes along with what was not saved yet. `[[wikilinks]]` and Markdown links that the move would break are rewritten in the way they were written, and vault items linked to a project stay linked.
+- Empty folders of a vault show in the list, so notes can be moved into them.
 - **`orbit plugin new <id> [folder]`**: creates a ready-to-validate Deno TypeScript plugin with no dependencies. See [docs/PLUGINS.md](docs/PLUGINS.md#creating-a-plugin).
 - **Clear message for a missing plugin runtime**: Orbit names the program to install (Deno, Node.js or Python 3) instead of the system error.
 
 ### Changed
 
+- **Vault notes always open already formatted and ready to write in**, with no other click, also when they are opened from the explorer, the Command Palette, a search or a link in the terminal. These used to open as plain text in the code editor, which is still one click away in **Open the file in the editor**, in the note header.
 - Deno plugins run with the update check and colors turned off, and an empty `PATH` is no longer passed to plugin processes.
 
 ## [0.123.0] - 2026-12-30

@@ -177,6 +177,19 @@ pub fn lines(text: &str) -> Vec<Line> {
     out
 }
 
+/// Where writing starts in a note that was just opened: at the text of the first line after the
+/// properties, past the markup that does not show, like the `# ` of a title.
+pub fn first_place(text: &str) -> usize {
+    lines(text)
+        .iter()
+        .find(|line| !matches!(line.block, Block::Properties { .. }))
+        .map_or(text.len(), |line| {
+            let source = &text[line.range.clone()];
+            let shown = view(source, &line.block, &Touch::default());
+            line.range.start + shown.source_at(0, source.len())
+        })
+}
+
 fn is_table_separator(line: &str) -> bool {
     line.contains('-')
         && line.contains('|')
