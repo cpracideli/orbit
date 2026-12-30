@@ -7,6 +7,7 @@ use orbit_core::{AgentKind, DetectedAgent, ProjectLink, ProjectTask, ResolvedThe
 use crate::editor::{resolve_workspace_file_query, score_workspace_file, WorkspaceFileEntry};
 use crate::external_editor::ExternalEditor;
 use crate::i18n::trf;
+use crate::plugin_host::PluginCommand;
 
 /// Extensible command catalog for Orbit's Command Palette (`Ctrl+K`) and shortcuts.
 ///
@@ -103,6 +104,11 @@ pub enum Command {
         name: String,
     },
     OpenSettings,
+    /// A command contributed by an approved plugin.
+    Plugin {
+        plugin: String,
+        command: String,
+    },
     /// Reabre o guia do primeiro uso.
     OpenFirstRun,
     OpenWhatsNew,
@@ -1300,6 +1306,21 @@ fn launch_config_descriptor(
     }
 }
 
+/// `<plugin name>: <command title>`.
+fn plugin_command_descriptor(entry: &PluginCommand) -> CommandDescriptor {
+    CommandDescriptor {
+        command: Command::Plugin {
+            plugin: entry.plugin.clone(),
+            command: entry.command.clone(),
+        },
+        title: Cow::Owned(format!("{}: {}", entry.plugin_name, entry.title)),
+        category: Cow::Borrowed("Plugins"),
+        shortcut: None,
+        keywords: Cow::Owned(format!("plugin {} {}", entry.plugin, entry.command)),
+        task_source: None,
+    }
+}
+
 /// `Projeto oculto: <nome>`, que abre o projeto e o devolve à lista.
 fn hidden_project_descriptor(id: orbit_core::WorkspaceId, name: &str) -> CommandDescriptor {
     CommandDescriptor {
@@ -1661,6 +1682,7 @@ pub struct CommandPalette {
     custom_agents: Vec<(String, String)>,
     themes: Vec<ThemePaletteEntry>,
     project_links: Vec<ProjectLink>,
+    plugin_commands: Vec<PluginCommand>,
     project_tasks: Vec<ProjectTask>,
     /// One entry per saved snippet, listed after the built-in commands.
     snippet_commands: Vec<CommandDescriptor>,
@@ -1700,6 +1722,7 @@ impl CommandPalette {
             themes: Vec::new(),
             project_links: Vec::new(),
             project_tasks: Vec::new(),
+            plugin_commands: Vec::new(),
             snippet_commands: Vec::new(),
             launch_config_commands: Vec::new(),
             env_profile_commands: Vec::new(),
@@ -1830,6 +1853,8 @@ impl CommandPalette {
                 .iter()
                 .map(|(id, name)| hidden_project_descriptor(*id, name)),
         );
+        self.commands
+            .extend(self.plugin_commands.iter().map(plugin_command_descriptor));
         let panels = self.panels;
         self.commands
             .retain(|c| command_panel_visible(&c.command, panels));
@@ -1925,6 +1950,13 @@ impl CommandPalette {
     pub fn set_hidden_projects(&mut self, projects: &[(orbit_core::WorkspaceId, String)]) {
         if self.hidden_projects != projects {
             self.hidden_projects = projects.to_vec();
+            self.rebuild_commands();
+        }
+    }
+
+    pub fn set_plugin_commands(&mut self, commands: Vec<PluginCommand>) {
+        if self.plugin_commands != commands {
+            self.plugin_commands = commands;
             self.rebuild_commands();
         }
     }
@@ -2584,6 +2616,29 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn palette_lists_plugin_commands_under_the_plugin_name() {
+        let mut palette = CommandPalette::new();
+        palette.set_plugin_commands(vec![PluginCommand {
+            plugin: "dev.example.a".into(),
+            plugin_name: "Focus Buddy".into(),
+            command: "buddy.open".into(),
+            title: "Open".into(),
+        }]);
+        palette.open();
+        palette.set_query("focus buddy".into());
+        let found = palette.selected_command();
+        assert_eq!(
+            found,
+            Some(Command::Plugin {
+                plugin: "dev.example.a".into(),
+                command: "buddy.open".into(),
+            })
+        );
+        palette.set_plugin_commands(Vec::new());
+        assert!(!palette.commands().iter().any(|c| c.category == "Plugins"));
     }
 
     #[test]

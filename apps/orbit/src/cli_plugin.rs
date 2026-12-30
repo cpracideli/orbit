@@ -202,7 +202,7 @@ fn describe(out: &mut dyn Write, plugin: &Plugin) -> Result<(), String> {
 }
 
 /// Removes characters that could forge terminal output from text a plugin controls.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             c if c.is_control() => '?',

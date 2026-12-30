@@ -808,6 +808,7 @@ pub enum Message {
     PaletteQueryChanged(String),
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
+    PluginHost(crate::plugin_host::Update),
     WindowFocusChanged(window::Id, bool),
     WindowResized(window::Id, Size),
     WindowCloseRequested(window::Id),
@@ -1721,6 +1722,8 @@ pub struct OrbitApp {
     /// Retorno temporario da verificacao manual na barra de status.
     update_notice: Option<String>,
     update_notice_gen: u64,
+    /// Created when the palette first finds a plugins folder, outside Safe Mode.
+    plugin_host: Option<crate::plugin_host::PluginHost>,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
     /// Agentes cadastrados com o programa resolvido no PATH (atualizado ao reescanear).
@@ -2432,6 +2435,7 @@ impl OrbitApp {
             self_update: self_update::RemoteUpdates::new(),
             update_notice: None,
             update_notice_gen: 0,
+            plugin_host: None,
             palette,
             detected_agents: Vec::new(),
             custom_agent_paths: Vec::new(),
@@ -3193,7 +3197,8 @@ impl OrbitApp {
                 self.palette.open();
                 self.sync_terminal_focus();
                 let index = self.index_palette_files();
-                return Task::batch([text_input::focus(self.palette.input_id()), index]);
+                let plugins = self.refresh_plugin_commands();
+                return Task::batch([text_input::focus(self.palette.input_id()), index, plugins]);
             }
             Message::PaletteEscape => {
                 if !self.palette.leave_file_actions() {
@@ -3248,6 +3253,7 @@ impl OrbitApp {
                 self.palette.move_selection(delta);
                 self.sync_palette_theme_preview();
             }
+            Message::PluginHost(update) => return self.plugin_update(update),
             Message::PaletteExecuteSelected => {
                 if let Some(command) = self.palette.selected_command() {
                     return self.execute_command(command);
@@ -8787,6 +8793,63 @@ impl OrbitApp {
             .on_enter(Message::ExplorerHover(true))
             .on_exit(Message::ExplorerHover(false))
             .into()
+    }
+
+    /// Asks for the current plugin commands. The list starts empty so that a plugin disabled
+    /// since the last time is never shown. Nothing is created without a plugins folder.
+    fn refresh_plugin_commands(&mut self) -> Task<Message> {
+        self.palette.set_plugin_commands(Vec::new());
+        let args: Vec<_> = std::env::args_os().collect();
+        let env = std::env::var_os(orbit_plugins::safe_mode::ENV_VAR);
+        if orbit_plugins::safe_mode(&args, env.as_deref(), true).is_some() {
+            return Task::none();
+        }
+        let mut task = Task::none();
+        if self.plugin_host.is_none() {
+            let config_dir = self.storage.config_dir();
+            let Ok(orbit) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
+                return task;
+            };
+            if !config_dir.join("plugins").is_dir() {
+                return task;
+            }
+            let (host, updates) =
+                crate::plugin_host::PluginHost::start(config_dir.to_path_buf(), orbit);
+            self.plugin_host = Some(host);
+            task = Task::run(updates, Message::PluginHost);
+        }
+        if let Some(host) = &self.plugin_host {
+            host.refresh();
+        }
+        task
+    }
+
+    fn plugin_update(&mut self, update: crate::plugin_host::Update) -> Task<Message> {
+        use crate::plugin_host::{Failure, Update};
+        match update {
+            Update::Commands(commands) => {
+                self.palette.set_plugin_commands(commands);
+                Task::none()
+            }
+            Update::Failed { name, failure } => {
+                let message = match failure {
+                    Failure::Unavailable => trf(
+                        "{name}: o plugin não está mais disponível ou aprovado",
+                        &[("name", &name)],
+                    ),
+                    Failure::TimedOut => trf(
+                        "{name}: o plugin demorou demais e foi parado",
+                        &[("name", &name)],
+                    ),
+                    Failure::Crashed => trf("{name}: o plugin parou com erro", &[("name", &name)]),
+                    Failure::Error(error) => trf(
+                        "{name}: o comando do plugin falhou: {error}",
+                        &[("name", &name), ("error", &error)],
+                    ),
+                };
+                self.flash_update_notice(&message)
+            }
+        }
     }
 
     fn flash_update_notice(&mut self, msg: &str) -> Task<Message> {
@@ -16750,6 +16813,11 @@ impl OrbitApp {
                 task = self.update(Message::SelectWorkspace(id));
             }
             Command::OpenSettings => task = self.open_settings(),
+            Command::Plugin { plugin, command } => {
+                if let Some(host) = &self.plugin_host {
+                    host.run(plugin, command);
+                }
+            }
             Command::OpenFirstRun => self.open_first_run(),
             Command::OpenWhatsNew => self.open_whats_new(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
@@ -27679,6 +27747,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::NewWorkspace => Icon::FolderPlus,
         Command::ProjectIcon => Icon::Image,
         Command::HideProject => Icon::EyeOff,
+        Command::Plugin { .. } => Icon::Command,
         Command::OpenHiddenProject { .. } => Icon::Eye,
         Command::CreateNote => Icon::FilePlus,
         Command::ThemeFromImage => Icon::Image,
