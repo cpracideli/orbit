@@ -35,11 +35,12 @@ use orbit_core::semantic_context::{
 use orbit_core::worktree_setup::WorktreeSetup;
 use orbit_core::{
     can_rerun, consolidate_results, dependency_commits, dependency_outcomes, display_output_line,
-    headless_command, headless_result_text, initial_runs, is_finished, mark_skips, model_for,
-    parse_plan, planning_prompt, ready_batch, reset_for_rerun, resolve_subtask_model,
-    worktree_plan, AgentKind, HeadlessAccess, ManualEntry, ManualProfile, ModelChoice, NodeOutcome,
-    OrchestratorMode, OrchestratorProvider, Plan, PlanSubtask, SubtaskRun, SubtaskState, TaskTier,
-    VaultExposure, VaultScope, Verdict, MAX_PARALLEL_SUBTASKS, OUTPUT_TAIL_LINES,
+    headless_base_args, headless_command, headless_result_text, initial_runs, is_finished,
+    mark_skips, model_for, parse_plan, pin_model, planning_prompt, ready_batch, reset_for_rerun,
+    resolve_subtask_model, worktree_plan, AgentKind, HeadlessAccess, ManualEntry, ManualProfile,
+    ModelChoice, NodeOutcome, OrchestratorMode, OrchestratorProvider, Plan, PlanSubtask,
+    SubtaskRun, SubtaskState, TaskTier, VaultExposure, VaultScope, Verdict, MAX_PARALLEL_SUBTASKS,
+    OUTPUT_TAIL_LINES,
 };
 use orbit_core::{
     codebase_map, depends_on, review_instructions, squad_planning_prompt, squad_ready_batch,
@@ -137,6 +138,8 @@ pub struct RunnerConfig {
     pub kind: AgentKind,
     pub provider_name: String,
     pub program: PathBuf,
+    /// Arguments of a custom agent's command, before the headless ones.
+    pub base_args: Vec<String>,
     pub cwd: PathBuf,
     pub fake_plan: Option<PathBuf>,
     pub fake_cmd: Option<String>,
@@ -346,7 +349,7 @@ impl RunnerConfig {
     fn usable_programs(&self, providers: &[OrchestratorProvider]) -> HashMap<AgentKind, PathBuf> {
         let mut programs: HashMap<AgentKind, PathBuf> = providers
             .iter()
-            .filter(|p| p.available)
+            .filter(|p| p.available && !p.custom)
             .map(|p| {
                 (
                     p.kind,
@@ -363,9 +366,8 @@ impl RunnerConfig {
                     .or_insert_with(|| PathBuf::from(k.binary()));
             }
         }
-        programs
-            .entry(self.kind)
-            .or_insert_with(|| self.program.clone());
+        // An active custom agent does all the work of the CLI it stands for.
+        programs.insert(self.kind, self.program.clone());
         programs
     }
 
@@ -384,6 +386,7 @@ impl RunnerConfig {
                     .resolved_path
                     .clone()
                     .unwrap_or_else(|| PathBuf::from(p.kind.binary())),
+                base_args: p.base_args.clone(),
                 cwd,
                 fake_plan,
                 fake_cmd,
@@ -403,6 +406,7 @@ impl RunnerConfig {
                 kind: AgentKind::Claude,
                 provider_name: AgentKind::Claude.display_name().to_string(),
                 program: PathBuf::from(AgentKind::Claude.binary()),
+                base_args: Vec::new(),
                 cwd,
                 fake_plan: Some(fp),
                 fake_cmd,
@@ -425,9 +429,56 @@ impl RunnerConfig {
         self.fake_plan.is_some() || self.fake_cmd.is_some()
     }
 
+    /// Arguments that the command of the custom agent running `kind` sets.
+    fn base_args_for(&self, kind: AgentKind) -> &[String] {
+        if kind == self.kind {
+            &self.base_args
+        } else {
+            &[]
+        }
+    }
+
+    /// The model written in a custom agent's command wins over the one Orbit chose.
+    fn pinned(&self, (kind, model): (AgentKind, ModelChoice)) -> (AgentKind, ModelChoice) {
+        let model = pin_model(kind, self.base_args_for(kind), model);
+        (kind, model)
+    }
+
+    /// Name of the custom agent that runs `kind`, if one does.
+    pub fn custom_name(&self, kind: AgentKind) -> Option<&str> {
+        (kind == self.kind && self.provider_name != kind.display_name())
+            .then_some(self.provider_name.as_str())
+    }
+
+    /// Name of what runs `kind`.
+    pub fn name_of(&self, kind: AgentKind) -> &str {
+        self.custom_name(kind).unwrap_or(kind.display_name())
+    }
+
+    /// What the planner is told about: one entry per CLI, whose ids are the ones a plan may use.
+    /// An active custom agent shows as the CLI it stands for.
+    fn planner_providers(&self, providers: &[OrchestratorProvider]) -> Vec<OrchestratorProvider> {
+        providers
+            .iter()
+            .filter(|p| !p.custom)
+            .cloned()
+            .map(|mut p| {
+                if p.kind == self.kind {
+                    p.name = self.provider_name.clone();
+                    p.available = true;
+                }
+                p
+            })
+            .collect()
+    }
+
     /// Provider and model of a subtask: AUTO tier default, or in MANUAL the
     /// override / profile entry.
     pub fn resolve_model(&self, id: &str, tier: TaskTier) -> (AgentKind, ModelChoice) {
+        self.pinned(self.choose_model(id, tier))
+    }
+
+    fn choose_model(&self, id: &str, tier: TaskTier) -> (AgentKind, ModelChoice) {
         if let Some(auto) = &self.auto {
             return auto.route(id, tier);
         }
@@ -475,11 +526,15 @@ impl RunnerConfig {
     /// Provider and model of the advisor (ADVISOR mode only).
     pub fn advisor_model(&self) -> Option<(AgentKind, ModelChoice)> {
         let a = self.advisor.as_ref()?;
-        Some(self.advisor_entry(&a.settings.advisor, &a.programs, TaskTier::Heavy))
+        Some(self.pinned(self.advisor_entry(&a.settings.advisor, &a.programs, TaskTier::Heavy)))
     }
 
     /// Provider and model of the planner: the executor in ADVISOR mode.
     fn planner_model(&self) -> (AgentKind, ModelChoice) {
+        self.pinned(self.choose_planner_model())
+    }
+
+    fn choose_planner_model(&self) -> (AgentKind, ModelChoice) {
         if let Some(auto) = &self.auto {
             return auto.route("", TaskTier::Standard);
         }
@@ -551,7 +606,8 @@ impl RunnerConfig {
         // the environment and the arguments.
         let mut env_only = Command::new("");
         let exposure = self.apply_vault_env(&mut env_only, kind, access);
-        let (_, args) = headless_command(kind, model, prompt, access, &exposure);
+        let mut args = headless_base_args(kind, self.base_args_for(kind));
+        args.extend(headless_command(kind, model, prompt, access, &exposure).1);
         let (program, args) = orbit_pty::direct_program(&self.program_for(kind), args);
         let mut c = Command::new(program);
         c.args(args);
@@ -646,6 +702,7 @@ fn spawn_planner(
                 .and_then(|raw| parse(&raw))
         } else {
             let (kind, model) = cfg.planner_model();
+            let providers = cfg.planner_providers(&providers);
             // The squad planner always gets the structural index.
             let (task, _) = cfg.with_semantic(kind, &task, &cfg.cwd, cfg.squad.is_none());
             let base = match (&cfg.squad, &cfg.auto) {
@@ -1111,6 +1168,8 @@ pub struct FlowRunner {
     view_models: HashMap<String, String>,
     view_providers: HashMap<String, String>,
     view_provider: String,
+    /// Custom agent of the stored run and the CLI it stood for.
+    view_custom: Option<(AgentKind, String)>,
     started_rfc: String,
     stopped: bool,
     run_id: String,
@@ -1179,6 +1238,7 @@ impl FlowRunner {
             view_models: HashMap::new(),
             view_providers: HashMap::new(),
             view_provider: String::new(),
+            view_custom: None,
             started_rfc: String::new(),
             stopped: false,
             run_id: String::new(),
@@ -1291,8 +1351,17 @@ impl FlowRunner {
             return p.clone();
         }
         match &self.cfg {
-            Some(c) => c.resolve_model(id, tier).0.display_name().to_string(),
+            Some(c) => c.name_of(c.resolve_model(id, tier).0).to_string(),
             None => self.view_provider.clone(),
+        }
+    }
+
+    /// Name of the custom agent that runs `kind` in the run on screen, if one does.
+    pub fn custom_provider_name(&self, kind: AgentKind) -> Option<&str> {
+        match (&self.cfg, &self.view_custom) {
+            _ if self.viewing.is_none() => self.cfg.as_ref()?.custom_name(kind),
+            (_, Some((custom, name))) if *custom == kind => Some(name),
+            _ => None,
         }
     }
 
@@ -1356,6 +1425,7 @@ impl FlowRunner {
         self.view_models.clear();
         self.view_providers.clear();
         self.view_provider.clear();
+        self.view_custom = None;
         self.task.clear();
         self.plan = None;
         self.runs.clear();
@@ -1378,18 +1448,25 @@ impl FlowRunner {
             .iter()
             .map(|s| (s.id.clone(), s.model.clone()))
             .collect();
+        self.view_custom = rec
+            .provider_name
+            .clone()
+            .and_then(|name| Some((AgentKind::from_id(&rec.provider)?, name)));
+        let custom = self.view_custom.clone();
+        let name_of = |kind: AgentKind| match &custom {
+            Some((of, name)) if *of == kind => name.clone(),
+            _ => kind.display_name().to_string(),
+        };
         self.view_providers = rec
             .subtasks
             .iter()
             .filter_map(|s| {
                 let kind = AgentKind::from_id(s.provider.as_deref()?)?;
-                Some((s.id.clone(), kind.display_name().to_string()))
+                Some((s.id.clone(), name_of(kind)))
             })
             .collect();
-        self.view_provider = orbit_core::orchestrator_providers(&[])
-            .iter()
-            .find(|p| p.id == rec.provider)
-            .map_or_else(|| rec.provider.clone(), |p| p.name.clone());
+        self.view_provider =
+            AgentKind::from_id(&rec.provider).map_or_else(|| rec.provider.clone(), name_of);
         let plan = Plan {
             subtasks: rec
                 .subtasks
@@ -1561,6 +1638,7 @@ impl FlowRunner {
             id: self.run_id.clone(),
             task: self.task.clone(),
             provider: cfg.kind.id().to_string(),
+            provider_name: cfg.custom_name(cfg.kind).map(str::to_string),
             started_at: self.started_rfc.clone(),
             finished_at: Some(chrono::Local::now().to_rfc3339()),
             summary: self.summary.clone(),
@@ -1634,6 +1712,7 @@ impl FlowRunner {
         self.view_models.clear();
         self.view_providers.clear();
         self.view_provider.clear();
+        self.view_custom = None;
         self.stopped = false;
         self.started_rfc = chrono::Local::now().to_rfc3339();
         self.task = task.clone();
@@ -2573,6 +2652,7 @@ mod tests {
             kind: AgentKind::Claude,
             provider_name: "Claude Code".into(),
             program: PathBuf::from("/usr/bin/claude"),
+            base_args: Vec::new(),
             cwd: std::env::temp_dir(),
             fake_plan: None,
             fake_cmd: None,
@@ -2654,6 +2734,100 @@ mod tests {
         assert!(args(&c).contains(&"sonnet".to_string()));
         let c = choose(entry("agy", "gemini-omni-1.2-flash"));
         assert_eq!(c.get_program(), "/opt/codex");
+    }
+
+    fn custom_provider(command: &str) -> OrchestratorProvider {
+        let own = orbit_core::custom_agents::validate_new("Work", command, &[]).unwrap();
+        orbit_core::orchestrator_providers_with_custom(&[], &[(own, Some("/opt/own".into()))])
+            .into_iter()
+            .find(|p| p.custom)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_custom_agent_runs_with_the_arguments_of_its_command() {
+        let command = "claude-work --settings my.json --model glm --dangerously-skip-permissions";
+        let own = custom_provider(command);
+        let cfg = RunnerConfig::resolve(Some(&own), std::env::temp_dir()).unwrap();
+        assert_eq!(cfg.kind, AgentKind::Claude);
+        assert_eq!(cfg.provider_name, "Work");
+        assert_eq!(cfg.program, PathBuf::from("/opt/own"));
+        assert_eq!(cfg.base_args, own.base_args);
+
+        // Even with the built-in Claude Code installed.
+        let mut all = providers();
+        all.push(own);
+        let settings = AdvisorSettings::default_for(AgentKind::Claude);
+        let advisor = cfg.clone().with_advisor(settings, &all);
+        let (kind, model) = cfg.planner_model();
+        for c in [
+            cfg.agent_command(kind, &model, "plan", HeadlessAccess::ReadOnly),
+            cfg.subtask_command(&node(false), &[]),
+            advisor.subtask_command(&node(false), &[]),
+            advisor.advisor_command(AdvisorPoint::Plan, "review"),
+        ] {
+            assert_eq!(c.get_program(), "/opt/own");
+            let sent = args(&c);
+            assert_eq!(sent[..3], ["--settings", "my.json", "-p"]);
+            // The model of the command, once, and never more access than the node has.
+            assert_eq!(sent.iter().filter(|a| *a == "--model").count(), 1);
+            assert!(sent.contains(&"glm".to_string()));
+            assert!(sent.contains(&"dontAsk".to_string()));
+            assert!(!sent.contains(&"--dangerously-skip-permissions".to_string()));
+        }
+        assert_eq!(cfg.model_label("9", TaskTier::Heavy), "glm");
+    }
+
+    #[test]
+    fn other_providers_do_not_get_the_custom_arguments() {
+        let own = custom_provider("claude-work --settings my.json");
+        let mut all = providers();
+        all.push(own.clone());
+        let mut profile = ManualProfile::default_for(AgentKind::Claude);
+        profile.set(TaskTier::Heavy, entry("codex", "gpt-5"));
+        let cfg = RunnerConfig::resolve(Some(&own), std::env::temp_dir())
+            .unwrap()
+            .with_manual(profile, &all);
+        let c = cfg.subtask_command(&node(false), &[]);
+        assert_eq!(c.get_program(), "/opt/codex");
+        assert_eq!(args(&c)[..3], ["exec", "-m", "gpt-5"]);
+        assert_eq!(cfg.name_of(AgentKind::Codex), "Codex CLI");
+        assert_eq!(cfg.name_of(AgentKind::Claude), "Work");
+
+        // The planner only sees ids that a plan can use.
+        let told = cfg.planner_providers(&all);
+        assert_eq!(told.len(), AgentKind::ALL.len());
+        assert_eq!(
+            (told[0].id.as_str(), told[0].name.as_str()),
+            ("claude", "Work")
+        );
+        // A built-in provider is not replaced by a custom one that is not active.
+        let built_in =
+            config(false).with_manual(ManualProfile::default_for(AgentKind::Claude), &all);
+        let c = built_in.subtask_command(&node(false), &[]);
+        assert_eq!(c.get_program(), "/usr/bin/claude");
+        assert!(!args(&c).contains(&"--settings".to_string()));
+    }
+
+    #[test]
+    fn the_history_keeps_the_name_of_a_custom_agent() {
+        let own = custom_provider("claude-work");
+        let mut flow = FlowRunner {
+            cfg: RunnerConfig::resolve(Some(&own), std::env::temp_dir()),
+            plan: Some(Plan {
+                subtasks: vec![node(false)],
+            }),
+            ..FlowRunner::default()
+        };
+        assert_eq!(flow.subtask_provider_name("9", TaskTier::Heavy), "Work");
+        let record = flow.to_record().unwrap();
+        assert_eq!(record.provider, "claude");
+        assert_eq!(record.provider_name.as_deref(), Some("Work"));
+
+        flow.open_record(&record, Instant::now());
+        assert_eq!(flow.subtask_provider_name("9", TaskTier::Heavy), "Work");
+        assert_eq!(flow.custom_provider_name(AgentKind::Claude), Some("Work"));
+        assert_eq!(flow.custom_provider_name(AgentKind::Codex), None);
     }
 
     #[test]

@@ -239,10 +239,12 @@ mod tests {
 
     #[test]
     fn a_run_from_a_device_waits_for_approval_and_keeps_permissions() {
-        let mut cfg =
-            RunnerConfig::resolve(orchestrator_providers(&[]).first(), std::env::temp_dir())
-                .expect("a provider")
-                .with_squad(Default::default(), Default::default(), &[]);
+        let mut cfg = RunnerConfig::resolve(
+            orbit_core::orchestrator_providers(&[]).first(),
+            std::env::temp_dir(),
+        )
+        .expect("a provider")
+        .with_squad(Default::default(), Default::default(), &[]);
         // Even if this computer had allowed everything.
         cfg.skip_permissions = true;
         let mut req = request("t");

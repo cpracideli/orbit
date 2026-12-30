@@ -92,18 +92,19 @@ use orbit_core::orchestrator_advisor::{AdvisorSettings, Usage};
 use orbit_core::project_config::ProjectEdit;
 use orbit_core::{
     delete_user_theme, detect_agents, detect_git_remote_in_dir, duplicate_theme, export_theme,
-    import_themes_from_path, import_themes_from_str, normalize_theme_id, orchestrator_providers,
-    persist_blocks, rename_user_theme, resolve_active_provider, resolve_existing_dir,
-    save_as_new_theme, save_user_theme, suggested_github_links, ActiveCredentialPrompt, AgentKind,
-    AgentStateMachine, AgentStatus, AppConfig, AzureDevOpsConfig, BackgroundScope, BlockDensity,
-    BlockId, CommandBlock, DetectedAgent, DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode,
-    LinkDetector, LinkTarget, ManualEntry, ManualProfile, ModelChoice, OrbitStorage,
-    OrchestratorMode, ParsedPathLink, PasteConfirmMode, PersistedSession, PersistedState,
-    PersistedTab, PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus,
-    RemoteMessage, ResolvedTheme, Session, SessionId, SessionKind, SidePanelWidths, TaskTier,
-    TerminalCursorStyle, ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher,
-    VaultTreeKind, Workspace, WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE,
-    MIN_FONT_SIZE, STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
+    import_themes_from_path, import_themes_from_str, normalize_theme_id,
+    orchestrator_providers_with_custom, persist_blocks, rename_user_theme, resolve_active_provider,
+    resolve_existing_dir, save_as_new_theme, save_user_theme, suggested_github_links,
+    ActiveCredentialPrompt, AgentKind, AgentStateMachine, AgentStatus, AppConfig,
+    AzureDevOpsConfig, BackgroundScope, BlockDensity, BlockId, CommandBlock, DetectedAgent,
+    DisplayMode, GitRemoteInfo, HexColor, KeepAwakeMode, LinkDetector, LinkTarget, ManualEntry,
+    ManualProfile, ModelChoice, OrbitStorage, OrchestratorMode, OrchestratorProvider,
+    ParsedPathLink, PasteConfirmMode, PersistedSession, PersistedState, PersistedTab,
+    PersistedTabKind, PersistedWorkspace, ProjectLink, RemoteAgentStatus, RemoteMessage,
+    ResolvedTheme, Session, SessionId, SessionKind, SidePanelWidths, TaskTier, TerminalCursorStyle,
+    ThemeCatalog, ThemeExportFormat, ThemeSelection, ThemeWatcher, VaultTreeKind, Workspace,
+    WorkspaceId, WorkspaceLinkContext, DEFAULT_THEME_ID, MAX_FONT_SIZE, MIN_FONT_SIZE,
+    STATE_SCHEMA_VERSION, SUPPORTED_BACKGROUND_EXTENSIONS,
 };
 use orbit_host::SessionHost;
 use orbit_pty::{Osc133Event, PtyEvent, PtyWaker};
@@ -3482,7 +3483,8 @@ impl OrbitApp {
             }
             Message::OrchestratorProviderSelected(id) => {
                 self.orchestrator_menu_open = false;
-                let known = orchestrator_providers(&self.detected_agents)
+                let known = self
+                    .flow_providers()
                     .into_iter()
                     .any(|p| p.id == id && p.available);
                 if known && self.config.orchestrator_provider.as_deref() != Some(id.as_str()) {
@@ -11415,7 +11417,13 @@ impl OrbitApp {
             let kind = resolved.as_ref().map(|(k, _)| *k);
             let provider_pick = pick_list(
                 picks.clone(),
-                kind.map(|kind| ProviderPick { kind }),
+                kind.and_then(|kind| picks.iter().find(|p| p.kind == kind).cloned())
+                    .or_else(|| {
+                        kind.map(|kind| ProviderPick {
+                            kind,
+                            name: kind.display_name().to_string(),
+                        })
+                    }),
                 move |p| Message::OrchestratorProfileProvider(tier, p),
             )
             .text_size(12)
@@ -18853,7 +18861,7 @@ impl OrbitApp {
             .orchestrator_manual_profile
             .clone()
             .unwrap_or_else(|| {
-                let providers = orchestrator_providers(&self.detected_agents);
+                let providers = self.flow_providers();
                 let kind = resolve_active_provider(
                     &providers,
                     self.config.orchestrator_provider.as_deref(),
@@ -18866,7 +18874,7 @@ impl OrbitApp {
     /// Saved ADVISOR settings, or the defaults of the active provider.
     fn advisor_settings(&self) -> AdvisorSettings {
         self.config.orchestrator_advisor.clone().unwrap_or_else(|| {
-            let providers = orchestrator_providers(&self.detected_agents);
+            let providers = self.flow_providers();
             let kind =
                 resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
                     .map_or(AgentKind::Claude, |p| p.kind);
@@ -18878,11 +18886,34 @@ impl OrbitApp {
     fn manual_provider_picks(&self) -> Vec<ProviderPick> {
         let fake =
             std::env::var_os(crate::orchestrator_ui::FAKE_PLAN_ENV).is_some_and(|v| !v.is_empty());
-        orchestrator_providers(&self.detected_agents)
-            .into_iter()
-            .filter(|p| p.available || fake)
-            .map(|p| ProviderPick { kind: p.kind })
+        let providers = self.flow_providers();
+        let active = self.active_custom_provider(&providers);
+        providers
+            .iter()
+            .filter(|p| !p.custom)
+            .filter(|p| p.available || fake || active.is_some_and(|a| a.kind == p.kind))
+            .map(|p| ProviderPick {
+                kind: p.kind,
+                name: active
+                    .filter(|a| a.kind == p.kind)
+                    .map_or(&p.name, |a| &a.name)
+                    .clone(),
+            })
             .collect()
+    }
+
+    /// CLIs and custom agents that Flow can run, installed or not.
+    fn flow_providers(&self) -> Vec<OrchestratorProvider> {
+        orchestrator_providers_with_custom(&self.detected_agents, &self.custom_agent_paths)
+    }
+
+    /// The custom agent chosen in Flow, which does the work of the CLI it stands for.
+    fn active_custom_provider<'a>(
+        &self,
+        providers: &'a [OrchestratorProvider],
+    ) -> Option<&'a OrchestratorProvider> {
+        resolve_active_provider(providers, self.config.orchestrator_provider.as_deref())
+            .filter(|p| p.custom)
     }
 
     fn persist_config(&self) {
@@ -23740,10 +23771,13 @@ impl OrbitApp {
             session_env,
             auto,
         } = target;
-        let providers = orchestrator_providers(&self.detected_agents);
+        let providers = self.flow_providers();
         let active = match remote.and_then(|run| run.agent) {
             // The device named one: no other takes its place.
-            Some(kind) => match providers.iter().find(|p| p.kind == kind && p.available) {
+            Some(kind) => match providers
+                .iter()
+                .find(|p| p.kind == kind && p.available && !p.custom)
+            {
                 Some(provider) => Some(provider.clone()),
                 None => return false,
             },

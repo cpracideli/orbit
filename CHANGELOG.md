@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Custom agents in Flow**: agents registered in **Settings > Agents** now show in the provider picker of Flow and run the planner, the advisor and the steps with the program and arguments of their command. This covers agents marked as Claude Code and commands named after a known CLI, such as `codex-work`. For any other wrapper, set `protocol = "codex"` (or another CLI id) in its `[[custom_agents]]` entry of `config.toml`. A model written in the command wins over the one Flow picks, and Flow always sets the permissions itself.
+
 ### Changed
 
 - The **Notes** icon now shows in the left rail whenever an Obsidian vault is configured or linked to the active project, without having to pin it. Turning the Notes panel off still hides it.

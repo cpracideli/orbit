@@ -4353,6 +4353,7 @@ mod tests {
             id: "run-9".to_string(),
             task: "Tarefa".to_string(),
             provider: "agy".to_string(),
+            provider_name: None,
             started_at: "2026-12-11T10:00:00Z".to_string(),
             finished_at: Some("2026-12-11T10:05:00Z".to_string()),
             summary: Some("ok".to_string()),

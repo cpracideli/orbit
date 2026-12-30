@@ -370,7 +370,7 @@ impl OrbitApp {
         let fit = cockpit_fit(width);
         let tokens = self.active_tokens;
         let orch = &self.orchestrator;
-        let providers = orchestrator_providers(&self.detected_agents);
+        let providers = self.flow_providers();
         let active_provider =
             resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
                 .cloned();
@@ -810,9 +810,10 @@ impl OrbitApp {
                     button(
                         row![
                             icons::icon(icons::agent_icon(p.kind), 13.0, tokens.text_primary),
-                            text(p.name.clone())
+                            text(truncate_chars(&p.name, 24))
                                 .size(12)
                                 .font(tokens.font_medium())
+                                .wrapping(Wrapping::None)
                                 .color(if is_active {
                                     tokens.accent
                                 } else {
@@ -827,7 +828,7 @@ impl OrbitApp {
                     .on_press(Message::OrchestratorProviderSelected(p.id.clone())),
                 );
             }
-            extras = extras.push(list);
+            extras = extras.push(list.wrap());
         }
 
         if !orch.queued.is_empty() {
@@ -2186,7 +2187,7 @@ impl OrbitApp {
                         .size(15)
                         .font(tokens.font_semibold())
                         .color(tokens.text_primary),
-                    text(short_provider_name(kind))
+                    text(orch.short_name_of(kind))
                         .size(12)
                         .font(tokens.font_regular())
                         .color(tokens.text_muted),
@@ -2255,6 +2256,9 @@ impl OrbitApp {
                 self.manual_provider_picks(),
                 Some(ProviderPick {
                     kind: resolved_kind,
+                    name: cfg
+                        .map_or(resolved_kind.display_name(), |c| c.name_of(resolved_kind))
+                        .to_string(),
                 }),
                 move |p| Message::OrchestratorOverrideProvider(sid.clone(), p),
             )
@@ -2579,7 +2583,9 @@ impl OrbitApp {
             ),
             self.orchestrator_kv(
                 from_english("Agent"),
-                call.kind.display_name().to_string(),
+                orch.custom_provider_name(call.kind)
+                    .unwrap_or(call.kind.display_name())
+                    .to_string(),
                 false,
             ),
             self.orchestrator_kv(from_english("Model"), call.model.clone(), true),
@@ -2690,6 +2696,53 @@ mod tests {
             finished: false,
             metrics,
         }
+    }
+
+    #[test]
+    fn a_custom_agent_can_be_chosen_and_runs_the_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("claude-work");
+        std::fs::write(&program, "").unwrap();
+        let (mut app, _startup) =
+            OrbitApp::with_storage(OrbitStorage::new(dir.path().join("config")));
+        app.detected_agents = vec![orbit_core::DetectedAgent::new(
+            AgentKind::Claude,
+            Some("/usr/bin/claude".into()),
+        )];
+        let command = format!("'{}' --settings my.json", program.display());
+        app.config.custom_agents =
+            vec![orbit_core::custom_agents::validate_new("Work", &command, &[]).unwrap()];
+        app.refresh_custom_agents();
+
+        let _ = app.update(Message::OrchestratorProviderSelected("nope".into()));
+        assert_eq!(app.config.orchestrator_provider, None);
+        let _ = app.update(Message::OrchestratorProviderSelected("work".into()));
+        assert_eq!(app.config.orchestrator_provider.as_deref(), Some("work"));
+        // It is still the choice after a restart.
+        let saved = app.storage.load_config().orchestrator_provider;
+        assert_eq!(saved.as_deref(), Some("work"));
+
+        let providers = app.flow_providers();
+        let active = resolve_active_provider(&providers, saved.as_deref());
+        let cfg = RunnerConfig::resolve(active, dir.path().to_path_buf()).unwrap();
+        assert_eq!(cfg.kind, AgentKind::Claude);
+        assert_eq!(cfg.provider_name, "Work");
+        assert_eq!(cfg.program, program);
+        assert_eq!(cfg.base_args, ["--settings", "my.json"]);
+        // The manual table has one line per CLI, with the name of what runs it.
+        let names: Vec<String> = app
+            .manual_provider_picks()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(names, ["Work"]);
+
+        // Removed in the settings: back to the built-in one.
+        app.config.custom_agents.clear();
+        app.refresh_custom_agents();
+        let providers = app.flow_providers();
+        let active = resolve_active_provider(&providers, Some("work")).unwrap();
+        assert_eq!(active.id, "claude");
     }
 
     #[test]

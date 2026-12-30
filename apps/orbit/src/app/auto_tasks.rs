@@ -157,7 +157,7 @@ pub(super) fn split_provider<'a>(
 ) -> Option<&'a OrchestratorProvider> {
     providers
         .iter()
-        .find(|p| p.kind == auto.default.0 && p.available)
+        .find(|p| p.kind == auto.default.0 && p.available && !p.custom)
 }
 
 /// What the agent is told about the work done without it.

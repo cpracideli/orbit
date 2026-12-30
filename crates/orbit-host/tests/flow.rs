@@ -88,6 +88,7 @@ impl Lab {
             kind: AgentKind::Claude,
             provider_name: "Claude Code".into(),
             program: "unused".into(),
+            base_args: Vec::new(),
             cwd: self.repo.clone(),
             fake_plan: Some(path),
             fake_cmd: Some(script.into()),
