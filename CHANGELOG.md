@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Native companion core for plugins**: the state rules and the checked loaders for `sprite` atlases and `svg` companions. Nothing is drawn in Orbit yet. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
+- **`orbit plugin new <id> [folder]`**: creates a ready-to-validate Deno TypeScript plugin with no dependencies. See [docs/PLUGINS.md](docs/PLUGINS.md#creating-a-plugin).
+- **Clear message for a missing plugin runtime**: Orbit names the program to install (Deno, Node.js or Python 3) instead of the system error.
+
+### Changed
+
+- Deno plugins run with the update check and colors turned off, and an empty `PATH` is no longer passed to plugin processes.
 
 ## [0.123.0] - 2026-12-30
 

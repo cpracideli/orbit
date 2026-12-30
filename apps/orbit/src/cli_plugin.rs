@@ -1,9 +1,9 @@
-//! `orbit plugin` subcommand: lists, validates, installs, disables and removes plugins without
+//! `orbit plugin` subcommand: creates, lists, validates, installs, disables and removes plugins without
 //! opening a window and without running any plugin code.
 //!
 //! Installing always asks the person at the terminal; there is no flag that approves for them.
 //! Safe Mode (`--no-plugins` or `ORBIT_NO_PLUGINS=1`) stops `list` from reading the installed
-//! plugins and refuses `install`. `validate` only reads the folder it is given, and `disable`
+//! plugins and refuses `install`. `new` and `validate` only touch the folder they are given, and `disable`
 //! and `remove` keep working so that a bad plugin can always be turned off. `remove` keeps the
 //! data a plugin stored unless `--delete-data` is given.
 
@@ -13,11 +13,14 @@ use std::path::{Path, PathBuf};
 
 use orbit_plugins::safe_mode::{ENV_VAR, FLAG};
 use orbit_plugins::{
-    inspect, safe_mode, scan, storage, store, Capability, GrantStatus, Plugin, SafeModeReason,
+    inspect, safe_mode, scaffold, scan, storage, store, Capability, GrantStatus, Plugin,
+    SafeModeReason,
 };
 use semver::Version;
 
 const USAGE: &str = "Usage: orbit plugin [--no-plugins] <command>\n\
+     \n  new <id> [folder]\
+     \n                    create a new Deno plugin, by default in ./<last part of the id>\
      \n  list              show the installed plugins and whether they are approved\
      \n  validate <path>   check a plugin folder without installing it\
      \n  install <folder>  install a local folder after you approve its permissions\
@@ -73,6 +76,8 @@ fn command_args(args: &[String]) -> Option<Vec<&str>> {
 fn run(command: &[&str], context: &mut Context) -> Result<(), String> {
     match command {
         [] | ["-h" | "--help" | "help"] => say(context.out, USAGE),
+        ["new", id] => new(context, id, None),
+        ["new", id, folder] => new(context, id, Some(folder)),
         ["list"] => list(context),
         ["validate", path] => {
             let plugin = inspect(&absolute(path)?, &context.orbit).map_err(|e| clean(&e))?;
@@ -88,6 +93,21 @@ fn run(command: &[&str], context: &mut Context) -> Result<(), String> {
         ["remove", id, DELETE_DATA] | ["remove", DELETE_DATA, id] => remove(context, id, true),
         _ => Err(format!("invalid command\n{USAGE}")),
     }
+}
+
+fn new(context: &mut Context, id: &str, folder: Option<&str>) -> Result<(), String> {
+    let folder = match folder {
+        Some(folder) => folder,
+        None => scaffold::default_folder(id).map_err(|e| clean(&e))?,
+    };
+    let target = absolute(folder)?;
+    scaffold::create(&target, id, &context.orbit).map_err(|e| clean(&e))?;
+    let line = format!(
+        "Created {id} in {}.\nNext: orbit plugin validate {}",
+        clean(&target.display().to_string()),
+        clean(folder)
+    );
+    say(context.out, &line)
 }
 
 fn remove(context: &mut Context, id: &str, delete_data: bool) -> Result<(), String> {
@@ -323,6 +343,27 @@ mod tests {
         for other in [&["orbit"][..], &["orbit", "ask", "plugin"]] {
             assert_eq!(command_args(&args(other)), None);
         }
+    }
+
+    #[test]
+    fn a_new_plugin_is_valid_even_in_safe_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("hello");
+        let target = target.to_str().unwrap();
+        let safe = Some(SafeModeReason::Flag);
+        let (result, out) = call(dir.path(), &["new", ID, target], "", false, safe);
+        assert_eq!(result, Ok(()), "{out}");
+        let (result, out) = call(dir.path(), &["validate", target], "", false, None);
+        assert_eq!(result, Ok(()), "{out}");
+        assert!(out.contains("Process: deno main.ts"), "{out}");
+
+        for id in [ID, "Not an id", "../x"] {
+            let (result, _) = call(dir.path(), &["new", id, target], "", false, None);
+            assert!(result.is_err(), "{id}");
+        }
+        assert!(call(dir.path(), &["new", "../x"], "", false, None)
+            .0
+            .is_err());
     }
 
     #[test]
