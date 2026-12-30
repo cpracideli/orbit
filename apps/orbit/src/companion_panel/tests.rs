@@ -448,4 +448,35 @@ fn an_svg_is_drawn_when_loaded_and_a_broken_one_is_refused() {
     let (open, close) = (r#"<g opacity="0.9">"#.repeat(60), "</g>".repeat(60));
     assert!(load(&format!(r#"{open}<rect width="8" height="4"/>{close}"#)).is_ok());
     assert!(load("<g></b>").is_err());
+
+    // Single-SVG companions share one rasterized handle across all states.
+    assert!(pictures
+        .iter()
+        .all(|(_, handle)| handle.id() == pictures[0].1.id()));
+
+    // Subnormal dimensions that would produce non-finite scale are refused cleanly.
+    let tiny = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1e-38" height="1e-38"><rect width="1" height="1"/></svg>"#;
+    assert!(crate::mermaid::raster_square(tiny, SVG_RASTER).is_err());
+}
+
+#[test]
+fn leaving_the_window_cancels_press_without_clicking() {
+    let session = Uuid::new_v4();
+    let mut panel = Panel::default();
+    panel.hook(session, CompanionEvent::Stop);
+    panel.update(Msg::ToggleMode, AREA);
+
+    // Press and immediately leave the window without moving: must not focus or acknowledge.
+    panel.update(Msg::Pressed, AREA);
+    assert_eq!(panel.update(Msg::CancelDrag, AREA), None);
+    assert_eq!(panel.snapshot().state, CompanionState::Finished);
+    assert_eq!(panel.update(Msg::Released, AREA), None);
+
+    // Drag, then leave the window: keeps the dragged position and does not click.
+    panel.update(Msg::Pressed, AREA);
+    panel.update(Msg::Moved(Point::new(1100.0, 600.0)), AREA);
+    panel.update(Msg::Moved(Point::new(900.0, 400.0)), AREA);
+    assert_eq!(panel.update(Msg::CancelDrag, AREA), None);
+    assert_eq!(panel.snapshot().state, CompanionState::Finished);
+    assert_eq!(panel.origin(AREA), Point::new(856.0, 286.0));
 }

@@ -164,17 +164,29 @@ fn load_art(root: &Path, declared: &Declared) -> Result<Art, String> {
             let frames = crop_frames(&atlas)?;
             Ok(Art::Sprite { atlas, frames })
         }
-        CompanionAsset::Svg(set) => STATES
-            .iter()
-            .map(|&state| {
-                let document = set.document(state);
-                // Drawn here, once: an SVG widget would parse and draw it on the UI thread.
-                let pixels = crate::mermaid::raster_square(document, SVG_RASTER)?;
-                let handle = renderer_image::Handle::from_rgba(SVG_RASTER, SVG_RASTER, pixels);
-                Ok((state, handle))
-            })
-            .collect::<Result<_, String>>()
-            .map(Art::Svg),
+        CompanionAsset::Svg(set) => {
+            let mut cache: HashMap<&str, renderer_image::Handle> = HashMap::new();
+            STATES
+                .iter()
+                .map(|&state| {
+                    let document = set.document(state);
+                    let handle = match cache.get(document) {
+                        Some(handle) => handle.clone(),
+                        None => {
+                            // Drawn here, once per distinct SVG: an SVG widget would parse and
+                            // draw it on the UI thread.
+                            let pixels = crate::mermaid::raster_square(document, SVG_RASTER)?;
+                            let handle =
+                                renderer_image::Handle::from_rgba(SVG_RASTER, SVG_RASTER, pixels);
+                            cache.insert(document, handle.clone());
+                            handle
+                        }
+                    };
+                    Ok((state, handle))
+                })
+                .collect::<Result<_, String>>()
+                .map(Art::Svg)
+        }
     }
 }
 
@@ -297,6 +309,7 @@ pub enum Msg {
     Pressed,
     Moved(Point),
     Released,
+    CancelDrag,
     ToggleMode,
     Cycle,
     ToggleHidden,
@@ -455,6 +468,9 @@ impl Panel {
                     return self.click();
                 }
             }
+            Msg::CancelDrag => {
+                self.drag = None;
+            }
             Msg::ToggleMode => {
                 self.drag = None;
                 self.mode = match self.mode {
@@ -514,7 +530,7 @@ impl Panel {
             area = area
                 .on_move(Msg::Moved)
                 .on_release(Msg::Released)
-                .on_exit(Msg::Released);
+                .on_exit(Msg::CancelDrag);
             if self.mode == Mode::Floating {
                 area = area.interaction(mouse::Interaction::Grabbing);
             }

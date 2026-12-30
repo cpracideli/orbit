@@ -42,7 +42,9 @@ impl OrbitApp {
                 return Task::none();
             }
         }
-        let focused = self.active_session_id().filter(|_| self.window_focused);
+        let focused = self
+            .active_session_id()
+            .filter(|_| self.window_focused && !self.window_hidden);
         let looks = self
             .agent_trackers
             .iter()
@@ -104,8 +106,8 @@ impl OrbitApp {
         Rectangle {
             x: 0.0,
             y: TOPBAR_HEIGHT,
-            width: self.window_size.width,
-            height: self.window_size.height - TOPBAR_HEIGHT - STATUS_BAR_HEIGHT,
+            width: self.window_size.width.max(0.0),
+            height: (self.window_size.height - TOPBAR_HEIGHT - STATUS_BAR_HEIGHT).max(0.0),
         }
     }
 
@@ -334,5 +336,33 @@ mod tests {
         app.companion_denied(second);
         assert_eq!(state(&mut app), CompanionState::Thinking);
         assert!(!app.decide_ask(second, &Decision::Allow), "nobody listens");
+    }
+
+    #[test]
+    fn hidden_window_does_not_acknowledge_and_tiny_area_is_non_negative() {
+        let (mut app, session, _dir) = app();
+        load(&mut app);
+        app.window_size = iced::Size::new(0.0, 20.0);
+        let area = app.companion_area();
+        assert_eq!(area.width, 0.0);
+        assert_eq!(area.height, 0.0);
+
+        // Even while OS focus has not dropped yet, a hidden window must not acknowledge results.
+        app.window_focused = true;
+        app.window_hidden = true;
+        app.companion.hook(session, CompanionEvent::Stop);
+        assert_eq!(state(&mut app), CompanionState::Finished);
+        app.window_hidden = false;
+        // Focusing the tab once visible acknowledges it.
+        app.companion.observe(
+            [(
+                session,
+                crate::agent_look::AgentLook::Finished { seen: false },
+                orbit_core::WaitReason::Finished,
+            )]
+            .into_iter(),
+            Some(session),
+        );
+        assert_eq!(app.companion.snapshot().state, CompanionState::Idle);
     }
 }

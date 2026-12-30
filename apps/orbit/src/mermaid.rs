@@ -462,6 +462,15 @@ pub fn raster_square(svg: &str, side: u32) -> Result<Vec<u8>, String> {
     let (width, height) = (tree.size().width(), tree.size().height());
     let full = side as f32;
     let scale = (full / width).min(full / height);
+    if !(width.is_finite()
+        && height.is_finite()
+        && width > 0.0
+        && height > 0.0
+        && scale.is_finite()
+        && scale > 0.0)
+    {
+        return Err("invalid SVG size".to_string());
+    }
     let transform = tiny_skia::Transform::from_row(
         scale,
         0.0,
