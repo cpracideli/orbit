@@ -94,15 +94,17 @@ pub struct AutoResult {
     pub commits: Vec<String>,
     /// Files they changed.
     pub files: usize,
-    /// Tasks that had a worktree.
+    /// Finished tasks, whose worktrees may go once everything is in the project. Work left by a
+    /// failed one stays in its branch.
     pub steps: Vec<String>,
 }
 
 impl AutoResult {
     pub(crate) fn of(cwd: &Path, run_id: &str, base: &str, runs: &[SubtaskRun]) -> Option<Self> {
+        let finished = || runs.iter().filter(|r| r.state == SubtaskState::Done);
         let mut files = HashSet::new();
         let mut commits = Vec::new();
-        for run in runs.iter().filter(|r| r.state == SubtaskState::Done) {
+        for run in finished() {
             let Some(outcome) = &run.outcome else {
                 continue;
             };
@@ -117,7 +119,7 @@ impl AutoResult {
             base: base.to_string(),
             files: files.len(),
             commits,
-            steps: runs.iter().map(|r| r.id.clone()).collect(),
+            steps: finished().map(|r| r.id.clone()).collect(),
         })
     }
 
@@ -125,7 +127,8 @@ impl AutoResult {
     /// changed meanwhile. It enters the list of requests that can be undone, which `undo_dir`
     /// keeps, as one of `session`. Runs git and blocks.
     ///
-    /// Once everything is in the project, the worktrees and branches of the run are removed.
+    /// Once everything is in the project, the worktrees and branches of the finished
+    /// tasks are removed.
     pub fn bring(
         &self,
         undo_dir: &Path,

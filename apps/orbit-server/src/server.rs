@@ -1386,7 +1386,7 @@ impl RuntimeCore {
                 self.note_conversation(session, id);
                 None
             }
-            // Só o app divide pedidos; aqui ninguém fica com um.
+            // Only the app splits requests; nothing here keeps one.
             HookEvent::Taken { .. } => None,
             HookEvent::Prompt { session, .. } => {
                 self.trackers.get_mut(&session)?.on_prompt(now);

@@ -45,7 +45,7 @@ pub enum HookEvent {
         session: SessionId,
         text: String,
     },
-    /// O [`Gate`] ficou com este pedido, e o agente não o recebeu.
+    /// The [`Gate`] kept this request, and the agent did not get it.
     Taken {
         session: SessionId,
         text: String,
@@ -83,7 +83,7 @@ pub enum HookEvent {
 
 pub type OnEvent = Arc<dyn Fn(HookEvent) + Send + Sync>;
 
-/// Vê cada pedido antes do agente. `Some` fica com ele, e o texto diz por quê no terminal.
+/// Sees each request before the agent. `Some` keeps it, and the text says why in the terminal.
 pub type Gate = Arc<dyn Fn(SessionId, &str) -> Option<String> + Send + Sync>;
 
 /// Resultado de uma resposta.
@@ -127,7 +127,7 @@ impl HookServer {
         Self::start_with(on_event, None)
     }
 
-    /// Como [`HookServer::start`], com alguém que pode ficar com um pedido antes do agente.
+    /// Like [`HookServer::start`], with a gate that may keep a request from the agent.
     pub fn start_with(on_event: OnEvent, gate: Option<Gate>) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let shared = Arc::new(Shared {

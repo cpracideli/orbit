@@ -381,8 +381,8 @@ pub fn no_decision() -> Value {
     json!({})
 }
 
-/// Resposta que tira um pedido do Claude: o Orbit cuida dele. `reason` aparece no terminal e não
-/// entra na conversa.
+/// Answer that takes a request away from Claude: Orbit handles it. `reason` shows in the terminal
+/// and stays out of the conversation.
 pub fn prompt_taken(reason: &str) -> Value {
     json!({ "decision": "block", "reason": reason })
 }

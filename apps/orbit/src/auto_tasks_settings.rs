@@ -1,4 +1,4 @@
-//! Configurações > Orquestrador: split of the requests sent to agents and the model of each task.
+//! Settings > Orchestrator: split of the requests sent to agents and the model of each task.
 
 use iced::widget::{column, pick_list, toggler};
 use iced::{Element, Length};

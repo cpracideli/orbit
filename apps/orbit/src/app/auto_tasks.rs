@@ -1,10 +1,9 @@
-//! Pedidos grandes feitos a um agente, divididos em tasks.
+//! Large requests to an agent, split into tasks.
 //!
-//! O pedido que a pessoa manda a uma aba de agente passa antes por
-//! [`orbit_core::auto_tasks::assess`]. O que é de um passo só segue para o agente. O resto vira
-//! um Flow, que roda no mesmo motor do Orquestrador, e uma faixa no topo da aba mostra o plano,
-//! o modelo de cada etapa e o resultado. Se algo impede a divisão, o pedido volta inteiro para o
-//! agente.
+//! What the person sends to an agent tab goes first through [`orbit_core::auto_tasks::assess`].
+//! A single step goes on to the agent. The rest becomes a Flow, on the same engine as the
+//! Orchestrator, and a strip at the top of the tab shows the plan, the model of each step and the
+//! result. When something prevents the split, the request goes back to the agent whole.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -21,13 +20,13 @@ use crate::orchestrator_ui::{state_color, AutoStart};
 
 use super::*;
 
-/// Entre o Enter no terminal e o aviso do agente.
+/// Between Enter in the terminal and the notice from the agent.
 const TYPED_FOR: StdDuration = StdDuration::from_secs(3);
-/// O Claude devolve ao campo dele o pedido que não recebeu: tempo para esperar por isso.
+/// Claude puts a request it did not get back in its field: how long to wait for that.
 const RETURNS_FOR: StdDuration = StdDuration::from_secs(5);
-/// Tamanho do resultado que vai para o agente.
+/// Size of the result that goes to the agent.
 const TOLD_CHARS: usize = 6000;
-/// Altura das etapas e do resultado; o que passa disso aparece rolando.
+/// Height of the steps and of the result; anything past it scrolls.
 const ROWS_HEIGHT: f32 = 168.0;
 const ANSWER_HEIGHT: f32 = 140.0;
 
@@ -37,17 +36,17 @@ fn lock(typed: &Typed) -> MutexGuard<'_, HashMap<SessionId, Instant>> {
     typed.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Um pedido por aba.
+/// One request per tab.
 #[derive(Default)]
 pub(super) struct Splits {
     runs: HashMap<SessionId, Split>,
-    /// Abas em que a pessoa acabou de apertar Enter, para o aviso que vem a seguir.
+    /// Tabs where the person just pressed Enter, for the notice that comes next.
     typed: Typed,
-    /// Pedidos que ainda vão voltar ao campo do agente e precisam sair dali.
+    /// Requests still to come back to the field of the agent, which have to leave it.
     returning: HashMap<SessionId, (String, Instant)>,
 }
 
-/// O campo do agente, no fim da tela, está com o começo de `request`.
+/// The field of the agent, at the end of the screen, holds the start of `request`.
 fn holds_request(screen: &str, request: &str) -> bool {
     let start: String = request
         .lines()
@@ -68,7 +67,7 @@ fn holds_request(screen: &str, request: &str) -> bool {
 }
 
 impl Splits {
-    /// Fica com o pedido que a pessoa acabou de digitar, se ele merece ser dividido.
+    /// Keeps the request the person just typed, if it is worth splitting.
     pub(super) fn gate(&self) -> Gate {
         let typed = Arc::clone(&self.typed);
         Arc::new(move |session, text| {
@@ -83,17 +82,17 @@ impl Splits {
 
 struct Split {
     text: String,
-    /// Digitado no terminal do agente, e não no compositor.
+    /// Typed in the terminal of the agent, not in the composer.
     typed: bool,
-    /// `None` enquanto o Flow ainda não começou.
+    /// `None` until the Flow starts.
     run_id: Option<String>,
     folded: bool,
-    /// Vai inteiro para o agente assim que ele ficar livre.
+    /// Goes to the agent whole as soon as it is free.
     whole: bool,
     done: Option<Done>,
 }
 
-/// Uma etapa na tela.
+/// A step on the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Step {
     title: String,
@@ -120,7 +119,7 @@ impl Done {
             .any(|s| !matches!(s.state, SubtaskState::Done))
     }
 
-    /// Há mudanças que ainda não estão no projeto.
+    /// There are changes that are not in the project yet.
     fn waits(&self) -> bool {
         self.result.is_some() && !matches!(self.bring, Bring::Done(_))
     }
@@ -137,20 +136,20 @@ enum Bring {
 pub enum Msg {
     Fold(SessionId),
     Stop(SessionId),
-    /// Mandar o pedido inteiro ao agente.
+    /// Send the whole request to the agent.
     Whole(SessionId),
     OpenFlow,
     Dismiss(SessionId),
     Bring(SessionId),
-    /// `None`: a tarefa em segundo plano caiu.
+    /// `None`: the background task crashed.
     Brought(SessionId, String, Option<Result<Brought, String>>),
-    /// Contar o resultado ao agente.
+    /// Tell the agent the result.
     Tell(SessionId),
-    /// Um link do resultado.
+    /// A link in the result.
     Link(String),
 }
 
-/// O agente que recebeu o pedido, se dá para usá-lo fora da aba.
+/// The agent that got the request, if it can be used outside the tab.
 pub(super) fn split_provider<'a>(
     providers: &'a [OrchestratorProvider],
     auto: &AutoStart,
@@ -160,7 +159,7 @@ pub(super) fn split_provider<'a>(
         .find(|p| p.kind == auto.default.0 && p.available)
 }
 
-/// O que o agente fica sabendo do que foi feito sem ele.
+/// What the agent is told about the work done without it.
 fn told(request: &str, answer: &str, in_project: bool) -> String {
     let files = if in_project {
         tr("As mudanças já estão nos arquivos do projeto.")
@@ -183,7 +182,7 @@ fn model_name(model: &str) -> String {
 }
 
 impl OrbitApp {
-    /// O Orquestrador está livre e a aba é de um agente que ele sabe rodar.
+    /// The Orchestrator is free and the tab belongs to an agent it can run.
     fn can_split(&self, sid: SessionId) -> bool {
         let Some(session) = self.session_ref(sid) else {
             return false;
@@ -193,7 +192,7 @@ impl OrbitApp {
                 .iter()
                 .any(|a| a.kind == kind && a.is_available())
         };
-        // O resultado que espera na aba pode ser justamente o que o pedido novo continua.
+        // The result waiting in the tab may be just what the new request builds on.
         let busy = self
             .splits
             .runs
@@ -209,7 +208,7 @@ impl OrbitApp {
             && !self.flow_start_pending()
     }
 
-    /// O agente espera um pedido novo, e não uma resposta nem o fim do que está fazendo.
+    /// The agent waits for a new request, not for an answer nor for its own work to end.
     fn awaits_request(&self, sid: SessionId) -> bool {
         self.agent_trackers.get(&sid).is_some_and(|tracker| {
             matches!(
@@ -219,7 +218,7 @@ impl OrbitApp {
         }) && !self.agent_asks_choice(sid)
     }
 
-    /// O pedido escrito no compositor, se é para dividir. `None`: ele segue para o agente.
+    /// The request written in the composer, if it is to be split. `None`: it goes on to the agent.
     pub(super) fn split_from_composer(&mut self) -> Option<Task<Message>> {
         let sid = self.composer.open_session()?;
         if !self.can_split(sid) || !self.awaits_request(sid) {
@@ -235,7 +234,7 @@ impl OrbitApp {
         Some(self.send_message_to_agent(sid, text, semantic::Route::Paste))
     }
 
-    /// Enter no terminal do Claude: o pedido que ele avisar a seguir é da pessoa.
+    /// Enter in the terminal of Claude: the next request it reports comes from the person.
     pub(super) fn watch_typed_request(&self, sid: SessionId, bytes: &[u8]) {
         if !request_undo::is_enter(bytes)
             || self.session_ref(sid).and_then(|s| s.agent_kind) != Some(AgentKind::Claude)
@@ -247,7 +246,7 @@ impl OrbitApp {
         lock(&self.splits.typed).insert(sid, Instant::now());
     }
 
-    /// O pedido digitado que o agente não recebeu.
+    /// The typed request that the agent did not get.
     pub(super) fn split_taken(&mut self, sid: SessionId, text: String) {
         if let Some(tracker) = self.agent_trackers.get_mut(&sid) {
             tracker.on_user_input();
@@ -296,7 +295,7 @@ impl OrbitApp {
         true
     }
 
-    /// Uma rodada começou: se é a de um pedido dividido, ele passa a segui-la.
+    /// A run started: if it belongs to a split request, the request follows it from now on.
     pub(super) fn split_started(&mut self) {
         if !self.orchestrator.is_auto() {
             return;
@@ -308,7 +307,7 @@ impl OrbitApp {
         }
     }
 
-    /// O Flow não pôde começar depois de ler as notas.
+    /// The Flow could not start after the notes were read.
     pub(super) fn give_split_back(&mut self) {
         for split in self.splits.runs.values_mut() {
             if split.run_id.is_none() && split.done.is_none() {
@@ -317,7 +316,7 @@ impl OrbitApp {
         }
     }
 
-    /// Limpa o campo do agente do pedido que voltou para lá, senão ele se juntaria ao próximo.
+    /// Clears the request that came back to the field of the agent, or it would join the next one.
     fn clear_returned(&mut self) {
         let returned: Vec<SessionId> = self
             .splits
@@ -345,7 +344,7 @@ impl OrbitApp {
         }
     }
 
-    /// Para a rodada `run_id`, ou o começo dela.
+    /// Stops the run `run_id`, or its start.
     fn halt_split(&mut self, run_id: Option<&str>) {
         match run_id {
             None => self.cancel_split_start(),
@@ -357,7 +356,7 @@ impl OrbitApp {
         self.run_next_queued();
     }
 
-    /// O que foi pedido ao Orquestrador enquanto ele cuidava de um pedido dividido.
+    /// What was asked of the Orchestrator while it took care of a split request.
     fn run_next_queued(&mut self) {
         if self.orchestrator.is_active()
             || self.flow_start_pending()
@@ -369,7 +368,7 @@ impl OrbitApp {
         self.dispatch_orchestrator_run(next.text, None, next.target);
     }
 
-    /// Leva para cada pedido o que aconteceu com a rodada dele.
+    /// Brings to each request what happened to its run.
     pub(super) fn follow_splits(&mut self) {
         let pending = self.flow_start_pending();
         let live = self
@@ -387,7 +386,7 @@ impl OrbitApp {
         };
         let started = self.splits.runs[&sid].run_id.is_some();
         if started && live.is_some() && matches!(self.orchestrator.phase, Phase::Error(_)) {
-            // Um passo só, plano inválido ou planejador que falhou: o agente faz o pedido.
+            // A single step, an invalid plan or a failed planner: the agent does the request.
             self.orchestrator.drop_split();
             if let Some(split) = self.splits.runs.get_mut(&sid) {
                 split.whole = true;
@@ -423,7 +422,7 @@ impl OrbitApp {
         }
     }
 
-    /// Depois de cada mensagem: segue as rodadas e entrega os pedidos que voltaram.
+    /// After each message: follows the runs and delivers the requests that came back.
     pub(super) fn with_splits(&mut self, task: Task<Message>) -> Task<Message> {
         if !self.splits.returning.is_empty() {
             self.clear_returned();
@@ -453,14 +452,14 @@ impl OrbitApp {
 
     fn send_whole(&mut self, sid: SessionId) -> Task<Message> {
         match self.splits.runs.remove(&sid) {
-            // O contexto semântico não alcança o que é digitado no próprio agente.
+            // Semantic context does not reach what is typed in the agent itself.
             Some(split) if split.typed => self.submit_to_agent(sid, &split.text),
             Some(split) => self.send_message_to_agent(sid, split.text, semantic::Route::Paste),
             None => Task::none(),
         }
     }
 
-    /// As etapas da rodada na tela do Orquestrador.
+    /// The steps of the run on the Orchestrator screen.
     fn steps_now(&self) -> Vec<Step> {
         let now = Instant::now();
         self.orchestrator
@@ -575,7 +574,7 @@ impl OrbitApp {
         )
     }
 
-    /// A faixa com o plano no topo da aba.
+    /// The strip with the plan at the top of the tab.
     pub(super) fn view_split<'a>(&'a self, tab: &'a TerminalTab) -> Option<Element<'a, Message>> {
         let (panes, focused, _) = tab.terminal_parts()?;
         let sid = panes
@@ -709,7 +708,7 @@ impl Split {
         }
     }
 
-    /// O estado em poucas palavras e a cor do ponto.
+    /// The state in a few words and the color of the dot.
     fn headline(&self, steps: &[Step], tokens: &ThemeTokens) -> (String, Color) {
         let ended = steps
             .iter()
@@ -783,7 +782,7 @@ fn state_label(state: SubtaskState) -> &'static str {
     }
 }
 
-/// O resultado e o que fazer com ele.
+/// The result and what to do with it.
 fn view_done<'a>(sid: SessionId, done: &'a Done, tokens: ThemeTokens) -> Element<'a, Message> {
     let line = |content: String, color: Color| {
         text(content)

@@ -1054,6 +1054,32 @@ fn lines_the_person_changed_meanwhile_stay_and_so_do_the_branches() {
 }
 
 #[test]
+fn commits_of_a_failed_task_survive_bringing_the_others() {
+    let lab = Lab::new();
+    // Task 2 commits its work by itself and then fails, which leaves a clean worktree.
+    let script = r#"
+        case "$ORBIT_SUBTASK_ID" in
+          1) echo one > first.txt;;
+          2) echo partial > second.txt; git add second.txt
+             git -c user.name=a -c user.email=a@example.com commit -qm partial; exit 1;;
+        esac"#;
+    let raw = plan(&[("1", true, &[]), ("2", true, &[])]);
+    let mut flow = lab.start_with(&raw, script, auto);
+    settle(&mut flow);
+    assert_eq!(run_of(&flow, "2").state, SubtaskState::Failed);
+    let session = orbit_core::SessionId::new_v4();
+    let result = flow.auto_result().unwrap();
+    let brought = result
+        .bring(&lab.base.join("undo"), session, "Claude", "task")
+        .unwrap();
+    assert_eq!((brought.files, brought.left.len()), (1, 0));
+    let kept = format!("orbit/{}/2:second.txt", flow.run_id());
+    assert_eq!(lab.git(&["show", &kept]), "partial");
+    assert!(lab.worktree(&flow, "2").exists());
+    assert!(!lab.worktree(&flow, "1").exists());
+}
+
+#[test]
 fn a_single_step_is_not_run_as_tasks() {
     let lab = Lab::new();
     for raw in [plan(&[("1", true, &[])]), r#"{"subtasks":[]}"#.into()] {

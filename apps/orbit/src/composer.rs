@@ -337,8 +337,8 @@ impl ComposerState {
         }
     }
 
-    /// A mensagem como texto, para quem cuida dela no lugar do agente, se `wants` a quiser. Um
-    /// comando `!` e uma mensagem que leva a saída de um seguem o caminho normal.
+    /// The message as text, for whoever takes care of it instead of the agent, if `wants` it. A
+    /// `!` command and a message that carries the output of one take the normal path.
     pub fn take_message(
         &mut self,
         wants: impl FnOnce(SessionId, &str) -> bool,

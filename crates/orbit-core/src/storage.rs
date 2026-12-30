@@ -237,7 +237,7 @@ pub struct AppConfig {
     /// Executor, advisor and call limit of ADVISOR mode. `None` = defaults of the active provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_advisor: Option<AdvisorSettings>,
-    /// Requests split into tasks, and the model of each one (Configurações > Orquestrador).
+    /// Requests split into tasks, and the model of each one (Settings > Orchestrator).
     #[serde(default, skip_serializing_if = "AutoTasksSettings::is_default")]
     pub auto_tasks: AutoTasksSettings,
     /// User shortcut overrides: action ID (`git`, `new_tab`, ...) to chord (`Ctrl+Shift+H`).
