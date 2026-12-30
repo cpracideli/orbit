@@ -27,6 +27,7 @@ pub mod custom_agents;
 pub mod env_profiles;
 pub mod flow;
 pub mod git;
+pub mod git_clone;
 pub mod git_conflict;
 pub mod git_extras;
 pub mod git_files;
@@ -128,7 +129,10 @@ pub use notes::{
     split_wikilink_target_and_heading, vault_paths_equal, Backlink, NoteMeta, TagRenameOutcome,
     VaultIndex, VaultTreeKind, VaultTreeRow, WikiLink,
 };
-pub use orchestrator::{orchestrator_providers, resolve_active_provider, OrchestratorProvider};
+pub use orchestrator::{
+    orchestrator_providers, orchestrator_providers_with_custom, resolve_active_provider,
+    OrchestratorProvider,
+};
 pub use orchestrator_history::{
     history_dir, load_run, load_runs, prune_runs, relative_time, save_run, AdvisorCallRecord,
     AdvisorRunRecord, OrchestratorRunRecord, RunOutcome, SubtaskRecord,
@@ -138,9 +142,9 @@ pub use orchestrator_manual::{
 };
 pub use orchestrator_outcome::{node_prompt, FileStat, NodeOutcome, TestResult, Verdict};
 pub use orchestrator_plan::{
-    headless_command, model_for, parse_plan, planning_prompt, squad_planning_prompt,
-    with_codebase_map, with_vault_context, AgentRole, HeadlessAccess, ModelChoice, Plan, PlanError,
-    PlanSubtask, TaskTier,
+    headless_base_args, headless_command, model_for, parse_plan, pin_model, planning_prompt,
+    squad_planning_prompt, with_codebase_map, with_vault_context, AgentRole, HeadlessAccess,
+    ModelChoice, Plan, PlanError, PlanSubtask, TaskTier,
 };
 pub use orchestrator_run::{
     can_rerun, consolidate_results, dependency_commits, dependency_levels, dependency_outcomes,
