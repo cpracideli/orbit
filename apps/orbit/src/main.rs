@@ -100,6 +100,7 @@ mod theme_compare;
 mod theme_editor;
 mod title_settle;
 mod trace_flow;
+mod tree_drag;
 mod ui;
 mod undo_panel;
 mod update_check;
