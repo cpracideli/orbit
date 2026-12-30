@@ -282,7 +282,7 @@ impl OrbitApp {
         for item in self.plugin_status.iter().take(shown) {
             // The icon tells a plugin's text apart from Orbit's own.
             let content = row![
-                icons::icon(Icon::Command, 11.0, tokens.text_muted),
+                icons::icon(Icon::Blocks, 11.0, tokens.text_muted),
                 self.strip_text(item.text.clone(), tokens.text_muted)
             ]
             .spacing(5)
@@ -307,8 +307,15 @@ impl OrbitApp {
             ));
         }
         let hidden = self.plugin_status.len() - shown;
-        if hidden > 0 && room >= MORE_WIDTH {
-            items = items.push(self.strip_text(format!("+{hidden}"), tokens.text_muted));
+        let needed = if shown == 0 { 76.0 } else { MORE_WIDTH };
+        if hidden > 0 && room >= needed {
+            // With no item drawn, a bare number would not say what it counts.
+            let label = if shown == 0 {
+                format!("Plugins +{hidden}")
+            } else {
+                format!("+{hidden}")
+            };
+            items = items.push(self.strip_text(label, tokens.text_muted));
         }
         items.into()
     }
