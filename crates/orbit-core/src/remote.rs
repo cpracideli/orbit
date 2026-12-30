@@ -4363,6 +4363,7 @@ mod tests {
             ],
             stopped: false,
             advisor: None,
+            convergence: None,
         };
         let run = RemoteOrchestratorRun::from(&rec);
         assert_eq!(run.status, "ok");
