@@ -58,9 +58,14 @@ Tasks that change code run in a worktree that starts from your files as they wer
 
 A strip at the top of the agent tab shows the plan: each task, its state, the agent and model that run it and the time. You can fold it, stop it, open it in Flow or, before the tasks start, send the request straight to the agent. Only one Flow runs at a time, so while one is running new requests go to the agents as usual.
 
-At the end, the strip shows the answer of the closing task and:
+At the end, the strip shows the answer of the closing task.
+
+If the project had no uncommitted changes when you sent the request and every task ended well, the work is already committed in the branch you were on, [as in any Flow](WORKTREES.md#where-the-work-of-a-flow-goes). To go back, use `git revert` or `git reset`.
+
+Otherwise the changes wait for you, because the tasks started from files you had not committed, and committing those is up to you. The strip then offers:
 
 - **Bring N files into the project** puts the changes in your files, without a commit. Files you changed in other lines get both changes, and files you changed in the same lines stay as you left them, with a warning. To go back, use [Undo a request](UNDO.md). Until you press it, nothing in your project changes.
-- **Tell the agent** sends the request and the result to the agent of the tab, so that the conversation can go on from there. That is one more message to it.
+
+In both cases, **Tell the agent** sends the request and the result to the agent of the tab, so that the conversation can go on from there. That is one more message to it.
 
 Closing the strip or Orbit before bringing the changes does not delete them: they stay in the `orbit/` branches of the run, listed in the Flow history. While a tab has changes to bring, its next requests go straight to the agent.
