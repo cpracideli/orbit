@@ -49,7 +49,7 @@ pub enum Kind {
     Note,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     /// Put `item` in `folder`, which can take it.
     Drop {

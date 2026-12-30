@@ -338,7 +338,10 @@ impl NotesPanel {
 
     /// Open a note, with the cursor in a line of its file when there is one.
     pub fn open_note_at_line(&mut self, path: PathBuf, line: Option<usize>) -> Result<(), String> {
+        // A file the explorer just made is not in the list yet.
+        let known = self.index.note_by_path(&path).is_some();
         self.open_note(path, None)?;
+        self.index_stale |= !known;
         if let (Some(line), Some(note)) = (line, self.note.as_mut()) {
             let text = note.buffer.text();
             let ends = text.match_indices('\n').map(|(at, _)| at + 1);
@@ -767,6 +770,9 @@ impl NotesPanel {
         let Some(TagRenamePreview::Ready { from, to, .. }) = self.tag_rename_preview() else {
             return Err(tr("Nada para renomear").to_string());
         };
+        if self.is_fixing_links() {
+            return Err(tr("Espere os links da mudança anterior ficarem prontos").to_string());
+        }
         let affected = notes_with_tag(&self.index, &from, self.selected_vault);
         let active_affected = self
             .active_note_path()
