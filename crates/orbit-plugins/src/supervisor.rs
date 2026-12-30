@@ -15,7 +15,7 @@ use semver::Version;
 
 use crate::grants::{GrantStatus, GrantStore};
 use crate::manifest::Capability;
-use crate::process::{clean_env, Env, Incoming, Log, Running, QUEUE};
+use crate::process::{clean_env, missing_runtime, Env, Incoming, Log, Running, QUEUE};
 use crate::rpc::{Id, Message, MAX_MESSAGE_BYTES};
 use crate::safe_mode::SafeModeReason;
 use crate::scan::{reload, Plugin};
@@ -159,8 +159,12 @@ impl Supervisor {
         }
         let manifest = &current.manifest;
         let process = manifest.process.as_ref().ok_or(StartError::NoProcess)?;
-        let running = Running::start(&current.dir, manifest, process, &self.env)
-            .map_err(|e| StartError::Spawn(e.to_string()))?;
+        let running = Running::start(&current.dir, manifest, process, &self.env).map_err(|e| {
+            StartError::Spawn(match e.kind() {
+                std::io::ErrorKind::NotFound => missing_runtime(process),
+                _ => e.to_string(),
+            })
+        })?;
         let slot = self.slots.entry(manifest.id.clone()).or_default();
         slot.log = running.log.clone();
         slot.active = Some(Active {
@@ -397,19 +401,19 @@ for line in sys.stdin:
         report.plugins.into_iter().next().unwrap()
     }
 
-    /// An approved Python plugin with this `main.py`.
-    fn fixture(code: &str) -> Fixture {
+    /// An approved plugin using `runtime` and `entry`.
+    fn runtime_fixture(runtime: &str, entry: &str, code: &str) -> Fixture {
         let config = tempfile::tempdir().unwrap();
         let dir = config.path().join("plugins").join(ID).join("1.0.0");
         fs::create_dir_all(&dir).unwrap();
         let manifest = json!({
             "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
             "engines": { "orbit": "*", "pluginApi": "1" },
-            "process": { "runtime": "python", "entry": "main.py" },
+            "process": { "runtime": runtime, "entry": entry },
             "capabilities": ["process:unsandboxed"],
         });
         fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
-        fs::write(dir.join("main.py"), code).unwrap();
+        fs::write(dir.join(entry), code).unwrap();
         let plugin = scan_one(config.path());
         let mut grants = GrantStore::default();
         grants.approve(&plugin);
@@ -420,6 +424,11 @@ for line in sys.stdin:
             supervisor: Supervisor::new(ORBIT, None),
             events: VecDeque::new(),
         }
+    }
+
+    /// An approved Python plugin with this `main.py`.
+    fn fixture(code: &str) -> Fixture {
+        runtime_fixture("python", "main.py", code)
     }
 
     impl Fixture {
@@ -512,6 +521,221 @@ sys.stdin.read()
         assert!(env.get("PATH").is_some());
         assert!(!env.to_string().contains("secret"));
         assert!(!env.as_object().unwrap().keys().any(|k| k.contains("ORBIT")));
+    }
+
+    /// An approved copy of the Deno plugin that `orbit plugin new` writes.
+    fn deno_fixture() -> Fixture {
+        let config = tempfile::tempdir().unwrap();
+        let dir = config.path().join("plugins").join(ID).join("0.1.0");
+        crate::scaffold::create(&dir, ID, &ORBIT).unwrap();
+        let plugin = scan_one(config.path());
+        let mut grants = GrantStore::default();
+        grants.approve(&plugin);
+        Fixture {
+            config,
+            plugin,
+            grants,
+            supervisor: Supervisor::new(ORBIT, None),
+            events: VecDeque::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn call(f: &mut Fixture, id: i64, method: &str, params: Value) -> Result<Value, Value> {
+        let request = Message::Request {
+            id: Id::Number(id),
+            method: method.into(),
+            params: Some(params),
+        };
+        f.supervisor.send(ID, &request).unwrap();
+        match f.next() {
+            EventKind::Message(Message::Response { result, .. }) => {
+                result.map_err(|e| json!(e.code))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A `deno` that reports how it was started and then answers requests.
+    #[cfg(unix)]
+    #[test]
+    fn deno_is_started_with_its_flags_and_a_clean_environment() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        const SHIM: &str = "#!/usr/bin/env python3
+import json, os, sys
+def out(m):
+    print(json.dumps(dict(m, jsonrpc='2.0')), flush=True)
+out({'method': 'started', 'params': {'args': sys.argv[1:], 'env': dict(os.environ)}})
+for line in sys.stdin:
+    m = json.loads(line)
+    out({'id': m['id'], 'result': m['method']})
+";
+        let bin = tempfile::tempdir().unwrap();
+        let shim = bin.path().join("deno");
+        fs::write(&shim, SHIM).unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut f = deno_fixture();
+        let parent = std::env::var_os("PATH").unwrap_or_default();
+        let folders =
+            std::iter::once(bin.path().to_path_buf()).chain(std::env::split_paths(&parent));
+        f.supervisor.env = clean_env([
+            ("PATH".into(), std::env::join_paths(folders).unwrap()),
+            ("ORBIT_HOOK_TOKEN".into(), "secret".into()),
+            ("ANTHROPIC_API_KEY".into(), "secret".into()),
+        ]);
+        // A fork elsewhere in the test binary can keep the new file busy.
+        let mut started = f.start();
+        for _ in 0..50 {
+            if !matches!(&started, Err(StartError::Spawn(e)) if e.contains("busy")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            started = f.start();
+        }
+        started.unwrap();
+
+        let report = f.params();
+        let args: Vec<_> = report["args"].as_array().unwrap().clone();
+        let flags = [
+            "run",
+            "--no-prompt",
+            "--no-remote",
+            "--no-npm",
+            "--no-config",
+            "--no-lock",
+        ];
+        assert_eq!(args[..args.len() - 1], flags.map(Value::from));
+        let entry = args.last().unwrap().as_str().unwrap();
+        assert!(Path::new(entry).is_absolute() && entry.ends_with("main.ts"));
+        let env = report["env"].as_object().unwrap();
+        assert_eq!(env["DENO_NO_UPDATE_CHECK"], "1");
+        assert_eq!(env["NO_COLOR"], "1");
+        assert!(!env.contains_key("ORBIT_HOOK_TOKEN"));
+        assert!(!env.contains_key("ANTHROPIC_API_KEY"));
+
+        for (id, method) in [(1, "command.run"), (2, "hook.run")] {
+            assert_eq!(call(&mut f, id, method, json!({})), Ok(json!(method)));
+        }
+    }
+
+    /// Runs the scaffolded `main.ts`, only where Deno is installed.
+    #[cfg(unix)]
+    #[test]
+    fn the_scaffold_answers_with_a_real_deno() {
+        let found = std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("deno").is_file()));
+        if !found {
+            return;
+        }
+        let mut f = deno_fixture();
+        f.start().unwrap();
+        let hello = json!({ "command": "hello" });
+        assert_eq!(
+            call(&mut f, 1, "command.run", hello),
+            Ok(json!({ "message": "Hello from your plugin!" }))
+        );
+        let other = json!({ "command": "nope" });
+        assert_eq!(call(&mut f, 2, "command.run", other), Err(json!(-32601)));
+        assert_eq!(
+            call(&mut f, 3, "nope", json!({})),
+            Err(json!(-32601)),
+            "{}",
+            f.supervisor.log(ID)
+        );
+    }
+
+    #[cfg(windows)]
+    fn program_on_path(name: &str) -> bool {
+        let exts: Vec<String> = std::env::var_os("PATHEXT")
+            .map(|v| {
+                v.to_string_lossy()
+                    .split(';')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![".EXE".into(), ".CMD".into(), ".BAT".into()]);
+        std::env::var_os("PATH").is_some_and(|p| {
+            std::env::split_paths(&p).any(|dir| {
+                dir.join(name).is_file()
+                    || exts
+                        .iter()
+                        .any(|ext| dir.join(format!("{name}{ext}")).is_file())
+            })
+        })
+    }
+
+    #[test]
+    fn a_missing_runtime_is_explained_and_is_not_a_crash() {
+        let empty = tempfile::tempdir().unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let cases = [
+            (
+                "deno",
+                deno_fixture(),
+                "deno is not installed or not in PATH (install Deno to run this plugin)"
+                    .to_string(),
+            ),
+            (
+                "node",
+                runtime_fixture("node", "main.js", ""),
+                "node is not installed or not in PATH (install Node.js to run this plugin)"
+                    .to_string(),
+            ),
+            (
+                python,
+                runtime_fixture("python", "main.py", ""),
+                format!(
+                    "{python} is not installed or not in PATH (install Python 3 to run this plugin)"
+                ),
+            ),
+        ];
+        for (program, mut f, expected) in cases {
+            // On Windows, `std::process::Command` resolves bare program names
+            // against the parent process's PATH, ignoring the child's PATH.
+            #[cfg(windows)]
+            if program_on_path(program) {
+                continue;
+            }
+            let _ = program;
+            f.supervisor.env = vec![("PATH".into(), empty.path().into())];
+            for _ in 0..=MAX_CRASHES {
+                assert_eq!(f.start(), Err(StartError::Spawn(expected.clone())));
+            }
+            assert!(!f.supervisor.is_disabled(ID));
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut f = runtime_fixture(
+                "native",
+                "main.sh",
+                "#!/nonexistent-orbit-test-interpreter\n",
+            );
+            fs::set_permissions(
+                f.plugin.dir.join("main.sh"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let expected =
+                "the entry executable \"main.sh\", or the interpreter it names, was not found"
+                    .to_string();
+            for _ in 0..=MAX_CRASHES {
+                let mut result = f.start();
+                for _ in 0..50 {
+                    if !matches!(&result, Err(StartError::Spawn(e)) if e.contains("busy")) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                    result = f.start();
+                }
+                assert_eq!(result, Err(StartError::Spawn(expected.clone())));
+            }
+            assert!(!f.supervisor.is_disabled(ID));
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! - [`grants`]: what the user approved, bound to the exact plugin content.
 //! - [`hooks`]: the AI hook contract and the pipeline that runs it.
 //! - [`safe_mode`]: whether plugins may be looked at at all.
+//! - [`scaffold`]: the files of a new plugin.
 //! - [`scan`]: discovery under `<config>/plugins/<id>/<version>/`.
 //! - [`store`]: installing, disabling and removing plugins.
 //! - [`storage`]: the JSON data a plugin may keep.
@@ -21,6 +22,7 @@ pub mod manifest;
 mod process;
 pub mod rpc;
 pub mod safe_mode;
+pub mod scaffold;
 pub mod scan;
 pub mod storage;
 pub mod store;

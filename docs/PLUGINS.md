@@ -31,6 +31,49 @@ Key rules:
 - `process.runtime`: `deno`, `node`, `python`, or `native` (`wasm` is reserved). `node`, `python`, and `native` run unsandboxed as the current user and require the `process:unsandboxed` capability. `deno` runs with `--no-prompt --no-remote --no-npm --no-config --no-lock` plus `--allow-net=<hosts>` only when `net:allowlist` and `net.allow` are granted.
 - `contributes.commands`: requires the `commands` capability. Each command `id` uses ASCII letters, digits, `.`, `-`, or `_` (max 64 bytes) and must be unique within the plugin.
 
+## Creating a plugin
+
+```bash
+orbit plugin new dev.example.hello            # creates ./hello
+orbit plugin new dev.example.hello ./my-dir   # or a folder you choose
+orbit plugin validate ./hello
+orbit plugin install ./hello
+```
+
+`new` writes a `plugin.json`, a `main.ts` and a `README.md`: a Deno plugin with one command and no dependencies. The folder must not exist or be an empty folder; nothing is overwritten and a symbolic link is refused. The manifest asks for the Orbit version that created it or a newer one. It works in Safe Mode.
+
+## Deno runtime
+
+Install [Deno](https://deno.com) yourself and keep `deno` in the `PATH` Orbit starts with. Without it the plugin does not start, Orbit says `deno is not installed or not in PATH (install Deno to run this plugin)`, and this does not count as a crash.
+
+Orbit runs `deno run --no-prompt --no-remote --no-npm --no-config --no-lock <entry>`, with an absolute entry path, and sets `DENO_NO_UPDATE_CHECK=1` and `NO_COLOR=1`.
+
+- A permission that was not granted is refused without asking. Files, environment, subprocesses, FFI and system information are never granted.
+- `--allow-net=<hosts>` is added only with `net:allowlist` and `net.allow`.
+- Remote and npm modules are refused, because the approved hash does not cover them. `deno.json` and lock files are ignored.
+- `fs:workspace_read` is not turned into `--allow-read`: the Deno flag cannot keep secret files out or stop a symbolic link from leaving the folder. The capability is reserved for a host API of Orbit, which does not exist yet.
+- Deno needs no permission to load the code it imports statically, and that includes local files outside the plugin folder, which the approved hash does not cover. Keep every module inside the folder.
+
+A minimal `main.ts`, with no imports:
+
+```ts
+const decoder = new TextDecoder();
+let buffer = "";
+for await (const chunk of Deno.stdin.readable) {
+  buffer += decoder.decode(chunk, { stream: true });
+  const lines = buffer.split("\n");
+  buffer = lines.pop()!;
+  for (const line of lines) {
+    const { id, method } = JSON.parse(line);
+    if (id === undefined) continue;
+    const reply = method === "command.run"
+      ? { result: { ok: true } }
+      : { error: { code: -32601, message: "method not found" } };
+    console.log(JSON.stringify({ jsonrpc: "2.0", id, ...reply }));
+  }
+}
+```
+
 ## Installing and managing plugins
 
 Use `orbit plugin` from a terminal:
