@@ -17,7 +17,7 @@ use iced::widget::{
     button, column, container, horizontal_rule, horizontal_space, row, text, text_input, Column,
     Row,
 };
-use iced::{event, Alignment, Element, Event, Length, Task};
+use iced::{event, Alignment, Element, Event, Length, Padding, Task};
 use orbit_core::git_clone::{
     self, CloneError, CloneRequest, CloneSource, Failure, Host, Place, Progress, SourceError,
 };
@@ -432,6 +432,10 @@ impl ClonePanel {
                 let load = self.load(false);
                 return none(Task::batch([load, self.focus_step()]));
             }
+            // A `Tab` pressed while the step was changing.
+            Msg::NextProvider if self.step != Step::Repo => {
+                return none(iced::widget::focus_next());
+            }
             Msg::NextProvider => {
                 let next = match self.provider {
                     Provider::GitHub => Provider::Azure,
@@ -564,9 +568,11 @@ impl ClonePanel {
         let source = match chosen {
             Some(source) => source,
             None => {
+                // Words that found nothing are not a wrong address: the list already says so.
+                let looks_like_address = self.query.contains(['/', ':', '@']);
                 let error = CloneSource::parse(&self.query).err();
                 self.problem = error
-                    .filter(|e| *e != SourceError::Empty)
+                    .filter(|e| looks_like_address && *e != SourceError::Empty)
                     .map(|e| Problem::Text(e.to_string()));
                 return Task::none();
             }
@@ -798,7 +804,12 @@ impl ClonePanel {
             .spacing(space::SM)
             .align_y(Alignment::Center),
         )
-        .padding([4, 10])
+        .padding(Padding {
+            top: space::XS,
+            right: 10.0,
+            bottom: space::SM,
+            left: 10.0,
+        })
         .into()
     }
 
@@ -1441,6 +1452,10 @@ mod tests {
         type_in(&mut p, "acme/loja");
         assert_eq!(names(&p), ["github.com/acme/loja"]);
         type_in(&mut p, "nada disso");
+        assert!(names(&p).is_empty());
+        let _ = p.update(Msg::Accept);
+        assert_eq!(p.problem, None);
+        type_in(&mut p, "ftp://acme.com/loja");
         assert!(names(&p).is_empty());
         let _ = p.update(Msg::Accept);
         assert!(matches!(p.problem, Some(Problem::Text(_))));
