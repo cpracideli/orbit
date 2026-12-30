@@ -82,6 +82,11 @@ pub enum ProjectEdit {
     SetAzureDevOps(AzureDevOpsConfig),
     AddVaultLink(VaultLink),
     RemoveVaultLink(VaultLink),
+    /// The item of a link has another path in its vault.
+    RepointVaultLink {
+        from: VaultLink,
+        to: VaultLink,
+    },
 }
 
 /// The nearest ancestor of `folder` with `.git`, else `folder` itself.
@@ -424,6 +429,17 @@ fn apply_edit(doc: &mut DocumentMut, edit: &ProjectEdit) -> Result<(), String> {
                 entry["path"] = value(path);
             }
             list.push(entry);
+        }
+        ProjectEdit::RepointVaultLink { from, to } => {
+            let list = table_list(doc, "vault_links")?;
+            let is = |t: &Table, link: &VaultLink| vault_link_of(t).ok().as_ref() == Some(link);
+            if list.iter().any(|t| is(t, to)) {
+                remove_where(list, |t| is(t, from));
+            } else if let (Some(entry), Some(path)) =
+                (list.iter_mut().find(|t| is(t, from)), to.path())
+            {
+                entry["path"] = value(path);
+            }
         }
         ProjectEdit::RemoveVaultLink(link) => {
             let list = table_list(doc, "vault_links")?;

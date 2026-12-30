@@ -96,7 +96,7 @@ locked by another program, CRLF and long paths):
 
 ```bash
 cargo test --package orbit-pty
-cargo test --package orbit-core -- request_undo agent_race agent_library git_clone
+cargo test --package orbit-core -- request_undo agent_race agent_library git_clone vault_move
 ```
 
 If a check cannot run on your machine (for example, a missing system library

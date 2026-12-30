@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::notes::vault_paths_equal;
+use crate::vault_move::VaultMove;
 
 /// Longest vault-relative path accepted in a link.
 pub const MAX_VAULT_PATH_LEN: usize = 512;
@@ -168,6 +169,21 @@ impl VaultLink {
             VaultTarget::Vault => None,
             VaultTarget::Folder(p) | VaultTarget::File(p) => Some(p.as_str()),
         }
+    }
+
+    /// The same item after a move in its vault. `None` when the link stays right as it is.
+    pub fn after_move(&self, change: &VaultMove) -> Option<Self> {
+        if VaultName::of(&change.vault).as_ref() != Some(&self.vault) {
+            return None;
+        }
+        let path = VaultRelPath::new(&change.moved(self.path()?)?).ok()?;
+        Some(Self {
+            vault: self.vault.clone(),
+            target: match self.target {
+                VaultTarget::File(_) => VaultTarget::File(path),
+                _ => VaultTarget::Folder(path),
+            },
+        })
     }
 
     /// Whether everything `other` gives is already given by `self`.
