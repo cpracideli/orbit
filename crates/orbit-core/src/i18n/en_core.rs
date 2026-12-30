@@ -287,4 +287,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("HEAD destacado em {commit}", "Detached HEAD at {commit}"),
     ("HEAD destacado", "Detached HEAD"),
     ("Revisar e juntar o resultado", "Review and join the result"),
+    ("{err}. Suas alterações estão no stash: aplique-o quando terminar.", "{err}. Your changes are in the stash: apply it when you finish."),
+    ("Feito, mas as alterações guardadas conflitam com o que chegou. Elas continuam no stash; resolva os arquivos em Alterações locais.", "Done, but the stashed changes conflict with what came in. They are still in the stash; resolve the files in Local changes."),
 ];
