@@ -1,0 +1,372 @@
+//! Changes to the installed plugins: install, disable and remove.
+//!
+//! Plugins live in `<config>/plugins/<id>/<version>/` and approvals in
+//! `<config>/plugin-grants.json`. Nothing here runs plugin code. Links are never
+//! followed out of the configuration folder. Nothing asks the user: the caller
+//! must show the plugin and get an explicit approval before [`install`].
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use semver::Version;
+
+use crate::grants::GrantStore;
+use crate::manifest::is_valid_id;
+use crate::scan::{inspect, list_files, Plugin};
+
+/// File name of the approvals inside the configuration folder.
+pub const GRANTS_FILE: &str = "plugin-grants.json";
+const PLUGINS_DIR: &str = "plugins";
+/// Copies are prepared here, where [`crate::scan()`] never looks.
+const STAGING_DIR: &str = "plugin-staging";
+
+/// Reads the approvals. A damaged file is an error, so it is never overwritten.
+pub fn load_grants(config_dir: &Path) -> Result<GrantStore, String> {
+    require_absolute(config_dir)?;
+    let path = config_dir.join(GRANTS_FILE);
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(GrantStore::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Replaces the approvals file, readable only by the user on Unix.
+fn save_grants(config_dir: &Path, grants: &GrantStore) -> Result<(), String> {
+    let path = config_dir.join(GRANTS_FILE);
+    let temporary = config_dir.join(format!("{GRANTS_FILE}.{}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(grants).map_err(|e| e.to_string())?;
+    let write = || -> io::Result<()> {
+        // A leftover or a link with this name is removed, never written through.
+        let _ = fs::remove_file(&temporary);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &path)
+    };
+    write().map_err(|e| {
+        let _ = fs::remove_file(&temporary);
+        format!("{}: {e}", path.display())
+    })
+}
+
+fn require_absolute(config_dir: &Path) -> Result<(), String> {
+    if config_dir.is_absolute() {
+        Ok(())
+    } else {
+        Err("the configuration folder must be an absolute path".into())
+    }
+}
+
+/// Whether `path` is a real folder. A link or a file is an error.
+fn real_dir(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(format!("{} is not a real folder", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn ensure_dir(path: &Path) -> Result<(), String> {
+    if !real_dir(path)? {
+        fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Installs the folder `source` and records the user's approval of it.
+///
+/// `approved` is what [`inspect`] returned for `source` and the user accepted.
+/// The installed copy must have the same content, so files changed after the
+/// approval are refused. An installed version is never overwritten.
+pub fn install(
+    config_dir: &Path,
+    source: &Path,
+    approved: &Plugin,
+    orbit: &Version,
+) -> Result<PathBuf, String> {
+    // Read first: a damaged approvals file stops before anything is copied.
+    let mut grants = load_grants(config_dir)?;
+    let manifest = &approved.manifest;
+    let plugins = config_dir.join(PLUGINS_DIR);
+    let id_dir = plugins.join(&manifest.id);
+    let target = id_dir.join(&manifest.version);
+    // Also refuses a linked source, or one that changed since the approval.
+    if inspect(source, orbit)?.sha256 != approved.sha256 {
+        return Err("the plugin files changed after the approval".into());
+    }
+    ensure_dir(config_dir)?;
+    ensure_dir(&plugins)?;
+    ensure_dir(&id_dir)?;
+    if real_dir(&target)? {
+        if inspect(&target, orbit)?.sha256 != approved.sha256 {
+            return Err(format!(
+                "{} {} is already installed with different files; remove it first",
+                manifest.id, manifest.version
+            ));
+        }
+    } else {
+        let staging = config_dir.join(STAGING_DIR);
+        ensure_dir(&staging)?;
+        let copy = staging.join(std::process::id().to_string());
+        if real_dir(&copy)? {
+            fs::remove_dir_all(&copy).map_err(|e| e.to_string())?;
+        }
+        let result = copy_verified(source, &copy, approved, orbit)
+            .and_then(|()| fs::rename(&copy, &target).map_err(|e| e.to_string()));
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&copy);
+        }
+        let _ = fs::remove_dir(&staging);
+        result?;
+    }
+    let mut installed = approved.clone();
+    installed.dir = target.clone();
+    grants.approve(&installed);
+    save_grants(config_dir, &grants)?;
+    Ok(target)
+}
+
+fn copy_verified(
+    source: &Path,
+    copy: &Path,
+    approved: &Plugin,
+    orbit: &Version,
+) -> Result<(), String> {
+    let mut files = Vec::new();
+    list_files(source, "", 0, &mut 0, &mut files)?;
+    fs::create_dir(copy).map_err(|e| e.to_string())?;
+    for (relative, path) in files {
+        let to = copy.join(&relative);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        // Keeps the executable bit that a native entry needs.
+        fs::copy(path, to).map_err(|e| format!("{relative}: {e}"))?;
+    }
+    if inspect(copy, orbit)?.sha256 != approved.sha256 {
+        return Err("the plugin files changed after the approval".into());
+    }
+    Ok(())
+}
+
+/// The folder of an installed plugin id, if there is one.
+fn installed_dir(config_dir: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    // A valid id is one plain folder name, so this cannot leave `plugins`.
+    if !is_valid_id(id) {
+        return Err(format!("{id:?} is not a plugin id"));
+    }
+    require_absolute(config_dir)?;
+    let plugins = config_dir.join(PLUGINS_DIR);
+    if !real_dir(&plugins)? {
+        return Ok(None);
+    }
+    let dir = plugins.join(id);
+    Ok(real_dir(&dir)?.then_some(dir))
+}
+
+/// Withdraws the approval of every version of `id`. The files stay.
+pub fn disable(config_dir: &Path, id: &str) -> Result<(), String> {
+    if !is_valid_id(id) {
+        return Err(format!("{id:?} is not a plugin id"));
+    }
+    // Revoked before the folders are looked at, so a linked one cannot stop it.
+    let mut grants = load_grants(config_dir)?;
+    if grants.revoke_all(id) {
+        save_grants(config_dir, &grants)
+    } else if installed_dir(config_dir, id)?.is_some() {
+        Ok(())
+    } else {
+        Err(format!("{id} is not installed"))
+    }
+}
+
+/// Withdraws the approvals of `id` and deletes its installed versions.
+///
+/// Links inside the folder are deleted, not followed.
+pub fn remove(config_dir: &Path, id: &str) -> Result<(), String> {
+    let dir = installed_dir(config_dir, id)?;
+    let mut grants = load_grants(config_dir)?;
+    let revoked = grants.revoke_all(id);
+    if revoked {
+        save_grants(config_dir, &grants)?;
+    }
+    match dir {
+        Some(dir) => fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display())),
+        None if revoked => Ok(()),
+        None => Err(format!("{id} is not installed")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grants::GrantStatus;
+    use crate::manifest::MANIFEST_FILE;
+    use crate::scan::scan;
+
+    const ID: &str = "dev.example.a";
+
+    fn orbit() -> Version {
+        Version::new(0, 116, 0)
+    }
+
+    fn source(dir: &Path) -> Plugin {
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        let json = format!(
+            r#"{{"schemaVersion":1,"id":"{ID}","name":"A","version":"1.0.0",
+                "engines":{{"orbit":"*","pluginApi":"1"}},"capabilities":["storage"]}}"#
+        );
+        fs::write(dir.join(MANIFEST_FILE), json).unwrap();
+        fs::write(dir.join("lib/a.js"), "1").unwrap();
+        inspect(dir, &orbit()).unwrap()
+    }
+
+    fn status(config: &Path) -> Vec<GrantStatus> {
+        let grants = load_grants(config).unwrap();
+        let report = scan(config, &orbit(), None);
+        report.plugins.iter().map(|p| grants.status(p)).collect()
+    }
+
+    #[test]
+    fn installs_disables_reinstalls_and_removes() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let plugin = source(from);
+
+        let target = install(config, from, &plugin, &orbit()).unwrap();
+        assert_eq!(target, config.join("plugins").join(ID).join("1.0.0"));
+        assert_eq!(status(config), [GrantStatus::Approved]);
+        assert!(!config.join(STAGING_DIR).exists());
+
+        disable(config, ID).unwrap();
+        assert_eq!(status(config), [GrantStatus::NotApproved]);
+        assert!(target.join("lib/a.js").is_file());
+
+        install(config, from, &plugin, &orbit()).unwrap();
+        assert_eq!(status(config), [GrantStatus::Approved]);
+
+        remove(config, ID).unwrap();
+        assert!(!config.join("plugins").join(ID).exists());
+        assert_eq!(load_grants(config).unwrap(), GrantStore::default());
+        assert!(remove(config, ID).is_err());
+        assert!(disable(config, ID).is_err());
+    }
+
+    #[test]
+    fn refuses_files_changed_after_the_approval() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let plugin = source(from);
+        fs::write(from.join("lib/a.js"), "2").unwrap();
+
+        assert!(install(config, from, &plugin, &orbit()).is_err());
+        assert_eq!(status(config), []);
+        assert!(!config.join(GRANTS_FILE).exists());
+        assert!(!config.join(STAGING_DIR).exists());
+    }
+
+    #[test]
+    fn never_overwrites_an_installed_version() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let target = install(config, from, &source(from), &orbit()).unwrap();
+        fs::write(from.join("lib/a.js"), "2").unwrap();
+        let changed = inspect(from, &orbit()).unwrap();
+
+        assert!(install(config, from, &changed, &orbit()).is_err());
+        assert_eq!(fs::read_to_string(target.join("lib/a.js")).unwrap(), "1");
+    }
+
+    #[test]
+    fn ids_cannot_leave_the_plugins_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let outside = root.path().join("outside.dir");
+        fs::create_dir_all(config.join("plugins")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        for id in ["..", "../..", "../../outside.dir", "a.b/../..", ""] {
+            assert!(remove(&config, id).is_err(), "{id:?}");
+            assert!(disable(&config, id).is_err(), "{id:?}");
+        }
+        assert!(remove(&config, outside.to_str().unwrap()).is_err());
+        assert!(outside.is_dir() && config.is_dir());
+    }
+
+    #[test]
+    fn a_damaged_approvals_file_is_kept() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let plugin = source(from);
+        fs::write(config.join(GRANTS_FILE), "not json").unwrap();
+
+        assert!(install(config, from, &plugin, &orbit()).is_err());
+        assert!(remove(config, ID).is_err());
+        assert_eq!(
+            fs::read_to_string(config.join(GRANTS_FILE)).unwrap(),
+            "not json"
+        );
+        assert!(!config.join("plugins").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_links_on_install_and_never_follows_them_on_remove() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let from = root.path().join("from");
+        let secrets = root.path().join("secrets");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&secrets).unwrap();
+        fs::write(secrets.join("key"), "secret").unwrap();
+        let plugin = source(&from);
+
+        // A linked source folder, with or without a trailing separator.
+        let link = root.path().join("link");
+        symlink(&from, &link).unwrap();
+        for path in [link.clone(), link.join("")] {
+            assert!(inspect(&path, &orbit()).is_err());
+            assert!(install(&config, &path, &plugin, &orbit()).is_err());
+        }
+
+        // A link added to the source after the approval.
+        symlink(secrets.join("key"), from.join("key")).unwrap();
+        assert!(install(&config, &from, &plugin, &orbit()).is_err());
+        fs::remove_file(from.join("key")).unwrap();
+
+        // Linked destination folders are not written through.
+        for place in [
+            "plugins".to_string(),
+            format!("plugins/{ID}"),
+            STAGING_DIR.into(),
+        ] {
+            let path = config.join(&place);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let _ = fs::remove_dir_all(&path);
+            symlink(&secrets, &path).unwrap();
+            assert!(
+                install(&config, &from, &plugin, &orbit()).is_err(),
+                "{place}"
+            );
+            if place != STAGING_DIR {
+                assert!(remove(&config, ID).is_err(), "{place}");
+            }
+            fs::remove_file(&path).unwrap();
+        }
+
+        // A link inside an installed plugin is deleted, its target is not.
+        let target = install(&config, &from, &plugin, &orbit()).unwrap();
+        symlink(&secrets, target.join("linked")).unwrap();
+        remove(&config, ID).unwrap();
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(&secrets).unwrap().count(), 1);
+    }
+}

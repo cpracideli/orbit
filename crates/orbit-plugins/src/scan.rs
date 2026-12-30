@@ -149,13 +149,28 @@ fn load(dir: &Path, id: &str, orbit: &Version) -> Result<Plugin, String> {
     let version = name_of(dir)
         .filter(|n| is_valid_version(n))
         .ok_or("the folder name is not a version")?;
+    let plugin = inspect(dir, orbit)?;
+    if plugin.manifest.id != id || plugin.manifest.version != version {
+        return Err("the manifest id and version do not match the folders".into());
+    }
+    Ok(plugin)
+}
+
+/// Checks a plugin folder of any name, such as one that is about to be
+/// installed. Nothing in it is run.
+///
+/// Links are refused, including `dir` itself.
+pub fn inspect(dir: &Path, orbit: &Version) -> Result<Plugin, String> {
+    // Dropping a trailing separator keeps a link from being followed.
+    let dir: PathBuf = dir.components().collect();
+    let dir = dir.as_path();
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("{} is not a real folder", dir.display()));
+    }
     // The manifest is parsed from the same bytes that are hashed.
     let (sha256, manifest) = hash_folder(dir)?;
     let manifest = manifest.ok_or_else(|| format!("{MANIFEST_FILE} is missing"))?;
     let manifest = Manifest::parse(&manifest).map_err(|e| e.to_string())?;
-    if manifest.id != id || manifest.version != version {
-        return Err("the manifest id and version do not match the folders".into());
-    }
     if !manifest.supports_orbit(orbit) {
         return Err(format!("requires Orbit {}", manifest.engines.orbit));
     }
@@ -178,7 +193,7 @@ fn load(dir: &Path, id: &str, orbit: &Version) -> Result<Plugin, String> {
 }
 
 /// Lists every file as (path with forward slashes, location).
-fn list_files(
+pub(crate) fn list_files(
     dir: &Path,
     prefix: &str,
     depth: usize,
