@@ -115,6 +115,14 @@ pub struct PluginHost {
 
 impl PluginHost {
     pub fn start(config_dir: PathBuf, orbit: Version) -> (Self, UnboundedReceiver<Update>) {
+        Self::start_with_recheck(config_dir, orbit, RECHECK)
+    }
+
+    fn start_with_recheck(
+        config_dir: PathBuf,
+        orbit: Version,
+        recheck: Duration,
+    ) -> (Self, UnboundedReceiver<Update>) {
         let (requests, incoming) = std::sync::mpsc::channel();
         let (updates, results) = unbounded();
         let (finished, done) = std::sync::mpsc::channel();
@@ -130,7 +138,7 @@ impl PluginHost {
                     let request = if !worker.is_idle() {
                         incoming.recv_timeout(TICK)
                     } else if !worker.items.is_empty() {
-                        incoming.recv_timeout(RECHECK)
+                        incoming.recv_timeout(recheck)
                     } else {
                         incoming.recv().map_err(|_| RecvTimeoutError::Disconnected)
                     };
@@ -138,16 +146,19 @@ impl PluginHost {
                         break;
                     }
                     match request {
-                        Ok(Request::Refresh) => worker.refresh(),
+                        Ok(Request::Refresh) => {
+                            worker.refresh();
+                            checked = Instant::now();
+                        }
                         Ok(Request::Run { plugin, command }) => worker.run(&plugin, &command),
                         Ok(Request::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}
                     }
-                    worker.tick(Instant::now());
-                    if !worker.items.is_empty() && checked.elapsed() >= RECHECK {
+                    if !worker.items.is_empty() && checked.elapsed() >= recheck {
                         worker.recheck();
                         checked = Instant::now();
                     }
+                    worker.tick(Instant::now());
                     for update in worker.updates.drain(..) {
                         let _ = updates.unbounded_send(update);
                     }
@@ -841,5 +852,56 @@ for line in sys.stdin:
         worker.tick(Instant::now());
         assert!(worker.shown.is_empty());
         wait(&mut worker, Worker::is_idle);
+    }
+
+    #[test]
+    fn revoking_or_changing_an_idle_status_plugin_clears_it_on_recheck() {
+        for change in [false, true] {
+            let source = tempfile::tempdir().unwrap();
+            let manifest: Value = json!({
+                "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+                "engines": { "orbit": "*", "pluginApi": "1" },
+                "capabilities": ["ui:statusbar"],
+                "contributes": {
+                    "statusBar": [{ "id": "s", "text": "idle" }],
+                },
+            });
+            fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+            let config = tempfile::tempdir().unwrap();
+            let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+            store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+
+            let (host, mut updates) = PluginHost::start_with_recheck(
+                config.path().to_path_buf(),
+                ORBIT,
+                Duration::from_millis(50),
+            );
+            host.refresh();
+
+            let next_status = |updates: &mut UnboundedReceiver<Update>| {
+                let limit = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < limit {
+                    if let Ok(Update::Status(items)) = updates.try_recv() {
+                        return Some(items);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None
+            };
+
+            let shown = next_status(&mut updates).expect("initial status item");
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].text, "idle");
+
+            if change {
+                fs::write(plugin_dir(config.path()).join("extra.txt"), "tampered").unwrap();
+            } else {
+                store::disable(config.path(), ID).unwrap();
+            }
+
+            let cleared = next_status(&mut updates).expect("status item cleared on recheck");
+            assert!(cleared.is_empty());
+            drop(host);
+        }
     }
 }
