@@ -11,6 +11,7 @@ pub mod agent_resume;
 pub mod agent_trace;
 pub mod agent_usage;
 pub mod agent_worktree;
+pub mod auto_tasks;
 pub mod autonomy;
 pub mod azure_boards;
 pub mod background;

@@ -14,6 +14,7 @@ mod agent_topic;
 mod agent_voice;
 mod agents_settings;
 mod app;
+mod auto_tasks_settings;
 mod azure_panel;
 mod background;
 mod bang_command;

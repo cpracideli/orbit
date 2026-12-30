@@ -8,8 +8,8 @@
 //!   the person's own checkout.
 
 use std::path::{Path, PathBuf};
-use std::process::Output;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -90,10 +90,13 @@ fn stdout(out: &Output) -> String {
 
 /// Run git; on failure, the end of what it printed.
 fn git(dir: &Path, args: &[&str]) -> Result<Output, String> {
-    let out = git_command(dir)
-        .args(args)
-        .output()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = git_command(dir);
+    cmd.args(args);
+    run_git(cmd)
+}
+
+fn run_git(mut cmd: Command) -> Result<Output, String> {
+    let out = cmd.output().map_err(|e| e.to_string())?;
     if out.status.success() {
         return Ok(out);
     }
@@ -556,6 +559,140 @@ fn file_stats(dir: &Path, base: &str, commit: &str) -> Result<Vec<FileStat>, Str
             })
         })
         .collect())
+}
+
+/// Untracked files larger than this stay out of [`working_copy`].
+const MAX_UNTRACKED_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Commit with the files of the project as they are now, uncommitted changes included. Neither
+/// the person's index nor their branch changes. Credential files that Git does not track, and
+/// large ones, stay out.
+pub fn working_copy(cwd: &Path) -> Result<String, String> {
+    let root = toplevel(cwd).ok_or_else(|| tr("not in a git repository").to_string())?;
+    let head = head(&root)?;
+    let status = ["status", "--porcelain", "--untracked-files=normal"];
+    if stdout(&git(&root, &status)?).is_empty() {
+        return Ok(head);
+    }
+    let own = stdout(&git(&root, &["rev-parse", "--absolute-git-dir"])?);
+    let index = Path::new(&own).join(format!("orbit-index-{}", unique()));
+    let _ = std::fs::copy(Path::new(&own).join("index"), &index);
+    let commit = commit_files(&root, &index, &head);
+    let _ = std::fs::remove_file(&index);
+    commit
+}
+
+/// Commit on top of `head`, through `index`, what [`working_copy`] keeps.
+fn commit_files(root: &Path, index: &Path, head: &str) -> Result<String, String> {
+    let run = |args: &[&str]| {
+        let mut cmd = git_command(root);
+        cmd.env("GIT_INDEX_FILE", index).args(args);
+        run_git(cmd)
+    };
+    run(&["add", "-u", "--", "."])?;
+    let new = run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let new: Vec<String> = paths(&new)
+        .into_iter()
+        .filter(|p| {
+            let size = std::fs::symlink_metadata(root.join(p)).map(|m| m.len());
+            !is_sensitive_path(p) && size.is_ok_and(|size| size <= MAX_UNTRACKED_BYTES)
+        })
+        .collect();
+    // In parts, because a command line has a limit.
+    for part in new.chunks(100) {
+        let mut args = vec!["--literal-pathspecs", "add", "--"];
+        args.extend(part.iter().map(String::as_str));
+        run(&args)?;
+    }
+    let tree = stdout(&run(&["write-tree"])?);
+    let mut args = identity_args(root);
+    let message = "Files as they were when Orbit split the request";
+    args.extend([
+        "commit-tree",
+        "--no-gpg-sign",
+        &tree,
+        "-p",
+        head,
+        "-m",
+        message,
+    ]);
+    run(&args).map(|o| stdout(&o))
+}
+
+/// Tree of `commit` in the repository of `cwd`.
+pub(crate) fn tree_of(cwd: &Path, commit: &str) -> Result<String, String> {
+    git(
+        cwd,
+        &["rev-parse", "--verify", &format!("{commit}^{{tree}}")],
+    )
+    .map(|o| stdout(&o))
+}
+
+/// One commit with everything in `commits`, which finished steps of the same run left.
+pub fn join_commits(cwd: &Path, run_id: &str, commits: &[String]) -> Result<String, String> {
+    let root = toplevel(cwd).ok_or_else(|| tr("not in a git repository").to_string())?;
+    // A step starts from the commits of the ones before it, so the last one often has it all.
+    let mut tips: Vec<String> = Vec::new();
+    for commit in commits.iter().rev() {
+        let inside = |tip: &String| {
+            succeeds(
+                &root,
+                &["merge-base", "--is-ancestor", commit.as_str(), tip.as_str()],
+            )
+        };
+        if !tips.iter().any(inside) {
+            tips.push(commit.clone());
+        }
+    }
+    tips.reverse();
+    match tips.as_slice() {
+        [] => return Err(tr("no step changed files").to_string()),
+        [only] => return Ok(only.clone()),
+        _ => {}
+    }
+    let name = format!("{run_id}-{}", unique());
+    let path = worktree_plan(&name, "result", true, &root, true).path;
+    add_worktree(&root, &path, None, &tips[0])?;
+    let joined = Notes::of(&path).and_then(|notes| {
+        bring_commits(&path, &notes, &tips, false, NodeError::Failed).map_err(|err| match err {
+            NodeError::Failed(message) => message,
+            NodeError::Conflict { files, .. } => trf(
+                "the steps changed the same lines in: {files}",
+                &[("files", &short_file_list(&files))],
+            ),
+        })?;
+        head(&path)
+    });
+    let _guard = WORKTREE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let folder = path.to_string_lossy();
+    let _ = git(&root, &["worktree", "remove", "--force", &folder]);
+    let _ = path.parent().map(std::fs::remove_dir);
+    joined
+}
+
+/// Remove the worktrees and branches of a run whose result is already in the project. A worktree
+/// with something that was not handed over stays, with its branch.
+pub fn remove_run(cwd: &Path, run_id: &str, steps: &[String]) {
+    let Some(root) = toplevel(cwd) else {
+        return;
+    };
+    let _guard = WORKTREE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    for step in steps {
+        let plan = worktree_plan(run_id, step, true, &root, true);
+        let folder = plan.path.to_string_lossy();
+        if plan.path.exists() && !succeeds(&root, &["worktree", "remove", &folder]) {
+            continue;
+        }
+        let _ = git(&root, &["branch", "-D", &plan.branch]);
+        let _ = plan.path.parent().map(std::fs::remove_dir);
+    }
+}
+
+/// Tells apart files and folders made at the same time.
+fn unique() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let next = NEXT.fetch_add(1, Ordering::SeqCst);
+    format!("{}-{next}", std::process::id())
 }
 
 /// Remove the worktree of a finished read-only node. Git refuses when something was left in

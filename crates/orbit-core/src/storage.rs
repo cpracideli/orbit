@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use directories::{BaseDirs, ProjectDirs, UserDirs};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+use crate::auto_tasks::AutoTasksSettings;
 use crate::orchestrator_advisor::AdvisorSettings;
 use crate::{
     AgentKind, AzureDevOpsConfig, BackgroundImageConfig, BlockId, BlockStatus, CommandBlock,
@@ -239,6 +240,9 @@ pub struct AppConfig {
     /// Executor, advisor and call limit of ADVISOR mode. `None` = defaults of the active provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_advisor: Option<AdvisorSettings>,
+    /// Requests split into tasks, and the model of each one (Settings > Orchestrator).
+    #[serde(default, skip_serializing_if = "AutoTasksSettings::is_default")]
+    pub auto_tasks: AutoTasksSettings,
     /// User shortcut overrides: action ID (`git`, `new_tab`, ...) to chord (`Ctrl+Shift+H`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keybindings: std::collections::BTreeMap<String, String>,
@@ -670,6 +674,7 @@ impl Default for AppConfig {
             activity: ActivityConfig::default(),
             worktree_setup: Default::default(),
             orchestrator_advisor: None,
+            auto_tasks: AutoTasksSettings::default(),
             keybindings: Default::default(),
             vertical_tabs: false,
             agent_flow_panel: false,
@@ -745,6 +750,7 @@ impl AppConfig {
         if let Some(a) = self.orchestrator_advisor.as_mut() {
             a.max_calls = a.call_limit();
         }
+        self.auto_tasks = std::mem::take(&mut self.auto_tasks).sanitized();
         self.environment = std::mem::take(&mut self.environment).sanitized();
 
         self.default_shell = self
@@ -1862,6 +1868,8 @@ host = "-oProxyCommand=x"
         assert!(!text.contains("vertical_tabs"), "{text}");
         assert!(!old.agent_flow_panel);
         assert!(!text.contains("agent_flow_panel"), "{text}");
+        assert!(!old.auto_tasks.enabled && old.auto_tasks.pick_model);
+        assert!(!text.contains("auto_tasks"), "{text}");
         assert!(old.git_collapse_generated);
         assert!(!text.contains("git_collapse_generated"), "{text}");
 
@@ -2173,6 +2181,11 @@ host = "-oProxyCommand=x"
                 max_calls: 7,
                 ..AdvisorSettings::default_for(AgentKind::Codex)
             }),
+            auto_tasks: AutoTasksSettings {
+                enabled: true,
+                pick_model: false,
+                ..AutoTasksSettings::default()
+            },
             keybindings: Default::default(),
             vertical_tabs: true,
             agent_flow_panel: true,
@@ -2231,6 +2244,7 @@ host = "-oProxyCommand=x"
             Some(ManualProfile::default_for(AgentKind::Codex))
         );
         assert_eq!(loaded.orchestrator_advisor.as_ref().unwrap().max_calls, 7);
+        assert!(loaded.auto_tasks.enabled && !loaded.auto_tasks.pick_model);
         assert_eq!(
             loaded.voice_dictation_command.as_deref(),
             Some("whisper-dictate --lang pt")
@@ -2306,6 +2320,7 @@ host = "-oProxyCommand=x"
                 max_calls: 0,
                 ..AdvisorSettings::default_for(AgentKind::Claude)
             }),
+            auto_tasks: Default::default(),
             keybindings: Default::default(),
             vertical_tabs: false,
             agent_flow_panel: false,
