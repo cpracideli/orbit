@@ -87,4 +87,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Detalhes", "Details"),
     ("Voltar ao Flow", "Back to Flow"),
     ("Os agentes dividem as etapas e se revisam", "Agents share the steps and review each other"),
+    ("um agente faz isto em um passo só", "one agent does this in a single step"),
+    ("o plano tem tasks demais ({n})", "the plan has too many tasks ({n})"),
+    ("não está em um repositório git", "not in a git repository"),
+    ("nenhuma etapa mudou arquivos", "no step changed files"),
+    ("as etapas mudaram as mesmas linhas em: {files}", "the steps changed the same lines in: {files}"),
+    ("este modelo não pode ser usado aqui; tentando o padrão", "this model cannot be used here; trying the default one"),
 ];

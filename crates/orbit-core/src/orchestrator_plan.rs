@@ -19,9 +19,12 @@ use crate::vault_exposure::VaultExposure;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskTier {
+    #[serde(alias = "low")]
     Light,
     #[default]
+    #[serde(alias = "medium")]
     Standard,
+    #[serde(alias = "high", alias = "reasoning")]
     Heavy,
 }
 
@@ -118,6 +121,18 @@ pub(crate) fn known_role<'de, D: serde::Deserializer<'de>>(
     Ok(Option::<String>::deserialize(d)?.and_then(|id| AgentRole::from_id(&id)))
 }
 
+/// A list of texts the planner may also write as a single one, or get wrong: it is only a hint.
+fn loose_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(one) => vec![one],
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
 /// Model (and optional reasoning effort) chosen for a provider/tier pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelChoice {
@@ -133,7 +148,7 @@ fn choice(model: &str, effort: Option<&str>) -> ModelChoice {
 }
 
 /// The CLI's own choice of model.
-const AUTO_MODEL: &str = "auto";
+pub const AUTO_MODEL: &str = "auto";
 
 /// Default model for a provider at a given tier.
 ///
@@ -232,7 +247,10 @@ pub fn headless_command(
     let mut args: Vec<String> = Vec::new();
     match provider {
         AgentKind::Claude => {
-            args.extend([s("-p"), s(prompt), s("--model"), s(&model.model)]);
+            args.extend([s("-p"), s(prompt)]);
+            if model.model != AUTO_MODEL {
+                args.extend([s("--model"), s(&model.model)]);
+            }
             args.extend(permissions);
             args.extend([s("--output-format"), s("stream-json"), s("--verbose")]);
             if let Some(e) = &model.effort {
@@ -240,7 +258,10 @@ pub fn headless_command(
             }
         }
         AgentKind::Codex => {
-            args.extend([s("exec"), s("-m"), s(&model.model)]);
+            args.push(s("exec"));
+            if model.model != AUTO_MODEL {
+                args.extend([s("-m"), s(&model.model)]);
+            }
             if let Some(e) = &model.effort {
                 args.extend([s("-c"), format!("model_reasoning_effort=\"{e}\"")]);
             }
@@ -359,6 +380,13 @@ pub struct PlanSubtask {
     /// Id of the subtask this one reviews.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviews: Option<String>,
+    /// Files or folders the subtask should start from (requests split automatically).
+    #[serde(
+        default,
+        deserialize_with = "loose_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub context: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

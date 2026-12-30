@@ -109,6 +109,7 @@ impl OrbitApp {
             workspace_name: workspace.name.clone(),
             vaults,
             session_env: self.workspace_env(Some(workspace)),
+            auto: None,
         };
         if !self.start_orchestrator_run_with(task, None, target, context, Some(run)) {
             return Err(flow_errors::AGENT_UNAVAILABLE);

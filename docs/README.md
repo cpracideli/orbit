@@ -5,6 +5,7 @@ Index of the documents in this folder, one per line.
 - [AGENT-MAP.md](AGENT-MAP.md): Orbit map: a tab with the agents of every open project, each project as a planet.
 - [API.md](API.md): local API and MCP: how external programs (Claude Code, scripts and other MCP clients) drive Orbit.
 - [ARCHITECTURE.md](ARCHITECTURE.md): Orbit architecture: Cargo workspace, boundaries between crates and the seams for remote execution.
+- [AUTO-TASKS.md](AUTO-TASKS.md): automatic tasks: when Orbit splits a request, which model runs each task and how the result reaches the project.
 - [AWAY-SUMMARY.md](AWAY-SUMMARY.md): "while you were away" summary: what the agents did in your absence and who needs you.
 - [CODE-SIGNING.md](CODE-SIGNING.md): study on digitally signing `orbit.exe` and the installer to avoid the SmartScreen warning.
 - [CONTRAST-AA.md](CONTRAST-AA.md): study and application of WCAG AA contrast (4.5:1) in the built-in themes.

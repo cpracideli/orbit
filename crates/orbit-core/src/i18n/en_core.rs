@@ -286,4 +286,5 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Não encontrei a pasta do usuário.", "Could not find the user's home folder."),
     ("HEAD destacado em {commit}", "Detached HEAD at {commit}"),
     ("HEAD destacado", "Detached HEAD"),
+    ("Revisar e juntar o resultado", "Review and join the result"),
 ];

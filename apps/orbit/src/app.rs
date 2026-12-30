@@ -14,6 +14,7 @@ mod agent_map;
 mod agent_race;
 mod api;
 mod approvals;
+mod auto_tasks;
 mod away;
 mod bell;
 mod closed_tabs;
@@ -104,6 +105,7 @@ use orbit_host::SessionHost;
 use orbit_pty::{Osc133Event, PtyEvent, PtyWaker};
 use orbit_term::{encode_paste, GridSize, TermEvent};
 
+use self::auto_tasks::split_provider;
 use self::vault_jobs::{PromptAction, WaitingAgent};
 use crate::activity_panel::{self, ActivityPanel};
 use crate::agent_flow;
@@ -260,7 +262,7 @@ impl SettingsSection {
                 tr("O que avisa quando você está em outra aba ou em outro programa.")
             }
             SettingsSection::Notes => tr("Vaults Obsidian usados em notas e daily notes."),
-            SettingsSection::Orchestrator => tr("Modelos do modo Advisor e limite de chamadas."),
+            SettingsSection::Orchestrator => tr("Tasks automáticas e modelos do modo Advisor."),
             SettingsSection::Shortcuts => tr("Clique em Alterar e pressione a nova combinação."),
             SettingsSection::Remote => {
                 tr("Celular, servidores e programas que podem usar este Orbit.")
@@ -680,6 +682,18 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: O,
+            label: "Quebrar solicitações automaticamente em tasks",
+            description: "Divide pedidos grandes feitos a um agente em etapas menores.",
+            keywords: "tasks tarefas dividir quebrar decompor automatico plano etapas split subtarefas",
+        },
+        E {
+            section: O,
+            label: "Seleção automática de modelo por task",
+            description: "Escolhe o modelo de cada etapa pela dificuldade dela.",
+            keywords: "modelo automatico roteamento economico balanceado avancado haiku sonnet opus router tasks",
+        },
+        E {
+            section: O,
             label: "Modo Advisor",
             description: "Executor barato, conselheiro forte e limite de chamadas do orquestrador.",
             keywords: "orquestrador orchestrator advisor conselheiro executor modelo barato limite chamadas",
@@ -987,6 +1001,8 @@ pub enum Message {
     OrchestratorProviderSelected(String),
     OrchestratorSetMode(OrchestratorMode),
     OrchestratorAdvisorEdit(crate::advisor_settings::AdvisorEdit),
+    AutoTasksEdit(crate::auto_tasks_settings::AutoTasksEdit),
+    AutoTasks(auto_tasks::Msg),
     OrchestratorOpenSettings,
     OrchestratorProfileProvider(TaskTier, ProviderPick),
     OrchestratorProfileModel(TaskTier, ModelChoice),
@@ -1520,6 +1536,7 @@ pub struct OrbitApp {
     /// Abas que receberam a mesma tarefa de outras, para comparar.
     race_sessions: HashSet<SessionId>,
     request_undo: request_undo::RequestUndo,
+    splits: auto_tasks::Splits,
     /// Última versão guardada da conversa do Antigravity de cada aba: id, título e tokens.
     seen_conversations: HashMap<SessionId, (String, String, u64)>,
     /// Buscas de conversas que os celulares pediram.
@@ -2293,6 +2310,7 @@ impl OrbitApp {
             race_panel: crate::race_panel::RacePanel::default(),
             race_sessions,
             request_undo: request_undo::RequestUndo::default(),
+            splits: Default::default(),
             seen_conversations: HashMap::new(),
             phone_searches: Default::default(),
             saved_history: HashMap::new(),
@@ -2929,6 +2947,7 @@ impl OrbitApp {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
+        let task = self.with_splits(task);
         self.with_background_jobs(task)
     }
 
@@ -3450,6 +3469,11 @@ impl OrbitApp {
                 self.config.orchestrator_advisor = Some(settings);
                 self.persist_config();
             }
+            Message::AutoTasksEdit(edit) => {
+                crate::auto_tasks_settings::apply(&mut self.config.auto_tasks, edit);
+                self.persist_config();
+            }
+            Message::AutoTasks(msg) => return self.handle_auto_tasks(msg),
             Message::OrchestratorOpenSettings => {
                 self.settings_open = true;
                 self.settings_section = SettingsSection::Orchestrator;
@@ -3538,6 +3562,8 @@ impl OrbitApp {
             }
             Message::OrchestratorTick => {
                 self.orchestrator.poll(Instant::now());
+                // Before the next message of the queue takes the place of a split that ended.
+                self.follow_splits();
                 if self.vault_jobs.flow_task().is_none() {
                     if let Some(next) = self.orchestrator.take_next_followup() {
                         self.dispatch_orchestrator_run(
@@ -6042,6 +6068,9 @@ impl OrbitApp {
                     .composer
                     .open_session()
                     .is_some_and(|id| self.is_agent_session(id));
+                if let Some(task) = self.split_from_composer() {
+                    return task;
+                }
                 let submission = if agent {
                     match self.composer.take_agent_submission() {
                         Some(crate::composer::AgentSubmission::Local(session_id, id, command)) => {
@@ -11990,6 +12019,13 @@ impl OrbitApp {
                 .into(),
             None => grid_container,
         };
+        let grid_container: Element<'a, Message> = match self.view_split(tab) {
+            Some(plan) => column![plan, grid_container]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None => grid_container,
+        };
 
         if self.config.background.scope == BackgroundScope::Terminal {
             let term_bg = self.active_tokens.terminal_palette.default_bg;
@@ -15405,14 +15441,26 @@ impl OrbitApp {
             ]
             .spacing(16)
             .into(),
-            SettingsSection::Orchestrator => crate::advisor_settings::view(
-                &self.advisor_settings(),
-                self.manual_provider_picks(),
-                narrow,
-                density,
-                tokens,
-                Message::OrchestratorAdvisorEdit,
-            ),
+            SettingsSection::Orchestrator => column![
+                crate::auto_tasks_settings::view(
+                    &self.config.auto_tasks,
+                    self.manual_provider_picks(),
+                    narrow,
+                    density,
+                    tokens,
+                    Message::AutoTasksEdit,
+                ),
+                crate::advisor_settings::view(
+                    &self.advisor_settings(),
+                    self.manual_provider_picks(),
+                    narrow,
+                    density,
+                    tokens,
+                    Message::OrchestratorAdvisorEdit,
+                ),
+            ]
+            .spacing(16)
+            .into(),
             SettingsSection::Shortcuts => crate::shortcut_settings::view(
                 self.shortcut_recording,
                 self.shortcut_notice.as_deref(),
@@ -18469,6 +18517,7 @@ impl OrbitApp {
                 workspace_name: w.name.clone(),
                 vaults: self.vault_scope(Some(w)),
                 session_env: self.workspace_env(Some(w)),
+                auto: None,
             },
             None => self.active_run_target(),
         };
@@ -20238,6 +20287,7 @@ impl OrbitApp {
         for &sid in session_ids {
             self.startup_restore.forget(sid);
             self.vault_jobs.forget_session(sid);
+            self.forget_split(sid);
             self.cancel_dictation_for_session(sid);
             self.host.close(sid);
             self.terminals.remove(&sid);
@@ -20448,7 +20498,11 @@ impl OrbitApp {
                 self.cursor_blink_visible = true;
                 // Com a transmissao ligada na aba, a entrada vai para todos os
                 // paineis dela; desligada, so para a sessao de origem.
-                for target in self.broadcast_targets_for(session_id) {
+                let targets = self.broadcast_targets_for(session_id);
+                if targets.len() == 1 {
+                    self.watch_typed_request(session_id, &bytes);
+                }
+                for target in targets {
                     self.note_user_input_for_ssh_blocks(target, &bytes);
                     if let Some(term) = self.terminals.get_mut(&target) {
                         term.scroll_to_bottom();
@@ -23507,6 +23561,7 @@ impl OrbitApp {
             workspace_name: workspace.map(|w| w.name.clone()).unwrap_or_default(),
             vaults: self.vault_scope(workspace),
             session_env: self.workspace_env(workspace),
+            auto: None,
         }
     }
 
@@ -23537,6 +23592,7 @@ impl OrbitApp {
             workspace_name: _,
             vaults,
             session_env,
+            auto,
         } = target;
         let providers = orchestrator_providers(&self.detected_agents);
         let active = match remote.and_then(|run| run.agent) {
@@ -23545,17 +23601,23 @@ impl OrbitApp {
                 Some(provider) => Some(provider.clone()),
                 None => return false,
             },
-            None => {
-                resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
-                    .cloned()
-            }
+            None => match &auto {
+                Some(auto) => split_provider(&providers, auto).cloned(),
+                None => {
+                    let saved = self.config.orchestrator_provider.as_deref();
+                    resolve_active_provider(&providers, saved).cloned()
+                }
+            },
         };
         let mode = remote
             .and_then(|run| run.mode)
             .unwrap_or(self.config.orchestrator_mode);
         if let Some(mut cfg) = RunnerConfig::resolve(active.as_ref(), cwd) {
             cfg.session_env = session_env;
-            if mode == OrchestratorMode::Manual {
+            if let Some(auto) = auto {
+                // The mode is a choice for what is asked in the Orchestrator.
+                cfg = cfg.with_auto(auto.settings, auto.default, &providers);
+            } else if mode == OrchestratorMode::Manual {
                 let profile = self
                     .config
                     .orchestrator_manual_profile
@@ -23586,6 +23648,7 @@ impl OrbitApp {
                     .start_with_context(cfg, task, p, providers),
                 None => self.orchestrator.start(cfg, task, providers),
             }
+            self.split_started();
             return true;
         }
         false

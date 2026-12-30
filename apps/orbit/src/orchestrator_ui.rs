@@ -52,6 +52,14 @@ impl std::fmt::Display for ProviderPick {
 /// How much of the previous summary goes in as context for a queued message.
 const FOLLOWUP_CONTEXT_CHARS: usize = 4000;
 
+/// A request sent to an agent that Orbit is splitting by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoStart {
+    pub settings: orbit_core::auto_tasks::AutoTasksSettings,
+    /// Agent that got the request, with its model.
+    pub default: orbit_core::auto_tasks::Route,
+}
+
 /// Project a run works on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunTarget {
@@ -60,6 +68,8 @@ pub struct RunTarget {
     pub vaults: orbit_core::VaultScope,
     /// Variables of the project environment profile.
     pub session_env: Vec<(String, String)>,
+    /// `None` for what is asked in the Orchestrator itself.
+    pub auto: Option<AutoStart>,
 }
 
 /// Queued message with the project its sender was on: it may run much later, with another
@@ -169,6 +179,17 @@ impl OrchestratorState {
         self.graph_view = GraphView::FIT;
         self.task_input.clear();
         self.queued.clear();
+    }
+
+    /// Take a split that did not happen off the screen, with the draft and the queue in place.
+    pub fn drop_split(&mut self) {
+        self.update(FlowRunner::reset);
+        self.graph_view = GraphView::FIT;
+    }
+
+    /// Stop a split. What was queued in the Orchestrator is not part of it and stays.
+    pub fn stop_split(&mut self) {
+        self.update(FlowRunner::stop);
     }
 
     /// Open a stored run read-only.
@@ -1464,6 +1485,7 @@ mod tests {
             manual: None,
             advisor: None,
             squad: None,
+            auto: None,
             vault_context: None,
             vaults: Default::default(),
             session_env: Vec::new(),
@@ -2205,6 +2227,7 @@ mod tests {
             workspace_name: "project".into(),
             vaults: Default::default(),
             session_env: Vec::new(),
+            auto: None,
         }
     }
 

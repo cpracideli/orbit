@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Automatic tasks**: Orbit can split a large request to an agent into tasks, run each one with the model that fits its complexity (economy, balanced or advanced) and join the result, on the same engine as the Orchestrator. A strip at the top of the tab shows the plan, the state and the model of each task; the changes enter the project only when you bring them, and can be undone. Off by default, in *Settings > Orchestrator*, with a separate switch for the model choice and an optional model for each profile. Simple requests go straight to the agent, and the Orchestrator modes do not change. See [docs/AUTO-TASKS.md](docs/AUTO-TASKS.md).
+
 ## [0.116.0] - 2026-12-29
 
 ### Added

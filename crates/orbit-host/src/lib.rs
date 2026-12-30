@@ -7,6 +7,7 @@
 
 pub mod activity;
 pub mod approvals;
+pub mod flow_auto;
 pub mod flow_node;
 pub mod flow_process;
 pub mod flow_runner;
