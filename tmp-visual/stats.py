@@ -8,7 +8,7 @@ repos = {'loja': demo.write(home / 'loja-demo'), 'grande': demo.write(home / 'gr
 # An idle repository: every commit two years back.
 sh("git init -q -b main /tmp/casa/vazio"); sh("rm -rf parado && git init -q -b main parado", cwd=home)
 for i in range(5): sh(f'GIT_AUTHOR_DATE="2023-0{i+3}-10T1{i}:00:00-0300" git commit -q --allow-empty -m c{i}', cwd=home / 'parado')
-LANG = os.environ.get('IDIOMA', 'pt')
+LANG = ('en' if TEMA == 'light' else 'pt')
 (CFG / 'config.toml').write_text(f'api_access = "full"\nlanguage = "{LANG}"\nglobal_hotkey = false\n')
 o = Orbit(env={'HOME': str(home)}).start(); n = 0
 def size(w, h): sh(f'xdotool windowsize {o.win} {w} {h}', check=False); time.sleep(1.5)
