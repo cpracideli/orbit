@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.117.0] - 2026-12-30
+
 ### Added
 
 - **Plugin status bar items**: approved plugins with the `ui:statusbar` capability can show up to three short texts in the status strip, update them while running and run one of their commands on click. The text is sanitized and capped, items only use the room left by the built-in ones, and Safe Mode or a disabled, changed or unapproved plugin shows nothing. See [docs/PLUGINS.md](docs/PLUGINS.md).
