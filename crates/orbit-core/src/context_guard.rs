@@ -51,6 +51,46 @@ impl ContextHealth {
     }
 }
 
+/// Room for the semantic context ([`crate::semantic_context`]) of one message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemanticBudget {
+    /// Upper bound of what is sent, in characters.
+    pub max_chars: usize,
+    /// Smaller files are left whole: their signatures would save next to nothing.
+    pub min_file_tokens: u64,
+    /// Besides replacing whole files, definitions and references may be added.
+    pub may_add: bool,
+}
+
+impl ContextHealth {
+    /// The fuller the context, the less may be added and the smaller the files worth replacing.
+    pub fn semantic_budget(self) -> SemanticBudget {
+        match self {
+            Self::Healthy => SemanticBudget {
+                max_chars: 8_000,
+                min_file_tokens: 800,
+                may_add: true,
+            },
+            Self::Advisory => SemanticBudget {
+                max_chars: 5_000,
+                min_file_tokens: 400,
+                may_add: false,
+            },
+            Self::Critical => SemanticBudget {
+                max_chars: 3_000,
+                min_file_tokens: 200,
+                may_add: false,
+            },
+        }
+    }
+}
+
+/// Rough size of a text in tokens, at four characters each. Code usually takes more, so what is
+/// said to be saved is on the low side.
+pub fn estimate_tokens(text: &str) -> u64 {
+    (text.chars().count() as u64).div_ceil(4)
+}
+
 /// Upper bound for [`Handover::render`], in words.
 pub const MAX_HANDOVER_WORDS: usize = 600;
 
@@ -414,6 +454,23 @@ mod tests {
         assert_eq!(health(20_000, 200_000, 0), ContextHealth::Advisory);
         assert_eq!(health(150_000, 200_000, 500), ContextHealth::Healthy);
         assert_eq!(health(160_000, 200_000, 500), ContextHealth::Critical);
+    }
+
+    #[test]
+    fn a_fuller_context_leaves_less_room() {
+        let levels = [
+            ContextHealth::Healthy,
+            ContextHealth::Advisory,
+            ContextHealth::Critical,
+        ];
+        let budgets = levels.map(ContextHealth::semantic_budget);
+        assert!(budgets.windows(2).all(|pair| {
+            pair[0].max_chars > pair[1].max_chars
+                && pair[0].min_file_tokens > pair[1].min_file_tokens
+        }));
+        assert_eq!(budgets.map(|b| b.may_add), [true, false, false]);
+        assert_eq!(estimate_tokens(""), 0);
+        assert_eq!(estimate_tokens("açaí!"), 2);
     }
 
     fn user(text: &str) -> RemoteChatItem {

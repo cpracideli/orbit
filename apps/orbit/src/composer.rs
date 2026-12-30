@@ -37,8 +37,8 @@ pub struct ComposerState {
 /// Envio do compositor de uma sessao de agente.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSubmission {
-    /// Bytes para o PTY do agente (mensagem, com o contexto dos comandos locais).
-    Pty(SessionId, Vec<u8>),
+    /// Mensagem para o agente, com o contexto dos comandos locais.
+    Message(SessionId, String),
     /// Comando `!` para rodar localmente: (sessao, id da execucao, comando).
     Local(SessionId, u64, String),
 }
@@ -305,7 +305,7 @@ impl ComposerState {
 
     /// Envio numa sessao de agente: `!cmd` vira execucao local (o compositor fica aberto para
     /// ver a saida); qualquer outra mensagem leva antes a saida dos comandos ja terminados.
-    pub fn take_agent_submission(&mut self, mode: TermMode) -> Option<AgentSubmission> {
+    pub fn take_agent_submission(&mut self) -> Option<AgentSubmission> {
         let session = self.open?;
         let text = trim_text(&self.content.text());
         if text.trim().is_empty() {
@@ -332,7 +332,7 @@ impl ComposerState {
                 let full = bang_command::message_with_context(&done, &message);
                 self.clear_draft(session);
                 self.open = None;
-                Some(AgentSubmission::Pty(session, submission_bytes(&full, mode)))
+                Some(AgentSubmission::Message(session, full))
             }
         }
     }
@@ -796,8 +796,7 @@ mod tests {
         let sid = Uuid::new_v4();
         c.open(sid);
         c.insert_text("!git status");
-        let Some(AgentSubmission::Local(s, id, cmd)) = c.take_agent_submission(TermMode::empty())
-        else {
+        let Some(AgentSubmission::Local(s, id, cmd)) = c.take_agent_submission() else {
             panic!("esperava comando local");
         };
         assert_eq!((s, cmd.as_str()), (sid, "git status"));
@@ -815,11 +814,9 @@ mod tests {
             },
         );
         c.insert_text("o que mudou?");
-        let Some(AgentSubmission::Pty(_, bytes)) = c.take_agent_submission(TermMode::empty())
-        else {
+        let Some(AgentSubmission::Message(_, sent)) = c.take_agent_submission() else {
             panic!("esperava mensagem");
         };
-        let sent = String::from_utf8(bytes).unwrap();
         assert!(sent.starts_with("Saída do comando local `git status` (exit 0):"));
         assert!(sent.contains("On branch main"));
         assert!(sent.trim_end().ends_with("o que mudou?"));
@@ -834,14 +831,13 @@ mod tests {
         let sid = Uuid::new_v4();
         c.open(sid);
         c.insert_text("!");
-        assert_eq!(c.take_agent_submission(TermMode::empty()), None);
+        assert_eq!(c.take_agent_submission(), None);
         assert_eq!(c.draft(sid), "!");
         c.content = text_editor::Content::with_text("\\!lista");
-        let Some(AgentSubmission::Pty(_, bytes)) = c.take_agent_submission(TermMode::empty())
-        else {
+        let Some(AgentSubmission::Message(_, sent)) = c.take_agent_submission() else {
             panic!("esperava mensagem");
         };
-        assert_eq!(bytes, b"!lista\r");
+        assert_eq!(sent, "!lista");
     }
 
     #[test]
@@ -850,16 +846,14 @@ mod tests {
         let sid = Uuid::new_v4();
         c.open(sid);
         c.insert_text("!sleep 10");
-        let Some(AgentSubmission::Local(_, id, _)) = c.take_agent_submission(TermMode::empty())
-        else {
+        let Some(AgentSubmission::Local(_, id, _)) = c.take_agent_submission() else {
             panic!("esperava comando local");
         };
         c.insert_text("oi");
-        let Some(AgentSubmission::Pty(_, bytes)) = c.take_agent_submission(TermMode::empty())
-        else {
+        let Some(AgentSubmission::Message(_, sent)) = c.take_agent_submission() else {
             panic!("esperava mensagem");
         };
-        assert_eq!(bytes, b"oi\r");
+        assert_eq!(sent, "oi");
         assert_eq!(c.local_runs(sid).len(), 1);
         c.remove_local(sid, id);
         assert!(c.local_runs(sid).is_empty());

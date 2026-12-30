@@ -14,7 +14,7 @@ use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -33,6 +33,8 @@ pub const LSP_SHUTDOWN_STEP_TIMEOUT: Duration = Duration::from_millis(1_000);
 
 const INITIALIZE_ID: i64 = 1;
 const SHUTDOWN_ID: i64 = 2;
+/// Ids of the requests made by [`LspQuery`] start here.
+const FIRST_QUERY_ID: i64 = 100;
 
 /// Linguagens com servidor LSP conhecido.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -364,6 +366,11 @@ struct Shared {
     outbox: Mutex<Option<Sender<Value>>>,
     child: Mutex<Option<Child>>,
     stop: AtomicBool,
+    /// Requests of [`LspQuery`] waiting for an answer.
+    waiting: Mutex<HashMap<i64, Sender<Value>>>,
+    next_id: AtomicI64,
+    /// Latest text of each document open in the editor, as a hash.
+    editor_texts: Mutex<HashMap<PathBuf, u64>>,
 }
 
 impl Shared {
@@ -405,6 +412,20 @@ enum Op {
     },
     Close {
         path: PathBuf,
+    },
+    /// Open for a query a document that the editor may not have open.
+    Borrow {
+        path: PathBuf,
+        language_id: &'static str,
+        text: String,
+    },
+    Return {
+        path: PathBuf,
+    },
+    Request {
+        id: i64,
+        method: &'static str,
+        params: Value,
     },
     Shutdown,
 }
@@ -462,6 +483,9 @@ impl LspServer {
             outbox: Mutex::new(Some(out_tx)),
             child: Mutex::new(Some(child)),
             stop: AtomicBool::new(false),
+            waiting: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(FIRST_QUERY_ID),
+            editor_texts: Mutex::new(HashMap::new()),
         });
 
         let (resp_tx, resp_rx) = mpsc::channel::<Value>();
@@ -520,7 +544,17 @@ impl LspServer {
         )
     }
 
+    /// Asks this server questions from another thread.
+    pub fn query(&self) -> LspQuery {
+        LspQuery {
+            language: self.language,
+            shared: Arc::clone(&self.shared),
+            ops: self.ops.clone(),
+        }
+    }
+
     pub fn open(&self, path: PathBuf, language_id: &'static str, text: String) {
+        lock(&self.shared.editor_texts).insert(path.clone(), text_hash(&text));
         let _ = self.ops.send(Op::Open {
             path,
             language_id,
@@ -529,10 +563,12 @@ impl LspServer {
     }
 
     pub fn change(&self, path: PathBuf, text: String) {
+        lock(&self.shared.editor_texts).insert(path.clone(), text_hash(&text));
         let _ = self.ops.send(Op::Change { path, text });
     }
 
     pub fn close(&self, path: PathBuf) {
+        lock(&self.shared.editor_texts).remove(&path);
         let _ = self.ops.send(Op::Close { path });
     }
 
@@ -622,21 +658,24 @@ fn reader_loop<R: Read>(stdout: R, shared: Arc<Shared>, responses: Sender<Value>
                 if let Some((path, list)) =
                     message.get("params").and_then(parse_publish_diagnostics)
                 {
-                    let mut map = shared.diagnostics.lock().unwrap_or_else(|e| e.into_inner());
-                    if list.is_empty() {
-                        map.remove(&path);
-                    } else {
-                        map.insert(path, list);
-                    }
+                    // An empty list stays: it says that the server looked and found nothing.
+                    lock(&shared.diagnostics).insert(path, list);
                 }
             }
             (Some(_), None) => {}
-            (None, Some(_)) => {
-                let _ = responses.send(message);
+            (None, Some(id)) => {
+                let asked = id.as_i64().and_then(|id| lock(&shared.waiting).remove(&id));
+                // A query that gave up is not waiting any more, and its answer is dropped.
+                match asked {
+                    Some(query) => drop(query.send(message)),
+                    None => drop(responses.send(message)),
+                }
             }
             (None, None) => {}
         }
     }
+    // Nobody will answer the queries left.
+    lock(&shared.waiting).clear();
     if !shared.stop.load(Ordering::SeqCst) {
         if let LspServerState::Starting | LspServerState::Running = shared.state() {
             shared.set_state(LspServerState::Exited);
@@ -679,9 +718,12 @@ fn initialize_params(root_uri: &str, root_name: &str) -> Value {
             "general": {"positionEncodings": ["utf-16"]},
             "textDocument": {
                 "synchronization": {"dynamicRegistration": false, "didSave": false},
-                "publishDiagnostics": {"relatedInformation": false, "versionSupport": true}
+                "publishDiagnostics": {"relatedInformation": false, "versionSupport": true},
+                "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                "definition": {"linkSupport": false},
+                "references": {}
             },
-            "workspace": {"workspaceFolders": true, "configuration": true}
+            "workspace": {"workspaceFolders": true, "configuration": true, "symbol": {}}
         }
     })
 }
@@ -728,8 +770,30 @@ fn worker_loop(
 
     let mut versions: HashMap<PathBuf, i64> = HashMap::new();
     let mut pending: HashMap<PathBuf, (String, Instant)> = HashMap::new();
+    // Documents open in the editor, and how many queries hold each document.
+    let mut in_editor: HashSet<PathBuf> = HashSet::new();
+    let mut borrowed: HashMap<PathBuf, usize> = HashMap::new();
+    let did_open = |path: &Path, language_id: &str, text: &str| {
+        shared.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {
+                "uri": path_to_uri(path),
+                "languageId": language_id,
+                "version": 1,
+                "text": text,
+            }}),
+        );
+    };
+    let did_close = |path: &Path| {
+        shared.notify(
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": path_to_uri(path)}}),
+        );
+    };
 
     loop {
+        let mut flush_now = false;
+        let mut request = None;
         let timeout = pending
             .values()
             .map(|(_, due)| due.saturating_duration_since(Instant::now()))
@@ -741,17 +805,15 @@ fn worker_loop(
                 language_id,
                 text,
             }) => {
-                pending.remove(&path);
-                versions.insert(path.clone(), 1);
-                shared.notify(
-                    "textDocument/didOpen",
-                    json!({"textDocument": {
-                        "uri": path_to_uri(&path),
-                        "languageId": language_id,
-                        "version": 1,
-                        "text": text,
-                    }}),
-                );
+                in_editor.insert(path.clone());
+                if borrowed.contains_key(&path) {
+                    // Already open on the server for a query: the editor's text replaces it.
+                    pending.insert(path, (text, Instant::now()));
+                } else {
+                    pending.remove(&path);
+                    did_open(&path, language_id, &text);
+                    versions.insert(path, 1);
+                }
             }
             Ok(Op::Change { path, text }) => {
                 if versions.contains_key(&path) {
@@ -759,18 +821,43 @@ fn worker_loop(
                 }
             }
             Ok(Op::Close { path }) => {
-                pending.remove(&path);
-                if versions.remove(&path).is_some() {
-                    shared.notify(
-                        "textDocument/didClose",
-                        json!({"textDocument": {"uri": path_to_uri(&path)}}),
-                    );
+                in_editor.remove(&path);
+                if !borrowed.contains_key(&path) {
+                    pending.remove(&path);
+                    if versions.remove(&path).is_some() {
+                        did_close(&path);
+                    }
+                    lock(&shared.diagnostics).remove(&path);
                 }
-                shared
-                    .diagnostics
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&path);
+            }
+            Ok(Op::Borrow {
+                path,
+                language_id,
+                text,
+            }) => {
+                if !versions.contains_key(&path) {
+                    did_open(&path, language_id, &text);
+                    versions.insert(path.clone(), 1);
+                }
+                *borrowed.entry(path).or_default() += 1;
+            }
+            Ok(Op::Return { path }) => {
+                let left = borrowed.get(&path).map_or(0, |count| count - 1);
+                if left > 0 {
+                    borrowed.insert(path, left);
+                } else {
+                    borrowed.remove(&path);
+                    if !in_editor.contains(&path) && versions.remove(&path).is_some() {
+                        pending.remove(&path);
+                        did_close(&path);
+                        lock(&shared.diagnostics).remove(&path);
+                    }
+                }
+            }
+            Ok(Op::Request { id, method, params }) => {
+                // The answer has to be about the text as it is now.
+                flush_now = true;
+                request = Some((id, method, params));
             }
             Ok(Op::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
@@ -779,7 +866,7 @@ fn worker_loop(
         let now = Instant::now();
         let due: Vec<PathBuf> = pending
             .iter()
-            .filter(|(_, (_, at))| *at <= now)
+            .filter(|(_, (_, at))| flush_now || *at <= now)
             .map(|(p, _)| p.clone())
             .collect();
         for path in due {
@@ -795,6 +882,9 @@ fn worker_loop(
                     "contentChanges": [{"text": text}],
                 }),
             );
+        }
+        if let Some((id, method, params)) = request {
+            shared.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         }
     }
 
@@ -833,6 +923,248 @@ fn worker_loop(
         }
     }
     shared.set_state(LspServerState::Exited);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Queries (symbols, definitions, references)
+// ---------------------------------------------------------------------------------------------
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// A declaration listed by the server. Lines and columns are 0-based, as in the protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspSymbol {
+    pub name: String,
+    /// `SymbolKind` of the protocol (12 is a function).
+    pub kind: u8,
+    /// Where the name is.
+    pub line: u32,
+    pub column: u32,
+    pub end_line: u32,
+    /// Symbols around it.
+    pub depth: u8,
+}
+
+/// A place in a file, 0-based.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspLocation {
+    pub path: PathBuf,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// Asks a running server questions without blocking whoever owns the [`LspManager`]. Every call
+/// has a deadline and answers `None` when the server is starting, busy, gone or does not know.
+#[derive(Clone)]
+pub struct LspQuery {
+    language: LspLanguage,
+    shared: Arc<Shared>,
+    ops: Sender<Op>,
+}
+
+impl LspQuery {
+    pub fn language(&self) -> LspLanguage {
+        self.language
+    }
+
+    /// The server finished starting and is still there.
+    pub fn is_ready(&self) -> bool {
+        self.shared.state() == LspServerState::Running
+    }
+
+    /// Makes `path` available to the server with this text, until the result is dropped. `None`
+    /// when the server is not ready or the editor holds another version of the file.
+    pub fn open(&self, path: &Path, text: &str) -> Option<LspDocument> {
+        if !self.is_ready() {
+            return None;
+        }
+        let path = normalize_path(path);
+        match lock(&self.shared.editor_texts).get(&path) {
+            Some(edited) if *edited != text_hash(text) => return None,
+            Some(_) => {}
+            // What was said about an earlier opening does not count.
+            None => drop(lock(&self.shared.diagnostics).remove(&path)),
+        }
+        self.ops
+            .send(Op::Borrow {
+                path: path.clone(),
+                language_id: language_id_for(&path, self.language),
+                text: text.to_string(),
+            })
+            .ok()?;
+        Some(LspDocument {
+            query: self.clone(),
+            path,
+        })
+    }
+
+    /// Declarations of the project whose name is exactly `name`.
+    pub fn workspace_symbols(&self, name: &str, timeout: Duration) -> Option<Vec<LspLocation>> {
+        let found = self.request("workspace/symbol", json!({"query": name}), timeout)?;
+        Some(
+            found
+                .as_array()?
+                .iter()
+                .filter(|s| s.get("name").and_then(Value::as_str) == Some(name))
+                .filter_map(|s| parse_location(s.get("location")?))
+                .collect(),
+        )
+    }
+
+    fn request(&self, method: &'static str, params: Value, timeout: Duration) -> Option<Value> {
+        if !self.is_ready() || timeout.is_zero() {
+            return None;
+        }
+        let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        let (answer, answered) = mpsc::channel();
+        lock(&self.shared.waiting).insert(id, answer);
+        let sent = self.ops.send(Op::Request { id, method, params }).is_ok();
+        let answer = sent.then(|| answered.recv_timeout(timeout));
+        if lock(&self.shared.waiting).remove(&id).is_some() && sent {
+            self.shared.notify("$/cancelRequest", json!({"id": id}));
+        }
+        let mut answer = answer?.ok()?;
+        answer
+            .get_mut("result")
+            .map(Value::take)
+            .filter(|result| !result.is_null())
+    }
+}
+
+/// A file the server has open for a query.
+pub struct LspDocument {
+    query: LspQuery,
+    path: PathBuf,
+}
+
+impl LspDocument {
+    pub fn symbols(&self, timeout: Duration) -> Option<Vec<LspSymbol>> {
+        let params = json!({"textDocument": {"uri": path_to_uri(&self.path)}});
+        let found = self
+            .query
+            .request("textDocument/documentSymbol", params, timeout)?;
+        let mut symbols = Vec::new();
+        for symbol in found.as_array()? {
+            parse_symbol(symbol, 0, &mut symbols);
+        }
+        Some(symbols)
+    }
+
+    /// Where the symbol at this 0-based position is used, without its declaration.
+    pub fn references(
+        &self,
+        line: u32,
+        column: u32,
+        timeout: Duration,
+    ) -> Option<Vec<LspLocation>> {
+        let mut params = self.position(line, column);
+        params["context"] = json!({"includeDeclaration": false});
+        let found = self
+            .query
+            .request("textDocument/references", params, timeout)?;
+        Some(
+            found
+                .as_array()?
+                .iter()
+                .filter_map(parse_location)
+                .collect(),
+        )
+    }
+
+    /// Where the symbol at this 0-based position is declared.
+    pub fn definition(&self, line: u32, column: u32, timeout: Duration) -> Option<LspLocation> {
+        let params = self.position(line, column);
+        let found = self
+            .query
+            .request("textDocument/definition", params, timeout)?;
+        parse_location(found.as_array().map_or(Some(&found), |list| list.first())?)
+    }
+
+    /// Problems in the file, waiting up to `timeout` for the first list.
+    pub fn diagnostics(&self, timeout: Duration) -> Option<Vec<LspDiagnostic>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(list) = lock(&self.query.shared.diagnostics).get(&self.path) {
+                return Some(list.clone());
+            }
+            if Instant::now() >= deadline || !self.query.is_ready() {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn position(&self, line: u32, column: u32) -> Value {
+        json!({
+            "textDocument": {"uri": path_to_uri(&self.path)},
+            "position": {"line": line, "character": column},
+        })
+    }
+}
+
+impl Drop for LspDocument {
+    fn drop(&mut self) {
+        let _ = self.query.ops.send(Op::Return {
+            path: self.path.clone(),
+        });
+    }
+}
+
+fn number_at(value: &Value, pointer: &str) -> Option<u32> {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+}
+
+/// `Location` or `LocationLink`.
+fn parse_location(value: &Value) -> Option<LspLocation> {
+    let (uri, range) = match value.get("targetUri") {
+        Some(uri) => (uri, value.get("targetSelectionRange")?),
+        None => (value.get("uri")?, value.get("range")?),
+    };
+    Some(LspLocation {
+        path: uri_to_path(uri.as_str()?)?,
+        line: number_at(range, "/start/line")?,
+        column: number_at(range, "/start/character")?,
+    })
+}
+
+/// `DocumentSymbol` with its children, or the older flat `SymbolInformation`.
+fn parse_symbol(value: &Value, depth: u8, out: &mut Vec<LspSymbol>) {
+    let flat = value.pointer("/location/range");
+    let Some(range) = value.get("range").or(flat) else {
+        return;
+    };
+    let name = value.get("selectionRange").unwrap_or(range);
+    let symbol = (|| {
+        Some(LspSymbol {
+            name: value.get("name")?.as_str()?.to_string(),
+            kind: number_at(value, "/kind")?.try_into().ok()?,
+            line: number_at(name, "/start/line")?,
+            column: number_at(name, "/start/character")?,
+            end_line: number_at(range, "/end/line")?,
+            depth,
+        })
+    })();
+    out.extend(symbol);
+    for child in value
+        .get("children")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        parse_symbol(child, depth.saturating_add(1), out);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -991,6 +1323,15 @@ impl LspManager {
             .collect();
         langs.sort_by_key(|l| LspLanguage::ALL.iter().position(|x| x == l));
         langs
+    }
+
+    /// Handles to ask the live servers from another thread.
+    pub fn queries(&self) -> Vec<LspQuery> {
+        self.servers
+            .values()
+            .filter(|server| server.is_alive())
+            .map(LspServer::query)
+            .collect()
     }
 
     pub fn server_pid(&self, language: LspLanguage) -> Option<u32> {

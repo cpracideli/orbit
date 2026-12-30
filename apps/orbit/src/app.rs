@@ -43,6 +43,7 @@ mod rail;
 mod remote_flow;
 mod request_undo;
 mod self_update;
+mod semantic;
 mod send_comments;
 mod side_panels;
 mod spend;
@@ -625,6 +626,12 @@ const SETTINGS_INDEX: &[settings_ui::SettingEntry<SettingsSection>] = {
         },
         E {
             section: G,
+            label: "Contexto semântico",
+            description: "Assinaturas, usos e erros do código no lugar de arquivos inteiros.",
+            keywords: "semantic context engine lsp codebase map diagnosticos tokens economia assinaturas simbolos",
+        },
+        E {
+            section: G,
             label: "Desfazer pedidos",
             description: "Cópia dos arquivos antes de cada pedido a um agente.",
             keywords: "desfazer undo voltar pedido copia backup checkpoint arquivos",
@@ -1039,6 +1046,8 @@ pub enum Message {
     Spend(spend::Msg),
     /// Context card, clean continuation and compaction.
     ContextGuard(context_guard::Msg),
+    /// Signatures, references and compiler errors in place of whole files.
+    Semantic(semantic::Msg),
     PrNotices(pr_notices::Msg),
     SetNotifyPrChecks(bool),
     /// Botão do microfone pressionado (ou clicado) na aba de agente ativa.
@@ -1637,6 +1646,7 @@ pub struct OrbitApp {
     usage_polling: bool,
     /// Context levels already pointed out and the card on screen.
     context_guard: context_guard::ContextGuard,
+    semantic: semantic::Semantic,
     session_titles: HashMap<SessionId, String>,
     /// Primeiro pedido de cada aba de agente, nome dela enquanto a CLI não dá um título.
     agent_topics: HashMap<SessionId, String>,
@@ -2364,6 +2374,7 @@ impl OrbitApp {
             agent_launched_at: HashMap::new(),
             usage_polling: false,
             context_guard: Default::default(),
+            semantic: Default::default(),
             session_titles: HashMap::new(),
             agent_topics: HashMap::new(),
             title_settle: Default::default(),
@@ -4412,6 +4423,7 @@ impl OrbitApp {
             Message::Activity(msg) => return self.handle_activity(msg),
             Message::Spend(msg) => self.handle_spend(msg),
             Message::ContextGuard(msg) => return self.handle_context_guard(msg),
+            Message::Semantic(msg) => return self.handle_semantic(msg),
             Message::PrNotices(msg) => return self.handle_pr_notices(msg),
             Message::SetNotifyPrChecks(on) => self.set_notify_pr_checks(on),
             Message::CostsSettings(msg) => {
@@ -6031,7 +6043,7 @@ impl OrbitApp {
                     .open_session()
                     .is_some_and(|id| self.is_agent_session(id));
                 let submission = if agent {
-                    match self.composer.take_agent_submission(mode) {
+                    match self.composer.take_agent_submission() {
                         Some(crate::composer::AgentSubmission::Local(session_id, id, command)) => {
                             // O compositor segue aberto e com foco para a proxima mensagem.
                             return Task::batch([
@@ -6039,8 +6051,11 @@ impl OrbitApp {
                                 focus_code_editor(),
                             ]);
                         }
-                        Some(crate::composer::AgentSubmission::Pty(session_id, payload)) => {
-                            Some((session_id, payload))
+                        Some(crate::composer::AgentSubmission::Message(session_id, text)) => {
+                            let route = semantic::Route::Composer;
+                            let sent = self.send_message_to_agent(session_id, text, route);
+                            self.sync_terminal_focus();
+                            return sent;
                         }
                         None => None,
                     }
@@ -6048,16 +6063,7 @@ impl OrbitApp {
                     self.composer.take_submission(mode)
                 };
                 if let Some((session_id, payload)) = submission {
-                    self.note_user_input_for_ssh_blocks(session_id, &payload);
-                    if let Some(term) = self.terminals.get_mut(&session_id) {
-                        term.scroll_to_bottom();
-                        term.clear_selection();
-                        term.acknowledge_credential_prompt();
-                    }
-                    if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
-                        tracker.on_user_input();
-                    }
-                    self.write_to_pty(session_id, &payload);
+                    self.type_submission(session_id, &payload);
                     self.sync_terminal_focus();
                 }
             }
@@ -15392,6 +15398,7 @@ impl OrbitApp {
                 ),
                 costs_panel::view_settings(&self.costs, &self.config.usage, tokens)
                     .map(Message::CostsSettings),
+                self.view_semantic_settings(narrow, density),
                 settings_ui::anchor(tr("Desfazer pedidos"), self.view_request_undo_settings()),
                 settings_ui::anchor(tr("Worktrees novas"), self.view_worktree_settings()),
                 settings_ui::anchor(tr("Variáveis de ambiente"), self.view_env_settings()),
@@ -21016,6 +21023,20 @@ impl OrbitApp {
         }
     }
 
+    /// Types what the composer sent.
+    fn type_submission(&mut self, session_id: SessionId, payload: &[u8]) {
+        self.note_user_input_for_ssh_blocks(session_id, payload);
+        if let Some(term) = self.terminals.get_mut(&session_id) {
+            term.scroll_to_bottom();
+            term.clear_selection();
+            term.acknowledge_credential_prompt();
+        }
+        if let Some(tracker) = self.agent_trackers.get_mut(&session_id) {
+            tracker.on_user_input();
+        }
+        self.write_to_pty(session_id, payload);
+    }
+
     fn note_user_input_for_ssh_blocks(&mut self, session_id: SessionId, bytes: &[u8]) {
         let cred_active = self.session_credential_prompt(session_id).is_some();
         let cancel = self
@@ -23555,6 +23576,7 @@ impl OrbitApp {
                 cfg = cfg.with_vault_context(vault_context, vaults);
             }
             cfg.worktree_setup = self.worktree_setup_for(&cfg.cwd);
+            cfg.semantic = self.semantic_setup();
             if let Some(run) = remote {
                 run.lock_down(&mut cfg);
             }
@@ -28327,6 +28349,8 @@ mod tests {
             "Acesso de outros programas",
             "Claude Code",
             "Claude Desktop",
+            "Semantic Context Engine (LSP + Codebase Map)",
+            "Injetar diagnósticos do LSP automaticamente",
         ];
         let indexed: Vec<&str> = super::SETTINGS_INDEX.iter().map(|e| e.label).collect();
         for row in &rows {
