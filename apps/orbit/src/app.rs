@@ -26857,8 +26857,6 @@ fn usage_label(u: Usage) -> String {
     }
 }
 
-/// A name that takes the space left in its row and is cut at the end, without wrapping or pushing
-/// its neighbors out.
 fn ui_text<'a>(content: impl text::IntoFragment<'a>, tokens: ThemeTokens) -> text::Text<'a> {
     text(content).font(tokens.font_regular())
 }
