@@ -146,7 +146,7 @@ impl OrbitApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orbit_core::agent_hooks::{parse, Signal};
+    use orbit_core::agent_hooks::{parse, Decision, Signal};
     use orbit_core::autonomy::AutonomyLevel;
     use serde_json::{json, Value};
     use std::io::{Read, Write};
