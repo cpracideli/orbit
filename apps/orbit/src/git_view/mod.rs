@@ -9,6 +9,9 @@
 
 mod graph;
 mod prs;
+mod side_by_side;
+mod stats;
+mod stats_charts;
 mod syntax;
 mod view;
 
@@ -64,6 +67,8 @@ pub enum Mode {
     History,
     /// Historico e blame de um arquivo.
     File,
+    /// Quem faz commits e quando.
+    Stats,
 }
 
 /// Aba da tela de um arquivo.
@@ -700,6 +705,8 @@ pub enum Msg {
     DialogEnter,
     CloseDialog,
     DismissNotice,
+    /// Tela de estatisticas.
+    Stats(stats::Msg),
     /// Abre uma aba de terminal na raiz; tratado pelo app.
     OpenTerminal(PathBuf),
 }
@@ -822,6 +829,7 @@ pub struct GitView {
     last_click: Option<(ClickTarget, Instant)>,
     /// Cores de sintaxe ja calculadas para o codigo mostrado.
     syntax: syntax::SyntaxCache,
+    stats: stats::Stats,
 }
 
 impl Default for GitView {
@@ -892,6 +900,7 @@ impl Default for GitView {
             dialog: None,
             last_click: None,
             syntax: syntax::SyntaxCache::default(),
+            stats: stats::Stats::default(),
         }
     }
 }
@@ -1468,6 +1477,7 @@ impl GitView {
             Msg::Noop => Task::none(),
             Msg::Refresh => {
                 self.log_key = None;
+                self.stats.stale();
                 // Os pull requests sao relidos quando o snapshot chega.
                 self.prs_root = None;
                 self.load_snapshot()
@@ -1521,6 +1531,7 @@ impl GitView {
                 if switched || (status_changed && self.selected_change.is_some()) {
                     tasks.push(self.load_change_diff());
                 }
+                tasks.push(self.load_stats());
                 Task::batch(tasks)
             }
             Msg::LogLoaded(generation, skip, result) => {
@@ -1549,7 +1560,8 @@ impl GitView {
                                 .filter(|h| self.commits.iter().any(|c| &c.oid == h))
                                 .or_else(|| self.commits.first().map(|c| c.oid.clone()));
                             if let Some(oid) = first {
-                                return self.update(Msg::SelectCommit(oid));
+                                // Ninguem clicou: a tela aberta continua a mesma.
+                                return self.show_commit(oid);
                             }
                             self.selected_commit = None;
                             self.detail = None;
@@ -1577,8 +1589,9 @@ impl GitView {
                 if mode == Mode::Changes && self.selected_change.is_some() {
                     return self.load_change_diff();
                 }
-                Task::none()
+                self.load_stats()
             }
+            Msg::Stats(msg) => self.update_stats(msg),
             Msg::SelectCommit(oid) => {
                 self.mode = Mode::History;
                 let index = self.commits.iter().position(|c| c.oid == oid);
@@ -2750,6 +2763,21 @@ mod tests {
         view.refs.head_oid = Some("abc".into());
         assert_eq!(view.commit_blocked_reason(), None);
         assert!(view.can_commit());
+    }
+
+    #[test]
+    fn the_history_arriving_does_not_leave_the_open_screen() {
+        for mode in [Mode::Stats, Mode::Changes, Mode::History] {
+            let mut view = GitView {
+                root: Some("/repo".into()),
+                mode,
+                ..GitView::default()
+            };
+            let page = git_history::parse_log("aaa\u{1f}\u{1f}Ana\u{1f}a@x\u{1f}10\u{1f}m\u{1e}");
+            let _ = view.update(Msg::LogLoaded(0, 0, Ok(page)));
+            assert_eq!(view.selected_commit.as_deref(), Some("aaa"));
+            assert_eq!(view.mode, mode);
+        }
     }
 
     #[test]

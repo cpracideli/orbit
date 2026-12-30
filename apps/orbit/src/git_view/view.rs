@@ -419,7 +419,7 @@ fn ref_pill<'a>(l: &RefLabel, tokens: ThemeTokens) -> Element<'a, Msg> {
     .into()
 }
 
-fn error_text(err: &GitError) -> String {
+pub(super) fn error_text(err: &GitError) -> String {
     match err {
         GitError::NotInstalled => tr("Instale o git e deixe-o no PATH para usar esta área.").into(),
         GitError::NotARepository => {
@@ -775,6 +775,7 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font, width: f32) -> E
                     Mode::Changes
                 ),
                 nav(Icon::GitCommit, "Todos os commits", None, Mode::History),
+                nav(Icon::Chart, "Estatísticas", None, Mode::Stats),
             ]
             .spacing(2),
             filter,
@@ -1778,6 +1779,7 @@ impl GitView {
                     Mode::History => self.view_history(tokens, mono),
                     Mode::Changes => self.view_changes(tokens, mono),
                     Mode::File => self.view_file(tokens, mono),
+                    Mode::Stats => self.view_stats(tokens, mono),
                 };
                 let mut col = column![self.view_toolbar(tokens, mono)]
                     .push(horizontal_rule(1).style(theme::hairline_rule));
