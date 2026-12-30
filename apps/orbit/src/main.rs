@@ -25,6 +25,7 @@ mod block_markdown;
 mod browser;
 mod cli_ask;
 mod cli_plugin;
+mod clone_panel;
 mod close_guard;
 mod code_highlight;
 mod command_correction;

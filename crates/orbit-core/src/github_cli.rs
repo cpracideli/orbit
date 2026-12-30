@@ -168,6 +168,75 @@ fn parse_checks(rollup: &Value) -> Checks {
     checks
 }
 
+/// Repositório que a conta conectada no `gh` pode clonar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRepo {
+    /// `dono/nome`.
+    pub full_name: String,
+    pub description: String,
+    pub private: bool,
+    /// HTTPS ou SSH, conforme o protocolo escolhido no `gh`.
+    pub clone_url: String,
+}
+
+/// Páginas de 100 lidas da lista, dos usados há menos tempo para os mais antigos.
+const REPO_PAGES: usize = 5;
+
+/// Verdadeiro quando o `gh` está instalado, conectado ou não.
+pub fn is_installed() -> bool {
+    gh(&std::env::temp_dir(), &["--version"]).is_ok_and(|o| o.status.success())
+}
+
+/// Repositórios da conta conectada: os dela, os em que colabora e os das organizações.
+/// O erro diz se falta o `gh` ou o login ([`NoCli`]), ou traz o que ele respondeu.
+pub fn account_repos() -> Result<Vec<AccountRepo>, Result<NoCli, String>> {
+    let dir = std::env::temp_dir();
+    let ssh = gh(
+        &dir,
+        &["config", "get", "git_protocol", "--host=github.com"],
+    )
+    .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "ssh");
+    let mut repos = Vec::new();
+    for page in 1..=REPO_PAGES {
+        let path = format!(
+            "user/repos?per_page=100&page={page}&sort=pushed&affiliation=owner,collaborator,organization_member"
+        );
+        let output = gh(&dir, &["api", "--hostname=github.com", &path]).map_err(|_| Ok(NoCli))?;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            // 4 é o código do `gh` para "falta entrar numa conta".
+            if output.status.code() == Some(4) || said.contains("gh auth login") {
+                return Err(Ok(NoCli));
+            }
+            return Err(Err(said.lines().next().unwrap_or_default().trim().into()));
+        }
+        let found = parse_repos(&String::from_utf8_lossy(&output.stdout), ssh);
+        let last = found.len() < 100;
+        repos.extend(found);
+        if last {
+            break;
+        }
+    }
+    Ok(repos)
+}
+
+fn parse_repos(json: &str, ssh: bool) -> Vec<AccountRepo> {
+    let items: Vec<Value> = serde_json::from_str(json).unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|item| {
+            let text = |key: &str| item[key].as_str().unwrap_or_default().to_string();
+            let url = text(if ssh { "ssh_url" } else { "clone_url" });
+            Some(AccountRepo {
+                full_name: item["full_name"].as_str()?.to_string(),
+                description: text("description"),
+                private: item["private"].as_bool().unwrap_or(false),
+                clone_url: Some(url).filter(|url| !url.is_empty())?,
+            })
+        })
+        .collect()
+}
+
 /// Rascunho do que vai para o PR.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewPr {
@@ -266,6 +335,27 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!((list[0].0.as_str(), list[0].1.number), ("cupom", 5));
         assert!(with_branches("erro").is_empty());
+    }
+
+    #[test]
+    fn account_repos_come_with_the_address_of_the_chosen_protocol() {
+        let json = r#"[
+            {"full_name": "acme/loja", "description": null, "private": true,
+             "clone_url": "https://github.com/acme/loja.git", "ssh_url": "git@github.com:acme/loja.git"},
+            {"full_name": "acme/site", "description": "O site", "private": false,
+             "clone_url": "https://github.com/acme/site.git", "ssh_url": "git@github.com:acme/site.git"},
+            {"message": "sem nome"}
+        ]"#;
+        let repos = parse_repos(json, false);
+        assert_eq!(repos.len(), 2);
+        assert_eq!(repos[0].clone_url, "https://github.com/acme/loja.git");
+        assert!(repos[0].private && repos[0].description.is_empty());
+        assert_eq!(repos[1].description, "O site");
+        assert_eq!(
+            parse_repos(json, true)[1].clone_url,
+            "git@github.com:acme/site.git"
+        );
+        assert!(parse_repos(r#"{"message": "Bad credentials"}"#, false).is_empty());
     }
 
     #[test]
