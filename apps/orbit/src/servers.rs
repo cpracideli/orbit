@@ -1112,6 +1112,7 @@ pub(super) mod e2e {
             });
             let socket_path = base.join("orbit-server.sock");
             let config = ServerConfig {
+                activity: Default::default(),
                 relay_url: relay_url.clone(),
                 server_name: "Oracle Test".to_string(),
                 allowed_roots: vec![base.clone()],
