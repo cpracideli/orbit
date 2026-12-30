@@ -361,3 +361,58 @@ for line in sys.stdin:
             }
         print(json.dumps(response), flush=True)
 ```
+
+## Native companions
+
+A companion is a small character that shows what your agents are doing. It is declared in `contributes.companions` and needs `ui:companion`:
+
+```json
+"capabilities": ["ui:companion"],
+"contributes": { "companions": [{ "id": "buddy", "renderer": "sprite", "entry": "buddy/atlas.json" }] }
+```
+
+This version of Orbit reads and checks the assets of the `sprite` and `svg` renderers, but does not draw them yet. Other renderers are reported as unsupported.
+
+### States
+
+The states are `idle`, `thinking`, `working`, `finished`, `error` and `needs_approval`. With several sessions, the most urgent is shown: `needs_approval`, `error`, `finished`, `working`, `thinking`, `idle`; among equals, the one that changed last.
+
+`finished` and `error` stay while the agent sits at its prompt, until you see them, the agent starts something new, asks for something specific or its tab closes. Agents without hooks are read from the screen: they never show `thinking`, and their state is marked as not precise.
+
+### Files
+
+`entry` and the paths inside JSON files use `/`, stay inside the plugin and cannot be symbolic links. A path inside a JSON file is relative to the folder of that file. Unknown fields and state names are errors. Every map of states needs `idle`, which also stands in for the states you leave out.
+
+### `sprite`
+
+`entry` is an atlas of at most 256 KiB over a PNG or WebP sheet of at most 8 MiB:
+
+```json
+{
+  "schemaVersion": 1,
+  "image": "sheet.png",
+  "frameWidth": 64,
+  "frameHeight": 64,
+  "fpsIdle": 8,
+  "fpsActive": 24,
+  "states": {
+    "idle": [{ "x": 0, "y": 0 }, { "x": 64, "y": 0, "durationMs": 400 }],
+    "working": [{ "x": 0, "y": 64, "w": 96 }]
+  }
+}
+```
+
+- `x` and `y` are the top left corner of a frame, in pixels. `w` and `h` default to the frame size. Sizes go from 1 to 2048.
+- `fpsIdle` (1 to 12, default 12) applies to `idle` and `fpsActive` (1 to 30, default 30) to the other states; values outside are clamped.
+- `durationMs` replaces the frame rate for one frame. It cannot go faster than 12 fps in `idle` or 30 fps elsewhere, nor last more than a minute.
+- Animations loop. A hidden companion, reduced motion and the software renderer show the first frame, without timers.
+
+### `svg`
+
+`entry` is one `.svg` file, used for every state, or a `.json` state map:
+
+```json
+{ "schemaVersion": 1, "states": { "idle": "idle.svg", "error": "error.svg" } }
+```
+
+Each SVG is UTF-8, at most 512 KiB, and starts with `<svg`, after an optional XML declaration and comments. It must be static and self-contained: no scripts, event handlers, `foreignObject`, DOCTYPE, processing instructions, CSS imports or escapes. `href`, `src` and CSS `url()` may only point inside the same document (`#id`), so embed no `data:` images.
