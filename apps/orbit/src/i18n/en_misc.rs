@@ -2,6 +2,22 @@
 
 pub const ENTRIES: &[(&str, &str)] = &[
     (
+        "{name}: o plugin não está mais disponível ou aprovado",
+        "{name}: the plugin is no longer available or approved",
+    ),
+    (
+        "{name}: o plugin demorou demais e foi parado",
+        "{name}: the plugin took too long and was stopped",
+    ),
+    (
+        "{name}: o plugin parou com erro",
+        "{name}: the plugin crashed",
+    ),
+    (
+        "{name}: o comando do plugin falhou: {error}",
+        "{name}: the plugin command failed: {error}",
+    ),
+    (
         "Os arquivos assinados são de outra versão; instalação cancelada",
         "The signed files belong to another version; installation canceled",
     ),

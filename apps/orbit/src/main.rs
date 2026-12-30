@@ -24,6 +24,7 @@ mod block_filter;
 mod block_markdown;
 mod browser;
 mod cli_ask;
+mod cli_plugin;
 mod close_guard;
 mod code_highlight;
 mod command_correction;
@@ -74,6 +75,7 @@ mod orchestrator_ui;
 mod palette;
 mod paste_guard;
 mod pdf_viewer;
+mod plugin_host;
 mod process_panel;
 mod queue_panel;
 mod race_panel;
@@ -178,6 +180,14 @@ fn main() -> iced::Result {
     if let Some(result) = cli_ask::run_from_args(&args) {
         if let Err(err) = result {
             eprintln!("orbit ask: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    // `orbit plugin`: manages installed plugins without opening a window or running any.
+    if let Some(result) = cli_plugin::run_from_args(&args) {
+        if let Err(err) = result {
+            eprintln!("orbit plugin: {err}");
             std::process::exit(1);
         }
         return Ok(());

@@ -58,6 +58,14 @@ impl GrantStore {
         self.grants.retain(|g| g.id != id || g.version != version);
     }
 
+    /// Forgets the approval of every version of a plugin. Returns whether any
+    /// approval existed.
+    pub fn revoke_all(&mut self, id: &str) -> bool {
+        let before = self.grants.len();
+        self.grants.retain(|g| g.id != id);
+        self.grants.len() != before
+    }
+
     pub fn status(&self, plugin: &Plugin) -> GrantStatus {
         let manifest = &plugin.manifest;
         let Some(grant) = self

@@ -818,6 +818,7 @@ pub enum Message {
     PaletteQueryChanged(String),
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
+    PluginHost(crate::plugin_host::Update),
     WindowFocusChanged(window::Id, bool),
     WindowResized(window::Id, Size),
     WindowCloseRequested(window::Id),
@@ -1733,6 +1734,8 @@ pub struct OrbitApp {
     /// Retorno temporario da verificacao manual na barra de status.
     update_notice: Option<String>,
     update_notice_gen: u64,
+    /// Created when the palette first finds a plugins folder, outside Safe Mode.
+    plugin_host: Option<crate::plugin_host::PluginHost>,
     palette: CommandPalette,
     detected_agents: Vec<DetectedAgent>,
     /// Agentes cadastrados com o programa resolvido no PATH (atualizado ao reescanear).
@@ -2445,6 +2448,7 @@ impl OrbitApp {
             self_update: self_update::RemoteUpdates::new(),
             update_notice: None,
             update_notice_gen: 0,
+            plugin_host: None,
             palette,
             detected_agents: Vec::new(),
             custom_agent_paths: Vec::new(),
@@ -3207,7 +3211,8 @@ impl OrbitApp {
                 self.palette.open();
                 self.sync_terminal_focus();
                 let index = self.index_palette_files();
-                return Task::batch([text_input::focus(self.palette.input_id()), index]);
+                let plugins = self.refresh_plugin_commands();
+                return Task::batch([text_input::focus(self.palette.input_id()), index, plugins]);
             }
             Message::PaletteEscape => {
                 if !self.palette.leave_file_actions() {
@@ -3262,6 +3267,7 @@ impl OrbitApp {
                 self.palette.move_selection(delta);
                 self.sync_palette_theme_preview();
             }
+            Message::PluginHost(update) => return self.plugin_update(update),
             Message::PaletteExecuteSelected => {
                 if let Some(command) = self.palette.selected_command() {
                     return self.execute_command(command);
@@ -8315,6 +8321,64 @@ impl OrbitApp {
             .into()
     }
 
+    /// Asks for the current plugin commands. The list starts empty so that a plugin disabled
+    /// since the last time is never shown. Nothing is created without a plugins folder.
+    fn refresh_plugin_commands(&mut self) -> Task<Message> {
+        self.palette.set_plugin_commands(Vec::new());
+        let args: Vec<_> = std::env::args_os().collect();
+        let env = std::env::var_os(orbit_plugins::safe_mode::ENV_VAR);
+        if orbit_plugins::safe_mode(&args, env.as_deref(), true).is_some() {
+            return Task::none();
+        }
+        let mut task = Task::none();
+        if self.plugin_host.is_none() {
+            let config_dir = self.storage.config_dir();
+            let Ok(orbit) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
+                return task;
+            };
+            if !std::fs::symlink_metadata(config_dir.join("plugins")).is_ok_and(|m| m.is_dir()) {
+                return task;
+            }
+            let (host, updates) =
+                crate::plugin_host::PluginHost::start(config_dir.to_path_buf(), orbit);
+            self.plugin_host = Some(host);
+            task = Task::run(updates, Message::PluginHost);
+        }
+        if let Some(host) = &self.plugin_host {
+            host.refresh();
+        }
+        task
+    }
+
+    fn plugin_update(&mut self, update: crate::plugin_host::Update) -> Task<Message> {
+        use crate::plugin_host::{Failure, Update};
+        match update {
+            Update::Commands(commands) => {
+                self.palette.set_plugin_commands(commands);
+                Task::none()
+            }
+            Update::Failed { name, failure } => {
+                let name = truncate_single_line(&name, 28);
+                let message = match failure {
+                    Failure::Unavailable => trf(
+                        "{name}: o plugin não está mais disponível ou aprovado",
+                        &[("name", &name)],
+                    ),
+                    Failure::TimedOut => trf(
+                        "{name}: o plugin demorou demais e foi parado",
+                        &[("name", &name)],
+                    ),
+                    Failure::Crashed => trf("{name}: o plugin parou com erro", &[("name", &name)]),
+                    Failure::Error(error) => trf(
+                        "{name}: o comando do plugin falhou: {error}",
+                        &[("name", &name), ("error", &error)],
+                    ),
+                };
+                self.flash_update_notice(&message)
+            }
+        }
+    }
+
     fn flash_update_notice(&mut self, msg: &str) -> Task<Message> {
         self.update_notice = Some(msg.to_string());
         self.update_notice_gen += 1;
@@ -12973,6 +13037,10 @@ impl OrbitApp {
         .padding([0, 20])
         .align_y(Alignment::Center);
 
+        let card_w = (self.window_size.width - 48.0).clamp(360.0, theme::dim::PALETTE_WIDTH);
+        // What is left of a low window after the field and the keys.
+        let list_max_h = (self.command_room() - 136.0).clamp(120.0, 420.0);
+        let max_title_chars = ((card_w - 180.0).max(120.0) / 7.5) as usize;
         let mut list = column![].spacing(2);
         // Where the selected row is, for the highlight that slides to it.
         let mut offset = 0.0;
@@ -13017,18 +13085,20 @@ impl OrbitApp {
                 if is_selected {
                     highlight = Some(iced::Rectangle::new(
                         iced::Point::new(0.0, offset),
-                        Size::new(PALETTE_ROW_WIDTH, theme::dim::COMMAND_ROW),
+                        Size::new(card_w - 2.0 * PALETTE_LIST_PADDING, theme::dim::COMMAND_ROW),
                     ));
                 }
                 offset += theme::dim::COMMAND_ROW + 2.0;
-                let (before, hit, after) = split_match(&desc.title, &query);
+                let display_title = truncate_single_line(&desc.title, max_title_chars);
+                let (before, hit, after) = split_match(&display_title, &query);
                 let mut title_row = row![].align_y(Alignment::Center);
                 if !before.is_empty() {
                     title_row = title_row.push(
                         text(before)
                             .size(13)
                             .font(tokens.font_regular())
-                            .color(tokens.text_primary),
+                            .color(tokens.text_primary)
+                            .wrapping(Wrapping::None),
                     );
                 }
                 if !hit.is_empty() {
@@ -13036,7 +13106,8 @@ impl OrbitApp {
                         text(hit)
                             .size(13)
                             .font(tokens.font_semibold())
-                            .color(tokens.accent),
+                            .color(tokens.accent)
+                            .wrapping(Wrapping::None),
                     );
                 }
                 if !after.is_empty() {
@@ -13044,8 +13115,27 @@ impl OrbitApp {
                         text(after)
                             .size(13)
                             .font(tokens.font_regular())
-                            .color(tokens.text_primary),
+                            .color(tokens.text_primary)
+                            .wrapping(Wrapping::None),
                     );
+                }
+
+                let mut label_row = row![title_row].spacing(10).align_y(Alignment::Center);
+                if let Command::SelectTheme(ref theme_id) = desc.command {
+                    if let Some(theme_entry) = self.theme_catalog.find(theme_id) {
+                        let swatches = row![
+                            theme_swatch_dot(theme_entry.bg_root, theme_entry.border_subtle),
+                            theme_swatch_dot(theme_entry.bg_surface, theme_entry.border_subtle),
+                            theme_swatch_dot(theme_entry.accent, theme_entry.accent),
+                        ]
+                        .spacing(3)
+                        .align_y(Alignment::Center);
+                        label_row = label_row.push(swatches);
+                        if self.config.theme.as_str() == theme_entry.id {
+                            label_row = label_row
+                                .push(ui_text(tr("Ativo"), tokens).size(12).color(tokens.accent));
+                        }
+                    }
                 }
 
                 let mut item_row = row![
@@ -13058,37 +13148,33 @@ impl OrbitApp {
                             tokens.text_muted
                         },
                     ),
-                    title_row,
+                    container(label_row).width(Length::Fill).clip(true),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center);
 
-                if let Command::SelectTheme(ref theme_id) = desc.command {
-                    if let Some(theme_entry) = self.theme_catalog.find(theme_id) {
-                        let swatches = row![
-                            theme_swatch_dot(theme_entry.bg_root, theme_entry.border_subtle),
-                            theme_swatch_dot(theme_entry.bg_surface, theme_entry.border_subtle),
-                            theme_swatch_dot(theme_entry.accent, theme_entry.accent),
-                        ]
-                        .spacing(3)
-                        .align_y(Alignment::Center);
-                        item_row = item_row.push(swatches);
-                        if self.config.theme.as_str() == theme_entry.id {
-                            item_row = item_row
-                                .push(ui_text(tr("Ativo"), tokens).size(12).color(tokens.accent));
-                        }
-                    }
+                if matches!(desc.command, Command::Plugin { .. }) {
+                    item_row = item_row.push(
+                        container(
+                            text("Plugin")
+                                .size(theme::type_scale::LABEL)
+                                .font(tokens.font_medium())
+                                .color(tokens.text_muted)
+                                .wrapping(Wrapping::None),
+                        )
+                        .padding([1, 6])
+                        .style(theme::shortcut_badge),
+                    );
                 }
-
-                item_row = item_row.push(horizontal_space());
                 if let (true, Command::RunProjectTask { command, .. }) =
                     (is_selected, &desc.command)
                 {
                     item_row = item_row.push(
-                        text(command.clone())
+                        text(truncate_single_line(command, 28))
                             .size(12)
                             .font(iced::Font::with_name("JetBrains Mono"))
-                            .color(tokens.text_muted),
+                            .color(tokens.text_muted)
+                            .wrapping(Wrapping::None),
                     );
                 }
                 if let Some(ref shortcut) = desc.shortcut {
@@ -13197,12 +13283,11 @@ impl OrbitApp {
                     .width(Length::Fill)
                     .style(theme::subtle_scrollbar)
             )
-            // What is left of a low window after the field and the keys.
-            .max_height((self.command_room() - 136.0).clamp(120.0, 420.0)),
+            .max_height(list_max_h),
             horizontal_rule(1).style(theme::subtle_rule),
             footer,
         ])
-        .width(Length::Fixed(theme::dim::PALETTE_WIDTH))
+        .width(Length::Fixed(card_w))
         .style(theme::palette_card);
 
         // Absorb clicks on empty card padding so they don't hit the close backdrop behind it.
@@ -15583,7 +15668,12 @@ impl OrbitApp {
                 if self.palette.toggle() {
                     self.sync_terminal_focus();
                     let index = self.index_palette_files();
-                    return Task::batch([text_input::focus(self.palette.input_id()), index]);
+                    let plugins = self.refresh_plugin_commands();
+                    return Task::batch([
+                        text_input::focus(self.palette.input_id()),
+                        index,
+                        plugins,
+                    ]);
                 }
                 self.sync_terminal_focus();
                 Task::none()
@@ -16041,6 +16131,11 @@ impl OrbitApp {
                 task = self.update(Message::SelectWorkspace(id));
             }
             Command::OpenSettings => task = self.open_settings(),
+            Command::Plugin { plugin, command } => {
+                if let Some(host) = &self.plugin_host {
+                    host.run(plugin, command);
+                }
+            }
             Command::OpenFirstRun => self.open_first_run(),
             Command::OpenWhatsNew => self.open_whats_new(),
             Command::SelectTheme(theme_id) => self.select_theme(&theme_id),
@@ -22116,6 +22211,7 @@ impl OrbitApp {
     fn finalize_window_close(&mut self, window_id: window::Id) -> Task<Message> {
         self.pending_dirty_close = None;
         self.save_before_exit();
+        self.plugin_host = None;
         self.host.close_all();
         for (_, mut manager) in self.lsp.drain() {
             manager.shutdown();
@@ -24955,6 +25051,7 @@ impl Drop for OrbitApp {
         self.voice_release();
         self.cancel_dictation();
         self.persist_state();
+        self.plugin_host = None;
         self.host.close_all();
         self.native_browser.shutdown();
     }
@@ -26653,7 +26750,6 @@ const NOTICE_CARD_LIMIT: usize = 3;
 const AGENT_RUN_MAX_TURNS: usize = 40;
 /// Air around the rows of the palette.
 const PALETTE_LIST_PADDING: f32 = 8.0;
-const PALETTE_ROW_WIDTH: f32 = theme::dim::PALETTE_WIDTH - 2.0 * PALETTE_LIST_PADDING;
 const STATUS_BAR_HEIGHT: f32 = theme::dim::STATUS_HEIGHT;
 
 /// Detect the active Git branch (or short detached commit hash) by reading `.git/HEAD`
@@ -26993,6 +27089,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::NewWorkspace => Icon::FolderPlus,
         Command::ProjectIcon => Icon::Image,
         Command::HideProject => Icon::EyeOff,
+        Command::Plugin { .. } => Icon::Command,
         Command::OpenHiddenProject { .. } => Icon::Eye,
         Command::CreateNote => Icon::FilePlus,
         Command::ThemeFromImage => Icon::Image,
