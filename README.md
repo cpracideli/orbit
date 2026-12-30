@@ -389,7 +389,7 @@ orbit/
 │   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
 │   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
 │   ├── orbit-api/              # Local HTTP API and MCP server (`orbit mcp`) for programs outside Orbit
-│   ├── orbit-plugins/          # Plugin foundation: manifest validation, approvals, Safe Mode, discovery and process supervisor
+│   ├── orbit-plugins/          # Plugin platform: manifest validation, approvals, Safe Mode, supervisor, storage, events and AI hook pipeline
 │   ├── orbit-update/           # Shared release download and signature verification for self-update
 │   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol v2, desktop/device clients
 │   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile/widescreen web app (+ Dockerfile)
@@ -411,6 +411,7 @@ orbit/
 │   ├── images/                 # Screenshots used in this README and the docs
 │   ├── LIBRARY.md              # Skills, agents and instructions screen
 │   ├── OUTPUT-CARDS.md         # Structured test and JSON output cards
+│   ├── PLUGINS.md              # Plugin manifest, permissions, Safe Mode, storage, events and AI hooks
 │   ├── PROJECT-CONFIG.md       # Committable .orbit/project.toml and vault links
 │   ├── QUEUE.md                # Request queue for agents, on the desktop and on Orbit Server
 │   ├── README.md               # Documentation index

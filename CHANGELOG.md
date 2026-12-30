@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.119.0] - 2026-12-30
+
 ### Added
 
 - **Plugin AI hook pipeline (not connected yet)**: `orbit-plugins` can now run `hook.run` requests for the six hook points, with per-point result checks, time budgets, loop protection and the same approval and Safe Mode gating as the rest of the platform. Orbit does not call any hook yet. See [docs/PLUGINS.md](docs/PLUGINS.md).
