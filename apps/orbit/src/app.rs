@@ -8518,7 +8518,7 @@ impl OrbitApp {
         if let Some(host) = self.plugin_host.take() {
             std::thread::spawn(move || drop(host));
         }
-        self.release_running_prompts()
+        self.ask_about_running_prompts()
     }
 
     fn handle_plugins(&mut self, msg: crate::plugins_settings::Msg) -> Task<Message> {

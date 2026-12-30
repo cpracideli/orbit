@@ -348,8 +348,9 @@ impl OrbitApp {
         self.write_held(session, prompt)
     }
 
-    /// Writes, as they are, the prompts the plugins had when their worker was dropped.
-    pub(super) fn release_running_prompts(&mut self) -> Task<Message> {
+    /// Asks about the prompts the plugins had when their worker was dropped: one of them may
+    /// have been about to mask something, so none goes out on its own.
+    pub(super) fn ask_about_running_prompts(&mut self) -> Task<Message> {
         let running: Vec<_> = self
             .prompt_hooks
             .held
@@ -358,11 +359,10 @@ impl OrbitApp {
             .filter(|(_, held)| held.stage == Stage::Running)
             .map(|(sid, held)| (sid, held.prompt.clone()))
             .collect();
-        Task::batch(
-            running
-                .into_iter()
-                .map(|(sid, prompt)| self.write_held(sid, prompt)),
-        )
+        Task::batch(running.into_iter().map(|(sid, prompt)| {
+            let why = "Plugins were stopped before they checked this prompt.".to_string();
+            self.ask_held(sid, why, "Send original", prompt)
+        }))
     }
 
     /// The plugins are done with a prompt.
