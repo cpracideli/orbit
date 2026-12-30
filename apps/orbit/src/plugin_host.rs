@@ -2141,8 +2141,9 @@ for line in sys.stdin:
         let Some(Update::Prompt { outcome, .. }) = worker.updates.pop() else {
             panic!("no outcome");
         };
-        let expected = "{\"plugin\": \"dev.b\", \"depth\": 1}";
-        assert_eq!(outcome.text, expected);
-        assert_eq!(outcome.context[0].1, expected);
+        let expected = json!({ "plugin": "dev.b", "depth": 1 });
+        for text in [&outcome.text, &outcome.context[0].1] {
+            assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
+        }
     }
 }
