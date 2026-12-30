@@ -155,9 +155,10 @@ impl OrbitApp {
         if self.hook_server().is_some() {
             self.prompt_hooks.follow_claude(session_id);
         }
+        let tool_guard = self.wants_tool_guard(tool_guards::plugins_off());
         match self.hook_server() {
             Some(server) => (
-                agent_hooks::with_hooks(args, server.port(), session_id),
+                agent_hooks::with_tool_guard(args, server.port(), session_id, tool_guard),
                 vec![(
                     agent_hooks::TOKEN_ENV.to_string(),
                     server.token().to_string(),
@@ -244,9 +245,11 @@ impl OrbitApp {
                 wake();
             });
             let (gate, on_prompt) = (self.splits.gate(), self.prompt_hooks.on_prompt());
-            self.approvals.server = HookServer::start_with(on_event, Some(gate), Some(on_prompt))
-                .map_err(|err| eprintln!("orbit: agent hooks: {err}"))
-                .ok();
+            let on_tool_use = self.prompt_hooks.tools.on_tool_use();
+            self.approvals.server =
+                HookServer::start_with(on_event, Some(gate), Some(on_prompt), Some(on_tool_use))
+                    .map_err(|err| eprintln!("orbit: agent hooks: {err}"))
+                    .ok();
         }
         self.approvals.server.as_ref()
     }
@@ -262,13 +265,31 @@ impl OrbitApp {
             messages.extend(self.apply_hook_event(event));
         }
         let devices = self.approval_devices();
-        Task::batch(messages.iter().flat_map(|message| {
-            devices.iter().map(|device| {
-                self.remote
-                    .send_task(device.clone(), message.clone())
-                    .map(Message::Remote)
-            })
-        }))
+        let plugins = self.listen_to_plugins();
+        Task::batch(
+            messages
+                .iter()
+                .flat_map(|message| {
+                    devices.iter().map(|device| {
+                        self.remote
+                            .send_task(device.clone(), message.clone())
+                            .map(Message::Remote)
+                    })
+                })
+                .chain([plugins]),
+        )
+    }
+
+    /// Where the agents send their hooks, starting the listener if needed.
+    #[cfg(test)]
+    pub(super) fn hook_address(&mut self) -> Option<(u16, String)> {
+        let server = self.hook_server()?;
+        Some((server.port(), server.token().to_string()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn first_ask(&self, session: SessionId) -> Option<AskId> {
+        self.approvals.pending.first_of(session).map(|ask| ask.id)
     }
 
     /// Tira os pedidos já respondidos no terminal. O Claude Code nem sempre fecha a conexão do
@@ -391,14 +412,23 @@ impl OrbitApp {
                 self.agent_status_changed(session);
                 None
             }
-            HookEvent::Asked { id, session, ask } => {
+            HookEvent::Asked {
+                id,
+                session,
+                ask,
+                only_user,
+            } => {
                 if !self.agent_trackers.contains_key(&session) {
                     if let Some(server) = &self.approvals.server {
                         server.skip(id);
                     }
                     return None;
                 }
-                if let Some(decision) = autonomy::evaluate(&ask, &self.config.autonomy) {
+                // What a plugin wants the user to decide is not up to the autonomy level.
+                let automatic = (!only_user)
+                    .then(|| autonomy::evaluate(&ask, &self.config.autonomy))
+                    .flatten();
+                if let Some(decision) = automatic {
                     if self.decide_ask(id, &decision) {
                         let tab = self.session_tab_title(session);
                         self.approvals

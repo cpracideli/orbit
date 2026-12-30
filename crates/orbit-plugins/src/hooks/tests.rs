@@ -419,3 +419,22 @@ fn first_block_wins_when_multiple_guards_block_together() {
         .unwrap();
     assert_eq!(outcome.block.unwrap().reason, "first");
 }
+
+#[test]
+fn a_guard_whose_process_is_being_stopped_asks_until_it_is_revoked() {
+    let pass = answer(json!({ "type": "continue" }));
+    let mut f = fixture("tool.guard", GUARD, &[(pass, 10_000)]);
+    assert_eq!(f.run(HookPoint::ToolGuard, text("{}")).ask, None);
+    f.supervisor.stop("dev.example.p0");
+    let mut run = HookRun::new(HookPoint::ToolGuard, text("{}"), &f.plugins);
+    let dir = f.config.path().to_path_buf();
+    let outcome = run
+        .advance(&mut f.supervisor, &dir, Instant::now())
+        .unwrap();
+    assert!(outcome.ask.is_some());
+    assert_eq!(failures(&outcome), [Failure::Unavailable]);
+
+    f.save(&GrantStore::default());
+    let outcome = f.run(HookPoint::ToolGuard, text("{}"));
+    assert_eq!((outcome.ask, outcome.failures), (None, Vec::new()));
+}

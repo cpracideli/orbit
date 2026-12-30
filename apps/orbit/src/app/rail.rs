@@ -1,5 +1,6 @@
 //! Primary rail: five fixed destinations, Settings at the bottom, and the secondary
-//! destinations (Notes, Browser, Remote access) while they are active or pinned.
+//! destinations (Notes, Browser, Remote access) while they are active or pinned. Notes is also
+//! shown whenever a vault is available.
 
 use super::*;
 use crate::motion;
@@ -28,12 +29,22 @@ impl OrbitApp {
         self.settings_open && self.settings_section == SettingsSection::Remote
     }
 
+    /// Whether there are notes to open: a vault configured in Orbit, or an approved vault link
+    /// of the active project.
+    fn vault_available(&self) -> bool {
+        !self.config.vaults.is_empty() || !self.vault_state.access.is_empty()
+    }
+
     /// Secondary destinations currently in the rail, in a stable order.
     fn rail_extras(&self) -> Vec<RailItem> {
         RailItem::ALL
             .into_iter()
             .filter(|item| *item != RailItem::Notes || self.config.panels.notes)
-            .filter(|item| self.config.pinned.contains(item) || self.rail_item_active(*item))
+            .filter(|item| {
+                self.config.pinned.contains(item)
+                    || self.rail_item_active(*item)
+                    || (*item == RailItem::Notes && self.vault_available())
+            })
             .collect()
     }
 
@@ -316,6 +327,39 @@ mod tests {
         assert!(app.rail_extras().contains(&RailItem::Notes));
         let _ = app.execute_command(Command::OpenRemoteAccess);
         assert!(app.rail_extras().contains(&RailItem::Remote));
+    }
+
+    #[test]
+    fn notes_is_shown_while_a_vault_is_configured() {
+        let mut app = test_app();
+        app.config.vaults.clear();
+        assert!(app.rail_extras().is_empty());
+
+        app.config.vaults.push(std::env::temp_dir().join("vault"));
+        assert_eq!(app.rail_extras(), vec![RailItem::Notes]);
+        // Pinning an automatically shown item keeps it after the vault is gone.
+        let _ = app.update(Message::ToggleRailPin(RailItem::Notes));
+        app.config.vaults.clear();
+        assert_eq!(app.rail_extras(), vec![RailItem::Notes]);
+    }
+
+    #[test]
+    fn notes_is_shown_for_a_vault_linked_by_the_project() {
+        let mut app = test_app();
+        app.config.vaults.clear();
+        app.vault_state
+            .access
+            .vaults
+            .push(std::env::temp_dir().join("vault"));
+        assert_eq!(app.rail_extras(), vec![RailItem::Notes]);
+    }
+
+    #[test]
+    fn hiding_the_notes_panel_wins_over_a_configured_vault() {
+        let mut app = test_app();
+        app.config.vaults.push(std::env::temp_dir().join("vault"));
+        app.config.panels.notes = false;
+        assert!(app.rail_extras().is_empty());
     }
 
     #[test]

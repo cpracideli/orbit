@@ -66,6 +66,13 @@ impl GrantStore {
         self.grants.len() != before
     }
 
+    /// Whether some approval includes `capability`. Says nothing about the files on disk.
+    pub fn any_with(&self, capability: Capability) -> bool {
+        self.grants
+            .iter()
+            .any(|g| g.capabilities.contains(&capability))
+    }
+
     /// Whether this exact plugin is approved and may use `capability`.
     pub fn allows(&self, plugin: &Plugin, capability: Capability) -> bool {
         self.status(plugin) == GrantStatus::Approved
