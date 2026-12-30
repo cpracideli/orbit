@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Plugin response hooks**: approved plugins with the `ai:post_response` capability receive the whole last message of Claude Code and OpenCode when a turn ends, with known secrets masked. With `agents:prompt` they can also queue follow-up prompts for the same tab, which wait in the request queue. The response to a follow-up cannot queue another one. Plugins run at the same time, off the interface thread. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Activity Insights on Orbit Server**: a server now records the commits made from the phone and the agent turns of its tabs, and answers the Activity screen of the web app. Set `enabled = false` under `[activity]` in its `config.toml` to turn it off. See [docs/SERVER.md](docs/SERVER.md#activity-record).
 - **Plugin context for prompts typed in Claude Code**: approved `prompt.context` hooks now also run when a prompt is sent from inside Claude Code. They can add context or block it, but not rewrite it. They have at most 2 seconds, so that Claude Code still gets its answer in time together with the undo point. A prompt that Orbit wrote after its plugins saw it is not processed twice. See [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## [0.119.0] - 2026-12-30

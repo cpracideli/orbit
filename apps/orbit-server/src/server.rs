@@ -793,7 +793,8 @@ impl RuntimeCore {
             if let Some(tracker) = self.trackers.get_mut(&sid) {
                 let before = tracker.status();
                 let _ = tracker.tick(now);
-                let stopped = before == AgentStatus::Running && tracker.status() != before;
+                let stopped =
+                    before == orbit_core::AgentStatus::Running && tracker.status() != before;
                 let report = AgentReport::from(&*tracker);
                 let status = report.status;
                 let sid_str = sid.to_string();
@@ -2443,6 +2444,64 @@ mod tests {
 
     pub(super) fn hex(text: &str) -> String {
         text.bytes().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn a_hooked_request_counts_as_one_turn_in_the_server_record() {
+        let base = temp_dir("activity");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let (script, _log) = fake_agent(&base);
+        let mut core = boot(&base, &project);
+        core.detected_agents = vec![DetectedAgent::new(AgentKind::Claude, Some(script))];
+        let ws = core.workspaces[0].id;
+        let mut backend = ServerBackend { core: &mut core };
+        assert!(backend
+            .capabilities()
+            .iter()
+            .any(|c| c == capabilities::ACTIVITY_METRICS));
+        let sid = backend
+            .start_agent(ws, AgentKind::Claude, "")
+            .expect("open the agent");
+
+        core.apply_hook_event(HookEvent::Prompt {
+            session: sid,
+            text: "hello".to_string(),
+            received: Instant::now(),
+        });
+        // A second "finished" without a new request counts nothing.
+        for _ in 0..2 {
+            core.apply_hook_event(HookEvent::Finished {
+                session: sid,
+                message: None,
+            });
+        }
+
+        let store = core.activity.snapshot().expect("recorder is running");
+        let turns: u32 = store.open.values().map(|e| e.stats.turns).sum();
+        assert_eq!(turns, 1);
+        assert!(core.activity.flush());
+        assert!(base.join("state/activity.json").is_file());
+        core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_disabled_activity_record_is_not_advertised() {
+        let base = temp_dir("activity-off");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut config = boot(&base, &project).config.clone();
+        config.activity.enabled = false;
+        let mut core = RuntimeCore::boot(config, base.join("state-off")).expect("boot");
+
+        assert!(!ServerBackend { core: &mut core }
+            .capabilities()
+            .iter()
+            .any(|c| c == capabilities::ACTIVITY_METRICS));
+        assert!(core.activity.snapshot().is_none());
+        assert!(!base.join("state-off/activity.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

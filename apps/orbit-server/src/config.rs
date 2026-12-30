@@ -62,6 +62,7 @@ impl Default for ServerConfig {
             max_sessions: None,
             default_shell: None,
             vaults: Vec::new(),
+            activity: Default::default(),
             resume_queue_after_restart: false,
             workspaces: Vec::new(),
         }

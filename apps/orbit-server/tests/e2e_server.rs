@@ -153,8 +153,28 @@ async fn server_pair_shell_echo_reconnect_snapshot_and_files() {
             assert!(caps.iter().any(|c| c == capabilities::OPEN_SHELL));
             assert!(caps.iter().any(|c| c == capabilities::FILES));
             assert!(caps.iter().any(|c| c == capabilities::PUSH));
+            assert!(caps.iter().any(|c| c == capabilities::ACTIVITY_METRICS));
         }
         other => panic!("expected Hello, got {other:?}"),
+    }
+
+    device
+        .send(RemoteMessage::GetActivityMetrics {
+            project: None,
+            metric: "contributions".into(),
+            days: 30,
+        })
+        .await
+        .unwrap();
+    loop {
+        match recv_msg(&mut dev_rx).await {
+            RemoteMessage::ActivityMetricsResult { metric, .. } => {
+                assert_eq!(metric, "contributions");
+                break;
+            }
+            RemoteMessage::Workspaces { .. } => continue,
+            other => panic!("expected ActivityMetricsResult, got {other:?}"),
+        }
     }
 
     // 5. List workspaces and open a shell with OpenShell.
