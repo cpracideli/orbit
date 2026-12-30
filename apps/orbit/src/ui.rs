@@ -214,6 +214,31 @@ pub fn group_label<'a, M: 'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a
         .into()
 }
 
+/// Thin bar filled up to `fraction` (0 to 1).
+pub fn progress<'a, M: 'a>(fraction: f32, color: Color) -> Element<'a, M> {
+    const HEIGHT: f32 = 6.0;
+    let filled = (fraction.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let mut bar = row![].height(Length::Fixed(HEIGHT));
+    if filled > 0 {
+        bar = bar.push(
+            container(horizontal_space())
+                .width(Length::FillPortion(filled))
+                .height(Length::Fixed(HEIGHT))
+                .style(theme::flow_progress_fill(color)),
+        );
+    }
+    if filled < 1000 {
+        bar = bar.push(iced::widget::Space::with_width(Length::FillPortion(
+            1000 - filled,
+        )));
+    }
+    container(bar)
+        .width(Length::Fill)
+        .height(Length::Fixed(HEIGHT))
+        .style(theme::flow_progress_track)
+        .into()
+}
+
 // ---- Rows ----
 
 /// Row of a side list: quiet, with a fill that fades in under the pointer and a steady one when

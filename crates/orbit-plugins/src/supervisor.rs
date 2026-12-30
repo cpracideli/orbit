@@ -646,29 +646,60 @@ for line in sys.stdin:
         );
     }
 
+    #[cfg(windows)]
+    fn program_on_path(name: &str) -> bool {
+        let exts: Vec<String> = std::env::var_os("PATHEXT")
+            .map(|v| {
+                v.to_string_lossy()
+                    .split(';')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![".EXE".into(), ".CMD".into(), ".BAT".into()]);
+        std::env::var_os("PATH").is_some_and(|p| {
+            std::env::split_paths(&p).any(|dir| {
+                dir.join(name).is_file()
+                    || exts
+                        .iter()
+                        .any(|ext| dir.join(format!("{name}{ext}")).is_file())
+            })
+        })
+    }
+
     #[test]
     fn a_missing_runtime_is_explained_and_is_not_a_crash() {
         let empty = tempfile::tempdir().unwrap();
         let python = if cfg!(windows) { "python" } else { "python3" };
         let cases = [
             (
+                "deno",
                 deno_fixture(),
                 "deno is not installed or not in PATH (install Deno to run this plugin)"
                     .to_string(),
             ),
             (
+                "node",
                 runtime_fixture("node", "main.js", ""),
                 "node is not installed or not in PATH (install Node.js to run this plugin)"
                     .to_string(),
             ),
             (
+                python,
                 runtime_fixture("python", "main.py", ""),
                 format!(
                     "{python} is not installed or not in PATH (install Python 3 to run this plugin)"
                 ),
             ),
         ];
-        for (mut f, expected) in cases {
+        for (program, mut f, expected) in cases {
+            // On Windows, `std::process::Command` resolves bare program names
+            // against the parent process's PATH, ignoring the child's PATH.
+            #[cfg(windows)]
+            if program_on_path(program) {
+                continue;
+            }
+            let _ = program;
             f.supervisor.env = vec![("PATH".into(), empty.path().into())];
             for _ in 0..=MAX_CRASHES {
                 assert_eq!(f.start(), Err(StartError::Spawn(expected.clone())));

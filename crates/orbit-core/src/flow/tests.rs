@@ -35,6 +35,7 @@ fn record(id: &str, started_at: &str, subtasks: Vec<SubtaskRecord>) -> Orchestra
         id: id.into(),
         task: format!("Task {id}"),
         provider: "claude".into(),
+        provider_name: None,
         started_at: started_at.into(),
         finished_at: Some("2026-12-28T10:05:00-03:00".into()),
         summary: None,

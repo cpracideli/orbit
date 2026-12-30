@@ -90,6 +90,7 @@ impl Lab {
             kind: AgentKind::Claude,
             provider_name: "Claude Code".into(),
             program: "unused".into(),
+            base_args: Vec::new(),
             cwd: self.repo.clone(),
             fake_plan: Some(path),
             fake_cmd: Some(script.into()),
@@ -1362,12 +1363,22 @@ fn stopping_a_run_reaches_a_hook_that_is_still_waiting() {
 
 /// A real command line for the planner, the advisor and the steps: `claude -p <prompt> ...`.
 fn with_program(lab: &Lab, reply: Option<Arc<dyn FlowHooks>>) -> FlowRunner {
+    with_agent(lab, reply, |_| {})
+}
+
+/// [`with_program`], with `agent` changing which program and arguments run.
+fn with_agent(
+    lab: &Lab,
+    reply: Option<Arc<dyn FlowHooks>>,
+    agent: impl FnOnce(&mut RunnerConfig),
+) -> FlowRunner {
     use orbit_core::orchestrator_advisor::AdvisorSettings;
     use std::os::unix::fs::PermissionsExt;
     let program = lab.base.join("claude");
     let out = lab.base.display();
     let script = format!(
         r#"#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> '{out}/leading'
 for arg; do [ "$last" = -p ] && prompt=$arg; last=$arg; done
 printf '%s\n=====\n' "$prompt" >> '{out}/prompts'
 case "$prompt" in
@@ -1382,6 +1393,7 @@ esac
     settings.max_calls = 2;
     let mut flow = lab.start_with("{}", "", |mut cfg| {
         (cfg.program, cfg.fake_plan, cfg.fake_cmd) = (program, None, None);
+        agent(&mut cfg);
         cfg.with_advisor(settings, &[]).with_flow_hooks(reply)
     });
     settle(&mut flow);
@@ -1425,6 +1437,33 @@ fn the_planner_and_the_advisor_go_through_the_hooks_too() {
     );
     // Only steps have a summary to look at.
     assert_eq!(*after.lock().unwrap(), ["fine"]);
+}
+
+#[test]
+fn the_hooks_also_surround_a_custom_agent() {
+    let lab = Lab::new();
+    let calls = AtomicU32::new(0);
+    let reply = hooks(move |before, _| {
+        if !before {
+            return None;
+        }
+        let who = reader(&calls);
+        if who == "planner" {
+            return new_text("PLANNER");
+        }
+        new_text(format!("for the {who}"))
+    });
+    let flow = with_agent(&lab, reply, |cfg| {
+        cfg.provider_name = "Work".into();
+        cfg.base_args = vec!["--settings".into(), "my.json".into()];
+    });
+    assert_eq!(flow.phase, Phase::Finished);
+    let read = |name: &str| std::fs::read_to_string(lab.base.join(name)).unwrap();
+    assert_eq!(read("leading"), "--settings my.json\n".repeat(4));
+    assert_eq!(
+        read("prompts"),
+        "PLANNER\n=====\nfor the plan review\n=====\nfor the step\n=====\nfor the result\n=====\n"
+    );
 }
 
 #[test]

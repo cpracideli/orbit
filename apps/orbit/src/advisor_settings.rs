@@ -72,9 +72,11 @@ pub fn view<'a, M: Clone + 'a>(
         let kind = resolved.as_ref().map(|(k, _)| *k);
         let on_provider = on_edit.clone();
         let on_model = on_edit.clone();
-        let provider = pick_list(picks.clone(), kind.map(|kind| ProviderPick { kind }), {
-            move |p| on_provider(to_provider(p))
-        })
+        let provider = pick_list(
+            picks.clone(),
+            kind.map(|kind| ProviderPick::of(&picks, kind)),
+            move |p| on_provider(to_provider(p)),
+        )
         .text_size(12)
         .padding([5, 8])
         .width(Length::Fixed(150.0))
@@ -166,17 +168,13 @@ mod tests {
         let mut s = AdvisorSettings::default_for(AgentKind::Claude);
         apply(
             &mut s,
-            AdvisorEdit::AdvisorProvider(ProviderPick {
-                kind: AgentKind::Codex,
-            }),
+            AdvisorEdit::AdvisorProvider(ProviderPick::new(AgentKind::Codex)),
         );
         assert_eq!(s.advisor.provider, "codex");
         assert_eq!(s.advisor.effort.as_deref(), Some("high"));
         apply(
             &mut s,
-            AdvisorEdit::ExecutorProvider(ProviderPick {
-                kind: AgentKind::Codex,
-            }),
+            AdvisorEdit::ExecutorProvider(ProviderPick::new(AgentKind::Codex)),
         );
         assert_eq!(s.executor.model, "gpt-5-mini");
         apply(
