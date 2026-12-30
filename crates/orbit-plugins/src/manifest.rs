@@ -9,6 +9,8 @@ use std::net::IpAddr;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
+use crate::sidebar::{self, Sidebar};
+
 /// File name of the manifest at the root of a plugin version folder.
 pub const MANIFEST_FILE: &str = "plugin.json";
 /// Largest manifest accepted, in bytes.
@@ -228,6 +230,8 @@ pub struct Contributes {
     pub companions: Vec<Companion>,
     #[serde(default, rename = "statusBar")]
     pub status_bar: Vec<StatusItem>,
+    /// The native sidebar, drawn by Orbit.
+    pub sidebar: Option<Sidebar>,
 }
 
 /// A validated manifest. Build it with [`Manifest::parse`].
@@ -441,6 +445,16 @@ impl Manifest {
                 )));
             }
         }
+        if let Some(panel) = &c.sidebar {
+            self.require(Capability::UiSidebar, "contributes.sidebar")?;
+            if !is_label(&panel.title) {
+                return Err(ManifestError::Contribution("sidebar title".into()));
+            }
+            sidebar::check_nodes(&panel.nodes, &|id| {
+                c.commands.iter().any(|command| command.id == id)
+            })
+            .map_err(|e| ManifestError::Contribution(format!("sidebar: {e}")))?;
+        }
         let items = c
             .commands
             .iter()
@@ -601,6 +615,30 @@ mod tests {
         assert_eq!(manifest.id, "dev.example.focus-buddy");
         assert!(manifest.supports_orbit(&Version::new(0, 114, 0)));
         assert!(!manifest.supports_orbit(&Version::new(0, 109, 0)));
+    }
+
+    #[test]
+    fn a_sidebar_needs_its_capability_and_only_runs_own_commands() {
+        let panel = json!({ "title": "Buddy", "nodes": [
+            { "type": "button", "label": "Open", "command": "buddy.open" }
+        ] });
+        let mut manifest = base();
+        manifest["contributes"]["sidebar"] = panel;
+        let parse = |m: &Value| Manifest::parse(m.to_string().as_bytes());
+        assert!(matches!(
+            parse(&manifest),
+            Err(ManifestError::MissingCapability { .. })
+        ));
+        manifest["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("ui:sidebar"));
+        assert!(parse(&manifest).is_ok());
+        manifest["contributes"]["sidebar"]["nodes"][0]["command"] = json!("other.run");
+        assert!(matches!(
+            parse(&manifest),
+            Err(ManifestError::Contribution(_))
+        ));
     }
 
     #[test]

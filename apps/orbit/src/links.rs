@@ -55,6 +55,8 @@ pub enum SuspiciousLink {
     /// Hyperlink do terminal (OSC 8) cujo texto mostra um endereco e cujo
     /// destino real e outro site.
     MisleadingText,
+    /// Link written by a plugin: the text shown for it is the plugin's choice.
+    FromPlugin,
 }
 
 impl SuspiciousLink {
@@ -69,6 +71,9 @@ impl SuspiciousLink {
             SuspiciousLink::StrangeHost => {
                 tr("O host do link é incomum (punycode, caracteres não-ASCII ou codificados) e pode imitar um site conhecido.")
             }
+            SuspiciousLink::FromPlugin => {
+                tr("O link vem de um plugin. Confira o endereço antes de abrir.")
+            }
             SuspiciousLink::MisleadingText => {
                 tr("O texto do link mostra um endereço, mas o destino real é outro site.")
             }
@@ -78,7 +83,7 @@ impl SuspiciousLink {
 
 /// Esquema do link, se houver um: `Some("https")` em `https://...`,
 /// `Some("mailto")` em `mailto:...`. `host:porta` nao e esquema.
-fn link_scheme(trimmed: &str) -> Option<String> {
+pub(crate) fn link_scheme(trimmed: &str) -> Option<String> {
     let before_slash = trimmed.split('/').next().unwrap_or(trimmed);
     let (candidate, after_colon) = before_slash.split_once(':')?;
     let valid = candidate.len() > 1

@@ -39,6 +39,7 @@ mod note_stage;
 mod notes_names;
 mod output_cards;
 mod phone_agent;
+mod plugin_sidebar;
 mod pr_notices;
 mod project_config_ui;
 mod project_icon;
@@ -845,6 +846,8 @@ pub enum Message {
     Plugins(crate::plugins_settings::Msg),
     PromptHooks(prompt_hooks::Msg),
     Companion(crate::companion_panel::Msg),
+    /// A link in the markdown of a plugin sidebar.
+    PluginLinkPressed(String),
     PluginStatusPressed {
         plugin: String,
         command: String,
@@ -1478,6 +1481,8 @@ pub enum ActivityItem {
     Notes,
     Orchestrator,
     Browser,
+    /// The declarative sidebars of plugins. Only offered while there is one.
+    Plugins,
 }
 
 /// One of the custom title-bar window controls.
@@ -1777,6 +1782,7 @@ pub struct OrbitApp {
         Option<iced::futures::channel::mpsc::UnboundedReceiver<crate::plugin_host::Update>>,
     /// Status strip items of approved plugins.
     plugin_status: Vec<crate::plugin_host::StatusItem>,
+    plugin_sidebars: Vec<plugin_sidebar::Panel>,
     companion: crate::companion_panel::Panel,
     /// Whether the plugin worker was started for companions, and asked for them.
     companion_started: bool,
@@ -2507,6 +2513,7 @@ impl OrbitApp {
             plugins_ui: Default::default(),
             plugin_updates: None,
             plugin_status: Vec::new(),
+            plugin_sidebars: Vec::new(),
             prompt_hooks: Default::default(),
             palette,
             detected_agents: Vec::new(),
@@ -3339,6 +3346,7 @@ impl OrbitApp {
             Message::Plugins(msg) => return self.handle_plugins(msg),
             Message::PromptHooks(msg) => return self.handle_prompt_hooks(msg),
             Message::Companion(message) => return self.companion_message(message),
+            Message::PluginLinkPressed(url) => self.plugin_link(url),
             Message::PluginStatusPressed { plugin, command } => {
                 if let Some(host) = &self.plugin_host {
                     host.run(plugin, command);
@@ -6257,7 +6265,7 @@ impl OrbitApp {
         // Com a aba da ferramenta em segundo plano, o clique a traz para a frente; só com ela já
         // na tela é que ele recolhe a lateral.
         let on_screen = match item {
-            ActivityItem::Sessions | ActivityItem::Files => true,
+            ActivityItem::Sessions | ActivityItem::Files | ActivityItem::Plugins => true,
             ActivityItem::AgentMap => self.agent_map_shown(),
             ActivityItem::Browser => self.tool_tab_active(ToolTabKind::Browser),
             ActivityItem::Notes => self.tool_tab_active(ToolTabKind::Notes),
@@ -6318,7 +6326,7 @@ impl OrbitApp {
                 self.sync_terminal_focus();
                 return task;
             }
-            ActivityItem::Sessions | ActivityItem::Files => {}
+            ActivityItem::Sessions | ActivityItem::Files | ActivityItem::Plugins => {}
         }
 
         if same {
@@ -6393,7 +6401,10 @@ impl OrbitApp {
                 .style(theme::sidebar_container)
                 .into(),
             ActivityItem::Orchestrator => self.view_orchestrator_sidebar(),
-            ActivityItem::Browser | ActivityItem::AgentMap => self.view_sidebar(),
+            ActivityItem::Plugins if !self.plugin_sidebars.is_empty() => self.view_plugin_sidebar(),
+            ActivityItem::Browser | ActivityItem::AgentMap | ActivityItem::Plugins => {
+                self.view_sidebar()
+            }
         }
     }
 
@@ -7281,6 +7292,7 @@ impl OrbitApp {
             return ActivityItem::Orchestrator;
         }
         match self.active_activity {
+            ActivityItem::Plugins if self.plugin_sidebars.is_empty() => ActivityItem::Sessions,
             ActivityItem::Browser if !self.tool_tab_active(ToolTabKind::Browser) => {
                 ActivityItem::Sessions
             }
@@ -8492,6 +8504,10 @@ impl OrbitApp {
                 self.plugin_status = items;
                 Task::none()
             }
+            Update::Sidebars(views) => {
+                self.plugin_sidebars = views.into_iter().map(plugin_sidebar::Panel::new).collect();
+                Task::none()
+            }
             Update::Commands(commands) => {
                 self.palette.set_plugin_commands(commands);
                 Task::none()
@@ -8548,6 +8564,7 @@ impl OrbitApp {
         self.palette.set_plugin_commands(Vec::new());
         self.palette.set_companions(0);
         self.plugin_status.clear();
+        self.plugin_sidebars.clear();
         self.companion.clear();
         self.companion_started = false;
         self.companion_watched = false;
