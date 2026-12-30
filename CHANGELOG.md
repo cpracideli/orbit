@@ -9,7 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Settings > Plugins: review each plugin's permissions, enable, disable or remove it, install one from a local folder, and turn Safe Mode on or off (`[plugins] enabled`). Also opens from the Command Palette.
 - **Branch menu in the Git area**: right-click a branch in the sidebar, or its label in the history, to act on it.
   - On another branch: check out, pull it into the current one, merge, rebase, rebase interactively, push, rename and delete.
   - On the current branch: fast-forward, pull, push, choose what it tracks and rename.
@@ -17,9 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
 - **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
 
+## [0.125.0] - 2026-12-30
+
+### Added
+
+- **Settings > Plugins**: review each plugin's permissions, enable, disable or remove it, install one from a local folder, and turn Safe Mode on or off (`[plugins] enabled`). Also opens from the Command Palette.
+
 ### Fixed
 
-- Notes sidebar: folder, note and vault names keep the whole row and end in an ellipsis only when they do not fit, with the full path in a tooltip; link actions float over the row on hover, vaults that share a folder name show their parent folder, long vault chips wrap inside the sidebar, and the scrollbar no longer covers the rows. (#362)
+- **Notes sidebar**: folder, note and vault names keep the whole row and end in an ellipsis only when they do not fit, with the full path in a tooltip; link actions float over the row on hover, vaults that share a folder name show their parent folder, long vault chips wrap inside the sidebar, and the scrollbar no longer covers the rows. (#362)
 
 ## [0.124.0] - 2026-12-30
 
