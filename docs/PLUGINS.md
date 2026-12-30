@@ -115,7 +115,7 @@ Each event is a notification named `events.event`:
 
 ## AI hooks
 
-> Orbit calls `prompt.transform`, `prompt.context` and `response.observe`. The other points are accepted in a manifest and will be connected in later releases.
+> Orbit calls `prompt.transform`, `prompt.context`, `response.observe` and `tool.guard`. The `flow.node.*` points are accepted in a manifest and will be connected in later releases.
 
 A hook is declared in `hooks` and needs a process and its capability:
 
@@ -185,6 +185,20 @@ Other agents only notify Orbit, so plugins do not see what is typed in them.
 - If the tab closed or its agent ended, nothing is queued. Closing the tab removes the follow-ups that still wait.
 - The response to a follow-up cannot queue another one, until the agent gets a prompt that is not from a plugin.
 - Without an approved `response.observe` hook, or in Safe Mode, the response goes to no plugin.
+
+### Tool guard
+
+`tool.guard` runs before Claude Code uses a tool, also one that never asks for permission. Other agents and Flow do not call this hook.
+
+- `tool` is the name Claude Code gives the tool (`Bash`, `Edit`, `mcp__server__action`) and `text` is its arguments as compact JSON. They are not masked, because a guard has to see what really runs, so approve only guards you trust with them.
+- **Order**: a `block` from any guard, then an `ask_user`, then the autonomy level of *Settings > Agents*, then the user. A blocked tool does not run and Claude gets the reason. A tool to ask about always waits for the user, even with full autonomy.
+- A guard can never allow a tool. `continue` leaves the usual rules of Claude Code and Orbit in charge.
+- **When a guard cannot answer** (timeout, crash, invalid result, disabled after repeated crashes, or a worker that is gone) the user is asked. This also happens when the arguments are larger than 256 KiB, because the guards only get the beginning. A plugin that is disabled, removed or changed is no longer approved, so it guards nothing.
+- **Time**: guards run at the same time, each with 1 s or its `timeoutMs` (at most 10 s). Orbit answers within 12 seconds and Claude Code waits 15. Every tool waits for the guards, so answer fast.
+- Claude Code reports its tools (the `PreToolUse` hook) only in tabs opened while a plugin with `ai:tool_guard` is approved. In a tab opened before that, only the tools that ask for permission are checked, when they ask. Open the tab again to check all of them.
+- A tool that was checked and then asks for permission is not checked twice. Orbit remembers a hash of the call, never its arguments, for up to 10 minutes, for the last 128 calls of each tab, until the tab closes.
+- Tabs need the Claude Code hooks of Orbit (*follow agent*, Claude Code 2.1.80 or newer). A report larger than 2 MiB is not read, and Claude Code goes on by its own rules.
+- Without an approved guard, or in Safe Mode, tools are not reported and nothing waits.
 
 ## Status bar items (`contributes.statusBar`)
 

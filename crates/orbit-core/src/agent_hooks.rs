@@ -18,6 +18,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::i18n::{tr, trf};
@@ -53,6 +54,14 @@ pub const PROMPT_PLUGIN_BUDGET: std::time::Duration = std::time::Duration::from_
 pub const MAX_PROMPT_CONTEXT_CHARS: usize = 10_000;
 /// Prazo de `claude --version`, quando não há outro jeito de saber a versão.
 const VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long Claude Code waits for the answer about a tool. When it runs out the tool goes on, so it
+/// is longer than [`TOOL_BUDGET`].
+const TOOL_TIMEOUT_SECS: u32 = 15;
+/// How long Orbit may take to answer about a tool: the 10 s a plugin may ask for, and some room.
+pub const TOOL_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
+/// Longest reason given to Claude Code for a denied or asked tool, in bytes.
+pub const MAX_TOOL_REASON: usize = 1024;
 
 /// Largest response kept, in bytes: what a plugin hook accepts.
 pub const MAX_RESPONSE: usize = 256 * 1024;
@@ -111,6 +120,54 @@ pub struct Ask {
     /// Entrada original, devolvida junto com as respostas de uma pergunta ou a aprovação do
     /// plano: o Claude ignora um "permitir" sem ela nas ferramentas que falam com a pessoa.
     input: Value,
+    /// Id of the tool call, when the agent sends it.
+    use_id: Option<String>,
+}
+
+/// A tool the agent is about to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolUse {
+    pub tool: String,
+    /// The arguments as compact JSON, at most [`MAX_RESPONSE`] bytes. They are not masked.
+    pub input: String,
+    /// `input` is only the beginning.
+    pub cut: bool,
+    pub id: Option<String>,
+    /// SHA-256 of the tool and of all of its arguments.
+    pub hash: [u8; 32],
+}
+
+impl ToolUse {
+    fn new(tool: &str, input: &Value, id: Option<String>) -> Self {
+        let mut input = input.to_string();
+        let mut hasher = Sha256::new();
+        hasher.update(tool.as_bytes());
+        hasher.update([0]);
+        hasher.update(input.as_bytes());
+        let cut = input.len() > MAX_RESPONSE;
+        input.truncate(floor_boundary(&input, MAX_RESPONSE));
+        Self {
+            tool: tool.to_string(),
+            input,
+            cut,
+            id,
+            hash: hasher.finalize().into(),
+        }
+    }
+}
+
+/// The largest character boundary of `text` up to `at`.
+fn floor_boundary(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+fn tool_use_id(body: &Value) -> Option<String> {
+    let id = body.get("tool_use_id")?.as_str()?;
+    (!id.is_empty() && id.len() <= 256).then(|| id.to_string())
 }
 
 /// Resposta da pessoa.
@@ -128,6 +185,8 @@ pub enum Signal {
     /// A pessoa mandou um pedido, com o texto dele; o agente começou a trabalhar.
     Prompt(String),
     Ask(Box<Ask>),
+    /// The agent is about to run a tool, whether or not it needs permission.
+    ToolUse(Box<ToolUse>),
     /// O agente terminou de responder.
     Finished {
         /// First line of its last message, for notices and cards.
@@ -155,7 +214,18 @@ pub fn parse(body: &Value) -> Option<Signal> {
         "PermissionRequest" => {
             let tool = body.get("tool_name")?.as_str()?;
             let input = body.get("tool_input").cloned().unwrap_or(Value::Null);
-            Some(Signal::Ask(Box::new(ask(tool, input))))
+            let mut ask = ask(tool, input);
+            ask.use_id = tool_use_id(body);
+            Some(Signal::Ask(Box::new(ask)))
+        }
+        "PreToolUse" => {
+            let tool = body.get("tool_name")?.as_str()?;
+            let input = body.get("tool_input").unwrap_or(&Value::Null);
+            Some(Signal::ToolUse(Box::new(ToolUse::new(
+                tool,
+                input,
+                tool_use_id(body),
+            ))))
         }
         "Stop" => Some(Signal::Finished {
             message: last_message(body),
@@ -214,13 +284,8 @@ fn cut_response(text: &str) -> &str {
     if text.len() <= MAX_RESPONSE {
         return text;
     }
-    let boundary = |mut at: usize| {
-        while !text.is_char_boundary(at) {
-            at -= 1;
-        }
-        at
-    };
-    let (from, to) = (boundary(MAX_RESPONSE - CUT_WINDOW), boundary(MAX_RESPONSE));
+    let from = floor_boundary(text, MAX_RESPONSE - CUT_WINDOW);
+    let to = floor_boundary(text, MAX_RESPONSE);
     let tail = &text[from..to];
     let end = tail
         .rfind('\n')
@@ -263,6 +328,7 @@ fn ask(tool: &str, input: Value) -> Ask {
         detail: clip(detail, MAX_DETAIL_CHARS),
         questions,
         input,
+        use_id: None,
     }
 }
 
@@ -357,6 +423,11 @@ fn plain_text(tool: &str, input: &Value) -> Option<(String, String)> {
 }
 
 impl Ask {
+    /// The tool call this asks permission for, as `PreToolUse` reported it.
+    pub fn tool_use(&self) -> ToolUse {
+        ToolUse::new(&self.tool, &self.input, self.use_id.clone())
+    }
+
     /// O resumo, sozinho, já é o pedido inteiro.
     pub fn summary_is_all(&self) -> bool {
         !self.cut && (self.detail.is_empty() || self.detail == self.summary)
@@ -451,6 +522,45 @@ pub fn prompt_context(context: &str) -> Value {
     })
 }
 
+/// Answer that keeps a tool from running. The agent gets the reason.
+pub fn tool_denied(reason: &str) -> Value {
+    tool_reply("deny", reason)
+}
+
+/// Answer that makes the agent ask for permission, whatever its own rules say.
+pub fn tool_asks(reason: &str) -> Value {
+    tool_reply("ask", reason)
+}
+
+/// There is no "allow": a plugin only tightens what Claude Code does.
+fn tool_reply(decision: &str, reason: &str) -> Value {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": tool_reason(reason),
+        }
+    })
+}
+
+/// One line without control characters, at most [`MAX_TOOL_REASON`] bytes.
+pub fn tool_reason(reason: &str) -> String {
+    let mut line = String::new();
+    for word in reason.split(|c: char| c.is_whitespace() || c.is_control()) {
+        if !word.is_empty() {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        if line.len() > MAX_TOOL_REASON {
+            break;
+        }
+    }
+    line.truncate(floor_boundary(&line, MAX_TOOL_REASON));
+    line
+}
+
 /// Resposta a um pedido de permissão. Uma resposta que não serve para o pedido (número
 /// errado de respostas) não decide nada, e o diálogo do terminal continua valendo.
 pub fn decision_reply(ask: &Ask, decision: &Decision) -> Value {
@@ -522,13 +632,14 @@ pub fn hook_url(port: u16, tab: Uuid) -> String {
 }
 
 /// Bloco `hooks` das configurações.
-fn hooks_block(port: u16, tab: Uuid) -> Value {
+fn hooks_block(port: u16, tab: Uuid, tool_guard: bool) -> Value {
     let mut block = Map::new();
-    for event in EVENTS {
-        let timeout = if event == "PermissionRequest" {
-            ASK_TIMEOUT_SECS
-        } else {
-            SIGNAL_TIMEOUT_SECS
+    let guard = tool_guard.then_some("PreToolUse");
+    for event in EVENTS.into_iter().chain(guard) {
+        let timeout = match event {
+            "PermissionRequest" => ASK_TIMEOUT_SECS,
+            "PreToolUse" => TOOL_TIMEOUT_SECS,
+            _ => SIGNAL_TIMEOUT_SECS,
         };
         block.insert(
             event.to_string(),
@@ -546,6 +657,17 @@ fn hooks_block(port: u16, tab: Uuid) -> Value {
 
 /// Junta os hooks aos argumentos da linha de status: o Claude Code aceita um `--settings` só.
 pub fn with_hooks(status_line_args: Vec<String>, port: u16, tab: Uuid) -> Vec<String> {
+    with_tool_guard(status_line_args, port, tab, false)
+}
+
+/// Like [`with_hooks`]. With `tool_guard`, Claude Code also asks before each tool, which delays
+/// all of them: only for when something checks them.
+pub fn with_tool_guard(
+    status_line_args: Vec<String>,
+    port: u16,
+    tab: Uuid,
+    tool_guard: bool,
+) -> Vec<String> {
     let current = match status_line_args.as_slice() {
         [flag, json] if flag == "--settings" => serde_json::from_str::<Value>(json).ok(),
         [] => Some(json!({})),
@@ -554,7 +676,7 @@ pub fn with_hooks(status_line_args: Vec<String>, port: u16, tab: Uuid) -> Vec<St
     let Some(Value::Object(mut settings)) = current else {
         return status_line_args;
     };
-    settings.insert("hooks".to_string(), hooks_block(port, tab));
+    settings.insert("hooks".to_string(), hooks_block(port, tab, tool_guard));
     vec![
         "--settings".to_string(),
         Value::Object(settings).to_string(),
@@ -1040,6 +1162,73 @@ mod tests {
         assert!(only[1].contains("\"hooks\""));
         let odd = vec!["--settings".to_string(), "arquivo.json".to_string()];
         assert_eq!(with_hooks(odd.clone(), 1, tab), odd);
+    }
+
+    #[test]
+    fn tools_are_only_reported_when_something_checks_them() {
+        let settings = |guard| -> Value {
+            let args = with_tool_guard(Vec::new(), 1, Uuid::nil(), guard);
+            serde_json::from_str(&args[1]).unwrap()
+        };
+        assert!(settings(false)["hooks"].get("PreToolUse").is_none());
+        assert_eq!(
+            with_hooks(Vec::new(), 1, Uuid::nil()),
+            with_tool_guard(Vec::new(), 1, Uuid::nil(), false)
+        );
+        let hook = &settings(true)["hooks"]["PreToolUse"][0];
+        assert!(hook.get("matcher").is_none(), "every tool");
+        let timeout = hook["hooks"][0]["timeout"].as_u64().unwrap();
+        assert!(timeout > TOOL_BUDGET.as_secs());
+    }
+
+    #[test]
+    fn a_tool_use_is_the_same_as_its_permission_request() {
+        let body = |event: &str, command: &str, id: Option<&str>| {
+            let mut body = json!({"hook_event_name": event, "tool_name": "Bash",
+                                  "tool_input": {"command": command}});
+            if let Some(id) = id {
+                body["tool_use_id"] = json!(id);
+            }
+            body
+        };
+        let used = |command: &str, id| match parse(&body("PreToolUse", command, id)) {
+            Some(Signal::ToolUse(tool)) => *tool,
+            other => panic!("{other:?}"),
+        };
+        let tool = used("ls", Some("toolu_1"));
+        assert_eq!(tool.input, r#"{"command":"ls"}"#);
+        assert_eq!(tool.id.as_deref(), Some("toolu_1"));
+        assert!(!tool.cut);
+        let Some(Signal::Ask(ask)) = parse(&body("PermissionRequest", "ls", Some("toolu_1")))
+        else {
+            panic!("expected a request");
+        };
+        assert_eq!(ask.tool_use(), tool);
+        assert_ne!(used("ls ", None).hash, tool.hash);
+
+        let long = used(&"é".repeat(MAX_RESPONSE), None);
+        assert!(long.cut && long.input.len() <= MAX_RESPONSE);
+        assert_ne!(long.hash, used(&"é".repeat(MAX_RESPONSE + 1), None).hash);
+        assert_eq!(parse(&json!({"hook_event_name": "PreToolUse"})), None);
+    }
+
+    #[test]
+    fn a_checked_tool_is_never_allowed() {
+        let replies = [tool_denied("no\x1b[2J\n way"), tool_asks("sure?")];
+        for (reply, decision, reason) in [
+            (&replies[0], "deny", "no [2J way"),
+            (&replies[1], "ask", "sure?"),
+        ] {
+            assert_eq!(
+                *reply,
+                json!({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                       "permissionDecision": decision, "permissionDecisionReason": reason}})
+            );
+            assert!(!reply.to_string().contains("allow"));
+        }
+        let long = tool_reason(&"é".repeat(MAX_TOOL_REASON));
+        assert_eq!(long.len(), MAX_TOOL_REASON);
+        assert!(!no_decision().to_string().contains("allow"));
     }
 
     #[test]
