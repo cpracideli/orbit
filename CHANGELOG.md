@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Plugin events**: approved plugins with the `events:read` capability can subscribe to `agent.status` and `terminal.closed` through `events.subscribe` and `events.unsubscribe`. Events carry only statuses and ids, wait in a bounded per-plugin queue that drops the oldest when full, and never block Orbit. See [docs/PLUGINS.md](docs/PLUGINS.md).
+
 ## [0.117.0] - 2026-12-30
 
 ### Added

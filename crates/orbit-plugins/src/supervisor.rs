@@ -202,6 +202,23 @@ impl Supervisor {
         })
     }
 
+    /// Whether the running process of `id` may use `capability` now: Safe Mode off, not being
+    /// stopped, and the approvals on disk, read again on every call, still allow it for the files
+    /// it was started from. Reads a file, so keep it off the UI thread.
+    pub fn allows(&self, config_dir: &Path, id: &str, capability: Capability) -> bool {
+        self.safe_mode.is_none()
+            && self
+                .slots
+                .get(id)
+                .and_then(|s| s.active.as_ref())
+                .filter(|a| a.stop_by.is_none() && a.ended.is_none())
+                // Damaged approvals allow nothing.
+                .is_some_and(|a| {
+                    store::load_grants(config_dir)
+                        .is_ok_and(|grants| grants.allows(&a.plugin, capability))
+                })
+    }
+
     /// Answers a `storage.*` request that the process of `id` sent.
     ///
     /// Refused unless Safe Mode is off, the process is running and not being

@@ -14,6 +14,7 @@ use orbit_api::events::{bus, Event as ApiEvent};
 use orbit_api::server::{Call, ReplyBody, Server};
 use orbit_api::{catalog, discovery, keys, Access, ApiError, ApiResult};
 use orbit_core::BlockStatus;
+use orbit_plugins::{AgentState, PluginEvent};
 use serde_json::{json, Value};
 
 use iced::widget::column;
@@ -1955,6 +1956,11 @@ impl OrbitApp {
 
     pub(super) fn api_publish_closed(&mut self, sid: SessionId) {
         self.api.forget(sid);
+        if let Some(host) = &self.plugin_host {
+            host.publish(PluginEvent::TerminalClosed {
+                terminal: short_id(sid),
+            });
+        }
         if bus().has_subscribers() {
             bus().publish(ApiEvent::TerminalClosed {
                 terminal: short_id(sid),
@@ -1976,6 +1982,17 @@ impl OrbitApp {
         let status = self.agent_status(sid);
         if self.api.agent_seen.insert(sid, status) == Some(status) {
             return;
+        }
+        if let Some(host) = &self.plugin_host {
+            host.publish(PluginEvent::AgentStatus {
+                terminal: short_id(sid),
+                status: match status {
+                    AgentStatus::Idle => AgentState::Idle,
+                    AgentStatus::Running => AgentState::Running,
+                    AgentStatus::WaitingInput => AgentState::WaitingInput,
+                    AgentStatus::Exited => AgentState::Exited,
+                },
+            });
         }
         if bus().has_subscribers() {
             bus().publish(ApiEvent::AgentStatus {
