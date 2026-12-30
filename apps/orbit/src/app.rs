@@ -19,6 +19,7 @@ mod away;
 mod bell;
 mod clone_project;
 mod closed_tabs;
+mod companion;
 mod context_guard;
 mod conversations;
 mod detached;
@@ -843,6 +844,7 @@ pub enum Message {
     PluginHost(crate::plugin_host::Update),
     Plugins(crate::plugins_settings::Msg),
     PromptHooks(prompt_hooks::Msg),
+    Companion(crate::companion_panel::Msg),
     PluginStatusPressed {
         plugin: String,
         command: String,
@@ -1775,6 +1777,10 @@ pub struct OrbitApp {
         Option<iced::futures::channel::mpsc::UnboundedReceiver<crate::plugin_host::Update>>,
     /// Status strip items of approved plugins.
     plugin_status: Vec<crate::plugin_host::StatusItem>,
+    companion: crate::companion_panel::Panel,
+    /// Whether the plugin worker was started for companions, and asked for them.
+    companion_started: bool,
+    companion_watched: bool,
     plugins_ui: crate::plugins_settings::PluginsState,
     prompt_hooks: prompt_hooks::PromptHooks,
     palette: CommandPalette,
@@ -2495,6 +2501,9 @@ impl OrbitApp {
             update_notice: None,
             update_notice_gen: 0,
             plugin_host: None,
+            companion: Default::default(),
+            companion_started: false,
+            companion_watched: false,
             plugins_ui: Default::default(),
             plugin_updates: None,
             plugin_status: Vec::new(),
@@ -3022,7 +3031,8 @@ impl OrbitApp {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
         let task = self.with_splits(task);
-        self.with_background_jobs(task)
+        let companion = self.companion_sync();
+        self.with_background_jobs(Task::batch([task, companion]))
     }
 
     fn handle_message(&mut self, message: Message) -> Task<Message> {
@@ -3328,6 +3338,7 @@ impl OrbitApp {
             Message::PluginHost(update) => return self.plugin_update(update),
             Message::Plugins(msg) => return self.handle_plugins(msg),
             Message::PromptHooks(msg) => return self.handle_prompt_hooks(msg),
+            Message::Companion(message) => return self.companion_message(message),
             Message::PluginStatusPressed { plugin, command } => {
                 if let Some(host) = &self.plugin_host {
                     host.run(plugin, command);
@@ -6779,8 +6790,10 @@ impl OrbitApp {
         } else {
             window_chrome::resize_overlay(Message::WindowResizeStart)
         };
+        // Below the floating terminal, menus and dialogs.
         let base: Element<'_, Message> = stack![
             base,
+            self.view_companion().unwrap_or_else(empty),
             self.view_floating_panel().unwrap_or_else(empty),
             resize
         ]
@@ -8470,6 +8483,11 @@ impl OrbitApp {
             return Task::none();
         }
         match update {
+            Update::Companions(companions) => {
+                self.companion.set_companions(companions);
+                self.palette.set_companions(self.companion.len());
+                Task::none()
+            }
             Update::Status(items) => {
                 self.plugin_status = items;
                 Task::none()
@@ -8528,7 +8546,11 @@ impl OrbitApp {
     /// killed happens on another thread.
     fn stop_plugin_host(&mut self) -> Task<Message> {
         self.palette.set_plugin_commands(Vec::new());
+        self.palette.set_companions(0);
         self.plugin_status.clear();
+        self.companion.clear();
+        self.companion_started = false;
+        self.companion_watched = false;
         self.plugin_updates = None;
         self.prompt_hooks.drop_plugins();
         if let Some(host) = self.plugin_host.take() {
@@ -16408,6 +16430,15 @@ impl OrbitApp {
                     self.explorer.toggle();
                 }
                 self.persist_state();
+            }
+            Command::CompanionToggle => {
+                return self.companion_message(crate::companion_panel::Msg::ToggleHidden)
+            }
+            Command::CompanionMode => {
+                return self.companion_message(crate::companion_panel::Msg::ToggleMode)
+            }
+            Command::CompanionCycle => {
+                return self.companion_message(crate::companion_panel::Msg::Cycle)
             }
             Command::ToggleNotes => {
                 self.show_sidebar(ActivityItem::Notes);

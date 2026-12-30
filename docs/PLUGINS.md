@@ -371,7 +371,15 @@ A companion is a small character that shows what your agents are doing. It is de
 "contributes": { "companions": [{ "id": "buddy", "renderer": "sprite", "entry": "buddy/atlas.json" }] }
 ```
 
-This version of Orbit reads and checks the assets of the `sprite` and `svg` renderers, but does not draw them yet. Other renderers are reported as unsupported.
+Orbit draws `sprite` and `svg` companions natively, without a WebView. Other renderers are not drawn.
+
+- **Docked** (default): a card in the bottom-right corner of the window, over the workspace. **Floating**: drag the card anywhere between the top bar and the status bar. Menus and dialogs stay above it, and only the card takes the pointer.
+- **Click** the card to open the session it is talking about; a finished or failed result is then marked as seen. Focusing that tab does the same.
+- The card has *Float / Dock*, *Next* (with more than one companion) and *Hide*. The palette has `Companion: Show / Hide`, `Companion: Switch Docked / Floating` and `Companion: Next Companion`. Mode, position and visibility last until Orbit closes.
+- Companions load after the startup restore. Orbit checks them again every 5 seconds, so a plugin that is disabled, revoked, changed or removed disappears. Nothing is loaded in Safe Mode.
+- Only a multi-frame sprite redraws by itself. `svg` companions, a single frame, reduced motion, the software renderer and a hidden card never schedule a redraw.
+- A sprite sheet may be at most 4096 pixels on each side and its frames at most 64 MiB once decoded. A frame outside the image rejects the companion. Frames larger than 256 pixels are scaled down. Orbit loads at most 32 companions.
+- Embedded browser views are separate system windows and are drawn over the card.
 
 ### States
 
@@ -416,3 +424,5 @@ The states are `idle`, `thinking`, `working`, `finished`, `error` and `needs_app
 ```
 
 Each SVG is UTF-8, at most 512 KiB, and starts with `<svg`, after an optional XML declaration and comments. It must be static and self-contained: no scripts, event handlers, `foreignObject`, DOCTYPE, processing instructions, CSS imports or escapes. `href`, `src` and CSS `url()` may only point inside the same document (`#id`), so embed no `data:` images.
+
+Orbit also refuses a drawing that would be slow to draw: elements and references nested more than 64 levels deep, more than about 5,000 elements counting what `<use>` repeats (long path data, letters, filter steps, masks and clip paths count for more), patterns, markers, dashed strokes, and the `feTurbulence`, `feMorphology`, `feConvolveMatrix` and `feImage` filters. Ids must be unique, and a `<style>` may use `url()` only for gradients.

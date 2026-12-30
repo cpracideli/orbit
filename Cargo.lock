@@ -5798,6 +5798,7 @@ dependencies = [
 name = "orbit-plugins"
 version = "0.125.0"
 dependencies = [
+ "roxmltree 0.20.0",
  "rustix 1.1.7",
  "semver",
  "serde",

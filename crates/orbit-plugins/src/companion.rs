@@ -4,7 +4,7 @@
 //! `sprite` atlas or `svg` files from a plugin folder and keeps their bytes, so that the renderer
 //! uses exactly what was checked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -20,6 +20,16 @@ pub const MAX_COMPANION_JSON_BYTES: u64 = 256 * 1024;
 pub const MAX_SPRITE_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 /// Largest SVG file.
 pub const MAX_SVG_BYTES: u64 = 512 * 1024;
+/// Deepest nesting of an SVG, following its references. The parser and the renderer recurse, and a
+/// stack overflow would end the whole app.
+const MAX_SVG_DEPTH: usize = 64;
+/// Elements an SVG may draw, counting what a reference repeats.
+const MAX_SVG_COST: u64 = 5_000;
+/// Bytes of an attribute, such as path data, that count as one more element.
+const SVG_BYTES_PER_COST: u64 = 64;
+/// What one filter step or one use of a clip path, mask or filter counts for: each one is a pass
+/// over the whole picture.
+const SVG_PASS_COST: u64 = 25;
 /// Largest width or height of a frame, in pixels.
 pub const MAX_FRAME_SIZE: u32 = 2048;
 /// Frame rate limit while the companion is idle.
@@ -157,6 +167,11 @@ impl CompanionReducer {
         );
     }
 
+    /// Forgets the sessions that `keep` refuses.
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.sessions.retain(|id, _| keep(id));
+    }
+
     /// The most urgent session; among equals, the one updated last.
     pub fn snapshot(&self) -> CompanionSnapshot {
         self.sessions
@@ -245,6 +260,12 @@ pub struct SpriteAtlas {
 }
 
 impl SpriteAtlas {
+    /// The rectangle of every frame of every state, so a renderer can check them against the
+    /// decoded image.
+    pub fn rects(&self) -> impl Iterator<Item = FrameRect> + '_ {
+        self.states.values().flatten().map(|f| f.rect)
+    }
+
     /// The frame of `state`, `elapsed_ms` after it began. A state without an animation uses the
     /// idle one. The first frame stays, with no timer, when hidden, with reduced motion or on
     /// the software renderer.
@@ -512,7 +533,9 @@ fn load_svg_set(root: &Path, entry: &str) -> Result<SvgSet, CompanionError> {
 fn load_svg(root: &Path, path: &str) -> Result<String, CompanionError> {
     let bytes = read_asset(root, path, MAX_SVG_BYTES)?;
     let text = String::from_utf8(bytes).map_err(|_| invalid(path, "not UTF-8"))?;
-    check_svg(&text).map_err(|reason| invalid(path, reason))?;
+    check_svg(&text)
+        .and_then(|()| check_svg_cost(&text))
+        .map_err(|reason| invalid(path, reason))?;
     Ok(text)
 }
 
@@ -540,6 +563,7 @@ fn check_svg(text: &str) -> Result<(), &'static str> {
         return Err("scripts are not allowed");
     }
 
+    let mut depth = 0usize;
     while let Some(at) = rest.find('<') {
         if decode(&rest[..at].to_ascii_lowercase())?.contains("javascript:") {
             return Err("scripts are not allowed");
@@ -557,8 +581,18 @@ fn check_svg(text: &str) -> Result<(), &'static str> {
             return Err("declarations and processing instructions are not allowed");
         } else if let Some(body) = rest.strip_prefix("</") {
             rest = &body[body.find('>').ok_or("unfinished tag")? + 1..];
+            depth = depth.saturating_sub(1);
         } else {
-            rest = check_tag(&rest[1..])?;
+            let after = check_tag(&rest[1..])?;
+            let tag = &rest[..rest.len() - after.len()];
+            // A style is consumed together with its closing tag.
+            if !tag.ends_with("/>") && !tag[1..].contains('<') {
+                depth += 1;
+            }
+            if depth > MAX_SVG_DEPTH {
+                return Err("elements are nested too deeply");
+            }
+            rest = after;
         }
     }
     if decode(&rest.to_ascii_lowercase())?.contains("javascript:") {
@@ -655,6 +689,146 @@ fn check_style(mut rest: &str) -> Result<&str, &'static str> {
         }
     }
     Err("unfinished style")
+}
+
+/// Refuses a small file that would keep the renderer busy. The thread that draws it also answers
+/// the hooks of every plugin.
+fn check_svg_cost(text: &str) -> Result<(), &'static str> {
+    let document = roxmltree::Document::parse(text).map_err(|_| "not well-formed XML")?;
+    let mut ids = HashMap::new();
+    for node in document.descendants().filter(|n| n.is_element()) {
+        match node.tag_name().name() {
+            // Their cost depends on numbers in the file, not on how many elements it has.
+            "pattern" | "marker" | "feTurbulence" | "feMorphology" | "feConvolveMatrix"
+            | "feImage" => {
+                return Err("patterns, markers and heavy filters are not allowed");
+            }
+            "style" => {
+                // A rule may apply to any element, so it may only name what is cheap to repeat.
+                let css: String = node.children().filter_map(|n| n.text()).collect();
+                let costly = ["filter", "mask", "clip-path", "marker"];
+                let css = css.to_ascii_lowercase();
+                check_dashes(&css)?;
+                if css.contains("url(") && costly.iter().any(|name| css.contains(name)) {
+                    return Err("styles may only refer to gradients");
+                }
+            }
+            _ => {}
+        }
+        for attribute in node.attributes() {
+            let value = attribute.value();
+            match attribute.name() {
+                "id" => {
+                    if value.contains(|c: char| c.is_whitespace() || "()'\"#".contains(c)) {
+                        return Err("malformed id");
+                    }
+                    // Which of two equal ids wins is up to the parser.
+                    if ids.insert(value, node).is_some() {
+                        return Err("two elements have the same id");
+                    }
+                }
+                "style" => check_dashes(&value.to_ascii_lowercase())?,
+                "stroke-dasharray" if value.trim() != "none" => return Err(DASHES),
+                _ => {}
+            }
+        }
+    }
+    let mut known = HashMap::new();
+    let (cost, _) = svg_cost(document.root_element(), &ids, &mut known, 1)?;
+    if cost > MAX_SVG_COST {
+        return Err("the drawing is too complex");
+    }
+    Ok(())
+}
+
+const DASHES: &str = "dashed strokes are not allowed";
+
+/// A short path may have a million dashes. `css` is lower case.
+fn check_dashes(css: &str) -> Result<(), &'static str> {
+    let none = css.split("stroke-dasharray").skip(1).all(|rest| {
+        rest.trim_start()
+            .strip_prefix(':')
+            .is_some_and(|value| value.trim_start().starts_with("none"))
+    });
+    if none {
+        Ok(())
+    } else {
+        Err(DASHES)
+    }
+}
+
+type SvgNode<'a, 'input> = roxmltree::Node<'a, 'input>;
+
+/// The cost and the height of `node`, `depth` levels below the root. `known` keeps each result,
+/// so that nested references are not followed again and again.
+fn svg_cost<'a, 'input>(
+    node: SvgNode<'a, 'input>,
+    ids: &HashMap<&'a str, SvgNode<'a, 'input>>,
+    known: &mut HashMap<roxmltree::NodeId, (u64, usize)>,
+    depth: usize,
+) -> Result<(u64, usize), &'static str> {
+    const DEEP: &str = "elements and references are nested too deeply";
+    // Also ends a reference that leads back to itself.
+    if depth > MAX_SVG_DEPTH {
+        return Err(DEEP);
+    }
+    if let Some(&(cost, height)) = known.get(&node.id()) {
+        return if depth + height > MAX_SVG_DEPTH + 1 {
+            Err(DEEP)
+        } else {
+            Ok((cost, height))
+        };
+    }
+    let name = node.tag_name().name();
+    let mut cost = if name.starts_with("fe") {
+        SVG_PASS_COST
+    } else {
+        1
+    };
+    if !matches!(name, "style" | "title" | "desc" | "metadata") {
+        // Each letter is a shape.
+        let text = node.children().filter(|n| n.is_text());
+        let letters = text
+            .filter_map(|n| n.text())
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .count();
+        cost = cost.saturating_add(letters as u64);
+    }
+    let mut below = 0;
+    for child in node.children().filter(|n| n.is_element()) {
+        let (more, height) = svg_cost(child, ids, known, depth + 1)?;
+        cost = cost.saturating_add(more);
+        below = below.max(height);
+    }
+    for attribute in node.attributes() {
+        let value = attribute.value();
+        // Long path data takes longer to draw.
+        cost = cost.saturating_add(value.len() as u64 / SVG_BYTES_PER_COST);
+        let targets: Vec<&str> = if attribute.name() == "href" {
+            value.trim().strip_prefix('#').into_iter().collect()
+        } else {
+            value
+                .split('#')
+                .skip(1)
+                .map(|rest| {
+                    let end = rest.find(|c: char| c.is_whitespace() || ")\"'".contains(c));
+                    &rest[..end.unwrap_or(rest.len())]
+                })
+                .collect()
+        };
+        for target in targets.iter().filter_map(|id| ids.get(id)) {
+            let (more, height) = svg_cost(*target, ids, known, depth + 1)?;
+            let pass = match target.tag_name().name() {
+                "clipPath" | "mask" | "filter" => SVG_PASS_COST,
+                _ => 0,
+            };
+            cost = cost.saturating_add(more).saturating_add(pass);
+            below = below.max(height);
+        }
+    }
+    known.insert(node.id(), (cost, below + 1));
+    Ok((cost, below + 1))
 }
 
 /// Lower-cased name without its namespace prefix.
@@ -1050,6 +1224,72 @@ mod tests {
                 load(root, renderer, "art/idle.svg"),
                 Err(CompanionError::UnsupportedRenderer(_))
             ));
+        }
+    }
+
+    #[test]
+    fn rejects_an_svg_that_would_stall_or_crash_the_renderer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let accepted = |body: &str| {
+            let head = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">"#;
+            write(root, "a.svg", format!("{head}{body}</svg>"));
+            load(root, "svg", "a.svg").is_ok()
+        };
+        let nested = |tag: &str, n: usize| {
+            format!(
+                "{}{}",
+                format!("<{tag}>").repeat(n),
+                format!("</{tag}>").repeat(n)
+            )
+        };
+        assert!(accepted(&nested("g", 60)));
+        // Deep enough to overflow the stack of the SVG parser.
+        assert!(!accepted(&nested("g", 35_000)));
+        assert!(!accepted(&nested("styles", 5_000)));
+
+        // Ten uses of ten uses of ten uses...
+        let uses = |levels: usize| {
+            let mut body = String::from(r#"<g id="g0"><circle r="3"/></g>"#);
+            for level in 1..=levels {
+                let one = format!(r##"<use href="#g{}"/>"##, level - 1);
+                body += &format!(r#"<g id="g{level}">{}</g>"#, one.repeat(10));
+            }
+            body
+        };
+        assert!(accepted(&uses(2)));
+        assert!(!accepted(&uses(5)));
+        assert!(!accepted(&uses(40)), "answers without following every path");
+
+        let long = "M0 0L8 8".repeat(10_000);
+        let path = format!(r#"<path id="p" d="{long}"/>"#);
+        assert!(accepted(&path));
+        let copies = r##"<use href="#p"/>"##.repeat(100);
+        assert!(!accepted(&format!("{path}{copies}")));
+
+        for body in [
+            r##"<g id="a"><use href="#a"/></g>"##,
+            r#"<clipPath id="a"><rect clip-path="url(#a)"/></clipPath>"#,
+            r#"<filter id="f"><feTurbulence numOctaves="99999999"/></filter>"#,
+            r#"<filter id="f"><feMorphology radius="9999"/></filter>"#,
+            r#"<pattern id="p" width="1" height="1"/>"#,
+            r#"<marker id="m"/>"#,
+            r#"<g id="a"/><g id="a"/>"#,
+            r#"<g id="a b"/>"#,
+            r#"<path stroke-dasharray="0.0001"/>"#,
+            r#"<path style="stroke-dasharray: 0.0001"/>"#,
+            r#"<style>path{stroke-dasharray:0.0001}</style>"#,
+            r#"<style>g{mask:url(#m)}</style>"#,
+        ] {
+            assert!(!accepted(body), "{body}");
+        }
+        assert!(!accepted(&format!("<text>{}</text>", "x".repeat(6_000))));
+        for body in [
+            r#"<path style="stroke-dasharray:none" stroke-dasharray="none"/>"#,
+            r#"<filter id="f"><feGaussianBlur stdDeviation="1"/></filter><g filter="url(#f)"/>"#,
+            r#"<clipPath id="c"><rect/></clipPath><g clip-path="url(#c)"><rect/></g>"#,
+        ] {
+            assert!(accepted(body), "{body}");
         }
     }
 

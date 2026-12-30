@@ -8,6 +8,8 @@ description = "Orbit plugin foundation: manifest validation, grants, Safe Mode, 
 
 # No Iced and no tokio: the supervisor uses plain threads.
 [dependencies]
+# Same version as the usvg that draws companions.
+roxmltree = "0.20"
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
