@@ -1290,9 +1290,8 @@ fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>, empty: &mut Vec<Pa
             continue;
         };
         if file_type.is_dir() {
-            if name_str.starts_with('.') || IGNORED_DIRS.contains(&name_str.as_ref()) {
-                has_files = true;
-            } else if collect_markdown_files(&path, out, empty) {
+            let skipped = name_str.starts_with('.') || IGNORED_DIRS.contains(&name_str.as_ref());
+            if skipped || collect_markdown_files(&path, out, empty) {
                 has_files = true;
             } else {
                 empty_inside = true;
