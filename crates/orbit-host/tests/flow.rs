@@ -1716,7 +1716,10 @@ fn steps_that_conflict_leave_the_branch_alone() {
 
     // Opened from the history, the run still names the branches that exist.
     let mut reopened = FlowRunner::new(lab.base.join("other"));
-    reopened.open_record(&flow.to_record().unwrap(), Instant::now());
+    // Twice, because the first id of two runners is the same within a second.
+    for _ in 0..2 {
+        reopened.open_record(&flow.to_record().unwrap(), Instant::now());
+    }
     assert_ne!(reopened.run_id(), flow.run_id());
     let text = reopened.convergence_text().unwrap();
     assert!(
