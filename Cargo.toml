@@ -9,6 +9,7 @@ members = [
     "crates/orbit-relay",
     "crates/orbit-api",
     "crates/orbit-update",
+    "crates/orbit-plugins",
     "apps/orbit",
     "apps/orbit-server",
 ]
@@ -16,7 +17,7 @@ members = [
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.115.0"
+version = "0.116.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/cpracideli/orbit"
@@ -63,3 +64,43 @@ iced_wgpu = { path = "vendor/iced_wgpu" }
 # Os nomes de funcoes saem dos backtraces de panic.
 [profile.release]
 strip = "symbols"
+
+# merman crates (mermaid diagrams): optimized for size.
+[profile.release.package.merman]
+opt-level = "s"
+[profile.release.package.merman-core]
+opt-level = "s"
+[profile.release.package.merman-core-flow]
+opt-level = "s"
+[profile.release.package.merman-core-graph]
+opt-level = "s"
+[profile.release.package.merman-core-preprocess]
+opt-level = "s"
+[profile.release.package.merman-core-sequence]
+opt-level = "s"
+[profile.release.package.merman-core-structured]
+opt-level = "s"
+[profile.release.package.merman-layout-shoal]
+opt-level = "s"
+[profile.release.package.merman-markup]
+opt-level = "s"
+[profile.release.package.merman-model]
+opt-level = "s"
+[profile.release.package.merman-render]
+opt-level = "s"
+[profile.release.package.merman-render-charts]
+opt-level = "s"
+[profile.release.package.merman-render-core]
+opt-level = "s"
+[profile.release.package.merman-render-flow]
+opt-level = "s"
+[profile.release.package.merman-render-graph]
+opt-level = "s"
+[profile.release.package.merman-render-sequence]
+opt-level = "s"
+[profile.release.package.merman-render-structured]
+opt-level = "s"
+[profile.release.package.merman-theme-contract]
+opt-level = "s"
+[profile.release.package.merman-unicode-linebreak]
+opt-level = "s"

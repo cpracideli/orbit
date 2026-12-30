@@ -1,0 +1,18 @@
+[package]
+name = "orbit-plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Orbit plugin foundation: manifest validation, grants, Safe Mode and discovery."
+
+# No Iced and no tokio: this crate only reads files and decides.
+[dependencies]
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
