@@ -536,17 +536,23 @@ fn check_svg(text: &str) -> Result<(), &'static str> {
     {
         return Err("the document does not start with <svg");
     }
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("<script") || decode(&lower).contains("javascript:") {
+    if text.to_ascii_lowercase().contains("<script") {
         return Err("scripts are not allowed");
     }
 
     while let Some(at) = rest.find('<') {
+        if decode(&rest[..at].to_ascii_lowercase())?.contains("javascript:") {
+            return Err("scripts are not allowed");
+        }
         rest = &rest[at..];
         if let Some(body) = rest.strip_prefix("<!--") {
             rest = &body[body.find("-->").ok_or("unfinished comment")? + 3..];
         } else if let Some(body) = rest.strip_prefix("<![CDATA[") {
-            rest = &body[body.find("]]>").ok_or("unfinished CDATA")? + 3..];
+            let end = body.find("]]>").ok_or("unfinished CDATA")?;
+            if body[..end].to_ascii_lowercase().contains("javascript:") {
+                return Err("scripts are not allowed");
+            }
+            rest = &body[end + 3..];
         } else if rest.starts_with("<!") || rest.starts_with("<?") {
             return Err("declarations and processing instructions are not allowed");
         } else if let Some(body) = rest.strip_prefix("</") {
@@ -554,6 +560,9 @@ fn check_svg(text: &str) -> Result<(), &'static str> {
         } else {
             rest = check_tag(&rest[1..])?;
         }
+    }
+    if decode(&rest.to_ascii_lowercase())?.contains("javascript:") {
+        return Err("scripts are not allowed");
     }
     Ok(())
 }
@@ -569,21 +578,19 @@ fn check_tag(tag: &str) -> Result<&str, &'static str> {
     }
     let mut rest = &tag[name_end..];
     loop {
-        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("/>") {
+            return Ok(after);
+        }
         if let Some(after) = rest.strip_prefix('>') {
-            if element == "style" && !tag[..tag.len() - after.len()].ends_with("/>") {
-                let end = after.find("</").ok_or("unfinished style")?;
-                let css = &after[..end];
-                if css.contains("<!--") {
-                    return Err("comments are not allowed in styles");
-                }
-                check_css(&decode(&css.to_ascii_lowercase()))?;
+            if element == "style" {
+                return check_style(after);
             }
             return Ok(after);
         }
         let equals = rest.find('=').ok_or("malformed tag")?;
         let name = rest[..equals].trim_end();
-        if name.is_empty() || name.contains(|c: char| c.is_whitespace() || "<>\"'".contains(c)) {
+        if name.is_empty() || name.contains(|c: char| c.is_whitespace() || "/<>\"'".contains(c)) {
             return Err("malformed attribute");
         }
         let quoted = rest[equals + 1..].trim_start();
@@ -594,8 +601,15 @@ fn check_tag(tag: &str) -> Result<&str, &'static str> {
             .ok_or("attribute values must be quoted")?;
         let value = &quoted[1..];
         let end = value.find(quote).ok_or("unfinished attribute")?;
-        let decoded = decode(&value[..end].to_ascii_lowercase());
+        let value_raw = &value[..end];
+        if value_raw.contains('<') {
+            return Err("malformed attribute");
+        }
+        let decoded = decode(&value_raw.to_ascii_lowercase())?;
         let decoded = decoded.trim();
+        if decoded.contains("javascript:") {
+            return Err("scripts are not allowed");
+        }
         let name = local_name(name);
         if name.starts_with("on") {
             return Err("event handlers are not allowed");
@@ -606,13 +620,41 @@ fn check_tag(tag: &str) -> Result<&str, &'static str> {
         }
         if name == "attributename" {
             let target = local_name(decoded);
-            if target == "href" || target.starts_with("on") {
+            if target == "href" || target == "src" || target.starts_with("on") {
                 return Err("animating links or handlers is not allowed");
             }
         }
         check_css(decoded)?;
         rest = &value[end + 1..];
     }
+}
+
+/// Checks a `<style>` body up to its matching closing tag outside CDATA and returns what follows.
+fn check_style(mut rest: &str) -> Result<&str, &'static str> {
+    let mut css = String::new();
+    while let Some(at) = rest.find('<') {
+        css.push_str(&decode(&rest[..at].to_ascii_lowercase())?);
+        rest = &rest[at..];
+        if let Some(body) = rest.strip_prefix("<![CDATA[") {
+            let end = body.find("]]>").ok_or("unfinished CDATA")?;
+            css.push_str(&body[..end].to_ascii_lowercase());
+            rest = &body[end + 3..];
+        } else if let Some(body) = rest.strip_prefix("</") {
+            let end = body.find('>').ok_or("unfinished style")?;
+            let close = body[..end].trim_end();
+            if local_name(close) != "style" || close.contains(char::is_whitespace) {
+                return Err("malformed style");
+            }
+            if css.contains("javascript:") {
+                return Err("scripts are not allowed");
+            }
+            check_css(&css)?;
+            return Ok(&body[end + 1..]);
+        } else {
+            return Err("nested tags and comments are not allowed in styles");
+        }
+    }
+    Err("unfinished style")
 }
 
 /// Lower-cased name without its namespace prefix.
@@ -638,41 +680,53 @@ fn check_css(css: &str) -> Result<(), &'static str> {
     }
 }
 
-/// Resolves numeric and predefined XML references. Custom entities cannot be declared.
-fn decode(text: &str) -> String {
+/// Resolves numeric and predefined XML references. Custom entities cannot be declared, and
+/// unresolved, invalid or overly long references are refused.
+fn decode(text: &str) -> Result<String, &'static str> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let reference = rest
+        let end = rest
             .bytes()
             .take(12)
             .position(|b| b == b';')
-            .and_then(|end| {
-                let c = match &rest[1..end] {
-                    "amp" => '&',
-                    "lt" => '<',
-                    "gt" => '>',
-                    "quot" => '"',
-                    "apos" => '\'',
-                    other => {
-                        let number = other.strip_prefix('#')?;
-                        let code = match number.strip_prefix('x') {
-                            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                            None => number.parse().ok()?,
-                        };
-                        char::from_u32(code)?.to_ascii_lowercase()
+            .ok_or("invalid or overly long entity reference")?;
+        let c = match &rest[1..end] {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            other => {
+                let number = other.strip_prefix('#').ok_or("unknown entity reference")?;
+                let code = match number
+                    .strip_prefix('x')
+                    .or_else(|| number.strip_prefix('X'))
+                {
+                    Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                        u32::from_str_radix(hex, 16)
                     }
-                };
-                Some((c, end + 1))
-            });
-        let (c, used) = reference.unwrap_or(('&', 1));
+                    None if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => {
+                        number.parse()
+                    }
+                    _ => return Err("invalid character reference"),
+                }
+                .map_err(|_| "invalid character reference")?;
+                if code == 0 {
+                    return Err("invalid character reference");
+                }
+                char::from_u32(code)
+                    .ok_or("invalid character reference")?
+                    .to_ascii_lowercase()
+            }
+        };
         out.push(c);
-        rest = &rest[used..];
+        rest = &rest[end + 1..];
     }
     out.push_str(rest);
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -876,6 +930,54 @@ mod tests {
     }
 
     #[test]
+    fn clamps_fps_active_and_fps_idle_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "buddy/sheet.png", PNG);
+
+        // `fpsActive` above 30 is clamped to 30 fps (34 ms/frame).
+        let fast = atlas(
+            r#","fpsActive":120"#,
+            r#"{"idle":[{"x":0,"y":0}],
+                "working":[{"x":0,"y":32},{"x":32,"y":32}]}"#,
+        );
+        let fast_atlas = sprite(root, &fast).unwrap();
+        assert_eq!(
+            fast_atlas
+                .select_frame(S::Working, 0, true, false, false)
+                .next_tick_ms,
+            Some(34)
+        );
+        assert_eq!(
+            fast_atlas
+                .select_frame(S::Working, 34, true, false, false)
+                .frame
+                .x,
+            32
+        );
+
+        // Zero FPS clamps to 1 fps (1000 ms/frame).
+        let slow = atlas(
+            r#","fpsIdle":0,"fpsActive":0"#,
+            r#"{"idle":[{"x":0,"y":0},{"x":32,"y":0}],
+                "working":[{"x":0,"y":32},{"x":32,"y":32}]}"#,
+        );
+        let slow_atlas = sprite(root, &slow).unwrap();
+        assert_eq!(
+            slow_atlas
+                .select_frame(S::Idle, 0, true, false, false)
+                .next_tick_ms,
+            Some(1000)
+        );
+        assert_eq!(
+            slow_atlas
+                .select_frame(S::Working, 0, true, false, false)
+                .next_tick_ms,
+            Some(1000)
+        );
+    }
+
+    #[test]
     fn rejects_bad_atlases() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -972,14 +1074,38 @@ mod tests {
             r#"<rect fill="url(http://a/b)"/>"#,
             r#"<style>@import "http://a";</style>"#,
             r#"<style><![CDATA[a{b:url( 'http://a')}]]></style>"#,
+            r#"<style><![CDATA[/*</*/ a{b:url(http://x)}]]></style>"#,
+            r#"<style><![CDATA[/*</style>*/ a{b:url(http://x)}]]></style>"#,
+            r#"<style>a{b:u<![CDATA[rl(http://x)]]>}</style>"#,
+            r#"<style>@im<![CDATA[port "http://x";]]></style>"#,
+            r#"<style><!-- a{b:url(http://x)} --></style>"#,
+            r#"<style>a{b:1}</other>a{b:url(http://x)}</style>"#,
+            r#"<style>a{b:&#0000000000117;rl(http://x)}</style>"#,
             r#"<style>a{b:u\72l(x)}</style>"#,
+            r#"<rect fill="&#0000000000117;rl(http://x)"/>"#,
+            r#"<rect fill="&#x00000000000075;rl(http://x)"/>"#,
+            r#"<a href="java&#0000000000115;cript:x()"/>"#,
+            r#"<rect fill="&unknown;url(#g)"/>"#,
+            r#"<rect fill="&#0;url(#g)"/>"#,
+            r#"<rect fill="&#99999999;url(#g)"/>"#,
+            r#"<text>a & b</text>"#,
             r#"<set attributeName="href" to="x"/>"#,
+            r#"<set attributeName="src" to="http://x"/>"#,
             r#"<?xml-stylesheet href="http://a"?>"#,
             "<foreignObject/>",
             "<rect onclick=x />",
         ] {
             write(root, "a.svg", format!("<svg>{body}</svg>"));
             assert!(load(root, "svg", "a.svg").is_err(), "{body}");
+        }
+        // Safe CDATA styles, standard XML entities, and comments with `&` remain allowed.
+        for safe_body in [
+            r#"<defs><linearGradient id="g"/></defs><style><![CDATA[rect { fill: url(#g) }]]></style><rect fill="url(#g)"/>"#,
+            r#"<!-- a & b --><text>1 &amp; 2 &#x2605;</text>"#,
+            r#"<style/>"#,
+        ] {
+            write(root, "a.svg", format!("<svg>{safe_body}</svg>"));
+            assert!(load(root, "svg", "a.svg").is_ok(), "{safe_body}");
         }
         for document in [
             "<html/>",
@@ -1025,8 +1151,10 @@ mod tests {
         use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "outside/a.svg", "<svg/>");
+        write(dir.path(), "outside/sheet.png", PNG);
         let root = dir.path().join("plugin");
         write(&root, "real/a.svg", "<svg/>");
+        write(&root, "buddy/sheet.png", PNG);
         symlink(dir.path().join("outside/a.svg"), root.join("out.svg")).unwrap();
         symlink(dir.path().join("outside"), root.join("linked")).unwrap();
         symlink(root.join("real/a.svg"), root.join("inside.svg")).unwrap();
@@ -1034,6 +1162,39 @@ mod tests {
             assert!(
                 matches!(load(&root, "svg", entry), Err(CompanionError::Symlink(_))),
                 "{entry}"
+            );
+        }
+
+        // Symlinked sprite image referenced inside atlas.json (outside and inside the plugin).
+        symlink(
+            dir.path().join("outside/sheet.png"),
+            root.join("buddy/out.png"),
+        )
+        .unwrap();
+        symlink(root.join("buddy/sheet.png"), root.join("buddy/inside.png")).unwrap();
+        for image in ["out.png", "inside.png"] {
+            let json = atlas("", r#"{"idle":[{"x":0,"y":0}]}"#).replace("sheet.png", image);
+            assert!(
+                matches!(sprite(&root, &json), Err(CompanionError::Symlink(_))),
+                "{image}"
+            );
+        }
+
+        // Symlinked SVG file (or symlinked parent dir) referenced inside an SVG state map.
+        write(&root, "art/idle.svg", "<svg/>");
+        symlink(dir.path().join("outside/a.svg"), root.join("art/link.svg")).unwrap();
+        symlink(dir.path().join("outside"), root.join("art/linked")).unwrap();
+        for map in [
+            r#"{"schemaVersion":1,"states":{"idle":"link.svg"}}"#,
+            r#"{"schemaVersion":1,"states":{"idle":"idle.svg","error":"linked/a.svg"}}"#,
+        ] {
+            write(&root, "art/map.json", map);
+            assert!(
+                matches!(
+                    load(&root, "svg", "art/map.json"),
+                    Err(CompanionError::Symlink(_))
+                ),
+                "{map}"
             );
         }
     }
