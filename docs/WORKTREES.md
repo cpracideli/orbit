@@ -110,3 +110,26 @@ screen yet.
 The PR and the tests come from the [GitHub CLI](https://cli.github.com) (`gh`), with the account you
 already connected to it. Without it, **Create PR** pushes the branch and opens the GitHub page
 already filled in, and **Finish** works the same. On other services, the button is **Push branch**.
+
+## Where the work of a Flow goes
+
+Each step of a Flow that changes code works in its own worktree and branch, `orbit/<run>/<step>`. When every step ends well, Orbit:
+
+1. joins the commits of the steps in a temporary worktree;
+2. if the branch that was checked out when the run started has new commits, merges it with them, also in the temporary worktree;
+3. fast-forwards that branch to the result;
+4. removes the worktrees and branches of the run. One with something that did not reach the branch stays.
+
+Your files only change in step 3, and git refuses it over uncommitted changes. Uncommitted changes in other files stay as they are.
+
+| Situation | What happens |
+| --- | --- |
+| You switched to another branch during the run | The branch of the run moves forward and the one you are on is not touched |
+| The branch is open in another worktree, or no branch is checked out anymore | Nothing changes |
+| No branch was checked out at the start | Nothing changes |
+| You have uncommitted changes in a file the run changed | Nothing changes |
+| The branch or two steps changed the same lines | Nothing changes |
+| A step failed, was stopped or needs you | Nothing changes, and the steps keep their branches |
+| The last review still asks for changes | Nothing changes until you press **Merge into** |
+
+When nothing changes, the summary of the run says why. If the steps could be joined, the result is in `orbit/flow-<run>`: merge it yourself with `git merge`, or solve what was in the way and press **Retry merging into**. You can also solve a conflict in that branch and then retry. The button is there while the run is open in Flow; after closing Orbit, use the branch.

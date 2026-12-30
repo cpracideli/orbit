@@ -159,6 +159,7 @@ impl AutoResult {
         left.extend(report.skipped.into_iter().map(|(path, _)| path));
         if left.is_empty() {
             flow_worktree::remove_run(&self.cwd, &self.run_id, &self.steps);
+            flow_worktree::drop_joined(&self.cwd, &self.run_id);
         }
         Ok(Brought {
             files: report.done + plan.already,

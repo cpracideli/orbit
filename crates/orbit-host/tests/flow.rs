@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use orbit_core::auto_tasks::{default_route, AutoTasksSettings};
 use orbit_core::flow::{FlowRunStatus, FlowView};
+use orbit_core::orchestrator_history::ConvergenceStatus;
 use orbit_core::remote::{flow_errors, FlowNodeDetails, RemoteMessage};
 use orbit_core::worktree_setup::WorktreeSetup;
 use orbit_core::{
@@ -106,6 +107,7 @@ impl Lab {
             limits: Default::default(),
             semantic: None,
             flow_hooks: None,
+            converge: false,
         };
         flow.start(setup(cfg), "task".into(), Vec::new());
         flow
@@ -557,6 +559,7 @@ fn setup_runs_once_and_again_after_an_interruption() {
     let cancel = AtomicBool::new(false);
     let start = |node: &PlanSubtask| -> Result<NodeWorkspace, NodeError> {
         let request = NodeRequest {
+            start: None,
             run_id: "run1",
             node,
             commits: &[],
@@ -1500,4 +1503,434 @@ fn a_blocked_planner_ends_the_run_and_a_blocked_advisor_does_not() {
             .contains("dev.p blocked the prompt: no advice"));
     }
     assert_eq!(flow.advisor_calls.len(), 2);
+}
+
+fn converging(mut cfg: RunnerConfig) -> RunnerConfig {
+    cfg.converge = true;
+    cfg
+}
+
+/// Each step writes its id to `<id>.txt`.
+const OWN_FILE: &str = r#"echo "$ORBIT_SUBTASK_ID" > "$ORBIT_SUBTASK_ID.txt""#;
+
+impl Lab {
+    /// Lab on the branch `feat/foo`.
+    fn on_feature() -> Self {
+        let lab = Self::new();
+        lab.git(&["switch", "-qc", "feat/foo"]);
+        lab
+    }
+
+    fn converge(&self, plan: &str, script: &str) -> FlowRunner {
+        let mut flow = self.start_with(plan, script, converging);
+        finish(&mut flow);
+        flow
+    }
+
+    fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.repo.join(rel)).unwrap()
+    }
+
+    fn tip(&self, branch: &str) -> String {
+        self.git(&["rev-parse", &format!("refs/heads/{branch}")])
+    }
+
+    fn orbit_branches(&self) -> String {
+        self.git(&["branch", "--list", "orbit/*", "--format=%(refname:short)"])
+    }
+
+    /// Nothing of the run is left besides its commits.
+    fn assert_no_leftovers(&self) {
+        assert_eq!(self.orbit_branches(), "");
+        assert_eq!(self.git(&["worktree", "list"]).lines().count(), 1);
+    }
+}
+
+/// `(branch, commit, files)` of a run that reached its branch.
+fn converged(flow: &FlowRunner) -> (&str, &str, usize) {
+    match &flow.convergence {
+        Some(ConvergenceStatus::Converged {
+            branch,
+            commit,
+            files,
+        }) => (branch, commit, *files),
+        other => panic!("not converged: {other:?}"),
+    }
+}
+
+/// `(kept_branch, reason, files)` of a run that did not reach its branch.
+fn stuck(flow: &FlowRunner) -> (Option<&str>, &str, &[String]) {
+    match &flow.convergence {
+        Some(ConvergenceStatus::NeedsAttention {
+            kept_branch,
+            reason,
+            files,
+            ..
+        }) => (kept_branch.as_deref(), reason, files),
+        other => panic!("no attention needed: {other:?}"),
+    }
+}
+
+#[test]
+fn a_finished_step_fast_forwards_the_branch_of_the_run() {
+    let lab = Lab::on_feature();
+    lab.write(".env", "TOKEN=1\n");
+    let flow = lab.converge(&plan(&[("1", true, &[])]), OWN_FILE);
+    let step = commit(&flow, "1");
+    assert_eq!(converged(&flow), ("feat/foo", step, 1));
+    assert_eq!(lab.tip("feat/foo"), step);
+    assert_eq!(lab.git(&["symbolic-ref", "--short", "HEAD"]), "feat/foo");
+    assert_eq!(lab.git(&["rev-list", "--count", "main"]), "1");
+    assert_eq!(lab.read("1.txt"), "1\n");
+    assert_eq!(lab.git(&["status", "--porcelain"]), "");
+    lab.assert_no_leftovers();
+    // The summary and the saved run say so, and there is nothing left to retry.
+    let summary = flow.summary.as_deref().unwrap();
+    assert!(summary.contains("Merged into feat/foo"), "{summary}");
+    let record = flow.to_record().unwrap();
+    assert_eq!(record.convergence, flow.convergence);
+    assert_eq!(flow.history[0].convergence, flow.convergence);
+    assert_eq!(flow.can_converge(), None);
+    let mut reopened = FlowRunner::new(lab.base.join("other"));
+    reopened.open_record(&record, Instant::now());
+    assert_eq!(reopened.convergence, flow.convergence);
+}
+
+#[test]
+fn parallel_steps_are_joined_in_the_branch() {
+    let lab = Lab::on_feature();
+    let flow = lab.converge(&plan(&[("1", true, &[]), ("2", true, &[])]), OWN_FILE);
+    let (branch, tip, files) = converged(&flow);
+    assert_eq!((branch, files), ("feat/foo", 2));
+    assert_eq!(lab.tip("feat/foo"), tip);
+    for id in ["1", "2"] {
+        lab.git(&["merge-base", "--is-ancestor", commit(&flow, id), tip]);
+        assert_eq!(lab.read(&format!("{id}.txt")), format!("{id}\n"));
+    }
+    assert_eq!(lab.git(&["status", "--porcelain"]), "");
+    lab.assert_no_leftovers();
+}
+
+#[test]
+fn chained_steps_reach_the_branch_without_repeated_commits() {
+    let lab = Lab::on_feature();
+    let nodes = plan(&[
+        ("1", true, &[]),
+        ("2", true, &["1"]),
+        ("3", true, &["2"]),
+        ("look", false, &["3"]),
+    ]);
+    let script = format!("[ \"$ORBIT_SUBTASK_ID\" = look ] || {OWN_FILE}");
+    let flow = lab.converge(&nodes, &script);
+    assert_eq!(converged(&flow), ("feat/foo", commit(&flow, "3"), 3));
+    let subjects = lab.git(&["log", "--format=%s", "main..feat/foo"]);
+    assert_eq!(subjects, "Step 3\nStep 2\nStep 1");
+    lab.assert_no_leftovers();
+}
+
+#[test]
+fn uncommitted_changes_are_never_touched_and_only_block_the_same_files() {
+    let lab = Lab::on_feature();
+    // One tracked file the run changes and one new file it creates too.
+    let script = "echo agent > shared.txt; echo agent > new.txt; echo agent > other.txt";
+    let mut flow = lab.start_with(&plan(&[("1", true, &[])]), script, converging);
+    lab.write("shared.txt", "person\n");
+    lab.write("new.txt", "draft\n");
+    finish(&mut flow);
+    let before = lab.tip("main");
+    let step = commit(&flow, "1").to_string();
+    let kept = format!("orbit/flow-{}", flow.run_id());
+    let (branch, reason, files) = stuck(&flow);
+    assert_eq!(branch, Some(kept.as_str()));
+    assert!(reason.contains("uncommitted changes"), "{reason}");
+    assert_eq!(files, ["new.txt", "shared.txt"]);
+    assert_eq!(lab.tip(&kept), step);
+    assert_eq!(lab.tip("feat/foo"), before);
+    assert_eq!(lab.read("shared.txt"), "person\n");
+    assert_eq!(lab.read("new.txt"), "draft\n");
+    assert!(!lab.repo.join("other.txt").exists());
+    assert!(lab.worktree(&flow, "1").exists());
+    let summary = flow.summary.as_deref().unwrap();
+    assert!(summary.contains(&kept) && summary.contains("shared.txt"));
+
+    // Out of the way, another try works and keeps an unrelated change where it is.
+    assert_eq!(flow.can_converge(), Some("feat/foo"));
+    lab.git(&["checkout", "-q", "--", "shared.txt"]);
+    std::fs::remove_file(lab.repo.join("new.txt")).unwrap();
+    lab.write(".gitignore", ".env\nmine\n");
+    flow.retry_converge();
+    assert!(flow.is_converging());
+    finish(&mut flow);
+    assert_eq!(converged(&flow), ("feat/foo", step.as_str(), 3));
+    assert_eq!(lab.read("shared.txt"), "agent\n");
+    assert_eq!(lab.read(".gitignore"), ".env\nmine\n");
+    assert_eq!(lab.git(&["status", "--porcelain"]), "M .gitignore");
+    assert_eq!(flow.history.len(), 1);
+    lab.assert_no_leftovers();
+}
+
+#[test]
+fn an_ignored_file_in_the_way_is_not_overwritten() {
+    let lab = Lab::on_feature();
+    let script = "printf 'nothing\\n' > .gitignore; echo agent > .env.sample; mkdir -p d; echo agent > d/x.log";
+    lab.write(".gitignore", ".env\n*.log\n");
+    lab.git(&["commit", "-qam", "ignore"]);
+    std::fs::create_dir(lab.repo.join("d")).unwrap();
+    lab.write("d/x.log", "person\n");
+    let before = lab.tip("feat/foo");
+    let flow = lab.converge(&plan(&[("1", true, &[])]), script);
+    assert_eq!(outcome(&flow, "1").files.len(), 3);
+    assert!(stuck(&flow).0.is_some());
+    assert_eq!(lab.read("d/x.log"), "person\n");
+    assert_eq!(lab.tip("feat/foo"), before);
+    assert_eq!(lab.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn steps_that_conflict_leave_the_branch_alone() {
+    let lab = Lab::on_feature();
+    let script = r#"echo "$ORBIT_SUBTASK_ID" > shared.txt"#;
+    let mut flow = lab.converge(&plan(&[("1", true, &[]), ("2", true, &[])]), script);
+    let (kept, _, files) = stuck(&flow);
+    assert_eq!((kept, files), (None, &["shared.txt".to_string()][..]));
+    assert_eq!(lab.tip("feat/foo"), lab.tip("main"));
+    assert_eq!(lab.git(&["status", "--porcelain"]), "");
+    let own = |id: &str| format!("orbit/{}/{id}", flow.run_id());
+    assert_eq!(lab.orbit_branches(), format!("{}\n{}", own("1"), own("2")));
+    assert!(flow.summary.as_deref().unwrap().contains(&own("2")));
+
+    // Merged by hand, the next try only cleans up.
+    lab.git(&["merge", "-q", "--no-edit", &own("1")]);
+    lab.git(&["merge", "-q", "--no-edit", "-X", "ours", &own("2")]);
+    let tip = lab.tip("feat/foo");
+    flow.retry_converge();
+    finish(&mut flow);
+    assert_eq!(converged(&flow), ("feat/foo", tip.as_str(), 0));
+    lab.assert_no_leftovers();
+}
+
+#[test]
+fn commits_made_during_the_run_are_merged_or_reported() {
+    let nodes = plan(&[("1", true, &[])]);
+    let script =
+        "echo agent > shared.txt; touch ../ready; while [ ! -e ../go ]; do sleep 0.02; done";
+    for conflict in [false, true] {
+        let lab = Lab::on_feature();
+        let script = script.replace("../", &format!("{}/", lab.base.display()));
+        let mut flow = lab.start_with(&nodes, &script, converging);
+        wait_for(&mut flow, &lab.base.join("ready"));
+        let file = if conflict { "shared.txt" } else { "person.txt" };
+        lab.write(file, "person\n");
+        lab.git(&["add", "."]);
+        lab.git(&["commit", "-qm", "person"]);
+        let mine = lab.tip("feat/foo");
+        lab.write("../go", "");
+        finish(&mut flow);
+        assert_eq!(lab.git(&["status", "--porcelain"]), "");
+        assert!(!lab.repo.join(".git/MERGE_HEAD").exists());
+        if !conflict {
+            let (_, tip, files) = converged(&flow);
+            assert_eq!((lab.tip("feat/foo").as_str(), files), (tip, 1));
+            assert_eq!(lab.git(&["rev-parse", "feat/foo^1"]), mine);
+            let subject = lab.git(&["log", "-1", "--format=%s"]);
+            assert_eq!(
+                subject,
+                format!("Merge Orbit Flow {} into feat/foo", flow.run_id())
+            );
+            lab.assert_no_leftovers();
+            continue;
+        }
+        let (kept, _, files) = stuck(&flow);
+        assert_eq!(files, ["shared.txt"]);
+        assert_eq!(lab.tip("feat/foo"), mine);
+        assert_eq!(lab.read("shared.txt"), "person\n");
+        // Solved in the kept branch, the retry takes it from there.
+        let kept = kept.unwrap().to_string();
+        lab.git(&["switch", "-q", &kept]);
+        lab.git(&["merge", "-q", "--no-edit", "-X", "ours", "feat/foo"]);
+        lab.git(&["switch", "-q", "feat/foo"]);
+        flow.retry_converge();
+        finish(&mut flow);
+        converged(&flow);
+        assert_eq!(lab.read("shared.txt"), "agent\n");
+        lab.assert_no_leftovers();
+    }
+}
+
+/// Drive `flow` until `file` exists.
+fn wait_for(flow: &mut FlowRunner, file: &Path) {
+    let started = Instant::now();
+    while !file.exists() {
+        assert!(started.elapsed() < Duration::from_secs(30), "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+        flow.poll(Instant::now());
+    }
+}
+
+#[test]
+fn a_branch_checked_out_during_the_run_is_not_touched() {
+    let lab = Lab::on_feature();
+    // Step 2 only starts after the switch, and still belongs to the branch of the run.
+    let nodes = plan(&[("1", true, &[]), ("wait", false, &["1"]), ("2", true, &[])]);
+    let script = format!(
+        r#"if [ "$ORBIT_SUBTASK_ID" = 1 ]; then touch {0}/ready
+           while [ ! -e {0}/go ]; do sleep 0.02; done; fi
+           [ "$ORBIT_SUBTASK_ID" = wait ] || {OWN_FILE}"#,
+        lab.base.display()
+    );
+    let mut flow = lab.start_with(&nodes, &script, |cfg| {
+        let mut cfg = converging(cfg);
+        cfg.limits.max_parallel = Some(1);
+        cfg
+    });
+    wait_for(&mut flow, &lab.base.join("ready"));
+    lab.git(&["switch", "-qc", "other", "main"]);
+    lab.git(&["commit", "-q", "--allow-empty", "-m", "other work"]);
+    lab.write("shared.txt", "person\n");
+    let other = lab.tip("other");
+    lab.write("../go", "");
+    finish(&mut flow);
+    let (branch, tip, files) = converged(&flow);
+    assert_eq!((branch, files), ("feat/foo", 2));
+    assert_eq!(lab.tip("feat/foo"), tip);
+    assert_eq!(lab.tip("other"), other);
+    assert_eq!(lab.git(&["symbolic-ref", "--short", "HEAD"]), "other");
+    assert_eq!(lab.git(&["status", "--porcelain"]), "M shared.txt");
+    assert!(!lab.repo.join("1.txt").exists());
+    let log = lab.git(&["log", "--format=%s", "feat/foo"]);
+    assert!(!log.contains("other work"), "{log}");
+    lab.assert_no_leftovers();
+}
+
+#[test]
+fn a_branch_open_in_another_worktree_and_a_detached_start_keep_the_work_aside() {
+    let nodes = plan(&[("1", true, &[])]);
+    let lab = Lab::on_feature();
+    let script = format!(
+        "{OWN_FILE}; touch {0}/ready; while [ ! -e {0}/go ]; do sleep 0.02; done",
+        lab.base.display()
+    );
+    let mut flow = lab.start_with(&nodes, &script, converging);
+    wait_for(&mut flow, &lab.base.join("ready"));
+    lab.git(&["switch", "-q", "main"]);
+    let elsewhere = lab.base.join("elsewhere");
+    let folder = elsewhere.to_str().unwrap();
+    lab.git(&["worktree", "add", "-q", folder, "feat/foo"]);
+    lab.write("../go", "");
+    finish(&mut flow);
+    assert!(stuck(&flow).1.contains("another worktree"));
+    assert_eq!(lab.tip("feat/foo"), lab.tip("main"));
+    assert_eq!(lab.git_in(&elsewhere, &["status", "--porcelain"]), "");
+
+    let lab = Lab::new();
+    lab.git(&["switch", "-q", "--detach"]);
+    let head = lab.git(&["rev-parse", "HEAD"]);
+    let flow = lab.converge(&nodes, OWN_FILE);
+    let kept = stuck(&flow).0.unwrap();
+    assert_eq!(lab.tip(kept), commit(&flow, "1"));
+    assert_eq!(lab.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(flow.can_converge(), None, "there is no branch to go to");
+}
+
+#[test]
+fn a_run_that_failed_or_was_stopped_is_not_merged() {
+    let nodes = plan(&[("1", true, &[]), ("2", true, &["1"])]);
+    for stop in [false, true] {
+        let lab = Lab::on_feature();
+        let end = if stop {
+            format!("touch {}/ready; sleep 20", lab.base.display())
+        } else {
+            "exit 1".into()
+        };
+        let script = format!("[ \"$ORBIT_SUBTASK_ID\" = 1 ] || {{ {end}; }}; {OWN_FILE}");
+        let mut flow = lab.start_with(&nodes, &script, converging);
+        if stop {
+            wait_for(&mut flow, &lab.base.join("ready"));
+            flow.stop();
+            assert_eq!(flow.phase, Phase::Stopped);
+        } else {
+            finish(&mut flow);
+        }
+        assert_eq!(flow.convergence, None);
+        assert_eq!(flow.can_converge(), None);
+        assert_eq!(lab.tip("feat/foo"), lab.tip("main"));
+        assert_eq!(lab.git(&["status", "--porcelain"]), "");
+        let own = format!("orbit/{}/1", flow.run_id());
+        assert_eq!(lab.tip(&own), commit(&flow, "1"));
+        let summary = flow.summary.as_deref().unwrap();
+        assert!(summary.contains("Not merged into feat/foo"), "{summary}");
+        assert!(summary.contains(&own));
+    }
+}
+
+#[test]
+fn a_review_that_still_asks_for_changes_waits_for_the_person() {
+    let lab = Lab::on_feature();
+    let script = format!(
+        r#"if [ "$ORBIT_SUBTASK_ID" = review ]; then
+             echo '<node_outcome>{{"summary":"no","verdict":"changes_requested"}}</node_outcome>'
+           else {OWN_FILE}; fi"#
+    );
+    let mut flow = lab.converge(
+        &plan(&[("1", true, &[]), ("review", false, &["1"])]),
+        &script,
+    );
+    assert_eq!(flow.convergence, None);
+    assert_eq!(lab.tip("feat/foo"), lab.tip("main"));
+    assert!(flow.summary.as_deref().unwrap().contains("a review still"));
+    assert_eq!(flow.can_converge(), Some("feat/foo"));
+    flow.retry_converge();
+    finish(&mut flow);
+    assert_eq!(lab.tip("feat/foo"), commit(&flow, "1"));
+}
+
+#[test]
+fn a_rerun_after_the_merge_builds_on_the_branch() {
+    let lab = Lab::on_feature();
+    let script = r#"echo again >> "$ORBIT_SUBTASK_ID.txt""#;
+    let nodes = plan(&[("1", true, &[]), ("2", true, &[])]);
+    let mut flow = lab.converge(&nodes, script);
+    converged(&flow);
+    flow.rerun_node("1");
+    assert_eq!(flow.convergence, None);
+    finish(&mut flow);
+    assert_eq!(converged(&flow).2, 1);
+    assert_eq!(lab.read("1.txt"), "again\nagain\n");
+    assert_eq!(lab.read("2.txt"), "again\n");
+    lab.assert_no_leftovers();
+    // The whole plan again, in the branch that is checked out now.
+    lab.git(&["switch", "-qc", "next"]);
+    let before = lab.tip("feat/foo");
+    flow.rerun();
+    finish(&mut flow);
+    assert_eq!(converged(&flow).0, "next");
+    assert_eq!(lab.tip("feat/foo"), before);
+    assert_eq!(lab.read("2.txt"), "again\nagain\n");
+}
+
+#[test]
+fn a_split_request_reaches_a_clean_branch_and_waits_on_a_dirty_one() {
+    let nodes = plan(&[("1", true, &[]), ("2", true, &[])]);
+    for dirty in [false, true] {
+        let lab = Lab::on_feature();
+        if dirty {
+            lab.write("shared.txt", "person\n");
+        }
+        let script = format!("[ \"$ORBIT_SUBTASK_ID\" = final ] || {OWN_FILE}");
+        let mut flow = lab.start_with(&nodes, &script, |cfg| converging(auto(cfg)));
+        finish(&mut flow);
+        if dirty {
+            // Orbit does not commit the person's own work; the changes wait to be brought.
+            assert_eq!(flow.convergence, None);
+            assert_eq!(flow.can_converge(), None);
+            assert_eq!(lab.tip("feat/foo"), lab.tip("main"));
+            assert_eq!(lab.read("shared.txt"), "person\n");
+            assert_eq!(flow.auto_result().unwrap().files, 2);
+        } else {
+            assert_eq!(converged(&flow).2, 2);
+            assert_eq!(lab.read("2.txt"), "2\n");
+            assert!(flow.auto_result().is_none(), "nothing left to bring");
+            lab.assert_no_leftovers();
+        }
+    }
 }

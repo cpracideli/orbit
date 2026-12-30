@@ -26,9 +26,11 @@ use orbit_core::orchestrator_advisor::{
 };
 use orbit_core::orchestrator_history::{
     history_dir, prune_runs_in, save_run_in, AdvisorCallRecord, AdvisorRunRecord,
-    OrchestratorRunRecord, SubtaskRecord,
+    ConvergenceStatus, OrchestratorRunRecord, SubtaskRecord,
 };
-use orbit_core::orchestrator_outcome::{node_prompt, strip_outcome_block, FileStat};
+use orbit_core::orchestrator_outcome::{
+    node_prompt, short_file_list, strip_outcome_block, FileStat,
+};
 use orbit_core::semantic_context::{
     attaches_mentioned_files, Report, Request, SemanticEngine, PREPARE_DEADLINE,
 };
@@ -52,7 +54,7 @@ use crate::flow_auto::{self, AutoResult, AutoSetup};
 use crate::flow_hooks::{self, HookStop};
 use crate::flow_process::{run_process, OnLine};
 use crate::flow_text::{tr, trf};
-use crate::flow_worktree::{self, NodeError, NodeRequest};
+use crate::flow_worktree::{self, BranchTarget, ConvergeRequest, NodeError, NodeRequest};
 
 pub use crate::flow_hooks::{FlowHookReason, FlowHookReply, FlowHooks};
 
@@ -114,6 +116,18 @@ pub enum OrchEvent {
         generation: u64,
         commit: Option<String>,
     },
+    /// Branch the run started on; `None` outside a repository. `dispatch` starts the steps of a
+    /// plan that was waiting for it.
+    Target {
+        generation: u64,
+        target: Option<BranchTarget>,
+        dispatch: bool,
+    },
+    /// The work of the finished run reached its branch, or why it did not.
+    Converged {
+        generation: u64,
+        status: ConvergenceStatus,
+    },
     /// Tokens/cost reported by a CLI run.
     Usage {
         generation: u64,
@@ -171,6 +185,8 @@ pub struct RunnerConfig {
     pub semantic: Option<SemanticSetup>,
     /// Sees every prompt before its agent starts and the summary of every step. `None` = off.
     pub flow_hooks: Option<Arc<dyn FlowHooks>>,
+    /// Put the work of a run that finished well in the branch it started from.
+    pub converge: bool,
 }
 
 /// Semantic context of a run ([`orbit_core::semantic_context`]).
@@ -419,6 +435,7 @@ impl RunnerConfig {
                 limits: RunLimits::default(),
                 semantic: None,
                 flow_hooks: None,
+                converge: true,
             }),
             None => fake_plan.map(|fp| Self {
                 kind: AgentKind::Claude,
@@ -440,6 +457,7 @@ impl RunnerConfig {
                 limits: RunLimits::default(),
                 semantic: None,
                 flow_hooks: None,
+                converge: true,
             }),
         }
     }
@@ -708,6 +726,15 @@ fn spawn_planner(
     cancel: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
+        let target = flow_worktree::branch_target(&cfg.cwd);
+        push(
+            &queue,
+            OrchEvent::Target {
+                generation,
+                target,
+                dispatch: false,
+            },
+        );
         // Before the planner, so that the tasks see the files as they were when the request was
         // sent.
         let base = cfg
@@ -963,6 +990,8 @@ struct NodeJob {
     /// Commits the node starts from.
     commits: Vec<String>,
     multi_node: bool,
+    /// Branch of the run, where a step without code dependencies starts.
+    target: Option<BranchTarget>,
     generation: u64,
     attempt: u64,
 }
@@ -982,10 +1011,16 @@ impl NodeJob {
 
     /// Prepare the folder, run the agent and hand over its work. Blocks.
     fn run(&self, cancel: &AtomicBool, on_line: &OnLine) -> NodeEnd {
+        let start = self
+            .target
+            .as_ref()
+            .filter(|_| self.node.changes_code && self.commits.is_empty())
+            .map(|target| flow_worktree::start_point(&self.cfg.cwd, target));
         let request = NodeRequest {
             run_id: &self.run_id,
             node: &self.node,
             commits: &self.commits,
+            start: start.as_deref(),
             multi_node: self.multi_node,
         };
         let setup = &self.cfg.worktree_setup;
@@ -1300,6 +1335,14 @@ pub struct FlowRunner {
     budget_notice: Option<String>,
     /// Request split automatically: commit with the files as they were when it was sent.
     auto_base: Option<String>,
+    /// Branch the run started on.
+    target: Option<BranchTarget>,
+    /// The work is on its way to that branch; the run ends when it gets there.
+    converging: bool,
+    /// How the work of the run on screen reached its branch.
+    pub convergence: Option<ConvergenceStatus>,
+    /// Text of the advisor for the final summary, kept while the branch is updated.
+    closing_text: Option<String>,
 }
 
 impl Default for FlowRunner {
@@ -1352,6 +1395,10 @@ impl FlowRunner {
             dispatched: 0,
             budget_notice: None,
             auto_base: None,
+            target: None,
+            converging: false,
+            convergence: None,
+            closing_text: None,
         }
     }
 
@@ -1612,6 +1659,7 @@ impl FlowRunner {
         self.finished_at = Some(now);
         self.started_at = Some(run_start);
         self.viewing = Some(rec.id.clone());
+        self.convergence = rec.convergence.clone();
         if let Some(a) = &rec.advisor {
             self.restore_advisor(rec, a, run_start);
         }
@@ -1723,17 +1771,22 @@ impl FlowRunner {
             executor_usage: self.usage_for(Role::Executor),
             advisor_usage: self.usage_for(Role::Advisor),
         });
+        // The branch can be updated again long after the steps ended.
+        let since_end = self.finished_at.map(|at| at.elapsed()).unwrap_or_default();
+        let finished = chrono::Local::now()
+            - chrono::Duration::from_std(since_end).unwrap_or_else(|_| chrono::Duration::zero());
         Some(OrchestratorRunRecord {
             id: self.run_id.clone(),
             task: self.task.clone(),
             provider: cfg.kind.id().to_string(),
             provider_name: cfg.custom_name(cfg.kind).map(str::to_string),
             started_at: self.started_rfc.clone(),
-            finished_at: Some(chrono::Local::now().to_rfc3339()),
+            finished_at: Some(finished.to_rfc3339()),
             summary: self.summary.clone(),
             subtasks,
             stopped: self.stopped,
             advisor,
+            convergence: self.convergence.clone(),
         })
     }
 
@@ -1763,6 +1816,10 @@ impl FlowRunner {
         self.advice.clear();
         self.pending_plan = None;
         self.consolidating = false;
+        self.target = None;
+        self.converging = false;
+        self.convergence = None;
+        self.closing_text = None;
         self.review_rounds.clear();
         self.feedback.clear();
         self.unsettled.clear();
@@ -1826,7 +1883,7 @@ impl FlowRunner {
 
     /// Run the current plan again from scratch.
     pub fn rerun(&mut self) {
-        let (Some(plan), Some(_)) = (self.plan.clone(), self.cfg.clone()) else {
+        let (Some(plan), Some(cfg)) = (self.plan.clone(), self.cfg.clone()) else {
             return;
         };
         self.new_generation();
@@ -1837,7 +1894,19 @@ impl FlowRunner {
         self.phase = Phase::Running;
         self.started_at = Some(Instant::now());
         self.finished_at = None;
-        self.dispatch(Instant::now());
+        // The steps start once the branch they go back to is known.
+        let (generation, queue) = (self.generation, self.queue.clone());
+        std::thread::spawn(move || {
+            let target = flow_worktree::branch_target(&cfg.cwd);
+            push(
+                &queue,
+                OrchEvent::Target {
+                    generation,
+                    target,
+                    dispatch: true,
+                },
+            );
+        });
     }
 
     /// Abort everything in flight: running subtasks become Failed, pending
@@ -1848,6 +1917,12 @@ impl FlowRunner {
         }
         if self.phase == Phase::Review {
             self.discard_review();
+            return;
+        }
+        if self.converging {
+            // Every step ended. What is left either did not touch the branch yet, and then it
+            // will not, or is about to end; both ways the run says what happened.
+            self.cancel.store(true, Ordering::SeqCst);
             return;
         }
         self.cancel.store(true, Ordering::SeqCst);
@@ -1903,9 +1978,12 @@ impl FlowRunner {
     }
 
     /// What a finished automatic run leaves to bring into the project. `None` when it changed no
-    /// file.
+    /// file or when its work already reached the branch.
     pub fn auto_result(&self) -> Option<AutoResult> {
         let cfg = self.cfg.as_ref().filter(|c| c.auto.is_some())?;
+        if matches!(self.convergence, Some(ConvergenceStatus::Converged { .. })) {
+            return None;
+        }
         AutoResult::of(
             &cfg.cwd,
             &self.run_id,
@@ -2034,6 +2112,9 @@ impl FlowRunner {
                 "\n\n**Budget:** {reason}. No further steps were started."
             ));
         }
+        if let Some(text) = self.convergence_text() {
+            md.push_str(&format!("\n\n**Branch:** {text}"));
+        }
         if self.is_advisor() {
             let (used, limit) = self.advisor_budget();
             md.push_str(&format!(
@@ -2053,9 +2134,200 @@ impl FlowRunner {
         md
     }
 
+    /// The steps ended: put their work in the branch of the run, when it may go there, and
+    /// finish.
+    fn complete(&mut self, now: Instant, advisor_text: Option<&str>) {
+        self.closing_text = advisor_text.map(str::to_string);
+        if self.converge_commits().is_some() && !self.review_pending() {
+            self.start_converging();
+        } else {
+            self.finish_run(now, advisor_text);
+        }
+    }
+
+    /// Commits of the finished steps, in plan order.
+    fn commits(&self) -> Vec<String> {
+        let done = self.runs.iter().filter(|r| r.state == SubtaskState::Done);
+        done.filter_map(|r| r.outcome.as_ref()?.commit.clone())
+            .collect()
+    }
+
+    /// The commits that may go to the branch of the run. `None` when a step did not end well,
+    /// when nothing changed or when the run does not own a branch.
+    fn converge_commits(&self) -> Option<Vec<String>> {
+        let cfg = self.cfg.as_ref().filter(|cfg| cfg.converge)?;
+        let target = self.target.as_ref()?;
+        // A split request starts from the files as they were. With uncommitted changes, that
+        // commit has the person's own work, which is not for Orbit to commit.
+        if cfg.auto.is_some() && self.auto_base.as_ref() != Some(&target.base) {
+            return None;
+        }
+        if !self.runs.iter().all(|r| r.state == SubtaskState::Done) {
+            return None;
+        }
+        Some(self.commits()).filter(|commits| !commits.is_empty())
+    }
+
+    /// A review did not approve the code and no later step worked on what it found.
+    fn review_pending(&self) -> bool {
+        let Some(plan) = &self.plan else {
+            return false;
+        };
+        let unhappy = |r: &&SubtaskRun| {
+            let verdict = r.outcome.as_ref().and_then(|o| o.verdict);
+            matches!(verdict, Some(Verdict::ChangesRequested | Verdict::Blocked))
+        };
+        self.runs.iter().filter(unhappy).any(|r| {
+            let mut later = plan.subtasks.iter().filter(|t| t.changes_code);
+            !later.any(|t| depends_on(plan, &t.id, &r.id))
+        })
+    }
+
+    fn start_converging(&mut self) {
+        let (Some(cfg), Some(target), Some(commits)) = (
+            self.cfg.as_ref(),
+            self.target.clone(),
+            self.converge_commits(),
+        ) else {
+            return;
+        };
+        let steps: Vec<String> = self.runs.iter().map(|r| r.id.clone()).collect();
+        let (cwd, run_id) = (cfg.cwd.clone(), self.run_id.clone());
+        let (generation, queue) = (self.generation, self.queue.clone());
+        // Its own flag: the one of a run that was stopped before is already set.
+        self.cancel = Arc::new(AtomicBool::new(false));
+        let cancel = self.cancel.clone();
+        self.converging = true;
+        std::thread::spawn(move || {
+            let request = ConvergeRequest {
+                cwd: &cwd,
+                run_id: &run_id,
+                target: &target,
+                commits: &commits,
+                steps: &steps,
+            };
+            let status = flow_worktree::converge_run_to_branch(&request, &cancel);
+            push(&queue, OrchEvent::Converged { generation, status });
+        });
+    }
+
+    /// The work of the finished run is going to its branch.
+    pub fn is_converging(&self) -> bool {
+        self.converging
+    }
+
+    /// Branch that the finished run on screen can still be sent to by the person.
+    pub fn can_converge(&self) -> Option<&str> {
+        let open = self.phase == Phase::Finished
+            && !self.is_viewing()
+            && !matches!(self.convergence, Some(ConvergenceStatus::Converged { .. }))
+            && self.converge_commits().is_some();
+        self.target.as_ref().filter(|_| open)?.branch.as_deref()
+    }
+
+    /// Send the finished work to the branch of the run, after the person removed what was in the
+    /// way or decided to go on without the approval of a review.
+    pub fn retry_converge(&mut self) {
+        if self.can_converge().is_none() {
+            return;
+        }
+        self.phase = Phase::Running;
+        self.start_converging();
+    }
+
+    /// Where the changes of the ended run are, for the person. `None` when it left no commit.
+    pub fn convergence_text(&self) -> Option<String> {
+        match &self.convergence {
+            Some(ConvergenceStatus::Converged {
+                branch,
+                commit,
+                files,
+            }) => {
+                let short: String = commit.chars().take(12).collect();
+                Some(match files {
+                    0 => trf(
+                        "{branch} already has everything this run did.",
+                        &[("branch", branch)],
+                    ),
+                    _ => trf(
+                        "Merged into {branch} at {commit}. Files changed: {n}.",
+                        &[("branch", branch), ("commit", &short), ("n", files)],
+                    ),
+                })
+            }
+            Some(ConvergenceStatus::NeedsAttention {
+                branch,
+                kept_branch,
+                reason,
+                files,
+            }) => {
+                let mut text = match branch {
+                    Some(branch) => trf(
+                        "Not merged into {branch}: {reason}.",
+                        &[("branch", branch), ("reason", reason)],
+                    ),
+                    None => trf("Not merged: {reason}.", &[("reason", reason)]),
+                };
+                if !files.is_empty() {
+                    let files = short_file_list(files);
+                    text.push(' ');
+                    text.push_str(&trf("Files: {files}.", &[("files", &files)]));
+                }
+                text.push(' ');
+                text.push_str(&match kept_branch {
+                    Some(kept) => trf(
+                        "The result is in the branch {kept}. To merge it yourself, run git merge {kept}.",
+                        &[("kept", kept)],
+                    ),
+                    None => self.step_branches(),
+                });
+                Some(text)
+            }
+            None => {
+                self.cfg
+                    .as_ref()
+                    .filter(|c| c.converge && c.auto.is_none())?;
+                let ended = matches!(self.phase, Phase::Finished | Phase::Stopped);
+                if !ended || self.commits().is_empty() {
+                    return None;
+                }
+                let target = self.target.as_ref()?;
+                let reason = if self.review_pending() {
+                    tr("a review still asks for changes")
+                } else {
+                    tr("not every step ended well")
+                };
+                let mut text = match &target.branch {
+                    Some(branch) => trf(
+                        "Not merged into {branch}: {reason}.",
+                        &[("branch", branch), ("reason", &reason)],
+                    ),
+                    None => trf("Not merged: {reason}.", &[("reason", &reason)]),
+                };
+                text.push(' ');
+                text.push_str(&self.step_branches());
+                Some(text)
+            }
+        }
+    }
+
+    fn step_branches(&self) -> String {
+        let root = Path::new("r");
+        let names: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|r| r.outcome.as_ref().is_some_and(|o| o.commit.is_some()))
+            .map(|r| worktree_plan(&self.run_id, &r.id, true, root, true).branch)
+            .collect();
+        trf(
+            "The work of each step is in its own branch: {branches}.",
+            &[("branches", &names.join(", "))],
+        )
+    }
+
     fn finish_run(&mut self, now: Instant, advisor_text: Option<&str>) {
         self.phase = Phase::Finished;
-        self.finished_at = Some(now);
+        self.finished_at.get_or_insert(now);
         let answer = self.auto_answer().map(str::to_string);
         let md = self.summary_markdown(advisor_text.or(answer.as_deref()));
         self.set_summary(Some(md));
@@ -2125,7 +2397,7 @@ impl FlowRunner {
             AdvisorPoint::Consolidate => {
                 self.consolidating = false;
                 if self.phase == Phase::Running && is_finished(&self.runs) {
-                    self.finish_run(now, result.as_deref().ok());
+                    self.complete(now, result.as_deref().ok());
                 }
                 let outcome = if result.is_ok() {
                     tr("Result consolidated by the advisor.")
@@ -2183,6 +2455,7 @@ impl FlowRunner {
         self.viewing.is_none()
             && self.cfg.is_some()
             && !self.consolidating
+            && !self.converging
             && matches!(
                 self.phase,
                 Phase::Running | Phase::Finished | Phase::Stopped
@@ -2292,6 +2565,7 @@ impl FlowRunner {
             self.unsettled.remove(r);
         }
         self.budget_notice = None;
+        self.convergence = None;
         if self.phase == Phase::Stopped {
             // Stop cancelled the shared flag; calls from now on need a fresh one.
             self.cancel = Arc::new(AtomicBool::new(false));
@@ -2523,13 +2797,14 @@ impl FlowRunner {
                 dependencies: dependency_outcomes(&plan, &self.runs, &id),
                 commits,
                 multi_node: plan.subtasks.len() > 1,
+                target: self.target.clone(),
                 generation: self.generation,
                 attempt,
                 node: t,
             };
             spawn_node(job, self.queue.clone(), cancel);
         }
-        if is_finished(&self.runs) && !self.consolidating {
+        if is_finished(&self.runs) && !self.consolidating && !self.converging {
             if self.is_advisor() && self.budget.take() {
                 // The advisor writes the final result; the run ends when it answers.
                 self.consolidating = true;
@@ -2537,7 +2812,7 @@ impl FlowRunner {
                 let prompt = consolidate_prompt(&self.task, &results);
                 self.call_advisor(AdvisorPoint::Consolidate, None, prompt, now);
             } else {
-                self.finish_run(now, None);
+                self.complete(now, None);
             }
         }
     }
@@ -2571,6 +2846,20 @@ impl FlowRunner {
                 }
                 OrchEvent::Base { generation, commit } if generation == self.generation => {
                     self.auto_base = commit;
+                }
+                OrchEvent::Target {
+                    generation,
+                    target,
+                    dispatch,
+                } if generation == self.generation => {
+                    self.target = target;
+                    advance |= dispatch;
+                }
+                OrchEvent::Converged { generation, status } if generation == self.generation => {
+                    self.converging = false;
+                    self.convergence = Some(status);
+                    let text = self.closing_text.clone();
+                    self.finish_run(now, text.as_deref());
                 }
                 OrchEvent::Output {
                     generation,
@@ -2757,6 +3046,7 @@ mod tests {
             limits: RunLimits::default(),
             semantic: None,
             flow_hooks: None,
+            converge: true,
         };
         if !manual {
             return cfg;

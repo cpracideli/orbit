@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use orbit_core::git::git_command;
+use orbit_core::orchestrator_history::ConvergenceStatus;
 use orbit_core::orchestrator_outcome::{short_error, short_file_list, FileStat};
 use orbit_core::secrets::{is_sensitive_path, scan_unattended_commit};
 use orbit_core::worktree_setup::{self, WorktreeSetup};
@@ -41,6 +42,8 @@ pub struct NodeRequest<'a> {
     pub node: &'a PlanSubtask,
     /// Commits of the code dependencies, in plan order.
     pub commits: &'a [String],
+    /// Where a node without code dependencies starts; `None` = `HEAD`.
+    pub start: Option<&'a str>,
     /// The plan has other nodes, so editing the shared folder is not acceptable.
     pub multi_node: bool,
 }
@@ -227,7 +230,8 @@ pub fn prepare(
             ),
         );
     } else {
-        let start = request.commits.first().map_or("HEAD", String::as_str);
+        let first = request.commits.first().map(String::as_str);
+        let start = first.or(request.start).unwrap_or("HEAD");
         let branch = (!detached).then_some(plan.branch.as_str());
         add_worktree(&root, &plan.path, branch, start).map_err(failed)?;
         let label = if detached { start } else { &plan.branch };
@@ -631,43 +635,405 @@ pub(crate) fn tree_of(cwd: &Path, commit: &str) -> Result<String, String> {
 /// One commit with everything in `commits`, which finished steps of the same run left.
 pub fn join_commits(cwd: &Path, run_id: &str, commits: &[String]) -> Result<String, String> {
     let root = toplevel(cwd).ok_or_else(|| tr("not in a git repository").to_string())?;
+    join(&root, run_id, commits).map_err(|err| match err {
+        NodeError::Failed(message) => message,
+        NodeError::Conflict { files, .. } => trf(
+            "the steps changed the same lines in: {files}",
+            &[("files", &short_file_list(&files))],
+        ),
+    })
+}
+
+fn join(root: &Path, run_id: &str, commits: &[String]) -> Result<String, NodeError> {
     // A step starts from the commits of the ones before it, so the last one often has it all.
     let mut tips: Vec<String> = Vec::new();
     for commit in commits.iter().rev() {
-        let inside = |tip: &String| {
-            succeeds(
-                &root,
-                &["merge-base", "--is-ancestor", commit.as_str(), tip.as_str()],
-            )
-        };
+        let inside = |tip: &String| is_ancestor(root, commit, tip);
         if !tips.iter().any(inside) {
             tips.push(commit.clone());
         }
     }
     tips.reverse();
     match tips.as_slice() {
-        [] => return Err(tr("no step changed files").to_string()),
+        [] => return Err(NodeError::Failed(tr("no step changed files").to_string())),
         [only] => return Ok(only.clone()),
         _ => {}
     }
+    in_temporary_worktree(root, run_id, &tips[0], |path| {
+        let notes = Notes::of(path).map_err(NodeError::Failed)?;
+        bring_commits(path, &notes, &tips, false, NodeError::Failed)?;
+        head(path).map_err(NodeError::Failed)
+    })
+}
+
+/// Run `work` in a detached worktree at `start` that is removed afterwards.
+fn in_temporary_worktree(
+    root: &Path,
+    run_id: &str,
+    start: &str,
+    work: impl FnOnce(&Path) -> Result<String, NodeError>,
+) -> Result<String, NodeError> {
     let name = format!("{run_id}-{}", unique());
-    let path = worktree_plan(&name, "result", true, &root, true).path;
-    add_worktree(&root, &path, None, &tips[0])?;
-    let joined = Notes::of(&path).and_then(|notes| {
-        bring_commits(&path, &notes, &tips, false, NodeError::Failed).map_err(|err| match err {
-            NodeError::Failed(message) => message,
-            NodeError::Conflict { files, .. } => trf(
-                "the steps changed the same lines in: {files}",
-                &[("files", &short_file_list(&files))],
-            ),
-        })?;
-        head(&path)
-    });
+    let path = worktree_plan(&name, "result", true, root, true).path;
+    add_worktree(root, &path, None, start).map_err(NodeError::Failed)?;
+    let done = work(&path);
     let _guard = WORKTREE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = path.to_string_lossy();
-    let _ = git(&root, &["worktree", "remove", "--force", &folder]);
+    let _ = git(root, &["worktree", "remove", "--force", &folder]);
     let _ = path.parent().map(std::fs::remove_dir);
-    joined
+    done
+}
+
+/// Where a run started, to know where its work goes back to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchTarget {
+    /// `None` when `HEAD` was detached.
+    pub branch: Option<String>,
+    /// Commit `HEAD` was at.
+    pub base: String,
+}
+
+/// Branch and commit checked out in `cwd`; `None` outside git or before the first commit.
+pub fn branch_target(cwd: &Path) -> Option<BranchTarget> {
+    let base = head(cwd).ok()?;
+    Some(BranchTarget {
+        branch: current_branch(cwd),
+        base,
+    })
+}
+
+fn current_branch(dir: &Path) -> Option<String> {
+    let name = stdout(&git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?);
+    (!name.is_empty()).then_some(name)
+}
+
+fn branch_tip(root: &Path, branch: &str) -> Option<String> {
+    let reference = format!("refs/heads/{branch}^{{commit}}");
+    let tip = git(root, &["rev-parse", "--verify", "--quiet", &reference]).ok()?;
+    Some(stdout(&tip))
+}
+
+fn is_ancestor(dir: &Path, commit: &str, of: &str) -> bool {
+    succeeds(dir, &["merge-base", "--is-ancestor", commit, of])
+}
+
+/// Commit where a step without code dependencies starts: the branch of the run as it is now,
+/// even if the person has another one checked out meanwhile.
+pub fn start_point(cwd: &Path, target: &BranchTarget) -> String {
+    let tip = target.branch.as_deref().and_then(|b| branch_tip(cwd, b));
+    tip.unwrap_or_else(|| target.base.clone())
+}
+
+/// Branch that keeps the joined work of a run that did not reach its target.
+pub fn joined_branch(run_id: &str) -> String {
+    format!("orbit/flow-{run_id}")
+}
+
+/// Finished work of a run and where it goes.
+pub struct ConvergeRequest<'a> {
+    pub cwd: &'a Path,
+    pub run_id: &'a str,
+    pub target: &'a BranchTarget,
+    /// Commits of the finished steps, in plan order.
+    pub commits: &'a [String],
+    /// Steps whose worktrees and branches may go afterwards.
+    pub steps: &'a [String],
+}
+
+/// Why the target branch was not updated.
+enum Refused {
+    /// It has new commits; the join has to be made again.
+    Moved,
+    Blocked {
+        reason: String,
+        files: Vec<String>,
+    },
+}
+
+/// Put the work of a finished run in the branch it started from. Runs git and blocks.
+///
+/// Everything that can conflict happens in temporary worktrees. The person's checkout only ever
+/// receives a fast-forward, which git refuses to do over uncommitted changes, so there is never a
+/// merge to abort in it. When the branch cannot be updated, the joined work stays in
+/// [`joined_branch`]. `cancel` counts until the branch is about to change.
+pub fn converge_run_to_branch(
+    request: &ConvergeRequest<'_>,
+    cancel: &AtomicBool,
+) -> ConvergenceStatus {
+    let run_id = request.run_id;
+    let attention = |kept_branch, reason, files| ConvergenceStatus::NeedsAttention {
+        branch: request.target.branch.clone(),
+        kept_branch,
+        reason,
+        files,
+    };
+    let Some(root) = toplevel(request.cwd) else {
+        return attention(None, tr("not in a git repository").into(), Vec::new());
+    };
+    let has_all = |tip: &str| request.commits.iter().all(|c| is_ancestor(&root, c, tip));
+    let converged = |branch: &str, commit: String, files| {
+        clean_converged(&root, request, &commit);
+        ConvergenceStatus::Converged {
+            branch: branch.to_string(),
+            commit,
+            files,
+        }
+    };
+    let target = request.target.branch.as_deref();
+    // Someone may have merged it by hand already.
+    if let Some((branch, tip)) = target.and_then(|b| Some((b, branch_tip(&root, b)?))) {
+        if !request.commits.is_empty() && has_all(&tip) {
+            return converged(branch, tip, 0);
+        }
+    }
+    // The branch kept by an earlier attempt, where a person may have solved a conflict.
+    let kept = branch_tip(&root, &joined_branch(run_id)).filter(|tip| has_all(tip));
+    let joined = match kept.map_or_else(|| join(&root, run_id, request.commits), Ok) {
+        Ok(joined) => joined,
+        Err(NodeError::Failed(reason)) => return attention(None, reason, Vec::new()),
+        Err(NodeError::Conflict { files, .. }) => {
+            let reason = tr("two steps changed the same lines").into();
+            return attention(None, reason, files);
+        }
+    };
+    let keep = |commit: &str, reason: String, files| match keep_joined(&root, run_id, commit) {
+        Ok(name) => attention(Some(name), reason, files),
+        Err(err) => attention(None, format!("{reason} ({err})"), files),
+    };
+    let Some(branch) = target else {
+        let reason = tr("the project was not on a branch when the run started").into();
+        return keep(&joined, reason, Vec::new());
+    };
+    for _ in 0..3 {
+        let Some(tip) = branch_tip(&root, branch) else {
+            let reason = tr("the branch no longer exists").into();
+            return keep(&joined, reason, Vec::new());
+        };
+        let commit = match merge_onto(&root, run_id, branch, &tip, &joined) {
+            Ok(commit) => commit,
+            Err(NodeError::Failed(reason)) => return keep(&joined, reason, Vec::new()),
+            Err(NodeError::Conflict { files, .. }) => {
+                let reason = tr("the branch has other changes to the same lines").into();
+                return keep(&joined, reason, files);
+            }
+        };
+        if cancel.load(Ordering::SeqCst) {
+            let reason = tr("it was stopped before the branch changed").into();
+            return keep(&commit, reason, Vec::new());
+        }
+        let files = match changed_files(&root, &tip, &commit) {
+            Ok(files) => files,
+            Err(reason) => return keep(&commit, reason, Vec::new()),
+        };
+        match advance(&root, branch, &tip, &commit, &files) {
+            Ok(()) => return converged(branch, commit, files.len()),
+            Err(Refused::Moved) => {}
+            Err(Refused::Blocked { reason, files }) => return keep(&commit, reason, files),
+        }
+    }
+    let reason = tr("the branch kept receiving new commits").into();
+    keep(&joined, reason, Vec::new())
+}
+
+/// `commit` on top of `tip`: itself when it already is, a merge commit otherwise.
+fn merge_onto(
+    root: &Path,
+    run_id: &str,
+    branch: &str,
+    tip: &str,
+    commit: &str,
+) -> Result<String, NodeError> {
+    if is_ancestor(root, tip, commit) {
+        return Ok(commit.to_string());
+    }
+    in_temporary_worktree(root, run_id, tip, |dir| {
+        let message = format!("Merge Orbit Flow {run_id} into {branch}");
+        let mut args = identity_args(dir);
+        args.extend(["merge", "--no-ff", "--no-edit", "--no-gpg-sign"]);
+        args.extend(["-m", &message, commit]);
+        let Err(err) = git(dir, &args) else {
+            return head(dir).map_err(NodeError::Failed);
+        };
+        let files = git(dir, &["diff", "--name-only", "--diff-filter=U", "-z"])
+            .map(|o| paths(&o))
+            .unwrap_or_default();
+        Err(if files.is_empty() {
+            NodeError::Failed(err)
+        } else {
+            NodeError::Conflict {
+                files,
+                message: err,
+            }
+        })
+    })
+}
+
+fn changed_files(root: &Path, from: &str, to: &str) -> Result<Vec<String>, String> {
+    let args = ["diff", "--name-only", "--no-renames", "-z", from, to];
+    git(root, &args).map(|o| paths(&o))
+}
+
+/// Move `branch` from `tip` to `commit`, which descends from it.
+fn advance(
+    root: &Path,
+    branch: &str,
+    tip: &str,
+    commit: &str,
+    changed: &[String],
+) -> Result<(), Refused> {
+    let blocked = |reason: String, files| Refused::Blocked { reason, files };
+    match current_branch(root) {
+        Some(current) if current == branch => {}
+        Some(_) => {
+            // Another branch is checked out: only the reference moves, never the files.
+            if checked_out_somewhere(root, branch).map_err(|e| blocked(e, Vec::new()))? {
+                let reason = tr("the branch is open in another worktree").into();
+                return Err(blocked(reason, Vec::new()));
+            }
+            let reference = format!("refs/heads/{branch}");
+            let args = [
+                "update-ref",
+                "-m",
+                "orbit flow: converge",
+                &reference,
+                commit,
+                tip,
+            ];
+            return git(root, &args).map(|_| ()).map_err(|err| {
+                if branch_tip(root, branch).as_deref() == Some(tip) {
+                    blocked(err, Vec::new())
+                } else {
+                    Refused::Moved
+                }
+            });
+        }
+        None => {
+            let reason = tr("the project is no longer on a branch").into();
+            return Err(blocked(reason, Vec::new()));
+        }
+    }
+    let dirty = uncommitted_files(root).map_err(|e| blocked(e, Vec::new()))?;
+    let mut overlap: Vec<String> = dirty
+        .into_iter()
+        .filter(|file| changed.iter().any(|other| same_place(file, other)))
+        .collect();
+    overlap.sort();
+    overlap.dedup();
+    if !overlap.is_empty() {
+        let reason = tr("you have uncommitted changes in files the run also changed").into();
+        return Err(blocked(reason, overlap));
+    }
+    let mut cmd = git_command(root);
+    // The flags keep the person's merge settings from stashing, squashing or overwriting.
+    cmd.args(["-c", "merge.autoStash=false", "merge", "--quiet"])
+        .args(["--ff-only", "--no-squash", "--no-overwrite-ignore", commit]);
+    let output = Arc::new(Mutex::new(String::new()));
+    let sink = output.clone();
+    // Never cancelled halfway: git is writing to the person's files.
+    let never = AtomicBool::new(false);
+    run_process(
+        cmd,
+        root,
+        COMMIT_TIMEOUT,
+        &never,
+        Arc::new(move |_, line| {
+            let mut out = sink.lock().unwrap_or_else(PoisonError::into_inner);
+            out.push_str(&line);
+            out.push('\n');
+        }),
+    );
+    // A hook that fails after the merge does not undo it, so the branch tells the result.
+    match branch_tip(root, branch) {
+        Some(now) if is_ancestor(root, commit, &now) => Ok(()),
+        Some(now) if now == tip => {
+            let output = output.lock().unwrap_or_else(PoisonError::into_inner);
+            let reason = match output.trim() {
+                "" => tr("git refused to update the branch").to_string(),
+                text => short_error(text),
+            };
+            Err(blocked(reason, Vec::new()))
+        }
+        _ => Err(Refused::Moved),
+    }
+}
+
+/// Same path, or one is a folder where the other has a file.
+fn same_place(a: &str, b: &str) -> bool {
+    let inside = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'));
+    a == b || inside(a, b) || inside(b, a)
+}
+
+fn uncommitted_files(root: &Path) -> Result<Vec<String>, String> {
+    let args = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+    ];
+    let out = git(root, &args)?;
+    // Two letters and a space before each path.
+    Ok(paths(&out)
+        .iter()
+        .filter_map(|entry| entry.get(3..).map(str::to_string))
+        .collect())
+}
+
+fn checked_out_somewhere(root: &Path, branch: &str) -> Result<bool, String> {
+    let line = format!("branch refs/heads/{branch}");
+    git(root, &["worktree", "list", "--porcelain"])
+        .map(|out| stdout(&out).lines().any(|l| l == line))
+}
+
+/// Keep `commit` in the branch of the run and return its name. Work a person added to that
+/// branch is never dropped; then another name is used.
+fn keep_joined(root: &Path, run_id: &str, commit: &str) -> Result<String, String> {
+    let mut name = joined_branch(run_id);
+    let old = branch_tip(root, &name);
+    if old.as_deref() == Some(commit) {
+        return Ok(name);
+    }
+    let mut from = String::new();
+    if let Some(old) = old {
+        if is_ancestor(root, &old, commit) && !checked_out_somewhere(root, &name)? {
+            from = old;
+        } else {
+            name = format!("{name}-{}", unique());
+        }
+    }
+    let reference = format!("refs/heads/{name}");
+    // An empty old value means that the branch must not exist yet.
+    git(root, &["update-ref", &reference, commit, &from]).map(|_| name)
+}
+
+/// Remove what a run left behind once `commit`, already in the target, has it all.
+fn clean_converged(root: &Path, request: &ConvergeRequest<'_>, commit: &str) {
+    let gone = |branch: &str| match branch_tip(root, branch) {
+        Some(tip) => is_ancestor(root, &tip, commit),
+        None => true,
+    };
+    // Commits a person added to the branch of a step afterwards are not in the target.
+    let steps: Vec<String> = request
+        .steps
+        .iter()
+        .filter(|step| {
+            let plan = worktree_plan(request.run_id, step, true, root, true);
+            // A step that changed nothing can still sit on a merge of the ones before it.
+            let base = recorded_base(&plan.path);
+            gone(&plan.branch) || (base.is_some() && base == branch_tip(root, &plan.branch))
+        })
+        .cloned()
+        .collect();
+    remove_run(root, request.run_id, &steps);
+    let kept = joined_branch(request.run_id);
+    if gone(&kept) {
+        drop_joined(root, request.run_id);
+    }
+}
+
+/// Remove the branch an earlier attempt kept. Git refuses while it is checked out.
+pub(crate) fn drop_joined(cwd: &Path, run_id: &str) {
+    let _ = git(cwd, &["branch", "-D", &joined_branch(run_id)]);
 }
 
 /// Remove the worktrees and branches of a run whose result is already in the project. A worktree
