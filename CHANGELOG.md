@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Activity Insights on Orbit Server**: a server now records the commits made from the phone and the agent turns of its tabs, and answers the Activity screen of the web app. Set `enabled = false` under `[activity]` in its `config.toml` to turn it off. See [docs/SERVER.md](docs/SERVER.md#activity-record).
 - **Plugin context for prompts typed in Claude Code**: approved `prompt.context` hooks now also run when a prompt is sent from inside Claude Code. They can add context or block it, but not rewrite it. They have at most 2 seconds, so that Claude Code still gets its answer in time together with the undo point. A prompt that Orbit wrote after its plugins saw it is not processed twice. See [docs/PLUGINS.md](docs/PLUGINS.md).
 
+### Fixed
+
+- Activity Insights: lines brought from a race result into the project are no longer counted a second time when you commit them.
+
 ## [0.119.0] - 2026-12-30
 
 ### Added
@@ -65,7 +69,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a note keeps its line endings and file permissions.
 - The notes tree shows the names of folders and notes again. Since 0.111.0 the link buttons of each row took all the space of the sidebar, and the header lost its last button.
 - With the vertical tab bar on, screens that adapt to the width of the main pane no longer count the tab column as free space.
-- Activity Insights: lines brought from a race result into the project are no longer counted a second time when you commit them.
 
 ## [0.115.0] - 2026-12-29
 
