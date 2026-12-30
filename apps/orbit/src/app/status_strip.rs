@@ -108,21 +108,25 @@ impl OrbitApp {
             None => icons::icon(Icon::Folder, 13.0, tokens.text_muted),
         };
 
-        let mut bar = row![
-            self.status_pill(
-                StatusPill::Project,
-                Some(project_icon),
-                None,
-                project,
-                Length::Shrink
-            ),
-            horizontal_space(),
-        ]
+        let mut bar = row![self.status_pill(
+            StatusPill::Project,
+            Some(project_icon),
+            None,
+            project,
+            Length::Shrink
+        )]
         .spacing(GAP)
         .align_y(Alignment::Center);
 
         if let Some(notice) = self.update_notice.as_deref() {
-            bar = bar.push(self.strip_text(notice.to_string(), tokens.text_muted));
+            bar = bar.push(
+                container(self.strip_text(truncate_single_line(notice, 96), tokens.text_muted))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .clip(true),
+            );
+        } else {
+            bar = bar.push(horizontal_space());
         }
         // Safety indicators.
         if self.focus_mode.is_on() {

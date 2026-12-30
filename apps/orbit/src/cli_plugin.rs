@@ -201,12 +201,19 @@ fn describe(out: &mut dyn Write, plugin: &Plugin) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes characters that could forge terminal output from text a plugin controls.
-fn clean(text: &str) -> String {
+/// Removes characters that could forge terminal or UI output from text a plugin controls.
+pub(crate) fn clean(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             c if c.is_control() => '?',
-            '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '?',
+            '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}' => '?',
             c => c,
         })
         .collect()
@@ -310,5 +317,12 @@ mod tests {
         assert_eq!(call(config, &["remove", ID], "", false, safe).0, Ok(()));
         let (_, listed) = call(config, &["list"], "", false, None);
         assert!(listed.contains("No plugins"), "{listed}");
+    }
+
+    #[test]
+    fn clean_replaces_control_bidi_and_invisible_characters() {
+        let dirty = "A\x1b[31m\n\t\u{061c}\u{202e}\u{2066}\u{200b}\u{feff}\u{00ad}B";
+        let sanitized = clean(dirty);
+        assert_eq!(sanitized, "A?[31m????????B");
     }
 }
