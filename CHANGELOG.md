@@ -9,13 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Native companion core for plugins**: the state rules and the checked loaders for `sprite` atlases and `svg` companions. Nothing is drawn in Orbit yet. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
+- **`orbit plugin new <id> [folder]`**: creates a ready-to-validate Deno TypeScript plugin with no dependencies. See [docs/PLUGINS.md](docs/PLUGINS.md#creating-a-plugin).
 - **Branch menu in the Git area**: right-click a branch in the sidebar, or its label in the history, to act on it.
   - On another branch: check out, pull it into the current one, merge, rebase, rebase interactively, push, rename and delete.
   - On the current branch: fast-forward, pull, push, choose what it tracks and rename.
   - On both: create a pull request on GitHub, Azure DevOps, GitLab or Bitbucket, a branch or a tag, and copy the name.
   - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
 - **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
-- **`orbit plugin new <id> [folder]`**: creates a ready-to-validate Deno TypeScript plugin with no dependencies. See [docs/PLUGINS.md](docs/PLUGINS.md#creating-a-plugin).
 - **Clear message for a missing plugin runtime**: Orbit names the program to install (Deno, Node.js or Python 3) instead of the system error.
 
 ### Changed
