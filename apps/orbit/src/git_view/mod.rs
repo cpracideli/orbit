@@ -9,6 +9,7 @@
 
 mod graph;
 mod prs;
+mod side_by_side;
 mod stats;
 mod stats_charts;
 mod syntax;
