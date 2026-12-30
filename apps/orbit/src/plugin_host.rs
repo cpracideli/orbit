@@ -6,7 +6,8 @@
 //!
 //! A command is delivered as the JSON-RPC 2.0 request `command.run` with the params
 //! `{"command": "<id>"}`. The plugin answers within [`ANSWER_TIMEOUT`] with any result, or with an
-//! error that is shown to the user.
+//! error that is shown to the user. A running plugin may send `storage.*` requests, which the
+//! supervisor checks and answers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ use crate::cli_plugin::clean;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the running plugins are checked.
 const TICK: Duration = Duration::from_millis(100);
+/// The same while a command waits, so that the storage calls it makes are answered quickly.
+const BUSY_TICK: Duration = Duration::from_millis(10);
 /// How often approvals and files are checked again while status items are shown.
 const RECHECK: Duration = Duration::from_secs(5);
 /// How long closing Orbit waits for the plugins to be killed.
@@ -135,7 +138,9 @@ impl PluginHost {
                 let mut worker = Worker::new(config_dir, orbit);
                 let mut checked = Instant::now();
                 while !worker_shutdown.load(Ordering::SeqCst) {
-                    let request = if !worker.is_idle() {
+                    let request = if !worker.pending.is_empty() {
+                        incoming.recv_timeout(BUSY_TICK)
+                    } else if !worker.is_idle() {
                         incoming.recv_timeout(TICK)
                     } else if !worker.items.is_empty() {
                         incoming.recv_timeout(recheck)
@@ -512,7 +517,20 @@ impl Worker {
                         }
                     }
                 }
-                // Plugins cannot ask Orbit for anything yet.
+                EventKind::Message(Message::Request {
+                    id: asked,
+                    method,
+                    params,
+                }) if method.starts_with("storage.") => {
+                    let _ = self.supervisor.answer_storage(
+                        &self.config_dir,
+                        &id,
+                        asked,
+                        &method,
+                        params,
+                    );
+                }
+                // Storage is all a plugin can ask Orbit for.
                 EventKind::Message(Message::Request { id: asked, .. }) => {
                     let refusal = Message::Response {
                         id: asked,
@@ -599,12 +617,16 @@ for line in sys.stdin:
 
     /// An installed and approved Python plugin with one command, `a.go`.
     fn install(code: &str) -> (TempDir, Worker) {
+        install_with(code, &["process:unsandboxed", "commands"])
+    }
+
+    fn install_with(code: &str, capabilities: &[&str]) -> (TempDir, Worker) {
         let source = tempfile::tempdir().unwrap();
         let manifest: Value = json!({
             "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
             "engines": { "orbit": "*", "pluginApi": "1" },
             "process": { "runtime": "python", "entry": "main.py" },
-            "capabilities": ["process:unsandboxed", "commands"],
+            "capabilities": capabilities,
             "contributes": { "commands": [{ "id": "a.go", "title": "Go" }] },
         });
         fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
@@ -683,6 +705,27 @@ for line in sys.stdin:
         store::disable(config.path(), ID).unwrap();
         assert!(listed(&mut worker).is_empty());
         wait(&mut worker, Worker::is_idle);
+    }
+
+    #[test]
+    fn a_command_can_use_storage() {
+        let (config, mut worker) = install_with(
+            "
+import json, sys
+def out(m): print(json.dumps(m), flush=True)
+command = json.loads(sys.stdin.readline())
+out({'jsonrpc': '2.0', 'id': 's', 'method': 'storage.set', 'params': {'key': 'k', 'value': 7}})
+assert 'error' not in json.loads(sys.stdin.readline())
+out({'jsonrpc': '2.0', 'id': command['id'], 'result': None})
+sys.stdin.read()
+",
+            &["process:unsandboxed", "commands", "storage"],
+        );
+        worker.run(ID, "a.go");
+        wait(&mut worker, |w| w.pending.is_empty());
+        assert_eq!(failure(&worker), None);
+        let stored = orbit_plugins::storage::data_dir(config.path(), ID).join("storage.json");
+        assert_eq!(fs::read_to_string(stored).unwrap(), r#"{"k":7}"#);
     }
 
     #[test]

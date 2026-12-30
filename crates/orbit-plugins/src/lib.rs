@@ -8,6 +8,7 @@
 //! - [`safe_mode`]: whether plugins may be looked at at all.
 //! - [`scan`]: discovery under `<config>/plugins/<id>/<version>/`.
 //! - [`store`]: installing, disabling and removing plugins.
+//! - [`storage`]: the JSON data a plugin may keep.
 //! - [`rpc`]: the JSON-RPC 2.0 messages exchanged with a plugin process.
 //! - [`supervisor`]: starts, stops and watches the approved plugin processes.
 
@@ -17,6 +18,7 @@ mod process;
 pub mod rpc;
 pub mod safe_mode;
 pub mod scan;
+pub mod storage;
 pub mod store;
 pub mod supervisor;
 
