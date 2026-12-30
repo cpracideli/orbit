@@ -1493,6 +1493,23 @@ pub fn is_bottleneck(duration_ms: i64, total_ms: i64, root: bool) -> bool {
     !root && total_ms >= 200 && duration_ms as f64 >= total_ms as f64 * 0.4
 }
 
+/// Name column width in the timeline: keeps full width on wide windows and yields room
+/// to the bar lane on narrow windows so ruler ticks never collide.
+fn timeline_name_width(canvas_width: f32) -> f32 {
+    TL_NAME_W.min((canvas_width * 0.45).max(160.0))
+}
+
+/// Number of ruler intervals (1, 2, or 4) that fit in `lane_w` without overlapping labels.
+fn timeline_ruler_intervals(lane_w: f32) -> i64 {
+    if lane_w >= 360.0 {
+        4
+    } else if lane_w >= 210.0 {
+        2
+    } else {
+        1
+    }
+}
+
 impl<Message> TimelineCanvas<Message> {
     fn row_at(&self, p: Point) -> Option<usize> {
         if p.y < TL_RULER_H {
@@ -1554,8 +1571,10 @@ impl<Message> canvas::Program<Message> for TimelineCanvas<Message> {
         let size = bounds.size();
         let mut frame = Frame::new(renderer, size);
         let (start, total) = timeline_range(&self.tree, self.now);
-        let lane_x = TL_NAME_W + 12.0;
+        let name_w = timeline_name_width(size.width);
+        let lane_x = name_w + 12.0;
         let lane_w = (size.width - lane_x - 84.0).max(40.0);
+        let intervals = timeline_ruler_intervals(lane_w);
         let hover = cursor.position_in(bounds).and_then(|p| self.row_at(p));
         let text = |frame: &mut Frame,
                     content: String,
@@ -1576,19 +1595,21 @@ impl<Message> canvas::Program<Message> for TimelineCanvas<Message> {
             });
         };
 
-        // Régua: cinco marcas, com linhas verticais leves.
-        for k in 0..=4 {
-            let x = lane_x + lane_w * k as f32 / 4.0;
+        // Ruler ticks spaced according to available lane width so labels never overlap.
+        for k in 0..=intervals {
+            let x = lane_x + lane_w * k as f32 / intervals as f32;
             frame.fill_rectangle(
                 Point::new(x, TL_RULER_H - 6.0),
                 Size::new(1.0, size.height),
                 with_alpha(t.text_muted, 0.14),
             );
-            let label = agent_flow::duration_label(total * k / 4, self.decimal_comma);
-            let align = match k {
-                0 => alignment::Horizontal::Left,
-                4 => alignment::Horizontal::Right,
-                _ => alignment::Horizontal::Center,
+            let label = agent_flow::duration_label(total * k / intervals, self.decimal_comma);
+            let align = if k == 0 {
+                alignment::Horizontal::Left
+            } else if k == intervals {
+                alignment::Horizontal::Right
+            } else {
+                alignment::Horizontal::Center
             };
             text(
                 &mut frame,
@@ -1648,7 +1669,7 @@ impl<Message> canvas::Program<Message> for TimelineCanvas<Message> {
                 }
                 _ => node.kind_label(),
             };
-            let max = ((TL_NAME_W - x - 14.0) / 6.6) as usize;
+            let max = ((name_w - x - 14.0) / 6.6) as usize;
             text(
                 &mut frame,
                 truncate_chars(&name, max.max(6)),
@@ -2005,5 +2026,14 @@ mod tests {
         let mut other = t;
         other.line2 = t.accent;
         assert_ne!(key, GridKey::new(camera, &other));
+    }
+
+    #[test]
+    fn timeline_ruler_adapts_density_to_lane_width() {
+        assert_eq!(timeline_ruler_intervals(120.0), 1);
+        assert_eq!(timeline_ruler_intervals(240.0), 2);
+        assert_eq!(timeline_ruler_intervals(420.0), 4);
+        assert!(timeline_name_width(440.0) < TL_NAME_W);
+        assert_eq!(timeline_name_width(700.0), TL_NAME_W);
     }
 }
