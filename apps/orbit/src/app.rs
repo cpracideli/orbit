@@ -17,6 +17,7 @@ mod approvals;
 mod auto_tasks;
 mod away;
 mod bell;
+mod clone_project;
 mod closed_tabs;
 mod context_guard;
 mod conversations;
@@ -1407,6 +1408,8 @@ pub enum Message {
     Pdf(FileId, pdf_viewer::Msg),
     /// Painel do Azure DevOps (paleta: "Azure DevOps: itens do sprint").
     Azure(crate::azure_panel::Msg),
+    Clone(crate::clone_panel::Msg),
+    OpenClone,
     // Painel de processos (paleta: "Processos")
     ProcessesClose,
     ProcessesNoop,
@@ -1576,6 +1579,7 @@ pub struct OrbitApp {
     snippets: Vec<orbit_core::snippets::Snippet>,
     snippet_runner: crate::snippet_runner::SnippetRunner,
     azure: crate::azure_panel::AzurePanel,
+    clone_panel: crate::clone_panel::ClonePanel,
     keep_awake: crate::keep_awake::KeepAwake,
     /// Fase atual do cursor piscante (`true` = metade visivel do ciclo).
     cursor_blink_visible: bool,
@@ -2359,6 +2363,7 @@ impl OrbitApp {
             snippets: Vec::new(),
             snippet_runner: Default::default(),
             azure: crate::azure_panel::AzurePanel::default(),
+            clone_panel: crate::clone_panel::ClonePanel::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             cursor_blink_visible: true,
             mouse_held: None,
@@ -2777,6 +2782,12 @@ impl OrbitApp {
             event::listen_with(listen_agent_options_events)
         } else if self.azure.is_open() {
             event::listen_with(listen_azure_events)
+        } else if self.clone_panel.is_open() {
+            event::listen_with(if self.clone_panel.tab_changes_provider() {
+                clone_project::listen_repo_step
+            } else {
+                clone_project::listen_place_step
+            })
         } else if self.project_links_open {
             event::listen_with(listen_project_links_events)
         } else if self.agent_picker_open {
@@ -3030,7 +3041,7 @@ impl OrbitApp {
                 }
             }
             Message::WelcomeMoveFocus(delta) => {
-                const WELCOME_ACTIONS: isize = 4;
+                const WELCOME_ACTIONS: isize = 5;
                 self.welcome_focus =
                     ((self.welcome_focus as isize + delta).rem_euclid(WELCOME_ACTIONS)) as usize;
             }
@@ -3039,7 +3050,8 @@ impl OrbitApp {
                 let message = match self.welcome_focus {
                     0 => Message::ActivitySelect(ActivityItem::Orchestrator),
                     1 => Message::BrowseNewWorkspaceFolder(true),
-                    2 => Message::NewTab,
+                    2 => Message::OpenClone,
+                    3 => Message::NewTab,
                     _ => Message::OpenAgentPicker,
                 };
                 return self.update(message);
@@ -5877,6 +5889,8 @@ impl OrbitApp {
                         .map(move |msg| Message::Pdf(file_id, msg));
                 }
             }
+            Message::OpenClone => return self.open_clone_panel(),
+            Message::Clone(msg) => return self.handle_clone(msg),
             Message::Azure(msg) => {
                 let (outcome, task) = self.azure.update(msg);
                 match outcome {
@@ -7028,6 +7042,8 @@ impl OrbitApp {
                 Message::Global(global_search::Msg::Close),
                 self.command_top(),
             )
+        } else if self.clone_panel.is_open() {
+            self.view_clone_dialog(base)
         } else if self.azure.is_open() {
             let card = self
                 .azure
@@ -7384,6 +7400,7 @@ impl OrbitApp {
                 ws_list = ws_list.push(self.view_icon_menu(ws.id));
             }
         }
+        ws_list = ws_list.push_maybe(self.view_clone_row());
         ws_list = ws_list.push_maybe(self.view_hidden_projects());
 
         let header_button = |icon: Icon, message: Message| {
@@ -7478,6 +7495,8 @@ impl OrbitApp {
                 ]
                 .spacing(6),
             );
+
+            form_col = form_col.push(self.clone_link());
 
             workspace_section = workspace_section.push(
                 container(form_col)
@@ -16183,6 +16202,7 @@ impl OrbitApp {
             Command::NewWorkspace => {
                 task = self.open_new_workspace_form();
             }
+            Command::CloneRepository => task = self.open_clone_panel(),
             Command::ProjectIcon => {
                 self.active_activity = ActivityItem::Sessions;
                 self.sidebar_visible = true;
@@ -16578,6 +16598,7 @@ impl OrbitApp {
             || self.global.is_open()
             || self.docker.is_open()
             || self.azure.is_open()
+            || self.clone_panel.is_open()
             || self.project_links_open
             || self.new_workspace_form_open
             || self.block_ai.is_open()
@@ -26605,7 +26626,7 @@ fn os_shell_presets() -> Vec<(&'static str, String)> {
     }
 }
 
-fn expand_tilde_path(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde_path(raw: &str) -> PathBuf {
     if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
@@ -27008,7 +27029,7 @@ fn relative_age_label(then: DateTime<Utc>) -> String {
 }
 
 /// `~/…` form of a workspace path for the welcome screen's recents list.
-fn display_workspace_path(cwd: &std::path::Path) -> String {
+pub(crate) fn display_workspace_path(cwd: &std::path::Path) -> String {
     let full = cwd.display().to_string();
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -27174,6 +27195,7 @@ fn command_icon(command: &Command) -> Option<Icon> {
         Command::SaveFile | Command::SaveScrollback => Icon::Save,
         Command::OpenFileDialog => Icon::FolderOpen,
         Command::NewWorkspace => Icon::FolderPlus,
+        Command::CloneRepository => Icon::GitBranch,
         Command::ProjectIcon => Icon::Image,
         Command::HideProject => Icon::EyeOff,
         Command::Plugin { .. } => Icon::Command,

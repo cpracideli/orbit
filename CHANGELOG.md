@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Clone a repository into a new project**: from the home screen, the project form or the Command Palette, paste an address or pick one of your GitHub or Azure DevOps repositories, choose the folder, and Orbit clones it and adds the project. The clone shows its progress, can be cancelled, goes on in the background and leaves nothing behind when it fails. It uses the logins git, the GitHub CLI and the Azure DevOps panel already have, and no token reaches the address, the command line or the cloned project. See [docs/CLONE.md](docs/CLONE.md).
+
 ## [0.122.0] - 2026-12-30
 
 ### Added
