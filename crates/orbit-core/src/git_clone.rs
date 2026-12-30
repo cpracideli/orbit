@@ -677,7 +677,7 @@ impl CloneError {
             Failure::NoGit => tr("Não encontrei o git neste computador. Instale o git e tente de novo.").into(),
             Failure::Login if source.uses_ssh() => tr("O servidor não aceitou a sua chave SSH. Confira se ela está cadastrada na sua conta, ou use o endereço HTTPS.").into(),
             Failure::Login => match &source.host {
-                Host::GitHub => tr("O GitHub pediu login. Rode gh auth login num terminal e tente de novo.").into(),
+                Host::GitHub => tr("O GitHub não liberou o acesso. Confira o endereço ou rode gh auth login num terminal e tente de novo.").into(),
                 Host::AzureDevOps { .. } => tr("O Azure DevOps pediu login. Conecte um token com leitura em Code e tente de novo.").into(),
                 Host::Other(host) => trf(
                     "{host} pediu login. Entre pelo gerenciador de credenciais do git ou use o endereço SSH.",
