@@ -45,6 +45,22 @@ pub struct ProviderPick {
     pub name: String,
 }
 
+impl ProviderPick {
+    /// `kind` run by its own CLI.
+    pub fn new(kind: AgentKind) -> Self {
+        Self {
+            kind,
+            name: kind.display_name().to_string(),
+        }
+    }
+
+    /// The pick of `kind` in the list, or its own CLI when it is not offered.
+    pub fn of(picks: &[Self], kind: AgentKind) -> Self {
+        let offered = picks.iter().find(|p| p.kind == kind).cloned();
+        offered.unwrap_or_else(|| Self::new(kind))
+    }
+}
+
 impl std::fmt::Display for ProviderPick {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.name)

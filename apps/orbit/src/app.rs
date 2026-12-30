@@ -11417,13 +11417,7 @@ impl OrbitApp {
             let kind = resolved.as_ref().map(|(k, _)| *k);
             let provider_pick = pick_list(
                 picks.clone(),
-                kind.and_then(|kind| picks.iter().find(|p| p.kind == kind).cloned())
-                    .or_else(|| {
-                        kind.map(|kind| ProviderPick {
-                            kind,
-                            name: kind.display_name().to_string(),
-                        })
-                    }),
+                kind.map(|kind| ProviderPick::of(&picks, kind)),
                 move |p| Message::OrchestratorProfileProvider(tier, p),
             )
             .text_size(12)
@@ -15592,7 +15586,7 @@ impl OrbitApp {
             SettingsSection::Orchestrator => column![
                 crate::auto_tasks_settings::view(
                     &self.config.auto_tasks,
-                    self.manual_provider_picks(),
+                    self.split_provider_picks(),
                     narrow,
                     density,
                     tokens,
@@ -18899,6 +18893,15 @@ impl OrbitApp {
                     .map_or(&p.name, |a| &a.name)
                     .clone(),
             })
+            .collect()
+    }
+
+    /// Agents that can run the tasks of a split request, which never goes to a custom one.
+    fn split_provider_picks(&self) -> Vec<ProviderPick> {
+        self.detected_agents
+            .iter()
+            .filter(|a| a.is_available())
+            .map(|a| ProviderPick::new(a.kind))
             .collect()
     }
 
