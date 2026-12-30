@@ -121,3 +121,28 @@ impl OrbitApp {
         self.note_editor_save(Some(path));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_backfill_waits_for_the_restore_and_for_recording_to_be_on() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = OrbitApp::with_storage(OrbitStorage::new(dir.path().to_path_buf())).0;
+        app.startup_restore = StartupRestore::new();
+        app.activity.set_enabled(true);
+        app.start_activity_backfill();
+        assert!(!app.activity_backfill_started);
+
+        app.startup_restore.mark_window_ready();
+        app.startup_restore.mark_agents_ready();
+        app.activity.set_enabled(false);
+        app.start_activity_backfill();
+        assert!(!app.activity_backfill_started);
+
+        app.activity.set_enabled(true);
+        app.start_activity_backfill();
+        assert!(app.activity_backfill_started);
+    }
+}
