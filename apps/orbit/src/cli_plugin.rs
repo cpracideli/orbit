@@ -280,6 +280,22 @@ fn describe_update(context: &mut Context, plugin: &Plugin) -> Result<(), String>
             say(context.out, &line)?;
         }
     }
+    // The same permission can reach further than before.
+    for rule in &plugin.manifest.net.allow {
+        if !installed.manifest.net.allow.contains(rule) {
+            say(context.out, &format!("  New network access: {rule}"))?;
+        }
+    }
+    for hook in &plugin.manifest.hooks {
+        if !installed
+            .manifest
+            .hooks
+            .iter()
+            .any(|h| h.point == hook.point)
+        {
+            say(context.out, &format!("  New hook: {:?}", hook.point))?;
+        }
+    }
     Ok(())
 }
 
@@ -654,6 +670,42 @@ mod tests {
         assert!(listed.contains("1.0.0 - A - disabled"), "{listed}");
         assert!(listed.contains("2.0.0 - A - approved"), "{listed}");
         assert!(!staging.exists());
+    }
+
+    #[test]
+    fn an_update_points_out_new_hosts_and_hooks() {
+        let config = tempfile::tempdir().unwrap();
+        let config = config.path();
+        let install = |version: &str, hosts: &str, hooks: &str| {
+            let folder = tempfile::tempdir().unwrap();
+            let json = format!(
+                r#"{{"schemaVersion":1,"id":"{ID}","name":"A","version":"{version}",
+                    "engines":{{"orbit":"*","pluginApi":"1"}},
+                    "process":{{"runtime":"deno","entry":"main.ts"}},
+                    "capabilities":["net:allowlist","ai:pre_prompt","ai:post_response"],
+                    "net":{{"allow":[{hosts}]}},"hooks":[{hooks}]}}"#
+            );
+            std::fs::write(folder.path().join("plugin.json"), json).unwrap();
+            std::fs::write(folder.path().join("main.ts"), "").unwrap();
+            let command = ["install", folder.path().to_str().unwrap()];
+            let (result, out) = call(config, &command, "yes\n", true, None);
+            assert_eq!(result, Ok(()), "{out}");
+            out
+        };
+        let (host, hook) = (r#""a.example.com:443""#, r#"{"point":"response.observe"}"#);
+        let out = install("1.0.0", host, hook);
+        assert!(!out.contains("New "), "{out}");
+        let hosts = format!(r#"{host},"b.example.com:443""#);
+        let hooks = format!(r#"{hook},{{"point":"prompt.transform"}}"#);
+        let out = install("2.0.0", &hosts, &hooks);
+        assert!(!out.contains("New permission"), "{out}");
+        assert!(
+            out.contains("New network access: b.example.com:443"),
+            "{out}"
+        );
+        assert!(!out.contains("New network access: a."), "{out}");
+        assert!(out.contains("New hook: PromptTransform"), "{out}");
+        assert!(!out.contains("New hook: ResponseObserve"), "{out}");
     }
 
     #[test]

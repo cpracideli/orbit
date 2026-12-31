@@ -147,9 +147,9 @@ Approvals are bound to the plugin `id`, `version`, SHA-256 hash of every file in
 - **Pinned:** a branch, `latest` or a short commit id is refused. A commit must be in the default branch, because GitHub also serves the commits of forks under the address of the original repository.
 - **SHA-256:** `--sha256 <hash>` is compared with the zip file before anything is unpacked. The hash GitHub publishes for a release asset is always checked too. With neither, as for local files and commits, `install` shows the hash and says it was not verified. A matching hash means the file was not altered; it does not make the plugin trustworthy.
 - **Layout:** `plugin.json` is at the top of the zip file, or inside its only top-level folder.
-- **Refused:** unsafe or absolute paths, links and special files, duplicate names (also when only the case differs), encryption, zip64, content that does not match its declared size or checksum, more than 2,000 files and folders, more than 16 nested folders, and more than 50 MiB, packed or unpacked.
+- **Refused:** unsafe or absolute paths, links and special files, duplicate names (also when only the case differs), encryption, zip64, entries whose two headers differ or whose data overlaps, content that does not match its declared size or checksum, more than 2,000 files and folders, more than 16 nested folders, and more than 50 MiB, packed or unpacked.
 - **Network:** HTTPS only, and every redirect must stay on the GitHub download hosts. No credentials are sent, so private repositories are not supported.
-- **Review:** the files are unpacked in a temporary folder and nothing in them is run. They are installed only after you type `yes`. Another version of an installed plugin is reviewed again: `install` lists its new permissions, and approving it disables the previous version. There are no automatic updates.
+- **Review:** the files are unpacked in a temporary folder and nothing in them is run. They are installed only after you type `yes`. Another version of an installed plugin is reviewed again: `install` lists its new permissions, network hosts and hooks, and approving it disables the previous version. There are no automatic updates.
 - In Safe Mode nothing is read, downloaded or installed.
 
 ### Settings > Plugins
