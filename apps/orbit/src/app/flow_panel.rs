@@ -1,10 +1,10 @@
-//! Desktop Flow screen: unified command cockpit, DAG graph, timeline lanes, and persistent
-//! Economy / Step inspector powered by [`orbit_core::flow::FlowView`].
+//! Desktop Flow screen: the conversation with every run ([`super::flow_stream`]), the composer that
+//! starts the next one, and the inspector.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    column, container, horizontal_rule, horizontal_space, row, scrollable, stack, text,
-    text_editor, text_input, tooltip, vertical_rule, Space,
+    column, container, horizontal_rule, horizontal_space, opaque, row, scrollable, stack, text,
+    text_input, vertical_rule, Space,
 };
 use iced::{Alignment, Color, Element, Length, Padding};
 
@@ -12,69 +12,48 @@ use orbit_core::agent_costs::{start_of_local_day, UsageHistory};
 use orbit_core::agent_hooks;
 use orbit_core::agent_usage;
 use orbit_core::flow::{
-    ContextAlertLevel, FlowAgentSummary, FlowAttentionItem, FlowAttentionKind, FlowNodeSummary,
-    FlowQueueState, FlowRunStatus, FlowRunSummary, FlowView, SessionMetrics,
+    usd_to_micros, ContextAlertLevel, FlowAgentSummary, FlowAttentionItem, FlowAttentionKind,
+    FlowNodeSummary, FlowQueueState, FlowView, SessionMetrics,
 };
 use orbit_core::orchestrator_advisor::Role;
-use orbit_core::orchestrator_history::ConvergenceStatus;
+use orbit_core::orchestrator_history::{ConvergenceStatus, OrchestratorRunRecord};
 use orbit_core::orchestrator_outcome::Verdict;
 use orbit_core::remote::RemoteAgentStatus;
-use orbit_core::{AgentKind, OrchestratorMode, SubtaskState, TaskTier};
+use orbit_core::{AgentKind, OrchestratorMode, TaskTier};
 
 use crate::i18n::{from_english, tr};
 use crate::icons::{self, Icon};
 use crate::orchestrator_ui::{
-    format_cost_micros, short_provider_name, state_color, truncate_chars, DotGridCanvas,
-    FlowInspectorTab, GraphCanvas, Phase, ProviderPick, RunnerConfig,
+    format_cost_micros, short_provider_name, state_color, truncate_chars, FlowInspectorTab, Phase,
+    ProviderPick, RunnerConfig,
 };
 use crate::theme::{self, ThemeTokens};
 
+use super::flow_stream::{self, hinted, stream_fit, StreamFit, COLUMN_WIDTH};
 use super::side_panels::SidePanel;
 use super::*;
 
 pub(super) const INSPECTOR_WIDTH: f32 = 316.0;
-const INSPECTOR_NARROW_WIDTH: f32 = 272.0;
-/// Room the cockpit keeps when the inspector is widened.
-const COCKPIT_MIN_WIDTH: f32 = 540.0;
-/// Below this window height the timeline and summary scroll together under the graph.
-const SHORT_WINDOW_HEIGHT: f32 = 760.0;
+/// Room the conversation keeps when the inspector is widened.
+const STREAM_MIN_WIDTH: f32 = 540.0;
+/// Below this window width the inspector is a drawer over the conversation.
+const DOCK_MIN_WINDOW: f32 = 1100.0;
+/// The same for the pane, which other side panels make narrower.
+const DOCK_MIN_PANE: f32 = 880.0;
 const CACHE_COOLING_SECS: u64 = 60;
 /// Characters per line of a request inside an inspector card.
 const ASK_LINE_CHARS: usize = 34;
+/// Lines of a patch shown in the inspector.
+const DIFF_LINES: usize = 200;
 
-/// Width of the inspector beside the cockpit, or `None` when the pane is too narrow for both.
-fn inspector_width(pane_width: f32) -> Option<f32> {
-    if pane_width >= 960.0 {
-        Some(INSPECTOR_WIDTH)
-    } else if pane_width >= 820.0 {
-        Some(INSPECTOR_NARROW_WIDTH)
-    } else {
-        None
-    }
+/// Whether the inspector goes beside the conversation instead of over it.
+fn docks_inspector(window: f32, pane: f32) -> bool {
+    window >= DOCK_MIN_WINDOW && pane >= DOCK_MIN_PANE
 }
 
-/// Largest inspector that still leaves the cockpit usable.
+/// Largest inspector that still leaves the conversation usable.
 pub(super) fn inspector_room(pane_width: f32) -> f32 {
-    pane_width - 1.0 - COCKPIT_MIN_WIDTH
-}
-
-/// What the cockpit has room for at a given width.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CockpitFit {
-    /// Title, status and buttons share one line.
-    one_line_header: bool,
-    /// Presets and provider share one line.
-    one_line_presets: bool,
-    /// The summary of the selected preset fits beside the presets.
-    mode_hint: bool,
-}
-
-fn cockpit_fit(width: f32) -> CockpitFit {
-    CockpitFit {
-        one_line_header: width >= 640.0,
-        one_line_presets: width >= 640.0,
-        mode_hint: width >= 860.0,
-    }
+    pane_width - 1.0 - STREAM_MIN_WIDTH
 }
 
 /// Flow opens automatically ONLY on a brand-new install (no `config.toml` and no `state.json`).
@@ -248,33 +227,45 @@ fn agent_status_label(status: RemoteAgentStatus, finished: bool) -> &'static str
     }
 }
 
-fn run_status_dot(status: FlowRunStatus, tokens: ThemeTokens) -> Color {
-    match status {
-        FlowRunStatus::Planning | FlowRunStatus::Running => tokens.accent,
-        FlowRunStatus::Review | FlowRunStatus::Stopped => tokens.warning,
-        FlowRunStatus::Completed => tokens.success,
-        FlowRunStatus::Failed => tokens.danger,
-        FlowRunStatus::Unknown => tokens.fg4,
-    }
-}
-
-fn run_status_label(status: FlowRunStatus) -> &'static str {
-    match status {
-        FlowRunStatus::Planning => from_english("Planning"),
-        FlowRunStatus::Review => from_english("Awaiting review"),
-        FlowRunStatus::Running => from_english("Running"),
-        FlowRunStatus::Completed => from_english("Completed"),
-        FlowRunStatus::Failed => from_english("Failed"),
-        FlowRunStatus::Stopped => from_english("Stopped"),
-        FlowRunStatus::Unknown => from_english("Unknown"),
-    }
-}
-
 fn verdict_label(verdict: Verdict) -> &'static str {
     match verdict {
         Verdict::Approved => from_english("Approved"),
         Verdict::ChangesRequested => from_english("Changes requested"),
         Verdict::Blocked => from_english("Blocked"),
+    }
+}
+
+/// Padding of a block of the inspector.
+fn section(content: Element<'_, Message>) -> Element<'_, Message> {
+    container(content)
+        .padding([14, 16])
+        .width(Length::Fill)
+        .into()
+}
+
+/// The past-run label above the title of a step.
+fn past_line(tag: Element<'_, Message>) -> Element<'_, Message> {
+    container(tag)
+        .padding(Padding {
+            top: 14.0,
+            right: 16.0,
+            bottom: 0.0,
+            left: 16.0,
+        })
+        .into()
+}
+
+/// Ink and background of a line of a patch.
+fn diff_colors(line: &str, t: &ThemeTokens) -> (Color, Color) {
+    let header = ["+++", "---", "@@", "diff ", "index "];
+    if header.iter().any(|start| line.starts_with(start)) {
+        (t.text_muted, Color::TRANSPARENT)
+    } else if line.starts_with('+') {
+        (t.success, t.success_tint)
+    } else if line.starts_with('-') {
+        (t.danger, t.danger_tint)
+    } else {
+        (t.text_secondary, Color::TRANSPARENT)
     }
 }
 
@@ -309,248 +300,228 @@ impl OrbitApp {
         flow_rail_badge(&self.flow_badge_view(), &self.active_tokens)
     }
 
-    /// Width of the inspector beside the cockpit, as the person left it.
-    pub(super) fn flow_inspector_width(&self, pane: f32) -> Option<f32> {
-        let chosen = SidePanel::FlowInspector.chosen(self.side_widths);
-        inspector_width(pane).map(|fits| chosen.map_or(fits, |w| w.min(inspector_room(pane))))
+    /// Whether the inspector has room beside the conversation.
+    pub(super) fn flow_inspector_fits(&self) -> bool {
+        docks_inspector(self.window_size.width, self.side_layout().main)
     }
 
-    /// Main Desktop Flow view: cockpit on the left and the Economy/Step inspector on the right.
-    /// A narrow pane shows one of the two at a time.
+    /// Width of the inspector beside the conversation, as the person left it. `None` while it is
+    /// closed or a drawer.
+    pub(super) fn flow_inspector_width(&self, pane: f32) -> Option<f32> {
+        let docked =
+            docks_inspector(self.window_size.width, pane) && !self.flow_stream.inspector_closed;
+        let chosen = SidePanel::FlowInspector.chosen(self.side_widths);
+        docked.then(|| chosen.map_or(INSPECTOR_WIDTH, |w| w.min(inspector_room(pane))))
+    }
+
+    /// The Flow screen: conversation, composer and inspector.
     pub(super) fn view_flow_tab(&self) -> Element<'_, Message> {
         let flow = self.flow_view();
-        let now_utc = Utc::now();
-        let now_inst = Instant::now();
+        let now = Instant::now();
         let pane = self.side_layout().main;
 
-        match self.flow_inspector_width(pane) {
-            Some(side) => row![
-                self.view_flow_cockpit(&flow, pane - side - 1.0, false, now_inst),
+        if let Some(side) = self.flow_inspector_width(pane) {
+            return row![
+                self.view_flow_main(&flow, pane - side - 1.0, now),
                 vertical_rule(1).style(theme::hairline_rule),
-                container(self.view_flow_inspector(&flow, now_utc, now_inst))
-                    .width(Length::Fixed(side))
-                    .height(Length::Fill),
+                self.view_flow_inspector(&flow, side, now),
             ]
             .width(Length::Fill)
             .height(Length::Fill)
-            .into(),
-            None if self.orchestrator.details_open => {
-                let back = button(
-                    text(from_english("Back to Flow"))
-                        .size(12)
-                        .font(self.active_tokens.font_medium())
-                        .wrapping(Wrapping::None),
-                )
-                .padding([6, 12])
-                .style(theme::secondary_button)
-                .on_press(Message::FlowToggleDetails);
-                column![
-                    container(back).padding(Padding {
-                        top: 12.0,
-                        right: 16.0,
-                        bottom: 0.0,
-                        left: 16.0,
-                    }),
-                    self.view_flow_inspector(&flow, now_utc, now_inst),
-                ]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-            }
-            None => self.view_flow_cockpit(&flow, pane, true, now_inst),
+            .into();
         }
+        let main = self.view_flow_main(&flow, pane, now);
+        if self.flow_inspector_fits() || !self.flow_stream.drawer_open {
+            return main;
+        }
+        let drawer = opaque(
+            container(row![
+                vertical_rule(1).style(theme::hairline_rule),
+                self.view_flow_inspector(&flow, INSPECTOR_WIDTH, now),
+            ])
+            .width(Length::Shrink)
+            .height(Length::Fill)
+            .style(theme::flow_drawer),
+        );
+        stack![main, row![horizontal_space(), drawer].height(Length::Fill)]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
-    fn view_flow_cockpit(
-        &self,
-        flow: &FlowView,
-        width: f32,
-        details_toggle: bool,
-        now: Instant,
-    ) -> Element<'_, Message> {
-        let fit = cockpit_fit(width);
+    fn view_flow_main(&self, flow: &FlowView, width: f32, now: Instant) -> Element<'_, Message> {
+        let fit = stream_fit(width);
+        let orch = &self.orchestrator;
+        let empty = orch.history.is_empty() && orch.queued.is_empty() && orch.phase == Phase::Idle;
+        let conversation = if empty {
+            self.view_flow_empty()
+        } else {
+            self.view_flow_stream(fit, now)
+        };
+        // What floats over the conversation, right above the composer.
+        let mut layers = stack![conversation]
+            .width(Length::Fill)
+            .height(Length::Fill);
+        if let Some(jump) = self.view_flow_jump().filter(|_| !empty) {
+            layers = layers.push(
+                container(jump)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 20.0,
+                        bottom: 12.0,
+                        left: 0.0,
+                    })
+                    .align_right(Length::Fill)
+                    .align_bottom(Length::Fill),
+            );
+        }
+        if let Some(menu) = self.view_flow_composer_menu() {
+            layers = layers.push(
+                container(container(opaque(menu)).max_width(COLUMN_WIDTH + 2.0 * fit.side))
+                    .padding(Padding {
+                        top: 0.0,
+                        right: fit.side,
+                        bottom: 4.0,
+                        left: fit.side + ((width - 2.0 * fit.side - fit.card) / 2.0).max(0.0),
+                    })
+                    .align_left(Length::Fill)
+                    .align_bottom(Length::Fill),
+            );
+        }
+        column![
+            self.view_flow_bar(flow, fit),
+            horizontal_rule(1).style(theme::hairline_rule),
+            layers,
+            horizontal_rule(1).style(theme::hairline_rule),
+            self.view_flow_composer(fit),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
+    /// First use: what the screen is for and the ways in.
+    fn view_flow_empty(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let action = |icon: Icon, label: &'static str, message: Message| -> Element<'_, Message> {
+            button(
+                row![
+                    icons::icon(icon, 13.0, tokens.text_primary),
+                    text(label).size(12).font(tokens.font_medium()),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 12])
+            .style(theme::secondary_button)
+            .on_press(message)
+            .into()
+        };
+        container(crate::ui::empty_state(
+            Icon::Flow,
+            from_english("Ready to orchestrate"),
+            from_english(
+                "Describe a task below to plan steps in parallel, or jump straight into a terminal or agent session.",
+            ),
+            vec![
+                action(Icon::Terminal, from_english("New terminal"), Message::NewTab),
+                action(Icon::Agent, from_english("Open agent"), Message::OpenAgentPicker),
+            ],
+            tokens,
+        ))
+        .center(Length::Fill)
+        .into()
+    }
+
+    /// What the agent button and "Models" of the composer open.
+    fn view_flow_composer_menu(&self) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        if self.flow_stream.profile_open
+            && self.config.orchestrator_mode == OrchestratorMode::Manual
+        {
+            return Some(
+                container(self.view_orchestrator_profile())
+                    .padding(12)
+                    .width(Length::Shrink)
+                    .style(theme::menu_card)
+                    .into(),
+            );
+        }
+        if !self.orchestrator_menu_open {
+            return None;
+        }
+        let providers = self.flow_providers();
+        let active =
+            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
+                .map(|p| p.id.clone());
+        let mut list = column![].spacing(2);
+        for p in providers.iter().filter(|p| p.available) {
+            let on = active.as_ref() == Some(&p.id);
+            let mut line = row![
+                icons::icon(icons::agent_icon(p.kind), 14.0, tokens.text_primary),
+                text(truncate_chars(&p.name, 32))
+                    .size(12)
+                    .font(tokens.font_medium())
+                    .wrapping(Wrapping::None),
+                horizontal_space(),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if p.custom {
+                line = line.push(
+                    text(from_english("Custom"))
+                        .size(11)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted),
+                );
+            }
+            if on {
+                line = line.push(icons::icon(Icon::Check, 12.0, tokens.accent));
+            }
+            list = list.push(
+                button(line)
+                    .padding([7, 8])
+                    .width(Length::Fill)
+                    .style(theme::menu_row)
+                    .on_press(Message::OrchestratorProviderSelected(p.id.clone())),
+            );
+        }
+        Some(
+            container(
+                scrollable(list)
+                    .direction(theme::thin_scroll())
+                    .style(theme::subtle_scrollbar),
+            )
+            .padding(4)
+            .width(Length::Fixed(280.0))
+            .max_height(260.0)
+            .style(theme::menu_card)
+            .into(),
+        )
+    }
+
+    /// The field where a run starts, always at hand below the conversation.
+    fn view_flow_composer(&self, fit: StreamFit) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let orch = &self.orchestrator;
         let providers = self.flow_providers();
-        let active_provider =
-            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref())
-                .cloned();
-        let available: Vec<_> = providers.iter().filter(|p| p.available).collect();
-        let can_run = RunnerConfig::resolve(active_provider.as_ref(), PathBuf::from(".")).is_some();
+        let active =
+            resolve_active_provider(&providers, self.config.orchestrator_provider.as_deref());
+        let can_run = RunnerConfig::resolve(active, PathBuf::from(".")).is_some();
         let mode = self.config.orchestrator_mode;
         let busy = orch.is_active();
-        let current_summary = orch.displayed_summary();
-
-        // 1. Cockpit header (`.chead`): title + live status line + mode segment + action buttons.
-        let (dot_color, status_line) = self.flow_header_status(
-            flow,
-            current_summary.as_ref(),
-            active_provider.as_ref(),
-            can_run,
-            now,
-        );
-
-        let mode_seg = |m: OrchestratorMode| -> Element<'_, Message> {
-            let on = mode == m;
-            button(
-                text(m.display_name())
-                    .size(12)
-                    .font(if on {
-                        tokens.font_medium()
-                    } else {
-                        tokens.font_regular()
-                    })
-                    .wrapping(Wrapping::None),
-            )
-            .padding([5, 11])
-            .style(theme::settings_segment_button(on))
-            .on_press_maybe((!busy).then_some(Message::OrchestratorSetMode(m)))
-            .into()
-        };
-        let mode_control = container(
-            row![
-                mode_seg(OrchestratorMode::Auto),
-                mode_seg(OrchestratorMode::Manual),
-                mode_seg(OrchestratorMode::Advisor),
-            ]
-            .spacing(2),
-        )
-        .padding(2)
-        .style(theme::settings_segment_track);
-
-        let mut header_right = row![mode_control].spacing(8).align_y(Alignment::Center);
-        if busy {
-            header_right = header_right.push(
-                button(
-                    row![
-                        icons::icon(Icon::Interrupt, 12.0, tokens.text_primary),
-                        text(from_english("Stop"))
-                            .size(12)
-                            .font(tokens.font_medium())
-                            .wrapping(Wrapping::None),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([6, 12])
-                .style(theme::secondary_button)
-                .on_press(Message::OrchestratorStop),
-            );
-        } else if orch.plan.is_some() {
-            header_right = header_right.push(
-                button(
-                    row![
-                        icons::icon(Icon::Plus, 12.0, tokens.text_primary),
-                        text(from_english("New"))
-                            .size(12)
-                            .font(tokens.font_medium())
-                            .wrapping(Wrapping::None),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([6, 12])
-                .style(theme::secondary_button)
-                .on_press(Message::OrchestratorNew),
-            );
-        }
-        if !orch.history.is_empty() {
-            header_right = header_right.push(
-                tooltip(
-                    button(icons::icon(Icon::History, 14.0, tokens.text_secondary))
-                        .padding([6, 8])
-                        .style(theme::secondary_button)
-                        .on_press(Message::FlowToggleHistory),
-                    container(
-                        text(from_english("Run history"))
-                            .size(11)
-                            .font(tokens.font_medium())
-                            .color(tokens.text_primary),
-                    )
-                    .padding([4, 8])
-                    .style(theme::tooltip_box),
-                    tooltip::Position::Bottom,
-                )
-                .gap(4),
-            );
-        }
-
-        if details_toggle {
-            let waiting = flow.attention.len();
-            let label = if waiting > 0 {
-                format!("{} ({waiting})", from_english("Details"))
-            } else {
-                from_english("Details").to_string()
-            };
-            header_right = header_right.push(
-                button(
-                    text(label)
-                        .size(12)
-                        .font(tokens.font_medium())
-                        .wrapping(Wrapping::None),
-                )
-                .padding([6, 12])
-                .style(if waiting > 0 {
-                    theme::primary_button
-                } else {
-                    theme::secondary_button
-                })
-                .on_press(Message::FlowToggleDetails),
-            );
-        }
-
-        let title = text("Flow")
-            .size(18)
-            .font(tokens.font_semibold())
-            .color(tokens.text_primary)
-            .wrapping(Wrapping::None);
-        // Clipped, so a long status never pushes the buttons out.
-        let status = container(
-            row![
-                container(Space::new(7, 7)).style(theme::status_dot(dot_color, 7.0)),
-                text(truncate_chars(&status_line, 76))
-                    .size(13)
-                    .font(tokens.font_regular())
-                    .color(tokens.text_secondary)
-                    .wrapping(Wrapping::None),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .clip(true);
-        let header: Element<'_, Message> = if fit.one_line_header {
-            row![title, status, header_right]
-                .spacing(14)
-                .align_y(Alignment::Center)
-                .into()
-        } else {
-            column![
-                row![title, status].spacing(14).align_y(Alignment::Center),
-                header_right,
-            ]
-            .spacing(10)
-            .into()
-        };
-        let header = container(header)
-            .padding(Padding {
-                top: 18.0,
-                right: 24.0,
-                bottom: 14.0,
-                left: 24.0,
-            })
-            .width(Length::Fill);
-
-        // 2. Command card (`.cmd`): two rows inside a rounded raised card.
         let reviewing = orch.phase == Phase::Review;
-        let placeholder = if busy && !reviewing {
-            from_english("Send another message to queue it...")
+
+        let placeholder = if reviewing {
+            from_english("Run or discard the plan above to continue")
+        } else if busy {
+            from_english("Send a follow-up, it is queued")
         } else {
             from_english("Describe a task to plan and run...")
         };
         let mut input = text_input(placeholder, &orch.task_input)
-            .size(14)
-            .padding([12, 6])
+            .size(13)
+            .padding([9, 12])
             .font(tokens.font_regular())
             .style(theme::flow_command_input)
             .width(Length::Fill);
@@ -561,176 +532,31 @@ impl OrbitApp {
                 .on_submit(Message::OrchestratorStart);
         }
 
-        let primary_action: Element<'_, Message> = if reviewing {
-            row![
-                button(
-                    text(from_english("Discard"))
-                        .size(12)
-                        .font(tokens.font_medium()),
-                )
-                .padding([7, 12])
-                .style(theme::secondary_button)
-                .on_press(Message::OrchestratorStop),
-                button(
-                    text(from_english("Run"))
-                        .size(12)
-                        .font(tokens.font_semibold()),
-                )
-                .padding([7, 14])
-                .style(theme::primary_button)
-                .on_press(Message::OrchestratorConfirm),
-            ]
-            .spacing(8)
-            .into()
-        } else if busy {
-            button(
-                text(from_english("Queue"))
+        let mut controls = row![].spacing(2).align_y(Alignment::Center);
+        for target in [
+            OrchestratorMode::Auto,
+            OrchestratorMode::Squad,
+            OrchestratorMode::Advisor,
+            OrchestratorMode::Manual,
+        ] {
+            let chip = button(
+                text(target.display_name())
                     .size(12)
-                    .font(tokens.font_semibold()),
+                    .font(tokens.font_medium())
+                    .wrapping(Wrapping::None),
             )
-            .padding([7, 14])
-            .style(theme::primary_button)
-            .on_press_maybe(
-                (!orch.task_input.trim().is_empty()).then_some(Message::OrchestratorStart),
-            )
-            .into()
-        } else {
-            let enabled = can_run && !orch.task_input.trim().is_empty();
-            let label = if mode == OrchestratorMode::Manual {
-                from_english("Plan")
-            } else {
-                from_english("Plan & Run")
-            };
-            let btn = button(text(label).size(12).font(tokens.font_semibold()))
-                .padding([7, 14])
-                .style(theme::primary_button)
-                .on_press_maybe(enabled.then_some(Message::OrchestratorStart));
-            if can_run {
-                btn.into()
-            } else {
-                tooltip(
-                    btn,
-                    container(
-                        text(from_english("Install claude, codex or agy in PATH"))
-                            .size(11)
-                            .color(tokens.text_primary),
-                    )
-                    .padding([4, 8])
-                    .style(theme::tooltip_box),
-                    tooltip::Position::Bottom,
-                )
-                .into()
-            }
+            .padding([6, 9])
+            .style(theme::flow_preset_button(mode == target))
+            .on_press_maybe((!busy).then_some(Message::OrchestratorSetMode(target)));
+            controls = controls.push(chip);
+        }
+        let models = match mode {
+            OrchestratorMode::Advisor => Some(Message::OrchestratorOpenSettings),
+            OrchestratorMode::Manual => Some(Message::Flow(flow_stream::Msg::ToggleProfile)),
+            OrchestratorMode::Auto | OrchestratorMode::Squad => None,
         };
-
-        let row1 = row![
-            icons::icon(Icon::Agent, 16.0, tokens.accent),
-            input,
-            primary_action,
-        ]
-        .spacing(10)
-        .padding(Padding {
-            top: 4.0,
-            right: 10.0,
-            bottom: 4.0,
-            left: 16.0,
-        })
-        .align_y(Alignment::Center);
-
-        // Row 2: workflow preset chips + provider selector + right-aligned preset summary.
-        let preset_btn = |icon: Icon, label: &'static str, target: OrchestratorMode| {
-            let active = mode == target;
-            let icon_color = if active {
-                tokens.accent
-            } else {
-                tokens.text_secondary
-            };
-            button(
-                row![
-                    icons::icon(icon, 13.0, icon_color),
-                    text(label)
-                        .size(12)
-                        .font(tokens.font_medium())
-                        .wrapping(Wrapping::None),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 10])
-            .style(theme::flow_preset_button(active))
-            .on_press_maybe((!busy).then_some(Message::OrchestratorSetMode(target)))
-        };
-
-        let provider_btn: Element<'_, Message> = match &active_provider {
-            Some(p) => button(
-                row![
-                    icons::icon(icons::agent_icon(p.kind), 13.0, tokens.text_secondary),
-                    text(truncate_chars(&p.name, 24))
-                        .size(12)
-                        .font(tokens.font_regular())
-                        .color(tokens.text_secondary)
-                        .wrapping(Wrapping::None),
-                    icons::icon(Icon::ChevronDown, 11.0, tokens.text_muted),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 8])
-            .style(theme::chrome_ghost_button)
-            .on_press(Message::ToggleOrchestratorMenu)
-            .into(),
-            None => text(from_english("No agent CLI on PATH"))
-                .size(12)
-                .font(tokens.font_regular())
-                .color(tokens.text_muted)
-                .into(),
-        };
-
-        let mode_hint = match mode {
-            OrchestratorMode::Auto => {
-                from_english("Auto routes each step by tier in parallel").to_string()
-            }
-            OrchestratorMode::Advisor => {
-                let s = self.advisor_settings();
-                format!(
-                    "{} + {} · {} {}",
-                    crate::advisor_settings::entry_label(&s.executor),
-                    crate::advisor_settings::entry_label(&s.advisor),
-                    s.call_limit(),
-                    from_english("calls max"),
-                )
-            }
-            OrchestratorMode::Manual => {
-                from_english("Review plan and override models before running").to_string()
-            }
-            OrchestratorMode::Squad => {
-                from_english("Agents share the steps and review each other").to_string()
-            }
-        };
-
-        let presets = row![
-            preset_btn(
-                Icon::Zap,
-                from_english("Auto Parallel"),
-                OrchestratorMode::Auto
-            ),
-            preset_btn(
-                Icon::Star,
-                from_english("Claude Saver"),
-                OrchestratorMode::Advisor
-            ),
-            preset_btn(
-                Icon::Settings,
-                from_english("Manual"),
-                OrchestratorMode::Manual
-            ),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        let mut provider_row = row![provider_btn].spacing(6).align_y(Alignment::Center);
-        if mode == OrchestratorMode::Advisor {
-            provider_row = provider_row.push(
+        if let Some(open) = models {
+            controls = controls.push(
                 button(
                     text(from_english("Models"))
                         .size(12)
@@ -738,321 +564,215 @@ impl OrbitApp {
                         .color(tokens.accent)
                         .wrapping(Wrapping::None),
                 )
-                .padding([4, 7])
+                .padding([6, 8])
                 .style(theme::chrome_ghost_button)
-                .on_press(Message::OrchestratorOpenSettings),
+                .on_press_maybe((!busy).then_some(open)),
             );
         }
-
-        let row2: Element<'_, Message> = if fit.one_line_presets {
-            let hint: Element<'_, Message> = if fit.mode_hint {
-                container(
-                    text(truncate_chars(&mode_hint, 48))
-                        .size(12)
-                        .font(tokens.font_regular())
-                        .color(tokens.text_muted)
-                        .wrapping(Wrapping::None),
-                )
-                .width(Length::Fill)
-                .align_x(Alignment::End)
-                .clip(true)
-                .into()
-            } else {
-                horizontal_space().into()
-            };
-            row![
-                presets,
-                container(Space::new(1, 14)).style(theme::vertical_separator),
-                provider_row,
-                hint,
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            column![presets, provider_row].spacing(6).into()
-        };
-
-        let command_card = container(
-            column![
-                row1,
-                horizontal_rule(1).style(theme::hairline_rule),
-                container(row2).padding([7, 10]).width(Length::Fill),
-            ]
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .style(theme::flow_command_card);
-
-        let mut top_stack = column![
-            header,
-            container(command_card)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 24.0,
-                    bottom: 0.0,
-                    left: 24.0,
-                })
-                .width(Length::Fill),
-        ]
-        .spacing(0)
-        .width(Length::Fill);
-
-        // Optional inline strips below the command card (provider picker, queue, vaults, errors, manual profile).
-        let mut extras = column![].spacing(8).width(Length::Fill);
-        let mut has_extras = false;
-
-        if self.orchestrator_menu_open && !available.is_empty() {
-            has_extras = true;
-            let mut list = row![].spacing(6).align_y(Alignment::Center);
-            for p in &available {
-                let is_active = active_provider.as_ref().is_some_and(|a| a.id == p.id);
-                list = list.push(
-                    button(
-                        row![
-                            icons::icon(icons::agent_icon(p.kind), 13.0, tokens.text_primary),
-                            text(truncate_chars(&p.name, 24))
-                                .size(12)
-                                .font(tokens.font_medium())
-                                .wrapping(Wrapping::None)
-                                .color(if is_active {
-                                    tokens.accent
-                                } else {
-                                    tokens.text_secondary
-                                }),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([5, 10])
-                    .style(theme::flow_preset_button(is_active))
-                    .on_press(Message::OrchestratorProviderSelected(p.id.clone())),
-                );
-            }
-            extras = extras.push(list.wrap());
-        }
-
-        if !orch.queued.is_empty() {
-            has_extras = true;
-            let mut queue_col = column![text(from_english("Queued follow-ups"))
-                .size(11)
-                .font(tokens.font_medium())
-                .color(tokens.text_muted)]
-            .spacing(4);
-            for (idx, msg) in orch.queued.iter().enumerate() {
-                let preview = truncate_chars(&msg.text, 90);
-                queue_col = queue_col.push(
+        controls = controls
+            .push(Space::new(4, 0))
+            .push(container(Space::new(1, 16)).style(theme::vertical_separator))
+            .push(Space::new(4, 0));
+        controls = controls.push(match active {
+            Some(p) => Element::from(
+                button(
                     row![
-                        text(format!("{}. {preview}", idx + 1))
+                        icons::icon(icons::agent_icon(p.kind), 13.0, tokens.text_secondary),
+                        text(truncate_chars(&p.name, if fit.narrow { 18 } else { 24 }))
                             .size(12)
-                            .font(tokens.font_regular())
+                            .font(tokens.font_medium())
                             .color(tokens.text_secondary)
-                            .width(Length::Fill),
-                        button(text("×").size(12).color(tokens.text_muted))
-                            .padding([0, 6])
-                            .style(theme::bare_button)
-                            .on_press(Message::OrchestratorUnqueue(idx)),
+                            .wrapping(Wrapping::None),
+                        icons::icon(Icon::ChevronDown, 11.0, tokens.text_muted),
                     ]
-                    .spacing(6)
+                    .spacing(5)
                     .align_y(Alignment::Center),
-                );
-            }
-            extras = extras.push(queue_col);
-        }
-
-        let names = super::project_config_ui::linked_names(&self.vault_state);
-        if !names.is_empty() {
-            has_extras = true;
-            extras = extras.push(
-                row![
-                    icons::icon(Icon::Link, 11.0, tokens.text_muted),
-                    text(format!(
-                        "{}: {}",
-                        from_english("Reference"),
-                        names.join(", ")
-                    ))
-                    .size(12)
-                    .font(tokens.font_regular())
-                    .color(tokens.text_muted),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-            if self.config.claude_defaults.skip_permissions {
-                extras = extras.push(
-                    text(from_english(
-                        "Unrestricted runs can bypass read-only vault rules.",
-                    ))
-                    .size(11)
-                    .font(tokens.font_regular())
-                    .color(tokens.warning),
-                );
-            }
-        }
-
-        if !can_run {
-            has_extras = true;
-            extras = extras.push(
-                text(from_english(
-                    "No agent CLI found on PATH. Install claude, codex, or agy to start a Flow.",
-                ))
+                )
+                .padding([6, 8])
+                .style(theme::chrome_ghost_button)
+                .on_press(Message::ToggleOrchestratorMenu),
+            ),
+            None => text(from_english("No agent CLI on PATH"))
                 .size(12)
                 .font(tokens.font_regular())
-                .color(tokens.warning),
-            );
-        }
-
-        if let Phase::Error(err) = &orch.phase {
-            has_extras = true;
-            extras = extras.push(
-                text(format!("{}: {err}", from_english("Planning failed")))
-                    .size(12)
+                .color(tokens.text_muted)
+                .into(),
+        });
+        let hint: Element<'_, Message> = if fit.narrow {
+            horizontal_space().into()
+        } else {
+            container(
+                text(self.flow_mode_hint())
+                    .size(11)
                     .font(tokens.font_regular())
-                    .color(tokens.danger),
-            );
-        }
-
-        if mode == OrchestratorMode::Manual && matches!(orch.phase, Phase::Idle | Phase::Error(_)) {
-            has_extras = true;
-            extras = extras.push(self.view_orchestrator_profile());
-        }
-
-        if has_extras {
-            top_stack = top_stack.push(
-                container(extras)
-                    .padding(Padding {
-                        top: 10.0,
-                        right: 24.0,
-                        bottom: 0.0,
-                        left: 24.0,
-                    })
-                    .width(Length::Fill),
-            );
-        }
-
-        // 3. Center canvas (`.canvas`) + Timeline lanes (`.lanes`).
-        let graph = GraphCanvas::from_state(
-            orch,
-            tokens,
-            tokens.font_medium(),
-            crate::terminal::FONT_REGULAR,
-            now,
-            Message::OrchestratorSelect,
-            Message::OrchestratorGraphView,
-        );
-
-        let window_height = self.window_size.height;
-        let short = window_height < SHORT_WINDOW_HEIGHT;
-        let canvas_area: Element<'_, Message> = match graph {
-            Some(g) => {
-                let waterfall = g.waterfall();
-                let h_lanes = waterfall.is_some();
-                let mut col = column![iced::widget::Canvas::new(g)
-                    .width(Length::Fill)
-                    .height(Length::Fill)]
-                .width(Length::Fill)
-                .height(Length::Fill);
-
-                let mut lower = column![].width(Length::Fill);
-
-                if let Some(w) = waterfall {
-                    let h = w.visible_height();
-                    let ch = w.content_height();
-                    lower = lower
-                        .push(horizontal_rule(1).style(theme::hairline_rule))
-                        .push(
-                            container(
-                                column![
-                                    text(from_english("Timeline"))
-                                        .size(12)
-                                        .font(tokens.font_medium())
-                                        .color(tokens.text_muted),
-                                    scrollable(
-                                        iced::widget::Canvas::new(w)
-                                            .width(Length::Fill)
-                                            .height(Length::Fixed(ch)),
-                                    )
-                                    .height(Length::Fixed(h))
-                                    .direction(theme::thin_scroll())
-                                    .style(theme::subtle_scrollbar),
-                                ]
-                                .spacing(6),
-                            )
-                            .padding(Padding {
-                                top: 10.0,
-                                right: 24.0,
-                                bottom: 12.0,
-                                left: 24.0,
-                            })
-                            .width(Length::Fill),
-                        );
-                }
-
-                let branch_row = self.view_flow_convergence();
-                let has_branch_row = branch_row.is_some();
-                if let Some(branch_row) = branch_row {
-                    lower = lower
-                        .push(horizontal_rule(1).style(theme::hairline_rule))
-                        .push(branch_row);
-                }
-
-                if orch.summary.is_some() {
-                    lower = lower
-                        .push(horizontal_rule(1).style(theme::hairline_rule))
-                        .push(
-                            container(
-                                column![
-                                    text(from_english("Summary"))
-                                        .size(12)
-                                        .font(tokens.font_medium())
-                                        .color(tokens.text_muted),
-                                    text_editor(&orch.summary_content)
-                                        .on_action(Message::OrchestratorSummaryAction)
-                                        .font(crate::terminal::FONT_REGULAR)
-                                        .size(12)
-                                        .padding(10)
-                                        .height(Length::Fixed(140.0)),
-                                ]
-                                .spacing(6),
-                            )
-                            .padding([10, 24])
-                            .width(Length::Fill),
-                        );
-                }
-
-                // On a short window the graph keeps its room and the rest scrolls.
-                col = if short && (orch.summary.is_some() || h_lanes || has_branch_row) {
-                    let height = if window_height < 620.0 { 84.0 } else { 150.0 };
-                    col.push(
-                        scrollable(lower)
-                            .height(Length::Fixed(height))
-                            .direction(theme::thin_scroll())
-                            .style(theme::subtle_scrollbar),
-                    )
-                } else {
-                    col.push(lower)
-                };
-
-                col.into()
-            }
-            None => self.view_flow_overview(flow),
+                    .color(tokens.text_muted)
+                    .wrapping(Wrapping::None),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::End)
+            .clip(true)
+            .into()
         };
+        let controls = row![controls, hint, self.view_flow_send(can_run)]
+            .spacing(10)
+            .align_y(Alignment::Center);
 
-        column![
-            top_stack,
-            Space::new(0, 14),
-            horizontal_rule(1).style(theme::hairline_rule),
-            container(canvas_area)
-                .width(Length::Fill)
-                .height(Length::Fill),
-        ]
+        let field = container(column![
+            input,
+            container(controls)
+                .padding(Padding {
+                    top: 2.0,
+                    right: 8.0,
+                    bottom: 8.0,
+                    left: 8.0,
+                })
+                .width(Length::Fill),
+        ])
         .width(Length::Fill)
-        .height(Length::Fill)
+        .style(theme::flow_composer);
+
+        let mut content = column![].spacing(6).width(Length::Fill);
+        for note in self.flow_notes(can_run) {
+            content = content.push(note);
+        }
+        // A short window keeps its height for the conversation.
+        let gap = if self.window_size.height < 620.0 {
+            6.0
+        } else {
+            12.0
+        };
+        container(
+            container(content.push(field))
+                .max_width(COLUMN_WIDTH)
+                .width(Length::Fill),
+        )
+        .padding([gap, fit.side])
+        .center_x(Length::Fill)
         .into()
     }
 
+    fn flow_mode_hint(&self) -> String {
+        match self.config.orchestrator_mode {
+            OrchestratorMode::Auto => {
+                from_english("Routes each step by tier, in parallel").to_string()
+            }
+            OrchestratorMode::Advisor => {
+                let s = self.advisor_settings();
+                format!(
+                    "{} + {}",
+                    crate::advisor_settings::entry_label(&s.executor),
+                    crate::advisor_settings::entry_label(&s.advisor),
+                )
+            }
+            OrchestratorMode::Manual => from_english("Review the plan before it runs").to_string(),
+            OrchestratorMode::Squad => {
+                from_english("Agents share the steps and review each other").to_string()
+            }
+        }
+    }
+
+    /// The buttons that start, queue, stop or approve.
+    fn view_flow_send(&self, can_run: bool) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let orch = &self.orchestrator;
+        let written = !orch.task_input.trim().is_empty();
+        let named = |name: &'static str| {
+            text(name)
+                .size(12)
+                .font(tokens.font_semibold())
+                .wrapping(Wrapping::None)
+        };
+        if orch.phase == Phase::Review {
+            return row![
+                button(named(from_english("Discard")))
+                    .padding([7, 12])
+                    .style(theme::secondary_button)
+                    .on_press(Message::OrchestratorStop),
+                button(named(from_english("Run")))
+                    .padding([7, 14])
+                    .style(theme::primary_button)
+                    .on_press(Message::OrchestratorConfirm),
+            ]
+            .spacing(6)
+            .into();
+        }
+        if orch.is_active() {
+            let stop = icons::icon(Icon::Interrupt, 12.0, tokens.text_primary);
+            if !written {
+                return button(
+                    row![stop, named(from_english("Stop"))]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                )
+                .padding([7, 12])
+                .style(theme::secondary_button)
+                .on_press(Message::OrchestratorStop)
+                .into();
+            }
+            let stop = button(container(stop).padding([1, 0]))
+                .padding([7, 9])
+                .style(theme::secondary_button)
+                .on_press(Message::OrchestratorStop);
+            return row![
+                hinted(stop, from_english("Stop"), tokens),
+                button(named(from_english("Queue")))
+                    .padding([7, 14])
+                    .style(theme::primary_button)
+                    .on_press(Message::OrchestratorStart),
+            ]
+            .spacing(6)
+            .into();
+        }
+        let name = if self.config.orchestrator_mode == OrchestratorMode::Manual {
+            from_english("Plan")
+        } else {
+            from_english("Plan & Run")
+        };
+        button(named(name))
+            .padding([7, 14])
+            .style(theme::primary_button)
+            .on_press_maybe((can_run && written).then_some(Message::OrchestratorStart))
+            .into()
+    }
+
+    /// What the next run should know, above the field.
+    fn flow_notes(&self, can_run: bool) -> Vec<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        let note = |content: String, ink: Color| {
+            text(content)
+                .size(11)
+                .font(tokens.font_regular())
+                .color(ink)
+        };
+        let mut notes: Vec<Element<'_, Message>> = Vec::new();
+        let names = super::project_config_ui::linked_names(&self.vault_state);
+        if !names.is_empty() {
+            let linked = format!("{}: {}", from_english("Reference"), names.join(", "));
+            notes.push(
+                row![
+                    icons::icon(Icon::Link, 11.0, tokens.text_muted),
+                    note(linked, tokens.text_muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into(),
+            );
+            if self.config.claude_defaults.skip_permissions {
+                let risk = from_english("Unrestricted runs can bypass read-only vault rules.");
+                notes.push(note(risk.to_string(), tokens.warning).into());
+            }
+        }
+        if !can_run {
+            let missing = from_english(
+                "No agent CLI found on PATH. Install claude, codex, or agy to start a Flow.",
+            );
+            notes.push(note(missing.to_string(), tokens.warning).into());
+        }
+        notes
+    }
+
     /// Whether the work of the run is in the branch it started from, and the way to send it.
-    fn view_flow_convergence(&self) -> Option<Element<'_, Message>> {
+    pub(super) fn view_flow_convergence(&self) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
         let orch = &self.orchestrator;
         let retry = matches!(
@@ -1091,249 +811,7 @@ impl OrbitApp {
                     .on_press(Message::OrchestratorConverge),
             );
         }
-        Some(
-            container(content)
-                .padding([10, 24])
-                .width(Length::Fill)
-                .into(),
-        )
-    }
-
-    fn flow_header_status(
-        &self,
-        flow: &FlowView,
-        current_run: Option<&FlowRunSummary>,
-        active_provider: Option<&orbit_core::OrchestratorProvider>,
-        can_run: bool,
-        now: Instant,
-    ) -> (Color, String) {
-        let tokens = self.active_tokens;
-        let orch = &self.orchestrator;
-        let waiting = flow.attention.len();
-
-        match &orch.phase {
-            Phase::Planning if orch.advisor_reviewing_plan() => (
-                tokens.accent,
-                from_english("Advisor reviewing plan...").to_string(),
-            ),
-            Phase::Planning => (
-                tokens.accent,
-                format!(
-                    "{} {}",
-                    from_english("Planning with"),
-                    orch.cfg
-                        .as_ref()
-                        .map_or(from_english("the agent"), |c| c.provider_name.as_str())
-                ),
-            ),
-            Phase::Review => (
-                tokens.warning,
-                format!(
-                    "{} · {} {}",
-                    from_english("Review plan"),
-                    orch.runs.len(),
-                    if orch.runs.len() == 1 {
-                        from_english("step")
-                    } else {
-                        from_english("steps")
-                    }
-                ),
-            ),
-            Phase::Error(_) => (tokens.danger, from_english("Planning failed").to_string()),
-            Phase::Idle => {
-                if waiting > 0 {
-                    (
-                        tokens.warning,
-                        format!("{waiting} {}", from_english("waiting for you")),
-                    )
-                } else if !flow.agents.is_empty() {
-                    let running = flow
-                        .agents
-                        .iter()
-                        .filter(|a| a.status == RemoteAgentStatus::Running)
-                        .count();
-                    let label = if running > 0 {
-                        format!(
-                            "{running} {} · {} {}",
-                            from_english("running"),
-                            flow.agents.len(),
-                            from_english("open")
-                        )
-                    } else {
-                        format!("{} {}", flow.agents.len(), from_english("open agents"))
-                    };
-                    (
-                        if running > 0 {
-                            tokens.accent
-                        } else {
-                            tokens.fg4
-                        },
-                        label,
-                    )
-                } else if let Some(p) = active_provider {
-                    (
-                        tokens.fg4,
-                        format!("{} {}", from_english("Ready with"), p.name),
-                    )
-                } else if can_run {
-                    (tokens.fg4, from_english("Simulation mode").to_string())
-                } else {
-                    (
-                        tokens.fg4,
-                        from_english("Install an agent CLI to start").to_string(),
-                    )
-                }
-            }
-            phase => {
-                let (done, total) = orch.progress();
-                let color = if waiting > 0 {
-                    tokens.warning
-                } else {
-                    match phase {
-                        Phase::Running => tokens.accent,
-                        Phase::Stopped => tokens.warning,
-                        _ if orch.runs.iter().all(|r| r.state == SubtaskState::Done) => {
-                            tokens.success
-                        }
-                        _ => tokens.danger,
-                    }
-                };
-                let mut parts = vec![format!(
-                    "{done} {} {total} {}",
-                    from_english("of"),
-                    from_english("steps")
-                )];
-                let cost = current_run.map_or(0, |r| r.cost_micros);
-                if cost > 0 {
-                    parts.push(format_cost_micros(cost));
-                }
-                if let Some(d) = orch.elapsed(now) {
-                    parts.push(orbit_core::format_duration(d));
-                }
-                if waiting > 0 {
-                    parts.push(format!("{waiting} {}", from_english("waiting for you")));
-                }
-                (color, parts.join(" · "))
-            }
-        }
-    }
-
-    /// Overview rendered on the dot-grid canvas when no run graph is currently open: shows open
-    /// agents and recent runs from the unified [`FlowView`], or a clean fresh-install guidance card.
-    fn view_flow_overview(&self, flow: &FlowView) -> Element<'_, Message> {
-        let tokens = self.active_tokens;
-        let orch = &self.orchestrator;
-        let grid = iced::widget::Canvas::new(DotGridCanvas {
-            dot_color: tokens.line2,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        let foreground: Element<'_, Message> = if orch.phase == Phase::Planning {
-            container(
-                column![
-                    container(Space::new(8, 8)).style(theme::status_dot(tokens.accent, 8.0)),
-                    text(from_english("Breaking the task into steps..."))
-                        .size(13)
-                        .font(tokens.font_medium())
-                        .color(tokens.text_secondary),
-                ]
-                .spacing(10)
-                .align_x(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into()
-        } else if flow.agents.is_empty() && flow.runs.is_empty() {
-            let action =
-                |icon: Icon, label: &'static str, message: Message| -> Element<'_, Message> {
-                    button(
-                        row![
-                            icons::icon(icon, 13.0, tokens.text_primary),
-                            text(from_english(label))
-                                .size(12)
-                                .font(tokens.font_medium()),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([7, 12])
-                    .style(theme::secondary_button)
-                    .on_press(message)
-                    .into()
-                };
-            container(crate::ui::empty_state(
-                Icon::Flow,
-                from_english("Ready to orchestrate"),
-                from_english(
-                    "Describe a task above to plan steps in parallel, or jump straight into a terminal or agent session.",
-                ),
-                vec![
-                    action(Icon::Terminal, "New terminal", Message::NewTab),
-                    action(Icon::Agent, "Open agent", Message::OpenAgentPicker),
-                ],
-                tokens,
-            ))
-            .center(Length::Fill)
-            .into()
-        } else {
-            let mut content = column![].spacing(18).padding(24).width(Length::Fill);
-
-            if !flow.agents.is_empty() {
-                let mut cards = column![].spacing(8).width(Length::Fill);
-                for chunk in flow.agents.chunks(2) {
-                    let mut pair = row![].spacing(10).width(Length::Fill);
-                    for agent in chunk {
-                        pair = pair.push(self.view_flow_agent_card(agent));
-                    }
-                    if chunk.len() == 1 {
-                        pair = pair.push(Space::new(Length::Fill, 0));
-                    }
-                    cards = cards.push(pair);
-                }
-                content = content.push(
-                    column![
-                        text(from_english("Open agents"))
-                            .size(12)
-                            .font(tokens.font_medium())
-                            .color(tokens.text_muted),
-                        cards,
-                    ]
-                    .spacing(8),
-                );
-            }
-
-            if !flow.runs.is_empty() {
-                let mut runs_col = column![].spacing(8).width(Length::Fill);
-                for run in flow.runs.iter().take(6) {
-                    runs_col = runs_col.push(self.view_flow_run_card(run));
-                }
-                content = content.push(
-                    column![
-                        text(from_english("Recent runs"))
-                            .size(12)
-                            .font(tokens.font_medium())
-                            .color(tokens.text_muted),
-                        runs_col,
-                    ]
-                    .spacing(8),
-                );
-            }
-
-            scrollable(content)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .direction(theme::thin_scroll())
-                .style(theme::subtle_scrollbar)
-                .into()
-        };
-
-        stack![grid, foreground]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        Some(content.into())
     }
 
     fn view_flow_agent_card(&self, agent: &FlowAgentSummary) -> Element<'_, Message> {
@@ -1395,213 +873,310 @@ impl OrbitApp {
             .into()
     }
 
-    fn view_flow_run_card(&self, run: &FlowRunSummary) -> Element<'_, Message> {
-        let tokens = self.active_tokens;
-        let dot = run_status_dot(run.status, tokens);
-        let kind = AgentKind::from_id(&run.provider);
-        let mut meta = vec![
-            run_status_label(run.status).to_string(),
-            format!(
-                "{}/{} {}",
-                run.nodes_done,
-                run.nodes_total,
-                from_english("steps")
-            ),
-        ];
-        if run.cost_micros > 0 {
-            meta.push(format_cost_micros(run.cost_micros));
-        }
+    // -------------------------------------------------------------------------
+    // Inspector: Step | Economy | Cache | Context | Spend
+    // -------------------------------------------------------------------------
 
-        let body = row![
-            brand_badge(kind, tokens),
-            column![
-                text(truncate_chars(&run.task, 56))
-                    .size(13)
-                    .font(tokens.font_semibold())
-                    .color(tokens.text_primary)
-                    .wrapping(Wrapping::None),
-                text(meta.join(" · "))
-                    .size(12)
-                    .font(crate::terminal::FONT_REGULAR)
-                    .color(tokens.text_muted)
-                    .wrapping(Wrapping::None),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            container(Space::new(7, 7)).style(theme::status_dot(dot, 7.0)),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-        let can_open = !self.orchestrator.is_active() && run.nodes_total > 0;
-        button(body)
-            .padding([10, 12])
-            .width(Length::Fill)
-            .style(theme::flow_overview_card(false))
-            .on_press_maybe(can_open.then(|| Message::OrchestratorOpenRun(run.id.clone())))
-            .into()
+    /// The run and the past record the inspector talks about.
+    fn inspected_run(&self) -> (&OrchestratorState, Option<&OrchestratorRunRecord>) {
+        let past = self.flow_stream.past_step().and_then(|(id, state)| {
+            let rec = self.orchestrator.history.iter().find(|r| r.id == id)?;
+            Some((state, Some(rec)))
+        });
+        past.unwrap_or((&self.orchestrator, None))
     }
-
-    // -------------------------------------------------------------------------
-    // Right Inspector (316px): Economy | Step
-    // -------------------------------------------------------------------------
 
     fn view_flow_inspector(
         &self,
         flow: &FlowView,
-        now_utc: DateTime<Utc>,
-        now_inst: Instant,
+        width: f32,
+        now: Instant,
     ) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let tab = self.orchestrator.inspector_tab;
-
-        let seg = |label: &'static str, target: FlowInspectorTab| {
+        let segment = |label: &'static str, target: FlowInspectorTab| {
             let active = tab == target;
             button(
-                container(text(label).size(12).font(if active {
-                    tokens.font_medium()
-                } else {
-                    tokens.font_regular()
-                }))
-                .width(Length::Fill)
-                .center_x(Length::Fill),
+                text(label)
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .wrapping(Wrapping::None),
             )
-            .width(Length::Fill)
-            .padding([6, 10])
+            .padding([5, 6])
             .style(theme::settings_segment_button(active))
             .on_press(Message::FlowInspectorTab(target))
         };
-
-        let switcher = container(
-            container(
-                row![
-                    seg(from_english("Economy"), FlowInspectorTab::Economy),
-                    seg(from_english("Step"), FlowInspectorTab::Step),
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-            )
-            .padding(2)
-            .width(Length::Fill)
-            .style(theme::settings_segment_track),
+        let tabs = container(row![
+            segment(from_english("Step"), FlowInspectorTab::Step),
+            segment(from_english("Economy"), FlowInspectorTab::Economy),
+            segment(from_english("Cache"), FlowInspectorTab::Cache),
+            segment(from_english("Context"), FlowInspectorTab::Context),
+            segment(from_english("Spend"), FlowInspectorTab::Spend),
+        ])
+        .padding(2)
+        .style(theme::settings_segment_track);
+        let close = button(icons::icon(Icon::Close, 12.0, tokens.text_secondary))
+            .padding(7)
+            .style(theme::chrome_ghost_button)
+            .on_press(Message::Flow(flow_stream::Msg::ToggleInspector));
+        let header = container(
+            row![
+                container(tabs).width(Length::Fill).clip(true),
+                hinted(close, from_english("Close inspector"), tokens),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
         )
-        .padding(Padding {
-            top: 14.0,
-            right: 16.0,
-            bottom: 4.0,
-            left: 16.0,
-        })
+        .padding([7, 10])
         .width(Length::Fill);
 
-        let body: Element<'_, Message> = match tab {
-            FlowInspectorTab::Economy => self.view_flow_economy_inspector(flow, now_utc),
-            FlowInspectorTab::Step => self.view_flow_step_inspector(flow, now_inst),
-        };
-
-        container(
-            column![
-                switcher,
-                scrollable(body)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .direction(theme::thin_scroll())
-                    .style(theme::subtle_scrollbar),
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-    }
-
-    fn view_flow_economy_inspector<'a>(
-        &'a self,
-        flow: &FlowView,
-        now_utc: DateTime<Utc>,
-    ) -> Element<'a, Message> {
-        let tokens = self.active_tokens;
+        let now_utc = Utc::now();
         let now_ms = now_unix_ms(now_utc);
-        let mut sections = column![].width(Length::Fill);
-
-        let section = |content: Element<'a, Message>| {
-            container(content).padding([14, 16]).width(Length::Fill)
+        let mut body = column![].width(Length::Fill);
+        // Who waits for the person comes first, whatever is on screen. The step tab shows the
+        // one of its own step.
+        let shown_in_step = |item: &FlowAttentionItem| {
+            tab == FlowInspectorTab::Step
+                && self.flow_stream.past_step().is_none()
+                && item.node_id.is_some()
+                && item.node_id == self.orchestrator.selected
         };
-
-        // 1. Needs you (from unified `FlowView.attention`).
-        if !flow.attention.is_empty() {
-            let mut ask_col = column![text(from_english("Needs you"))
+        let mut waiting = flow
+            .attention
+            .iter()
+            .filter(|item| !shown_in_step(item))
+            .take(4)
+            .peekable();
+        if waiting.peek().is_some() {
+            let mut asks = column![text(from_english("Needs you"))
                 .size(12)
                 .font(tokens.font_medium())
                 .color(tokens.text_muted)]
             .spacing(8);
-            for item in flow.attention.iter().take(4) {
-                ask_col = ask_col.push(self.view_flow_attention_card(item));
+            for item in waiting {
+                asks = asks.push(self.view_flow_attention_card(item));
             }
-            sections = sections
-                .push(section(ask_col.into()))
+            body = body
+                .push(section(asks.into()))
                 .push(horizontal_rule(1).style(theme::hairline_rule));
         }
-
-        // 2. Claude Prompt Cache (live countdown from `SessionMetrics.cache_expires_at_ms`).
-        sections = sections
-            .push(section(self.view_flow_cache_section(flow, now_ms)))
-            .push(horizontal_rule(1).style(theme::hairline_rule));
-
-        // 3. Context Health (radar + Compact / Continue clean actions).
-        sections = sections
-            .push(section(self.view_flow_context_section(flow)))
-            .push(horizontal_rule(1).style(theme::hairline_rule));
-
-        // 4. Spend & Usage (real UsageHistory + FlowRunSummary cost + Advisor/agent breakdown).
-        sections = sections.push(section(self.view_flow_spend_section(flow, now_utc)));
-
-        // 5. Queued prompts (from `FlowView.queue`, if any).
-        if !flow.queue.is_empty() {
-            let mut q_col = column![row![
-                text(from_english("Prompt queue"))
-                    .size(12)
-                    .font(tokens.font_medium())
-                    .color(tokens.text_muted),
-                horizontal_space(),
-                button(
-                    text(from_english("Open"))
-                        .size(11)
-                        .font(tokens.font_medium())
-                        .color(tokens.accent),
-                )
-                .padding([2, 6])
-                .style(theme::chrome_ghost_button)
-                .on_press(Message::QueueOpen),
-            ]
-            .align_y(Alignment::Center)]
-            .spacing(6);
-            for item in flow.queue.iter().take(4) {
-                let dot = match item.state {
-                    FlowQueueState::Running => tokens.accent,
-                    FlowQueueState::Waiting => tokens.fg4,
-                    FlowQueueState::Stopped => tokens.warning,
-                    FlowQueueState::Unknown => tokens.fg4,
-                };
-                q_col = q_col.push(
-                    row![
-                        container(Space::new(6, 6)).style(theme::status_dot(dot, 6.0)),
-                        text(truncate_chars(&item.text, 34))
-                            .size(12)
-                            .font(tokens.font_regular())
-                            .color(tokens.text_secondary)
-                            .wrapping(Wrapping::None),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                );
+        body = match tab {
+            FlowInspectorTab::Step => body.push(self.view_flow_step_inspector(flow, now)),
+            FlowInspectorTab::Economy => {
+                body = body.push(section(self.view_flow_economy()));
+                match self.view_flow_prompt_queue(flow) {
+                    Some(queue) => body
+                        .push(horizontal_rule(1).style(theme::hairline_rule))
+                        .push(section(queue)),
+                    None => body,
+                }
             }
-            sections = sections
-                .push(horizontal_rule(1).style(theme::hairline_rule))
-                .push(section(q_col.into()));
-        }
+            FlowInspectorTab::Cache => {
+                body.push(section(self.view_flow_cache_section(flow, now_ms)))
+            }
+            FlowInspectorTab::Context => {
+                body = body.push(section(self.view_flow_context_section(flow)));
+                match self.view_flow_open_agents(flow) {
+                    Some(agents) => body
+                        .push(horizontal_rule(1).style(theme::hairline_rule))
+                        .push(section(agents)),
+                    None => body,
+                }
+            }
+            FlowInspectorTab::Spend => {
+                body.push(section(self.view_flow_spend_section(flow, now_utc)))
+            }
+        };
 
-        sections.into()
+        column![
+            header,
+            horizontal_rule(1).style(theme::hairline_rule),
+            scrollable(body)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .direction(theme::thin_scroll())
+                .style(theme::subtle_scrollbar),
+        ]
+        .width(Length::Fixed(width))
+        .height(Length::Fill)
+        .into()
+    }
+
+    /// Cost of the run in the inspector, by step. Only what the agents reported.
+    fn view_flow_economy(&self) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        let (orch, past) = self.inspected_run();
+        let mut col = column![].spacing(8);
+        let title = if let Some(rec) = past {
+            col = col.push(self.view_past_tag(rec));
+            from_english("Past run")
+        } else {
+            from_english("This run")
+        };
+        col = col.push(
+            text(title)
+                .size(12)
+                .font(tokens.font_medium())
+                .color(tokens.text_muted),
+        );
+        let Some(rec) = past.cloned().or_else(|| orch.to_record()) else {
+            return col
+                .push(
+                    text(from_english(
+                        "The cost of a run shows up once it has a plan.",
+                    ))
+                    .size(12)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_muted),
+                )
+                .into();
+        };
+        let total = rec.cost_micros();
+        if total == 0 {
+            return col
+                .push(
+                    text(from_english("The agents of this run reported no cost."))
+                        .size(12)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_muted),
+                )
+                .into();
+        }
+        col = col.push(
+            text(format_cost_micros(total))
+                .size(22)
+                .font(tokens.font_semibold())
+                .color(tokens.text_primary),
+        );
+        let line = |name: String, cost: String| {
+            row![
+                text(name)
+                    .size(12)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_secondary)
+                    .width(Length::Fill),
+                text(cost)
+                    .size(12)
+                    .font(tokens.font_regular())
+                    .color(tokens.text_primary),
+            ]
+            .spacing(8)
+        };
+        let mut steps = 0;
+        for step in &rec.subtasks {
+            let cost = step.usage.and_then(|u| u.cost_usd).map(usd_to_micros);
+            if let Some(cost) = cost.filter(|c| *c > 0) {
+                steps += cost;
+                let model = crate::orchestrator_ui::short_model(&step.model);
+                col = col.push(line(
+                    format!("{} · {model}", step.title),
+                    format_cost_micros(cost),
+                ));
+            }
+        }
+        // Advisor role comparison when the run uses Advisor mode.
+        if orch.is_advisor() {
+            let advisor = orch.usage_for(Role::Advisor).cost_usd.map(usd_to_micros);
+            if let Some(cost) = advisor.filter(|c| *c > 0) {
+                steps += cost;
+                let name = from_english("Advisor").to_string();
+                col = col.push(line(name, format_cost_micros(cost)));
+            }
+            let (used, limit) = orch.advisor_budget();
+            col = col.push(line(
+                from_english("Advisor calls").to_string(),
+                format!("{used} {} {limit}", from_english("of")),
+            ));
+        }
+        if total > steps {
+            let name = from_english("Planning and wrap-up").to_string();
+            col = col.push(line(name, format_cost_micros(total - steps)));
+        }
+        col.push(self.estimate_note()).into()
+    }
+
+    fn estimate_note(&self) -> Element<'_, Message> {
+        text(from_english(
+            "Estimated from API pricing, not your invoice.",
+        ))
+        .size(11)
+        .font(self.active_tokens.font_regular())
+        .color(self.active_tokens.text_muted)
+        .into()
+    }
+
+    /// Prompts that wait in the queue of the agents, if any.
+    fn view_flow_prompt_queue(&self, flow: &FlowView) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        if flow.queue.is_empty() {
+            return None;
+        }
+        let mut q_col = column![row![
+            text(from_english("Prompt queue"))
+                .size(12)
+                .font(tokens.font_medium())
+                .color(tokens.text_muted),
+            horizontal_space(),
+            button(
+                text(from_english("Open"))
+                    .size(11)
+                    .font(tokens.font_medium())
+                    .color(tokens.accent),
+            )
+            .padding([2, 6])
+            .style(theme::chrome_ghost_button)
+            .on_press(Message::QueueOpen),
+        ]
+        .align_y(Alignment::Center)]
+        .spacing(6);
+        for item in flow.queue.iter().take(4) {
+            let dot = match item.state {
+                FlowQueueState::Running => tokens.accent,
+                FlowQueueState::Waiting => tokens.fg4,
+                FlowQueueState::Stopped => tokens.warning,
+                FlowQueueState::Unknown => tokens.fg4,
+            };
+            q_col = q_col.push(
+                row![
+                    container(Space::new(6, 6)).style(theme::status_dot(dot, 6.0)),
+                    text(truncate_chars(&item.text, 34))
+                        .size(12)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_secondary)
+                        .wrapping(Wrapping::None),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        Some(q_col.into())
+    }
+
+    /// Agents open in the tabs. A click goes to one.
+    fn view_flow_open_agents(&self, flow: &FlowView) -> Option<Element<'_, Message>> {
+        let tokens = self.active_tokens;
+        if flow.agents.is_empty() {
+            return None;
+        }
+        let mut cards = column![text(from_english("Open agents"))
+            .size(12)
+            .font(tokens.font_medium())
+            .color(tokens.text_muted)]
+        .spacing(8);
+        for agent in &flow.agents {
+            cards = cards.push(self.view_flow_agent_card(agent));
+        }
+        Some(cards.into())
+    }
+
+    /// Says that what is on screen belongs to a run that ended.
+    fn view_past_tag(&self, rec: &OrchestratorRunRecord) -> Element<'_, Message> {
+        let name = from_english("Past run");
+        let label = match flow_stream::started_label(rec) {
+            Some(at) => format!("{name} · {at}"),
+            None => name.to_string(),
+        };
+        flow_stream::tag(Icon::History, label, self.active_tokens)
     }
 
     fn view_flow_attention_card(&self, item: &FlowAttentionItem) -> Element<'_, Message> {
@@ -2072,44 +1647,7 @@ impl OrbitApp {
             );
         }
 
-        // Advisor role comparison when the current run uses Advisor mode.
-        if orch.is_advisor() {
-            let (used, limit) = orch.advisor_budget();
-            col = col.push(
-                text(format!(
-                    "{}: {used} {} {limit}",
-                    from_english("Advisor calls"),
-                    from_english("of")
-                ))
-                .size(12)
-                .font(tokens.font_regular())
-                .color(tokens.text_secondary),
-            );
-            let exec_usd = orch.usage_for(Role::Executor).cost_usd.unwrap_or(0.0);
-            let adv_usd = orch.usage_for(Role::Advisor).cost_usd.unwrap_or(0.0);
-            let peak = exec_usd.max(adv_usd).max(0.0001);
-            for (label, usd, color) in [
-                (from_english("Executor"), exec_usd, tokens.accent),
-                (from_english("Advisor"), adv_usd, tokens.fg4),
-            ] {
-                col = col.push(
-                    row![
-                        text(label)
-                            .size(12)
-                            .font(tokens.font_regular())
-                            .color(tokens.text_secondary)
-                            .width(Length::Fixed(78.0)),
-                        progress_bar((usd / peak) as f32, color),
-                        text(format!("${usd:.2}"))
-                            .size(12)
-                            .font(crate::terminal::FONT_REGULAR)
-                            .color(tokens.text_secondary),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                );
-            }
-        } else {
+        {
             // Show per-agent cost bars for open agents that report cost.
             let mut priced: Vec<(&str, u64)> = flow
                 .agents
@@ -2143,28 +1681,59 @@ impl OrbitApp {
             }
         }
 
-        col = col.push(
-            text(from_english(
-                "Estimated from API pricing, not your invoice.",
-            ))
-            .size(12)
-            .font(tokens.font_regular())
-            .color(tokens.text_muted),
-        );
+        // Only the runs whose agents reported a cost.
+        let priced: Vec<&OrchestratorRunRecord> = orch
+            .history
+            .iter()
+            .filter(|rec| rec.cost_micros() > 0)
+            .collect();
+        if !priced.is_empty() {
+            col = col.push(
+                text(from_english("By run"))
+                    .size(12)
+                    .font(tokens.font_medium())
+                    .color(tokens.text_muted),
+            );
+        }
+        for rec in priced.into_iter().take(12) {
+            let when = flow_stream::started_label(rec).unwrap_or_default();
+            col = col.push(
+                row![
+                    column![
+                        text(truncate_chars(rec.task.lines().next().unwrap_or(""), 34))
+                            .size(12)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_secondary)
+                            .wrapping(Wrapping::None),
+                        text(when)
+                            .size(11)
+                            .font(tokens.font_regular())
+                            .color(tokens.text_muted),
+                    ]
+                    .width(Length::Fill)
+                    .clip(true),
+                    text(format_cost_micros(rec.cost_micros()))
+                        .size(12)
+                        .font(tokens.font_regular())
+                        .color(tokens.text_primary),
+                ]
+                .spacing(8),
+            );
+        }
 
-        col.into()
+        col.push(self.estimate_note()).into()
     }
 
     fn view_flow_step_inspector(&self, flow: &FlowView, now: Instant) -> Element<'_, Message> {
         let tokens = self.active_tokens;
-        let orch = &self.orchestrator;
+        let (orch, past) = self.inspected_run();
 
         if let Some(id) = orch
             .selected
             .as_deref()
             .filter(|id| orch.advisor_call(id).is_some())
         {
-            return self.view_flow_advisor_step(id, now);
+            return self.view_flow_advisor_step(id, orch, past, now);
         }
 
         let (Some(run), Some(sub)) = (orch.selected_run(), orch.selected_subtask()) else {
@@ -2175,7 +1744,7 @@ impl OrbitApp {
                         .font(tokens.font_medium())
                         .color(tokens.text_secondary),
                     text(from_english(
-                        "Click any node on the Flow graph to inspect its model, worktree, diff, and latest output.",
+                        "Click a step of any run to see its model, worktree, diff and latest output.",
                     ))
                     .size(12)
                     .font(tokens.font_regular())
@@ -2239,13 +1808,19 @@ impl OrbitApp {
         .padding([14, 16])
         .width(Length::Fill);
 
-        let mut sections =
-            column![header, horizontal_rule(1).style(theme::hairline_rule)].width(Length::Fill);
+        let mut sections = column![].width(Length::Fill);
+        if let Some(rec) = past {
+            sections = sections.push(past_line(self.view_past_tag(rec)));
+        }
+        sections = sections
+            .push(header)
+            .push(horizontal_rule(1).style(theme::hairline_rule));
 
         // Attention callout if this node is blocked in `FlowView.attention`.
         if let Some(att) = flow
             .attention
             .iter()
+            .filter(|_| past.is_none())
             .find(|a| a.node_id.as_deref() == Some(sub.id.as_str()))
         {
             sections = sections
@@ -2421,7 +1996,7 @@ impl OrbitApp {
             }
         }
 
-        if orch.is_advisor() {
+        if !orch.usage_of(&sub.id).is_empty() {
             details = details.push(kv(
                 from_english("Usage"),
                 usage_label(orch.usage_of(&sub.id)),
@@ -2498,6 +2073,12 @@ impl OrbitApp {
                 .push(horizontal_rule(1).style(theme::hairline_rule));
         }
 
+        if let Some(patch) = self.view_step_changes(orch, &sub.id) {
+            sections = sections
+                .push(container(patch).padding([14, 16]).width(Length::Fill))
+                .push(horizontal_rule(1).style(theme::hairline_rule));
+        }
+
         // Latest output section.
         let tail = orbit_core::tail_lines(&run.output_tail, 16);
         sections = sections
@@ -2528,6 +2109,10 @@ impl OrbitApp {
                 .width(Length::Fill),
             )
             .push(horizontal_rule(1).style(theme::hairline_rule));
+
+        if let Some(rec) = past {
+            return sections.push(self.view_run_again(rec)).into();
+        }
 
         // Footer actions (step stop/rerun + run-level stop/rerun/confirm).
         let mut actions_col = column![].spacing(8);
@@ -2580,9 +2165,130 @@ impl OrbitApp {
         sections.into()
     }
 
-    fn view_flow_advisor_step(&self, id: &str, now: Instant) -> Element<'_, Message> {
+    /// Files of a step and its patch, read from the repository while its commit is there.
+    fn view_step_changes(
+        &self,
+        orch: &OrchestratorState,
+        node: &str,
+    ) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
-        let orch = &self.orchestrator;
+        let run = orch.runs.iter().find(|r| r.id == node)?;
+        let outcome = run.outcome.as_ref()?;
+        if outcome.files.is_empty() {
+            return None;
+        }
+        let heading = |name: &'static str| {
+            text(name)
+                .size(12)
+                .font(tokens.font_medium())
+                .color(tokens.text_muted)
+        };
+        let muted = |content: String| {
+            text(content)
+                .size(11)
+                .font(tokens.font_regular())
+                .color(tokens.text_muted)
+        };
+        let mut col = column![heading(from_english("Files"))].spacing(6);
+        for file in outcome.files.iter().take(20) {
+            col = col.push(
+                row![
+                    text(file.path.clone())
+                        .size(11)
+                        .font(crate::terminal::FONT_REGULAR)
+                        .color(tokens.text_secondary)
+                        .wrapping(Wrapping::Glyph)
+                        .width(Length::Fill),
+                    flow_stream::line_counts(file.additions, file.deletions, tokens),
+                ]
+                .spacing(8),
+            );
+        }
+        if outcome.files.len() > 20 {
+            col = col.push(muted(orbit_core::i18n::fill(
+                from_english("{n} more files"),
+                &[("n", &(outcome.files.len() - 20))],
+            )));
+        }
+        let run_id = orch.current_run_id().unwrap_or(orch.run_id());
+        match self.flow_stream.diff_of(run_id, node) {
+            None => {}
+            Some(None) => col = col.push(muted(from_english("Reading the diff...").to_string())),
+            Some(Some(Err(_))) => {
+                let gone = from_english(
+                    "The diff is not available: no open project has the commit of this step.",
+                );
+                col = col.push(muted(gone.to_string()));
+            }
+            Some(Some(Ok(patch))) => {
+                let total = patch.diff.lines().count();
+                let mut lines = column![].width(Length::Fill);
+                for line in patch.diff.lines().take(DIFF_LINES) {
+                    let (ink, fill) = diff_colors(line, &tokens);
+                    lines = lines.push(
+                        container(
+                            text(if line.is_empty() {
+                                " ".to_string()
+                            } else {
+                                line.replace('\t', "    ")
+                            })
+                            .size(11)
+                            .font(crate::terminal::FONT_REGULAR)
+                            .color(ink)
+                            .wrapping(Wrapping::Glyph),
+                        )
+                        .padding([1, 8])
+                        .width(Length::Fill)
+                        .style(theme::flow_diff_line(fill)),
+                    );
+                }
+                col = col.push(heading(from_english("Diff"))).push(
+                    container(lines)
+                        .padding([6, 1])
+                        .width(Length::Fill)
+                        .style(theme::flow_code_box),
+                );
+                if total > DIFF_LINES || patch.truncated {
+                    col = col.push(muted(
+                        from_english("The rest of the diff is not shown.").to_string(),
+                    ));
+                }
+            }
+        }
+        Some(col.into())
+    }
+
+    /// The one action a past run has.
+    fn view_run_again(&self, rec: &OrchestratorRunRecord) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
+        container(
+            button(
+                row![
+                    icons::icon(Icon::Refresh, 12.0, tokens.text_primary),
+                    text(from_english("Run this request again"))
+                        .size(12)
+                        .font(tokens.font_medium()),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 12])
+            .style(theme::secondary_button)
+            .on_press(Message::Flow(flow_stream::Msg::RunAgain(rec.id.clone()))),
+        )
+        .padding([14, 16])
+        .width(Length::Fill)
+        .into()
+    }
+
+    fn view_flow_advisor_step(
+        &self,
+        id: &str,
+        orch: &OrchestratorState,
+        past: Option<&OrchestratorRunRecord>,
+        now: Instant,
+    ) -> Element<'_, Message> {
+        let tokens = self.active_tokens;
         let Some(call) = orch.advisor_call(id) else {
             return Space::new(0, 0).into();
         };
@@ -2644,13 +2350,16 @@ impl OrbitApp {
             details = details.push(self.orchestrator_kv(from_english("Step"), title, false));
         }
 
-        let mut sections = column![
+        let mut sections = column![].width(Length::Fill);
+        if let Some(rec) = past {
+            sections = sections.push(past_line(self.view_past_tag(rec)));
+        }
+        sections = sections.push(column![
             header,
             horizontal_rule(1).style(theme::hairline_rule),
             container(details).padding([14, 16]).width(Length::Fill),
             horizontal_rule(1).style(theme::hairline_rule),
-        ]
-        .width(Length::Fill);
+        ]);
 
         if let Some(outcome) = &call.outcome {
             sections = sections
@@ -2702,14 +2411,17 @@ impl OrbitApp {
                 .padding([14, 16])
                 .width(Length::Fill),
             )
-            .push(horizontal_rule(1).style(theme::hairline_rule))
+            .push(horizontal_rule(1).style(theme::hairline_rule));
+        if let Some(rec) = past {
+            return sections.push(self.view_run_again(rec)).into();
+        }
+        sections
             .push(
                 container(self.view_orchestrator_footer())
                     .padding([14, 16])
                     .width(Length::Fill),
-            );
-
-        sections.into()
+            )
+            .into()
     }
 }
 
@@ -2782,16 +2494,14 @@ mod tests {
     }
 
     #[test]
-    fn narrow_panes_drop_the_inspector_and_stack_the_controls() {
-        assert_eq!(inspector_width(1220.0), Some(INSPECTOR_WIDTH));
-        assert_eq!(inspector_width(900.0), Some(INSPECTOR_NARROW_WIDTH));
-        // Minimum window, and 1024 wide with the history drawer open.
-        assert_eq!(inspector_width(780.0), None);
-        assert_eq!(inspector_width(715.0), None);
-        let narrow = cockpit_fit(531.0);
-        assert!(!narrow.one_line_header && !narrow.one_line_presets && !narrow.mode_hint);
-        let wide = cockpit_fit(903.0);
-        assert!(wide.one_line_header && wide.one_line_presets && wide.mode_hint);
+    fn a_narrow_window_makes_the_inspector_a_drawer() {
+        assert!(docks_inspector(1280.0, 1220.0));
+        assert!(!docks_inspector(1099.0, 1039.0));
+        // Wide enough, but other side panels took the room.
+        assert!(!docks_inspector(1280.0, 800.0));
+        assert!(inspector_room(DOCK_MIN_PANE) >= INSPECTOR_WIDTH);
+        assert!(stream_fit(780.0).narrow && !stream_fit(963.0).narrow);
+        assert_eq!(stream_fit(1240.0).card, COLUMN_WIDTH);
     }
 
     #[test]

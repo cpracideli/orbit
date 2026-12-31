@@ -31,6 +31,7 @@ mod first_run;
 mod floating;
 mod flow_control;
 mod flow_panel;
+mod flow_stream;
 mod hidden_projects;
 mod home;
 mod launch_configs;
@@ -1064,7 +1065,6 @@ pub enum Message {
     OrchestratorUnqueue(usize),
     OrchestratorTick,
     OrchestratorSelect(String),
-    OrchestratorGraphView(crate::orchestrator_ui::GraphView),
     OrchestratorStop,
     OrchestratorRerun,
     /// Send the finished work to the branch of the run again.
@@ -1073,11 +1073,9 @@ pub enum Message {
     OrchestratorRerunNode(String),
     OrchestratorOpenRun(String),
     OrchestratorNew,
-    OrchestratorSummaryAction(text_editor::Action),
     FlowInspectorTab(crate::orchestrator_ui::FlowInspectorTab),
     FlowTick,
-    FlowToggleHistory,
-    FlowToggleDetails,
+    Flow(flow_stream::Msg),
     FlowFocusSession(SessionId),
     CloseAgentPicker,
     StatusPillToggle(status_strip::StatusPill),
@@ -1813,6 +1811,7 @@ pub struct OrbitApp {
     pulse_phase: bool,
     settings_open: bool,
     orchestrator_menu_open: bool,
+    flow_stream: flow_stream::FlowStream,
     orchestrator: OrchestratorState,
     settings_section: SettingsSection,
     /// Texto da busca no topo das configuracoes.
@@ -2538,6 +2537,7 @@ impl OrbitApp {
             pulse_phase: false,
             settings_open: false,
             orchestrator_menu_open: false,
+            flow_stream: Default::default(),
             orchestrator: OrchestratorState::default(),
             settings_section: SettingsSection::default(),
             settings_query: String::new(),
@@ -3428,7 +3428,10 @@ impl OrbitApp {
                 seq,
                 links,
             } => self.workspace_links_ready(workspace_id, seq, links),
-            Message::StartupOrchHistoryLoaded(runs) => self.orchestrator.merge_history(runs),
+            Message::StartupOrchHistoryLoaded(runs) => {
+                self.orchestrator.merge_history(runs);
+                self.sync_flow_stream();
+            }
             Message::StartupProjectImagesLoaded(images) => self.apply_project_images(images),
             Message::StartupSnippetsLoaded { snippets, layouts } => {
                 self.startup_snippets_loaded(snippets, layouts);
@@ -3559,6 +3562,7 @@ impl OrbitApp {
             }
             Message::ToggleOrchestratorMenu => {
                 self.orchestrator_menu_open = !self.orchestrator_menu_open;
+                self.flow_stream.profile_open = false;
             }
             Message::OrchestratorProviderSelected(id) => {
                 self.orchestrator_menu_open = false;
@@ -3575,6 +3579,8 @@ impl OrbitApp {
                 if !self.orchestrator.is_active() && self.config.orchestrator_mode != mode {
                     self.config.orchestrator_mode = mode;
                     self.persist_config();
+                    self.orchestrator_menu_open = false;
+                    self.flow_stream.profile_open = mode == OrchestratorMode::Manual;
                 }
             }
             Message::OrchestratorAdvisorEdit(edit) => {
@@ -3668,6 +3674,7 @@ impl OrbitApp {
                 if !self.dispatch_orchestrator_run(task.clone(), None, target) {
                     self.restore_flow_input(task);
                 }
+                return self.follow_new_flow_run();
             }
             Message::OrchestratorUnqueue(idx) => {
                 if idx < self.orchestrator.queued.len() {
@@ -3687,26 +3694,19 @@ impl OrbitApp {
                         );
                     }
                 }
+                let moved = self.flow_run_moved();
                 // A Flow may have started the plugin worker.
-                return self.listen_to_plugins();
+                return Task::batch([moved, self.listen_to_plugins()]);
             }
             Message::OrchestratorSelect(id) => {
-                self.orchestrator.selected = Some(id);
-                self.orchestrator.inspector_tab = crate::orchestrator_ui::FlowInspectorTab::Step;
-                self.orchestrator.details_open = true;
+                let run = self.orchestrator.run_id().to_string();
+                return self.handle_flow_stream(flow_stream::Msg::Select(run, id));
             }
-            Message::OrchestratorGraphView(v) => {
-                self.orchestrator.graph_view = v;
-            }
+            Message::Flow(msg) => return self.handle_flow_stream(msg),
             Message::OrchestratorStop => {
                 self.stop_orchestrator();
             }
             Message::OrchestratorRerun => {
-                if self.orchestrator.is_viewing() {
-                    // Past run: dispatch a fresh run with the same task.
-                    self.orchestrator.task_input = self.orchestrator.task.clone();
-                    return self.update(Message::OrchestratorStart);
-                }
                 if !self.orchestrator.is_active() {
                     self.orchestrator.rerun();
                 }
@@ -3721,39 +3721,20 @@ impl OrbitApp {
                 self.orchestrator.rerun_node(&id);
             }
             Message::OrchestratorOpenRun(id) => {
-                if let Some(rec) = self
-                    .orchestrator
-                    .history
-                    .iter()
-                    .find(|r| r.id == id)
-                    .cloned()
-                {
-                    self.orchestrator.open_record(&rec, Instant::now());
-                }
+                self.open_tool_tab(ToolTabKind::Orchestrator);
+                return self.open_flow_run(&id);
             }
             Message::OrchestratorNew => {
                 self.orchestrator.reset();
-                self.orchestrator.inspector_tab = crate::orchestrator_ui::FlowInspectorTab::Economy;
-            }
-            Message::OrchestratorSummaryAction(action) => {
-                // Read-only: allow selection/scroll, never edits.
-                if !action.is_edit() {
-                    self.orchestrator.summary_content.perform(action);
-                }
+                self.sync_flow_stream();
             }
             Message::FlowInspectorTab(tab) => {
                 self.orchestrator.inspector_tab = tab;
+                self.flow_stream.inspector_closed = false;
+                self.flow_stream.drawer_open = true;
             }
             Message::FlowTick => {
                 // Triggers a redraw so live prompt-cache countdowns tick once per second.
-            }
-            Message::FlowToggleDetails => {
-                self.orchestrator.details_open = !self.orchestrator.details_open;
-            }
-            Message::FlowToggleHistory => {
-                self.orchestrator.details_open = false;
-                self.active_activity = ActivityItem::Orchestrator;
-                self.sidebar_visible = !self.sidebar_visible;
             }
             Message::FlowFocusSession(sid) => {
                 self.focus_session_anywhere(sid);
@@ -6558,7 +6539,7 @@ impl OrbitApp {
                 rec.task.clone(),
                 meta,
                 current == Some(rec.id.as_str()),
-                (!orch.is_active()).then(|| Message::OrchestratorOpenRun(rec.id.clone())),
+                Some(Message::OrchestratorOpenRun(rec.id.clone())),
             ));
             list = list.push(horizontal_rule(1).style(theme::hairline_rule));
         }

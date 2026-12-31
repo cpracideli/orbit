@@ -92,6 +92,15 @@ pub enum Icon {
     Flow,
     Eye,
     EyeOff,
+    /// Open every item of a list.
+    Unfold,
+    /// Close every item of a list.
+    Fold,
+    ArrowDown,
+    /// Panel on the right side.
+    PanelRight,
+    /// Two people: agents that share the work.
+    Users,
 }
 
 /// Marca oficial de um agente. As regras de cada uma estão em `assets/brands/README.md`: elas não
@@ -316,6 +325,11 @@ pub fn agent_icon(kind: orbit_core::AgentKind) -> Icon {
 
 /// Draw the mark of an agent, or the picture chosen for it in Settings > Appearance, directly into
 /// an Iced canvas [`Frame`].
+pub fn draw_orbit_logo(frame: &mut Frame, area: Rectangle, color: Color) {
+    let path = logo_path(logo_commands(), area.position(), area.width / 100.0);
+    frame.fill(&path, color);
+}
+
 pub fn draw_agent_brand(
     frame: &mut Frame,
     kind: orbit_core::AgentKind,
@@ -412,6 +426,11 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::Flow,
     Icon::Eye,
     Icon::EyeOff,
+    Icon::Unfold,
+    Icon::Fold,
+    Icon::ArrowDown,
+    Icon::PanelRight,
+    Icon::Users,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -1411,6 +1430,55 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                     });
                     frame.stroke(&line, stroke);
                 }
+            }
+            Icon::Unfold | Icon::Fold => {
+                // Two chevrons, pointing away from each other or at each other.
+                let (top, bottom) = if self.kind == Icon::Unfold {
+                    ((6.2, 3.0), (9.8, 13.0))
+                } else {
+                    ((2.6, 5.8), (13.4, 10.2))
+                };
+                for (base, tip) in [top, bottom] {
+                    let chevron = Path::new(|b| {
+                        b.move_to(p(4.8, base));
+                        b.line_to(p(8.0, tip));
+                        b.line_to(p(11.2, base));
+                    });
+                    frame.stroke(&chevron, stroke);
+                }
+            }
+            Icon::ArrowDown => {
+                let arrow = Path::new(|b| {
+                    b.move_to(p(8.0, 3.0));
+                    b.line_to(p(8.0, 13.0));
+                    b.move_to(p(4.0, 9.0));
+                    b.line_to(p(8.0, 13.0));
+                    b.line_to(p(12.0, 9.0));
+                });
+                frame.stroke(&arrow, stroke);
+            }
+            Icon::PanelRight => {
+                let panel =
+                    Path::rounded_rectangle(p(2.0, 2.6), sz(12.0, 10.8), (2.0 * scale).into());
+                frame.stroke(&panel, stroke);
+                let divider = Path::new(|b| {
+                    b.move_to(p(10.0, 2.6));
+                    b.line_to(p(10.0, 13.4));
+                });
+                frame.stroke(&divider, stroke);
+            }
+            Icon::Users => {
+                for (x, y, r) in [(6.2, 5.4, 2.4), (11.4, 6.2, 1.8)] {
+                    frame.stroke(&Path::circle(p(x, y), r * scale), stroke);
+                }
+                let shoulders = Path::new(|b| {
+                    b.move_to(p(1.8, 13.2));
+                    b.quadratic_curve_to(p(2.2, 9.6), p(6.2, 9.6));
+                    b.quadratic_curve_to(p(10.2, 9.6), p(10.6, 13.2));
+                    b.move_to(p(12.2, 9.8));
+                    b.quadratic_curve_to(p(14.2, 10.4), p(14.4, 13.2));
+                });
+                frame.stroke(&shoulders, stroke);
             }
             Icon::Columns => {
                 let box_path =

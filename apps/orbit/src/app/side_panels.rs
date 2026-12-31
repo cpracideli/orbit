@@ -41,7 +41,7 @@ impl SidePanel {
             Self::Left => (200.0, 640.0),
             Self::AgentFlow => (300.0, 900.0),
             Self::Context => (240.0, 640.0),
-            Self::FlowInspector => (260.0, 560.0),
+            Self::FlowInspector => (300.0, 560.0),
         }
     }
 

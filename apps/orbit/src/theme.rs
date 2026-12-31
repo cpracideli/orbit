@@ -1310,26 +1310,126 @@ pub fn flow_kind_bar(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| block(color, 2.0)
 }
 
-/// Flow command card: the field where a run starts.
-pub fn flow_command_card(theme: &Theme) -> container::Style {
-    let t = tokens_from_theme(theme);
-    surface(&t, Elevation::Raised, t.radius_lg())
-}
-
 /// Workflow preset button in the Flow command card row 2.
 pub fn flow_preset_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let t = tokens_from_theme(theme);
         let touch = Touch::from(status);
         let (fill, ink) = if active {
-            (t.accent_fill(), t.accent)
+            (t.accent_tint, t.accent)
         } else if touch.reached() {
             (touch.layer(&t), t.text_primary)
         } else {
-            (Color::TRANSPARENT, t.text_secondary)
+            (Color::TRANSPARENT, t.text_muted)
         };
         plain(fill, ink, t.radius_control())
     }
+}
+
+/// Request of the person in the Flow conversation. The corner next to the reply is tighter.
+pub fn flow_prompt_bubble(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    let radius = iced::border::Radius::new(t.radius_lg()).bottom_right(3.0);
+    container::Style {
+        border: Border {
+            color: t.accent_edge,
+            width: 1.0,
+            radius,
+        },
+        text_color: Some(t.text_primary),
+        ..block(t.accent_tint, 0.0)
+    }
+}
+
+/// Request that waits in the Flow queue.
+pub fn flow_queued_bubble(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        text_color: Some(t.text_secondary),
+        ..surface(&t, Elevation::Card, t.radius_lg())
+    }
+}
+
+/// What a run did, under its request. The active run stands out.
+pub fn flow_turn_card(active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = tokens_from_theme(theme);
+        let level = if active {
+            Elevation::Raised
+        } else {
+            Elevation::Card
+        };
+        surface(&t, level, t.radius_lg())
+    }
+}
+
+/// Graph and timeline inside [`flow_turn_card`].
+pub fn flow_graph_well(theme: &Theme) -> container::Style {
+    block(tokens_from_theme(theme).bg_input, 0.0)
+}
+
+/// Small outlined label: mode, agent, past run.
+pub fn flow_tag(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        border: outline(t.line2, 1.0, t.radius_xs()),
+        ..Default::default()
+    }
+}
+
+/// Step or file of a run, which opens in the inspector.
+pub fn flow_step_chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let t = tokens_from_theme(theme);
+        let hovered = Touch::from(status).reached();
+        let edge = if selected { t.accent } else { t.line2 };
+        button::Style {
+            border: outline(edge, 1.0, t.radius_sm()),
+            ..plain(
+                if hovered { t.bg_surface_alt } else { t.bg_root },
+                t.text_primary,
+                t.radius_sm(),
+            )
+        }
+    }
+}
+
+/// Field and controls where a Flow run starts.
+pub fn flow_composer(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        border: outline(t.border_strong, 1.0, t.radius_lg()),
+        ..surface(&t, Elevation::Well, t.radius_lg())
+    }
+}
+
+/// Button that floats over the Flow conversation.
+pub fn flow_jump_button(theme: &Theme, status: button::Status) -> button::Style {
+    let t = tokens_from_theme(theme);
+    let hovered = Touch::from(status).reached();
+    button::Style {
+        border: outline(t.border_strong, 1.0, t.radius_control()),
+        shadow: short_shadow(&t),
+        ..plain(
+            if hovered { t.bg_surface_alt } else { t.raised },
+            t.text_primary,
+            t.radius_control(),
+        )
+    }
+}
+
+/// Flow inspector over the conversation, in a narrow window.
+pub fn flow_drawer(theme: &Theme) -> container::Style {
+    let t = tokens_from_theme(theme);
+    container::Style {
+        shadow: short_shadow(&t),
+        ..block(t.bg_sidebar, 0.0)
+    }
+}
+
+/// Line of a patch: `fill` is one of the status tints, or transparent.
+pub fn flow_diff_line(fill: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| block(fill, 0.0)
 }
 
 /// Attention / approval card inside the Flow Economy inspector.
