@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "dev.example.sprite-companion",
+  "name": "Lumen",
+  "version": "1.0.0",
+  "engines": {
+    "orbit": ">=0.128.0",
+    "pluginApi": "1"
+  },
+  "capabilities": [
+    "ui:companion"
+  ],
+  "contributes": {
+    "companions": [
+      {
+        "id": "lumen",
+        "renderer": "sprite",
+        "entry": "buddy/atlas.json"
+      }
+    ]
+  }
+}
