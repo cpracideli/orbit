@@ -65,6 +65,8 @@ mod keyboard_focus;
 mod library_panel;
 mod link_peek;
 mod links;
+#[cfg(all(feature = "browser", target_os = "linux"))]
+mod linux_gtk;
 mod live_note;
 mod look_art;
 mod markdown_paste;

@@ -2,6 +2,16 @@
 
 pub const ENTRIES: &[(&str, &str)] = &[
     ("Abrir aba: {title}", "Open tab: {title}"),
+    ("Abrir em janela", "Open in window"),
+    ("Mostrar janela", "Show window"),
+    (
+        "Esta aba abre em uma janela própria. Fechar a aba fecha a janela.",
+        "This tab opens in its own window. Closing the tab closes the window.",
+    ),
+    (
+        "Não foi possível abrir a janela ({err})",
+        "Could not open the window ({err})",
+    ),
     (
         "{name}: esta aba de plugin não está mais disponível.",
         "{name}: this plugin tab is no longer available.",
