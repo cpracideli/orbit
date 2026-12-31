@@ -10,8 +10,10 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use orbit_plugins::archive::{self, Unpacked};
+use orbit_plugins::gallery::{self, Entry};
 use orbit_plugins::github::{self, Http, Response, Source};
 use orbit_plugins::safe_mode::{ENV_VAR, FLAG};
 use orbit_plugins::{
@@ -27,8 +29,12 @@ const USAGE: &str = "Usage: orbit plugin [--no-plugins] <command>\n\
      \n  validate <path>   check a plugin folder without installing it\
      \n  install <source> [--sha256 <hash>]\
      \n                    install after you approve the permissions. The source is a folder,\
-     \n                    a zip file or github:<owner>/<repo>@<release tag or commit>;\
+     \n                    a zip file, github:<owner>/<repo>@<release tag or commit>\
+     \n                    or gallery:<id>;\
      \n                    the hash is the one expected of the zip file\
+     \n  gallery [list]    show the plugins of the gallery\
+     \n  gallery search <words>\
+     \n                    show the gallery plugins that match every word\
      \n  update [<id>] [--check]\
      \n                    look for newer GitHub releases of one plugin or all of them, and\
      \n                    install each after you approve it; --check only shows the versions\
@@ -40,6 +46,9 @@ const USAGE: &str = "Usage: orbit plugin [--no-plugins] <command>\n\
 const DELETE_DATA: &str = "--delete-data";
 const SHA256: &str = "--sha256";
 const CHECK: &str = "--check";
+/// The gallery index is small, so it gets much less time than a download.
+const INDEX_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 struct Context<'a> {
     config_dir: PathBuf,
@@ -60,8 +69,12 @@ impl Http for GitHubClient {
         let response = reqwest::blocking::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(300))
-            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(if url == gallery::INDEX_URL {
+                INDEX_TIMEOUT
+            } else {
+                DOWNLOAD_TIMEOUT
+            })
+            .connect_timeout(Duration::from_secs(15))
             .user_agent(concat!("orbit/", env!("CARGO_PKG_VERSION")))
             .build()
             .and_then(|client| client.get(url).send())
@@ -127,6 +140,8 @@ fn run(command: &[&str], context: &mut Context) -> Result<(), String> {
             install(context, source, Some(hash))
         }
         ["install", source] if *source != SHA256 => install(context, source, None),
+        ["gallery"] | ["gallery", "list"] => show_gallery(context, &[]),
+        ["gallery", "search", words @ ..] if !words.is_empty() => show_gallery(context, words),
         ["update"] => update_plugins(context, None, false),
         ["update", CHECK] => update_plugins(context, None, true),
         ["update", CHECK, id] | ["update", id, CHECK] => update_plugins(context, Some(id), true),
@@ -223,8 +238,54 @@ fn list(context: &mut Context) -> Result<(), String> {
     Ok(())
 }
 
+fn show_gallery(context: &mut Context, words: &[&str]) -> Result<(), String> {
+    if context.safe_mode.is_some() {
+        return Err("Safe Mode is on: the gallery is not read".into());
+    }
+    let entries = gallery::fetch(context.http, context.safe_mode).map_err(|e| clean(&e))?;
+    if entries.is_empty() {
+        return say(context.out, "The gallery has no plugins yet.");
+    }
+    let mut found = entries.iter().filter(|e| e.matches(words)).peekable();
+    if found.peek().is_none() {
+        return say(context.out, "No plugin of the gallery matches.");
+    }
+    for entry in found {
+        let names: Vec<_> = entry.capabilities.iter().map(|c| c.name()).collect();
+        let permissions = match names.is_empty() {
+            true => "none".to_string(),
+            false => names.join(", "),
+        };
+        let line = format!(
+            "{} {} - {}\n  {}\n  From: {}\n  Permissions: {permissions}",
+            entry.id,
+            entry.version,
+            clean(&entry.name),
+            clean(&entry.description),
+            clean(&entry.source.to_string()),
+        );
+        say(context.out, &line)?;
+    }
+    say(
+        context.out,
+        &format!("Install with: orbit plugin install {}<id>", gallery::PREFIX),
+    )
+}
+
+fn gallery_entry(context: &mut Context, id: &str) -> Result<Entry, String> {
+    gallery::fetch(context.http, context.safe_mode)?
+        .into_iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| format!("{id} is not in the gallery"))
+}
+
 /// Reads or downloads a zip file, checks its hash and unpacks it.
-fn unpack(context: &mut Context, source: &str, hash: Option<&str>) -> Result<Unpacked, String> {
+fn unpack(
+    context: &mut Context,
+    source: &str,
+    hash: Option<&str>,
+    hash_from: &str,
+) -> Result<Unpacked, String> {
     // A typo is reported before anything is downloaded.
     let hash = hash.map(archive::parse_sha256).transpose()?;
     let (bytes, published, origin) = if source.starts_with(github::PREFIX) {
@@ -252,7 +313,7 @@ fn unpack(context: &mut Context, source: &str, hash: Option<&str>) -> Result<Unp
         context.safe_mode,
     )?;
     let checked = match (&hash, &published) {
-        (Some(_), _) => "matches the one you gave",
+        (Some(_), _) => hash_from,
         (None, Some(_)) => "matches the one published by GitHub",
         (None, None) => "not verified: compare it with the one the author published",
     };
@@ -452,6 +513,23 @@ fn install(context: &mut Context, source: &str, hash: Option<&str>) -> Result<()
         return Err("installing needs an interactive terminal to approve the permissions".into());
     }
     store::load_grants(&context.config_dir).map_err(|e| clean(&e))?;
+    // A gallery id only chooses the source and the hash. Everything below is the same.
+    let entry = match source.strip_prefix(gallery::PREFIX) {
+        Some(_) if hash.is_some() => {
+            return Err(format!(
+                "{SHA256} is not used with the gallery, which has its own"
+            ))
+        }
+        Some(id) => Some(gallery_entry(context, id).map_err(|e| clean(&e))?),
+        None => None,
+    };
+    let pinned = entry.as_ref().map(|e| e.source.to_string());
+    let source = pinned.as_deref().unwrap_or(source);
+    let hash = entry.as_ref().map(|e| e.sha256.as_str()).or(hash);
+    let hash_from = match entry {
+        Some(_) => "matches the gallery",
+        None => "matches the one you gave",
+    };
     let folder = absolute(source)?;
     // Kept until the end: dropping it deletes the unpacked files.
     let mut unpacked = None;
@@ -461,7 +539,7 @@ fn install(context: &mut Context, source: &str, hash: Option<&str>) -> Result<()
         None
     };
     let source = if source.starts_with(github::PREFIX) || folder.is_file() {
-        let archive = unpack(context, source, hash).map_err(|e| clean(&e))?;
+        let archive = unpack(context, source, hash, hash_from).map_err(|e| clean(&e))?;
         unpacked.insert(archive).dir().to_path_buf()
     } else if hash.is_some() {
         return Err(format!("{SHA256} is only for zip files and GitHub"));
@@ -469,6 +547,9 @@ fn install(context: &mut Context, source: &str, hash: Option<&str>) -> Result<()
         folder
     };
     let plugin = inspect(&source, &context.orbit).map_err(|e| clean(&e))?;
+    if let Some(entry) = &entry {
+        entry.check(&plugin.manifest).map_err(|e| clean(&e))?;
+    }
     describe(context.out, &plugin)?;
     describe_update(context, &plugin)?;
     let manifest = &plugin.manifest;
@@ -685,6 +766,93 @@ mod tests {
             },
         );
         (result, String::from_utf8(out).unwrap())
+    }
+
+    /// Serves a gallery with one entry, and its release like [`FakeGitHub`].
+    struct FakeGallery {
+        github: FakeGitHub,
+        index: String,
+    }
+
+    impl Http for FakeGallery {
+        fn get(&self, url: &str) -> Result<Response, String> {
+            if url != gallery::INDEX_URL {
+                return self.github.get(url);
+            }
+            Ok(Response {
+                status: 200,
+                location: None,
+                body: Box::new(io::Cursor::new(self.index.clone())),
+            })
+        }
+    }
+
+    fn fake_gallery(version: &str, capabilities: &str, sha256: Option<&str>) -> FakeGallery {
+        let zip = plugin_zip("1.0.0", r#"["storage"]"#);
+        let scratch = tempfile::tempdir().unwrap();
+        let digest = archive::unpack(scratch.path(), &zip, None, None)
+            .unwrap()
+            .sha256()
+            .to_string();
+        let index = format!(
+            r#"{{"schemaVersion":1,"plugins":[{{"id":"{ID}","name":"A","description":"Test","source":"github:o/r@v1","version":"{version}","sha256":"{}","capabilities":{capabilities}}}]}}"#,
+            sha256.unwrap_or(&digest)
+        );
+        FakeGallery {
+            github: FakeGitHub { zip, digest },
+            index,
+        }
+    }
+
+    #[test]
+    fn the_gallery_is_listed_and_searched() {
+        let config = tempfile::tempdir().unwrap();
+        let config = config.path();
+        let http = fake_gallery("1.0.0", r#"["storage"]"#, None);
+        for command in [&["gallery"][..], &["gallery", "search", "test"]] {
+            let (result, out) = call_with(&http, config, command, "", false, None);
+            assert_eq!(result, Ok(()));
+            assert!(out.contains("Permissions: storage"), "{out}");
+        }
+        let (_, out) = call_with(&http, config, &["gallery", "search", "zz"], "", false, None);
+        assert!(out.contains("matches"), "{out}");
+        let safe = Some(SafeModeReason::Flag);
+        assert!(call(config, &["gallery"], "", false, safe).0.is_err());
+    }
+
+    #[test]
+    fn installing_from_the_gallery_keeps_every_check_and_the_approval() {
+        let config = tempfile::tempdir().unwrap();
+        let config = config.path();
+        let spec = format!("gallery:{ID}");
+        let command = ["install", spec.as_str()];
+        let good = || fake_gallery("1.0.0", r#"["storage"]"#, None);
+        let wrong = "0".repeat(64);
+        for (http, answer, interactive) in [
+            (good(), "no\n", true),
+            (good(), "yes\n", false),
+            (fake_gallery("2.0.0", r#"["storage"]"#, None), "yes\n", true),
+            (fake_gallery("1.0.0", "[]", None), "yes\n", true),
+            (
+                fake_gallery("1.0.0", r#"["storage"]"#, Some(&wrong)),
+                "yes\n",
+                true,
+            ),
+        ] {
+            let (result, _) = call_with(&http, config, &command, answer, interactive, None);
+            assert!(result.is_err(), "{answer:?} {interactive} {}", http.index);
+            assert!(!config.join("plugins").exists());
+        }
+        let hashed = ["install", spec.as_str(), "--sha256", wrong.as_str()];
+        assert!(call(config, &hashed, "yes\n", true, None).0.is_err());
+        let safe = Some(SafeModeReason::Flag);
+        assert!(call(config, &command, "yes\n", true, safe).0.is_err());
+
+        let (result, out) = call_with(&good(), config, &command, "yes\n", true, None);
+        assert_eq!(result, Ok(()), "{out}");
+        assert!(out.contains("matches the gallery"), "{out}");
+        let (_, listed) = call(config, &["list"], "", false, None);
+        assert!(listed.contains("- approved"), "{listed}");
     }
 
     #[test]

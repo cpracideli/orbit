@@ -129,6 +129,9 @@ orbit plugin validate ./my-plugin
 orbit plugin install ./my-plugin   # shows permissions and requires typing "yes"
 orbit plugin install ./my-plugin.zip --sha256 <hash>
 orbit plugin install github:owner/repo@v1.2.0
+orbit plugin gallery                # plugins of the gallery
+orbit plugin gallery search mascot
+orbit plugin install gallery:dev.example.hello
 orbit plugin update --check        # shows newer versions, installs nothing
 orbit plugin update                # asks before each update
 orbit plugin list
@@ -159,6 +162,37 @@ Approvals are bound to the plugin `id`, `version`, SHA-256 hash of every file in
 - **Network:** HTTPS only, and every redirect must stay on the GitHub download hosts. No credentials are sent, so private repositories are not supported.
 - **Review:** the files are unpacked in a temporary folder and nothing in them is run. They are installed only after you type `yes`. Another version of an installed plugin is reviewed again: `install` lists its new permissions, network hosts and hooks, and approving it disables the previous version. See [Updates](#updates).
 - In Safe Mode nothing is read, downloaded or installed.
+
+### Gallery
+
+The gallery is a list of installable plugins kept in the Orbit repository, in [`plugins/gallery.json`](../plugins/gallery.json). It has no entries yet.
+
+`orbit plugin gallery` lists it, and `orbit plugin gallery search <words>` shows the plugins whose id, name or description has every word. `orbit plugin install gallery:<id>` installs one. A listing is not a review of the code: read the permissions before you approve.
+
+- **Fetching:** only `https://raw.githubusercontent.com/cpracideli/orbit/main/plugins/gallery.json`, when you ask, with a 30 second timeout and a 256 KiB limit. It is not cached, and the address cannot be changed. Safe Mode does not read it.
+- **Installing:** the entry only chooses the GitHub release and its SHA-256. The download then goes through the same [checks](#zip-files-and-github) and the same typed `yes` as any other install. The plugin must have the `id`, `version` and permissions of the entry, or nothing is installed. `--sha256` cannot be combined with it.
+- **Updates:** a plugin installed from the gallery is recorded as a GitHub install, so [`update`](#updates) looks at the releases of its repository, not at the gallery.
+
+Format, `schemaVersion` 1:
+
+```json
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "dev.example.hello",
+      "name": "Hello",
+      "description": "Says hello.",
+      "source": "github:owner/repo@v1.0.0#hello.zip",
+      "version": "1.0.0",
+      "sha256": "<64 hexadecimal digits of the zip file>",
+      "capabilities": ["storage"]
+    }
+  ]
+}
+```
+
+Every field is required and no other is accepted. `source` must be a release, not a commit; `#<asset>.zip` is needed only when the release has several zip files. A name has up to 80 characters, a description up to 300, and there are at most 500 entries with distinct ids. One invalid entry, or an unknown `schemaVersion`, rejects the whole index. A test fails when the file in the repository is invalid. Only list a release that exists and installs, with the hash of its asset.
 
 ### Updates
 

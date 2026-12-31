@@ -186,6 +186,11 @@ impl Source {
         })
     }
 
+    /// Whether this is an asset of a release, and not the source of a commit.
+    pub fn is_release(&self) -> bool {
+        matches!(self.pin, Pin::Release { .. })
+    }
+
     /// Looks for the release of the same repository with the highest version above `installed`.
     /// Blocking.
     ///
@@ -329,7 +334,12 @@ fn is_allowed(url: &str, hosts: &[&str]) -> bool {
         })
 }
 
-fn fetch(http: &dyn Http, url: &str, hosts: &[&str], limit: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch(
+    http: &dyn Http,
+    url: &str,
+    hosts: &[&str],
+    limit: u64,
+) -> Result<Vec<u8>, String> {
     let mut url = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         if !is_allowed(&url, hosts) {

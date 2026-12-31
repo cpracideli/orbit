@@ -9,6 +9,7 @@
 //! - [`companion`]: what a native companion shows and the assets it is drawn from.
 //! - [`manifest`]: strict parsing of `plugin.json`, `schemaVersion` 1.
 //! - [`events`]: the statuses and ids a plugin may subscribe to.
+//! - [`gallery`]: the index of installable plugins.
 //! - [`github`]: pinned downloads from GitHub releases and commits.
 //! - [`grants`]: what the user approved, bound to the exact plugin content.
 //! - [`hooks`]: the AI hook contract and the pipeline that runs it.
@@ -27,6 +28,7 @@ pub mod assets;
 pub mod bridge;
 pub mod companion;
 pub mod events;
+pub mod gallery;
 pub mod github;
 pub mod grants;
 pub mod hooks;
