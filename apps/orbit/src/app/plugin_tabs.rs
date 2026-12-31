@@ -73,6 +73,13 @@ impl PluginTabs {
         self.host.set_parent(hwnd);
     }
 
+    /// Removes every WebView before the main window closes; none can be embedded afterwards.
+    pub(super) fn shutdown(&mut self) {
+        self.host.retain(|_| false);
+        self.host.set_parent(None);
+        self.views = Views::default();
+    }
+
     pub(super) fn has_webview(&self) -> bool {
         !self.host.is_empty()
     }
@@ -483,6 +490,14 @@ mod tests {
         app.sync_plugin_views();
         assert_eq!(app.plugin_tabs.open[&id].error.as_deref(), Some("failed"));
         assert!(!app.plugin_tabs.host.contains(id));
+    }
+
+    #[test]
+    fn closing_orbit_forgets_every_view() {
+        let (mut app, id, _dir) = app();
+        app.plugin_tabs.shutdown();
+        app.sync_plugin_views();
+        assert!(app.plugin_tabs.host.is_empty() && !registered(&app, id));
     }
 
     #[test]

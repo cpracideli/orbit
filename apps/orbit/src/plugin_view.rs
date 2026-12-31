@@ -132,11 +132,16 @@ pub fn answer(
 }
 
 /// WebView2 serves a custom scheme as `http://<scheme>.<host>/`; both forms name one origin.
-/// Every request under that prefix is answered by Orbit itself, never by the network.
+/// Only there is every request under that prefix answered by Orbit itself. WKWebView and
+/// WebKitGTK would send it to the network, where `orbit-plugin.<id>` can be a real host.
 fn document_origin(url: &str) -> String {
+    origin_of(url, cfg!(windows))
+}
+
+fn origin_of(url: &str, webview2: bool) -> String {
     match url.strip_prefix("http://orbit-plugin.") {
-        Some(rest) => format!("orbit-plugin://{rest}"),
-        None => url.to_string(),
+        Some(rest) if webview2 => format!("orbit-plugin://{rest}"),
+        _ => url.to_string(),
     }
 }
 
@@ -216,7 +221,8 @@ mod child_host {
                 std::ptr::NonNull::new(self.0.get() as *mut std::ffi::c_void)
                     .ok_or(HandleError::Unavailable)?,
             ));
-            // SAFETY: the main Orbit window and its view live until the process exits.
+            // SAFETY: the main Orbit window and its view live until Orbit closes them on exit,
+            // and `PluginTabs::shutdown` forgets the handle before that.
             Ok(unsafe { WindowHandle::borrow_raw(raw) })
         }
     }
@@ -620,7 +626,8 @@ mod page {
             .with_navigation_handler(move |url| document_origin(&url).starts_with(&own))
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
-            // Camera, microphone, location, clipboard: no capability covers them.
+            // Camera, microphone, location, clipboard: no capability covers them. On macOS wry
+            // only asks about the camera and microphone; WebKit decides the rest.
             .with_permission_handler(|_| PermissionResponse::Deny)
             .with_url(url)
     }
@@ -676,15 +683,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn webview2_origin_maps_to_the_plugin_scheme() {
-        assert_eq!(
-            document_origin("http://orbit-plugin.dev.a/ui/index.html"),
-            "orbit-plugin://dev.a/ui/index.html"
-        );
-        assert_eq!(
-            document_origin("https://example.com/"),
-            "https://example.com/"
-        );
+    fn only_webview2_maps_its_http_form_to_the_plugin_scheme() {
+        let http = "http://orbit-plugin.dev.a/ui/index.html";
+        assert_eq!(origin_of(http, true), "orbit-plugin://dev.a/ui/index.html");
+        assert_eq!(origin_of(http, false), http, "a real host elsewhere");
+        for webview2 in [true, false] {
+            for url in ["https://example.com/", "orbit-plugin://dev.a/ui/index.html"] {
+                assert_eq!(origin_of(url, webview2), url);
+            }
+        }
+        assert_eq!(document_origin(http), origin_of(http, cfg!(windows)));
     }
 
     #[test]

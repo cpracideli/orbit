@@ -22559,6 +22559,7 @@ impl OrbitApp {
             manager.shutdown();
         }
         self.native_browser.shutdown();
+        self.plugin_tabs.shutdown();
         api::forget_own_file(self.storage.config_dir());
         // Com `iced::daemon` fechar a janela principal nao encerra o app sozinho, e as
         // janelas destacadas fecham junto.
