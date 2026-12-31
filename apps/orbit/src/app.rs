@@ -27172,7 +27172,14 @@ fn usage_label(u: Usage) -> String {
     if u.is_empty() {
         tr("sem dados").to_string()
     } else {
-        u.to_string()
+        let tokens = format!("{} tokens", agent_usage::compact_count(u.total_tokens()));
+        match u.cost_usd {
+            Some(usd) => format!(
+                "{tokens} · {}",
+                crate::orchestrator_ui::format_cost_micros(orbit_core::usd_to_micros(usd))
+            ),
+            None => tokens,
+        }
     }
 }
 
