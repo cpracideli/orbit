@@ -1,6 +1,6 @@
 //! WebViews of plugin tabs (`contributes.tabs`), apart from [`crate::browser::NativeBrowser`]:
-//! one view per tab, their own data directory, no pop-ups, downloads, external navigation or
-//! Windows sign-on. Assets and messages only go through the core in `orbit_plugins`.
+//! one view per tab, their own data directory, no pop-ups, downloads, external navigation,
+//! device permissions or Windows sign-on. Assets and messages only go through the core in `orbit_plugins`.
 //!
 //! Only Windows embeds them for now; elsewhere the tab shows its declared fallback.
 
@@ -178,7 +178,7 @@ mod windows_host {
     use wry::raw_window_handle::{
         HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
     };
-    use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
+    use wry::{NewWindowResponse, PermissionResponse, Rect, WebContext, WebView, WebViewBuilder};
 
     use orbit_plugins::bridge::MAX_MESSAGE_BYTES;
 
@@ -310,6 +310,8 @@ mod windows_host {
                 .with_navigation_handler(move |url| document_origin(&url).starts_with(&own))
                 .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
                 .with_download_started_handler(|_, _| false)
+                // Camera, microphone, location, clipboard: no capability covers them.
+                .with_permission_handler(|_| PermissionResponse::Deny)
                 .with_url(url)
                 .build_as_child(&ParentWindow(parent))
                 .map_err(|err| err.to_string())?;
@@ -352,6 +354,10 @@ mod windows_host {
                 }
                 kept
             });
+            // The id may be reused by a newer version of the plugin.
+            if let Ok(mut queue) = self.queue.lock() {
+                queue.retain(|(id, ..)| self.views.contains_key(id));
+            }
         }
 
         pub fn messages(&mut self) -> Vec<(u64, String, String)> {

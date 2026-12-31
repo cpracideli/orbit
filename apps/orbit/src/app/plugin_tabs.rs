@@ -26,7 +26,7 @@ struct Entry {
     fallback: plugin_sidebar::Panel,
 }
 
-/// An open tab: which declared tab it shows and the version its WebView was made from.
+/// An open tab: which declared tab it shows and the version its WebView, or its error, came from.
 struct Open {
     plugin: String,
     tab: String,
@@ -188,17 +188,26 @@ impl OrbitApp {
             }
         }
 
-        let covered = self.input_overlay_active()
-            || self.agent_inbox_open
-            || self.remote_tabs.active_tab().is_some();
-        let shown = match self.active_tab().map(|t| &t.content) {
-            Some(TabContent::Plugin(id)) if !covered => Some(*id),
-            _ => None,
-        };
+        let shown = self.shown_plugin_view();
         if let Some(id) = shown {
             self.create_plugin_view(id);
         }
         self.plugin_tabs.host.show_only(shown);
+    }
+
+    /// The view of the tab on screen, unless Orbit draws something over it. A child WebView
+    /// is always above what Orbit draws, so a plugin page would hide it.
+    fn shown_plugin_view(&self) -> Option<u64> {
+        let covered = self.input_overlay_active()
+            || self.agent_inbox_open
+            || self.git.is_open()
+            || self.agent_options.is_open()
+            || self.floating.is_visible()
+            || self.remote_tabs.active_tab().is_some();
+        match self.active_tab()?.content {
+            TabContent::Plugin(id) if !covered => Some(id),
+            _ => None,
+        }
     }
 
     fn create_plugin_view(&mut self, id: u64) {
@@ -225,7 +234,10 @@ impl OrbitApp {
                 tabs.views.open(id.to_string(), entry.view.plugin.clone());
             }
             Ok(()) => {}
-            Err(err) => open.error = Some(err),
+            Err(err) => {
+                open.sha = Some(entry.view.plugin.sha256.clone());
+                open.error = Some(err);
+            }
         }
     }
 
@@ -323,4 +335,120 @@ fn notice_page<'a>(message: String, tokens: crate::theme::ThemeTokens) -> Elemen
         .center_x(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use orbit_core::OrbitStorage;
+    use orbit_plugins::grants::GrantStore;
+    use serde_json::json;
+
+    use super::*;
+
+    fn tab_view(page: &str) -> TabView {
+        let source = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1, "id": "acme.board", "name": "Board", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "capabilities": ["ui:tab"],
+            "contributes": { "tabs": [
+                { "id": "board", "title": "Board", "entry": "ui/index.html" }
+            ] },
+        });
+        std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        std::fs::create_dir(source.path().join("ui")).unwrap();
+        std::fs::write(source.path().join("ui/index.html"), page).unwrap();
+        let orbit = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        let plugin = orbit_plugins::inspect(source.path(), &orbit).unwrap();
+        TabView {
+            plugin_name: "Board".into(),
+            tab: plugin.manifest.contributes.tabs[0].clone(),
+            plugin,
+            assets: None,
+            grants: Arc::new(GrantStore::default()),
+        }
+    }
+
+    /// An app with the plugin tab open, as if its WebView had been created.
+    fn app() -> (OrbitApp, u64, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _startup) =
+            OrbitApp::with_storage(OrbitStorage::new(dir.path().to_path_buf()));
+        app.first_run_open = false;
+        app.whats_new.open = false;
+        let view = tab_view("one");
+        app.plugin_tabs.set_catalog(vec![view.clone()]);
+        app.run_plugin_command("acme.board".into(), "tab:board".into());
+        let id = app.shown_plugin_view().expect("the plugin tab is active");
+        app.plugin_tabs.open.get_mut(&id).unwrap().sha = Some(view.plugin.sha256.clone());
+        app.plugin_tabs.views.open(id.to_string(), view.plugin);
+        (app, id, dir)
+    }
+
+    fn registered(app: &OrbitApp, id: u64) -> bool {
+        let body = json!({ "v": 1, "id": "1", "view": id.to_string(), "method": "theme.current" });
+        // Nothing is granted here: a known view is told so, an unknown one gets no id back.
+        app.plugin_tabs
+            .views
+            .validate(
+                &GrantStore::default(),
+                &id.to_string(),
+                "orbit-plugin://acme.board/ui/index.html",
+                &body.to_string(),
+            )
+            .unwrap_err()
+            .id
+            .is_some()
+    }
+
+    #[test]
+    fn a_tab_opens_once_and_its_view_goes_away_with_it() {
+        let (mut app, id, _dir) = app();
+        app.run_plugin_command("acme.board".into(), "tab:board".into());
+        app.run_plugin_command("acme.board".into(), "tab:missing".into());
+        app.sync_plugin_views();
+        assert_eq!(app.plugin_tabs.open.len(), 1);
+        assert!(registered(&app, id));
+
+        let tab = app.active_tab().unwrap();
+        assert!(!tab.is_persisted());
+        let tab = tab.id;
+        app.active_tabs_mut().unwrap().close_tab(tab);
+        app.sync_plugin_views();
+        assert!(app.plugin_tabs.open.is_empty());
+        assert!(!registered(&app, id));
+    }
+
+    #[test]
+    fn a_changed_or_missing_plugin_loses_its_view_and_its_error() {
+        let (mut app, id, _dir) = app();
+        app.plugin_tabs.set_catalog(vec![tab_view("two")]);
+        app.plugin_tabs.open.get_mut(&id).unwrap().error = Some("failed".into());
+        app.sync_plugin_views();
+        assert!(!registered(&app, id));
+        let open = &app.plugin_tabs.open[&id];
+        assert!(open.sha.is_none() && open.error.is_none());
+
+        let (mut app, id, _dir) = self::app();
+        let _ = app.stop_plugin_host();
+        app.sync_plugin_views();
+        assert!(!registered(&app, id), "Safe Mode");
+    }
+
+    #[test]
+    fn a_view_is_never_shown_over_a_dialog() {
+        let (mut app, id, _dir) = app();
+        app.palette.open();
+        assert_eq!(app.shown_plugin_view(), None, "palette");
+        app.palette.close();
+        app.agent_inbox_open = true;
+        assert_eq!(app.shown_plugin_view(), None, "agent inbox");
+        app.agent_inbox_open = false;
+        let _ = app.git.open(None);
+        assert_eq!(app.shown_plugin_view(), None, "git dialog");
+        app.git.close();
+        assert_eq!(app.shown_plugin_view(), Some(id));
+    }
 }

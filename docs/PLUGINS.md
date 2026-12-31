@@ -469,7 +469,7 @@ Orbit also refuses a drawing that would be slow to draw: elements and references
 
 ## WebView tabs
 
-Open a tab from the Command Palette (`<plugin>: Open tab: <title>`). Tabs are not restored after a restart. Orbit embeds them on Windows only; on Linux and macOS the tab shows `fallback` or a notice. Disabling or revoking the plugin, or Safe Mode, removes the WebView.
+Open a tab from the Command Palette (`<plugin>: Open tab: <title>`). Tabs are not restored after a restart. Orbit embeds them on Windows only; on Linux and macOS the tab shows `fallback` or a notice. Disabling or revoking the plugin, or Safe Mode, removes the WebView. The page is hidden while an Orbit dialog or the floating terminal is open, and its requests for the camera, microphone, location or clipboard are always denied.
 
 The page has `window.orbit` with `apiVersion`, `call(method, params)`, `commands.run(id, args)` and `theme.current()`. Only `theme.current` and `commands.run` without `args` are executed; every other method answers `not_supported`.
 
