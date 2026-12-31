@@ -43,6 +43,8 @@ fn record(id: &str, started_at: &str, subtasks: Vec<SubtaskRecord>) -> Orchestra
         stopped: false,
         advisor: None,
         convergence: None,
+        mode: None,
+        usage: None,
     }
 }
 

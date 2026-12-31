@@ -3,6 +3,7 @@
 //! Pure core: no UI, no network. Every function is defensive (no panics);
 //! unreadable or corrupt files are skipped instead of failing the whole load.
 
+use crate::flow::usd_to_micros;
 use crate::i18n::{tr, trf};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
 use crate::orchestrator_advisor::{AdvisorPoint, Usage};
+use crate::orchestrator_manual::OrchestratorMode;
 use crate::orchestrator_outcome::NodeOutcome;
 use crate::orchestrator_plan::{AgentRole, TaskTier};
 use crate::orchestrator_run::SubtaskState;
@@ -147,6 +149,14 @@ fn known_convergence<'de, D: serde::Deserializer<'de>>(
     Ok(value.and_then(|v| serde_json::from_value(v).ok()))
 }
 
+/// A mode written by a newer version reads as none instead of losing the run.
+fn known_mode<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<OrchestratorMode>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 /// One persisted orchestrator run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OrchestratorRunRecord {
@@ -178,6 +188,17 @@ pub struct OrchestratorRunRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub convergence: Option<ConvergenceStatus>,
+    /// How the run was started; absent in runs saved by older versions.
+    #[serde(
+        default,
+        deserialize_with = "known_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mode: Option<OrchestratorMode>,
+    /// Tokens and cost of the whole run, the planner included. Absent when no CLI reported any and
+    /// in runs saved by older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 /// Overall result of a stored run.
@@ -207,6 +228,34 @@ impl OrchestratorRunRecord {
         } else {
             RunOutcome::Failed
         }
+    }
+
+    /// The mode of the run. Older versions only left a trace of ADVISOR.
+    pub fn known_mode(&self) -> Option<OrchestratorMode> {
+        let advisor = self.advisor.as_ref().map(|_| OrchestratorMode::Advisor);
+        self.mode.or(advisor)
+    }
+
+    /// What the run cost, in micro-dollars; zero when no CLI reported it.
+    pub fn cost_micros(&self) -> u64 {
+        let sum = |usages: &mut dyn Iterator<Item = Usage>| {
+            usages
+                .filter_map(|usage| usage.cost_usd)
+                .fold(0u64, |sum, usd| sum.saturating_add(usd_to_micros(usd)))
+        };
+        // The planner and the advisor have no node, but their totals are in the run.
+        if let Some(advisor) = &self.advisor {
+            return sum(&mut [advisor.executor_usage, advisor.advisor_usage].into_iter());
+        }
+        match self.usage.and_then(|usage| usage.cost_usd) {
+            Some(usd) => usd_to_micros(usd),
+            None => sum(&mut self.subtasks.iter().filter_map(|node| node.usage)),
+        }
+    }
+
+    /// Start of the run in its own time zone, when it parses.
+    pub fn started(&self) -> Option<DateTime<FixedOffset>> {
+        parse_time(&self.started_at)
     }
 
     /// Wall-clock duration between start and finish, when both parse.
@@ -378,6 +427,28 @@ mod tests {
     }
 
     #[test]
+    fn mode_and_usage_are_optional_and_round_trip() {
+        let mut r = rec("m", "2026-12-01T10:00:00-03:00", &[SubtaskState::Done]);
+        let old = serde_json::to_string(&r).unwrap();
+        assert!(!old.contains("\"mode\"") && !old.contains("\"usage\""));
+        assert_eq!(r.known_mode(), None);
+        r.mode = Some(OrchestratorMode::Squad);
+        r.usage = Some(Usage {
+            input_tokens: 10,
+            output_tokens: 5,
+            cost_usd: Some(0.25),
+        });
+        let text = serde_json::to_string(&r).unwrap();
+        let back: OrchestratorRunRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, r);
+        assert_eq!(back.known_mode(), Some(OrchestratorMode::Squad));
+        // From a newer version: the run still loads.
+        let newer = text.replace("squad", "swarm");
+        let back: OrchestratorRunRecord = serde_json::from_str(&newer).unwrap();
+        assert_eq!(back.mode, None);
+    }
+
+    #[test]
     fn outcome_is_optional_in_older_files_and_round_trips() {
         let old = r#"{"id":"r1","task":"t","provider":"claude","started_at":"2026-12-01T10:00:00Z",
             "subtasks":[{"id":"1","title":"a","tier":"light","model":"haiku","state":"done"}]}"#;
@@ -447,6 +518,8 @@ mod tests {
             stopped: false,
             advisor: None,
             convergence: None,
+            mode: None,
+            usage: None,
         }
     }
 

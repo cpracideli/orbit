@@ -251,6 +251,12 @@ pub struct ThemeTokens {
     pub fg4: Color,
     /// `accent-soft`: translucent accent (14% dark / 10% light).
     pub accent_tint: Color,
+    /// Edge of a surface filled with `accent_tint`.
+    pub accent_edge: Color,
+    /// Translucent success, behind added lines.
+    pub success_tint: Color,
+    /// Translucent danger, behind removed lines.
+    pub danger_tint: Color,
     pub syntax_string: Color,
     pub syntax_number: Color,
 }
@@ -287,6 +293,16 @@ pub const fn overlay_tokens(is_light: bool) -> OverlayTokens {
 /// `accent-soft` = accent at 14% (dark) / 10% (light).
 pub fn accent_tint_for(accent: Color, is_light: bool) -> Color {
     with_alpha(accent, if is_light { 0.10 } else { 0.14 })
+}
+
+/// Edge of a surface filled with the accent tint.
+pub fn accent_edge_for(accent: Color) -> Color {
+    with_alpha(accent, 0.30)
+}
+
+/// Background of a line that says something with a status color.
+pub fn status_tint_for(color: Color) -> Color {
+    with_alpha(color, 0.10)
 }
 
 /// `fg-4`, derived by pulling `fg-3` toward the panel background.
@@ -381,6 +397,9 @@ impl ThemeTokens {
             line2: overlay.line2,
             fg4,
             accent_tint: accent_tint_for(hex_to_color(resolved.accent), resolved.is_light),
+            accent_edge: accent_edge_for(hex_to_color(resolved.accent)),
+            success_tint: status_tint_for(hex_to_color(resolved.success)),
+            danger_tint: status_tint_for(hex_to_color(resolved.danger)),
             syntax_string,
             syntax_number,
         }
@@ -582,6 +601,9 @@ pub const DARK: ThemeTokens = ThemeTokens {
     line2: overlay_tokens(false).line2,
     fg4: rgb(78, 81, 92),
     accent_tint: Color::from_rgba(115.0 / 255.0, 144.0 / 255.0, 1.0, 0.14),
+    accent_edge: Color::from_rgba(115.0 / 255.0, 144.0 / 255.0, 1.0, 0.30),
+    success_tint: Color::from_rgba(66.0 / 255.0, 203.0 / 255.0, 142.0 / 255.0, 0.10),
+    danger_tint: Color::from_rgba(251.0 / 255.0, 100.0 / 255.0, 112.0 / 255.0, 0.10),
     syntax_string: rgb(163, 207, 160),
     syntax_number: rgb(224, 179, 91),
 };
@@ -628,6 +650,9 @@ pub const LIGHT: ThemeTokens = ThemeTokens {
     line2: overlay_tokens(true).line2,
     fg4: rgb(191, 186, 176),
     accent_tint: Color::from_rgba(61.0 / 255.0, 85.0 / 255.0, 204.0 / 255.0, 0.10),
+    accent_edge: Color::from_rgba(61.0 / 255.0, 85.0 / 255.0, 204.0 / 255.0, 0.30),
+    success_tint: Color::from_rgba(24.0 / 255.0, 122.0 / 255.0, 79.0 / 255.0, 0.10),
+    danger_tint: Color::from_rgba(191.0 / 255.0, 47.0 / 255.0, 64.0 / 255.0, 0.10),
     syntax_string: rgb(43, 117, 80),
     syntax_number: rgb(141, 95, 10),
 };

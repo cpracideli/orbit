@@ -481,6 +481,19 @@ impl RunnerConfig {
         (kind, model)
     }
 
+    /// The mode the run was started in. A request that Orbit split by itself is AUTO.
+    pub fn mode(&self) -> OrchestratorMode {
+        if self.advisor.is_some() {
+            OrchestratorMode::Advisor
+        } else if self.squad.is_some() {
+            OrchestratorMode::Squad
+        } else if self.manual.is_some() {
+            OrchestratorMode::Manual
+        } else {
+            OrchestratorMode::Auto
+        }
+    }
+
     /// Name of the custom agent that runs `kind`, if one does.
     pub fn custom_name(&self, kind: AgentKind) -> Option<&str> {
         (kind == self.kind && self.provider_name != kind.display_name())
@@ -1660,18 +1673,18 @@ impl FlowRunner {
         self.started_at = Some(run_start);
         self.viewing = Some(rec.id.clone());
         self.convergence = rec.convergence.clone();
+        for s in &rec.subtasks {
+            if let Some(u) = s.usage {
+                self.node_usage.insert(s.id.clone(), u);
+            }
+        }
         if let Some(a) = &rec.advisor {
-            self.restore_advisor(rec, a, run_start);
+            self.restore_advisor(a, run_start);
         }
     }
 
     /// Rebuild the ADVISOR part (nodes, consumption) of a stored run.
-    fn restore_advisor(
-        &mut self,
-        rec: &OrchestratorRunRecord,
-        a: &AdvisorRunRecord,
-        base: Instant,
-    ) {
+    fn restore_advisor(&mut self, a: &AdvisorRunRecord, base: Instant) {
         self.view_advisor_limit = Some(a.limit);
         self.budget = AdvisorBudget {
             limit: a.limit,
@@ -1681,11 +1694,6 @@ impl FlowRunner {
             (Role::Executor, a.executor_usage),
             (Role::Advisor, a.advisor_usage),
         ]);
-        for s in &rec.subtasks {
-            if let Some(u) = s.usage {
-                self.node_usage.insert(s.id.clone(), u);
-            }
-        }
         self.advisor_calls = a
             .calls
             .iter()
@@ -1738,8 +1746,7 @@ impl FlowRunner {
                     }),
                     depends_on: t.depends_on.clone(),
                     reason: t.reason.clone(),
-                    usage: Some(self.usage_of(&t.id))
-                        .filter(|u| (self.is_advisor() || self.is_auto()) && !u.is_empty()),
+                    usage: Some(self.usage_of(&t.id)).filter(|u| !u.is_empty()),
                     outcome: run.and_then(|r| r.outcome.clone()),
                     role: t.role,
                     reviews: t.reviews.clone(),
@@ -1787,7 +1794,18 @@ impl FlowRunner {
             stopped: self.stopped,
             advisor,
             convergence: self.convergence.clone(),
+            mode: Some(cfg.mode()),
+            usage: Some(self.total_usage()).filter(|u| !u.is_empty()),
         })
+    }
+
+    /// Tokens and cost of every role of the run, the planner included.
+    fn total_usage(&self) -> Usage {
+        let mut total = Usage::default();
+        for usage in self.usage.values() {
+            total.add(*usage);
+        }
+        total
     }
 
     /// Persist the finished run (background thread) and list it in the sidebar.
@@ -2214,6 +2232,11 @@ impl FlowRunner {
     /// The work of the finished run is going to its branch.
     pub fn is_converging(&self) -> bool {
         self.converging
+    }
+
+    /// Branch the run started from, which gets its work.
+    pub fn target_branch(&self) -> Option<&str> {
+        self.target.as_ref()?.branch.as_deref()
     }
 
     /// Branch that the finished run on screen can still be sent to by the person.
