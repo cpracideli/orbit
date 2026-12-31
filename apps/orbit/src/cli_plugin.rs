@@ -1011,15 +1011,26 @@ mod tests {
         let before = snapshot(config);
         for (zip, wrong, expected) in [
             (plugin_zip("1.1.0", "[]"), true, "does not match"),
-            (plugin_zip_of("dev.example.b", "1.1.0", "[]"), false, "another plugin"),
+            (
+                plugin_zip_of("dev.example.b", "1.1.0", "[]"),
+                false,
+                "another plugin",
+            ),
             (plugin_zip("0.9.0", "[]"), false, "not newer"),
             (plugin_zip("1.0.0", "[]"), false, "not newer"),
             (plugin_zip("1.2.0", "[]"), false, "tagged 1.1.0"),
-            (plugin_zip("1.1.0", r#"["everything"]"#), false, "everything"),
+            (
+                plugin_zip("1.1.0", r#"["everything"]"#),
+                false,
+                "everything",
+            ),
         ] {
             let http = Releases(vec![("v1.1.0", zip, wrong)]);
             let (result, out) = call_with(&http, config, &["update"], "yes\n", true, None);
-            assert!(result.is_err() && out.contains(expected), "{expected}: {out}");
+            assert!(
+                result.is_err() && out.contains(expected),
+                "{expected}: {out}"
+            );
             assert_eq!(snapshot(config), before, "{expected}");
             assert!(!config.join("plugin-staging").exists());
         }
