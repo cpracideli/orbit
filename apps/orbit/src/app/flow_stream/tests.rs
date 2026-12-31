@@ -265,3 +265,57 @@ fn the_screen_is_drawn_wide_and_narrow() {
     let _ = app.handle_flow_stream(Msg::Select("r0".into(), "a".into()));
     let _ = app.view_flow_tab();
 }
+
+#[test]
+fn a_step_that_runs_again_does_not_keep_the_old_patch() {
+    let mut app = with_runs(2);
+    let commit = |app: &mut OrbitApp, commit: &str| {
+        let outcome = app.orchestrator.history[0].subtasks[0].outcome.as_mut();
+        outcome.unwrap().commit = Some(commit.into());
+        app.flow_stream.past.clear();
+        app.sync_flow_stream();
+    };
+    let patch = |text: &str| {
+        Ok(NodeDiff {
+            commit: None,
+            diff: text.into(),
+            truncated: false,
+        })
+    };
+    let key: StepKey = ("r0".into(), "a".into());
+    let old: DiffKey = (key.clone(), "one".into());
+    let new: DiffKey = (key.clone(), "two".into());
+
+    commit(&mut app, "one");
+    let _ = app.handle_flow_stream(Msg::Select("r0".into(), "a".into()));
+    assert_eq!(app.flow_stream.diff.as_ref().map(|d| &d.0), Some(&old));
+    let _ = app.handle_flow_stream(Msg::Diff(old.clone(), patch("first")));
+    assert!(app.flow_stream.diff_of("r0", "a", Some("one")).is_some());
+
+    commit(&mut app, "two");
+    // The old patch is not shown for the new commit, even before the new one is asked for.
+    assert!(app.flow_stream.diff_of("r0", "a", Some("two")).is_none());
+    let _ = app.load_step_diff();
+    assert_eq!(app.flow_stream.diff.as_ref().map(|d| &d.0), Some(&new));
+
+    // A late answer for the old commit is dropped.
+    let _ = app.handle_flow_stream(Msg::Diff(old, patch("first")));
+    assert_eq!(app.flow_stream.diff_of("r0", "a", Some("two")), Some(None));
+}
+
+#[test]
+fn running_again_waits_for_the_plan_in_review() {
+    let mut app = with_runs(1);
+    app.orchestrator.phase = Phase::Review;
+    app.orchestrator.task_input = "a draft".into();
+    let _ = app.handle_flow_stream(Msg::RunAgain("r0".into()));
+    assert_eq!(app.orchestrator.task_input, "a draft");
+}
+
+#[test]
+fn the_jump_names_where_it_goes() {
+    let mut app = with_runs(3);
+    assert_eq!(app.flow_jump_name(), from_english("Jump to latest run"));
+    let _ = app.handle_flow_stream(Msg::Search("task 1".into()));
+    assert_eq!(app.flow_jump_name(), from_english("Jump to last match"));
+}

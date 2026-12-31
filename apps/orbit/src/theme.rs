@@ -1363,9 +1363,20 @@ pub fn flow_turn_card(active: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// Graph and timeline inside [`flow_turn_card`].
-pub fn flow_graph_well(theme: &Theme) -> container::Style {
-    block(tokens_from_theme(theme).bg_input, 0.0)
+/// Graph and timeline inside [`flow_turn_card`]. As its last section, it follows the corners
+/// of the card.
+pub fn flow_graph_well(last: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = tokens_from_theme(theme);
+        let mut style = block(t.bg_input, 0.0);
+        if last {
+            // One pixel in from the hairline of the card.
+            let corner = t.radius_lg() - 1.0;
+            style.border.radius.bottom_right = corner;
+            style.border.radius.bottom_left = corner;
+        }
+        style
+    }
 }
 
 /// Small outlined label: mode, agent, past run.

@@ -82,17 +82,31 @@ pub(crate) enum Msg {
     ToggleProfile,
     CopySummary(String),
     Link(String),
-    Diff(StepKey, Result<NodeDiff, &'static str>),
+    Diff(DiffKey, Result<NodeDiff, &'static str>),
     RunAgain(String),
 }
 
 /// Run and step.
 pub(crate) type StepKey = (String, String);
 
+/// Step and the commit its patch was read from: a step that runs again gets a new one.
+pub(crate) type DiffKey = (StepKey, String);
+
 /// Summary of a run, parsed once.
 struct Summary {
     source: String,
     items: Vec<markdown::Item>,
+}
+
+/// What changes the height of the end of the conversation.
+#[derive(Default, PartialEq)]
+struct LiveShape {
+    steps: usize,
+    ended: bool,
+    summary: bool,
+    queued: usize,
+    converging: bool,
+    convergence: Option<std::mem::Discriminant<ConvergenceStatus>>,
 }
 
 #[derive(Default)]
@@ -115,13 +129,13 @@ pub(super) struct FlowStream {
     scroll: (f32, f32),
     latest_hidden: bool,
     /// What the live run looks like, to notice when its card changes height.
-    live_shape: (usize, bool, bool),
+    live_shape: LiveShape,
     pub(super) profile_open: bool,
     /// Closed by the person where it would fit beside the conversation.
     pub(super) inspector_closed: bool,
     /// Open over the conversation in a narrow window.
     pub(super) drawer_open: bool,
-    diff: Option<(StepKey, Option<Result<NodeDiff, &'static str>>)>,
+    diff: Option<(DiffKey, Option<Result<NodeDiff, &'static str>>)>,
 }
 
 impl FlowStream {
@@ -141,9 +155,15 @@ impl FlowStream {
 
     /// Patch of the step in the inspector: `None` when there is none to look for, and
     /// `Some(None)` while it is read.
-    pub(super) fn diff_of(&self, run: &str, node: &str) -> Option<Option<&StepDiff>> {
-        let ((of_run, of_node), diff) = self.diff.as_ref()?;
-        (of_run == run && of_node == node).then_some(diff.as_ref())
+    pub(super) fn diff_of(
+        &self,
+        run: &str,
+        node: &str,
+        commit: Option<&str>,
+    ) -> Option<Option<&StepDiff>> {
+        let (((of_run, of_node), of_commit), diff) = self.diff.as_ref()?;
+        (of_run == run && of_node == node && Some(of_commit.as_str()) == commit)
+            .then_some(diff.as_ref())
     }
 
     fn filtering(&self) -> bool {
@@ -679,6 +699,10 @@ impl OrbitApp {
                 }
             }
             Msg::RunAgain(run) => {
+                // Nothing starts while a plan waits, and the draft has to survive.
+                if self.orchestrator.phase == Phase::Review {
+                    return Task::none();
+                }
                 let rec = self.orchestrator.history.iter().find(|r| r.id == run);
                 if let Some(task) = rec.map(|r| r.task.clone()) {
                     let draft = std::mem::replace(&mut self.orchestrator.task_input, task);
@@ -733,10 +757,16 @@ impl OrbitApp {
     /// is reading an older run.
     pub(super) fn flow_run_moved(&mut self) -> Task<Message> {
         let orch = &self.orchestrator;
-        let steps = orch.runs.len() + orch.advisor_calls.len();
-        let ended = !orch.is_active();
-        let shape = (steps, ended, orch.summary.is_some());
-        let changed = std::mem::replace(&mut self.flow_stream.live_shape, shape) != shape;
+        let shape = LiveShape {
+            steps: orch.runs.len() + orch.advisor_calls.len(),
+            ended: !orch.is_active(),
+            summary: orch.summary.is_some(),
+            queued: orch.queued.len(),
+            converging: orch.is_converging(),
+            convergence: orch.convergence.as_ref().map(std::mem::discriminant),
+        };
+        let changed = self.flow_stream.live_shape != shape;
+        self.flow_stream.live_shape = shape;
         if changed {
             self.sync_flow_stream();
         }
@@ -756,15 +786,13 @@ impl OrbitApp {
             (None, Some(run), Some(node)) => (run.to_string(), node.clone()),
             _ => return Task::none(),
         };
-        if stream.diff.as_ref().is_some_and(|(of, _)| *of == key) {
-            return Task::none();
-        }
         let orch = stream.past.get(&key.0).unwrap_or(&self.orchestrator);
         let run = orch.runs.iter().find(|r| r.id == key.1);
-        if run
-            .and_then(|r| r.outcome.as_ref()?.commit.as_ref())
-            .is_none()
-        {
+        let Some(commit) = run.and_then(|r| r.outcome.as_ref()?.commit.clone()) else {
+            return Task::none();
+        };
+        let wanted: DiffKey = (key.clone(), commit);
+        if stream.diff.as_ref().is_some_and(|(of, _)| *of == wanted) {
             return Task::none();
         }
         let Some(record) = self.orchestrator.run_record(&key.0) else {
@@ -774,13 +802,13 @@ impl OrbitApp {
         let live = self.orchestrator.cfg.as_ref().map(|cfg| cfg.cwd.clone());
         let projects = self.workspaces.iter().map(|w| w.cwd.clone());
         let repos: Vec<PathBuf> = live.into_iter().chain(projects).collect();
-        self.flow_stream.diff = Some((key.clone(), None));
+        self.flow_stream.diff = Some((wanted.clone(), None));
         let node = key.1.clone();
         Task::perform(
             run_blocking(move || node_diff(&record, &node, &repos)),
             move |diff| {
                 let diff = diff.unwrap_or(Err(orbit_core::remote::flow_errors::DIFF_FAILED));
-                Message::Flow(Msg::Diff(key.clone(), diff))
+                Message::Flow(Msg::Diff(wanted.clone(), diff))
             },
         )
     }
@@ -1113,15 +1141,22 @@ impl OrbitApp {
             .into()
     }
 
+    /// Where [`Msg::ToEnd`] goes. A search or filter can leave the live run out.
+    fn flow_jump_name(&self) -> &'static str {
+        if self.orchestrator.is_active() && self.live_shown() {
+            from_english("Jump to active run")
+        } else if self.flow_stream.filtering() {
+            from_english("Jump to last match")
+        } else {
+            from_english("Jump to latest run")
+        }
+    }
+
     /// The way back to the live run, when it is out of sight.
     pub(super) fn view_flow_jump(&self) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
         self.flow_stream.latest_hidden.then(|| {
-            let name = if self.orchestrator.is_active() {
-                from_english("Jump to active run")
-            } else {
-                from_english("Jump to latest run")
-            };
+            let name = self.flow_jump_name();
             button(
                 row![
                     icons::icon(Icon::ArrowDown, 13.0, tokens.text_secondary),
@@ -1164,7 +1199,11 @@ impl OrbitApp {
             fit,
         )];
         card = match graph {
-            Some(state) => card.push(self.view_turn_graph(state, now, fit)),
+            Some(state) => {
+                let last =
+                    rec.convergence.as_ref().and_then(kept_note).is_none() && !self.has_result(rec);
+                card.push(self.view_turn_graph(state, now, fit, last))
+            }
             None => card.push(self.view_turn_steps(rec, chosen)),
         };
         if let Some(note) = rec.convergence.as_ref().and_then(kept_note) {
@@ -1266,7 +1305,8 @@ impl OrbitApp {
                 .as_deref()
                 .filter(|_| self.flow_stream.step.is_none());
             card = if open {
-                card.push(self.view_turn_graph(orch, now, fit))
+                let last = self.view_flow_convergence().is_none() && !self.has_result(rec);
+                card.push(self.view_turn_graph(orch, now, fit, last))
             } else {
                 card.push(self.view_turn_steps(rec, chosen))
             };
@@ -1524,6 +1564,7 @@ impl OrbitApp {
         state: &OrchestratorState,
         now: Instant,
         fit: StreamFit,
+        last: bool,
     ) -> Element<'a, Message> {
         let tokens = self.active_tokens;
         let graph = GraphCanvas::from_state(
@@ -1596,9 +1637,14 @@ impl OrbitApp {
             container(body)
                 .padding([10, 12])
                 .width(Length::Fill)
-                .style(theme::flow_graph_well),
+                .style(theme::flow_graph_well(last)),
         ]
         .into()
+    }
+
+    /// Whether [`Self::view_turn_result`] has something to show.
+    fn has_result(&self, rec: &OrchestratorRunRecord) -> bool {
+        self.view_turn_result(rec).is_some()
     }
 
     /// Summary and changed files, if the run left any.

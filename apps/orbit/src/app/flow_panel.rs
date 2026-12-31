@@ -2210,7 +2210,10 @@ impl OrbitApp {
             )));
         }
         let run_id = orch.current_run_id().unwrap_or(orch.run_id());
-        match self.flow_stream.diff_of(run_id, node) {
+        match self
+            .flow_stream
+            .diff_of(run_id, node, outcome.commit.as_deref())
+        {
             None => {}
             Some(None) => col = col.push(muted(from_english("Reading the diff...").to_string())),
             Some(Some(Err(_))) => {
@@ -2273,7 +2276,10 @@ impl OrbitApp {
             )
             .padding([7, 12])
             .style(theme::secondary_button)
-            .on_press(Message::Flow(flow_stream::Msg::RunAgain(rec.id.clone()))),
+            .on_press_maybe(
+                (self.orchestrator.phase != Phase::Review)
+                    .then(|| Message::Flow(flow_stream::Msg::RunAgain(rec.id.clone()))),
+            ),
         )
         .padding([14, 16])
         .width(Length::Fill)

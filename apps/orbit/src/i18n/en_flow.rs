@@ -113,6 +113,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Início do histórico do Flow", "Start of the Flow history"),
     ("Ir para a execução ativa", "Jump to active run"),
     ("Ir para a última execução", "Jump to latest run"),
+    ("Ir para o último resultado", "Jump to last match"),
     ("Planejando as etapas...", "Planning the steps..."),
     ("Integrando em {branch}...", "Merging into {branch}..."),
     ("Integrando o trabalho...", "Merging the work..."),
