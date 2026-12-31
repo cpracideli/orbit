@@ -84,7 +84,7 @@ orbit plugin install ./hello
 
 ### Examples and TypeScript types
 
-[`examples/plugins`](../examples/plugins) has four working plugins: a prompt enricher, a tool guard, a WebView tab and a sprite companion. Each passes `orbit plugin validate`; install one with `orbit plugin install examples/plugins/<name>`.
+[`examples/plugins`](../examples/plugins) has five working plugins: a prompt enricher, a tool guard, a WebView tab, a Lottie animation in a tab and a sprite companion. Each passes `orbit plugin validate`; install one with `orbit plugin install examples/plugins/<name>`.
 
 [`sdk/plugin-sdk`](../sdk/plugin-sdk) has TypeScript types for `plugin.json`, the process protocol and hooks, and `window.orbit`, kept in step with Orbit through one JSON Schema and `cargo test` (its README lists what is not checked). It is not published: copy the types you need into your plugin folder, because Orbit requires every module to be inside it.
 
@@ -454,6 +454,8 @@ A companion is a small character that shows what your agents are doing. It is de
 ```
 
 Orbit draws `sprite` and `svg` companions natively, without a WebView. Other renderers are not drawn.
+
+There is no docked WebView companion yet. To show a Lottie animation, use a [WebView tab](#webview-tabs), as [`examples/plugins/lottie-mascot`](../examples/plugins/lottie-mascot) does. Such a page cannot follow agents, because tab pages receive no events yet. The page policy allows no remote files, so ship the player inside the plugin.
 
 - **Docked** (default): a card in the bottom-right corner of the window, over the workspace. **Floating**: drag the card anywhere between the top bar and the status bar. Menus and dialogs stay above it, and only the card takes the pointer.
 - **Click** the card to open the session it is talking about; a finished or failed result is then marked as seen. Focusing that tab does the same.

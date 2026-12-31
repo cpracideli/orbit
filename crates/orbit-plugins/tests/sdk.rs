@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::time::{Duration, Instant};
 
+use orbit_plugins::assets::AssetRoot;
 use orbit_plugins::bridge::{self, BridgeError, ErrorCode, Views};
 use orbit_plugins::companion::load_companion;
 use orbit_plugins::events::{Delivery, PluginEvent};
@@ -602,6 +603,7 @@ fn every_example_is_valid() {
         found,
         [
             "custom-tab",
+            "lottie-mascot",
             "prompt-enricher",
             "sprite-companion",
             "tool-guard"
@@ -680,4 +682,46 @@ fn generated_types_are_current() {
         fs::write(repo(path), &types).unwrap();
     }
     assert_eq!(read(path), types, "run with UPDATE_SDK=1");
+}
+
+/// The Lottie example ships its own small player: the animation must stay within what it draws,
+/// and every file of the page must be servable without the network.
+#[test]
+fn lottie_example_is_self_contained() {
+    let plugin = example("lottie-mascot");
+    let mut grants = GrantStore::default();
+    grants.approve(&plugin);
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let root = AssetRoot::open(&plugin, &grants, &version).unwrap();
+    let tab = &plugin.manifest.contributes.tabs[0];
+    assert!(!tab.fallback.is_empty());
+    let page = root.url(tab);
+    let html = read("examples/plugins/lottie-mascot/ui/index.html");
+    for file in ["style.css", "mascot.js", "player.js", "app.js"] {
+        assert!(html.contains(&format!("\"{file}\"")), "{file}");
+        let url = page.replace("index.html", file);
+        root.resolve(&url, &grants).unwrap();
+        // The only address is the SVG namespace, which is never requested.
+        let text = read(&format!("examples/plugins/lottie-mascot/ui/{file}"));
+        let text = text.replace("http://www.w3.org/2000/svg", "");
+        assert!(!text.contains("://"), "{file} names a remote address");
+    }
+
+    let script = read("examples/plugins/lottie-mascot/ui/mascot.js");
+    let (_, json) = script.split_once("window.ORBI = ").unwrap();
+    let data: Value = serde_json::from_str(json.trim().trim_end_matches(';')).unwrap();
+    assert_eq!(data["assets"], json!([]));
+    fn drawable(items: &Value) {
+        for item in items.as_array().unwrap() {
+            match item["ty"].as_str().unwrap() {
+                "gr" => drawable(&item["it"]),
+                "el" | "rc" | "sh" | "fl" | "st" | "tr" => {}
+                other => panic!("player.js does not draw {other}"),
+            }
+        }
+    }
+    for layer in data["layers"].as_array().unwrap() {
+        assert_eq!(layer["ty"], 4, "only shape layers");
+        drawable(&layer["shapes"]);
+    }
 }
