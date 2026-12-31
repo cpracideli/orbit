@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.134.0] - 2026-12-31
+
+### Added
+
+- VRM example plugin (`examples/plugins/vrm-viewer`): a WebView tab that shows a `.vrm` model you open yourself, with an original placeholder until then. No model is included. It draws with three.js and three-vrm (MIT), under the existing page policy.
+- Evaluation of a Wasm plugin runtime and a companion desktop overlay. Neither is built. See [docs/PLUGIN-EVALUATIONS.md](docs/PLUGIN-EVALUATIONS.md).
+
 ## [0.133.0] - 2026-12-31
 
 ### Changed
@@ -41,7 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
 - **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
 - Lottie example plugin (`examples/plugins/lottie-mascot`): an original animated mascot in a WebView tab, drawn by a small player shipped with the plugin, with a notice where there is no WebView. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
-- VRM example plugin (`examples/plugins/vrm-viewer`): a WebView tab that shows a `.vrm` model you open yourself, with an original placeholder until then. No model is included. It draws with three.js and three-vrm (MIT), under the existing page policy.
 
 ## [0.130.0] - 2026-12-31
 
