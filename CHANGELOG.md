@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Lottie example plugin (`examples/plugins/lottie-mascot`): an original animated mascot in a WebView tab, drawn by a small player shipped with the plugin, with a notice where there is no WebView. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
 - `orbit plugin update [<id>] [--check]`: finds newer GitHub releases of installed plugins and installs them after you review them, with new permissions listed. Nothing is updated automatically, and the installed version stays if you refuse or anything fails. Plugins installed from GitHub with an earlier Orbit must be installed again once. See [docs/PLUGINS.md](docs/PLUGINS.md#updates).
 - Plugin SDK for TypeScript (`sdk/plugin-sdk`, not published) and four example plugins in `examples/plugins`: prompt enricher, tool guard, custom tab and sprite companion. See [docs/PLUGINS.md](docs/PLUGINS.md#examples-and-typescript-types).
 
