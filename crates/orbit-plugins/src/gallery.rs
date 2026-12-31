@@ -264,12 +264,14 @@ mod tests {
 
     #[test]
     fn errors_do_not_echo_long_or_control_text() {
-        let long = "x".repeat(10_000);
-        let field = format!(r#"{{"schemaVersion":1,"plugins":[],"\\u001b[2J\\n{long}":1}}"#);
-        let source = item("dev.a.one").replace("github:o/r@v1", &format!("\\u0007{long}"));
-        for bad in [field, index(&[source])] {
+        // JSON escapes, which the parser turns into a real ESC and a real line break.
+        let text = format!(r"\u001b[2J\n{}", "x".repeat(10_000));
+        let field = format!(r#"{{"schemaVersion":1,"plugins":[],"{text}":1}}"#);
+        let capability = item("dev.a.one").replace(r#"["storage"]"#, &format!(r#"["{text}"]"#));
+        for bad in [field, index(&[capability])] {
             let error = parse(bad.as_bytes()).unwrap_err();
             assert!(error.starts_with("invalid gallery index: "), "{error}");
+            assert!(error.contains("`?[2J?xxx"), "{error:?}");
             assert!(error.chars().count() < 260, "{}", error.len());
             assert!(!error.chars().any(char::is_control), "{error:?}");
         }
