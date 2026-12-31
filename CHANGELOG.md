@@ -10,13 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Plugin SDK for TypeScript (`sdk/plugin-sdk`, not published) and four example plugins in `examples/plugins`: prompt enricher, tool guard, custom tab and sprite companion. See [docs/PLUGINS.md](docs/PLUGINS.md#examples-and-typescript-types).
+
+## [0.129.0] - 2026-12-31
+
+### Added
+
+- Plugin tabs on macOS: the plugin page is embedded in the Orbit window with WKWebView, under the same restrictions as on Windows.
 - `orbit plugin install` also takes a zip file or `github:<owner>/<repo>@<release tag or commit>`, with an optional `--sha256`. The archive is checked before it is unpacked, and nothing is installed or enabled until you approve its permissions, updates included. See [docs/PLUGINS.md](docs/PLUGINS.md#zip-files-and-github).
 
 ## [0.128.0] - 2026-12-31
 
 ### Added
 
-- Plugin tabs on macOS: the plugin page is embedded in the Orbit window with WKWebView, under the same restrictions as on Windows.
 - Plugin tabs on Linux: **Open in window** shows the plugin page in its own window, under the same restrictions as on Windows.
 - Plugin WebView tabs (`contributes.tabs`): open them from the Command Palette. They are embedded on Windows; without a WebView the tab shows the plugin's fallback or a notice.
 
