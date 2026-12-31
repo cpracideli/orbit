@@ -82,6 +82,12 @@ orbit plugin install ./hello
 
 `new` writes a `plugin.json`, a `main.ts` and a `README.md`: a Deno plugin with one command and no dependencies. The folder must not exist or be an empty folder; nothing is overwritten and a symbolic link is refused. The manifest asks for the Orbit version that created it or a newer one. It works in Safe Mode.
 
+### Examples and TypeScript types
+
+[`examples/plugins`](../examples/plugins) has four working plugins: a prompt enricher, a tool guard, a WebView tab and a sprite companion. Each passes `orbit plugin validate`; install one with `orbit plugin install examples/plugins/<name>`.
+
+[`sdk/plugin-sdk`](../sdk/plugin-sdk) has TypeScript types for `plugin.json`, the process protocol and hooks, and `window.orbit`, kept in step with Orbit through one JSON Schema and `cargo test` (its README lists what is not checked). It is not published: copy the types you need into your plugin folder, because Orbit requires every module to be inside it.
+
 ## Deno runtime
 
 Install [Deno](https://deno.com) yourself and keep `deno` in the `PATH` Orbit starts with. Without it the plugin does not start, Orbit says `deno is not installed or not in PATH (install Deno to run this plugin)`, and this does not count as a crash.

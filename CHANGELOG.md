@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Plugin SDK for TypeScript (`sdk/plugin-sdk`, not published) and four example plugins in `examples/plugins`: prompt enricher, tool guard, custom tab and sprite companion. See [docs/PLUGINS.md](docs/PLUGINS.md#examples-and-typescript-types).
+
 ## [0.129.0] - 2026-12-31
 
 ### Added

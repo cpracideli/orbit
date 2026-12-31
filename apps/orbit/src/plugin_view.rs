@@ -696,6 +696,42 @@ mod tests {
     }
 
     #[test]
+    fn answers_match_the_sdk_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1, "id": "dev.a", "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "capabilities": ["ui:tab", "storage"],
+        });
+        std::fs::write(dir.path().join("plugin.json"), manifest.to_string()).unwrap();
+        let plugin = orbit_plugins::inspect(dir.path(), &semver::Version::new(1, 0, 0)).unwrap();
+        let mut grants = GrantStore::default();
+        grants.approve(&plugin);
+        let mut views = Views::default();
+        views.open("1", plugin);
+        let theme = PageTheme {
+            dark: true,
+            background: "#000000".into(),
+            surface: "#111111".into(),
+            text: "#ffffff".into(),
+            accent: "#3366ff".into(),
+        };
+        let ask = |method: &str, params: Value| {
+            let body =
+                json!({ "v": 1, "id": "1", "view": "1", "method": method, "params": params });
+            let origin = "orbit-plugin://dev.a/";
+            let reply = answer(&views, &grants, "1", origin, &body.to_string(), &theme);
+            let reply: Value = serde_json::from_str(&reply.json.unwrap()).unwrap();
+            crate::sdk_schema::assert_fits("BridgeReply", &reply);
+            reply
+        };
+        let reply = ask("theme.current", json!({}));
+        crate::sdk_schema::assert_fits("ThemeTokens", &reply["result"]);
+        let refused = ask("storage.get", json!({ "key": "k" }));
+        assert_eq!(refused["error"]["code"], "not_supported");
+    }
+
+    #[test]
     fn a_message_from_an_unknown_view_gets_no_answer_and_runs_nothing() {
         let theme = PageTheme {
             dark: true,
