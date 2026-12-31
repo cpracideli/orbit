@@ -1,0 +1,12 @@
+{
+  "name": "orbit-vrm-example-vendor",
+  "private": true,
+  "description": "Builds examples/plugins/vrm-viewer/ui/vendor.js",
+  "license": "MIT",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": {
+    "@pixiv/three-vrm": "3.7.0",
+    "esbuild": "0.28.2",
+    "three": "0.188.0"
+  }
+}

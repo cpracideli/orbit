@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "dev.example.vrm-viewer",
+  "name": "VRM Viewer",
+  "version": "1.0.0",
+  "engines": { "orbit": ">=0.128.0", "pluginApi": "1" },
+  "capabilities": ["ui:tab"],
+  "contributes": {
+    "tabs": [
+      {
+        "id": "main",
+        "title": "VRM",
+        "entry": "ui/index.html",
+        "fallback": [
+          {
+            "type": "markdown",
+            "text": "The VRM viewer needs a WebView, which is not available here."
+          }
+        ]
+      }
+    ]
+  }
+}
