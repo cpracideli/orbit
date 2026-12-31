@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plugin tabs on macOS: the plugin page is embedded in the Orbit window with WKWebView, under the same restrictions as on Windows.
 - Plugin tabs on Linux: **Open in window** shows the plugin page in its own window, under the same restrictions as on Windows.
-- Plugin WebView tabs (`contributes.tabs`): open them from the Command Palette. They are embedded on Windows; elsewhere the tab shows the plugin's fallback or a notice.
+- Plugin WebView tabs (`contributes.tabs`): open them from the Command Palette. They are embedded on Windows; without a WebView the tab shows the plugin's fallback or a notice.
 
 ## [0.127.0] - 2026-12-31
 

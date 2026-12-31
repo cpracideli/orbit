@@ -328,7 +328,7 @@ impl OrbitApp {
             let message = if windowed {
                 "Não foi possível abrir a janela ({err})"
             } else {
-                "WebView2 indisponível ({err})"
+                "WebView indisponível ({err})"
             };
             body = body.push(
                 text(trf(message, &[("err", error)]))

@@ -470,7 +470,7 @@ cargo run --package orbit
 cargo build --release --package orbit
 ```
 
-The integrated browser (`browser` feature) is on by default. To build without it (no WebView2/WebKitGTK dependency):
+The integrated browser (`browser` feature) is on by default. On macOS the feature only provides the WKWebView of plugin tabs. To build without it (no WebView dependency):
 
 ```bash
 cargo build --release --package orbit --no-default-features

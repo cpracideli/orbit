@@ -469,7 +469,7 @@ Orbit also refuses a drawing that would be slow to draw: elements and references
 
 ## WebView tabs
 
-Open a tab from the Command Palette (`<plugin>: Open tab: <title>`). Tabs are not restored after a restart. Orbit embeds them on Windows. On Linux, where embedded WebViews do not work on Wayland, the tab shows `fallback` under an **Open in window** button that opens the page in a window of its own; closing the tab closes the window, and closing the window leaves the tab ready to open it again. On macOS, or without a WebView, the tab shows `fallback` or a notice. Disabling, revoking or changing the plugin, or Safe Mode, removes the WebView. An embedded page is hidden while an Orbit dialog or the floating terminal is open; a page in its own window stays visible. Requests for the camera, microphone, location or clipboard are always denied.
+Open a tab from the Command Palette (`<plugin>: Open tab: <title>`). Tabs are not restored after a restart. Orbit embeds them on Windows (WebView2) and macOS (WKWebView, with a non-persistent data store). On Linux, where embedded WebViews do not work on Wayland, the tab shows `fallback` under an **Open in window** button that opens the page in a window of its own; closing the tab closes the window, and closing the window leaves the tab ready to open it again. Without a WebView, or if one cannot be created, the tab shows `fallback` or a notice. Disabling, revoking or changing the plugin, or Safe Mode, removes the WebView. An embedded page is hidden while an Orbit dialog or the floating terminal is open; a page in its own window stays visible. Requests for the camera, microphone, location or clipboard are always denied.
 
 The page has `window.orbit` with `apiVersion`, `call(method, params)`, `commands.run(id, args)` and `theme.current()`. Only `theme.current` and `commands.run` without `args` are executed; every other method answers `not_supported`.
 
@@ -477,7 +477,7 @@ The page has `window.orbit` with `apiVersion`, `call(method, params)`, `commands
 
 ```json
 { "id": "main", "title": "Focus Buddy", "entry": "ui/index.html",
-  "fallback": [{ "type": "markdown", "text": "Open Orbit on Windows to see the chart." }] }
+  "fallback": [{ "type": "markdown", "text": "The chart needs a WebView, which this system does not have." }] }
 ```
 
 `entry` must be an `.html` file inside the plugin. `fallback` takes the same nodes and limits as the [sidebar](#sidebar) and is shown where there is no WebView; without it Orbit shows a notice. Hooks and commands keep working.

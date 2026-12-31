@@ -61,7 +61,7 @@ Build the release binary:
 cargo build --release --package orbit
 ```
 
-Without the embedded browser (no WebView2/WebKitGTK dependency):
+Without any WebView (no embedded browser and no plugin pages; no WebView2/WebKitGTK/WKWebView dependency):
 
 ```bash
 cargo build --release --package orbit --no-default-features
