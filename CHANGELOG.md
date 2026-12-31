@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Vault notes always open already formatted and ready to write in**, with no other click, also when they are opened from the explorer, the Command Palette, a search or a link in the terminal. These used to open as plain text in the code editor, which is still one click away in **Open the file in the editor**, in the note header.
 
+### Fixed
+
+- Plugin gallery errors are clearer: a missing index (HTTP 404) says where it was looked for and what to do, `orbit plugin install gallery:` without an id shows the usage, and an invalid index no longer echoes long text or control characters back.
+
 ## [0.131.0] - 2026-12-31
 
 ### Added

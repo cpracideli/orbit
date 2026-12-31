@@ -334,6 +334,9 @@ fn is_allowed(url: &str, hosts: &[&str]) -> bool {
         })
 }
 
+/// The error of [`fetch`] for an address that answers 404.
+pub(crate) const NOT_FOUND: &str = "not found on GitHub (private repositories are not supported)";
+
 pub(crate) fn fetch(
     http: &dyn Http,
     url: &str,
@@ -351,9 +354,7 @@ pub(crate) fn fetch(
             301 | 302 | 303 | 307 | 308 => {
                 url = response.location.ok_or("GitHub sent an empty redirect")?;
             }
-            404 => {
-                return Err("not found on GitHub (private repositories are not supported)".into())
-            }
+            404 => return Err(NOT_FOUND.into()),
             403 | 429 => return Err("GitHub refused the request, maybe a rate limit".into()),
             status => return Err(format!("GitHub answered with status {status}")),
         }

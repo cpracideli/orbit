@@ -25,6 +25,9 @@ pub const MAX_ENTRIES: usize = 500;
 const MAX_NAME_CHARS: usize = 80;
 const MAX_DESCRIPTION_CHARS: usize = 300;
 const SCHEMA_VERSION: u64 = 1;
+/// A parse error keeps this much of its start and of its end, where the position is.
+const ERROR_HEAD_CHARS: usize = 100;
+const ERROR_TAIL_CHARS: usize = 120;
 
 /// One plugin of the gallery, already validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,19 +103,36 @@ fn entry(raw: RawEntry) -> Result<Entry, String> {
     })
 }
 
+/// An error about the content of the index. It can quote that content, such as the name of an
+/// unknown field, so control characters are replaced and a long message loses its middle.
+fn invalid_index(error: impl std::fmt::Display) -> String {
+    let chars: Vec<char> = error
+        .to_string()
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    let message: String = if chars.len() <= ERROR_HEAD_CHARS + ERROR_TAIL_CHARS {
+        chars.iter().collect()
+    } else {
+        let head = chars[..ERROR_HEAD_CHARS].iter();
+        let tail = chars[chars.len() - ERROR_TAIL_CHARS..].iter();
+        head.chain(&['.', '.', '.']).chain(tail).collect()
+    };
+    format!("invalid gallery index: {message}")
+}
+
 /// Parses an index. One invalid entry rejects all of it. The entries are sorted by id.
 pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>, String> {
     if bytes.len() as u64 > MAX_INDEX_BYTES {
         return Err("the gallery index is too large".into());
     }
-    let invalid = |e: serde_json::Error| format!("invalid gallery index: {e}");
     // Read first, so a newer index is reported as such and not as unknown fields.
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(invalid)?;
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(invalid_index)?;
     if value.get("schemaVersion").and_then(|v| v.as_u64()) != Some(SCHEMA_VERSION) {
         return Err("unknown gallery schema version; a newer Orbit may read it".into());
     }
     // Parsed again from the bytes so that duplicate keys are rejected.
-    let raw: RawIndex = serde_json::from_slice(bytes).map_err(invalid)?;
+    let raw: RawIndex = serde_json::from_slice(bytes).map_err(invalid_index)?;
     if raw.plugins.len() > MAX_ENTRIES {
         return Err(format!("the gallery has more than {MAX_ENTRIES} entries"));
     }
@@ -121,7 +141,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>, String> {
         .into_iter()
         .map(entry)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("invalid gallery index: {e}"))?;
+        .map_err(invalid_index)?;
     entries.sort_by(|a, b| a.id.cmp(&b.id));
     if let Some(pair) = entries.windows(2).find(|p| p[0].id == p[1].id) {
         return Err(format!(
@@ -135,8 +155,17 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>, String> {
 /// Downloads and parses the index. Blocking.
 pub fn fetch(http: &dyn Http, safe_mode: Option<SafeModeReason>) -> Result<Vec<Entry>, String> {
     refuse_in_safe_mode(safe_mode)?;
-    let bytes = github::fetch(http, INDEX_URL, &[INDEX_HOST], MAX_INDEX_BYTES)
-        .map_err(|e| format!("could not read the gallery: {e}"))?;
+    let bytes = github::fetch(http, INDEX_URL, &[INDEX_HOST], MAX_INDEX_BYTES).map_err(|e| {
+        if e != github::NOT_FOUND {
+            return format!("could not read the gallery: {e}");
+        }
+        format!(
+            "there is no gallery index at {INDEX_URL} (HTTP 404). Try again later or \
+                 update Orbit. To install a plugin without the gallery, use: \
+                 orbit plugin install {}owner/repo@tag",
+            github::PREFIX
+        )
+    })?;
     parse(&bytes)
 }
 
@@ -233,6 +262,21 @@ mod tests {
         assert!(parse(large.as_bytes()).is_err());
     }
 
+    #[test]
+    fn errors_do_not_echo_long_or_control_text() {
+        // JSON escapes, which the parser turns into a real ESC and a real line break.
+        let text = format!(r"\u001b[2J\n{}", "x".repeat(10_000));
+        let field = format!(r#"{{"schemaVersion":1,"plugins":[],"{text}":1}}"#);
+        let capability = item("dev.a.one").replace(r#"["storage"]"#, &format!(r#"["{text}"]"#));
+        for bad in [field, index(&[capability])] {
+            let error = parse(bad.as_bytes()).unwrap_err();
+            assert!(error.starts_with("invalid gallery index: "), "{error}");
+            assert!(error.contains("`?[2J?xxx"), "{error:?}");
+            assert!(error.chars().count() < 260, "{}", error.len());
+            assert!(!error.chars().any(char::is_control), "{error:?}");
+        }
+    }
+
     /// Answers every address the same way.
     struct Fake(u16, Option<&'static str>, String);
 
@@ -258,7 +302,10 @@ mod tests {
         }
         let large = " ".repeat(MAX_INDEX_BYTES as usize + 1);
         assert!(fetch(&Fake(200, None, large), None).is_err());
-        assert!(fetch(&Fake(404, None, String::new()), None).is_err());
+        let missing = fetch(&Fake(404, None, String::new()), None).unwrap_err();
+        for part in [INDEX_URL, "HTTP 404", "orbit plugin install github:"] {
+            assert!(missing.contains(part), "{missing}");
+        }
         let safe = Some(SafeModeReason::Flag);
         assert!(fetch(&Fake(200, None, index(&[])), safe).is_err());
     }
