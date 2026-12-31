@@ -10,6 +10,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "{name}: the plugin took too long and was stopped",
     ),
     (
+        "O plugin parou com erro. Este é o conteúdo original.",
+        "The plugin crashed. This is its original content.",
+    ),
+    (
+        "Plugin parado depois de falhar várias vezes.",
+        "Plugin stopped after crashing repeatedly.",
+    ),
+    (
+        "O link vem de um plugin. Confira o endereço antes de abrir.",
+        "This link comes from a plugin. Check the address before opening it.",
+    ),
+    (
         "{name}: o plugin parou com erro",
         "{name}: the plugin crashed",
     ),

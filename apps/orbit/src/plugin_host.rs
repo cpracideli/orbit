@@ -39,6 +39,9 @@ use orbit_host::flow_runner::{FlowHookReason, FlowHookReply, FlowHooks};
 use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun, Origin, Reason, MAX_HOOK_TEXT};
 use orbit_plugins::manifest::{Capability, HookPoint, OnFailure, MAX_STATUS_TEXT};
 use orbit_plugins::rpc::{Id, Message, RpcError};
+use orbit_plugins::sidebar::{
+    self, is_hidden, Item, Node, Sidebar, MAX_SIDEBAR_LABEL, MAX_SIDEBAR_UPDATE_BYTES,
+};
 use orbit_plugins::{
     scan, store, EventHub, EventKind, EventName, GrantStatus, GrantStore, Plugin, PluginEvent,
     StartError, Supervisor,
@@ -97,6 +100,94 @@ pub struct StatusItem {
     pub command: Option<String>,
 }
 
+/// The sidebar of one plugin. The texts are already safe to draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarView {
+    pub plugin: String,
+    pub plugin_name: String,
+    pub title: String,
+    pub nodes: Vec<Node>,
+    /// Buttons and items only work for a plugin with a process.
+    pub runnable: bool,
+    pub notice: Option<SidebarNotice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarNotice {
+    /// The process ended with an error; the declared content is back.
+    Crashed,
+    /// Crashed too often: nothing of it is shown until Orbit restarts.
+    Disabled,
+}
+
+/// Least time between two sidebar updates sent to the UI.
+const SIDEBAR_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Drops the language of fenced code blocks. Highlighting runs while the UI parses the markdown,
+/// and a few KiB of hostile code can keep it busy for seconds.
+fn without_code_languages(markdown: &str) -> String {
+    let line = |line: &str| {
+        let body = line.trim_start_matches(|c: char| c.is_ascii_digit() || " -*+>.)".contains(c));
+        let fence = ['`', '~'].into_iter().find_map(|mark| {
+            let info = body.trim_start_matches(mark);
+            let long = body.len() - info.len() >= 3;
+            // With a backtick after it, a run of backticks is inline code.
+            (long && !(mark == '`' && info.contains('`'))).then_some(info.len())
+        });
+        line[..line.len() - fence.unwrap_or(0)].to_string()
+    };
+    markdown
+        .split('\n')
+        .map(line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The sidebar texts as they may be drawn. Markdown keeps its lines and indentation.
+fn safe_nodes(nodes: &[Node]) -> Vec<Node> {
+    fn label(text: &str) -> String {
+        one_line(text, MAX_SIDEBAR_LABEL)
+    }
+    fn items(list: &[Item]) -> Vec<Item> {
+        list.iter()
+            .map(|item| Item {
+                label: label(&item.label),
+                badge: item.badge.as_deref().map(label),
+                command: item.command.clone(),
+                children: items(&item.children),
+            })
+            .collect()
+    }
+    nodes
+        .iter()
+        .map(|node| match node {
+            Node::List { items: list } => Node::List { items: items(list) },
+            Node::Tree { items: list } => Node::Tree { items: items(list) },
+            Node::Markdown { text } => {
+                let visible: String = text
+                    .chars()
+                    .map(|c| if c == '\t' { ' ' } else { c })
+                    .filter(|c| !is_hidden(*c))
+                    .collect();
+                Node::Markdown {
+                    text: without_code_languages(&visible),
+                }
+            }
+            Node::Badge { text, tone } => Node::Badge {
+                text: label(text),
+                tone: *tone,
+            },
+            Node::Button {
+                label: text,
+                command,
+            } => Node::Button {
+                label: label(text),
+                command: command.clone(),
+            },
+        })
+        .collect()
+}
+
 /// Makes untrusted text safe for one line: control, bidi and invisible characters are dropped,
 /// whitespace is collapsed and the length is capped at `max` characters.
 pub(crate) fn one_line(text: &str, max: usize) -> String {
@@ -104,17 +195,7 @@ pub(crate) fn one_line(text: &str, max: usize) -> String {
         .chars()
         .take(512)
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(c,
-                    '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}'
-                    | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-                    | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
-                    | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-                    | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
-                    | '\u{e0000}'..='\u{e0fff}')
-        })
+        .filter(|c| !is_hidden(*c))
         .collect();
     let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max {
@@ -142,6 +223,8 @@ pub enum Failure {
 pub enum Update {
     Commands(Vec<PluginCommand>),
     Status(Vec<StatusItem>),
+    /// The sidebars of the approved plugins. Sent only when they change.
+    Sidebars(Vec<SidebarView>),
     Failed {
         name: String,
         failure: Failure,
@@ -755,8 +838,23 @@ struct Worker {
     /// What the UI has, to send only changes.
     shown: Vec<StatusItem>,
     listed: Vec<PluginCommand>,
+    /// Approved sidebars by plugin id, with what the manifest declares.
+    panels: BTreeMap<String, Panel>,
+    /// The latest `sidebar.set` of each process, not yet read: a burst costs one parse.
+    panel_sets: HashMap<String, serde_json::Value>,
+    panel_nodes: HashMap<String, Vec<Node>>,
+    panel_crashed: HashSet<String>,
+    panels_shown: Vec<SidebarView>,
+    panels_sent: Option<Instant>,
     /// Event subscriptions and queues, shared with the UI side.
     events: Arc<EventHub>,
+}
+
+struct Panel {
+    name: String,
+    declared: Sidebar,
+    commands: Vec<String>,
+    runnable: bool,
 }
 
 /// The approved plugins, one version per id (the highest).
@@ -862,6 +960,12 @@ impl Worker {
             texts: HashMap::new(),
             shown: Vec::new(),
             listed: Vec::new(),
+            panels: BTreeMap::new(),
+            panel_sets: HashMap::new(),
+            panel_nodes: HashMap::new(),
+            panel_crashed: HashSet::new(),
+            panels_shown: Vec::new(),
+            panels_sent: None,
             events: Arc::default(),
         }
     }
@@ -873,6 +977,7 @@ impl Worker {
     /// Something the UI shows or skips depends on what is approved.
     fn needs_recheck(&self) -> bool {
         !self.items.is_empty()
+            || !self.panels.is_empty()
             || self.companions.as_ref().is_some_and(|c| !c.is_empty())
             || self.prompt_hooks
             || self.response_hooks.load(Ordering::SeqCst)
@@ -921,6 +1026,7 @@ impl Worker {
         self.guards
             .finish(version, !with_tool_guards(&plugins, &grants).is_empty());
         self.collect_items(&plugins);
+        self.collect_panels(&plugins, &grants);
         self.collect_companions(&plugins, &grants);
         self.commands(&plugins)
     }
@@ -1198,6 +1304,97 @@ impl Worker {
         });
     }
 
+    fn collect_panels(&mut self, plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) {
+        self.panels = plugins
+            .iter()
+            .filter(|(_, p)| grants.allows(p, Capability::UiSidebar))
+            .filter_map(|(id, p)| {
+                let contributes = &p.manifest.contributes;
+                let panel = Panel {
+                    name: clean(&p.manifest.name),
+                    declared: contributes.sidebar.clone()?,
+                    commands: contributes.commands.iter().map(|c| c.id.clone()).collect(),
+                    runnable: p.manifest.process.is_some(),
+                };
+                Some((id.clone(), panel))
+            })
+            .collect();
+        let panels = &self.panels;
+        self.panel_nodes.retain(|id, _| panels.contains_key(id));
+        self.panel_sets.retain(|id, _| panels.contains_key(id));
+        self.panel_crashed.retain(|id| panels.contains_key(id));
+    }
+
+    /// `sidebar.set`: only for an approved sidebar, and never past the size cap.
+    fn set_sidebar(&mut self, plugin: &str, params: Option<serde_json::Value>) {
+        let Some(params) = params else { return };
+        if !self.panels.contains_key(plugin) || self.stopping.contains(plugin) {
+            return;
+        }
+        if serde_json::to_vec(&params).is_ok_and(|json| json.len() <= MAX_SIDEBAR_UPDATE_BYTES) {
+            self.panel_sets.insert(plugin.to_string(), params);
+        }
+    }
+
+    /// Sends the sidebars when they differ from what the UI has, at most once per interval.
+    fn publish_sidebars(&mut self, now: Instant) {
+        // Only what processes send is throttled: a revocation or a crash shows at once.
+        let due = self
+            .panels_sent
+            .is_none_or(|sent| now.duration_since(sent) >= SIDEBAR_INTERVAL);
+        let sets = if due {
+            std::mem::take(&mut self.panel_sets)
+        } else {
+            HashMap::new()
+        };
+        if !sets.is_empty() {
+            self.panels_sent = Some(now);
+        }
+        for (id, params) in sets {
+            let Some(panel) = self.panels.get(&id) else {
+                continue;
+            };
+            let known = |command: &str| panel.commands.iter().any(|c| c == command);
+            // An invalid update is dropped whole and the last good one stays.
+            if let Ok(nodes) = sidebar::parse_update(params, known) {
+                self.panel_nodes.insert(id, nodes);
+            }
+        }
+        // However it was started again, by a command or by a hook, it is no longer crashed.
+        let running = &self.running;
+        self.panel_crashed.retain(|id| !running.contains_key(id));
+        let views: Vec<SidebarView> = self
+            .panels
+            .iter()
+            .map(|(id, panel)| {
+                let disabled = self.supervisor.is_disabled(id);
+                let nodes = self.panel_nodes.get(id).unwrap_or(&panel.declared.nodes);
+                SidebarView {
+                    plugin: id.clone(),
+                    plugin_name: panel.name.clone(),
+                    title: one_line(&panel.declared.title, MAX_SIDEBAR_LABEL),
+                    nodes: if disabled {
+                        Vec::new()
+                    } else {
+                        safe_nodes(nodes)
+                    },
+                    runnable: panel.runnable,
+                    notice: if disabled {
+                        Some(SidebarNotice::Disabled)
+                    } else {
+                        self.panel_crashed
+                            .contains(id)
+                            .then_some(SidebarNotice::Crashed)
+                    },
+                }
+            })
+            .collect();
+        if views != self.panels_shown {
+            self.panels_shown = views.clone();
+            self.updates.push(Update::Sidebars(views));
+        }
+    }
+
     /// Sends the status items when they differ from what the UI has.
     fn publish_status(&mut self) {
         let items: Vec<StatusItem> = self
@@ -1259,6 +1456,8 @@ impl Worker {
     }
 
     fn forget_texts(&mut self, id: &str) {
+        self.panel_sets.remove(id);
+        self.panel_nodes.remove(id);
         self.texts.retain(|(plugin, _), _| plugin != id);
     }
 
@@ -1434,6 +1633,8 @@ impl Worker {
                 EventKind::Message(Message::Notification { method, params }) => {
                     if method == "statusBar.set" {
                         self.set_status(&id, params);
+                    } else if method == "sidebar.set" {
+                        self.set_sidebar(&id, params);
                     }
                 }
                 EventKind::Stopped => {
@@ -1450,6 +1651,9 @@ impl Worker {
                 }
                 EventKind::Crashed { disabled, .. } => {
                     self.forget_texts(&id);
+                    if self.panels.contains_key(&id) {
+                        self.panel_crashed.insert(id.clone());
+                    }
                     self.storage_queue.remove(&id);
                     self.events.remove(&id);
                     self.running.remove(&id);
@@ -1482,6 +1686,7 @@ impl Worker {
             self.run(&id, &command);
         }
         self.publish_status();
+        self.publish_sidebars(now);
     }
 
     /// Answers `events.subscribe` and `events.unsubscribe`.
@@ -2118,6 +2323,223 @@ for line in sys.stdin:
         worker.tick(Instant::now());
         assert!(worker.shown.is_empty());
         wait(&mut worker, Worker::is_idle);
+    }
+
+    #[test]
+    fn a_sidebar_keeps_the_last_valid_update_and_leaves_with_its_approval() {
+        let source = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1,
+            "id": ID,
+            "name": "A",
+            "version": "1.0.0",
+            "engines": { "orbit": ">=0.1.0", "pluginApi": "1" },
+            "capabilities": ["ui:sidebar"],
+            "contributes": { "sidebar": { "title": "T\u{202e}", "nodes": [
+                { "type": "badge", "text": "idle" }
+            ] } }
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        let now = Instant::now();
+        worker.publish_sidebars(now);
+        assert_eq!(worker.panels_shown[0].title, "T");
+
+        let badge = |text: &str| json!({ "nodes": [{ "type": "badge", "text": text }] });
+        let shown = |worker: &Worker| worker.panels_shown[0].nodes.clone();
+        let is = |text: &str| {
+            vec![Node::Badge {
+                text: text.into(),
+                tone: Default::default(),
+            }]
+        };
+        worker.set_sidebar(ID, Some(badge("one")));
+        worker.set_sidebar(ID, Some(badge("two")));
+        worker.publish_sidebars(now);
+        assert_eq!(shown(&worker), is("two"));
+        // Throttled, then delivered.
+        worker.set_sidebar(ID, Some(badge("three")));
+        worker.publish_sidebars(now);
+        assert_eq!(shown(&worker), is("two"));
+        worker.publish_sidebars(now + SIDEBAR_INTERVAL);
+        assert_eq!(shown(&worker), is("three"));
+        // Invalid and oversized updates are dropped.
+        worker.set_sidebar(ID, Some(json!({ "nodes": [{ "type": "image" }] })));
+        worker.set_sidebar(ID, Some(badge(&"x".repeat(MAX_SIDEBAR_UPDATE_BYTES))));
+        worker.publish_sidebars(now + SIDEBAR_INTERVAL * 2);
+        assert_eq!(shown(&worker), is("three"));
+
+        store::disable(config.path(), ID).unwrap();
+        worker.recheck();
+        worker.publish_sidebars(now + SIDEBAR_INTERVAL * 3);
+        assert!(worker.panels_shown.is_empty());
+    }
+
+    /// Installs a plugin whose process updates its sidebar on `a.go` and crashes on `a.die`.
+    fn install_sidebar() -> (TempDir, Worker) {
+        const CODE: &str = "
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m['params']['command'] == 'a.die':
+        sys.exit(3)
+    def show(nodes):
+        print(json.dumps({'jsonrpc': '2.0', 'method': 'sidebar.set', 'params': {'nodes': nodes}}))
+    show([{'type': 'badge', 'text': 'live'}])
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': None}), flush=True)
+";
+        let source = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "commands", "ui:sidebar"],
+            "contributes": {
+                "commands": [{ "id": "a.go", "title": "Go" }, { "id": "a.die", "title": "Die" }],
+                "sidebar": { "title": "T", "nodes": [{ "type": "badge", "text": "idle" }] },
+            },
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("main.py"), CODE).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        worker.tick(Instant::now());
+        (config, worker)
+    }
+
+    fn badges(worker: &Worker) -> Vec<&str> {
+        let nodes = worker.panels_shown.iter().flat_map(|panel| &panel.nodes);
+        nodes
+            .map(|node| match node {
+                Node::Badge { text, .. } => text.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_crashed_sidebar_goes_back_to_its_content_and_recovers() {
+        let (_config, mut worker) = install_sidebar();
+        assert_eq!(badges(&worker), ["idle"]);
+        assert!(worker.is_idle(), "showing a sidebar starts no process");
+        worker.run(ID, "a.go");
+        wait(&mut worker, |w| badges(w) == ["live"]);
+
+        worker.run(ID, "a.die");
+        wait(&mut worker, Worker::is_idle);
+        assert_eq!(badges(&worker), ["idle"]);
+        let notice = |w: &Worker| w.panels_shown[0].notice;
+        assert_eq!(notice(&worker), Some(SidebarNotice::Crashed));
+        assert!(worker.panels_shown[0].runnable);
+
+        worker.run(ID, "a.go");
+        wait(&mut worker, |w| badges(w) == ["live"]);
+        assert_eq!(notice(&worker), None);
+    }
+
+    #[test]
+    fn a_restart_that_sends_no_sidebar_still_clears_the_crash_notice() {
+        let (_config, mut worker) = install_sidebar();
+        worker.run(ID, "a.die");
+        wait(&mut worker, Worker::is_idle);
+        assert_eq!(worker.panels_shown[0].notice, Some(SidebarNotice::Crashed));
+        // Hooks start processes without going through `run`.
+        worker.running.insert(ID.into(), String::new());
+        worker.publish_sidebars(Instant::now());
+        assert_eq!(worker.panels_shown[0].notice, None);
+    }
+
+    #[test]
+    fn a_sidebar_that_crashes_repeatedly_only_shows_the_notice() {
+        let (_config, mut worker) = install_sidebar();
+        for crash in 1..=orbit_plugins::supervisor::MAX_CRASHES {
+            assert_ne!(worker.panels_shown[0].notice, Some(SidebarNotice::Disabled));
+            worker.run(ID, "a.die");
+            wait(&mut worker, Worker::is_idle);
+            assert_eq!(failure(&worker), Some(Failure::Crashed), "crash {crash}");
+            worker.updates.clear();
+        }
+        let disabled = |w: &Worker| {
+            badges(w).is_empty() && w.panels_shown[0].notice == Some(SidebarNotice::Disabled)
+        };
+        assert!(disabled(&worker));
+        // Nothing brings it back: not a command, a late update or another read of the plugins.
+        worker.run(ID, "a.go");
+        assert!(worker.is_idle());
+        let late = json!({ "nodes": [{ "type": "badge", "text": "late" }] });
+        worker.set_sidebar(ID, Some(late));
+        worker.recheck();
+        worker.tick(Instant::now() + SIDEBAR_INTERVAL * 2);
+        assert!(disabled(&worker));
+    }
+
+    #[test]
+    fn a_running_sidebar_leaves_when_revoked_or_tampered_with() {
+        for tamper in [false, true] {
+            let (config, mut worker) = install_sidebar();
+            worker.run(ID, "a.go");
+            wait(&mut worker, |w| badges(w) == ["live"]);
+            if tamper {
+                fs::write(plugin_dir(config.path()).join("main.py"), "print()").unwrap();
+            } else {
+                store::disable(config.path(), ID).unwrap();
+            }
+            worker.recheck();
+            // Even what it sent before it was killed is ignored.
+            let late = json!({ "nodes": [{ "type": "badge", "text": "late" }] });
+            worker.set_sidebar(ID, Some(late));
+            worker.tick(Instant::now() + SIDEBAR_INTERVAL * 2);
+            assert!(worker.panels_shown.is_empty());
+            wait(&mut worker, Worker::is_idle);
+            assert!(worker.panels_shown.is_empty() && worker.panel_sets.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_update_cannot_run_the_command_of_another_plugin() {
+        let (_config, mut worker) = install_sidebar();
+        let button = |command: &str| {
+            json!({ "nodes": [
+                { "type": "tree", "items": [{ "label": "a", "children": [
+                    { "label": "b", "command": command }
+                ] }] }
+            ] })
+        };
+        let now = Instant::now() + SIDEBAR_INTERVAL;
+        worker.set_sidebar(ID, Some(button("other.run")));
+        worker.publish_sidebars(now);
+        assert_eq!(badges(&worker), ["idle"]);
+        worker.set_sidebar(ID, Some(button("a.go")));
+        worker.publish_sidebars(now + SIDEBAR_INTERVAL);
+        assert!(matches!(
+            worker.panels_shown[0].nodes[..],
+            [Node::Tree { .. }]
+        ));
+        // Without an approved sidebar there is nothing to update.
+        worker.set_sidebar("dev.other", Some(button("a.go")));
+        assert!(worker.panel_sets.is_empty());
+    }
+
+    #[test]
+    fn sidebar_markdown_is_never_highlighted() {
+        for (text, safe) in [
+            ("```rust\nlet a;\n```", "```\nlet a;\n```"),
+            ("- a\n  > ~~~~ md x\nb", "- a\n  > ~~~~\nb"),
+            ("\u{200b}`\u{202e}``js", "```"),
+            ("```code``` text", "```code``` text"),
+            ("`a` and ``b``\n~~gone~~", "`a` and ``b``\n~~gone~~"),
+            ("1.\tx\u{2066}\n\n\u{1b}[31mred", "1. x\n\n[31mred"),
+        ] {
+            let nodes = safe_nodes(&[Node::Markdown { text: text.into() }]);
+            assert_eq!(nodes, [Node::Markdown { text: safe.into() }]);
+        }
     }
 
     #[test]

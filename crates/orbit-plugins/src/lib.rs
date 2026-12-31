@@ -13,6 +13,7 @@
 //! - [`scan`]: discovery under `<config>/plugins/<id>/<version>/`.
 //! - [`store`]: installing, disabling and removing plugins.
 //! - [`storage`]: the JSON data a plugin may keep.
+//! - [`sidebar`]: the nodes of the native sidebar and their limits.
 //! - [`rpc`]: the JSON-RPC 2.0 messages exchanged with a plugin process.
 //! - [`supervisor`]: starts, stops and watches the approved plugin processes.
 
@@ -26,6 +27,7 @@ pub mod rpc;
 pub mod safe_mode;
 pub mod scaffold;
 pub mod scan;
+pub mod sidebar;
 pub mod storage;
 pub mod store;
 pub mod supervisor;
