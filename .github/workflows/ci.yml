@@ -133,9 +133,9 @@ jobs:
       # Undoing a request replaces and deletes the person's files: a file locked by another program,
       # CRLF and long paths only exist here.
       # Creating and deleting skills and agents goes through the same care, and so does cleaning up
-      # a clone that failed.
-      - name: Test undoing a request, removing worktrees, managing skills and cloning on Windows
-        run: cargo test --package orbit-core -- request_undo agent_race agent_library git_clone
+      # a clone that failed, and moving notes, which asks Windows not to replace a file.
+      - name: Test undoing a request, removing worktrees, managing skills, cloning and moving notes on Windows
+        run: cargo test --package orbit-core -- request_undo agent_race agent_library git_clone vault_move
 
       # The Job Object process-tree kill and Windows environment rules only run here.
       - name: Test the plugin supervisor on Windows

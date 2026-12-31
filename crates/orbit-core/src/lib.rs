@@ -79,6 +79,7 @@ pub mod ui_language;
 pub mod usage_stop;
 pub mod vault_exposure;
 pub mod vault_links;
+pub mod vault_move;
 pub mod worktree_close;
 pub mod worktree_setup;
 
@@ -129,7 +130,7 @@ pub use notes::{
     extract_wikilinks, initial_note_content, notes_with_tag, obsidian_open_url,
     parse_wikilink_inner, read_note_template, rename_tag_in_content, render_note_template,
     split_wikilink_target_and_heading, vault_paths_equal, Backlink, NoteMeta, TagRenameOutcome,
-    VaultIndex, VaultTreeKind, VaultTreeRow, WikiLink,
+    VaultIndex, VaultTreeKind, VaultTreeRow, WikiLink, MAX_NOTE_BYTES,
 };
 pub use orchestrator::{
     orchestrator_providers, orchestrator_providers_with_custom, resolve_active_provider,
