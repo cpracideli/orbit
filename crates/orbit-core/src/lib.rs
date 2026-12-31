@@ -34,6 +34,7 @@ pub mod git_extras;
 pub mod git_files;
 pub mod git_history;
 pub mod git_rebase;
+pub mod git_stats;
 pub mod github_cli;
 pub mod i18n;
 pub mod launch_configs;

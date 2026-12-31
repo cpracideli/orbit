@@ -21,6 +21,7 @@ Index of the documents in this folder, one per line.
 - [PROJECT-CONFIG.md](PROJECT-CONFIG.md): committable `.orbit/project.toml` project settings and layered Obsidian vault links (vault, folder, or file).
 - [QUEUE.md](QUEUE.md): request queue for agents: write what comes next and Orbit sends one request at a time.
 - [REMOTE.md](REMOTE.md): Orbit Remote: follow and control the desktop Orbit from your phone, without opening ports.
+- [REPO-STATISTICS.md](REPO-STATISTICS.md): repository statistics: who commits and when, how signatures of the same person are joined and which commits count.
 - [REVIEW.md](REVIEW.md): diff review: comment on lines the agent changed and send all comments in a single message.
 - [SAME-TASK.md](SAME-TASK.md): the same task in several agents, each in its own worktree, to compare and keep one result.
 - [SEMANTIC-CONTEXT.md](SEMANTIC-CONTEXT.md): semantic context: signatures, references and compiler errors go to the agent instead of whole files.
