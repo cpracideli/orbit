@@ -399,7 +399,7 @@ orbit/
 ├── sdk/
 │   └── plugin-sdk/             # TypeScript types and JSON schema for plugin authors (not published)
 ├── examples/
-│   └── plugins/                # Example plugins: prompt enricher, tool guard, custom tab, sprite companion
+│   └── plugins/                # Example plugins: prompt enricher, tool guard, custom tab, sprite companion, Lottie mascot
 ├── apps/
 │   ├── orbit/                  # Native Iced desktop app (WebView2/WebKitGTK browser feature, on by default)
 │   └── orbit-server/           # Headless 24/7 Linux server binary (orbit-server) (+ Dockerfile)
