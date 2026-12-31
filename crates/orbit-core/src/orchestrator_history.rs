@@ -110,6 +110,43 @@ pub struct AdvisorRunRecord {
     pub advisor_usage: Usage,
 }
 
+/// Whether the commits of a finished run reached the branch it started from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ConvergenceStatus {
+    /// `branch` has everything the run did.
+    Converged {
+        branch: String,
+        /// Tip of the branch when the run reached it.
+        commit: String,
+        /// Files the run changed in the branch.
+        #[serde(default)]
+        files: usize,
+    },
+    /// The branch was left as it was and a person has to decide.
+    NeedsAttention {
+        /// `None` when the run did not start on a branch.
+        #[serde(default)]
+        branch: Option<String>,
+        /// Branch with the joined work; `None` when the steps could not be joined, and then
+        /// their own branches have it.
+        #[serde(default)]
+        kept_branch: Option<String>,
+        reason: String,
+        /// Files in the way.
+        #[serde(default)]
+        files: Vec<String>,
+    },
+}
+
+/// A status written by a newer version reads as none instead of losing the run.
+fn known_convergence<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ConvergenceStatus>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 /// One persisted orchestrator run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OrchestratorRunRecord {
@@ -134,6 +171,13 @@ pub struct OrchestratorRunRecord {
     /// Present for runs made in ADVISOR mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisor: Option<AdvisorRunRecord>,
+    /// How the work reached the starting branch; absent in older runs and when nothing was tried.
+    #[serde(
+        default,
+        deserialize_with = "known_convergence",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub convergence: Option<ConvergenceStatus>,
 }
 
 /// Overall result of a stored run.
@@ -315,6 +359,25 @@ mod tests {
     }
 
     #[test]
+    fn convergence_round_trips_and_other_versions_still_load() {
+        let mut r = rec("c", "2026-12-01T10:00:00-03:00", &[SubtaskState::Done]);
+        let old = serde_json::to_string(&r).unwrap();
+        assert!(!old.contains("convergence"));
+        r.convergence = Some(ConvergenceStatus::NeedsAttention {
+            branch: Some("main".into()),
+            kept_branch: Some("orbit/flow-c".into()),
+            reason: "why".into(),
+            files: vec!["a.rs".into()],
+        });
+        let text = serde_json::to_string(&r).unwrap();
+        let back: OrchestratorRunRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, r);
+        let newer = text.replace("needs_attention", "queued");
+        let back: OrchestratorRunRecord = serde_json::from_str(&newer).unwrap();
+        assert_eq!(back.convergence, None);
+    }
+
+    #[test]
     fn outcome_is_optional_in_older_files_and_round_trips() {
         let old = r#"{"id":"r1","task":"t","provider":"claude","started_at":"2026-12-01T10:00:00Z",
             "subtasks":[{"id":"1","title":"a","tier":"light","model":"haiku","state":"done"}]}"#;
@@ -383,6 +446,7 @@ mod tests {
                 .collect(),
             stopped: false,
             advisor: None,
+            convergence: None,
         }
     }
 

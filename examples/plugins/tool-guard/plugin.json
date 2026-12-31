@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "dev.example.tool-guard",
+  "name": "Tool Guard",
+  "version": "1.0.0",
+  "engines": {
+    "orbit": ">=0.128.0",
+    "pluginApi": "1"
+  },
+  "process": {
+    "runtime": "deno",
+    "entry": "main.ts"
+  },
+  "capabilities": [
+    "ai:tool_guard"
+  ],
+  "hooks": [
+    {
+      "point": "tool.guard",
+      "timeoutMs": 2000
+    }
+  ]
+}

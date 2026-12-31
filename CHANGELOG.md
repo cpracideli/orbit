@@ -16,6 +16,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Vault notes always open already formatted and ready to write in**, with no other click, also when they are opened from the explorer, the Command Palette, a search or a link in the terminal. These used to open as plain text in the code editor, which is still one click away in **Open the file in the editor**, in the note header.
 
+## [0.130.0] - 2026-12-31
+
+### Added
+
+- Lottie example plugin (`examples/plugins/lottie-mascot`): an original animated mascot in a WebView tab, drawn by a small player shipped with the plugin, with a notice where there is no WebView. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
+- `orbit plugin update [<id>] [--check]`: finds newer GitHub releases of installed plugins and installs them after you review them, with new permissions listed. Nothing is updated automatically, and the installed version stays if you refuse or anything fails. Plugins installed from GitHub with an earlier Orbit must be installed again once. See [docs/PLUGINS.md](docs/PLUGINS.md#updates).
+- Plugin SDK for TypeScript (`sdk/plugin-sdk`, not published) and four example plugins in `examples/plugins`: prompt enricher, tool guard, custom tab and sprite companion. See [docs/PLUGINS.md](docs/PLUGINS.md#examples-and-typescript-types).
+
+## [0.129.0] - 2026-12-31
+
+### Added
+
+- Plugin tabs on macOS: the plugin page is embedded in the Orbit window with WKWebView, under the same restrictions as on Windows.
+- `orbit plugin install` also takes a zip file or `github:<owner>/<repo>@<release tag or commit>`, with an optional `--sha256`. The archive is checked before it is unpacked, and nothing is installed or enabled until you approve its permissions, updates included. See [docs/PLUGINS.md](docs/PLUGINS.md#zip-files-and-github).
+
+## [0.128.0] - 2026-12-31
+
+### Added
+
+- Plugin tabs on Linux: **Open in window** shows the plugin page in its own window, under the same restrictions as on Windows.
+- Plugin WebView tabs (`contributes.tabs`): open them from the Command Palette. They are embedded on Windows; without a WebView the tab shows the plugin's fallback or a notice.
+
+## [0.127.0] - 2026-12-31
+
+### Added
+
+- **Plugin sidebars**: an approved plugin with `ui:sidebar` can declare a native panel of lists, trees, markdown, badges and buttons, and its process can update it. A **Plugins** button shows on the activity rail only while there is one. See [docs/PLUGINS.md](docs/PLUGINS.md#sidebar).
+
+## [0.126.0] - 2026-12-30
+
+### Added
+
+- **Native companions**: approved `sprite` and `svg` companions now appear in Orbit, docked in the bottom-right corner or floating inside the window. They follow your agents, and a click opens the session that needs you. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
+- **A finished Flow goes back to your branch**: when every step of a run ends well, Orbit joins their commits and puts them in the branch that was checked out when the run started, then removes the `orbit/` worktrees and branches of the run. Conflicts are found in a temporary worktree and your checkout only ever receives a fast-forward, so uncommitted changes are never overwritten. When the branch cannot be updated (the same lines or files changed, uncommitted changes in the way, no branch at the start), nothing in it changes: the joined work stays in `orbit/flow-<run>` and Flow says why, lists the files and offers to try again. If you switched to another branch meanwhile, the one you are on is not touched. Runs with a step that failed, was stopped or needs you are not merged. Neither are runs whose last review still asks for changes, until you press **Merge into**. See [docs/WORKTREES.md](docs/WORKTREES.md#where-the-work-of-a-flow-goes).
+- **Branch menu in the Git area**: right-click a branch in the sidebar, or its label in the history, to act on it.
+  - On another branch: check out, pull it into the current one, merge, rebase, rebase interactively, push, rename and delete.
+  - On the current branch: fast-forward, pull, push, choose what it tracks and rename.
+  - On both: create a pull request on GitHub, Azure DevOps, GitLab or Bitbucket, a branch or a tag, and copy the name.
+  - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
+- **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
+
+### Changed
+
+- **Automatic tasks commit to your branch when it had no uncommitted changes**: such a split request now ends like any Flow, and going back is a `git revert` or `git reset`. With uncommitted changes when the request was sent, or when the branch cannot be updated, **Bring N files into the project** works as before, without a commit and with undo. See [docs/AUTO-TASKS.md](docs/AUTO-TASKS.md#following-it).
+- Steps of a Flow that depend on no other now start from the branch of the run, even if another one is checked out when their turn comes.
+
 ## [0.125.0] - 2026-12-30
 
 ### Added

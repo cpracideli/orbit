@@ -1,6 +1,25 @@
 //! Textos restantes da interface (janelas, colar, atualização, pedidos ao agente) em inglês.
 
 pub const ENTRIES: &[(&str, &str)] = &[
+    ("Abrir aba: {title}", "Open tab: {title}"),
+    ("Abrir em janela", "Open in window"),
+    ("Mostrar janela", "Show window"),
+    (
+        "Esta aba abre em uma janela própria. Fechar a aba fecha a janela.",
+        "This tab opens in its own window. Closing the tab closes the window.",
+    ),
+    (
+        "Não foi possível abrir a janela ({err})",
+        "Could not open the window ({err})",
+    ),
+    (
+        "{name}: esta aba de plugin não está mais disponível.",
+        "{name}: this plugin tab is no longer available.",
+    ),
+    (
+        "Esta aba precisa de um WebView, indisponível neste sistema. Os ganchos e comandos do plugin continuam funcionando.",
+        "This tab needs a WebView, which is not available on this system. The plugin's hooks and commands keep working.",
+    ),
     (
         "{name}: o plugin não está mais disponível ou aprovado",
         "{name}: the plugin is no longer available or approved",
@@ -8,6 +27,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "{name}: o plugin demorou demais e foi parado",
         "{name}: the plugin took too long and was stopped",
+    ),
+    (
+        "O plugin parou com erro. Este é o conteúdo original.",
+        "The plugin crashed. This is its original content.",
+    ),
+    (
+        "Plugin parado depois de falhar várias vezes.",
+        "Plugin stopped after crashing repeatedly.",
+    ),
+    (
+        "O link vem de um plugin. Confira o endereço antes de abrir.",
+        "This link comes from a plugin. Check the address before opening it.",
     ),
     (
         "{name}: o plugin parou com erro",

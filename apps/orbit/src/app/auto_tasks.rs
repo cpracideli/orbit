@@ -109,7 +109,10 @@ struct Done {
     answer: Option<String>,
     /// `answer` ready to draw.
     page: Vec<markdown::Item>,
+    /// Changes still outside the project.
     result: Option<AutoResult>,
+    /// Whether they reached the branch by themselves, in words.
+    branch: Option<String>,
     bring: Bring,
 }
 
@@ -404,6 +407,7 @@ impl OrbitApp {
                     .collect(),
                 answer: self.orchestrator.auto_answer().map(str::to_string),
                 result: self.orchestrator.auto_result(),
+                branch: self.orchestrator.convergence_text(),
                 bring: Bring::No,
             }
         } else {
@@ -413,6 +417,7 @@ impl OrbitApp {
                 answer: None,
                 page: Vec::new(),
                 result: None,
+                branch: None,
                 bring: Bring::No,
             }
         };
@@ -815,6 +820,12 @@ fn view_done<'a>(sid: SessionId, done: &'a Done, tokens: ThemeTokens) -> Element
                 .max_height(ANSWER_HEIGHT),
         );
     }
+    // Once the person brought the files, where the branch stands does not matter.
+    let branch = done.branch.as_ref();
+    let branch = branch.filter(|_| !matches!(done.bring, Bring::Done(_)));
+    if let Some(branch) = branch {
+        col = col.push(line(branch.clone(), tokens.text_secondary));
+    }
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     let mut any = false;
     if let Some(result) = &done.result {
@@ -855,7 +866,7 @@ fn view_done<'a>(sid: SessionId, done: &'a Done, tokens: ThemeTokens) -> Element
             tokens.danger,
         ));
     }
-    if !any && done.answer.is_none() {
+    if !any && done.answer.is_none() && branch.is_none() {
         return Space::new(Length::Shrink, Length::Shrink).into();
     }
     container(col)

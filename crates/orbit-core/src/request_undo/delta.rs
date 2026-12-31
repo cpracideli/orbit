@@ -62,7 +62,8 @@ impl UndoRepo {
     }
 
     /// Commits `HEAD` gained that were authored and committed here since `from`, and whether it
-    /// also gained any other. Merges are left out.
+    /// also gained any other, which includes the ones a Flow put in the branch. Merges are left
+    /// out.
     fn commits_between(&self, from: &Snapshot, to: &Snapshot) -> (Vec<String>, bool) {
         let Some(head) = to.head.as_deref() else {
             return (Vec::new(), false);
@@ -81,7 +82,7 @@ impl UndoRepo {
             "--no-merges",
             "--reverse",
             "--no-show-signature",
-            "--format=%H%x09%at%x09%ct%x09%ce",
+            "--format=%H%x09%at%x09%ct%x09%ce%x09%(trailers:key=Orbit-Flow-Run,valueonly,separator=%x2C)",
             &range,
         ]);
         let since = from.at.timestamp();
@@ -97,7 +98,12 @@ impl UndoRepo {
                     .is_some_and(|at| at >= since)
             };
             let (authored, committed) = (recent(), recent());
-            if authored && committed && fields.next() == Some(email.as_str()) && !email.is_empty() {
+            let own = fields.next() == Some(email.as_str()) && !email.is_empty();
+            // An older git repeats the placeholder instead of filling it in.
+            let flow = fields
+                .next()
+                .is_some_and(|run| !run.is_empty() && !run.starts_with('%'));
+            if authored && committed && own && !flow {
                 commits.push(oid.to_string());
             } else {
                 foreign = true;
