@@ -31,6 +31,46 @@ Key rules:
 - `process.runtime`: `deno`, `node`, `python`, or `native` (`wasm` is reserved). `node`, `python`, and `native` run unsandboxed as the current user and require the `process:unsandboxed` capability. `deno` runs with `--no-prompt --no-remote --no-npm --no-config --no-lock` plus `--allow-net=<hosts>` only when `net:allowlist` and `net.allow` are granted.
 - `contributes.commands`: requires the `commands` capability. Each command `id` uses ASCII letters, digits, `.`, `-`, or `_` (max 64 bytes) and must be unique within the plugin.
 
+## Sidebar
+
+`contributes.sidebar` declares a panel that Orbit draws natively (no WebView). It requires the `ui:sidebar` capability. A **Plugins** button appears on the activity rail while at least one approved plugin has a sidebar; all sidebars are stacked in that panel.
+
+```json
+"contributes": {
+  "commands": [{ "id": "hello.run", "title": "Say hello" }],
+  "sidebar": {
+    "title": "Hello",
+    "nodes": [
+      { "type": "markdown", "text": "**Ready.** See the [docs](https://example.com)." },
+      { "type": "badge", "text": "idle", "tone": "neutral" },
+      { "type": "button", "label": "Say hello", "command": "hello.run" },
+      { "type": "list", "items": [{ "label": "Inbox", "badge": "3", "command": "hello.run" }] },
+      { "type": "tree", "items": [{ "label": "src", "children": [{ "label": "main.ts" }] }] }
+    ]
+  }
+}
+```
+
+| Node | Fields |
+| --- | --- |
+| `markdown` | `text` |
+| `badge` | `text`, optional `tone`: `neutral`, `success`, `warning`, `danger` |
+| `button` | `label`, `command` |
+| `list` | `items` (no `children`) |
+| `tree` | `items`, each with `label` and optional `badge`, `command`, `children` |
+
+Limits: 200 nodes and items together, 4 tree levels, 80 characters per title or label, 24 per badge, 4000 per markdown node (lines starting with more than 24 characters of indentation and list or quote markers are refused). Unknown fields and node types are rejected, and `command` must be one of the plugin's own `contributes.commands`.
+
+The process replaces the nodes (not the title) with a notification:
+
+```json
+{ "jsonrpc": "2.0", "method": "sidebar.set", "params": { "nodes": [] } }
+```
+
+The payload is capped at 32 KiB. Bursts are coalesced to the latest one, at most every 200 ms; an invalid update is dropped whole and the last valid one stays. Opening the panel does not start the process: it starts on the first command, and until then the declared nodes are shown. When the process ends, the declared nodes return; after a crash a notice is shown, and a plugin disabled for crashing repeatedly shows only the notice. Revoked, disabled or changed plugins disappear, and nothing is shown in Safe Mode.
+
+Links in markdown must be `http` or `https` and always ask for confirmation. Images are not loaded.
+
 ## Creating a plugin
 
 ```bash
