@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Plugin gallery in the CLI: `orbit plugin gallery [search <words>]` lists the plugins of `plugins/gallery.json`, and `orbit plugin install gallery:<id>` installs one with the usual checks and approval. The gallery has no entries yet. See [docs/PLUGINS.md](docs/PLUGINS.md#gallery).
+
 ## [0.130.0] - 2026-12-31
 
 ### Added
