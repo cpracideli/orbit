@@ -373,16 +373,6 @@ impl FlowRunSummary {
 impl From<&OrchestratorRunRecord> for FlowRunSummary {
     fn from(record: &OrchestratorRunRecord) -> Self {
         let nodes: Vec<FlowNodeSummary> = record.subtasks.iter().map(Into::into).collect();
-        // The planner and the advisor have no node, but their totals are in the run.
-        let cost_micros = match &record.advisor {
-            Some(advisor) => [advisor.executor_usage, advisor.advisor_usage]
-                .iter()
-                .filter_map(|usage| usage.cost_usd)
-                .fold(0u64, |sum, usd| sum.saturating_add(usd_to_micros(usd))),
-            None => nodes
-                .iter()
-                .fold(0u64, |sum, node| sum.saturating_add(node.cost_micros)),
-        };
         let (done, total) = record.progress();
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Self {
@@ -395,7 +385,7 @@ impl From<&OrchestratorRunRecord> for FlowRunSummary {
             finished_at_ms: record.finished_at.as_deref().and_then(rfc3339_ms),
             nodes_done: count(done),
             nodes_total: count(total),
-            cost_micros,
+            cost_micros: record.cost_micros(),
             nodes,
         }
     }
