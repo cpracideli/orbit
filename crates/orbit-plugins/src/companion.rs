@@ -390,7 +390,11 @@ fn check_relative(path: &str) -> Result<(), CompanionError> {
 }
 
 /// Reads a regular file of the plugin, following no links.
-fn read_asset(root: &Path, relative: &str, limit: u64) -> Result<Vec<u8>, CompanionError> {
+pub(crate) fn read_asset(
+    root: &Path,
+    relative: &str,
+    limit: u64,
+) -> Result<Vec<u8>, CompanionError> {
     check_relative(relative)?;
     let io = |source| CompanionError::Io {
         path: relative.to_string(),
