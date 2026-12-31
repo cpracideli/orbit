@@ -129,13 +129,15 @@ orbit plugin validate ./my-plugin
 orbit plugin install ./my-plugin   # shows permissions and requires typing "yes"
 orbit plugin install ./my-plugin.zip --sha256 <hash>
 orbit plugin install github:owner/repo@v1.2.0
+orbit plugin update --check        # shows newer versions, installs nothing
+orbit plugin update                # asks before each update
 orbit plugin list
 orbit plugin disable dev.example.hello
 orbit plugin remove dev.example.hello                # keeps the stored data
 orbit plugin remove dev.example.hello --delete-data  # deletes it too
 ```
 
-On Windows, run `install` with `start /wait orbit plugin install <source>` from `cmd`.
+On Windows, run `install` and `update` with `start /wait`, as in `start /wait orbit plugin install <source>`, from `cmd`.
 
 Approvals are bound to the plugin `id`, `version`, SHA-256 hash of every file in the folder, and capability set. If any file changes or the plugin is disabled, Orbit stops listing and running it until it is re-approved.
 
@@ -155,8 +157,21 @@ Approvals are bound to the plugin `id`, `version`, SHA-256 hash of every file in
 - **Layout:** `plugin.json` is at the top of the zip file, or inside its only top-level folder.
 - **Refused:** unsafe or absolute paths, links and special files, duplicate names (also when only the case differs), encryption, zip64, entries whose two headers differ or whose data overlaps, content that does not match its declared size or checksum, more than 2,000 files and folders, more than 16 nested folders, and more than 50 MiB, packed or unpacked.
 - **Network:** HTTPS only, and every redirect must stay on the GitHub download hosts. No credentials are sent, so private repositories are not supported.
-- **Review:** the files are unpacked in a temporary folder and nothing in them is run. They are installed only after you type `yes`. Another version of an installed plugin is reviewed again: `install` lists its new permissions, network hosts and hooks, and approving it disables the previous version. There are no automatic updates.
+- **Review:** the files are unpacked in a temporary folder and nothing in them is run. They are installed only after you type `yes`. Another version of an installed plugin is reviewed again: `install` lists its new permissions, network hosts and hooks, and approving it disables the previous version. See [Updates](#updates).
 - In Safe Mode nothing is read, downloaded or installed.
+
+### Updates
+
+`orbit plugin update [<id>] [--check]` looks for newer releases of one plugin, or of all of them. Orbit never looks for updates or installs them on its own. `--check` only shows the installed and available versions, and does not need an interactive terminal.
+
+- **Which plugins:** those installed from GitHub, by release or by commit, whose files did not change since. Orbit records the source in `<config>/plugin-sources.json`. Plugins from a folder or a zip file are reported as not updatable, and so are those installed before Orbit kept this record: install them from GitHub again.
+- **Which release:** among the 50 most recent ones of the same repository, the one with the highest version above the installed one. The version is read from the tag: `v1.2.0`, `1.2.0`, or `name-v1.2.0` and `name/v1.2.0` when the installed tag starts with the same name. Prereleases are offered only when the installed version is one. If you chose an asset with `#<asset>.zip`, the new release must have it too; the version in its name may change.
+- **Checks:** the same as for a new install, SHA-256 included. The release must also have the same plugin `id`, the version its tag says, and a version higher than the installed one.
+- **Review:** every update needs a typed `yes`, because it brings new code. New permissions, network hosts and hooks are listed first, and are granted only by that answer.
+- **State:** an enabled plugin stays enabled, and a disabled one gets the new files but no approval. Stored data is kept.
+- **Refusal or failure:** the installed version stays as it was. The approval moves to the new version in one last step.
+- **Going back:** the previous version stays on disk, disabled. Install it again from its source to return to it; this does not undo changes the new version made to the stored data.
+- In Safe Mode nothing is looked up or updated.
 
 ### Settings > Plugins
 

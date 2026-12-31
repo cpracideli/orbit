@@ -1,9 +1,9 @@
-//! `orbit plugin` subcommand: creates, lists, validates, installs, disables and removes plugins without
-//! opening a window and without running any plugin code.
+//! `orbit plugin` subcommand: creates, lists, validates, installs, updates, disables and removes
+//! plugins without opening a window and without running any plugin code.
 //!
-//! Installing always asks the person at the terminal; there is no flag that approves for them.
+//! Installing and updating always ask the person at the terminal; there is no flag that approves for them.
 //! Safe Mode (`--no-plugins` or `ORBIT_NO_PLUGINS=1`) stops `list` from reading the installed
-//! plugins and refuses `install`. `new` and `validate` only touch the folder they are given, and `disable`
+//! plugins and refuses `install` and `update`. `new` and `validate` only touch the folder they are given, and `disable`
 //! and `remove` keep working so that a bad plugin can always be turned off. `remove` keeps the
 //! data a plugin stored unless `--delete-data` is given.
 
@@ -15,7 +15,7 @@ use orbit_plugins::archive::{self, Unpacked};
 use orbit_plugins::github::{self, Http, Response, Source};
 use orbit_plugins::safe_mode::{ENV_VAR, FLAG};
 use orbit_plugins::{
-    inspect, safe_mode, scaffold, scan, storage, store, Capability, GrantStatus, Plugin,
+    inspect, safe_mode, scaffold, scan, storage, store, update, Capability, GrantStatus, Plugin,
     SafeModeReason,
 };
 use semver::Version;
@@ -29,6 +29,9 @@ const USAGE: &str = "Usage: orbit plugin [--no-plugins] <command>\n\
      \n                    install after you approve the permissions. The source is a folder,\
      \n                    a zip file or github:<owner>/<repo>@<release tag or commit>;\
      \n                    the hash is the one expected of the zip file\
+     \n  update [<id>] [--check]\
+     \n                    look for newer GitHub releases of one plugin or all of them, and\
+     \n                    install each after you approve it; --check only shows the versions\
      \n  disable <id>      withdraw the approval of a plugin and keep its files\
      \n  remove <id>       delete a plugin and its approval, keeping its stored data\
      \n  remove <id> --delete-data\
@@ -36,6 +39,7 @@ const USAGE: &str = "Usage: orbit plugin [--no-plugins] <command>\n\
 
 const DELETE_DATA: &str = "--delete-data";
 const SHA256: &str = "--sha256";
+const CHECK: &str = "--check";
 
 struct Context<'a> {
     config_dir: PathBuf,
@@ -123,6 +127,10 @@ fn run(command: &[&str], context: &mut Context) -> Result<(), String> {
             install(context, source, Some(hash))
         }
         ["install", source] if *source != SHA256 => install(context, source, None),
+        ["update"] => update_plugins(context, None, false),
+        ["update", CHECK] => update_plugins(context, None, true),
+        ["update", CHECK, id] | ["update", id, CHECK] => update_plugins(context, Some(id), true),
+        ["update", id] => update_plugins(context, Some(id), false),
         ["disable", id] => {
             store::disable(&context.config_dir, id).map_err(|e| clean(&e))?;
             say(context.out, &format!("Disabled {id}."))
@@ -274,29 +282,166 @@ fn describe_update(context: &mut Context, plugin: &Plugin) -> Result<(), String>
         installed.manifest.version
     );
     say(context.out, &line)?;
-    for capability in &plugin.manifest.capabilities {
-        if !installed.manifest.capabilities.contains(capability) {
-            let line = format!("  New permission: {}", capability.name());
+    describe_additions(context.out, installed, plugin)?;
+    Ok(())
+}
+
+/// Lists what `new` may do and `old` could not. Returns whether there is anything.
+fn describe_additions(out: &mut dyn Write, old: &Plugin, new: &Plugin) -> Result<bool, String> {
+    let (old, new) = (&old.manifest, &new.manifest);
+    let mut lines = Vec::new();
+    for capability in new.capabilities.difference(&old.capabilities) {
+        lines.push(format!("  New permission: {}", capability.name()));
+    }
+    // The same permission can reach further than before.
+    for rule in new.net.allow.iter().filter(|r| !old.net.allow.contains(r)) {
+        lines.push(format!("  New network access: {rule}"));
+    }
+    for hook in &new.hooks {
+        if !old.hooks.iter().any(|h| h.point == hook.point) {
+            lines.push(format!("  New hook: {:?}", hook.point));
+        }
+    }
+    for line in &lines {
+        say(out, line)?;
+    }
+    Ok(!lines.is_empty())
+}
+
+/// Updates one plugin or all of them. A plugin that fails does not stop the others.
+fn update_plugins(context: &mut Context, id: Option<&str>, check: bool) -> Result<(), String> {
+    if context.safe_mode.is_some() {
+        return Err("Safe Mode is on: plugins cannot be updated".into());
+    }
+    if !check && !context.interactive {
+        return Err(format!(
+            "updating needs an interactive terminal to approve the new version; {CHECK} does not"
+        ));
+    }
+    let (mut plugins, mut rejected) =
+        update::installed(&context.config_dir, &context.orbit, context.safe_mode)
+            .map_err(|e| clean(&e))?;
+    if let Some(id) = id {
+        plugins.retain(|p| p.plugin.manifest.id == id);
+        let folder = context.config_dir.join("plugins").join(id);
+        rejected.retain(|r| plugins.is_empty() && r.path.starts_with(&folder));
+        if plugins.is_empty() && rejected.is_empty() {
+            return Err(format!("{} is not installed", clean(id)));
+        }
+    } else if plugins.is_empty() && rejected.is_empty() {
+        return say(context.out, "No plugins are installed.");
+    }
+    let mut failed = rejected.len();
+    for rejected in &rejected {
+        let line = format!(
+            "rejected: {} - {}",
+            clean(&rejected.path.display().to_string()),
+            clean(&rejected.reason)
+        );
+        say(context.out, &line)?;
+    }
+    for installed in &plugins {
+        if let Err(error) = update_plugin(context, installed, check) {
+            failed += 1;
+            let manifest = &installed.plugin.manifest;
+            let line = format!("{} {} - {}", manifest.id, manifest.version, clean(&error));
             say(context.out, &line)?;
         }
     }
-    // The same permission can reach further than before.
-    for rule in &plugin.manifest.net.allow {
-        if !installed.manifest.net.allow.contains(rule) {
-            say(context.out, &format!("  New network access: {rule}"))?;
-        }
+    match failed {
+        0 => Ok(()),
+        _ if check => Err(format!("{failed} plugin(s) could not be checked")),
+        _ => Err(format!("{failed} plugin(s) not updated")),
     }
-    for hook in &plugin.manifest.hooks {
-        if !installed
-            .manifest
-            .hooks
-            .iter()
-            .any(|h| h.point == hook.point)
-        {
-            say(context.out, &format!("  New hook: {:?}", hook.point))?;
+}
+
+fn update_plugin(
+    context: &mut Context,
+    installed: &update::Installed,
+    check: bool,
+) -> Result<(), String> {
+    let manifest = &installed.plugin.manifest;
+    let name = format!("{} {}", manifest.id, manifest.version);
+    let source = match &installed.source {
+        Ok(source) => source,
+        Err(reason) => {
+            let line = format!("{name} - not updatable: {}", clean(reason));
+            return say(context.out, &line);
         }
+    };
+    let version = Version::parse(&manifest.version).map_err(|e| e.to_string())?;
+    let Some(newer) = source.newer(&version, context.http, context.safe_mode)? else {
+        return say(context.out, &format!("{name} - no newer release"));
+    };
+    let line = format!("{name} - {} is available ({})", newer.version, newer.source);
+    say(context.out, &line)?;
+    if check {
+        return Ok(());
+    }
+
+    say(context.out, "Downloading from GitHub...")?;
+    let update = update::prepare(
+        &context.config_dir,
+        installed,
+        &newer,
+        context.http,
+        &context.orbit,
+        context.safe_mode,
+    )?;
+    let checked = if update.verified {
+        "matches the one published by GitHub"
+    } else {
+        "not verified: compare it with the one the author published"
+    };
+    let line = format!(
+        "From: {}\nArchive SHA-256: {} ({checked})",
+        clean(&update.origin),
+        update.archive_sha256()
+    );
+    say(context.out, &line)?;
+    describe(context.out, &update.plugin)?;
+    let more = describe_additions(context.out, &installed.plugin, &update.plugin)?;
+    say_windows_hint(context.out)?;
+    let question = match (installed.enabled, more) {
+        (true, true) => "update and grant the new access listed above",
+        (true, false) => "update; it asks for no new access",
+        (false, _) => "update; the plugin is disabled and stays disabled",
+    };
+    if !confirm(context, question)? {
+        return Err("not approved; the installed version was kept".into());
+    }
+    update::apply(
+        &context.config_dir,
+        installed,
+        &update,
+        &context.orbit,
+        context.safe_mode,
+    )?;
+    let line = format!("Updated {} to {}.", manifest.id, newer.version);
+    say(context.out, &line)
+}
+
+fn say_windows_hint(out: &mut dyn Write) -> Result<(), String> {
+    if cfg!(windows) {
+        say(
+            out,
+            "If the shell prompt came back, cancel and run this with `start /wait` from cmd.",
+        )?;
     }
     Ok(())
+}
+
+/// Asks for a typed "yes". Anything else, or the end of the input, is a no.
+fn confirm(context: &mut Context, action: &str) -> Result<bool, String> {
+    write!(context.out, "Type \"yes\" to {action}: ")
+        .and_then(|()| context.out.flush())
+        .map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    context
+        .input
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    Ok(answer.trim() == "yes")
 }
 
 fn install(context: &mut Context, source: &str, hash: Option<&str>) -> Result<(), String> {
@@ -310,6 +455,11 @@ fn install(context: &mut Context, source: &str, hash: Option<&str>) -> Result<()
     let folder = absolute(source)?;
     // Kept until the end: dropping it deletes the unpacked files.
     let mut unpacked = None;
+    let origin = if source.starts_with(github::PREFIX) {
+        Some(Source::parse(source).map_err(|e| clean(&e))?)
+    } else {
+        None
+    };
     let source = if source.starts_with(github::PREFIX) || folder.is_file() {
         let archive = unpack(context, source, hash).map_err(|e| clean(&e))?;
         unpacked.insert(archive).dir().to_path_buf()
@@ -330,28 +480,16 @@ fn install(context: &mut Context, source: &str, hash: Option<&str>) -> Result<()
             "Data stored earlier under this id will be readable by this plugin.",
         )?;
     }
-    if cfg!(windows) {
-        say(
-            context.out,
-            "If the shell prompt came back, cancel and run this with `start /wait` from cmd.",
-        )?;
-    }
-    write!(
-        context.out,
-        "Type \"yes\" to install and approve this plugin: "
-    )
-    .and_then(|()| context.out.flush())
-    .map_err(|e| e.to_string())?;
-    let mut answer = String::new();
-    context
-        .input
-        .read_line(&mut answer)
-        .map_err(|e| e.to_string())?;
-    if answer.trim() != "yes" {
+    say_windows_hint(context.out)?;
+    if !confirm(context, "install and approve this plugin")? {
         return Err("not approved; nothing was installed".into());
     }
-    let target = store::install(&context.config_dir, &source, &plugin, &context.orbit)
-        .map_err(|e| clean(&e))?;
+    let (config_dir, orbit) = (&context.config_dir, &context.orbit);
+    let target = match &origin {
+        Some(origin) => store::install_from_github(config_dir, &source, &plugin, origin, orbit),
+        None => store::install(config_dir, &source, &plugin, orbit),
+    }
+    .map_err(|e| clean(&e))?;
     let line = format!("Installed in {}.", clean(&target.display().to_string()));
     say(context.out, &line)
 }
@@ -480,8 +618,12 @@ mod tests {
 
     /// A zip file with only an uncompressed `plugin.json`.
     fn plugin_zip(version: &str, capabilities: &str) -> Vec<u8> {
+        plugin_zip_of(ID, version, capabilities)
+    }
+
+    fn plugin_zip_of(id: &str, version: &str, capabilities: &str) -> Vec<u8> {
         let json = format!(
-            r#"{{"schemaVersion":1,"id":"{ID}","name":"A","version":"{version}",
+            r#"{{"schemaVersion":1,"id":"{id}","name":"A","version":"{version}",
                 "engines":{{"orbit":"*","pluginApi":"1"}},"capabilities":{capabilities}}}"#
         );
         let mut crc = flate2::Crc::new();
@@ -744,6 +886,189 @@ mod tests {
         assert_eq!(result, Ok(()), "{out}");
         assert!(out.contains("o/r, release v1, p.zip"), "{out}");
         assert!(out.contains("published by GitHub"), "{out}");
+    }
+
+    /// Serves the releases of `o/r`: a tag, its zip file and whether its hash is wrong.
+    struct Releases(Vec<(&'static str, Vec<u8>, bool)>);
+
+    impl Http for Releases {
+        fn get(&self, url: &str) -> Result<Response, String> {
+            let json = |(tag, zip, wrong): &(&str, Vec<u8>, bool)| {
+                let folder = tempfile::tempdir().unwrap();
+                let hash = archive::unpack(folder.path(), zip, None, None).unwrap();
+                let hash = if *wrong {
+                    "0".repeat(64)
+                } else {
+                    hash.sha256().to_string()
+                };
+                format!(
+                    r#"{{"tag_name":"{tag}","assets":[{{"name":"p.zip","digest":"sha256:{hash}"}}]}}"#
+                )
+            };
+            let api = "https://api.github.com/repos/o/r/releases";
+            let tagged = |tag: &str| self.0.iter().find(|r| r.0 == tag).unwrap();
+            let body = if url.starts_with(&format!("{api}?")) {
+                let all: Vec<_> = self.0.iter().map(json).collect();
+                format!("[{}]", all.join(",")).into_bytes()
+            } else if let Some(tag) = url.strip_prefix(&format!("{api}/tags/")) {
+                json(tagged(tag)).into_bytes()
+            } else {
+                tagged(url.rsplit('/').nth(1).unwrap()).1.clone()
+            };
+            Ok(Response {
+                status: 200,
+                location: None,
+                body: Box::new(io::Cursor::new(body)),
+            })
+        }
+    }
+
+    /// A configuration folder with 1.0.0 installed from GitHub and some stored data.
+    fn installed_from_github() -> tempfile::TempDir {
+        let config = tempfile::tempdir().unwrap();
+        let http = Releases(vec![("v1.0.0", plugin_zip("1.0.0", "[]"), false)]);
+        let install = ["install", "github:o/r@v1.0.0"];
+        let (result, out) = call_with(&http, config.path(), &install, "yes\n", true, None);
+        assert_eq!(result, Ok(()), "{out}");
+        let data = storage::data_dir(config.path(), ID);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("storage.json"), "{}").unwrap();
+        config
+    }
+
+    /// Every file under `dir` with its content.
+    fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(snapshot(&path));
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn an_update_is_shown_reviewed_and_keeps_the_data() {
+        let config = installed_from_github();
+        let config = config.path();
+        let http = Releases(vec![
+            ("v1.0.0", plugin_zip("1.0.0", "[]"), false),
+            ("v1.1.0", plugin_zip("1.1.0", r#"["storage"]"#), false),
+        ]);
+        let before = snapshot(config);
+        for command in [
+            &["update", CHECK][..],
+            &["update", CHECK, ID],
+            &["update", ID, CHECK],
+        ] {
+            let (result, out) = call_with(&http, config, command, "", false, None);
+            assert_eq!(result, Ok(()), "{out}");
+            assert!(out.contains("1.0.0 - 1.1.0 is available"), "{out}");
+        }
+        for answer in ["", "y\n", "no\n"] {
+            let (result, out) = call_with(&http, config, &["update"], answer, true, None);
+            assert!(result.is_err(), "{answer:?}");
+            assert!(out.contains("New permission: storage"), "{out}");
+            assert!(out.contains("grant the new access"), "{out}");
+            assert!(out.contains("installed version was kept"), "{out}");
+        }
+        assert_eq!(snapshot(config), before);
+
+        let (result, out) = call_with(&http, config, &["update", ID], "yes\n", true, None);
+        assert_eq!(result, Ok(()), "{out}");
+        assert!(out.contains("published by GitHub"), "{out}");
+        let (_, listed) = call(config, &["list"], "", false, None);
+        assert!(listed.contains("1.0.0 - A - disabled"), "{listed}");
+        assert!(listed.contains("1.1.0 - A - approved"), "{listed}");
+        assert!(storage::has_data(config, ID));
+        // The new version remembers its source too.
+        let (result, out) = call_with(&http, config, &["update"], "", true, None);
+        assert_eq!(result, Ok(()));
+        assert!(out.contains("1.1.0 - no newer release"), "{out}");
+    }
+
+    #[test]
+    fn a_disabled_plugin_is_updated_without_an_approval() {
+        let config = installed_from_github();
+        let config = config.path();
+        assert_eq!(call(config, &["disable", ID], "", false, None).0, Ok(()));
+        let http = Releases(vec![("v1.1.0", plugin_zip("1.1.0", "[]"), false)]);
+        let (result, out) = call_with(&http, config, &["update"], "yes\n", true, None);
+        assert_eq!(result, Ok(()), "{out}");
+        assert!(out.contains("stays disabled"), "{out}");
+        let (_, listed) = call(config, &["list"], "", false, None);
+        assert!(listed.contains("1.1.0 - A - disabled"), "{listed}");
+        assert!(!store::load_grants(config).unwrap().has_any(ID));
+    }
+
+    #[test]
+    fn a_bad_update_changes_nothing() {
+        let config = installed_from_github();
+        let config = config.path();
+        let before = snapshot(config);
+        for (zip, wrong, expected) in [
+            (plugin_zip("1.1.0", "[]"), true, "does not match"),
+            (
+                plugin_zip_of("dev.example.b", "1.1.0", "[]"),
+                false,
+                "another plugin",
+            ),
+            (plugin_zip("0.9.0", "[]"), false, "not newer"),
+            (plugin_zip("1.0.0", "[]"), false, "not newer"),
+            (plugin_zip("1.2.0", "[]"), false, "tagged 1.1.0"),
+            (
+                plugin_zip("1.1.0", r#"["everything"]"#),
+                false,
+                "everything",
+            ),
+        ] {
+            let http = Releases(vec![("v1.1.0", zip, wrong)]);
+            let (result, out) = call_with(&http, config, &["update"], "yes\n", true, None);
+            assert!(
+                result.is_err() && out.contains(expected),
+                "{expected}: {out}"
+            );
+            assert_eq!(snapshot(config), before, "{expected}");
+            assert!(!config.join("plugin-staging").exists());
+        }
+        // An older release is not offered at all.
+        let http = Releases(vec![("v0.9.0", plugin_zip("0.9.0", "[]"), false)]);
+        let (result, out) = call_with(&http, config, &["update"], "yes\n", true, None);
+        assert_eq!(result, Ok(()));
+        assert!(out.contains("no newer release"), "{out}");
+        // Nothing is requested in Safe Mode, without a terminal or for an unknown id.
+        let safe = Some(SafeModeReason::Flag);
+        assert!(call(config, &["update"], "yes\n", true, safe).0.is_err());
+        assert!(call(config, &["update", CHECK], "", true, safe).0.is_err());
+        assert!(call(config, &["update"], "yes\n", false, None).0.is_err());
+        let unknown = ["update", "dev.example.z"];
+        assert!(call(config, &unknown, "yes\n", true, None).0.is_err());
+        assert_eq!(snapshot(config), before);
+    }
+
+    #[test]
+    fn only_unchanged_plugins_from_github_are_updatable() {
+        let config = installed_from_github();
+        let config = config.path();
+        let folder = tempfile::tempdir().unwrap();
+        let zip = folder.path().join("p.zip");
+        std::fs::write(&zip, plugin_zip_of("dev.example.b", "1.0.0", "[]")).unwrap();
+        let install = ["install", zip.to_str().unwrap()];
+        assert_eq!(call(config, &install, "yes\n", true, None).0, Ok(()));
+        let extra = config.join("plugins").join(ID).join("1.0.0/extra");
+        std::fs::write(extra, "").unwrap();
+
+        // No request is made for either.
+        let (result, out) = call(config, &["update"], "", true, None);
+        assert_eq!(result, Ok(()), "{out}");
+        assert!(
+            out.contains("dev.example.b 1.0.0 - not updatable: it was not installed from GitHub"),
+            "{out}"
+        );
+        assert!(out.contains("not updatable: its files changed"), "{out}");
     }
 
     #[test]

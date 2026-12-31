@@ -6,8 +6,10 @@
 //! the caller brings the HTTP client through [`Http`], which must not follow redirects.
 //! What is downloaded is still untrusted and goes through [`crate::archive::unpack`].
 
+use std::fmt;
 use std::io::Read;
 
+use semver::Version;
 use serde::Deserialize;
 
 use crate::archive::{parse_sha256, read_capped, refuse_in_safe_mode, MAX_ARCHIVE_BYTES};
@@ -17,6 +19,8 @@ use crate::safe_mode::SafeModeReason;
 pub const PREFIX: &str = "github:";
 const MAX_API_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
+/// Only the most recent releases are searched for an update.
+const RECENT_RELEASES: usize = 50;
 const API_HOST: &str = "api.github.com";
 /// Where releases and source archives are served from.
 const DOWNLOAD_HOSTS: &[&str] = &[
@@ -67,11 +71,21 @@ pub struct Download {
     pub origin: String,
 }
 
+/// A release with a higher version than the installed one. Nothing of it was downloaded yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Newer {
+    /// The version in the release tag.
+    pub version: Version,
+    pub source: Source,
+}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     assets: Vec<Asset>,
 }
@@ -108,6 +122,35 @@ fn is_tag(text: &str) -> bool {
             .all(|part| is_name(&part.replace('+', "_"), 128))
 }
 
+/// Splits a tag such as `v1.2.0`, `name-v1.2.0` or `name/1.2.0` into what comes before the
+/// version, without the `v`, and the version.
+fn split_tag(tag: &str) -> Option<(&str, Version)> {
+    let starts = std::iter::once(0).chain(
+        tag.char_indices()
+            .filter(|(_, c)| matches!(c, '/' | '-' | '_'))
+            .map(|(i, _)| i + 1),
+    );
+    starts.into_iter().find_map(|start| {
+        let (prefix, rest) = tag.split_at(start);
+        let version = rest.strip_prefix('v').unwrap_or(rest);
+        Some((prefix, Version::parse(version).ok()?))
+    })
+}
+
+impl fmt::Display for Source {
+    /// The text [`Source::parse`] takes.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{PREFIX}{}/{}@", self.owner, self.repo)?;
+        match &self.pin {
+            Pin::Commit(commit) => f.write_str(commit),
+            Pin::Release { tag, asset } => {
+                f.write_str(tag)?;
+                asset.iter().try_for_each(|asset| write!(f, "#{asset}"))
+            }
+        }
+    }
+}
+
 impl Source {
     /// Parses `github:<owner>/<repo>@<tag or commit>`, with `#<asset>.zip` after a tag to pick
     /// one of several assets.
@@ -141,6 +184,59 @@ impl Source {
             repo: repo.to_string(),
             pin,
         })
+    }
+
+    /// Looks for the release of the same repository with the highest version above `installed`.
+    /// Blocking.
+    ///
+    /// The version is read from the tag. Text before it, as in `name-v1.2.0`, must be the same
+    /// as in the installed tag, since one repository may release several plugins.
+    /// Prereleases count only when the installed version is one.
+    pub fn newer(
+        &self,
+        installed: &Version,
+        http: &dyn Http,
+        safe_mode: Option<SafeModeReason>,
+    ) -> Result<Option<Newer>, String> {
+        refuse_in_safe_mode(safe_mode)?;
+        let Self { owner, repo, pin } = self;
+        let (prefix, asset) = match pin {
+            Pin::Commit(_) => ("", None),
+            Pin::Release { tag, asset } => {
+                (split_tag(tag).map_or("", |(p, _)| p), asset.as_deref())
+            }
+        };
+        let url =
+            format!("https://{API_HOST}/repos/{owner}/{repo}/releases?per_page={RECENT_RELEASES}");
+        let releases: Vec<Release> = get_json(http, &url)?;
+        let newest = releases
+            .iter()
+            .filter(|r| !r.draft && is_tag(&r.tag_name))
+            .filter_map(|r| {
+                let (found, version) = split_tag(&r.tag_name)?;
+                let stable = !r.prerelease && version.pre.is_empty();
+                (found == prefix
+                    && (stable || !installed.pre.is_empty())
+                    && version.cmp_precedence(installed).is_gt())
+                .then_some((version, r))
+            })
+            .max_by(|(a, _), (b, _)| a.cmp(b));
+        let Some((version, release)) = newest else {
+            return Ok(None);
+        };
+        // Asset names often carry the version.
+        let asset = asset.map(|a| a.replace(&installed.to_string(), &version.to_string()));
+        pick(&release.assets, asset.as_deref())
+            .map_err(|e| format!("release {}: {e}", release.tag_name))?;
+        let source = Self {
+            owner: owner.clone(),
+            repo: repo.clone(),
+            pin: Pin::Release {
+                tag: release.tag_name.clone(),
+                asset,
+            },
+        };
+        Ok(Some(Newer { version, source }))
     }
 
     /// Downloads the zip file. Blocking.
@@ -344,6 +440,78 @@ mod tests {
     }
 
     #[test]
+    fn sources_print_as_they_are_parsed() {
+        let commit = format!("github:o/r@{COMMIT}");
+        for text in ["github:o/r@v1", "github:o/r@a/v1+b#p.zip", &commit] {
+            assert_eq!(Source::parse(text).unwrap().to_string(), text);
+        }
+    }
+
+    const RELEASES_API: &str = "https://api.github.com/repos/o/r/releases?per_page=50";
+
+    /// Each release is a tag, extra JSON fields and the name of its zip file.
+    fn newer(
+        source: &str,
+        installed: &str,
+        releases: &[(&str, &str, &str)],
+    ) -> Result<Option<String>, String> {
+        let releases: Vec<_> = releases
+            .iter()
+            .map(|(tag, extra, zip)| {
+                format!(r#"{{"tag_name":"{tag}",{extra}"assets":[{{"name":"{zip}"}}]}}"#)
+            })
+            .collect();
+        let http = Fake::new(&[(RELEASES_API, &format!("[{}]", releases.join(",")))]);
+        let installed = Version::parse(installed).unwrap();
+        let found = Source::parse(source)
+            .unwrap()
+            .newer(&installed, &http, None)?;
+        Ok(found.map(|n| format!("{} {}", n.version, n.source)))
+    }
+
+    #[test]
+    fn the_highest_newer_release_is_found() {
+        let releases = [
+            ("v1.9.0", "", "p.zip"),
+            ("v1.10.0", "", "p.zip"),
+            ("v3.0.0", r#""draft":true,"#, "p.zip"),
+            ("v2.0.0", r#""prerelease":true,"#, "p.zip"),
+            ("v2.0.0-rc.1", "", "p.zip"),
+            ("other-v9.0.0", "", "p.zip"),
+            ("v9.0.0?x", "", "p.zip"),
+            ("nightly", "", "p.zip"),
+        ];
+        let commit = format!("github:o/r@{COMMIT}");
+        for source in ["github:o/r@v1.0.0", "github:o/r@1.0.0", &commit] {
+            let found = newer(source, "1.0.0", &releases).unwrap();
+            assert_eq!(found.as_deref(), Some("1.10.0 github:o/r@v1.10.0"));
+        }
+        let found = newer("github:o/r@v2.0.0-beta", "2.0.0-beta", &releases).unwrap();
+        assert_eq!(found.as_deref(), Some("2.0.0 github:o/r@v2.0.0"));
+        let found = newer("github:o/r@other-v1.0.0", "1.0.0", &releases).unwrap();
+        assert_eq!(found.as_deref(), Some("9.0.0 github:o/r@other-v9.0.0"));
+        // Neither the same version, with other build data, nor an older one.
+        for installed in ["1.10.0", "1.10.0+a", "1.11.0"] {
+            let found = newer("github:o/r@v1.0.0", installed, &releases).unwrap();
+            assert_eq!(found, None, "{installed}");
+        }
+    }
+
+    #[test]
+    fn a_newer_release_needs_the_same_asset() {
+        let source = "github:o/r@v1.0.0#p-1.0.0.zip";
+        let found = newer(source, "1.0.0", &[("v1.1.0", "", "p-1.1.0.zip")]).unwrap();
+        assert_eq!(
+            found.as_deref(),
+            Some("1.1.0 github:o/r@v1.1.0#p-1.1.0.zip")
+        );
+        for zip in ["q.zip", "p.tar.gz"] {
+            let error = newer(source, "1.0.0", &[("v1.1.0", "", zip)]).unwrap_err();
+            assert!(error.contains("release v1.1.0"), "{error}");
+        }
+    }
+
+    #[test]
     fn downloads_a_release_asset_with_its_published_hash() {
         let sha256 = "AB".repeat(32);
         let body = release(&format!(
@@ -450,7 +618,9 @@ mod tests {
     fn safe_mode_sends_nothing() {
         let http = Fake::default();
         let source = Source::parse("github:o/r@v1").unwrap();
-        assert!(source.download(&http, Some(SafeModeReason::Flag)).is_err());
+        let safe = Some(SafeModeReason::Flag);
+        assert!(source.download(&http, safe).is_err());
+        assert!(source.newer(&Version::new(1, 0, 0), &http, safe).is_err());
         assert!(http.asked.borrow().is_empty());
     }
 }

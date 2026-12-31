@@ -19,6 +19,7 @@
 //! - [`storage`]: the JSON data a plugin may keep.
 //! - [`sidebar`]: the nodes of the native sidebar and their limits.
 //! - [`rpc`]: the JSON-RPC 2.0 messages exchanged with a plugin process.
+//! - [`update`]: newer releases of plugins installed from GitHub.
 //! - [`supervisor`]: starts, stops and watches the approved plugin processes.
 
 pub mod archive;
@@ -39,6 +40,7 @@ pub mod sidebar;
 pub mod storage;
 pub mod store;
 pub mod supervisor;
+pub mod update;
 
 pub use companion::{CompanionReducer, CompanionSnapshot, CompanionState};
 pub use events::{AgentState, EventHub, EventName, PluginEvent};
