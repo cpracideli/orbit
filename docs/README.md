@@ -13,8 +13,10 @@ Index of the documents in this folder, one per line.
 - [CONVERSATIONS.md](CONVERSATIONS.md): past agent conversations: find and resume Claude Code, Codex, Antigravity, GitHub Copilot and Qwen Code sessions.
 - [COSTS.md](COSTS.md): agent costs: where the value shown per tab comes from and how the spend warning works.
 - [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md): design system of the desktop interface: tokens, elevation, type, motion and shared pieces.
+- [FEATURES.md](FEATURES.md): everything Orbit does, area by area, with every detail and the known limitations.
 - [HIDDEN-PROJECTS.md](HIDDEN-PROJECTS.md): hidden projects: take a project out of the list without removing it, and what each screen does with it.
 - [I18N.md](I18N.md): interface language: Portuguese or English, chosen in Settings and applied without restarting.
+- [INSTALL.md](INSTALL.md): installing on Windows, Linux and macOS, first steps and verifying a download.
 - [LIBRARY.md](LIBRARY.md): skills, agents and instructions: what each agent reads from the open project and the user folder.
 - [OUTPUT-CARDS.md](OUTPUT-CARDS.md): output cards: tests and JSON become a card below the command when it finishes.
 - [PLUGINS.md](PLUGINS.md): local plugins: manifest format, approvals, Safe Mode, stdio JSON-RPC 2.0 protocol, and Command Palette `command.run` delivery.
@@ -26,6 +28,7 @@ Index of the documents in this folder, one per line.
 - [SAME-TASK.md](SAME-TASK.md): the same task in several agents, each in its own worktree, to compare and keep one result.
 - [SEMANTIC-CONTEXT.md](SEMANTIC-CONTEXT.md): semantic context: signatures, references and compiler errors go to the agent instead of whole files.
 - [SERVER.md](SERVER.md): Orbit Server (`orbit-server`): headless Linux binary that keeps terminals and agents running 24 hours a day.
+- [SHORTCUTS.md](SHORTCUTS.md): keyboard shortcuts of the desktop app.
 - [THEMES.md](THEMES.md): custom TOML themes for the interface and terminal, in the `themes/` configuration folder.
 - [UNDO.md](UNDO.md): undo a request: return the repository files to the state before a request to the agent.
 - [WORKTREES.md](WORKTREES.md): ready-to-use worktrees: Orbit fills in `.env` and dependencies that git does not bring.

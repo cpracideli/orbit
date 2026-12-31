@@ -232,6 +232,7 @@
     ["Questions", "Section", home("#faq"), "faq price free cost macos"],
     ["Code on GitHub", "Link", gh, "source repository"],
     ["Release notes", "Link", gh + "/releases", "what's new changelog versions"],
+    ["Everything Orbit does", "Link", gh + "/blob/main/docs/FEATURES.md", "features list flow notes plugins statistics clone orbit map"],
     ["Documentation", "Link", gh + "/blob/main/docs/README.md", "docs help"],
     ["Privacy policy", "Link", gh + "/blob/main/PRIVACY.md", "data telemetry"],
   ];

@@ -87,3 +87,40 @@ Because `orbit-core` is completely decoupled from `orbit-pty` and `apps/orbit`, 
 1. **Event-driven state**: `OrbitEvent` already derives `Serialize` and `Deserialize`, so the same event stream can travel over local channels, SSH tunnels, QUIC, or WebSockets.
 2. **Swappable session transport**: `apps/orbit` interacts with sessions through command submission, interrupts, resize, and event draining. The `SessionTransport` trait (`apps/orbit/src/remote_tabs.rs`) lets `LocalPtySession` and a future `RemoteSession` (talking to an `orbit-daemon` on a remote host) to coexist side by side inside the same workspace UI.
 3. **Headless daemon reuse**: `apps/orbit-server` reuses `orbit-core`, `orbit-pty`, `orbit-term`, `orbit-host` and `orbit-remote-client` directly on a remote Linux server (`aarch64` / `x86_64`) with zero Iced or graphics dependencies. See [SERVER.md](SERVER.md).
+
+## Repository layout
+
+```text
+orbit/
+├── Cargo.toml                  # Cargo workspace and shared dependencies
+├── CHANGELOG.md                # Release history (Keep a Changelog)
+├── PRIVACY.md                  # Privacy policy (local storage, optional E2EE relay, controls)
+├── assets/
+│   ├── brands/                 # Official provider brand icons (Claude, OpenAI, Antigravity, Copilot, OpenCode, Qwen)
+│   ├── fonts/                  # Embedded Inter and JetBrains Mono + OFL licenses
+│   └── icons/                  # Logo, Windows .ico, and window icons
+├── crates/
+│   ├── orbit-core/             # Domain model, Git and history, themes, links, notes, orchestrator, LSP client, storage
+│   ├── orbit-host/             # Headless PTY/session lifecycle manager (SessionHost), orchestrator runner, and remote protocol state
+│   ├── orbit-pty/              # PTY manager, shell integration scripts, Windows PowerShell/MSIX discovery, OSC 133 parser
+│   ├── orbit-term/             # alacritty_terminal wrapper, palettes, input encoder, blocks, search
+│   ├── orbit-api/              # Local HTTP API and MCP server (`orbit mcp`) for programs outside Orbit
+│   ├── orbit-plugins/          # Plugin platform: manifest validation, approvals, Safe Mode, supervisor, scaffolding, storage, events, AI hooks and companion core
+│   ├── orbit-update/           # Shared release download and signature verification for self-update
+│   ├── orbit-remote-client/    # Orbit Remote E2EE crypto, wire protocol v2, desktop/device clients
+│   └── orbit-relay/            # Orbit Remote WebSocket relay, web push, and mobile/widescreen web app (+ Dockerfile)
+├── sdk/
+│   └── plugin-sdk/             # TypeScript types and JSON schema for plugin authors (not published)
+├── examples/
+│   └── plugins/                # Example plugins: prompt enricher, tool guard, custom tab, sprite companion, Lottie mascot
+├── apps/
+│   ├── orbit/                  # Native Iced desktop app (WebView2/WebKitGTK browser feature, on by default)
+│   └── orbit-server/           # Headless 24/7 Linux server binary (orbit-server) (+ Dockerfile)
+├── docs/                       # Guides and design documents, indexed in docs/README.md
+├── plugins/                    # Plugin gallery index
+├── packaging/                  # Windows installer, Linux AppImage, dnf repository, orbit-server.service, and winget manifest scripts
+├── scripts/                    # Reproducible benchmark and release helper scripts
+├── site/                       # Public website (GitHub Pages)
+├── vendor/                     # Patched iced crates (software renderer fixes, via [patch.crates-io]); see vendor/README.md
+└── .github/workflows/          # CI (format, Clippy, tests, builds, releases) and winget
+```
