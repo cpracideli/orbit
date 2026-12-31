@@ -2389,6 +2389,95 @@ for line in sys.stdin:
         wait(&mut worker, Worker::is_idle);
     }
 
+    /// The SDK types come from this schema, so real traffic has to fit it in both directions.
+    #[test]
+    fn process_messages_match_the_sdk_schema() {
+        use crate::sdk_schema::{assert_fits, methods, sample};
+
+        // Everything a plugin may send, built from the schema alone.
+        let mut lines = Vec::new();
+        for kind in ["HostRequest", "PluginNotification"] {
+            for (method, schema) in methods(kind) {
+                let params = sample(&schema, |name| {
+                    if name == "text" { "live" } else { "s" }.into()
+                });
+                let mut message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+                if kind == "HostRequest" {
+                    message["id"] = json!(method);
+                }
+                assert_fits(kind, &message);
+                lines.push(message.to_string());
+            }
+        }
+        // Subscribed again, as the samples end with `events.unsubscribe`.
+        let events = json!({ "events": ["terminal.closed"] });
+        let again = json!({ "jsonrpc": "2.0", "id": "again", "method": "events.subscribe", "params": events });
+        lines.push(again.to_string());
+
+        let source = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "commands", "events:read", "storage",
+                             "ui:statusbar", "ui:sidebar"],
+            "contributes": {
+                "commands": [{ "id": "a.go", "title": "Go" }],
+                "statusBar": [{ "id": "s", "text": "idle" }],
+                "sidebar": { "title": "T", "nodes": [{ "type": "badge", "text": "idle" }] },
+            },
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("lines.txt"), lines.join("\n")).unwrap();
+        let code = "
+import json, os, sys
+here = os.path.dirname(__file__)
+out = os.path.join(here, '..', '..', '..', 'events.txt')
+for line in sys.stdin:
+    with open(out, 'a') as f:
+        f.write(line)
+    m = json.loads(line)
+    if m.get('method') == 'command.run':
+        print(open(os.path.join(here, 'lines.txt')).read(), flush=True)
+        print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': None}), flush=True)
+";
+        fs::write(source.path().join("main.py"), code).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        worker.tick(Instant::now());
+        worker.run(ID, "a.go");
+        received(config.path(), &mut worker, "\"again\"");
+        received(config.path(), &mut worker, "\"storage.keys\"");
+        wait(&mut worker, |w| {
+            w.panel_nodes.get(ID).is_some_and(Vec::is_empty)
+        });
+        assert_eq!(worker.shown[0].text, "live");
+        worker.events.publish(closed());
+        let got = received(config.path(), &mut worker, "events.event");
+
+        let mut answers = 0;
+        for line in got.lines() {
+            let message: Value = serde_json::from_str(line).unwrap();
+            let kind = match (message.get("method"), message.get("id")) {
+                (Some(_), Some(_)) => "OrbitRequest",
+                (Some(_), None) => "OrbitNotification",
+                _ => "RpcResponse",
+            };
+            assert_fits(kind, &message);
+            if kind == "RpcResponse" {
+                answers += 1;
+                assert!(message.get("result").is_some(), "{message}");
+                if message["id"].as_str().unwrap().starts_with("events.") {
+                    assert_fits("SubscriptionResult", &message["result"]);
+                }
+            }
+        }
+        assert_eq!(answers, methods("HostRequest").len() + 1);
+    }
+
     #[test]
     fn a_sidebar_keeps_the_last_valid_update_and_leaves_with_its_approval() {
         let source = tempfile::tempdir().unwrap();

@@ -5,10 +5,20 @@ and hooks, and `window.orbit`. It is not published to any registry.
 
 - `schema/plugin-api.schema.json`: the JSON Schema of the API.
 - `src/generated.ts`: generated from the schema. Do not edit it.
-- `src/index.ts`: message envelopes and `window.orbit`.
+- `src/index.ts`: `window.orbit`, written by hand because a schema cannot describe functions.
 
-`cargo test -p orbit-plugins --test sdk` fails when the schema, the generated
-types and the Rust code disagree. After changing the schema, regenerate with:
+`cargo test` fails when the schema, the generated types and the Rust code
+disagree. Real messages are checked in both directions: the manifest, the
+process protocol, the hooks and the messages of a tab
+(`crates/orbit-plugins/tests/sdk.rs`, and `*_match_the_sdk_schema` in
+`apps/orbit`). Two things are not checked:
+
+- the argument and return types of the functions in `OrbitApi`; only its member
+  names are compared with the script Orbit injects;
+- a new optional field that Orbit reads from `statusBar.set`, because Orbit
+  ignores the fields it does not know there.
+
+After changing the schema, regenerate the types with:
 
 ```bash
 UPDATE_SDK=1 cargo test -p orbit-plugins --test sdk

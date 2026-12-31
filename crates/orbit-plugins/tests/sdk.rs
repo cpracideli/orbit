@@ -4,40 +4,30 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-use orbit_plugins::bridge::{ErrorCode, Views};
+use orbit_plugins::bridge::{self, BridgeError, ErrorCode, Views};
 use orbit_plugins::companion::load_companion;
 use orbit_plugins::events::{Delivery, PluginEvent};
-use orbit_plugins::hooks::{HookResult, Origin, PluginAction};
+use orbit_plugins::hooks::{HookInput, HookResult, HookRun, Origin, PluginAction};
 use orbit_plugins::manifest::{HookPoint, OnFailure, Runtime};
-use orbit_plugins::sidebar::Tone;
-use orbit_plugins::{inspect, AgentState, Capability, EventName, GrantStore, Manifest, Plugin};
+use orbit_plugins::sidebar::{self, Tone};
+use orbit_plugins::storage::{self, StorageError};
+use orbit_plugins::{
+    inspect, store, AgentState, Capability, EventName, GrantStore, Manifest, Plugin, Supervisor,
+};
 use semver::Version;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-fn repo(path: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(path)
-}
+mod sdk_schema;
+use sdk_schema::{assert_fits, def, methods, repo, sample, schema};
 
 fn read(path: &str) -> String {
     // Windows checkouts may use CRLF.
     fs::read_to_string(repo(path))
         .unwrap()
         .replace("\r\n", "\n")
-}
-
-fn schema() -> Value {
-    serde_json::from_str(&read("sdk/plugin-sdk/schema/plugin-api.schema.json")).unwrap()
-}
-
-fn def(name: &str) -> Value {
-    let found = schema()["$defs"][name].clone();
-    assert!(!found.is_null(), "no definition {name}");
-    found
 }
 
 fn strings(value: &Value) -> BTreeSet<String> {
@@ -197,6 +187,8 @@ fn check_object(definition: &Value, pointer: &str) {
 #[test]
 fn manifest_objects_match_the_parser() {
     parse(&full_manifest()).unwrap();
+    // Both sides accept it, so the types of the fields agree too.
+    assert_fits("Manifest", &full_manifest());
     for (name, pointer) in [
         ("Manifest", ""),
         ("Engines", "/engines"),
@@ -219,30 +211,12 @@ fn manifest_objects_match_the_parser() {
     check_object(&def("SidebarItem"), "/contributes/sidebar/nodes/3/items/0");
 }
 
-/// An instance of a tagged object with every property.
-fn sample(variant: &Value) -> Value {
-    variant["properties"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(name, kind)| {
-            let value = match kind.get("const") {
-                Some(tag) => tag.clone(),
-                None if kind["type"] == "array" => json!([]),
-                None => json!("x"),
-            };
-            (name.clone(), value)
-        })
-        .collect::<serde_json::Map<_, _>>()
-        .into()
-}
-
 fn check_tagged<T: DeserializeOwned + std::fmt::Debug>(name: &str) {
     let mut tags = BTreeSet::new();
     for variant in def(name)["oneOf"].as_array().unwrap() {
         let tag = variant["properties"]["type"]["const"].as_str().unwrap();
         tags.insert(tag.to_string());
-        let value = sample(variant);
+        let value = sample(variant, |_| "x".into());
         serde_json::from_value::<T>(value.clone()).unwrap();
         // Serde ignores extra fields on a variant without any, such as `continue`.
         if variant["properties"].as_object().unwrap().len() == 1 {
@@ -267,7 +241,7 @@ fn hook_results_match_the_parser() {
         plugin: "p".into(),
         depth: 1,
     };
-    assert_eq!(keys(&json!(origin)), keys(&def("Origin")["properties"]));
+    assert_fits("Origin", &json!(origin));
 }
 
 #[test]
@@ -281,19 +255,180 @@ fn events_match_what_is_sent() {
             terminal: "a".into(),
         },
     ];
-    let definition = def("EventParams");
-    for (event, variant) in events
-        .into_iter()
-        .zip(definition["oneOf"].as_array().unwrap())
-    {
-        let line = Delivery { event, dropped: 0 }.message().to_line();
-        let sent: Value = serde_json::from_slice(&line).unwrap();
-        assert_eq!(keys(&sent["params"]), keys(&variant["properties"]));
-        assert_eq!(
-            sent["params"]["event"],
-            variant["properties"]["event"]["const"]
-        );
+    for event in events {
+        let line = Delivery { event, dropped: 2 }.message().to_line();
+        assert_fits("OrbitNotification", &serde_json::from_slice(&line).unwrap());
     }
+}
+
+/// The string literals between two markers of a source file.
+fn literals(path: &str, start: &str, end: &str) -> BTreeSet<String> {
+    let source = read(path);
+    let (_, rest) = source.split_once(start).unwrap();
+    let (code, _) = rest.split_once(end).unwrap();
+    code.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(String::from)
+        .collect()
+}
+
+fn names(definition: &str) -> BTreeSet<String> {
+    methods(definition).into_iter().map(|(m, _)| m).collect()
+}
+
+/// `params` without each required property, and with an unknown one.
+fn broken(schema: &Value, params: &Value) -> Vec<Value> {
+    let mut all = Vec::new();
+    for name in strings(&schema["required"]) {
+        let mut without = params.clone();
+        without.as_object_mut().unwrap().remove(&name);
+        all.push(without);
+    }
+    let mut extra = params.clone();
+    extra["zz"] = json!(1);
+    all.push(extra);
+    all
+}
+
+fn hook_script(log: &str) -> String {
+    format!(
+        "
+import json, sys
+for line in sys.stdin:
+    with open({log:?}, 'a') as f:
+        f.write(line)
+    print(json.dumps({{'jsonrpc': '2.0', 'id': json.loads(line)['id'], 'result': {{'type': 'continue'}}}}), flush=True)
+"
+    )
+}
+
+#[test]
+fn hook_requests_match_what_is_sent() {
+    let orbit = Version::new(1, 0, 0);
+    let config = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let log = config.path().join("sent.txt");
+    let manifest = json!({
+        "schemaVersion": 1, "id": "dev.example.hook", "name": "Hook", "version": "1.0.0",
+        "engines": { "orbit": "*", "pluginApi": "1" },
+        "process": { "runtime": "python", "entry": "main.py" },
+        "capabilities": ["process:unsandboxed", "ai:tool_guard"],
+        "hooks": [{ "point": "tool.guard", "timeoutMs": 10_000 }],
+    });
+    fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+    let script = hook_script(log.to_str().unwrap());
+    fs::write(source.path().join("main.py"), script).unwrap();
+    let plugin = inspect(source.path(), &orbit).unwrap();
+    store::install(config.path(), source.path(), &plugin, &orbit).unwrap();
+    let plugins = orbit_plugins::scan(config.path(), &orbit, None).plugins;
+
+    let mut supervisor = Supervisor::new(orbit, None);
+    let full = HookInput {
+        text: "{}".into(),
+        tool: Some("Bash".into()),
+        origin: Some(Origin {
+            plugin: "p".into(),
+            depth: 1,
+        }),
+    };
+    for input in [HookInput::default(), full] {
+        let mut run = HookRun::new(HookPoint::ToolGuard, input, &plugins);
+        let limit = Instant::now() + Duration::from_secs(20);
+        let outcome = loop {
+            for event in supervisor.poll() {
+                run.handle(&supervisor, config.path(), &event, Instant::now());
+            }
+            if let Some(outcome) = run.advance(&mut supervisor, config.path(), Instant::now()) {
+                break outcome;
+            }
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(outcome.failures, []);
+    }
+    let sent = fs::read_to_string(log).unwrap();
+    assert_eq!(sent.lines().count(), 2);
+    for line in sent.lines() {
+        assert_fits("OrbitRequest", &serde_json::from_str(line).unwrap());
+    }
+}
+
+#[test]
+fn storage_requests_match_the_parser() {
+    let config = tempfile::tempdir().unwrap();
+    let call = |method: &str, params: Option<Value>| {
+        storage::call(config.path(), "dev.example.a", method, params, || true)
+    };
+    for (method, schema) in methods("HostRequest") {
+        if !method.starts_with("storage.") {
+            continue;
+        }
+        let params = sample(&schema, |_| "k".into());
+        for wrong in broken(&schema, &params) {
+            let refused = call(&method, Some(wrong.clone()));
+            assert!(
+                matches!(refused, Err(StorageError::Invalid(_))),
+                "{method} {wrong}"
+            );
+        }
+        call(&method, Some(params)).unwrap();
+    }
+    call("storage.keys", None).unwrap();
+    let key = || Some(json!({ "key": "k" }));
+    call("storage.set", Some(json!({ "key": "k", "value": 1 }))).unwrap();
+    assert_fits("StorageGetResult", &call("storage.get", key()).unwrap());
+    assert_fits("StorageKeysResult", &call("storage.keys", None).unwrap());
+    assert_fits(
+        "StorageDeleteResult",
+        &call("storage.delete", key()).unwrap(),
+    );
+}
+
+#[test]
+fn sidebar_updates_match_the_parser() {
+    let (_, schema) = methods("PluginNotification")
+        .into_iter()
+        .find(|(method, _)| method == "sidebar.set")
+        .unwrap();
+    let nodes = json!({ "nodes": full_manifest()["contributes"]["sidebar"]["nodes"] });
+    assert!(sdk_schema::fits(&schema, &nodes));
+    sidebar::parse_update(nodes.clone(), |_| true).unwrap();
+    for wrong in broken(&schema, &nodes) {
+        assert!(sidebar::parse_update(wrong, |_| true).is_err());
+    }
+}
+
+/// Finds methods that Rust knows and the schema does not. The other direction and the params are
+/// checked by running them: here, and in `plugin_host` for what the app itself answers.
+#[test]
+fn no_process_method_is_missing_from_the_schema() {
+    let host = "apps/orbit/src/plugin_host.rs";
+    let source = read(host);
+    let (code, _) = source.split_once("\nmod tests {").unwrap();
+    let after = |marker: &str| -> BTreeSet<String> {
+        code.split(marker)
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap().to_string())
+            .collect()
+    };
+    let mut handled = after("method == \"");
+    handled.extend(
+        literals(
+            "crates/orbit-plugins/src/storage.rs",
+            "match method {",
+            "StorageError::UnknownMethod",
+        )
+        .into_iter()
+        .filter(|text| text.starts_with("storage.")),
+    );
+    let mut listed = names("HostRequest");
+    listed.extend(names("PluginNotification"));
+    assert_eq!(listed, handled);
+
+    let mut sent = after("method: \"");
+    sent.insert(orbit_plugins::hooks::HOOK_METHOD.into());
+    assert_eq!(names("OrbitRequest"), sent);
 }
 
 fn example(name: &str) -> Plugin {
@@ -302,43 +437,156 @@ fn example(name: &str) -> Plugin {
     inspect(&repo(&format!("examples/plugins/{name}")), &orbit).unwrap()
 }
 
+/// A valid value for each string a page may send.
+fn page_text(method: &str, name: &str) -> String {
+    match (method, name) {
+        ("commands.run", "id") => "go",
+        ("net.fetch", "url") => "https://api.example.com/",
+        _ => "x",
+    }
+    .into()
+}
+
 #[test]
-fn bridge_methods_match_the_dispatcher() {
-    let listed = strings(&def("BridgeMethod")["enum"]);
-
+fn bridge_calls_match_the_dispatcher() {
     // Every method the dispatcher has an arm for is listed.
-    let source = read("crates/orbit-plugins/src/bridge.rs");
-    let arms = source
-        .split_once("fn check(")
-        .and_then(|(_, rest)| rest.split_once("UnknownMethod, \"unknown method\""))
-        .unwrap()
-        .0;
-    let found: BTreeSet<String> = arms
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .filter(|s| {
-            s.split_once('.').is_some_and(|(a, b)| {
-                !b.is_empty() && a.chars().chain(b.chars()).all(|c| c.is_ascii_alphabetic())
-            }) && *s != "net.allow"
-        })
-        .map(String::from)
-        .collect();
-    assert_eq!(listed, found);
+    let found: BTreeSet<String> = literals(
+        "crates/orbit-plugins/src/bridge.rs",
+        "fn check(",
+        "UnknownMethod, \"unknown method\"",
+    )
+    .into_iter()
+    .filter(|text| text.contains('.') && !text.contains(' '))
+    .collect();
+    assert_eq!(names("BridgeCall"), found);
 
-    // And every listed method is known.
-    let plugin = example("custom-tab");
+    let dir = tempfile::tempdir().unwrap();
+    let mut manifest = full_manifest();
+    manifest["capabilities"] = json!([
+        "ai:pre_prompt",
+        "commands",
+        "ui:tab",
+        "ui:sidebar",
+        "ui:companion",
+        "ui:statusbar",
+        "net:allowlist",
+        "events:read",
+        "storage",
+        "fs:workspace_read",
+    ]);
+    fs::write(dir.path().join("plugin.json"), manifest.to_string()).unwrap();
+    for file in ["main.ts", "t.html", "c.svg"] {
+        fs::write(dir.path().join(file), "").unwrap();
+    }
+    let plugin = inspect(dir.path(), &Version::new(1, 0, 0)).unwrap();
     let mut grants = GrantStore::default();
     grants.approve(&plugin);
-    let origin = format!("orbit-plugin://{}/", plugin.manifest.id);
     let mut views = Views::default();
     views.open("1", plugin);
-    for method in listed {
-        let message = json!({ "v": 1, "id": "1", "view": "1", "method": method }).to_string();
-        if let Err(refusal) = views.validate(&grants, "1", &origin, &message) {
-            assert_ne!(refusal.error.code, ErrorCode::UnknownMethod, "{method}");
+    let refusal = |message: &Value| {
+        let origin = "orbit-plugin://dev.example.full/";
+        views
+            .validate(&grants, "1", origin, &message.to_string())
+            .err()
+            .map(|refusal| refusal.error.code)
+    };
+
+    for (method, schema) in methods("BridgeCall") {
+        let params = sample(&schema, |name| page_text(&method, name));
+        let message = json!({ "v": 1, "id": "1", "view": "1", "method": method, "params": params });
+        assert_fits("BridgeCall", &message);
+        let code = refusal(&message);
+        assert!(
+            matches!(code, None | Some(ErrorCode::NotSupported)),
+            "{method}: {code:?}"
+        );
+        for wrong in broken(&schema, &params) {
+            let mut message = message.clone();
+            message["params"] = wrong;
+            assert_eq!(
+                refusal(&message),
+                Some(ErrorCode::InvalidParams),
+                "{message}"
+            );
         }
     }
+
+    // The envelope itself. `params` may be left out.
+    let bare = json!({ "v": 1, "id": "1", "view": "1", "method": "theme.current" });
+    assert_fits("BridgeCall", &bare);
+    assert_eq!(refusal(&bare), None);
+    let envelope = json!({ "required": ["v", "id", "view", "method"] });
+    for wrong in broken(&envelope, &bare) {
+        assert_eq!(refusal(&wrong), Some(ErrorCode::InvalidMessage), "{wrong}");
+    }
+
+    let error = BridgeError {
+        code: ErrorCode::Denied,
+        message: "no",
+    };
+    for text in [
+        bridge::reply(Some("1"), Ok(&json!(1))),
+        bridge::reply(None, Err(&error)),
+    ] {
+        assert_fits("BridgeReply", &serde_json::from_str(&text).unwrap());
+    }
+}
+
+/// The member names of an object literal or an interface body, nested ones as `a.b`.
+fn members(body: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut path: Vec<String> = vec![String::new()];
+    let (mut parens, mut start) = (0, true);
+    let mut rest = body.trim_start();
+    while let Some(c) = rest.chars().next() {
+        if start && parens == 0 && c.is_ascii_alphabetic() {
+            rest = rest.strip_prefix("readonly ").unwrap_or(rest);
+            let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap();
+            *path.last_mut().unwrap() = rest[..end].to_string();
+            found.insert(path.join("."));
+            rest = &rest[end..];
+            start = false;
+            continue;
+        }
+        match c {
+            '(' => parens += 1,
+            ')' => parens -= 1,
+            '{' if parens == 0 => path.push(String::new()),
+            '}' if parens == 0 => {
+                path.pop();
+                if path.is_empty() {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            start = matches!(c, '{' | ',' | ';');
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    found
+}
+
+#[test]
+fn window_orbit_matches_the_injected_script() {
+    let types = read("sdk/plugin-sdk/src/index.ts");
+    let (_, typed) = types.split_once("interface OrbitApi {").unwrap();
+    let script = read("apps/orbit/src/plugin_view.rs")
+        .replace("{{", "{")
+        .replace("}}", "}");
+    let (_, injected) = script.split_once("window.orbit = Object.freeze({").unwrap();
+    let typed = members(typed);
+    assert_eq!(typed, members(injected));
+    let expected = [
+        "apiVersion",
+        "call",
+        "commands",
+        "commands.run",
+        "theme",
+        "theme.current",
+    ];
+    assert_eq!(typed, expected.map(String::from).into());
 }
 
 #[test]
@@ -394,10 +642,14 @@ fn type_of(schema: &Value) -> String {
         Some("null") => "null".into(),
         Some("array") => format!("Array<{}>", type_of(&schema["items"])),
         Some("object") => {
+            let Some(properties) = schema["properties"].as_object() else {
+                return "Record<string, unknown>".into();
+            };
+            if properties.is_empty() {
+                return "Record<string, never>".into();
+            }
             let required = strings(&schema["required"]);
-            let fields: Vec<_> = schema["properties"]
-                .as_object()
-                .unwrap()
+            let fields: Vec<_> = properties
                 .iter()
                 .map(|(name, kind)| {
                     let mark = if required.contains(name) { "" } else { "?" };

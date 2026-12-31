@@ -86,7 +86,7 @@ orbit plugin install ./hello
 
 [`examples/plugins`](../examples/plugins) has four working plugins: a prompt enricher, a tool guard, a WebView tab and a sprite companion. Each passes `orbit plugin validate`; install one with `orbit plugin install examples/plugins/<name>`.
 
-[`sdk/plugin-sdk`](../sdk/plugin-sdk) has TypeScript types for `plugin.json`, the process protocol and hooks, and `window.orbit`, checked against one JSON Schema by `cargo test`. It is not published: copy the types you need into your plugin folder, because Orbit requires every module to be inside it.
+[`sdk/plugin-sdk`](../sdk/plugin-sdk) has TypeScript types for `plugin.json`, the process protocol and hooks, and `window.orbit`, kept in step with Orbit through one JSON Schema and `cargo test` (its README lists what is not checked). It is not published: copy the types you need into your plugin folder, because Orbit requires every module to be inside it.
 
 ## Deno runtime
 

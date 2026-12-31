@@ -89,6 +89,9 @@ mod remote;
 mod remote_settings;
 mod remote_tabs;
 mod reveal;
+#[cfg(test)]
+#[path = "../../../crates/orbit-plugins/tests/sdk_schema/mod.rs"]
+mod sdk_schema;
 mod servers;
 mod servers_settings;
 mod settings_ui;
