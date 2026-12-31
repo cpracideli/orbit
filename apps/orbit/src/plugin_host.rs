@@ -1082,7 +1082,7 @@ impl Worker {
         }
         self.tab_keys = keys;
         let grants = Arc::new(grants.clone());
-        let embedded = crate::plugin_view::support() == WebViewSupport::Embedded;
+        let embedded = crate::plugin_view::support() != WebViewSupport::Unavailable;
         let tabs = allowed
             .iter()
             .flat_map(|p| {

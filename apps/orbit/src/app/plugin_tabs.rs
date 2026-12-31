@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use iced::widget::{column, container, scrollable, text, Column};
+use iced::widget::{button, column, container, scrollable, text, Column};
 use iced::{Color, Element, Length};
 use orbit_plugins::assets::{TabSurface, WebViewSupport};
 use orbit_plugins::bridge::Views;
@@ -19,6 +19,8 @@ use crate::theme;
 pub enum Msg {
     Viewport(crate::browser::Viewport),
     Tick,
+    /// "Open in window" of a tab, where the WebView has a window of its own.
+    OpenWindow(u64),
 }
 
 struct Entry {
@@ -215,6 +217,11 @@ impl OrbitApp {
         if tabs.host.contains(id) || plugin_view::support() != WebViewSupport::Embedded {
             return;
         }
+        self.open_plugin_view(id);
+    }
+
+    fn open_plugin_view(&mut self, id: u64) {
+        let tabs = &mut self.plugin_tabs;
         let Some(open) = tabs.open.get_mut(&id) else {
             return;
         };
@@ -244,7 +251,20 @@ impl OrbitApp {
     pub(super) fn plugin_tab_message(&mut self, msg: Msg) {
         match msg {
             Msg::Viewport(viewport) => self.plugin_tabs.host.set_viewport(viewport),
+            Msg::OpenWindow(id) => {
+                if let Some(open) = self.plugin_tabs.open.get_mut(&id) {
+                    open.error = None;
+                }
+                self.open_plugin_view(id);
+            }
             Msg::Tick => {
+                // A window the user closed: its tab offers to open it again.
+                for id in self.plugin_tabs.host.closed() {
+                    self.plugin_tabs.views.close(&id.to_string());
+                    if let Some(open) = self.plugin_tabs.open.get_mut(&id) {
+                        open.sha = None;
+                    }
+                }
                 let t = self.active_tokens;
                 let colors = PageTheme {
                     dark: !t.is_light,
@@ -303,20 +323,38 @@ impl OrbitApp {
             .into();
         }
         let mut body = Column::new().spacing(12).max_width(640);
+        let windowed = matches!(surface, TabSurface::OpenInWindow(_));
         if let Some(error) = &open.error {
+            let message = if windowed {
+                "Não foi possível abrir a janela ({err})"
+            } else {
+                "WebView2 indisponível ({err})"
+            };
             body = body.push(
-                text(trf("WebView2 indisponível ({err})", &[("err", error)]))
+                text(trf(message, &[("err", error)]))
                     .size(12)
                     .color(tokens.danger),
             );
         }
-        body = body.push(
-            text(tr(
-                "Esta aba precisa de um WebView, indisponível neste sistema. Os ganchos e comandos do plugin continuam funcionando.",
-            ))
-            .size(12)
-            .color(tokens.text_secondary),
-        );
+        let explanation = if windowed {
+            "Esta aba abre em uma janela própria. Fechar a aba fecha a janela."
+        } else {
+            "Esta aba precisa de um WebView, indisponível neste sistema. Os ganchos e comandos do plugin continuam funcionando."
+        };
+        body = body.push(text(tr(explanation)).size(12).color(tokens.text_secondary));
+        if windowed {
+            let label = if self.plugin_tabs.host.contains(id) {
+                "Mostrar janela"
+            } else {
+                "Abrir em janela"
+            };
+            body = body.push(
+                button(text(tr(label)).size(12))
+                    .padding([6, 14])
+                    .style(theme::primary_button)
+                    .on_press(Message::PluginTab(Msg::OpenWindow(id))),
+            );
+        }
         body = body.push(plugin_sidebar::view_panel(&entry.fallback, tokens));
         container(
             scrollable(container(body).padding(20).center_x(Length::Fill))
@@ -450,5 +488,34 @@ mod tests {
         assert_eq!(app.shown_plugin_view(), None, "git dialog");
         app.git.close();
         assert_eq!(app.shown_plugin_view(), Some(id));
+    }
+
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    #[test]
+    fn a_window_goes_away_with_its_tab_its_plugin_and_safe_mode() {
+        // Closed by the user: the tab stays and offers to open it again.
+        let (mut app, id, _dir) = app();
+        let key = app.plugin_tabs.host.adopt(id);
+        app.plugin_tabs.host.user_closed(id, key);
+        app.plugin_tab_message(Msg::Tick);
+        assert!(!app.plugin_tabs.host.contains(id) && !registered(&app, id));
+        assert!(app.plugin_tabs.open[&id].sha.is_none());
+
+        let close_tab = |app: &mut OrbitApp| {
+            let tab = app.active_tab().unwrap().id;
+            app.active_tabs_mut().unwrap().close_tab(tab);
+        };
+        let change = |app: &mut OrbitApp| app.plugin_tabs.set_catalog(vec![tab_view("two")]);
+        let disable = |app: &mut OrbitApp| app.plugin_tabs.set_catalog(Vec::new());
+        let safe_mode = |app: &mut OrbitApp| drop(app.stop_plugin_host());
+        for end in [close_tab, change, disable, safe_mode] {
+            let (mut app, id, _dir) = self::app();
+            app.plugin_tabs.host.adopt(id);
+            app.sync_plugin_views();
+            assert!(app.plugin_tabs.host.contains(id), "another tick keeps it");
+            end(&mut app);
+            app.sync_plugin_views();
+            assert!(app.plugin_tabs.host.is_empty() && !registered(&app, id));
+        }
     }
 }

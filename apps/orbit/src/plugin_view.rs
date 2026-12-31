@@ -2,7 +2,8 @@
 //! one view per tab, their own data directory, no pop-ups, downloads, external navigation,
 //! device permissions or Windows sign-on. Assets and messages only go through the core in `orbit_plugins`.
 //!
-//! Only Windows embeds them for now; elsewhere the tab shows its declared fallback.
+//! Windows embeds them in the Orbit window and Linux opens each one in a window of its own;
+//! elsewhere the tab shows its declared fallback.
 
 use std::sync::Arc;
 
@@ -21,7 +22,10 @@ pub struct TabView {
     pub plugin_name: String,
     pub tab: Tab,
     /// The files to serve; absent without an embedded WebView or if they changed.
-    #[cfg_attr(not(all(windows, feature = "browser")), allow(dead_code))]
+    #[cfg_attr(
+        not(all(feature = "browser", any(windows, target_os = "linux"))),
+        allow(dead_code)
+    )]
     pub assets: Option<Arc<AssetRoot>>,
     pub grants: Arc<GrantStore>,
 }
@@ -41,6 +45,10 @@ pub fn support() -> WebViewSupport {
     #[cfg(all(windows, feature = "browser"))]
     if wry::webview_version().is_ok() {
         return WebViewSupport::Embedded;
+    }
+    #[cfg(all(target_os = "linux", feature = "browser"))]
+    if wry::webview_version().is_ok() {
+        return WebViewSupport::SeparateWindow;
     }
     WebViewSupport::Unavailable
 }
@@ -132,10 +140,13 @@ fn document_origin(url: &str) -> String {
 #[cfg(all(windows, feature = "browser"))]
 pub use windows_host::Host;
 
-#[cfg(not(all(windows, feature = "browser")))]
+#[cfg(not(all(feature = "browser", any(windows, target_os = "linux"))))]
 pub use no_host::Host;
 
-#[cfg(not(all(windows, feature = "browser")))]
+#[cfg(all(target_os = "linux", feature = "browser"))]
+pub use window_host::Host;
+
+#[cfg(not(all(feature = "browser", any(windows, target_os = "linux"))))]
 mod no_host {
     use super::TabView;
     use crate::browser::Viewport;
@@ -147,6 +158,9 @@ mod no_host {
     impl Host {
         pub fn set_parent(&mut self, _: Option<isize>) {}
         pub fn set_viewport(&mut self, _: Viewport) {}
+        pub fn closed(&mut self) -> Vec<u64> {
+            Vec::new()
+        }
         pub fn open(&mut self, _: u64, _: &TabView) -> Result<(), String> {
             Ok(())
         }
@@ -167,26 +181,19 @@ mod no_host {
 
 #[cfg(all(windows, feature = "browser"))]
 mod windows_host {
-    use std::borrow::Cow;
     use std::collections::{BTreeMap, VecDeque};
     use std::num::NonZeroIsize;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use wry::dpi::{LogicalPosition, LogicalSize};
-    use wry::http::{Request, Response};
     use wry::raw_window_handle::{
         HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
     };
-    use wry::{NewWindowResponse, PermissionResponse, Rect, WebContext, WebView, WebViewBuilder};
+    use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
-    use orbit_plugins::bridge::MAX_MESSAGE_BYTES;
-
-    use super::{document_origin, TabView};
+    use super::{page, TabView, MAX_QUEUED};
     use crate::browser::Viewport;
-
-    /// Messages kept between two ticks; the rest are dropped.
-    const MAX_QUEUED: usize = 64;
 
     struct ParentWindow(NonZeroIsize);
 
@@ -231,33 +238,11 @@ mod windows_host {
         std::env::temp_dir().join("orbit-plugin-webview")
     }
 
-    fn init_script(view: u64) -> String {
-        format!(
-            r#"(() => {{
-  const waiting = new Map();
-  let next = 0;
-  const call = (method, params) => new Promise((resolve, reject) => {{
-    const id = String(++next);
-    waiting.set(id, {{ resolve, reject }});
-    window.ipc.postMessage(JSON.stringify({{ v: 1, id, view: "{view}", method, params }}));
-  }});
-  window.__orbitReply = (m) => {{
-    const w = waiting.get(m.id);
-    if (!w) return;
-    waiting.delete(m.id);
-    m.ok ? w.resolve(m.result) : w.reject(m.error);
-  }};
-  window.orbit = Object.freeze({{
-    apiVersion: 1,
-    call,
-    commands: {{ run: (id, args) => call("commands.run", {{ id, args }}) }},
-    theme: {{ current: () => call("theme.current") }},
-  }});
-}})();"#
-        )
-    }
-
     impl Host {
+        pub fn closed(&mut self) -> Vec<u64> {
+            Vec::new()
+        }
+
         pub fn set_parent(&mut self, hwnd: Option<isize>) {
             self.parent = hwnd.and_then(NonZeroIsize::new);
         }
@@ -279,42 +264,22 @@ mod windows_host {
                     None => Err("the plugin files cannot be served".to_string()),
                 };
             };
-            let url = assets.url(&tab.tab);
-            let grants = Arc::clone(&tab.grants);
-            let own = format!("orbit-plugin://{}/", tab.plugin.manifest.id);
             let queue = Arc::clone(&self.queue);
             let context = self
                 .context
                 .get_or_insert_with(|| WebContext::new(Some(data_dir())));
-            let webview = WebViewBuilder::new_with_web_context(context)
+            let builder = WebViewBuilder::new_with_web_context(context)
                 .with_bounds(rect(viewport))
-                .with_visible(false)
-                .with_incognito(true)
-                .with_initialization_script(init_script(id))
-                .with_custom_protocol("orbit-plugin".into(), move |_, request| {
-                    let url = request.uri().to_string();
-                    respond(assets.resolve(&document_origin(&url), &grants).ok())
-                })
-                .with_ipc_handler(move |request: Request<String>| {
-                    let origin = request.uri().to_string();
-                    let body = request.into_body();
-                    if body.len() > MAX_MESSAGE_BYTES {
-                        return;
+                .with_visible(false);
+            let webview = page(builder, id, tab, assets, move |origin, body| {
+                if let Ok(mut queue) = queue.lock() {
+                    if queue.len() < MAX_QUEUED {
+                        queue.push_back((id, origin, body));
                     }
-                    if let Ok(mut queue) = queue.lock() {
-                        if queue.len() < MAX_QUEUED {
-                            queue.push_back((id, origin, body));
-                        }
-                    }
-                })
-                .with_navigation_handler(move |url| document_origin(&url).starts_with(&own))
-                .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-                .with_download_started_handler(|_, _| false)
-                // Camera, microphone, location, clipboard: no capability covers them.
-                .with_permission_handler(|_| PermissionResponse::Deny)
-                .with_url(url)
-                .build_as_child(&ParentWindow(parent))
-                .map_err(|err| err.to_string())?;
+                }
+            })
+            .build_as_child(&ParentWindow(parent))
+            .map_err(|err| err.to_string())?;
             self.views.insert(
                 id,
                 View {
@@ -375,6 +340,289 @@ mod windows_host {
                     .evaluate_script(&format!("window.__orbitReply({json})"));
             }
         }
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "browser"))]
+mod window_host {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::{Arc, Mutex};
+
+    use wry::WebViewBuilder;
+
+    use super::{page, TabView, MAX_QUEUED};
+    use crate::browser::Viewport;
+    use crate::linux_gtk::{self, Close, Key, Slot};
+
+    type Queue<T> = Arc<Mutex<VecDeque<T>>>;
+
+    /// One window per open plugin tab, on the shared GTK thread. Each window has a key that
+    /// is never reused, so whatever a closed one still sends is recognised and dropped.
+    #[derive(Default)]
+    pub struct Host {
+        views: BTreeMap<u64, Key>,
+        messages: Queue<(u64, Key, String, String)>,
+        closed: Queue<(u64, Key)>,
+    }
+
+    impl Host {
+        pub fn set_parent(&mut self, _: Option<isize>) {}
+        pub fn set_viewport(&mut self, _: Viewport) {}
+        pub fn show_only(&mut self, _: Option<u64>) {}
+
+        /// Opens the window of a tab, or brings it to the front.
+        pub fn open(&mut self, id: u64, tab: &TabView) -> Result<(), String> {
+            if let Some(&key) = self.views.get(&id) {
+                linux_gtk::post(move |_, windows| {
+                    if let Some(slot) = windows.get(&key) {
+                        slot.window.set_visible(true);
+                        slot.window.set_focus();
+                    }
+                });
+                return Ok(());
+            }
+            let Some(assets) = tab.assets.clone() else {
+                return Err("the plugin files cannot be served".to_string());
+            };
+            let key = linux_gtk::next_key();
+            let title = format!(
+                "{} - {}",
+                tab.plugin_name,
+                crate::plugin_host::tab_title(&tab.tab)
+            );
+            let tab = tab.clone();
+            let messages = Arc::clone(&self.messages);
+            let closed = Arc::clone(&self.closed);
+            linux_gtk::call(
+                move |target, windows| {
+                    let builder = page(
+                        WebViewBuilder::new(),
+                        id,
+                        &tab,
+                        assets,
+                        move |origin, body| {
+                            if let Ok(mut queue) = messages.lock() {
+                                if queue.len() < MAX_QUEUED {
+                                    queue.push_back((id, key, origin, body));
+                                }
+                            }
+                        },
+                    );
+                    let (window, webview) =
+                        linux_gtk::open_window(target, &title, (900.0, 640.0), builder)?;
+                    let close = Close::Destroy(Box::new(move || {
+                        if let Ok(mut queue) = closed.lock() {
+                            queue.push_back((id, key));
+                        }
+                    }));
+                    windows.insert(
+                        key,
+                        Slot {
+                            webview,
+                            window,
+                            close,
+                        },
+                    );
+                    Ok::<_, String>(())
+                },
+                move || linux_gtk::close(key),
+            )??;
+            self.views.insert(id, key);
+            Ok(())
+        }
+
+        /// The tabs whose window the user closed.
+        pub fn closed(&mut self) -> Vec<u64> {
+            let drained: Vec<(u64, Key)> = self
+                .closed
+                .lock()
+                .map(|mut queue| queue.drain(..).collect())
+                .unwrap_or_default();
+            drained
+                .into_iter()
+                .filter(|(id, key)| {
+                    let current = self.views.get(id) == Some(key);
+                    if current {
+                        self.views.remove(id);
+                    }
+                    current
+                })
+                .map(|(id, _)| id)
+                .collect()
+        }
+
+        pub fn contains(&self, id: u64) -> bool {
+            self.views.contains_key(&id)
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.views.is_empty()
+        }
+
+        pub fn retain(&mut self, keep: impl Fn(u64) -> bool) {
+            self.views.retain(|id, key| {
+                let kept = keep(*id);
+                if !kept {
+                    linux_gtk::close(*key);
+                }
+                kept
+            });
+        }
+
+        pub fn messages(&mut self) -> Vec<(u64, String, String)> {
+            let drained: Vec<(u64, Key, String, String)> = self
+                .messages
+                .lock()
+                .map(|mut queue| queue.drain(..).collect())
+                .unwrap_or_default();
+            drained
+                .into_iter()
+                .filter(|(id, key, ..)| self.views.get(id) == Some(key))
+                .map(|(id, _, origin, body)| (id, origin, body))
+                .collect()
+        }
+
+        /// `json` is a JSON document, which is also a JavaScript literal.
+        pub fn reply(&self, id: u64, json: &str) {
+            let Some(&key) = self.views.get(&id) else {
+                return;
+            };
+            let script = format!("window.__orbitReply({json})");
+            linux_gtk::post(move |_, windows| {
+                if let Some(slot) = windows.get(&key) {
+                    let _ = slot.webview.evaluate_script(&script);
+                }
+            });
+        }
+
+        /// A window that exists only on this side, for lifecycle tests without a display.
+        #[cfg(test)]
+        pub fn adopt(&mut self, id: u64) -> Key {
+            let key = linux_gtk::next_key();
+            self.views.insert(id, key);
+            key
+        }
+
+        #[cfg(test)]
+        pub fn receive(&self, id: u64, key: Key, body: &str) {
+            let message = (id, key, String::new(), body.to_string());
+            self.messages.lock().unwrap().push_back(message);
+        }
+
+        #[cfg(test)]
+        pub fn user_closed(&self, id: u64, key: Key) {
+            self.closed.lock().unwrap().push_back((id, key));
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            self.retain(|_| false);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_replaced_window_cannot_speak_or_close_for_the_new_one() {
+            let mut host = Host::default();
+            let old = host.adopt(1);
+            host.retain(|_| false);
+            let new = host.adopt(1);
+            host.receive(1, old, "stale");
+            host.receive(1, new, "fresh");
+            let bodies: Vec<String> = host.messages().into_iter().map(|m| m.2).collect();
+            assert_eq!(bodies, ["fresh"]);
+
+            host.user_closed(1, old);
+            assert!(host.closed().is_empty() && host.contains(1));
+            host.user_closed(1, new);
+            assert_eq!(host.closed(), [1]);
+            assert!(host.is_empty());
+        }
+    }
+}
+
+/// Messages kept between two ticks; the rest are dropped.
+#[cfg(all(feature = "browser", any(windows, target_os = "linux")))]
+const MAX_QUEUED: usize = 64;
+
+#[cfg(all(feature = "browser", any(windows, target_os = "linux")))]
+use page::page;
+
+/// The WebView setup both hosts share, so their restrictions cannot drift apart.
+#[cfg(all(feature = "browser", any(windows, target_os = "linux")))]
+mod page {
+    use std::borrow::Cow;
+    use std::sync::Arc;
+
+    use orbit_plugins::assets::AssetRoot;
+    use orbit_plugins::bridge::MAX_MESSAGE_BYTES;
+    use wry::http::{Request, Response};
+    use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder};
+
+    use super::{document_origin, TabView};
+
+    /// Serves `tab` from the core, keeps it on its own origin and denies everything no
+    /// capability covers. `message` receives the origin and body of each page message.
+    pub fn page<'a>(
+        builder: WebViewBuilder<'a>,
+        view: u64,
+        tab: &TabView,
+        assets: Arc<AssetRoot>,
+        message: impl Fn(String, String) + 'static,
+    ) -> WebViewBuilder<'a> {
+        let url = assets.url(&tab.tab);
+        let grants = Arc::clone(&tab.grants);
+        let own = format!("orbit-plugin://{}/", tab.plugin.manifest.id);
+        builder
+            .with_incognito(true)
+            .with_initialization_script(init_script(view))
+            .with_custom_protocol("orbit-plugin".into(), move |_, request| {
+                let url = request.uri().to_string();
+                respond(assets.resolve(&document_origin(&url), &grants).ok())
+            })
+            .with_ipc_handler(move |request: Request<String>| {
+                let origin = request.uri().to_string();
+                let body = request.into_body();
+                if body.len() <= MAX_MESSAGE_BYTES {
+                    message(origin, body);
+                }
+            })
+            .with_navigation_handler(move |url| document_origin(&url).starts_with(&own))
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            // Camera, microphone, location, clipboard: no capability covers them.
+            .with_permission_handler(|_| PermissionResponse::Deny)
+            .with_url(url)
+    }
+
+    fn init_script(view: u64) -> String {
+        format!(
+            r#"(() => {{
+  const waiting = new Map();
+  let next = 0;
+  const call = (method, params) => new Promise((resolve, reject) => {{
+    const id = String(++next);
+    waiting.set(id, {{ resolve, reject }});
+    window.ipc.postMessage(JSON.stringify({{ v: 1, id, view: "{view}", method, params }}));
+  }});
+  window.__orbitReply = (m) => {{
+    const w = waiting.get(m.id);
+    if (!w) return;
+    waiting.delete(m.id);
+    m.ok ? w.resolve(m.result) : w.reject(m.error);
+  }};
+  window.orbit = Object.freeze({{
+    apiVersion: 1,
+    call,
+    commands: {{ run: (id, args) => call("commands.run", {{ id, args }}) }},
+    theme: {{ current: () => call("theme.current") }},
+  }});
+}})();"#
+        )
     }
 
     fn respond(asset: Option<orbit_plugins::assets::Asset>) -> Response<Cow<'static, [u8]>> {
