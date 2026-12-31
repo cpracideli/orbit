@@ -146,7 +146,7 @@ def vault():
 KEY = 'fake-key-for-local-mock-only'
 def claude_home(*dirs):
     (HOME / '.claude/settings.json').write_text(json.dumps({'permissions': {'defaultMode': 'default', 'allow': ['Write', 'Edit', 'Read', 'Bash(cargo test:*)', 'Bash(ls:*)', 'Bash(rg:*)', 'Bash(grep:*)']}, 'spinnerTipsEnabled': False}))
-    (HOME / '.claude.json').write_text(json.dumps({'hasCompletedOnboarding': True, 'hasSeenAutoDefaultNudge': True, 'theme': 'dark', 'customApiKeyResponses': {'approved': [KEY[-20:]], 'rejected': []}, 'projects': {str(p): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True} for p in dirs}}))
+    (HOME / '.claude.json').write_text(json.dumps({'hasCompletedOnboarding': True, 'hasSeenAutoDefaultNudge': True, 'lspRecommendationDisabled': True, 'lspRecommendationIgnoredCount': 9, 'theme': 'dark', 'customApiKeyResponses': {'approved': [KEY[-20:]], 'rejected': []}, 'projects': {str(p): {'hasTrustDialogAccepted': True, 'hasCompletedProjectOnboarding': True} for p in dirs}}))
     return subprocess.Popen([sys.executable, 'mock_api.py', '8899'], stdout=open(OUT / 'mock.log', 'w'), stderr=subprocess.STDOUT)
 def config(extra='', group='reports-api'):
     (CFG / 'config.toml').write_text('api_access = "full"\nlanguage = "en"\nglobal_hotkey = false\n' + extra)
