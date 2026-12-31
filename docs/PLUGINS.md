@@ -121,15 +121,36 @@ Use `orbit plugin` from a terminal:
 ```bash
 orbit plugin validate ./my-plugin
 orbit plugin install ./my-plugin   # shows permissions and requires typing "yes"
+orbit plugin install ./my-plugin.zip --sha256 <hash>
+orbit plugin install github:owner/repo@v1.2.0
 orbit plugin list
 orbit plugin disable dev.example.hello
 orbit plugin remove dev.example.hello                # keeps the stored data
 orbit plugin remove dev.example.hello --delete-data  # deletes it too
 ```
 
-On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`.
+On Windows, run `install` with `start /wait orbit plugin install <source>` from `cmd`.
 
 Approvals are bound to the plugin `id`, `version`, SHA-256 hash of every file in the folder, and capability set. If any file changes or the plugin is disabled, Orbit stops listing and running it until it is re-approved.
+
+### Zip files and GitHub
+
+`install` accepts a folder, a zip file or a pinned GitHub source:
+
+| Source | What is installed |
+| --- | --- |
+| `./my-plugin.zip` | The local file. |
+| `github:owner/repo@v1.2.0` | The only `.zip` asset of that release. |
+| `github:owner/repo@v1.2.0#my-plugin.zip` | That asset, when the release has several. |
+| `github:owner/repo@<40-digit commit id>` | The source of the repository at that commit. |
+
+- **Pinned:** a branch, `latest` or a short commit id is refused. A commit must be in the default branch, because GitHub also serves the commits of forks under the address of the original repository.
+- **SHA-256:** `--sha256 <hash>` is compared with the zip file before anything is unpacked. The hash GitHub publishes for a release asset is always checked too. With neither, as for local files and commits, `install` shows the hash and says it was not verified. A matching hash means the file was not altered; it does not make the plugin trustworthy.
+- **Layout:** `plugin.json` is at the top of the zip file, or inside its only top-level folder.
+- **Refused:** unsafe or absolute paths, links and special files, duplicate names (also when only the case differs), encryption, zip64, entries whose two headers differ or whose data overlaps, content that does not match its declared size or checksum, more than 2,000 files and folders, more than 16 nested folders, and more than 50 MiB, packed or unpacked.
+- **Network:** HTTPS only, and every redirect must stay on the GitHub download hosts. No credentials are sent, so private repositories are not supported.
+- **Review:** the files are unpacked in a temporary folder and nothing in them is run. They are installed only after you type `yes`. Another version of an installed plugin is reviewed again: `install` lists its new permissions, network hosts and hooks, and approving it disables the previous version. There are no automatic updates.
+- In Safe Mode nothing is read, downloaded or installed.
 
 ### Settings > Plugins
 
@@ -145,7 +166,7 @@ Each plugin has one row (the approved version, or else the highest one) with its
 | Paused | Safe Mode is on. |
 
 - **Approving** happens only in the **Permissions Review** dialog. Turning a disabled plugin on opens it. It shows the SHA-256 prefix and every requested capability, warns about `process:unsandboxed` and about `ai:pre_prompt` seeing raw prompts, and lists sensitive permissions that were not requested.
-- **Install from Folder** reads the manifest of a local folder, shows the same dialog, and copies the files only after **Allow and enable**. Installing from GitHub or a zip file is not supported yet.
+- **Install from Folder** reads the manifest of a local folder, shows the same dialog, and copies the files only after **Allow and enable**. Zip files and GitHub sources are installed with `orbit plugin install` only, for now.
 - **Disable** withdraws the approval of every version. **Remove** asks for confirmation and deletes every installed version; data in `plugin-data` is kept (see `orbit plugin remove --delete-data` below).
 - Folders that could not be loaded are listed with the reason and can be removed.
 

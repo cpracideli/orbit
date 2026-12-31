@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `orbit plugin install` also takes a zip file or `github:<owner>/<repo>@<release tag or commit>`, with an optional `--sha256`. The archive is checked before it is unpacked, and nothing is installed or enabled until you approve its permissions, updates included. See [docs/PLUGINS.md](docs/PLUGINS.md#zip-files-and-github).
+
 ## [0.128.0] - 2026-12-31
 
 ### Added
