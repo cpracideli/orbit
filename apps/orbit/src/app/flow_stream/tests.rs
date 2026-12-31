@@ -88,7 +88,9 @@ fn what_a_run_did_not_record_is_left_out() {
 
     rec.finished_at = None;
     assert_eq!(stored_duration(&rec), None);
-    rec.usage = serde_json::from_value(json!({ "cost_usd": 0.42 })).unwrap();
+    rec.usage =
+        serde_json::from_value(json!({ "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.42 }))
+            .unwrap();
     assert!(facts(&rec, None).contains("0.42"));
 }
 
