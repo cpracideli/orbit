@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.132.0] - 2026-12-31
+
 ### Added
 
 - **Move notes and folders by dragging** in the list of the vault, as in Obsidian: drop on a folder, on a note to go beside it, or on the empty space for the root of the vault. The folder that will receive the item lights up, a closed one opens after a moment under the pointer, and `Esc` calls the move off. Nothing is overwritten: if the folder already has an item with that name, nothing moves. The open note goes along with what was not saved yet. `[[wikilinks]]` and Markdown links that the move would break are rewritten in the way they were written, and vault items linked to a project stay linked.
