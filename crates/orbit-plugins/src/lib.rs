@@ -3,6 +3,8 @@
 //! This crate reads, decides and runs plugin processes; it never draws anything.
 //! Only [`supervisor`] starts a process.
 //!
+//! - [`assets`]: the files a plugin tab may load, and the headers they are served with.
+//! - [`bridge`]: the messages between a plugin tab and Orbit.
 //! - [`companion`]: what a native companion shows and the assets it is drawn from.
 //! - [`manifest`]: strict parsing of `plugin.json`, `schemaVersion` 1.
 //! - [`events`]: the statuses and ids a plugin may subscribe to.
@@ -17,6 +19,8 @@
 //! - [`rpc`]: the JSON-RPC 2.0 messages exchanged with a plugin process.
 //! - [`supervisor`]: starts, stops and watches the approved plugin processes.
 
+pub mod assets;
+pub mod bridge;
 pub mod companion;
 pub mod events;
 pub mod grants;

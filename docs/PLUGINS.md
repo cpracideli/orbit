@@ -466,3 +466,58 @@ The states are `idle`, `thinking`, `working`, `finished`, `error` and `needs_app
 Each SVG is UTF-8, at most 512 KiB, and starts with `<svg`, after an optional XML declaration and comments. It must be static and self-contained: no scripts, event handlers, `foreignObject`, DOCTYPE, processing instructions, CSS imports or escapes. `href`, `src` and CSS `url()` may only point inside the same document (`#id`), so embed no `data:` images.
 
 Orbit also refuses a drawing that would be slow to draw: elements and references nested more than 64 levels deep, more than about 5,000 elements counting what `<use>` repeats (long path data, letters, filter steps, masks and clip paths count for more), patterns, markers, dashed strokes, and the `feTurbulence`, `feMorphology`, `feConvolveMatrix` and `feImage` filters. Ids must be unique, and a `<style>` may use `url()` only for gradients.
+
+## WebView tabs
+
+> Orbit does not open plugin tabs yet. This section describes the rules that are already enforced on the manifest, the assets and the messages.
+
+`contributes.tabs` requires `ui:tab`. A plugin may declare up to 8 tabs:
+
+```json
+{ "id": "main", "title": "Focus Buddy", "entry": "ui/index.html",
+  "fallback": [{ "type": "markdown", "text": "Open Orbit on Windows to see the chart." }] }
+```
+
+`entry` must be an `.html` file inside the plugin. `fallback` takes the same nodes and limits as the [sidebar](#sidebar) and is shown where there is no WebView; without it Orbit shows a notice. Hooks and commands keep working.
+
+### Assets
+
+A tab loads its files from `orbit-plugin://<plugin id>/<path>`, only while the plugin is approved and its files are the approved ones. Paths that leave the version folder, links, files over 8 MiB and unknown types are refused. Served types: `html`, `js`, `mjs`, `css`, `json`, `txt`, `svg`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico`, `woff`, `woff2`, `wasm`. Every response carries:
+
+```
+Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; frame-src 'none'; form-action 'none'
+```
+
+Inline scripts, inline styles and `data:` URLs are therefore blocked.
+
+### Messages
+
+A call and its answer are JSON texts of at most 256 KiB:
+
+```json
+{ "v": 1, "id": "1", "view": "<view id>", "method": "storage.get", "params": { "key": "count" } }
+{ "v": 1, "id": "1", "ok": true, "result": 3 }
+{ "v": 1, "id": "1", "ok": false, "error": { "code": "denied", "message": "capability not granted" } }
+```
+
+Events arrive as `{ "v": 1, "event": "agent.status", "payload": {} }`. Unknown fields and methods are refused, and the view, the origin of the document and the capability are checked on every call. Every call needs `ui:tab`, plus:
+
+| Method | Params | Also needs |
+|---|---|---|
+| `events.subscribe`, `events.unsubscribe` | `name` | `events:read` |
+| `commands.run` | `id` (own command), `args` | `commands` |
+| `storage.get` | `key` | `storage` |
+| `storage.set` | `key`, `value` | `storage` |
+| `workspace.readText` | `path` (relative) | `fs:workspace_read` |
+| `theme.current` | | |
+| `net.fetch` | `url` (`https`, listed in `net.allow`), `init` | `net:allowlist` |
+| `process.request` | `method`, `params` | a `process` |
+
+`net.fetch` and `process.request` are validated and then answer `not_supported`.
+
+### Host obligations
+
+The message checks above do not touch the file system or the network. Whatever executes a validated call must also:
+
+- `workspace.readText`: only the path text is validated. Refuse symlinks and junctions that resolve outside the workspace, checking the resolved path of the file that is actually read.
+- `net.fetch` (before it is enabled): resolve the host and refuse private, loopback, link-local and other non-public addresses, connect only to an address that passed that check, and check every redirect again against `net.allow` and the same address rules.
