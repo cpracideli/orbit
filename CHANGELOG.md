@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The Flow tab is one continuous conversation with every run, oldest to newest and grouped by day. Past runs are collapsed (status, cost, time, steps, summary and files), "Show graph" opens their graph and timeline in place, and a step of any run opens in the Inspector. The history can be searched, filtered to failed runs, expanded or collapsed at once, and is loaded in pages. Values that older runs did not record are left out.
+
 ## [0.130.0] - 2026-12-31
 
 ### Added
