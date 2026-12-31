@@ -177,6 +177,28 @@ pub fn lines(text: &str) -> Vec<Line> {
     out
 }
 
+/// Where writing starts in a note that was just opened: at the text of the first line after the
+/// properties, past the `# ` of a title or the start of a list item.
+pub fn first_place(text: &str) -> usize {
+    lines(text)
+        .iter()
+        .find(|line| !matches!(line.block, Block::Properties { .. }))
+        .map_or(text.len(), |line| {
+            let source = &text[line.range.clone()];
+            let is_title = view(source, &line.block, &Touch::default()).heading > 0;
+            let markup = if line.block != Block::Text {
+                0
+            } else if is_title {
+                source
+                    .find(|c| !matches!(c, '#' | ' '))
+                    .unwrap_or(source.len())
+            } else {
+                super::buffer::list_prefix(source).map_or(0, |prefix| prefix.len)
+            };
+            line.range.start + markup
+        })
+}
+
 fn is_table_separator(line: &str) -> bool {
     line.contains('-')
         && line.contains('|')
@@ -1306,5 +1328,15 @@ mod tests {
             }
             lines(&source);
         }
+    }
+
+    #[test]
+    fn writing_starts_at_the_text_of_the_note() {
+        let rest = |text: &'static str| &text[first_place(text)..];
+        assert_eq!(rest("---\ntags: [a]\n---\n## Plan\nx"), "Plan\nx");
+        assert_eq!(rest("- [ ] buy"), "buy");
+        assert_eq!(rest("[home](Home.md)"), "[home](Home.md)");
+        assert_eq!(rest("\n# Plan"), "\n# Plan");
+        assert_eq!(rest(""), "");
     }
 }

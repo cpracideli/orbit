@@ -7,8 +7,12 @@
 //! leitura leva uma geracao e respostas velhas sao descartadas. Acoes que apagam ou
 //! sobrescrevem trabalho passam por uma confirmacao na tela.
 
+mod branch_menu;
 mod graph;
 mod prs;
+mod side_by_side;
+mod stats;
+mod stats_charts;
 mod syntax;
 mod view;
 
@@ -19,6 +23,7 @@ use std::time::{Duration, Instant};
 use iced::widget::{scrollable, text_editor, text_input};
 use iced::Task;
 use orbit_core::git::{self, DiffSide, FileDiff, GitError, RepoStatus, ScopeFiles, Worktree};
+use orbit_core::git_branch;
 use orbit_core::git_conflict::{self, Choice, ConflictFile};
 use orbit_core::git_extras::{self, PullRequest, Submodule};
 use orbit_core::git_files::{self, BlameRow, BlobText, CommitFileDiff, FileCommit};
@@ -33,6 +38,7 @@ use crate::diff_comments::DiffComments;
 use crate::git_panel::run_blocking;
 use crate::i18n::{tr, trf};
 
+pub use branch_menu::{menu_key, shortcut, MenuMsg};
 pub use view::sidebar;
 
 /// Intervalo da atualizacao automatica enquanto a area esta na tela.
@@ -64,6 +70,8 @@ pub enum Mode {
     History,
     /// Historico e blame de um arquivo.
     File,
+    /// Quem faz commits e quando.
+    Stats,
 }
 
 /// Aba da tela de um arquivo.
@@ -164,6 +172,29 @@ pub enum Op {
     Push {
         force: bool,
     },
+    /// Puxa uma branch do remoto, que nao e a acompanhada, para a branch atual.
+    PullFrom {
+        remote: String,
+        branch: String,
+        rebase: bool,
+    },
+    /// Envia uma branch local que pode nao ser a atual.
+    PushBranch {
+        name: String,
+        force: bool,
+    },
+    /// Avanca a branch local ate a que ela acompanha, sem merge.
+    FastForward(String),
+    RenameBranch {
+        name: String,
+        new_name: String,
+    },
+    SetUpstream {
+        name: String,
+        upstream: Option<String>,
+    },
+    /// Guarda as alteracoes locais no stash, faz a operacao e as devolve.
+    WithStash(Box<Op>),
     StashSave(String),
     StashApply {
         selector: String,
@@ -260,8 +291,9 @@ impl Op {
     fn busy_label(&self) -> String {
         match self {
             Op::Fetch => tr("Baixando dos remotos...").into(),
-            Op::Pull { .. } => tr("Puxando...").into(),
-            Op::Push { .. } => tr("Enviando...").into(),
+            Op::Pull { .. } | Op::PullFrom { .. } => tr("Puxando...").into(),
+            Op::Push { .. } | Op::PushBranch { .. } => tr("Enviando...").into(),
+            Op::WithStash(op) => op.busy_label(),
             Op::Commit { .. } => tr("Fazendo commit...").into(),
             _ => tr("Aplicando...").into(),
         }
@@ -283,6 +315,22 @@ impl Op {
         )
     }
 
+    /// Operacoes que o git recusa para nao passar por cima de alteracoes locais, e que podem ir
+    /// adiante com elas guardadas no stash.
+    fn can_stash_around(&self) -> bool {
+        matches!(
+            self,
+            Op::Pull { .. }
+                | Op::PullFrom { .. }
+                | Op::FastForward(_)
+                | Op::Checkout(_)
+                | Op::CheckoutRemote { .. }
+                | Op::CheckoutDetached(_)
+                | Op::Merge(_)
+                | Op::Rebase(_)
+        )
+    }
+
     fn run(&self, root: &Path, refs: &RepoRefs, has_head: bool) -> Result<String, GitError> {
         use git_history as h;
         match self {
@@ -301,6 +349,49 @@ impl Op {
                 )
                 .map(|_| trf("{name} enviada", &[("name", &head.name)]))
             }
+            Op::PullFrom {
+                remote,
+                branch,
+                rebase,
+            } => git_branch::pull_from(root, remote, branch, *rebase).map(|_| {
+                trf(
+                    "{name} trazida para a branch atual",
+                    &[("name", &format!("{remote}/{branch}"))],
+                )
+            }),
+            Op::PushBranch { name, force } => {
+                let target = git_branch::push_target(refs, name).ok_or_else(|| {
+                    GitError::Failed(tr("Nenhum remoto configurado neste repositório").into())
+                })?;
+                git_branch::push_branch(root, name, &target, *force)
+                    .map(|_| trf("{name} enviada", &[("name", name)]))
+            }
+            Op::FastForward(name) => {
+                let is_head = refs.head_branch.as_deref() == Some(name.as_str());
+                git_branch::fast_forward(root, name, is_head)
+                    .map(|_| trf("{name} avançou", &[("name", name)]))
+            }
+            Op::RenameBranch { name, new_name } => git_branch::rename_branch(root, name, new_name)
+                .map(|new_name| {
+                    trf(
+                        "{name} agora se chama {new_name}",
+                        &[("name", name), ("new_name", &new_name)],
+                    )
+                }),
+            Op::SetUpstream { name, upstream } => {
+                git_branch::set_upstream(root, name, upstream.as_deref()).map(|_| match upstream {
+                    Some(up) => trf(
+                        "{name} agora acompanha {upstream}",
+                        &[("name", name), ("upstream", up)],
+                    ),
+                    None => trf("{name} não acompanha mais nenhuma", &[("name", name)]),
+                })
+            }
+            Op::WithStash(op) => git_branch::with_stash(
+                root,
+                tr("Guardado pelo Orbit antes de trocar o código"),
+                || op.run(root, refs, has_head),
+            ),
             Op::StashSave(message) => {
                 h::stash_save(root, message).map(|_| tr("Alterações guardadas no stash").into())
             }
@@ -454,9 +545,17 @@ pub enum Dialog {
     },
     Pull {
         rebase: bool,
+        /// Remoto e branch de onde puxar; `None` e a branch que a atual acompanha.
+        from: Option<(String, String)>,
     },
     Push {
         force: bool,
+        /// Branch local a enviar; `None` e a atual.
+        branch: Option<String>,
+    },
+    RenameBranch {
+        from: String,
+        name: String,
     },
     Confirm(Confirm),
     /// Escolha do tipo de reset para um commit.
@@ -644,6 +743,12 @@ pub enum Msg {
     SideHover(SideItem, bool),
     /// Botao solto fora de um alvo: cancela o arraste.
     DragEnd,
+    /// Menu do botao direito numa branch.
+    Menu(MenuMsg),
+    /// Atalho do menu, para a branch escolhida na barra lateral.
+    BranchShortcut(branch_menu::Action),
+    /// Endereco da pagina de novo pull request, lido do remoto.
+    NewPullRequestPage(Result<String, String>),
     /// Comeca a arrastar o passo `n` do rebase interativo.
     RebaseDragStart(usize),
     /// O passo arrastado passou por cima da posicao `n`.
@@ -700,6 +805,8 @@ pub enum Msg {
     DialogEnter,
     CloseDialog,
     DismissNotice,
+    /// Tela de estatisticas.
+    Stats(stats::Msg),
     /// Abre uma aba de terminal na raiz; tratado pelo app.
     OpenTerminal(PathBuf),
 }
@@ -774,6 +881,9 @@ pub struct GitView {
     hover_side: Option<SideItem>,
     /// Passo do rebase interativo sendo arrastado.
     rebase_drag: Option<usize>,
+    /// Commit e nome da branch escolhida como base do rebase interativo.
+    rebase_onto: Option<(String, String)>,
+    branch_menu: Option<branch_menu::BranchMenu>,
 
     commits: Vec<CommitInfo>,
     graph: Vec<GraphRow>,
@@ -822,6 +932,7 @@ pub struct GitView {
     last_click: Option<(ClickTarget, Instant)>,
     /// Cores de sintaxe ja calculadas para o codigo mostrado.
     syntax: syntax::SyntaxCache,
+    stats: stats::Stats,
 }
 
 impl Default for GitView {
@@ -857,6 +968,8 @@ impl Default for GitView {
             drag_over: None,
             hover_side: None,
             rebase_drag: None,
+            rebase_onto: None,
+            branch_menu: None,
             commits: Vec::new(),
             graph: Vec::new(),
             log_loading: false,
@@ -892,6 +1005,7 @@ impl Default for GitView {
             dialog: None,
             last_click: None,
             syntax: syntax::SyntaxCache::default(),
+            stats: stats::Stats::default(),
         }
     }
 }
@@ -1409,7 +1523,7 @@ impl GitView {
                 "Descartar",
                 true,
             )),
-            Op::Push { force: true } => Some(c(
+            Op::Push { force: true } | Op::PushBranch { force: true, .. } => Some(c(
                 tr("Forçar o envio?").into(),
                 tr("O remoto passa a ter exatamente a sua branch. O git recusa se alguém enviou algo que você ainda não buscou.").into(),
                 "Forçar envio",
@@ -1468,6 +1582,7 @@ impl GitView {
             Msg::Noop => Task::none(),
             Msg::Refresh => {
                 self.log_key = None;
+                self.stats.stale();
                 // Os pull requests sao relidos quando o snapshot chega.
                 self.prs_root = None;
                 self.load_snapshot()
@@ -1521,6 +1636,7 @@ impl GitView {
                 if switched || (status_changed && self.selected_change.is_some()) {
                     tasks.push(self.load_change_diff());
                 }
+                tasks.push(self.load_stats());
                 Task::batch(tasks)
             }
             Msg::LogLoaded(generation, skip, result) => {
@@ -1549,7 +1665,8 @@ impl GitView {
                                 .filter(|h| self.commits.iter().any(|c| &c.oid == h))
                                 .or_else(|| self.commits.first().map(|c| c.oid.clone()));
                             if let Some(oid) = first {
-                                return self.update(Msg::SelectCommit(oid));
+                                // Ninguem clicou: a tela aberta continua a mesma.
+                                return self.show_commit(oid);
                             }
                             self.selected_commit = None;
                             self.detail = None;
@@ -1577,8 +1694,9 @@ impl GitView {
                 if mode == Mode::Changes && self.selected_change.is_some() {
                     return self.load_change_diff();
                 }
-                Task::none()
+                self.load_stats()
             }
+            Msg::Stats(msg) => self.update_stats(msg),
             Msg::SelectCommit(oid) => {
                 self.mode = Mode::History;
                 let index = self.commits.iter().position(|c| c.oid == oid);
@@ -1869,6 +1987,13 @@ impl GitView {
                 self.drag = None;
                 self.drag_over = None;
                 self.rebase_drag = None;
+                Task::none()
+            }
+            Msg::Menu(msg) => self.update_menu(msg),
+            Msg::BranchShortcut(action) => self.branch_shortcut(action),
+            Msg::NewPullRequestPage(Ok(url)) => self.update(Msg::OpenUrl(url)),
+            Msg::NewPullRequestPage(Err(err)) => {
+                self.set_notice(err, true);
                 Task::none()
             }
             Msg::RebaseDragStart(index) => {
@@ -2179,10 +2304,20 @@ impl GitView {
             }
             Msg::RebaseLoaded(base, result) => {
                 match result {
-                    Ok(commits) if commits.is_empty() => self.set_notice(
-                        tr("Escolha um commit mais antigo da branch atual para o rebase"),
-                        false,
-                    ),
+                    Ok(commits) if commits.is_empty() => {
+                        let onto = self.rebase_onto.as_ref().filter(|(oid, _)| *oid == base);
+                        let text = match onto {
+                            Some((_, name)) => trf(
+                                "A branch atual não tem commits próprios para pôr sobre {name}",
+                                &[("name", name)],
+                            ),
+                            None => {
+                                tr("Escolha um commit mais antigo da branch atual para o rebase")
+                                    .to_string()
+                            }
+                        };
+                        self.set_notice(text, false);
+                    }
                     Ok(commits) => {
                         let steps = commits
                             .into_iter()
@@ -2350,10 +2485,23 @@ impl GitView {
                         ) {
                             self.side_item = None;
                         }
+                        if let Op::RenameBranch { name, new_name } = &op {
+                            self.follow_renamed_branch(name, new_name.trim());
+                        }
                         self.set_notice(message, false);
                     }
                     Err(err) => {
                         let text = err.to_string();
+                        if op.can_stash_around() && git_branch::blocked_by_local_changes(&text) {
+                            self.dialog = Some(Dialog::Confirm(Confirm {
+                                title: tr("Guardar as alterações locais e continuar?").into(),
+                                body: tr("O git parou para não passar por cima do que você mudou. O Orbit pode guardar tudo no stash, fazer a operação e devolver as alterações em seguida.").into(),
+                                action: tr("Guardar e continuar").into(),
+                                danger: false,
+                                op: Op::WithStash(Box::new(op.clone())),
+                            }));
+                            return self.load_snapshot();
+                        }
                         // Apagar sem forca recusado por commits soltos: oferece forcar.
                         if let Op::DeleteBranch { name, force: false } = &op {
                             if text.contains("not fully merged") {
@@ -2377,20 +2525,29 @@ impl GitView {
                 if op.changes_history() {
                     self.log_key = None;
                 }
-                if matches!(op, Op::Fetch | Op::Push { .. }) {
+                if matches!(op, Op::Fetch | Op::Push { .. } | Op::PushBranch { .. }) {
                     self.prs_root = None;
                 }
                 self.load_snapshot()
             }
             Msg::Open(dialog) => {
+                // O nome atual vem escolhido: digitar o troca.
+                let select = matches!(dialog, Dialog::RenameBranch { .. });
                 self.dialog = Some(dialog);
-                text_input::focus(dialog_input_id())
+                let focus = text_input::focus(dialog_input_id());
+                if select {
+                    Task::batch([focus, text_input::select_all(dialog_input_id())])
+                } else {
+                    focus
+                }
             }
             Msg::DialogText(value) => {
                 match &mut self.dialog {
-                    Some(Dialog::NewBranch { name, .. }) | Some(Dialog::NewTag { name, .. }) => {
-                        *name = value
-                    }
+                    Some(
+                        Dialog::NewBranch { name, .. }
+                        | Dialog::NewTag { name, .. }
+                        | Dialog::RenameBranch { name, .. },
+                    ) => *name = value,
                     Some(Dialog::Stash { message }) => *message = value,
                     _ => {}
                 }
@@ -2399,8 +2556,8 @@ impl GitView {
             Msg::DialogToggle => {
                 match &mut self.dialog {
                     Some(Dialog::NewBranch { checkout, .. }) => *checkout = !*checkout,
-                    Some(Dialog::Pull { rebase }) => *rebase = !*rebase,
-                    Some(Dialog::Push { force }) => *force = !*force,
+                    Some(Dialog::Pull { rebase, .. }) => *rebase = !*rebase,
+                    Some(Dialog::Push { force, .. }) => *force = !*force,
                     _ => {}
                 }
                 Task::none()
@@ -2432,8 +2589,34 @@ impl GitView {
                         }
                     }
                     Dialog::Stash { message } => Op::StashSave(message),
-                    Dialog::Pull { rebase } => Op::Pull { rebase },
-                    Dialog::Push { force } => Op::Push { force },
+                    Dialog::RenameBranch { from, name } => {
+                        let new_name = name.trim();
+                        if new_name.is_empty() || new_name == from {
+                            self.dialog = Some(Dialog::RenameBranch { from, name });
+                            return Task::none();
+                        }
+                        Op::RenameBranch {
+                            new_name: new_name.to_string(),
+                            name: from,
+                        }
+                    }
+                    Dialog::Pull {
+                        rebase,
+                        from: Some((remote, branch)),
+                    } => Op::PullFrom {
+                        remote,
+                        branch,
+                        rebase,
+                    },
+                    Dialog::Pull { rebase, from: None } => Op::Pull { rebase },
+                    Dialog::Push {
+                        force,
+                        branch: Some(name),
+                    } => Op::PushBranch { name, force },
+                    Dialog::Push {
+                        force,
+                        branch: None,
+                    } => Op::Push { force },
                     Dialog::Confirm(confirm) => {
                         self.dialog = Some(Dialog::Confirm(confirm.clone()));
                         return self.update(Msg::Run(confirm.op));
@@ -2451,7 +2634,7 @@ impl GitView {
                 self.update(Msg::Run(op))
             }
             Msg::DialogEnter => match &self.dialog {
-                Some(Dialog::Pull { .. }) | Some(Dialog::Push { force: false }) => {
+                Some(Dialog::Pull { .. }) | Some(Dialog::Push { force: false, .. }) => {
                     self.update(Msg::DialogSubmit)
                 }
                 Some(Dialog::Confirm(c)) if !c.danger => self.update(Msg::DialogSubmit),
@@ -2471,6 +2654,44 @@ impl GitView {
             | Msg::ReviewChangesWithAgent
             | Msg::GenerateTestsForDiff => Task::none(),
         }
+    }
+
+    /// O que apontava para a branch antiga (escolha, grafo filtrado) passa para o nome novo.
+    fn follow_renamed_branch(&mut self, name: &str, new_name: &str) {
+        let old = SideItem::Local(name.to_string());
+        let new = SideItem::Local(new_name.to_string());
+        let (old_ref, new_ref) = (view::full_ref(&old), view::full_ref(&new));
+        if self.side_item.as_ref() == Some(&old) {
+            self.side_item = Some(new);
+        }
+        for r in &mut self.graph_only {
+            if *r == old_ref {
+                r.clone_from(&new_ref);
+            }
+        }
+    }
+
+    /// Abre no navegador a pagina de novo pull request do servico de `remote`.
+    fn open_new_pull_request(&mut self, remote: String, branch: String) -> Task<Msg> {
+        let Some(root) = self.root.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            run_blocking(move || {
+                let url = git_branch::remote_url(&root, &remote).map_err(|e| e.to_string())?;
+                git_branch::new_pull_request_url(&url, &branch).ok_or_else(|| {
+                    trf(
+                        "O Orbit não sabe onde criar um pull request para {remote}. Ele conhece GitHub, Azure DevOps, GitLab e Bitbucket.",
+                        &[("remote", &remote)],
+                    )
+                })
+            }),
+            |result| {
+                Msg::NewPullRequestPage(
+                    result.unwrap_or_else(|| Err(tr("Leitura interrompida").to_string())),
+                )
+            },
+        )
     }
 
     fn commit_message(&self) -> String {
@@ -2578,6 +2799,24 @@ mod tests {
     }
 
     #[test]
+    fn local_changes_in_the_way_offer_the_stash() {
+        let refused = |op: Op, text: &str| {
+            let mut view = GitView::default();
+            let _ = view.update(Msg::OpDone(op, Err(GitError::Failed(text.into()))));
+            view.dialog
+        };
+        let blocked =
+            "error: Your local changes to the following files would be overwritten by checkout:";
+        let op = Op::Checkout("main".into());
+        assert!(
+            matches!(refused(op.clone(), blocked), Some(Dialog::Confirm(c)) if c.op == Op::WithStash(Box::new(op.clone())))
+        );
+        // Outro erro, ou uma operacao que nao muda os arquivos, so mostra o aviso.
+        assert_eq!(refused(Op::Checkout("x".into()), "fatal: invalid"), None);
+        assert_eq!(refused(Op::DeleteTag("v1".into()), blocked), None);
+    }
+
+    #[test]
     fn texts_translated_at_display_time_have_english() {
         use crate::i18n::has_english;
         for op in [
@@ -2610,6 +2849,7 @@ mod tests {
             "Mover a branch",
             "Resetar e descartar",
             "Abortar",
+            "nome-novo",
         ] {
             assert!(has_english(text), "{text}");
         }
@@ -2750,6 +2990,21 @@ mod tests {
         view.refs.head_oid = Some("abc".into());
         assert_eq!(view.commit_blocked_reason(), None);
         assert!(view.can_commit());
+    }
+
+    #[test]
+    fn the_history_arriving_does_not_leave_the_open_screen() {
+        for mode in [Mode::Stats, Mode::Changes, Mode::History] {
+            let mut view = GitView {
+                root: Some("/repo".into()),
+                mode,
+                ..GitView::default()
+            };
+            let page = git_history::parse_log("aaa\u{1f}\u{1f}Ana\u{1f}a@x\u{1f}10\u{1f}m\u{1e}");
+            let _ = view.update(Msg::LogLoaded(0, 0, Ok(page)));
+            assert_eq!(view.selected_commit.as_deref(), Some("aaa"));
+            assert_eq!(view.mode, mode);
+        }
     }
 
     #[test]

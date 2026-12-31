@@ -7,15 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Move notes and folders by dragging** in the list of the vault, as in Obsidian: drop on a folder, on a note to go beside it, or on the empty space for the root of the vault. The folder that will receive the item lights up, a closed one opens after a moment under the pointer, and `Esc` calls the move off. Nothing is overwritten: if the folder already has an item with that name, nothing moves. The open note goes along with what was not saved yet. `[[wikilinks]]` and Markdown links that the move would break are rewritten in the way they were written, and vault items linked to a project stay linked.
+- Empty folders of a vault show in the list, so notes can be moved into them.
+- **Repository statistics** (*Git area > Statistics*): commits over time with a line per person, everyone who contributed, the share of each one, and commits by weekday and by hour, for the period you pick and for every branch or the current one. Signatures of the same person are counted together. See [docs/REPO-STATISTICS.md](docs/REPO-STATISTICS.md).
+
 ### Changed
 
 - The Flow tab is one continuous conversation with every run, oldest to newest and grouped by day. Past runs are collapsed (status, cost, time, steps, summary and files), "Show graph" opens their graph and timeline in place, and a step of any run opens in the Inspector. The history can be searched, filtered to failed runs, expanded or collapsed at once, and is loaded in pages. Values that older runs did not record are left out.
+- **Vault notes always open already formatted and ready to write in**, with no other click, also when they are opened from the explorer, the Command Palette, a search or a link in the terminal. These used to open as plain text in the code editor, which is still one click away in **Open the file in the editor**, in the note header.
+
+## [0.131.0] - 2026-12-31
+
+### Added
+
+- **Branch menu in the Git area**: right-click a branch in the sidebar, or its label in the history, to act on it.
+  - On another branch: check out, pull it into the current one, merge, rebase, rebase interactively, push, rename and delete.
+  - On the current branch: fast-forward, pull, push, choose what it tracks and rename.
+  - On both: create a pull request on GitHub, Azure DevOps, GitLab or Bitbucket, a branch or a tag, and copy the name.
+  - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
+- **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
+- Lottie example plugin (`examples/plugins/lottie-mascot`): an original animated mascot in a WebView tab, drawn by a small player shipped with the plugin, with a notice where there is no WebView. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
 
 ## [0.130.0] - 2026-12-31
 
 ### Added
 
-- Lottie example plugin (`examples/plugins/lottie-mascot`): an original animated mascot in a WebView tab, drawn by a small player shipped with the plugin, with a notice where there is no WebView. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
 - `orbit plugin update [<id>] [--check]`: finds newer GitHub releases of installed plugins and installs them after you review them, with new permissions listed. Nothing is updated automatically, and the installed version stays if you refuse or anything fails. Plugins installed from GitHub with an earlier Orbit must be installed again once. See [docs/PLUGINS.md](docs/PLUGINS.md#updates).
 - Plugin SDK for TypeScript (`sdk/plugin-sdk`, not published) and four example plugins in `examples/plugins`: prompt enricher, tool guard, custom tab and sprite companion. See [docs/PLUGINS.md](docs/PLUGINS.md#examples-and-typescript-types).
 

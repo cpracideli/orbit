@@ -101,6 +101,8 @@ pub enum Icon {
     PanelRight,
     /// Two people: agents that share the work.
     Users,
+    /// Three bars on a base line: statistics.
+    Chart,
 }
 
 /// Marca oficial de um agente. As regras de cada uma estão em `assets/brands/README.md`: elas não
@@ -431,6 +433,7 @@ pub const ALL_ICONS: &[Icon] = &[
     Icon::ArrowDown,
     Icon::PanelRight,
     Icon::Users,
+    Icon::Chart,
 ];
 
 /// Render a crisp monochrome vector icon sized on a 16x16 design grid.
@@ -1529,6 +1532,15 @@ impl<Message> canvas::Program<Message> for IconCanvas {
                 });
                 frame.stroke(&hands, stroke);
             }
+            Icon::Chart => {
+                let bars = Path::new(|b| {
+                    for (x, top) in [(3.8, 9.0), (8.0, 3.4), (12.2, 6.4)] {
+                        b.move_to(p(x, 12.8));
+                        b.line_to(p(x, top));
+                    }
+                });
+                frame.stroke(&bars, stroke);
+            }
             Icon::GitPullRequest => {
                 frame.stroke(&Path::circle(p(4.2, 3.6), 1.6 * scale), stroke);
                 frame.stroke(&Path::circle(p(4.2, 12.4), 1.6 * scale), stroke);
@@ -1778,7 +1790,7 @@ mod tests {
 
     #[test]
     fn icon_catalog_covers_all_ui_variants_without_duplicates() {
-        assert_eq!(ALL_ICONS.len(), 78);
+        assert_eq!(ALL_ICONS.len(), 79);
         for (i, a) in ALL_ICONS.iter().enumerate() {
             for (j, b) in ALL_ICONS.iter().enumerate() {
                 if i != j {

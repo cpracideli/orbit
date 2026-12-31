@@ -36,6 +36,7 @@ mod hidden_projects;
 mod home;
 mod launch_configs;
 mod look;
+mod note_move;
 mod note_stage;
 mod notes_names;
 mod output_cards;
@@ -2771,6 +2772,8 @@ impl OrbitApp {
             event::listen_with(listen_dirty_close_events)
         } else if self.explorer_menu.is_open() {
             event::listen_with(explorer_menu::listen_explorer_menu_events)
+        } else if self.git_view.menu_open() {
+            event::listen_with(listen_branch_menu_events)
         } else if self.pending_link_open.is_some() {
             event::listen_with(listen_link_confirm_events)
         } else if self.pending_paste.is_some() {
@@ -2853,6 +2856,8 @@ impl OrbitApp {
             event::listen_with(listen_tab_rename_events)
         } else if self.welcome_visible() {
             event::listen_with(listen_welcome_events)
+        } else if self.git_tab_active() && self.git_view.branch_selected() {
+            event::listen_with(listen_git_branch_events)
         } else {
             event::listen_with(listen_app_events)
         };
@@ -5512,7 +5517,7 @@ impl OrbitApp {
                 }
                 self.open_tool_tab(ToolTabKind::Notes);
                 self.sync_terminal_focus();
-                return self.scan_vaults_if_stale();
+                return Task::batch([self.focus_note(), self.scan_vaults_if_stale()]);
             }
             Message::NotesCloseActiveNote => {
                 if let Err(err) = self.notes.close_note() {
@@ -5534,7 +5539,7 @@ impl OrbitApp {
             Message::EditorPasteText(_, None) => {}
             Message::NotesOpenInEditorTab(path) => {
                 self.notes.save();
-                return self.open_file_in_active_workspace(path, None, None);
+                return self.open_file_as_text(path, None, None);
             }
             Message::NotesOpenInObsidian => {
                 self.notes.save();
@@ -5567,7 +5572,7 @@ impl OrbitApp {
                     self.notes.error = Some(err);
                 }
                 self.sync_terminal_focus();
-                return self.focus_note_if_writing();
+                return self.focus_opened_note();
             }
             Message::NotesCancelCreate => {
                 self.notes.cancel_create_note();
@@ -5916,7 +5921,22 @@ impl OrbitApp {
                 if matches!(msg, git_view::Msg::Tick) {
                     self.refresh_comment_targets(self.git_view.root().map(Path::to_path_buf));
                 }
-                return self.git_view.update(msg).map(Message::GitView);
+                let menu = matches!(msg, git_view::Msg::Menu(_));
+                let had_dialog = self.git_view.has_dialog();
+                let task = self.git_view.update(msg).map(Message::GitView);
+                if menu {
+                    self.sync_terminal_focus();
+                }
+                // A barra lateral do Git tambem aparece ao lado de outras abas, mas as janelas da
+                // area ficam na aba dela.
+                if !had_dialog && self.git_view.has_dialog() && !self.git_tab_active() {
+                    let tab_id = self.open_tool_tab(ToolTabKind::Git);
+                    if let Some(tabs) = self.active_tabs_mut() {
+                        tabs.select_tab(tab_id);
+                    }
+                    self.sync_terminal_focus();
+                }
+                return task;
             }
             Message::Git(git_panel::Msg::Worktrees) => return self.open_worktrees(),
             Message::Git(git_panel::Msg::OpenTerminal(path)) => {
@@ -6848,6 +6868,17 @@ impl OrbitApp {
 
         if let Some([backdrop, overlay]) = self.view_explorer_menu() {
             return stack![behind(base), backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
+        if let Some(layers) = self
+            .git_view
+            .view_branch_menu(self.window_size, self.active_tokens)
+        {
+            let layers = layers.into_iter().map(|l| l.map(Message::GitView));
+            return iced::widget::Stack::with_children(std::iter::once(behind(base)).chain(layers))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into();
@@ -16787,6 +16818,7 @@ impl OrbitApp {
             || self.pending_close.is_some()
             || self.pending_dirty_close.is_some()
             || self.explorer_menu.is_open()
+            || self.git_view.menu_open()
             || self.pending_link_open.is_some()
             || self.pending_paste.is_some()
             || self.first_run_open
@@ -22902,6 +22934,19 @@ impl OrbitApp {
         line: Option<usize>,
         col: Option<usize>,
     ) -> Task<Message> {
+        match self.open_as_note(&path, line) {
+            Some(task) => task,
+            None => self.open_file_as_text(path, line, col),
+        }
+    }
+
+    /// Abre o arquivo no editor de código, mesmo que seja uma nota de um vault.
+    fn open_file_as_text(
+        &mut self,
+        path: PathBuf,
+        line: Option<usize>,
+        col: Option<usize>,
+    ) -> Task<Message> {
         // O arquivo pode ser a aba que já estava ativa atrás da aba de servidor.
         self.remote_tabs.active = None;
         let path = dunce::canonicalize(&path).unwrap_or(path);
@@ -23242,6 +23287,7 @@ impl OrbitApp {
                         self.persist_state();
                         self.block_notice =
                             Some(trf("Abrindo nota [[{note}]]", &[("note", &note)]));
+                        return self.focus_note();
                     }
                     Err(err) => {
                         self.block_notice = Some(err);
@@ -24127,7 +24173,7 @@ impl OrbitApp {
             }
         }
         self.sync_terminal_focus();
-        self.focus_note_if_writing()
+        self.focus_opened_note()
     }
 
     fn open_daily_note_in_panel(&mut self) -> Task<Message> {
@@ -24148,7 +24194,7 @@ impl OrbitApp {
             }
         }
         self.sync_terminal_focus();
-        self.focus_note_if_writing()
+        self.focus_opened_note()
     }
 
     fn view_notes_sidebar(&self) -> Element<'_, Message> {
@@ -24387,7 +24433,7 @@ impl OrbitApp {
         let notes_list_col = if browsing {
             self.view_notes_tree()
         } else {
-            self.view_notes_flat_list()
+            self.view_notes_flat_list().into()
         };
 
         let list_height = Length::Fill;
@@ -24397,6 +24443,7 @@ impl OrbitApp {
                 right: NOTES_SCROLL_GUTTER,
                 ..Padding::ZERO
             }))
+            .id(scrollable::Id::new(note_move::TREE_ID))
             .height(list_height)
             .width(Length::Fill)
             .direction(theme::thin_scroll())
@@ -24586,7 +24633,7 @@ impl OrbitApp {
     }
 
     /// Folder tree of the vaults (same look as the file explorer).
-    fn view_notes_tree(&self) -> Column<'_, Message> {
+    fn view_notes_tree(&self) -> Element<'_, Message> {
         let tokens = self.active_tokens;
         let rows = self.notes.tree_rows();
         let active_path = self.notes.active_note_path();
@@ -24600,12 +24647,19 @@ impl OrbitApp {
             .and_then(|ws| self.project_files.get(&ws.id))
             .is_some_and(|f| f.accepts_edits());
         if rows.is_empty() {
-            return col.push(
-                ui_text(tr("Nenhuma nota neste vault."), tokens)
-                    .size(11)
-                    .color(tokens.text_muted),
-            );
+            return col
+                .push(
+                    ui_text(tr("Nenhuma nota neste vault."), tokens)
+                        .size(11)
+                        .color(tokens.text_muted),
+                )
+                .into();
         }
+        let roots = self.notes.index().vaults();
+        let places = rows
+            .iter()
+            .map(|row| note_move::place(row, roots))
+            .collect();
         let vaults = &self.config.vaults;
         let labels = notes_names::vault_labels(vaults);
         for item in rows {
@@ -24774,7 +24828,9 @@ impl OrbitApp {
                     .on_exit(Message::NotesRowHover(item.path.clone(), false)),
             );
         }
-        col
+        crate::tree_drag::tree_drag(col, places, tokens, |outcome| {
+            Message::Note(note_stage::Msg::Tree(outcome))
+        })
     }
 
     /// Flat list ranked by relevance (search or tag filter active).
@@ -26017,6 +26073,53 @@ fn listen_azure_events(event: Event, status: event::Status, window: window::Id) 
         return Some(msg);
     }
     crate::azure_panel::key_msg(&event, status).map(Message::Azure)
+}
+
+/// Menu de uma branch aberto: as setas andam, `Enter` escolhe e os atalhos dele valem.
+fn listen_branch_menu_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => git_view::menu_key(&key, &modified_key, modifiers)
+            .map(|key| Message::GitView(git_view::Msg::Menu(git_view::MenuMsg::Key(key)))),
+        _ => None,
+    }
+}
+
+/// Area de Git com uma branch escolhida: os atalhos do menu dela valem, quando nenhum campo de
+/// texto ficou com a tecla. O resto segue como em qualquer aba.
+fn listen_git_branch_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modified_key,
+        modifiers,
+        ..
+    }) = &event
+    {
+        let action = git_view::shortcut(key, modified_key, *modifiers)
+            .filter(|_| status == event::Status::Ignored);
+        if let Some(action) = action {
+            return Some(Message::GitView(git_view::Msg::BranchShortcut(action)));
+        }
+    }
+    listen_app_events(event, status, window)
 }
 
 /// Janela aberta na area de Git: Esc fecha.

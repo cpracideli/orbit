@@ -608,7 +608,7 @@ pub fn stash_apply(root: &Path, selector: &str, pop: bool) -> Result<(), GitErro
 
 /// Roda um comando que pode parar em conflito (merge, rebase, cherry-pick, pull, stash).
 /// O git explica o motivo no stdout; um conflito vira uma mensagem que diz onde resolver.
-fn run_may_conflict(root: &Path, args: &[&str]) -> Result<(), GitError> {
+pub(crate) fn run_may_conflict(root: &Path, args: &[&str]) -> Result<(), GitError> {
     let output = git_command(root)
         .args(args)
         .env("GIT_EDITOR", "true")
