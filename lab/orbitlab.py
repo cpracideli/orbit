@@ -21,6 +21,11 @@ def commit(p, who, hours, msg, extra=''):
     env = {**os.environ, 'GIT_AUTHOR_NAME': n, 'GIT_AUTHOR_EMAIL': e, 'GIT_COMMITTER_NAME': n, 'GIT_COMMITTER_EMAIL': e, 'GIT_AUTHOR_DATE': t, 'GIT_COMMITTER_DATE': t}
     if extra: subprocess.run('git ' + extra, shell=True, cwd=p, env=env, check=True, capture_output=True)
     else: sh('git add -A', cwd=p); subprocess.run(['git', 'commit', '-qm', msg], cwd=p, env=env, check=True)
+PAST = ['Read the sales file', 'Group sales by region', 'Skip empty rows', 'Speed up the parser', 'Cover empty files', 'Rename the store module', 'Handle negative amounts', 'Update dependencies', 'Fix the total of refunds', 'Split the parser', 'Add an example file', 'Trim the region names']
+def history(p, days=330):
+    import random
+    r = random.Random(5); hrs = sorted((r.random() ** 1.25 * days * 24 + 230 for _ in range(190)), reverse=True)
+    for i, h in enumerate(hrs): commit(p, r.choices('dmik', [9, 6, 5, 3])[0], round(h + r.choice([0, 0, 1, 2])), '', f'commit -q --allow-empty -m "{PAST[i % len(PAST)]}"')
 REPORT = '''
     #[derive(Debug, Clone)]
     pub struct Row {
@@ -88,7 +93,7 @@ T_REPORT = '''
 def reports(p=REPO, csv=True, dirty=True):
     shutil.rmtree(p, ignore_errors=True); p.mkdir(parents=True); g = lambda c: sh('git ' + c, cwd=p, check=True); g('init -q')
     W_(p, 'Cargo.toml', '[package]\nname = "reports-api"\nversion = "0.3.0"\nedition = "2021"\n'); W_(p, '.gitignore', 'target/\n.env\n'); W_(p, 'src/lib.rs', 'pub mod report;\n'); W_(p, 'src/report.rs', REPORT)
-    W_(p, 'src/main.rs', 'use reports_api::report::Report;\n\nfn main() {\n    println!("total: {}", Report::default().total());\n}\n'); commit(p, 'd', 214, 'Initial report model')
+    W_(p, 'src/main.rs', 'use reports_api::report::Report;\n\nfn main() {\n    println!("total: {}", Report::default().total());\n}\n'); history(p); commit(p, 'd', 214, 'Model the report rows')
     W_(p, 'tests/report.rs', T_REPORT); commit(p, 'd', 209, 'Test the report total')
     W_(p, 'README.md', '# reports-api\n\nAdds up sales by region.\n\n## Run\n\n```bash\ncargo test\n```\n'); commit(p, 'm', 190, 'Explain how to run it'); g('tag v0.3.0')
     g('checkout -q -b feature/regions'); W_(p, 'src/report.rs', textwrap.dedent(REPORT) + textwrap.dedent(SORT)); commit(p, 'i', 168, 'Sort the rows by region')
@@ -183,8 +188,8 @@ class Orbit:
             k = i / n; k = k * k * (3 - 2 * k); sh(f'xdotool mousemove {int((x0 + (x - x0) * k) * Z)} {int((y0 + (y - y0) * k) * Z)}')
             d = t0 + secs * i / n - time.time(); time.sleep(max(0, d))
         self.at = (x, y)
-    def click(self, x, y, b=1, pause=.4): self.put(x, y); time.sleep(.08); sh(f'xdotool click {b}'); time.sleep(pause)
-    def tap(self, x, y, secs=.6, pause=.4): self.glide(x, y, secs); time.sleep(.15); sh('xdotool click 1'); time.sleep(pause)
+    def click(self, x, y, b=1, pause=.4): self.put(x - 2, y); time.sleep(.15); self.put(x, y); time.sleep(.2); sh(f'xdotool mousedown {b}'); time.sleep(.12); sh(f'xdotool mouseup {b}'); time.sleep(pause)
+    def tap(self, x, y, secs=.6, pause=.4): self.glide(x, y, secs); time.sleep(.2); sh('xdotool mousedown 1'); time.sleep(.1); sh('xdotool mouseup 1'); time.sleep(pause)
     def shot(self, name, wait=1.2, hide=True):
         time.sleep(wait); self.n += 1
         sh(f'import -window root -define png:compression-level=9 {OUT}/{name}.png'); print('shot', name, flush=True)
