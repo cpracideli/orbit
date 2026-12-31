@@ -169,7 +169,7 @@ The gallery is a list of installable plugins kept in the Orbit repository, in [`
 
 `orbit plugin gallery` lists it, and `orbit plugin gallery search <words>` shows the plugins whose id, name or description has every word. `orbit plugin install gallery:<id>` installs one. A listing is not a review of the code: read the permissions before you approve.
 
-- **Fetching:** only `https://raw.githubusercontent.com/cpracideli/orbit/main/plugins/gallery.json`, when you ask, with a 30 second timeout and a 256 KiB limit. It is not cached, and the address cannot be changed. Safe Mode does not read it.
+- **Fetching:** only `https://raw.githubusercontent.com/cpracideli/orbit/main/plugins/gallery.json`, when you ask, with a 30 second timeout and a 256 KiB limit. It is not cached, and the address cannot be changed. Safe Mode does not read it. An error about the content of the index is shortened, without control characters.
 - **Installing:** the entry only chooses the GitHub release and its SHA-256. The download then goes through the same [checks](#zip-files-and-github) and the same typed `yes` as any other install. The plugin must have the `id`, `version` and permissions of the entry, or nothing is installed. `--sha256` cannot be combined with it.
 - **Updates:** a plugin installed from the gallery is recorded as a GitHub install, so [`update`](#updates) looks at the releases of its repository, not at the gallery.
 

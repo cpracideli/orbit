@@ -136,6 +136,14 @@ fn run(command: &[&str], context: &mut Context) -> Result<(), String> {
             describe(context.out, &plugin)?;
             say(context.out, "The plugin is valid.")
         }
+        // Before anything else, so it is not read as a plugin that the gallery lacks.
+        ["install", gallery::PREFIX]
+        | ["install", gallery::PREFIX, SHA256, _]
+        | ["install", SHA256, _, gallery::PREFIX] => Err(format!(
+            "missing plugin id. Usage: orbit plugin install {}<id>\n\
+             List the ids with: orbit plugin gallery",
+            gallery::PREFIX
+        )),
         ["install", SHA256, hash, source] | ["install", source, SHA256, hash] => {
             install(context, source, Some(hash))
         }
@@ -853,6 +861,24 @@ mod tests {
         assert!(out.contains("matches the gallery"), "{out}");
         let (_, listed) = call(config, &["list"], "", false, None);
         assert!(listed.contains("- approved"), "{listed}");
+    }
+
+    #[test]
+    fn an_empty_gallery_id_is_a_usage_error() {
+        let config = tempfile::tempdir().unwrap();
+        let hash = "0".repeat(64);
+        for command in [
+            &["install", "gallery:"][..],
+            &["install", "gallery:", "--sha256", &hash],
+            &["install", "--sha256", &hash, "gallery:"],
+        ] {
+            // Nothing is requested, with or without a terminal.
+            for interactive in [true, false] {
+                let (result, _) = call(config.path(), command, "", interactive, None);
+                let error = result.unwrap_err();
+                assert!(error.starts_with("missing plugin id. Usage:"), "{error}");
+            }
+        }
     }
 
     #[test]
