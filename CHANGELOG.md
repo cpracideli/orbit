@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.130.0] - 2026-12-31
+
 ### Added
 
 - `orbit plugin update [<id>] [--check]`: finds newer GitHub releases of installed plugins and installs them after you review them, with new permissions listed. Nothing is updated automatically, and the installed version stays if you refuse or anything fails. Plugins installed from GitHub with an earlier Orbit must be installed again once. See [docs/PLUGINS.md](docs/PLUGINS.md#updates).
