@@ -514,3 +514,10 @@ Events arrive as `{ "v": 1, "event": "agent.status", "payload": {} }`. Unknown f
 | `process.request` | `method`, `params` | a `process` |
 
 `net.fetch` and `process.request` are validated and then answer `not_supported`.
+
+### Host obligations
+
+The message checks above do not touch the file system or the network. Whatever executes a validated call must also:
+
+- `workspace.readText`: only the path text is validated. Refuse symlinks and junctions that resolve outside the workspace, checking the resolved path of the file that is actually read.
+- `net.fetch` (before it is enabled): resolve the host and refuse private, loopback, link-local and other non-public addresses, connect only to an address that passed that check, and check every redirect again against `net.allow` and the same address rules.

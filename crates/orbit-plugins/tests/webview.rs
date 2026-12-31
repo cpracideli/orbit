@@ -151,6 +151,19 @@ fn refuses_links_that_leave_the_folder() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn refuses_links_that_stay_inside_the_folder() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let (plugin, grants) = plugin(dir.path(), &["ui:tab"]);
+    symlink("index.html", dir.path().join("ui/alias.html")).unwrap();
+    assert_eq!(
+        AssetRoot::open(&plugin, &grants, &orbit()).unwrap_err(),
+        AssetError::Changed
+    );
+}
+
 fn message(method: &str, params: Value) -> String {
     json!({ "v": 1, "id": "7", "view": "v1", "method": method, "params": params }).to_string()
 }
@@ -262,9 +275,16 @@ fn refuses_bad_envelopes_views_and_origins() {
     }
     let newer = good.replace("\"v\":1", "\"v\":2");
     assert_eq!(code("v1", &origin, &newer), ErrorCode::UnsupportedVersion);
-    let mut closed = Views::default();
-    closed.close("v1");
-    assert!(closed.validate(&grants, "v1", &origin, &good).is_err());
+    assert!(views.validate(&grants, "v1", &origin, &good).is_ok());
+    views.close("v1");
+    assert_eq!(
+        views
+            .validate(&grants, "v1", &origin, &good)
+            .unwrap_err()
+            .error
+            .code,
+        ErrorCode::UnknownView
+    );
 }
 
 #[test]
